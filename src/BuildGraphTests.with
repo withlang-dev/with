@@ -1,5 +1,3 @@
-// BuildGraphTests -- native test graph target execution.
-
 use Resolve
 use BuildGraphModel
 use BuildGraphRuntime
@@ -66,21 +64,12 @@ fn build_graph_test_parse_jobs(value: &str):
     out
 
 
-// The machine-wide test-process budget the top-level driver hands its lanes
-// (WITH_BUILD_JOBSERVER, a directory; WITH_BUILD_JOBSERVER_SLOTS, its
-// size). A lane always runs one test; each further one holds a slot — an
-// exclusive symlink in the directory — until it is reaped. A lane started
-// into a full pool takes the slots the others free as they finish, so a long
-// suite no longer runs two files at a time to the end of the battery
-// (2026-10-14: behavior-tests, 300 s at a window of 2).
 fn build_graph_jobserver_acquire(dir: &str, slots: i32) -> i32:
     let me = f"{build_graph_rt_getpid()}"
     for k in 0..slots:
         if with_fs_symlink(me, dir ++ f"/slot-{k}") == 0: return k
     -1
 
-// This process's lane is on the critical path: the driver lists it in the
-// jobserver's `critical` file, and its windows then take no slots.
 fn build_graph_jobserver_lane_critical(dir: &str) -> bool:
     let lane = build_graph_rt_getenv("WITH_BUILD_LANE")
     lane.len() > 0 and ("\n" ++ build_graph_rt_read_file(dir ++ "/critical")).contains("\n" ++ lane ++ "\n")
@@ -102,10 +91,6 @@ fn build_graph_external_test_argv(root: &str, target: &BuildGraphTarget, compile
 fn build_graph_external_test_job_new(test_path: &str, stdout_path: &str, stderr_path: &str, pid: i32) -> BuildGraphExternalTestJob:
     BuildGraphExternalTestJob { test_path: with_str_clone_ref(test_path), stdout_path: with_str_clone_ref(stdout_path), stderr_path: with_str_clone_ref(stderr_path), pid }
 
-// The captured stream's last lines, so a failed test names its own cause in
-// the log. The path alone is useless where the log is all that survives: a
-// CI lane reported "exit code 1; stderr=D:/a/with/with/out/..." and nothing
-// else (#1086, windows x86_64).
 fn build_graph_eprint_capture_tail(label: &str, path: &str) -> Unit:
     var text = build_graph_rt_read_file(path)
     if text.len() == 0:
@@ -155,8 +140,6 @@ fn build_graph_run_external_test_file(root: &str, target: &BuildGraphTarget, com
 fn build_graph_wait_external_test_job(target: &BuildGraphTarget, job: &BuildGraphExternalTestJob):
     build_graph_finish_external_test_job(target, job, build_graph_rt_exec_wait(job.pid, TEST_HANG_GUARD_MS))
 
-// A test child's exit code is its verdict: report a failure with its
-// captured tail, drop a pass's captures. 124 is the timeout.
 fn build_graph_finish_external_test_job(target: &BuildGraphTarget, job: &BuildGraphExternalTestJob, rc: i32) -> i32:
     if rc == 124:
         build_graph_rt_eprint("error: build.with test target '" ++ target.name ++ "' timed out in '" ++ job.test_path ++ "'; stdout=" ++ job.stdout_path ++ " stderr=" ++ job.stderr_path)
@@ -172,15 +155,9 @@ fn build_graph_finish_external_test_job(target: &BuildGraphTarget, job: &BuildGr
 fn build_graph_run_external_test_files(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str]):
     build_graph_run_test_files_pool(root, target, compiler_path, test_files, false)
 
-// `echo` is `with test`'s view (a person at a terminal): each file runs
-// without a forced --quiet and its output is printed as it finishes. A lane
-// keeps the captures to itself and prints only failures.
 fn build_graph_run_test_files_pool(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str], echo: bool) -> i32:
     build_graph_run_test_pool_cases(root, target, compiler_path, test_files, echo, [])
 
-// The quiet agreement worker captures guest streams separately. Its own
-// stdout carries one verdict per selector in discovery order. A successful
-// file exit alone cannot prove that all the expected cases ran.
 fn build_graph_agreement_failures(expected: &str, output: &str) -> isize:
     let names = expected.split("\n")
     var i = 0
@@ -199,12 +176,6 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
         build_graph_rt_eprint("error: could not create test output directory for target '" ++ target.name ++ "': " ++ capture_dir)
         return 1
 
-    // Per-file verdict cache: skip files whose PASS verdict was recorded
-    // under the same (compiler fingerprint, file fingerprint, target
-    // config) key. Only passes are cached; failures always re-run. A red
-    // run still banks every green verdict it proved, so the next run
-    // re-executes only failures and changed files — never the whole
-    // alphabet again.
     let compiler_fp = build_cache_test_compiler_fingerprint(compiler_path)
     let argv_shape = build_graph_argv_append(build_graph_append_test_args(build_graph_argv_append("", "test"), target), "--quiet")
     let prior = build_cache_load_test_verdicts(root, compiler_fp, target.name)
@@ -233,15 +204,9 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
             fresh_cases = fresh_cases + weight
             run_keys.push(key)
 
-    // Run every non-cached file; report every failure; never abort the
-    // sweep on the first one (fail-fast over alphabetically ordered files
-    // is how ten gate chains each surfaced exactly one bug).
     let js_dir = build_graph_rt_getenv("WITH_BUILD_JOBSERVER")
     let js_slots = build_graph_test_parse_jobs(build_graph_rt_getenv("WITH_BUILD_JOBSERVER_SLOTS"))
     let use_js = js_dir.len() > 0 and js_slots > 0
-    // With a jobserver every test past the lane's first holds a slot, so
-    // the slots bound an ordinary lane; a lane on the critical path takes
-    // none, and the machine's width bounds it.
     let jobs_limit = build_graph_test_jobs()
     let slot_of: List[i32] = []
     let failed_paths: List[str] = []
@@ -251,12 +216,7 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
     let active: List[BuildGraphExternalTestJob] = []
     let active_keys: List[str] = []
     let started_ns: List[i64] = []
-    // Indices into `active` of the children still running (at most jobs_limit).
     let live: List[i32] = []
-    // Sliding window: keep jobs_limit children in flight and refill a slot the
-    // moment ANY child exits. Retiring only the oldest held the window behind
-    // one slow file: a lane's 43 s test near the front of the alphabet let the
-    // other slots drain and idle. Verdicts are a set, so finish order is moot.
     while finished < run_files.len():
         var slot: i32 = -1
         var may_start = next < run_files.len() and live.len() < jobs_limit
@@ -286,10 +246,6 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
             let idx = live[li]
             var rc = build_graph_rt_exec_try_wait(active[idx].pid)
             if rc == -2:
-                // Still running: the same hang guard the blocking wait has
-                // (#2362: a guard, never a speed budget; a 300 s ceiling
-                // failed passing tests on a loaded 4-core runner, #2902),
-                // counted from spawn; expiry kills the child (rc 124).
                 if build_graph_rt_clock_nanos() - started_ns[idx] < TEST_HANG_GUARD_MS as i64 * 1000000:
                     li = li + 1
                     continue
@@ -318,9 +274,6 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
         if not reaped and live.len() > 0:
             build_graph_rt_usleep(2000)
 
-    // Persist the passing set even when the target is red (compaction:
-    // the file is rewritten with exactly the keys proven this run plus
-    // the still-valid cached ones).
     build_cache_write_test_verdicts(root, compiler_fp, target.name, pass_keys, pass_paths)
     if selectors.len() > 0:
         let peer = if target.name == "orc-agreement": "ORC" else: "evaluator"

@@ -1,22 +1,3 @@
-// Apple framework link stubs from the running OS (#1915).
-//
-// A macOS program that links Cocoa, IOKit or OpenGL links against text stubs
-// (.tbd) of those frameworks. The Apple SDK is where such stubs usually come
-// from, and the toolchain reads no Apple SDK (Eric, 2026-09-29: "zero
-// dependencies ... except our own SDK and system calls"; "`with get
-// c.raylib` should handle that"). The frameworks themselves are part of the
-// OS: since macOS 11 their code lives in the dyld shared cache. So `with get`
-// writes each stub a package needs from that cache (conan_write_metadata):
-// the install name, versions, re-exported libraries and exported symbols of
-// the framework and of every library it re-exports, as one multi-document
-// .tbd at <dir>/<Name>.framework/<Name>.tbd, which lld finds with -F<dir>.
-//
-// The cache: a main file and its sub-caches (dyld_shared_cache_<arch> and
-// dyld_shared_cache_<arch>.NN*), each with a header, `dyld_v1`, mapping VM
-// address ranges to file offsets; the main file lists the images. An image's
-// Mach-O header is at its VM address; its exports trie is in the shared
-// __LINKEDIT, located through that segment's VM address.
-
 use compiler.Runtime
 use std.string.StringBuilder
 use rt.rt_core
@@ -33,7 +14,6 @@ type DscCache {
     problem: str,
 }
 
-// One library's stub document.
 type DscLibrary {
     install_name: str,
     current_version: str,
@@ -52,7 +32,6 @@ fn fs_u32(data: &str, at: i64) -> i64:
 fn fs_u64(data: &str, at: i64) -> i64:
     fs_u32(data, at) + fs_u32(data, at + 4) * 4294967296
 
-// The NUL-terminated string at `at`.
 fn fs_cstr(data: &str, at: i64) -> str:
     if at < 0 or at >= data.len(): return ""
     var end = at
@@ -74,7 +53,6 @@ fn fs_open(path: &str) -> i32:
         with_free(c)
         fd
 
-// `len` bytes of `fd` at `offset`; fewer only at the end of the file.
 fn fs_read_at(fd: i32, offset: i64, len: i64) -> str:
     if len <= 0: return ""
     if rt_seek(fd, offset, 0) != offset: return ""
@@ -88,8 +66,6 @@ fn fs_read_at(fd: i32, offset: i64, len: i64) -> str:
     with_free(buf)
     out
 
-// The shared cache of this machine: the Cryptex copy (macOS 13 and later),
-// else the one under /System/Library/dyld.
 fn fs_cache_path() -> str:
     let arch = if runtime_sysinfo_arch() == "x86_64": "x86_64" else: "arm64e"
     let cryptex = "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_" ++ arch
@@ -113,8 +89,6 @@ fn fs_dirname(path: &str) -> str:
 fn fs_cache_error(message: &str) -> DscCache:
     DscCache { fds: [], mappings: [], images: [], problem: message.to_owned() }
 
-// Opens the main cache file and every sub-cache beside it, and reads their
-// mappings and the image list.
 fn fs_open_cache() -> DscCache:
     let main_path = fs_cache_path()
     if main_path.len() == 0:
@@ -124,8 +98,6 @@ fn fs_open_cache() -> DscCache:
     files.push(main_path)
     for line in runtime_list_files(fs_dirname(main_path)).split("\n"):
         let name = fs_basename(line)
-        // dyld_shared_cache_arm64e.01, .02.dylddata, ...; not the .map or
-        // .atlas side files, and not the local-symbols file.
         if name.starts_with(base ++ ".") and not name.ends_with(".map") and not name.ends_with(".atlas") and not name.ends_with(".symbols"):
             files.push(fs_dirname(main_path) ++ "/" ++ name)
     let cache = DscCache { fds: [], mappings: [], images: [], problem: "" }
@@ -144,7 +116,6 @@ fn fs_open_cache() -> DscCache:
             let at = m * 32
             cache.mappings.push(DscMapping { address: fs_u64(mappings, at), size: fs_u64(mappings, at + 8), file_offset: fs_u64(mappings, at + 16), fd })
         if f == 0:
-            // imagesOffsetOld/imagesCountOld, else imagesOffset/imagesCount.
             var images_offset = fs_u32(header, 0x18)
             var images_count = fs_u32(header, 0x1c)
             if images_offset == 0:
@@ -162,7 +133,6 @@ fn fs_close_cache(cache: &DscCache):
     for i in 0..cache.fds.len():
         rt_close(cache.fds[i])
 
-// `len` bytes at VM address `address`, from the file its mapping lies in.
 fn fs_read_vm(cache: &DscCache, address: i64, len: i64) -> str:
     for i in 0..cache.mappings.len():
         let m = cache.mappings[i]
@@ -175,7 +145,6 @@ fn fs_image_address(cache: &DscCache, install_name: &str) -> i64:
         if cache.images[i].path == install_name: return cache.images[i].address
     -1
 
-// /System/Library/Frameworks/<Name>.framework/.../<Name>, as the cache lists it.
 fn fs_framework_install_name(cache: &DscCache, name: &str) -> str:
     let prefix = "/System/Library/Frameworks/" ++ name ++ ".framework/"
     for i in 0..cache.images.len():
@@ -213,8 +182,6 @@ fn fs_uleb(data: &str, at: i64) -> FsUleb:
 fn fs_library_error(install_name: &str, message: &str) -> DscLibrary:
     DscLibrary { install_name: install_name.to_owned(), current_version: "", compatibility_version: "", reexports: [], symbols: [], weak_symbols: [], tls_symbols: [], problem: message.to_owned() }
 
-// The exports of the image `install_name`: its load commands for the
-// identity and re-exports, its exports trie for the symbols.
 fn fs_read_library(cache: &DscCache, install_name: &str) -> DscLibrary:
     let address = fs_image_address(cache, install_name)
     if address < 0:
@@ -256,8 +223,6 @@ fn fs_read_library(cache: &DscCache, install_name: &str) -> DscLibrary:
     let trie = fs_read_vm(cache, linkedit_vm + (trie_off - linkedit_file), trie_size)
     if trie.len() != trie_size:
         return fs_library_error(install_name, "could not read the exports trie of " ++ install_name)
-    // Depth-first over the trie: each node is a terminal (its export flags)
-    // and edges (a label and a child offset).
     let prefixes: List[str] = []
     let nodes: List[i64] = []
     prefixes.push("")
@@ -345,7 +310,6 @@ fn fs_yaml_list(out: &str, key: &str, items: &List[str]) -> str:
     text.to_str()
 
 fn fs_tbd_document(library: &DscLibrary):
-    // The cache's architecture: arm64e serves arm64 and arm64e links.
     let targets = if runtime_sysinfo_arch() == "x86_64": "[ x86_64-macos ]" else: "[ arm64-macos, arm64e-macos ]"
     var out = "--- !tapi-tbd\ntbd-version:     4\ntargets:         " ++ targets ++ "\n"
     out = out ++ "install-name:    '" ++ library.install_name ++ "'\n"
@@ -361,10 +325,6 @@ fn fs_tbd_document(library: &DscLibrary):
         out = fs_yaml_list(out, "thread-local-symbols", library.tls_symbols)
     out
 
-// The .tbd of framework `name`: its document, then one per library it
-// re-exports, transitively (Cocoa re-exports AppKit, Foundation, CoreData;
-// lld reads re-exports from the documents of the same file). "" and the
-// reason in `problem` when the cache cannot answer.
 fn fs_framework_tbd(cache: &DscCache, name: &str) -> str:
     let install_name = fs_framework_install_name(cache, name)
     if install_name.len() == 0:
@@ -389,9 +349,6 @@ fn fs_framework_tbd(cache: &DscCache, name: &str) -> str:
     text.push_str("...\n")
     text.to_str()
 
-// Writes <dir>/<Name>.framework/<Name>.tbd for each framework name, from
-// this machine's dyld shared cache. "" when every stub is written, else why
-// not.
 fn framework_stubs_write(dir: &str, names: &List[str]) -> str:
     if runtime_sysinfo_os() != "Macos":
         return "Apple framework stubs are generated on macOS only"
@@ -411,9 +368,6 @@ fn framework_stubs_write(dir: &str, names: &List[str]) -> str:
     fs_close_cache(cache)
     ""
 
-// The framework names of `-framework <Name>` and `-weak_framework <Name>`
-// pairs in a package's link arguments: a weakly linked framework needs its
-// stub at link time as any other does.
 fn framework_names_in_link_args(link_args: &List[str]):
     let out: List[str] = []
     for i in 0..link_args.len():
@@ -421,8 +375,6 @@ fn framework_names_in_link_args(link_args: &List[str]):
             out.push(link_args[i + 1])
     out
 
-// `with __framework-stubs <dir> <Name>...`: the step `with get` runs, on its
-// own (the :no-host-toolchain check uses it).
 fn with_framework_stubs_main(args: &List[str]) -> i32:
     if args.len() < 2:
         runtime_eprint("usage: with __framework-stubs <dir> <Framework>...")

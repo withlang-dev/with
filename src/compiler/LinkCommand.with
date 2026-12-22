@@ -1,6 +1,3 @@
-// Pure-With link command data and path helpers shared by ComptimeEval,
-// Link, and the C-only bootstrap compilation path (no native linker bridges).
-
 use compiler.Runtime
 use rt.rt_core
 
@@ -37,7 +34,7 @@ fn link_stage_cleanup_files(files: &List[str]):
 fn link_stage_dirname(path: &str) -> str:
     var i = path.len() - 1
     while i >= 0:
-        if path[i] == 47 or path[i] == 92: // '/' or '\'
+        if path[i] == 47 or path[i] == 92:
             return path.slice(0, i)
         i = i - 1
     "."
@@ -46,7 +43,7 @@ fn link_stage_source_stem(source_path: &str) -> str:
     var last_slash: isize = -1
     var i = source_path.len() - 1
     while i >= 0:
-        if source_path[i] == 47 or source_path[i] == 92: // '/' or '\'
+        if source_path[i] == 47 or source_path[i] == 92:
             last_slash = i
             break
         i = i - 1
@@ -54,9 +51,6 @@ fn link_stage_source_stem(source_path: &str) -> str:
         source_path.slice((last_slash + 1), source_path.len())
     else:
         with_str_clone_ref(source_path)
-    // The name up to its last dot: `hello.potato` is `hello`, `a.b.with` is
-    // `a.b`. A name with no dot is the whole name, and a leading dot is not
-    // an extension separator (`.hidden` stays `.hidden`).
     var last_dot = -1
     for j in 1..base.len():
         if base[j] == '.': last_dot = j as i32

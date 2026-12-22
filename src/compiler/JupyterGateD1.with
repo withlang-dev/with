@@ -1,6 +1,3 @@
-// compiler/JupyterGateD1.with — Executable conformance suite for 017-jupyter.md
-// Track 3 (#3999): GATE-D-1, GATE-D-2, GATE-D-6, GATE-D-7, DEC-11, RUN-010.
-
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
@@ -72,8 +69,6 @@ fn jup_gate_limit_matrix() -> bool:
     true
 
 fn jup_gate_active_limits(mut k: JupyterKernel, mut cli: JZmtpConn, key: &str) -> bool:
-    // Allow startup and normal traffic. Only compilation of a real
-    // candidate or work inside the guest should cross these limits.
     for name in ["compiler-bytes", "heap-bytes", "runtime-bytes", "tasks"]:
         let compiler = name == "compiler-bytes"
         let tasks = name == "tasks"
@@ -108,8 +103,6 @@ fn jup_gate_active_limits(mut k: JupyterKernel, mut cli: JZmtpConn, key: &str) -
         print(f"PASS GATE-D-6: recovered from {detail}")
     true
 
-// A line that looks like a result or display still belongs to stdout.
-// Check the signed frames in order, including an empty expression result.
 fn jup_gate_timed_submission(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str):
     let code = "%time print(\"before\")\ndisplay(\"during\")\n6 * 7"
     let request = "{\"code\":" ++ jup_json_quote(code) ++ ",\"user_expressions\":{\"bonus\":\"6 * 9\"}}"
@@ -192,8 +185,6 @@ fn jup_gate_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: 
         assert(idle and pos == order.len())
     print("PASS DSP-002/DSP-006: ordered displays, literal stdout and multiline, empty and prefix-like results")
 
-// Receive exactly one presentation for this request. Validate the signed
-// reply, parent and count before inspecting the actual MIME strings.
 fn jup_d1_rich(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io: JZmtpConn, key: &str, id: &str, code: &str, expected: &str = "execute_result", expect_html: bool = true) -> (str, str):
     let request = "{\"code\":" ++ jup_json_quote(code) ++ "}"
     cli.send_multipart(jup_d1_make_req("sd1", id, "execute_request", request, key))
@@ -240,8 +231,6 @@ fn jup_gate_typed_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut su
     assert(text == "z | a\n9 | A\tB\"'&<>\n", text)
     assert(html.contains("<th>z</th><th>a</th>") and html.contains("A\tB&quot;&#39;&amp;&lt;&gt;"), html)
 
-    // Silent applies to IOPub. Each secondary expression still has its
-    // own MIME dictionary, including an empty string and a rich value.
     let secondary = "[GridRecord { z: 49, a: \"seven\" }]"
     let request = "{\"code\":\"42\",\"silent\":true,\"user_expressions\":{\"row\":" ++ jup_json_quote(secondary) ++ ",\"empty\":\"\\\"\\\"\",\"bad\":\"undefined_secondary\"}}"
     assert(cli.send_multipart(jup_d1_make_req("sd1", "typed-secondary", "execute_request", request, key)).len() == 0)
@@ -266,7 +255,6 @@ fn jup_gate_typed_presentations(mut k: JupyterKernel, mut cli: JZmtpConn, mut su
     let (g, gh) = jup_d1_rich(k, cli, sub_io, key, "typed-generic", generic)
     assert(g == "a | value\n42 | generic\n" and gh.contains("<td>generic</td>"), g ++ gh)
 
-    // Measure the same 120 rows through the compiled cell and actual kernel.
     let table = "type GridPair { k: str, v: str }\nfn samples() -> List[GridPair]:\n    let rows = List[GridPair].new()\n    for i in 0..120:\n        rows.push(GridPair { k: f\"<c{i}>\", v: f\"val&{i}\" })\n    rows\nsamples()"
     let (tplain, thtml) = jup_d1_rich(k, cli, sub_io, key, "typed-120", table)
     assert(thtml.contains("&lt;c0&gt;") and thtml.contains("val&amp;99") and not thtml.contains("&lt;c100&gt;") and thtml.contains("120") and tplain.contains("120 total rows"), thtml)
@@ -335,8 +323,6 @@ fn jup_gate_invalid_display(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub_io
     print("PASS DSP-005: invalid image rejected before display and next result was 42")
 
 fn jup_gate_frame_text(self_exe: &str):
-    // Imported declarations have offsets in their own file. Several
-    // land in the middle of a code point in this submission.
     var text = "<&>😺"
     for _ in 0..10: text = text ++ text
     var (eng, err) = session_engine_create(self_exe, "", 1)
@@ -388,8 +374,6 @@ fn jup_gate_frame_text(self_exe: &str):
     assert(added_tree.ok, added_tree.error_message)
     let preview = jupyter_inspect(eng, "nested", 3, 0).1
     assert(preview.contains("4567") and preview.contains("(truncated)") and not preview.contains("9876"), preview)
-    // An address that cannot be read ensures the formatter cannot succeed
-    // by inspecting the pointee. Neither address may appear in the result.
     for ty in ["*const i64", "*mut u8"]:
         assert(jup_scalar_preview(ty, 1, 8) == f"<opaque pointer {ty}>")
         assert(jup_scalar_preview(ty, 0, 8) == f"<opaque pointer {ty}>")
@@ -407,8 +391,6 @@ fn jup_d1_chdir(path: &str) -> bool:
     change(p) == 0
 
 fn jup_d1_project_boundary(exe: &str, outer: &str, inner: &str, nested: &str):
-    // The same directory has three possible enclosing manifests over
-    // the course of this test. Only the launch-time context is valid.
     var (private, private_error) = session_engine_create(exe, nested, 1, true)
     assert(private_error.len() == 0 and private.project_root == "", private_error)
     var (standalone, value) = session_engine_submit(private, "6 * 7", false)
@@ -460,7 +442,6 @@ fn jup_gate_pipe_quota():
     print("PASS RUN-010: stdout, stderr, MIME, result and late descriptor bounds")
 
 fn jupyter_gate_d1_cli_main() -> bool:
-    // ── 1. GATE-D-6: RUN-010 defaults, overrides, zero, duplicate, unknown ───
     let def_lim = jupyter_default_limits()
     if not jup_gate_limit_matrix():
         with_eprint("FAIL GATE-D-6: limit defaults, distinct overrides, duplicates or zero")
@@ -494,7 +475,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
             with_eprint("FAIL GATE-D-6: missing integer diagnostic for tasks=" ++ invalid)
             return false
 
-    // ── 2. GATE-D-6: SEM-002 command grammar & last-expression classification ─
     let c_get = jupyter_parse_command("  %get sqlite3 'foo bar' \"a\\\"b\"")
     if not c_get.is_command or not c_get.ok or c_get.args.len() != 3 or c_get.args[1] != "foo bar":
         with_eprint("FAIL GATE-D-6: %get quoted arguments parse failed")
@@ -535,7 +515,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
     print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
 
-    // ── 4. Live 5-channel Jupyter kernel: GATE-D-1, GATE-D-2, GATE-D-7 ──────
     let self_exe = with_self_exe()
     let base_dir = runtime_temp_dir() ++ f"/with_gate_d1_{runtime_getpid()}"
     let outer_dir = base_dir ++ "/outer"
@@ -560,8 +539,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)
         return false
     var k = k0
-    // The standalone kernel installs its pipes after ORC initialization
-    // has registered the process symbols used by the descriptor bridge.
     if target_spec_os() == "Linux": jup_gate_pipe_quota()
     let key = with_str_clone_ref(k.cfg.key)
 
@@ -578,12 +555,10 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-1: ZMTP connect failed")
         return false
 
-    // Seed session with a mutable counter and an increment function
     let _s1 = cli.send_multipart(jup_d1_make_req("sd1", "m1", "execute_request", "{\"code\":\"var counter: i64 = 10\\nfn inc() -> i64:\\n    counter = counter + 1\\n    counter\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     jup_d1_step(k, 4)
     let (_ok1, _f1, _) = cli.recv_multipart(1000)
 
-    // GATE-D-1: is_complete_request (complete vs incomplete via real parser)
     let _sic1 = cli.send_multipart(jup_d1_make_req("sd1", "m_ic1", "is_complete_request", "{\"code\":\"fn foo():\"}", key))
     jup_d1_step(k, 3)
     let (ok_ic1, f_ic1, _) = cli.recv_multipart(1000)
@@ -602,8 +577,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-1: is_complete complete check failed")
         return false
 
-    // GATE-D-1: Unicode code-point completion (multi-byte prefix "αβ😀 cou" -> cursor_pos=7 in code points!)
-    // "α" (1) + "β" (1) + "😀" (1) + " " (1) + "c" (1) + "o" (1) + "u" (1) = 7 code points (12 UTF-8 bytes)
     let _scmp = cli.send_multipart(jup_d1_make_req("sd1", "m_cmp", "complete_request", "{\"code\":\"αβ😀 cou\",\"cursor_pos\":7}", key))
     jup_d1_step(k, 3)
     let (ok_cmp, f_cmp, _) = cli.recv_multipart(1000)
@@ -614,7 +587,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-1: Unicode complete_request failed: " ++ cmp_raw)
         return false
 
-    // GATE-D-1 & GATE-D-6: inspect_request is strictly read-only (never executes inc() or mutates counter!)
     let _sinsp = cli.send_multipart(jup_d1_make_req("sd1", "m_insp", "inspect_request", "{\"code\":\"αβ😀 counter\",\"cursor_pos\":8,\"detail_level\":1}", key))
     jup_d1_step(k, 3)
     let (ok_insp, f_insp, _) = cli.recv_multipart(1000)
@@ -626,7 +598,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
     print("PASS GATE-D-1: read-only complete/inspect/is_complete with Unicode code-point cursors verified")
 
-    // GATE-D-7: %type inc() inspects type WITHOUT incrementing counter; %time inc() runs ONCE!
     let _styp = cli.send_multipart(jup_d1_make_req("sd1", "m_typ", "execute_request", "{\"code\":\"%type inc()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     jup_d1_step(k, 3)
     let (ok_typ, f_typ, _) = cli.recv_multipart(1000)
@@ -653,14 +624,12 @@ fn jupyter_gate_d1_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL GATE-D-7: checked %type comparison={comparison} {cmp_err}, invalid call={typed_call}, missing name={typed_missing}")
         return false
-    // Verify counter is STILL 10 after %type inc()!
     let (found_after_type, plain_after_type, _) = jupyter_inspect(k.engine, "counter", 3, 0)
     if not found_after_type or not plain_after_type.contains("counter: i64 = 10"):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-7: %type inc() mutated counter: " ++ plain_after_type)
         return false
 
-    // Now %time inc() executes ONCE -> counter becomes 11
     let _stim = cli.send_multipart(jup_d1_make_req("sd1", "m_tim", "execute_request", "{\"code\":\"%time inc()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     jup_d1_step(k, 4)
     let (ok_tim, f_tim, _) = cli.recv_multipart(1000)
@@ -676,7 +645,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: %time inc() did not increment counter exactly once: " ++ plain_after_time)
         return false
 
-    // DSP-002. Count signed results through the matching idle notification.
     let cases = [
         ("20 + 22\n// trailing comment", "42"),
         ("21 + 21\nfn unused() -> i64:\n    99", ""),
@@ -719,8 +687,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
             with_eprint(f"FAIL DSP-002: {id} idle={idle} results={results} data={actual} " ++ jzmtp_str_from_bytes(reply.content_raw))
             return false
 
-    // The deadline covers execution, excluding compilation. A fast
-    // calculation before and after both forms of long call must finish.
     let clock = jupyter_parse_limits(["execution-ms=20"])
     jupyter_kernel_set_limits(k, clock.1)
     let spin = "fn spin_for_limit() -> i64:\n    var t: i64 = 0\n    while t < 100000000:\n        t += 1\n    t\nspin_for_limit()"
@@ -740,8 +706,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
             return false
     jupyter_kernel_set_limits(k, def_lim)
 
-    // RUN-010: count the notice in the budget whenever it fits.
-    // Exercise partial UTF-8 tails and the shared stdout/stderr ceiling.
     for bound in 1..90:
         var trial = jupyter_default_limits()
         trial.output_bytes = bound
@@ -799,8 +763,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
             jupyter_kernel_close(k)
             with_eprint(f"FAIL RUN-010: {option} published {published.len()} bytes, idle={ended}: " ++ jzmtp_str_from_bytes(reply.content_raw))
             return false
-        // The cell result and both expression replies coexist before
-        // publication. Individually they fit. Together they require 61.
         let thirty = jup_json_quote("\"012345678901234567890123456789\"")
         let pair = "{\"code\":\"1\",\"user_expressions\":{\"a\":" ++ thirty ++ ",\"b\":" ++ thirty ++ "}}"
         cli.send_multipart(jup_d1_make_req("sd1", option ++ "-expr", "execute_request", pair, key))
@@ -814,7 +776,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
     print("PASS RUN-010: each execution shares its output and queue limits across expression replies")
     jupyter_kernel_set_limits(k, def_lim)
 
-    // GATE-D-7: nested project nearest-manifest %deps targets inner/with.toml (not outer/with.toml)
     let (eng_d, dok_d, dplain_d, _, _) = jupyter_exec_command(k.engine, jupyter_parse_command("%deps"))
     k.engine = eng_d
     if not dok_d or not dplain_d.contains("inner-proj") or dplain_d.contains("outer-proj"):
@@ -822,8 +783,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: nested project did not target nearest manifest: " ++ dplain_d)
         return false
 
-    // The package tool receives the parsed words and the resolved working
-    // directory, even when that directory is not the kernel's current one.
     let quoted = jupyter_parse_command("%get 'two words' \"a\\\"b\" step\\ three 'α β' café")
     assert(quoted.ok and session_package_argv("with", "get", quoted.args) == "with\0get\0two words\0a\"b\0step three\0α β\0café\0")
     for invalid in ["%get a\0b", "%remove c.one\0c.two", "%get a\nb", "%get a\\"]:
@@ -847,8 +806,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
     k.engine = again
     assert(not twice and problem == "PackageError")
     assert(runtime_read_file(selected) == after and runtime_read_file(outer_dir ++ "/with.toml") == before)
-    // The remaining declaration still requires real metadata at compile
-    // time. Its removal must also take effect in this same kernel.
     let before_rejection = k.engine.revision
     let (rejected, unavailable) = session_engine_submit(k.engine, "let needs_package = 42", false)
     k.engine = rejected
@@ -862,7 +819,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
     assert(usable.ok, usable.error_message)
     print("PASS RUN-004/SEM-003: quoted argv and dependency removal in the nearest project only")
 
-    // GATE-D-7: no-project %get returns with init diagnostic, zero writes, zero fetches
     k.engine.project_root = noproj_dir
     let (eng_np, np_ok, _, np_ekind, np_emsg) = jupyter_exec_command(k.engine, jupyter_parse_command("%get sqlite3"))
     k.engine = eng_np
@@ -872,8 +828,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-7: no-project %get failed: " ++ np_emsg)
         return false
 
-    // GATE-D-6. Inspection must never enter a user formatter. Prove it
-    // with an independent file, including the explicit display path.
     let log_path = base_dir ++ "/render.log"
     if runtime_write_file(log_path, "") != 0:
         let _d = jupyter_kernel_close(k)
@@ -902,8 +856,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
     jup_gate_invalid_display(k, cli, sub_io, key)
     jup_gate_typed_presentations(k, cli, sub_io, key)
 
-    // GATE-D-2. Keep the explicit call and also panic inside an implicit
-    // result renderer selected by Sema.
     let _span = cli.send_multipart(jup_d1_make_req("sd1", "m_pan", "execute_request", "{\"code\":\"fn bad_present():\\n    panic(\\\"renderer exploded\\\")\\nbad_present()\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key))
     jup_d1_step(k, 4)
     let (ok_pan, f_pan, _) = cli.recv_multipart(1000)
@@ -925,15 +877,12 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-2: implicit Present panic: " ++ show_raw)
         return false
 
-    // Kernel remains healthy after renderer panic (counter still 11!)
     let (found_post_pan, plain_post_pan, _) = jupyter_inspect(k.engine, "counter", 3, 0)
     if not found_post_pan or not plain_post_pan.contains("counter: i64 = 11"):
         let _d = jupyter_kernel_close(k)
         with_eprint("FAIL GATE-D-2: kernel state corrupted after renderer panic")
         return false
 
-    // A candidate larger than the remaining budget must fail before it
-    // can mutate the session. The very next cell can use the old code.
     let used = k.engine.orc.jit_bytes_resident
     let before_limit = k.engine.revision
     let versions = k.engine.orc.units.len()
@@ -964,7 +913,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
         jupyter_kernel_close(k)
         return false
 
-    // ENTRY-09: offline locked package and path containing spaces with direct, quoted and broken arguments
     let space_dir = base_dir ++ "/space dir/pkg proj"
     let _mks = runtime_mkdir_p(space_dir)
     let space_toml = space_dir ++ "/with.toml"
@@ -990,7 +938,6 @@ fn jupyter_gate_d1_cli_main() -> bool:
     k.engine.project_root = saved_root
     print("PASS ENTRY-09: offline locked package and space-containing path verified across direct, quoted and broken arguments")
 
-    // ENTRY-03: second frontend inspects published snapshot without seeing unpublished candidate state
     var (cli2, e_c2) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d1-peer-2"), jzmtp_default_limits(), 2000)
     jupyter_kernel_accept_channel(k, "shell")
     if e_c2.len() == 0: e_c2 = cli2.finish_handshake(2000)

@@ -23,12 +23,7 @@ use rt.rt_core
 use std.collections.Minted
 
 
-// ── Collect trait info ────────────────────────────────────────────
-
 impl Codegen:
-    // The key a trait's tables (trait_map, vtables) use: Sema's identity
-    // symbol for it, its name unless that name is declared in more than
-    // one file (#2520).
     fn cg_trait_key_for_decl(trait_node: i32):
         let ti = sema.trait_idx_for_decl_node(trait_node)
         if ti < 0: pool.get_data0(trait_node as NodeId) else: sema_sym_to_codegen_sym(sema.trait_identity_symbol(ti))
@@ -55,10 +50,6 @@ impl Codegen:
             trait_tp_flat_syms.push(pool.get_extra(tp_pos))
             let bc = pool.get_extra(tp_pos + 1)
             tp_pos = tp_pos + 2 + bc
-        // Method records are TRAIT_METHOD_STRIDE wide; read them through the
-        // canonical AstPool accessors. A hand-rolled walk here silently drifted
-        // when the record gained parser-owned source spans (6 → 8 slots),
-        // corrupting every method after the first.
         let method_count = pool.trait_method_count(trait_node as NodeId)
 
         let method_start = trait_method_names.len()
@@ -76,16 +67,11 @@ impl Codegen:
             trait_method_names.push(method_sym)
             trait_method_flags.push(method_flags)
             trait_method_param_starts.push(method_param_start)
-            // Trait signatures may mention Self, associated types, or the trait's
-            // own type parameters. Those only become concrete in an impl-specific
-            // context, so collecting trait metadata must not try to lower them.
             trait_method_ret_types.push(0)
             trait_method_ret_nodes.push(method_ret_node)
             trait_method_param_counts.push(method_param_count)
             trait_method_default_bodies.push(method_default_body)
             vtable_fields.push(ptr_ty)
-        // #1847: the last slot drops the concrete value in place
-        // (dyn_drop_slot) — what a `Box[dyn Trait]` runs before it frees.
         vtable_fields.push(ptr_ty)
 
         let vtable_ty = wl_struct_type(context, list_data_i64(vtable_fields), method_count + 1, 0)
@@ -111,10 +97,6 @@ impl Codegen:
         audit_trait_method_field(trait_name, trait_idx, method_idx, "return-node", trait_method_ret_nodes[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_RETURN_TYPE))
         audit_trait_method_field(trait_name, trait_idx, method_idx, "default-body", trait_method_default_bodies[row], pool.trait_method_field(nid, method_idx, TRAIT_METHOD_DEFAULT_BODY))
 
-    // Prove that codegen's denormalized trait metadata is an exact projection of
-    // the canonical AST records. This permanently catches record-stride drift:
-    // table lengths can stay parallel while every method after the first points
-    // at the wrong AST fields.
     mut fn audit_trait_table_contracts():
         if analysis_enabled == 0:
             return
@@ -180,7 +162,6 @@ impl Codegen:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: vtable type is not an LLVM struct")
             else:
                 vtable_slots = wl_count_struct_elem_types(vtable_ty)
-                // One slot per method, then the drop slot (#1847).
                 if vtable_slots != ast_method_count + 1:
                     analysis_fail(f"trait table {trait_name} index={trait_idx}: vtable-slots={vtable_slots} AST methods={ast_method_count} (+1 drop slot)")
             let row_range_valid = collected_start >= 0 and collected_count >= 0 and collected_start + collected_count <= method_count
@@ -217,12 +198,6 @@ impl Codegen:
             had_error = 1
         0
 
-    // report_errors=false makes the skippable cases (a method whose signature
-    // mentions Self, or an unresolvable type) return 0 WITHOUT setting had_error
-    // or printing — so a vtable-build caller can fall back to the real method's
-    // by-value type for a non-dispatchable slot (e.g. `Ord.cmp`) instead of
-    // failing the whole compilation. The real dispatch site passes true, where a
-    // Self-mentioning method IS a genuine "can't dynamically dispatch this" error.
     mut fn dyn_trait_method_fn_type(trait_sym: i32, method_sym: i32) -> i64:
         dyn_trait_method_fn_type_reporting(trait_sym, method_sym, true)
 
@@ -246,7 +221,6 @@ impl Codegen:
             let p_type_node = pool.fn_param_type(param_start, pi)
             if sema.type_node_mentions_self(p_type_node):
                 return dyn_trait_method_fail(report_errors, "error: cannot lower dyn trait method '" ++ intern.resolve(method_sym as Symbol) ++ "' because a non-receiver parameter mentions Self")
-            // #2043: Sema's type for the declared parameter, as for the return.
             let p_fact = sema_type_to_llvm(sema.resolve_type_expr_frozen(p_type_node) as i32)
             let p_ty = verify_ast_type(MODE_SITE_DECL_TYPE_NODE, p_fact, p_type_node, trait_sym, pi)
             if p_ty == 0:
@@ -282,7 +256,6 @@ impl Codegen:
         let impl_extra = pool.get_data1(impl_node as NodeId)
         if impl_extra < 0 or impl_extra >= pool.extra_len():
             return 0
-        // Skip past associated type entries: [assoc_count, [name, type]*, method_count]
         let assoc_count = pool.get_extra(impl_extra)
         let method_count = pool.get_extra(impl_extra + 1 + assoc_count * 2)
         if method_count <= 0 or slot >= method_count:
@@ -328,29 +301,10 @@ impl Codegen:
         if orig_param_count <= 0:
             return method_fn
         let is_async_method = impl_fn_sym != 0 and async_fn_ret_types.get(impl_fn_sym).is_some()
-        // dyn_trait_method_fn_type applies the native win64 ABI: an aggregate
-        // return >8B (an async Task {i32,ptr}, or a fat Option like
-        // `Option[&dyn Error]` = {i32,{ptr,ptr}}) becomes a leading sret
-        // parameter and a void return. The wrapper IS the vtable slot, so its
-        // signature must match dyn_ft — carry the sret slot, place self/args
-        // after it, and write the produced value through it instead of
-        // returning by value. Detect it structurally (void return + one extra
-        // leading param vs the real method) so it fires for sync aggregate
-        // returns too, not only async. On SysV a 16B/24B aggregate returns in
-        // registers (no sret), so the non-sret path below stays byte-identical.
         let dyn_ret_ty = wl_get_return_type(dyn_ft)
         let dyn_param_count = wl_count_param_types(dyn_ft)
         let has_sret = dyn_ret_ty == wl_void_type(context) and dyn_param_count == orig_param_count + 1
         let base = (has_sret) as i32
-        // For the sret and async paths dyn_ft is authoritative (win64 aggregate
-        // sret lowering / the reconstructed Task type). For a plain sync by-value
-        // return the IMPL fn's actual monomorphized return is authoritative:
-        // dyn_trait_method_fn_type resolves the trait method's DECLARED return,
-        // which for a generic return (e.g. `Scoped[T].with_enter -> T`) is the
-        // unsubstituted parameter and can lower to the wrong width (i32 vs the
-        // impl's i64). The wrapper body returns method_ft's value, so declaring
-        // the wrapper with method_ft's return keeps producer and body consistent
-        // and reproduces the pre-sret-fix behavior for this case.
         let ret_ty = if has_sret or is_async_method: dyn_ret_ty else: wl_get_return_type(method_ft)
         let wrapper_param_types: List[i64] = []
         if has_sret:
@@ -427,11 +381,6 @@ impl Codegen:
         wrapper_fn
 
     mut fn generate_default_trait_method_for_impl_ext(impl_type_sym: i32, method_idx: isize, trait_sym: i32, impl_node: i32):
-        // Set up trait type param bindings before generating the method.
-        // #691: scope the extra bindings by remembering lengths and popping
-        // back — never by moving the vec headers out and back (the moved-out
-        // field cannot be pushed, and pre-flip the bit-copied header aliased
-        // the live buffer across a possible realloc).
         let saved_list_len = type_binding_syms.len()
         let saved_len = type_bindings_len
         let body_node = trait_method_default_bodies[method_idx]
@@ -443,7 +392,6 @@ impl Codegen:
             if tp_count_opt.is_some():
                 let tp_count: i32 = tp_count_opt.unwrap()
                 let tp_start = trait_tp_starts.get(trait_sym).unwrap()
-                // Try to bind from explicit trait type args (impl Trait[i32] for Type)
                 let tta_idx = pool.find_impl_trait_type_args(impl_node as NodeId)
                 if tta_idx >= 0:
                     let arg_start: i32 = pool.state.impl_trait_type_args[(tta_idx + 1)]
@@ -451,8 +399,6 @@ impl Codegen:
                     var ti = 0
                     while ti < tp_count and ti < arg_count:
                         let tp_sym: i32 = trait_tp_flat_syms[(tp_start + ti)]
-                        // #2043: the argument's type as Sema bound it for the
-                        // impl's default methods.
                         let arg_tid = sema.impl_trait_arg_type_ids.get(pool.get_extra(arg_start + ti)) ?? 0
                         let arg_ty = sema_type_to_llvm(arg_tid)
                         if arg_ty != 0:
@@ -476,7 +422,6 @@ impl Codegen:
         let trait_body_node: i32 = trait_method_default_bodies[method_idx]
         if trait_body_node == 0:
             return
-        // This impl's own copy of the body, the one Sema checked for it.
         let body_node = pool.impl_default_body(impl_node, trait_body_node)
 
         let method_sym = trait_method_names[method_idx]
@@ -521,11 +466,6 @@ impl Codegen:
         apply_c_abi_byval_attrs(function, byval_types, param_count, param_offset)
         if function == 0 or wl_get_value_kind(function) != wl_function_value_kind():
             return
-        // A module object keeps a default method instantiated for an impl
-        // private, as it keeps every specialization
-        // (Codegen.ensure_concrete_mir_function): the importer instantiates
-        // its own, and a prelude impl's `Error.source` defined bare and
-        // external by every object would never link twice (D38 batch C3).
         if module_object_mode != 0:
             if unit_total > 1:
                 wl_set_value_name(function, bundle_unit_private_name(mangled))
@@ -534,9 +474,6 @@ impl Codegen:
         fn_values.insert(fn_sym, function)
         fn_fn_types.insert(fn_sym, fn_ty)
         bind_fn_abi(fn_sym, abi_index, function)
-        // #3343: its body is the module's, so the unit plan gives it to one
-        // unit like any function; the others declare it. (Outside the plan
-        // every unit emitted it and all but unit 0 deleted theirs.)
         if not unit_owns(fn_sym): return
 
         let saved = enter_synthesized_fn_state(function, fn_sym, final_ret_ty, impl_type_sym)
@@ -557,21 +494,15 @@ impl Codegen:
             if pi == 0 and arg.reference:
                 record_local_pointee_struct(p_name, impl_type_sym)
 
-        // #3343: the body is the module's, lowered and checked with every
-        // other function (lower_default_trait_method_bodies).
         let dtm_body_idx = mir_find_body_idx(fn_sym)
         if dtm_body_idx < 0: sema_phase_bug("BUG: default method " ++ mangled ++ " has no MIR body")
         let dtm_body = mir_body_at(dtm_body_idx)
 
-        // Set up return alloca (MIR local 0). Void returns keep the dead i32
-        // slot the normal MIR emitter uses — alloca of void is invalid LLVM and
-        // traps inside DataLayout::getTypeSizeInBits.
         let dtm_ret_store_ty = if final_ret_ty != wl_void_type(context): final_ret_ty else: wl_i32_type(context)
         let dtm_ret_alloca = create_entry_alloca(dtm_ret_store_ty)
         mir_local_ptrs.insert(0, dtm_ret_alloca)
         mir_local_types.insert(0, dtm_ret_store_ty)
 
-        // Map param MIR locals to existing LLVM allocas
         for dtm_mi in 0..param_count:
             let dtm_m_name = pool.fn_param_name(param_start, dtm_mi)
             let dtm_m_local_id = dtm_mi + 1
@@ -586,9 +517,6 @@ impl Codegen:
 
         mir_scan_memory_locals(dtm_body)
         emit_mir_body_blocks(function, dtm_body, mangled, body_node)
-        // Synthesized bodies must pass the same cleanup + verification as
-        // every other function — an invalid synthesized default method
-        // previously shipped silently and crashed at runtime (spec_ss11_6).
         run_mir_cleanup_passes(function, mangled)
         saved.restore_into(self)
 
@@ -607,8 +535,6 @@ impl Codegen:
             let method_idx = method_start + mi
             if (trait_method_flags[method_idx] / FnFlags.GEN) % 2 == 1: continue
             let method_sym = codegen_sema_sym_for(trait_method_names[method_idx])
-            // A generic override may not have an LLVM function yet. Its
-            // declaration still overrides the default, just as in Sema.
             if sema.impl_decl_has_method(impl_node, method_sym): continue
             generate_default_trait_method_for_impl_ext(impl_type_sym, method_idx, trait_sym, impl_node)
 
@@ -626,12 +552,6 @@ impl Codegen:
         (param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0) as i32
 
     mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, fv: i64, ft: i64) -> i64:
-        // D6: the vtable slot type is dyn_trait_method_fn_type — the SAME
-        // descriptor the call site (mir_emit_dyn_trait_call) reads. The
-        // wrapper must be declared with it so producer and consumer agree,
-        // including the win64 sret lowering of an aggregate (>8B) return.
-        // Non-dispatchable slots (signature mentions Self, e.g. `Ord.cmp`)
-        // fall back to the real method's by-value type.
         var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
         if dyn_ft == 0:
             dyn_ft = ft
@@ -665,8 +585,6 @@ impl Codegen:
         for mi in 0..method_count:
             let trait_method_idx = method_start + mi
             let method_sym: i32 = trait_method_names[trait_method_idx]
-            // The impl's method is the one Sema registered for this impl's
-            // owner key (#1457), by name only where the registry has no row.
             let registered = sema.lookup_method_fn(sema.impl_owner_key_symbol(impl_node), codegen_sema_sym_for(method_sym))
             var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(impl_node, intern.resolve(method_sym as Symbol)))
             var fv = fn_values.get(impl_fn_sym)
@@ -678,9 +596,6 @@ impl Codegen:
                     fv = fn_values.get(impl_fn_sym)
                     ft = fn_fn_types.get(impl_fn_sym)
             if fv.is_some() and ft.is_some():
-                // Materialize fv/ft to plain values before the mut call below —
-                // they are Option views into self and cannot stay live across
-                // self.dyn_trait_method_fn_type.
                 let fv_val = fv.unwrap() as i64
                 let ft_val = ft.unwrap() as i64
                 entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val))
@@ -756,12 +671,6 @@ impl Codegen:
         entries.push(dyn_drop_slot(impl_type_sym, 0))
         finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
-    // Vtable for a dyn-erased generic inst (blanket impls like
-    // `impl[E: Error] Error for ContextError[E]`): resolve each trait method
-    // through Sema's dyn_impl specialization rows (recorded when the
-    // ref-to-dyn coercion was accepted) instead of the Type__Arg.method
-    // monomorph naming, force-generating the MIR specialization if nothing
-    // referenced it yet. Falls back to the old-style monomorph per method.
     mut fn ensure_generic_inst_trait_vtable(concrete_sema_ty: i32, impl_type_sym: i32, trait_sym: i32):
         if lookup_trait_vtable_global(impl_type_sym, trait_sym) != 0:
             return
@@ -808,11 +717,6 @@ impl Codegen:
         entries.push(dyn_drop_slot(impl_type_sym, concrete_sema_ty))
         finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
-    // #1847: the vtable's drop slot for the concrete type behind a `dyn`: a
-    // `void(ptr)` that drops the value in place, null for a type with no
-    // drop. The concrete type is the impl's (`concrete_sema_ty` when the
-    // caller knows the generic instance). Its body is emitted once every
-    // Drop fn is known (define_dyn_drop_thunks): vtables are built first.
     mut fn dyn_drop_slot(impl_type_sym: i32, concrete_sema_ty: i32) -> i64:
         let null_slot = wl_const_null(wl_ptr_type(context))
         var sema_ty = concrete_sema_ty
@@ -840,8 +744,6 @@ impl Codegen:
         dyn_drop_thunk_types.push(sema_ty)
         thunk
 
-    // The bodies of the drop slots (dyn_drop_slot): the concrete type's drop
-    // glue, run on the value the fat pointer's data word addresses.
     mut fn define_dyn_drop_thunks():
         var ti = 0
         while ti < dyn_drop_thunks.len():
@@ -893,10 +795,6 @@ impl Codegen:
             if pool.kind(decl) == NodeKind.NK_IMPL_DECL:
                 generate_trait_vtable_for_impl(decl)
 
-// A constant-int evaluation. `ok` is the verdict — never a sentinel value:
-// the old sentinel, -9223372036854775807, is the intermediate of C's
-// `(-0x7fffffffffffffff - 1)` LONG_MIN idiom, so every such global folded to
-// "failure" and was silently dropped from the object.
 type ConstIntEval { ok: bool, value: i64 }
 
 fn const_int_ok(value: i64) -> ConstIntEval: ConstIntEval { ok: true, value }
@@ -929,16 +827,6 @@ impl Codegen:
     mut fn sync_decl_context(decl_index: i32):
         current_decl_index = decl_index
         current_decl_source_file = decl_source_path(decl_index)
-        // Frozen name resolution (resolve_type_expr_frozen and friends) judges
-        // module visibility from sema.current_module_path. Point it at the
-        // DECLARING module, not the compilation root: a tool root does not
-        // share src/'s internal-implementation boundary, so a non-pub distinct
-        // alias like Mir.BlockId in MirLower's structs resolved for the
-        // compiler root but not for tool-mode roots (#705). Same save/set
-        // pattern as ComptimeEval.eval_decl and MirLower's module switch.
-        // #747 instance G: sema retains its own copy — a plain field read here
-        // is a move under the flip, and the reset-on-move blank made every decl
-        // look like the root module (whole-program --emit-obj objects).
         if current_decl_source_file.len() > 0:
             sema.current_module_path = with_str_clone_ref(current_decl_source_file)
 
@@ -972,9 +860,6 @@ impl Codegen:
                     return export_name
         module_link_name_for_path(decl_source_path(decl_index), name)
 
-    // A module-object build defines the root's symbols and declares every
-    // imported module's — except, in a bundle build, the corpus modules this
-    // object owns (D38 batch C3, Codegen.decl_path_is_bundle_owned).
     fn tree_bundle_carries_current_decl() -> bool:
         bundle_corpus_is_tree(bundle_corpus) and decl_path_is_bundle_carried(current_decl_source_file)
 
@@ -992,10 +877,6 @@ impl Codegen:
             return false
         path != source_file
 
-    // The function form: a bundle build defines the FUNCTIONS of a
-    // non-corpus module it reaches as carried internal copies
-    // (Codegen.decl_path_is_bundle_carried); its globals stay declared-only
-    // through path_is_imported_module_symbol.
     fn path_is_imported_module_fn(path: &str) -> bool:
         path_is_imported_module_symbol(path) and not decl_path_is_bundle_carried(path)
 
@@ -1061,24 +942,12 @@ impl Codegen:
         fields.push(wl_const_null(wl_ptr_type(context)))
         fields.push(wl_const_int(i64_ty, 0, 0))
         fields.push(wl_const_int(i64_ty, 0, 0))
-        // List.new() is { null, 0, 0, 0 }: word 3 is `start` (D115
-        // Amendment 1 step 2), not the element size it once held.
         fields.push(wl_const_int(i64_ty, 0, 0))
         let init = wl_const_named_struct(list_llvm, list_data_i64(fields), 4)
 
         record_module_binding_global(name_sym, list_llvm, init, is_mut)
         true
 
-    // §4.3c (D119): a global List literal whose elements are constants of a
-    // Copy type with no drop (the fills and tables the migrator writes for C's
-    // file-scope arrays) is static data: the elements in a global beside the
-    // binding (`<name>.elems`, read-only when the binding is), and the header
-    // the constant `{ptr elems, len, cap 0, start 0}` — capacity 0, as a frame
-    // literal's, so the header owns no buffer and a growth copies out rather
-    // than frees. `&raw const table[0]` in another global's initializer folds
-    // to the elements (module_list_elems). Before, every such table was
-    // rebuilt by an init function at startup, on the heap, and the pointer
-    // folded to the header.
     mut fn eval_const_array_elements(extra_start: i32, count: i32, elem_tid: i32, elem_llvm: i64) -> i64:
         let elems = []
         var all_match = true
@@ -1121,9 +990,6 @@ impl Codegen:
         wl_set_initializer(elems_gv, data)
         if data_ty != wl_array_type(elem_llvm, count):
             apply_min_type_alignment(elems_gv, elem_llvm)
-        // §9.1c: a stable binding's elements may still be written in place,
-        // so the elements are writable static data even when the binding
-        // cannot be rebound (is_mut == 0) — never an LLVM constant.
         wl_set_linkage(elems_gv, wl_private_linkage())
         module_list_elems.insert(name_sym, elems_gv)
         let i64_ty = wl_i64_type(context)
@@ -1133,10 +999,6 @@ impl Codegen:
         true
 
     fn finalize_module_binding_global(gv: i64, is_mut: i32):
-        // §9.1c: stable (is_mut == 0) forbids rebinding, not interior
-        // mutation — field and index writes and `mut self` calls still
-        // land here, so a binding's storage is never an LLVM constant.
-        // Stability only buys internal linkage outside an object build.
         if module_object_mode != 0:
             wl_set_linkage(gv, 0)
             return
@@ -1147,9 +1009,6 @@ impl Codegen:
 
     fn module_binding_link_name(name_sym: i32) -> str:
         let name = intern.resolve(name_sym as Symbol)
-        // Each c_import owns its constants (§18.2, displace_colliding_globals).
-        // FnAbi strips $in$ from module-qualified names. Qualify the owner
-        // first so a local declaration and two headers keep distinct storage.
         if current_decl_index >= 0 and current_decl_index < sema.decl_is_c_import.len():
             let origin = sema.decl_is_c_import[current_decl_index]
             if origin != 0 and path_uses_module_link_names(current_decl_source_file):
@@ -1164,8 +1023,6 @@ impl Codegen:
                 existing
             else:
                 wl_add_global(llmod, global_ty, name_str)
-        // Not an LLVM constant even for a stable binding (§9.1c: its owner
-        // module may mutate it in place; see finalize_module_binding_global).
         wl_set_linkage(gv, 0)
         module_constants.insert(name_sym, gv)
         gv
@@ -1187,12 +1044,6 @@ impl Codegen:
         gv
 
     mut fn record_module_binding_global(name_sym: i32, global_ty: i64, init: i64, is_mut: i32) -> i64:
-        // #3351: a tree bundle carries a private copy of a global of a
-        // module it carries (std.crypto.sha256's round constants, std.tls's
-        // trace memo), as it carries that module's functions, which are the
-        // only code that reads the copy: nothing at its importer's link
-        // defines the module-named symbol. The importer's own copy of that
-        // module, functions and state, is separate.
         if tree_bundle_carries_current_decl():
             let carried = define_module_binding_global(name_sym, global_ty, init, is_mut)
             wl_set_linkage(carried, wl_internal_linkage())
@@ -1202,10 +1053,6 @@ impl Codegen:
         define_module_binding_global(name_sym, global_ty, init, is_mut)
 
     mut fn register_module_global_drop(name_sym: i32, tid: i32):
-        // #777: the exit wrapper drops droppable module globals. Only
-        // writable storage registers — a storage-const global can never own
-        // heap data, and its read-only page would fault on the drop's
-        // zeroing write. Callers enforce the writability condition.
         if tid == 0 or sema.type_needs_drop_frozen(tid) == 0: return
         for i in 0..module_drop_global_syms.len():
             if module_drop_global_syms[i] == name_sym: return
@@ -1213,21 +1060,14 @@ impl Codegen:
         module_drop_global_tids.push(tid)
 
     mut fn record_runtime_init_storage_global(name_sym: i32, global_ty: i64) -> i64:
-        // Runtime-initialized module constants are still language-level `const`
-        // bindings, but their backing storage must remain writable until the
-        // wrapper main populates them via __with_init_const_* helpers.
         record_module_binding_global(name_sym, global_ty, build_default_value(global_ty), 1)
 
     mut fn queue_module_runtime_init(name_sym: i32, value_node: i32, result_tid: i32, is_mut: i32) -> bool:
         let global_ty = sema_type_to_llvm(result_tid)
         if global_ty == 0:
             return false
-        // A `Unit` binding has no storage (a void global traps in LLVM): its
-        // initializer still runs before main, for its effects.
         if global_ty != wl_void_type(context):
             record_runtime_init_storage_global(name_sym, global_ty)
-            // Runtime-init storage is writable even for `let` bindings, so its
-            // heap-owning value registers for the exit drop regardless of mut.
             register_module_global_drop(name_sym, result_tid)
         if current_decl_is_imported_module_symbol() and not tree_bundle_carries_current_decl():
             return true
@@ -1318,11 +1158,6 @@ impl SavedSynthFnState:
             wl_position_at_end(cg.builder, bb)
 
 impl Codegen:
-    // Save per-function + MIR emitter state, install clean containers, and
-    // position the builder at a fresh `entry` block for a synthesized body
-    // (default trait methods, runtime global initializers).
-    // #2049: a synthesized body's locals and sret identity are its own; leaving
-    // the previously-emitted function's maps or name sym in place corrupts both.
     mut fn enter_synthesized_fn_state(function: i64, fn_name_sym: i32, ret_ty: i64, owner_sym: i32) -> SavedSynthFnState:
         let saved = SavedSynthFnState {
             fn_val: current_function,
@@ -1412,7 +1247,6 @@ impl Codegen:
             wl_build_br(builder, mir_bb_values[0])
         else:
             mir_emit_failed("a body with no block", label, node, 0)
-        // A failure is a reported BUG (#2006), never a `ret 0` / `ret null`.
         for bb in mir_emit_order(mir_body):
             if bb < 0 or bb >= mir_bb_values.len():
                 continue
@@ -1434,14 +1268,8 @@ impl Codegen:
         let function = wl_add_function(llmod, init_name, ft)
         wl_set_linkage(function, wl_internal_linkage())
         let init_sym = intern.intern(init_name) as i32
-        // This function is declared with a direct value return (no sret param),
-        // so its return-lowering must read its own (absent) sret status, not the
-        // stale predecessor's.
         let saved = enter_synthesized_fn_state(function, init_sym, ret_ty, 0)
 
-        // An initializer that creates closures was lowered with the module,
-        // its closures beside it (MirModule.global_init_body_syms); any other
-        // is lowered here.
         let init_builder = MirBuilder.init(sema, pool, intern, init_sym)
         let module_body_sym = mir_global_init_body_sym(value_node)
         if module_body_sym != 0:
@@ -1454,25 +1282,15 @@ impl Codegen:
         saved.restore_into(self)
         function
 
-    // The blocks of a runtime initializer function, from its MIR body: the
-    // module's (an initializer with closures) or the one lowered here.
     mut fn emit_runtime_init_blocks(function: i64, ret_ty: i64, init_body: &MirBody, name_sym: i32, value_node: i32):
-        // Codegen-synthesized bodies never reach `--dump-mir` (that dumps the
-        // Sema-lowered module). WITH_DUMP_INIT_MIR exposes them; #719 was
-        // invisible without it.
         if with_getenv_str("WITH_DUMP_INIT_MIR").len() > 0:
             with_eprint(dump_mir_body(init_body, intern, sema))
-        // #719 class: a synthesized body that reads a killed local computes from
-        // zeroed storage. Report it here rather than emitting silently broken code.
         let uak = validate_use_after_kill(init_body, intern)
         if uak.len() > 0:
-            // #2006: an error line with the build still green is a silent
-            // fallback; the unit must not link.
             with_eprint("error: BUG: const initializer MIR is invalid: " ++ uak)
             had_error = 1
         mir_scan_memory_locals(init_body)
 
-        // Void results keep the dead i32 slot — alloca of void traps in LLVM.
         let init_ret_store_ty = if ret_ty != wl_void_type(context): ret_ty else: wl_i32_type(context)
         let ret_alloca = create_entry_alloca(init_ret_store_ty)
         mir_local_ptrs.insert(0, ret_alloca)
@@ -1481,8 +1299,6 @@ impl Codegen:
         emit_mir_body_blocks(function, init_body, f"initializer of {intern.resolve(name_sym as Symbol)}", value_node)
 
     mut fn emit_module_runtime_init_helpers():
-        // §9.1c (D175): the wrapper runs the initializers in Sema's
-        // dependency order, each after every global it may read.
         let ranks: List[isize] = []
         for i in 0..module_runtime_init_nodes.len():
             let rank = sema.global_init_rank.get(module_runtime_init_nodes[i])
@@ -1507,8 +1323,6 @@ impl Codegen:
             let stored = module_constants.get(name_sym)
             let global_val: i64 = if stored.is_some(): stored.unwrap() as i64 else: 0
             let init_ty = sema_type_to_llvm(result_tid)
-            // A `Unit` binding has no storage (a void global traps in LLVM):
-            // its initializer runs for its effects and nothing is stored.
             let unit_binding = init_ty != 0 and init_ty == wl_void_type(context)
             if global_val == 0 and not unit_binding:
                 with_eprint("error: missing global storage for runtime-initialized module constant '" ++ intern.resolve(name_sym as Symbol) ++ "'")
@@ -1545,8 +1359,6 @@ impl Codegen:
     mut fn exact_int_const_llvm(node: i32, sema_tid: i32) -> i64:
         if node == 0 or sema_tid == 0:
             return 0
-        // §4.5: a constant of a distinct type has the underlying type's
-        // representation (`fn none() -> Id: 0`, #2567).
         let resolved = sema.resolve_alias(sema.distinct_underlying(sema_tid) as TypeId)
         let tk = sema.get_type_kind(resolved)
         if tk != TypeKind.TY_INT and tk != TypeKind.TY_BOOL:
@@ -1604,9 +1416,6 @@ impl Codegen:
             wl_set_linkage(bytes_global, wl_private_linkage())
         coerce_const_value_to_type(bytes_global, ptr_ty)
 
-    // The constant of an `Option` over a pointer-like payload (D102):
-    // `None`/`null` is the null pointer; `Some(p)` (or bare `p`, D103) is
-    // `p` folded as the payload's pointer constant. 0 otherwise.
     mut fn try_eval_const_option_pointer_llvm(node: i32, option_tid: i32) -> i64:
         let cur = self.unwrap_const_expr_node(node)
         if cur == 0:
@@ -1642,12 +1451,9 @@ impl Codegen:
         if kind == NodeKind.NK_NULL_LIT:
             return wl_const_null(ptr_ty)
 
-        // #2043: a string constant's value is Sema's (const_string_value).
         let str_value = sema.const_string_value(cur)
         if str_value.is_some():
             return const_c_string_pointer(str_value.unwrap(), ptr_ty)
-        // `c"…".ptr` (a migrated C string constant, `as *const i8` stripped
-        // above) is the same address constant.
         if kind == NodeKind.NK_FIELD_ACCESS and intern.resolve(pool.get_data1(cur as NodeId) as Symbol) == "ptr":
             let base = self.unwrap_const_expr_node(pool.get_data0(cur as NodeId))
             if base != 0 and pool.kind(base as NodeId) == NodeKind.NK_C_STRING_LIT:
@@ -1684,8 +1490,6 @@ impl Codegen:
                     if base != 0 and pool.kind(base as NodeId) == NodeKind.NK_IDENT:
                         let base_sym = pool.get_data0(base as NodeId)
                         ensure_module_constant_generated(base_sym)
-                        // D119: `&raw const table[k]` of a List laid out as
-                        // static data addresses its elements, never its header.
                         let elems = module_list_elems.get(base_sym)
                         let base_gv: i64 = if elems.is_some(): elems.unwrap() as i64 else:
                             let gv = module_constants.get(base_sym)
@@ -1777,10 +1581,6 @@ impl Codegen:
                 if coerced != 0:
                     fields[llvm_idx] = coerced
                     return wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
-                // An arm whose LLVM type differs from the union's max-align
-                // carrier (e.g. `[17 x i8]` inside `{ ptr, [16 x i8] }`) folds
-                // to a packed anonymous constant struct of the union's exact
-                // ABI size: arm bytes at offset 0, trailing zero pad bytes.
                 let union_size = abi_size_of(struct_ty)
                 let arm_size = abi_size_of(wl_type_of(field_val))
                 if arm_size <= 0 or arm_size > union_size:
@@ -1818,7 +1618,6 @@ impl Codegen:
             else:
                 return 0
 
-        // D72: a constant of a struct with the hidden liveness byte is live.
         let live_idx = liveness_byte_indices.get(struct_ty) ?? -1
         if live_idx >= 0 and live_idx < llvm_field_count:
             fields[live_idx] = wl_const_int(wl_i8_type(context), 1, 0)
@@ -1851,12 +1650,6 @@ impl Codegen:
             packed_count = packed_count + 1
         wl_const_struct(context, list_data_i64(packed), packed_count, 1)
 
-    // Folds an integer expression. An arithmetic node's overflow is checked
-    // at the node's own type, Sema's (D65), never at the destination's:
-    // #1773's `let T: [2]i16 = [0, (0 - K)]` with `K: u32` folded `0 - K`
-    // at the element type i16 and read -1 while the same expression in a
-    // body panics at u32 (§4.2.3, §9.1c), and unsuffixed literal
-    // arithmetic has its context's type from Sema (#1820).
     mut fn try_eval_const_int(node: i32) -> ConstIntEval:
         let kind = pool.kind(node as NodeId)
         if kind == NodeKind.NK_INT_LIT:
@@ -1917,8 +1710,6 @@ impl Codegen:
                 if rv < 0 or rv > 63: return const_int_fail()
                 if op == BinaryOp.OP_SHL:
                     return const_int_ok(lv << rv)
-                // An unsigned result shifts logically: SIZE_MAX >> 1 is
-                // 0x7fff…, not the arithmetic shift of the i64 bit pattern.
                 let result_ty = sema_type_of_node(node)
                 if codegen_const_int_is_unsigned(result_ty):
                     return const_int_ok(((lv as u64) >> rv) as i64)
@@ -1927,12 +1718,7 @@ impl Codegen:
             if op == BinaryOp.OP_BIT_OR: return const_int_ok(lv | rv)
             if op == BinaryOp.OP_BIT_XOR: return const_int_ok(lv ^ rv)
             return const_int_fail()
-        // sizeof[T]() / alignof[T]() as module-level constants
         if kind == NodeKind.NK_CALL:
-            // D109: `offsetof[T](field)` is a number of this target's layout,
-            // as in a body (gen_offsetof): Sema named the type and the field.
-            // A table of bytes computed from offsets (BearSSL's T0 bytecode,
-            // `(offsetof(ctx, f) >> 7) | 0x80`) is initialized data.
             let offset_field = sema.offsetof_field_indices.get(node) ?? -1
             let offset_owner = sema.offsetof_owner_types.get(node) ?? 0
             if offset_field >= 0 and offset_owner > 0:
@@ -1959,36 +1745,22 @@ impl Codegen:
                                 return const_int_ok(1)
                             let dl = wl_get_module_data_layout(llmod)
                             return const_int_ok(wl_abi_align_of(dl, type_val))
-            // `XS.len()` of a module constant whose initializer is a literal
-            // sequence is its element count, as data: a migrated C
-            // `sizeof(a) / sizeof(a[0])` in a global initializer (stc's
-            // `nr16: Cc_range16.len()`) is initialized storage, never a
-            // runtime init a bundle object would refuse (#2219).
             let count = const_literal_len(pool, sema, node)
             if count >= 0: return const_int_ok(count)
             return const_int_fail()
         if kind == NodeKind.NK_IDENT:
             let sym = pool.get_data0(node as NodeId)
-            // Linear search for known constant
             for ci in 0..const_int_syms.len():
                 if const_int_syms[ci] == sym:
                     return const_int_ok(const_int_vals[ci])
             return const_int_fail()
-        // `XS[i]` and `P.field` of a module constant's literal: the element
-        // or field written there, folded in turn (`RANGES[0].lo`).
         if kind == NodeKind.NK_INDEX or kind == NodeKind.NK_FIELD_ACCESS:
             let part = self.const_literal_part_node(node)
             if part != 0: return try_eval_const_int(part)
             return const_int_fail()
         const_int_fail()
 
-    // D65: the literal a module-constant expression denotes has one owner
-    // (ConstLiteral).
     fn const_literal_part_node(node: i32) -> i32: const_literal_part_node(pool, sema, node)
-    // #2219: a fold that fails leaves the innermost sub-expression it stopped
-    // at in `const_fold_unfolded_node` (the first failing leaf sets it; the
-    // enclosing levels leave it), so a refusal can name `side()` rather than
-    // the whole literal.
     mut fn try_eval_const_llvm(node: i32, expected_tid: i32) -> i64:
         let out = try_eval_const_llvm_inner(node, expected_tid)
         if out == 0 and node != 0 and const_fold_unfolded_node == 0:
@@ -2024,9 +1796,6 @@ impl Codegen:
         let resolved = sema.resolve_alias(expected_tid as TypeId)
         let tk = sema.get_type_kind(resolved)
 
-        // D101 (#2214): `T.zeroed()` is the zero of its type, as data — a
-        // migrated `static struct P g = {0}` is initialized storage, never
-        // a runtime init (which a bundle object would refuse, #2219).
         if sema.zeroed_call_nodes.contains(cur):
             let zero_ty = sema_type_to_llvm(resolved)
             if zero_ty != 0:
@@ -2052,21 +1821,12 @@ impl Codegen:
         if tk == TypeKind.TY_STRUCT:
             return try_eval_const_struct_llvm(cur, resolved as i32)
 
-        // §4.3d: a constant vector — Sema's splat of a literal, or a
-        // construction from constant lanes.
         if tk == TypeKind.TY_VECTOR:
             return try_eval_const_vector_llvm(cur, resolved as i32)
 
-        // #880: a function-typed field (extern "C" callback slots in migrated C
-        // structs) is physically a pointer and folds the same as TY_PTR/TY_REF.
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF or tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_FN:
             return try_eval_const_pointer_llvm(cur, resolved as i32)
 
-        // D102 (with-abi.md §3): `Option` of a pointer-like payload is the
-        // nullable pointer — `None` and `null` fold to null, `Some(p)` to
-        // `p`'s constant. Without this a `Some(fn)` in one field of a C
-        // record (a migrated `malloc: Some(default_malloc)`) demoted the
-        // whole global to runtime init, which a standalone object never ran.
         if tk == TypeKind.TY_GENERIC_INST and sema.is_option_pointer_type(resolved as i32):
             return try_eval_const_option_pointer_llvm(cur, resolved as i32)
 
@@ -2098,11 +1858,6 @@ impl Codegen:
                 return 0
             return wl_const_real_of_string(llvm_ty, float_text)
 
-        // A variant that carries no payload is its discriminant, as data: a
-        // table of an enum's variants (`[Dir.North, Dir.South]`) is
-        // initialized storage, which a bundle object needs (#2219).
-        // Written in full (`Dir.North`) or, where the checker rewrote it
-        // under the array's demand, as the shorthand (`.North`).
         let cur_kind = pool.kind(cur as NodeId)
         let variant = if cur_kind == NodeKind.NK_FIELD_ACCESS: pool.get_data1(cur as NodeId) else if cur_kind == NodeKind.NK_VARIANT_SHORTHAND: pool.get_data0(cur as NodeId) else: 0
         if tk == TypeKind.TY_ENUM and variant != 0 and sema.enum_has_variant(resolved as i32, variant) != 0:
@@ -2133,12 +1888,6 @@ impl Codegen:
         record_module_binding_global(name_sym, global_ty, init, is_mut)
         true
 
-    // A global whose address a constant initializer takes before the
-    // global's own turn in declaration order (a table of `&vtable` entries in
-    // one module, the vtable in a later one): generated now, in its own
-    // declaration's context, so its address is a constant here. Two globals
-    // that hold each other's address find the first still in progress and
-    // do not fold.
     mut fn ensure_module_constant_generated(sym: i32):
         if module_constants.contains(sym): return
         for di in 0..pool.decl_count():
@@ -2172,8 +1921,6 @@ impl Codegen:
                 if ann_ty != 0:
                     binding_ty = ann_ty as i32
         let resolved_binding_ty: i32 = if binding_ty != 0: sema.resolve_alias(binding_ty as TypeId) as i32 else: 0
-        // D39: interface-provided storage — declare the external (module-
-        // prefixed) global; the bundle's object defines it and owns its drop.
         if pool.let_decl_is_interface_provided(let_node as NodeId):
             if resolved_binding_ty == 0:
                 return
@@ -2188,16 +1935,11 @@ impl Codegen:
             let global_ty = sema_type_to_llvm(resolved_binding_ty)
             if global_ty == 0:
                 return
-            // §9.1c: a stable binding defined here has writable storage and
-            // can come to own heap data in place, so it registers its exit
-            // drop like a `var` (an imported symbol's owner drops it).
             if is_mut != 0 or not current_decl_is_imported_module_symbol():
                 register_module_global_drop(name_sym, resolved_binding_ty)
             record_module_binding_global(name_sym, global_ty, build_default_value(global_ty), is_mut)
             return
 
-        // NK_COMPTIME wrapper is already removed by ComptimeTransform.
-        // Unwrap only as a fallback for cases the transform didn't handle.
         if pool.kind(value_node as NodeId) == NodeKind.NK_COMPTIME:
             let ct_inner = pool.get_data0(value_node as NodeId)
             if ct_inner != 0:
@@ -2232,9 +1974,6 @@ impl Codegen:
                 if global_ty != 0:
                     record_module_binding_global(name_sym, global_ty, wl_const_null(global_ty), is_mut)
                     return
-        // §4.3d: a vector global is its constant vector when Sema's splat or
-        // construction folds, else storage the main wrapper initializes —
-        // never the scalar a literal initializer names.
         if const_binding_ty != 0 and (sema.get_type_kind(const_binding_ty as TypeId) == TypeKind.TY_VECTOR or sema.get_type_kind(const_binding_ty as TypeId) == TypeKind.TY_MASK):
             let vector_init = try_eval_const_llvm(value_node, const_binding_ty as i32)
             if vector_init != 0:
@@ -2256,10 +1995,6 @@ impl Codegen:
                     if global_ty != 0 and val == 0:
                         record_module_binding_global(name_sym, global_ty, wl_const_null(global_ty), is_mut)
                         return
-            // A binding whose type lowers to a pointer holds a pointer: C's
-            // `#define SQLITE_TRANSIENT ((void (*)(void *))-1)` is all ones at
-            // pointer width, never an i32 read back as eight bytes. A function
-            // pointer type is not TY_PTR, so its 0 is null here too.
             if resolved_binding_ty != 0:
                 let pointer_ty = sema_type_to_llvm(resolved_binding_ty)
                 if pointer_ty != 0 and wl_get_type_kind(pointer_ty) == wl_pointer_type_kind():
@@ -2272,7 +2007,6 @@ impl Codegen:
             if is_mut == 0:
                 const_int_syms.push(name_sym)
                 const_int_vals.push(val)
-            // Respect the sema-resolved binding type when available.
             var global_ty = if val < -2147483648 or val > 2147483647: wl_i64_type(context) else: wl_i32_type(context)
             if resolved_binding_ty != 0 and sema.get_type_kind(resolved_binding_ty as TypeId) == TypeKind.TY_INT:
                 let inferred_llvm = sema_type_to_llvm(resolved_binding_ty)
@@ -2288,8 +2022,6 @@ impl Codegen:
                 if init != 0:
                     let global_ty = sema_type_to_llvm(const_binding_ty)
                     if global_ty != 0:
-                        // An exactly-folded 64-bit integer (SIZE_MAX, say) is a
-                        // known constant for the initializers that read it.
                         if binding_kind == TypeKind.TY_INT and is_mut == 0 and sema.get_type_d0(const_binding_ty as TypeId) <= 64:
                             let words = pool.int_literal_expr_bits(value_node, sema.get_type_d0(const_binding_ty as TypeId), sema.get_type_d1(const_binding_ty as TypeId))
                             if words.ok != 0 and words.overflow == 0:
@@ -2298,7 +2030,6 @@ impl Codegen:
                         record_module_binding_global(name_sym, global_ty, init, is_mut)
                         return
 
-        // #2043: a string constant's value is Sema's (const_string_value).
         let const_text = sema.const_string_value(value_node)
         if const_text.is_some():
             let text = const_text.unwrap()
@@ -2342,7 +2073,6 @@ impl Codegen:
             if emit_const_array_global(name_sym, array_tid, value_node, is_mut):
                 return
 
-        // Float constant: NodeKind.NK_FLOAT_LIT or unary negate of one
         let value_text = extract_const_float_text(value_node)
         if value_text.len() > 0:
             var global_ty = wl_f64_type(context)
@@ -2364,42 +2094,19 @@ impl Codegen:
                 0
         if runtime_tid != 0:
             let resolved_runtime = sema.resolve_alias(runtime_tid as TypeId)
-            // A `Unit` binding whose value the comptime transform already
-            // evaluated (an empty block, D147's layout assertion) has no
-            // storage and nothing to run: it is done.
             if sema.get_type_kind(resolved_runtime) == TypeKind.TY_VOID and pool.kind(value_node as NodeId) == NodeKind.NK_BLOCK and pool.get_data1(value_node as NodeId) == 0 and pool.get_data2(value_node as NodeId) == 0:
                 return
-            // #880's rule for the whole global, not only a struct field: an
-            // address constant — a C string's `.ptr`, a global's address, a
-            // function, a struct or array of them — is initialized data, never
-            // a runtime init. A module object has no main wrapper to run one
-            // (pcre2's `unicode_version` pointer was zero in the bundle, and
-            // pcre2_config crashed in strlen).
             let const_init = try_eval_const_llvm(value_node, resolved_runtime as i32)
             if const_init != 0:
                 let const_ty = sema_type_to_llvm(resolved_runtime)
                 if const_ty != 0:
                     record_module_binding_global(name_sym, const_ty, const_init, is_mut)
                     return
-            // D38 Level 0: a bundle object supplies a global's storage AND its
-            // value as data; nothing ever runs an initializer for it. A global
-            // whose initializer does not fold stays corpus-internal — omitted
-            // from the interface with a note, named in the manifest's
-            // `omitted` lines (the D39 treatment of a generic function), and
-            // undefined in the object, so a corpus reference to it fails the
-            // link loudly. (Sema folds every use of such a global; codegen
-            // meets one only through `pub let` storage of migrated macros.)
             if module_object_mode != 0 and decl_path_is_bundle_owned(current_decl_source_file) and not bundle_corpus_is_tree(bundle_corpus):
                 bundle_unlowered_globals.push(bundle_canonical_module_path(current_decl_source_file) ++ "\t" ++ intern.resolve(name_sym as Symbol))
-                // #2219: the part that did not fold, for the refusal a body
-                // reading this global gets (mir_bind_global_locals).
                 let stopped_at = if const_fold_unfolded_node != 0: const_fold_unfolded_node else: value_node
                 unlowered_global_reasons.insert(name_sym, render_expr(pool, intern, stopped_at as NodeId, 0))
                 return
-            // Anything else — a call, an expression over runtime values — is
-            // storage the main wrapper initializes before main; an integer or
-            // float is no exception (a `let X: i64 = f()` used to be dropped
-            // silently and read as garbage).
             if queue_module_runtime_init(name_sym, value_node, runtime_tid, is_mut):
                 return
         with_eprint("error: global '" ++ intern.resolve(name_sym as Symbol) ++ "' has no initializer codegen can lower (" ++ current_decl_source_file ++ ")")

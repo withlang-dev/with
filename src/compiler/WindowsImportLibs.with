@@ -1,24 +1,3 @@
-// Import libraries of the in-box Windows DLLs a package links (#1915).
-//
-// A Windows program links a DLL through the DLL's import library. The SDK
-// carries the import libraries With itself links (build/sdk.with
-// sdk_windows_import_libs); a package may name any DLL Windows ships (glfw
-// links gdi32, raylib winmm and opengl32). Eric, 2026-09-30: `with get`
-// writes the ones a package needs, from mingw-w64's .def files, as it writes
-// the Apple framework stubs on macOS (compiler.FrameworkStubs); the SDK
-// carries only what With itself links.
-//
-// The .def files come from the mingw-w64 release the SDK's C runtime was
-// built from: its PROVENANCE (libc/windows/PROVENANCE) names the archive and
-// its sha256, and the definitions are fetched once into the user's cache.
-// A .def is found as mingw-w64-crt's Makefile.am finds it (build/sdk.with
-// sdk_mingw_def): the architecture's directory first, then lib-common; a
-// .def.in is run through clang's preprocessor, and a lib-common one loses the
-// i386 `@N` decorations of its export names. dlltool writes
-// <dir>/lib<name>.a, which lld finds with -L<dir>. Both are this compiler's
-// own (`with cc -E`, `with __dlltool`, D81): nothing is read from an SDK
-// beyond the C runtime's PROVENANCE, which the compiler carries too.
-
 use compiler.Runtime
 use compiler.TarExtract
 use compiler.EmbeddedSysroot
@@ -30,7 +9,6 @@ use std.crypto.sha256
 use rt.rt_core
 
 
-// The value after `<key>: ` on a PROVENANCE line, or "".
 fn wil_field(text: &str, key: &str) -> str:
     for line in text.split("\n"):
         if line.starts_with(key ++ ": "): return line.slice(key.len() + 2, line.len()).trim().to_owned()
@@ -42,9 +20,6 @@ fn wil_sha256_file(path: &str) -> str:
     sha256_hash_str(runtime_read_file(path), &raw mut digest[0] as *mut u8)
     sha256_hex(&digest[0] as *const u8)
 
-// The directories of mingw-w64-crt that hold the .def files, unpacked in the
-// user's cache from the release PROVENANCE names; the crt directory, or
-// "error: <why>".
 fn wil_crt_dir(libc_root: &str) -> str:
     let provenance = runtime_read_file(libc_root ++ "/PROVENANCE")
     let url = wil_field(provenance, "source")
@@ -78,7 +53,6 @@ fn wil_crt_dir(libc_root: &str) -> str:
     if runtime_write_file(stamp, sha ++ "\n") != 0: return "error: could not write " ++ stamp
     crt
 
-// `Name@12 rest` -> `Name rest`: the first word loses an `@<digits>` tail.
 fn wil_strip_stdcall_suffix(line: &str) -> str:
     var end: i64 = 0
     while end < line.len() and line[end] != ' ':
@@ -101,8 +75,6 @@ fn wil_run(argv: &List[str], work: &str, label: &str) -> str:
     if rc == 0: return ""
     f"{argv[0]} exited {rc}: " ++ runtime_read_file(out) ++ runtime_read_file(err)
 
-// The .def of `name` for `arch`, or "" when mingw-w64 has none; "error: ..."
-// when one exists and could not be prepared.
 fn wil_def(self_exe: &str, crt: &str, arch: &str, name: &str, work: &str) -> str:
     let arch_dir = crt ++ "/" ++ (if arch == "aarch64": "libarm64" else: "lib64")
     let common_dir = crt ++ "/lib-common"
@@ -140,17 +112,12 @@ fn wil_def(self_exe: &str, crt: &str, arch: &str, name: &str, work: &str) -> str
     if runtime_write_file(def, out) != 0: return "error: could not write " ++ def
     def
 
-// Whether `name` resolves to a library in one of `dirs`, as a Windows link
-// looks it up (compiler.Link link_stage_windows_find_lib).
 fn windows_lib_in_dirs(name: &str, dirs: &List[str]) -> bool:
     for d in dirs:
         for candidate in ["lib" ++ name ++ ".a", name ++ ".lib", "lib" ++ name ++ ".lib", name ++ ".a"]:
             if runtime_file_exists(d ++ "/" ++ candidate) != 0: return true
     false
 
-// Writes <dir>/lib<name>.a for each name mingw-w64 has a .def for. The names
-// written; `problem` says why not, and is "" on success. A name with no .def
-// is not an in-box DLL mingw-w64 knows and is left to the link to report.
 type WindowsImportLibs { written: List[str], problem: str }
 
 fn windows_import_libs_write(dir: &str, names: &List[str]) -> WindowsImportLibs:
@@ -195,8 +162,6 @@ fn windows_import_libs_write(dir: &str, names: &List[str]) -> WindowsImportLibs:
     let _rm = runtime_remove_tree(work)
     WindowsImportLibs { written, problem: "" }
 
-// `with __windows-import-libs <dir> <name>...`: the step `with get` runs, on
-// its own (the :no-host-toolchain check uses it).
 fn with_windows_import_libs_main(args: &List[str]) -> i32:
     if args.len() < 2:
         runtime_eprint("usage: with __windows-import-libs <dir> <dll-name>...")

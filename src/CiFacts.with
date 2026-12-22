@@ -1,39 +1,9 @@
-// CiFacts — D121 step 4 (§16.2b.15 item 3): the package registry's facts
-// file, read for the facade proof engine (CiContractDraft.with).
-//
-// A facts file is a facade fragment in the facade language's own spelling,
-// the spelling the draft emits, so a reviewer reads one grammar:
-//
-//   c facade zlib:
-//       resource GzFileS wraps *mut gzFile_s
-//           drop gzclose    // zlib.h 1.3.2: "gzclose … deallocates"
-//       fn gzopen
-//           consumes param 1    // …
-//
-// Every fact carries its citation after `//`: the source line or document
-// that proves it. A fact without one is refused, which is the review rule
-// the tool can enforce; the rest of the rule is the pull request. The
-// facts are the tier below a proof and the library's own annotations
-// (§16.2b.2): the engine applies one only where those said nothing.
-//
-// Clauses read: on a resource, `from F`, `drop F`, `destroys F`; on a
-// function, `consumes param N`, `returns borrow R from param N`, `lend`,
-// `nullable param N`, `text param N` and `text return, owned, freed by F`
-// (D121 step 6: what a facade states about a parameter or a return that
-// neither a proof nor an annotation reaches).
-// Anything else in the file is an error naming the line: a registry file
-// states facts, and an unreadable line is not silently a non-fact.
-
 use std.fs
 use std.string
 
 type FactsEntry {
     pub fn_name: str,
-    // Ownership: `owned`, `drop`, `destroys`, `consumes:N`, `borrow:N`,
-    // `lend`. Presentation: `nullable:N`, `text_param:N`, `text_return:F`.
     pub kind: str,
-    // The C record of the resource a resource fact is stated on, "" for
-    // an item fact.
     pub record: str,
     pub cite: str,
 }
@@ -42,31 +12,15 @@ type Facts {
     pub package: str,
     pub error_name: str,
     pub entries: List[FactsEntry],
-    // The citation of a facade-level `text utf8` (D134 §16.2b.8: every
-    // text return presents as `Option[str]`, validated at the boundary),
-    // "" when the file states none.
     pub utf8_cite: str,
-    // The citation of a facade-level `runs threads` (§16.3: the library
-    // runs threads of its own), "" when the file states none.
     pub threads_cite: str,
-    // D198: carried contract stanzas (by-value resources, rich pointer
-    // resources, handles, domains, messages, and carried fn items), in the
-    // facade's own spelling with each citation as its provenance, and the
-    // functions/records they name. The draft carries the text as written;
-    // the facade checker judges it against the header (§16.2b.13).
     pub value_text: str,
     pub value_fns: List[str],
     pub value_res_fns: List[str],
     pub value_resources: List[str],
     pub value_records: List[str],
     pub value_record_names: List[(str, str)],
-    // §16.2b.15: the role of a function-pointer field, one per line:
-    // `Record.field` and `role|Record|cite`.
     pub field_roles: List[(str, str)],
-    // §31.8.1: how the package is configured when it is built from
-    // source, one `build|NAME[=value]|cite` or `both|NAME[=value]|cite` per
-    // line: `build define` reaches the library's build only, `define` the
-    // build and the program's import of its headers.
     pub settings: List[str],
 }
 
@@ -143,7 +97,6 @@ fn facts_cite(fact: &str) -> str:
 
 fn facts_error(path: &str, line: isize, message: &str): path ++ f":{line}: " ++ message
 
-// `text` split at its `//`: the clause and the citation, trimmed.
 fn facts_split_cite(text: &str):
     let at = text.find("//")
     let out: List[str] = []
@@ -220,20 +173,10 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
     var in_message = false
     var current_fn = ""
     var in_resource = false
-    // Buffer each `fn` stanza until its end so clause order inside one `fn`
-    // block never splits its clauses across `facts.entries` and
-    // `facts.value_text`.
     var fn_carry = false
     var fn_clauses = []
     var fn_cites = []
     var fn_kinds = []
-    // A pointer resource block is buffered until its end so a resource using
-    // D209 positioned destroyers (`drop f(param N)`), custom contract clauses
-    // (`ok`, `message`, `borrows`, `abandon`, `from f(out param N)`, `thread`),
-    // custom resource naming referenced by `of R` / `returns borrow R`, or
-    // sharing a C record with another resource in this file is carried
-    // verbatim as a named resource stanza, while a single-resource hint stays
-    // in `facts.entries`.
     var ptr_header = ""
     var ptr_name = ""
     var ptr_record = ""
@@ -242,8 +185,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
     var ptr_fns = []
     var ptr_kinds = []
     var ptr_cites = []
-    // Records wrapped by more than one pointer resource, and resource names
-    // referenced explicitly by `of R` / `returns borrow R` / `case K: &R`.
     let ptr_rec_counts = []
     let ptr_rec_multi = []
     var named_refs = []
@@ -277,7 +218,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
         line_no += 1
         let stripped = raw.trim()
         if stripped.len() == 0 or stripped.starts_with("//"): continue
-        // A registry file is headed `facts NAME:` (or `facts NAME error E:`, D263).
         let header = if stripped.starts_with("facts "): "facts " else: ""
         if header.len() > 0 and stripped.ends_with(":"):
             if facts.package.len() > 0: return Err(facts_error(path, line_no, "a second `facts` header"))
@@ -317,7 +257,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             let is_const_ptr = stripped.contains(" wraps *const ")
             in_value = not stripped.contains(" wraps *mut ") and not is_const_ptr
             if in_value:
-                // A by-value token (§16.2b.3): `resource R wraps Record [extends Base]`.
                 let words = stripped.fields()
                 let valid_val = (words.len() == 4 or (words.len() == 6 and words[4] == "extends")) and words[2] == "wraps"
                 if not valid_val: return Err(facts_error(path, line_no, "a resource is `resource R wraps *mut record`, `resource R wraps *const record`, or `resource R wraps Record`"))
@@ -382,7 +321,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             facts.value_text = facts.value_text ++ "        " ++ clause ++ "    // registry: " ++ cite ++ "\n"
             continue
         if clause.starts_with("field "):
-            // `field F of R is allocator|reallocator|deallocator|context|callback`
             let words = clause.fields()
             if words.len() != 6 or words[2] != "of" or words[4] != "is" or not (words[5] == "allocator" or words[5] == "reallocator" or words[5] == "deallocator" or words[5] == "context" or words[5] == "callback"): return Err(facts_error(path, line_no, "a field's role is `field F of R is allocator`, `reallocator`, `deallocator`, `context` or `callback`"))
             facts_flush_fn(mut facts, current_fn, fn_carry, fn_clauses, fn_cites, fn_kinds)
@@ -395,13 +333,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             facts.field_roles.push((words[3] ++ "." ++ words[1], words[5] ++ "|" ++ words[3] ++ "|" ++ cite))
             continue
         if (clause.starts_with("build define ") or clause.starts_with("define ")) and not in_resource and current_fn.len() == 0:
-            // `build define NAME[=value]`: the library is built with it, and
-            // the program's import of the headers is not (zlib's ZLIB_CONST
-            // makes the C compiler check that nothing writes through
-            // `next_in`, and must not reach the import, where it would make
-            // the header say what the facts state). `define NAME[=value]`:
-            // both, for a setting that changes what the headers declare
-            // (expat's XML_UNICODE changes XML_Char).
             let build_only = clause.starts_with("build ")
             let setting = clause.slice(if build_only: 13 else: 7, clause.len()).trim()
             let eq = setting.find("=")
@@ -424,19 +355,12 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             continue
         if in_resource:
             let words = clause.fields()
-            // §16.2b.4: a by-value producer may state the field whose NULL
-            // means nothing was produced: `from F, nullable field a.b`.
             if in_value and words.len() == 5 and words[0] == "from" and words[1].ends_with(",") and (words[2] == "nullable" or words[2] == "nonnull") and words[3] == "field":
                 let fshort = words[1].slice(0, words[1].len() - 1)
                 facts_push_unique(facts.value_fns, fshort)
                 facts_push_unique(facts.value_res_fns, fshort)
                 facts.value_text = facts.value_text ++ "        " ++ clause ++ "    // registry: " ++ cite ++ "\n"
                 continue
-            // §31.8.1 (Eric, 2026-11-21, #3173 D; D249): an in-place resource
-            // is stated as a contract states it: `init F(self)` or
-            // `init F(param N)`, with its own success status when it has one
-            // (`init F(...), ok K`), and a resource-level `ok K` for the
-            // initializers that state none.
             if in_value and words.len() >= 2 and words[0] == "init":
                 var ishort = ""
                 if words[1].ends_with("(param") and words.len() >= 3 and (words[2].ends_with(")") or words[2].ends_with("),")):
@@ -459,9 +383,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             if in_value and (clause == "independent" or clause == "movable"):
                 facts.value_text = facts.value_text ++ "        " ++ clause ++ "    // registry: " ++ cite ++ "\n"
                 continue
-            // Rich pointer resource clauses (`from f(out param N)`, `from f, nonnull`,
-            // `abandon f`, `ok ...`, `message f`, `borrows ...`, `independent`,
-            // `thread ...`, `requires domain ...`) carry the resource stanza.
             if not in_value and words.len() >= 2 and words[0] == "from" and (words[1].contains("(out") or words[1].ends_with(",")):
                 let fn_name = if words[1].contains("("): words[1].slice(0, words[1].find("(")) else: words[1].slice(0, words[1].len() - 1)
                 ptr_carry = true
@@ -485,7 +406,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
                 ptr_kinds.push("")
                 ptr_cites.push(cite.to_owned())
                 continue
-            // D209: `drop F(param N)` / `destroys F(param N)` on a pointer or by-value resource.
             if words.len() == 3 and (words[0] == "drop" or words[0] == "destroys") and words[1].ends_with("(param") and words[2].ends_with(")") and words[1].len() > 6 and words[2].len() > 1:
                 let fn_name = words[1].slice(0, words[1].len() - 6)
                 if in_value:
@@ -527,9 +447,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             fn_cites.push(cite.to_owned())
             fn_kinds.push("")
         else if clause.starts_with("buffer field ") and clause.contains(" remaining field "):
-            // D210: a step function of a by-value resource reads and writes
-            // through fields of the record (zlib's `deflate` through
-            // `next_in`/`avail_in` and `next_out`/`avail_out`).
             fn_carry = true
             fn_clauses.push(clause.to_owned())
             fn_cites.push(cite.to_owned())
@@ -574,8 +491,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             fn_cites.push(cite.to_owned())
             fn_kinds.push("text_return:" ++ words[5])
         else if clause.starts_with("callback param "):
-            // D213: a setter of a `callback` field is described here, since
-            // which thread runs the callback is a claim no proof reaches.
             let n = clause.slice(15, clause.len()).trim()
             if n.len() == 0 or not is_digit(n[0]) or n.contains(" "): return Err(facts_error(path, line_no, "`callback param N` takes a parameter index (a callback with a userdata parameter is paired in a contract, not here)"))
             fn_clauses.push(clause.to_owned())
@@ -589,9 +504,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             fn_cites.push(cite.to_owned())
             fn_kinds.push("retains_by:" ++ words[2] ++ ":" ++ words[5])
         else if clause.starts_with("variadic param ") and clause.contains(" selected by param ") and clause.ends_with(":"):
-            // §16.2b.5: a variadic function's cases, stated as a contract
-            // states them (libcurl's `curl_easy_setopt`): the header line,
-            // then one `case K: …` line per selector value, each cited.
             let at = clause.find(" selected by param ")
             let v = clause.slice(15, at).trim()
             let s = clause.slice(at + 19, clause.len() - 1).trim()
@@ -608,9 +520,6 @@ fn facts_read(path: &str, source: str) -> Result[Facts, str]:
             fn_cites.push(cite.to_owned())
             fn_kinds.push("case:" ++ clause.slice(5, colon).trim() ++ ":" ++ clause.slice(colon + 2, clause.len()).trim())
         else if clause.starts_with("reads param "):
-            // §16.2b.8: the function only reads through this pointer
-            // parameter. The platform C library's facts state it for the
-            // functions ISO C and POSIX specify that way.
             let n = clause.slice(12, clause.len()).trim()
             if n.len() == 0 or n.contains(" "): return Err(facts_error(path, line_no, "`reads param N` takes a parameter ref"))
             fn_carry = true

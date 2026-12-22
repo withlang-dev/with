@@ -22,11 +22,6 @@ fn embedded_std_list_modules():
 fn embedded_std_display_path(rel_path: &str):
     EMBEDDED_STD_PREFIX() ++ rel_path
 
-// The canonical `<embedded-std>/<rel>` path when the module is embedded or a
-// bundle interface provides it (D39: consulted first — corpus sources are
-// excluded from the embedded tree, their interfaces stand in).
-// A module is found as `name.with`, and as `name.w` while the extension
-// changes; `name.with` wins.
 fn embedded_std_resolve_path(rel_path: &str) -> str:
     let found = embedded_std_resolve_named(rel_path)
     if found.len() > 0 or not rel_path.ends_with(".with"): return found
@@ -64,11 +59,6 @@ fn embedded_std_rel_dirname(rel: &str) -> str:
         i += 1
     if slash <= 0: "" else: rel.slice(0, slash)
 
-// D29 (§18.2 tier 5): eligible standard-library modules for unique fallback.
-// Engine packages (`std/engines/*` or any bundled corpus directory), internal
-// modules (`std/internal/*`), convention profiles (`std/conventions/*`),
-// prelude entry modules (tier 4), and raw C extern surface (`std/libc.with`)
-// are never ambient.
 fn embedded_std_is_fallback_module(rel: &str) -> bool:
     if not rel.starts_with("std/") or not rel.ends_with(".with"):
         return false
@@ -93,8 +83,6 @@ fn embedded_std_is_decl_modifier(word: &str) -> bool:
 fn embedded_std_is_decl_keyword(word: &str) -> bool:
     word == "fn" or word == "type" or word == "enum" or word == "error" or word == "trait" or word == "const" or word == "let" or word == "var"
 
-// Extract the top-level declared identifier from a line starting at column 0
-// with `pub `, skipping dotted methods (`Type.method`) and `pub use`.
 fn embedded_std_extract_pub_decl_name(line: &str) -> str:
     if not line.starts_with("pub "):
         return ""
@@ -167,9 +155,6 @@ fn embedded_std_ensure_fallback_index():
                 line_start = i + 1
             i += 1
 
-// Compiler builtins, intrinsics, and D155 ambient C aliases outrank Tier 5
-// (§18.2): Tier 5 must never shadow a compiler intrinsic (`send`, `recv`,
-// `close`, `TypeInfo`, width-generic math builtins `sin`/`cos`/`sqrt`, etc.).
 fn embedded_std_is_compiler_builtin(name: &str) -> bool:
     if name == "Channel" or name == "send" or name == "recv" or name == "close" or name == "va_start" or name == "src" or name == "embed_file":
         return true
@@ -183,7 +168,6 @@ fn embedded_std_is_compiler_builtin(name: &str) -> bool:
         return true
     math_fn_lookup(name) >= 0
 
-// Unique eligible std module declaring `pub <name>`, or "" when absent or ambiguous.
 fn embedded_std_fallback_unique_module(name: &str) -> str:
     if name.len() == 0 or embedded_std_is_compiler_builtin(name):
         return ""
@@ -195,7 +179,6 @@ fn embedded_std_fallback_unique_module(name: &str) -> str:
         return ""
     joined
 
-// Sorted list of eligible std modules declaring `pub <name>`.
 fn embedded_std_fallback_candidates(name: &str) -> List[str]:
     if name.len() == 0 or embedded_std_is_compiler_builtin(name):
         return []
@@ -213,7 +196,6 @@ fn embedded_std_fallback_candidates(name: &str) -> List[str]:
                 raw.push(joined.slice(start, i))
             start = i + 1
         i += 1
-    // Deterministic alphabetical order.
     let taken = []
     for _ in raw:
         taken.push(false)

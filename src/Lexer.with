@@ -1,16 +1,9 @@
-// Lexer — Tokenizer: source bytes to token stream.
-//
-// The lexer scans source text character-by-character and produces
-// a flat list of tokens with source spans. Whitespace (except
-// significant newlines) is consumed silently. Comments are skipped.
-
 use Token
 use Span
 use compiler.foundation.Ids.FileId
 use rt.rt_core
 
 
-// Named character constants for readability.
 enum CharCode: i32:
     Newline = 10
     Cr = 13
@@ -78,17 +71,10 @@ type Lexer {
     token_start: i32,
     emit_comments: i32,
     last_sig_tag: i32,
-    // #2233: a `/` that is the first token on its line, outside every
-    // bracket, opens a statement — a regex literal, never a division (a
-    // newline ends a statement at depth 0). `line_start` is 1 from the file
-    // start and after each NEWLINE; `bracket_depth` counts ( [ { open.
     line_start: i32,
     bracket_depth: i32,
 }
 
-// A file run as a script begins `#!/usr/bin/env with`. That first line is
-// the operating system's, not the program's: lexing starts after it, at
-// the newline that ends it, so every line number is the file's own.
 fn lexer_shebang_len(source: &str) -> i32:
     if source.len() < 2 or source[0] != '#' or source[1] != '!': return 0
     var end = 2
@@ -98,23 +84,9 @@ fn lexer_shebang_len(source: &str) -> i32:
 fn Lexer.init(source: &str, file_id: FileId) -> Lexer:
     Lexer { source: with_str_clone_ref(source), pos: lexer_shebang_len(source), file_id, token_start: 0, emit_comments: 0, last_sig_tag: -1, line_start: 1, bracket_depth: 0 }
 
-// §29.11 (D235): ten words are keywords only where their construct can
-// begin, and names everywhere else. Each is decided by its neighbours:
-//   gen        before `fn` or a word that modifies one (`gen mut fn`)
-//   where, dyn before a name
-//   extend     before a name, or before type parameters and a name
-//   global     before a name or `var`
-//   module     at the start of a line, before a name
-//   opaque, union, ephemeral   in a `type` or `enum` declaration's line,
-//                              after the type's name, its `]` or its `=`
-//   c_import   between `use` and `(`
-// Two names side by side are never an expression, so no program that used
-// the word as a keyword reads differently. The parser sees a keyword token
-// only where the word is one.
 type WordSite {
     prev: i32,
     next: i32,
-    // What follows the `]` that closes a `[` right after the word.
     after_brackets: i32,
     in_type_decl: bool,
 }
@@ -135,7 +107,6 @@ fn lexer_word_is_keyword_here(tag: i32, site: &WordSite) -> bool:
     if tag == TokenKind.TK_KW_C_IMPORT: return site.prev == TokenKind.TK_KW_USE and site.next == TokenKind.TK_L_PAREN
     true
 
-// Distinguish an extension header from a call to a function named extend.
 fn lexer_after_brackets(tags: &List[i32], open: isize) -> i32:
     let left = tags[open]
     let right = if left == TokenKind.TK_L_BRACKET: TokenKind.TK_R_BRACKET else if left == TokenKind.TK_L_PAREN: TokenKind.TK_R_PAREN else: TokenKind.TK_R_BRACE
@@ -148,13 +119,11 @@ fn lexer_after_brackets(tags: &List[i32], open: isize) -> i32:
         if tag == right: depth = depth - 1
     TokenKind.TK_EOF
 
-// One walk, each word judged when the token after it is seen.
 fn lexer_contextual_words(mut tokens: TokenList):
     let decided = []
     var prev = TokenKind.TK_EOF
     var held: i32 = TokenKind.TK_EOF
     var holding = false
-    // Whether `type` or `enum` was seen on the line being walked.
     var in_type_decl = false
     for (at, next) in tokens.tags.enumerate():
         if holding:
@@ -168,7 +137,6 @@ fn lexer_contextual_words(mut tokens: TokenList):
     if holding: decided.push(held)
     tokens.tags = decided
 
-// Tokenize the entire source, returning a token list ending with EOF.
 impl Lexer:
     mut fn tokenize() -> TokenList:
         var tokens = TokenList.new()
@@ -191,7 +159,6 @@ impl Lexer:
         emit_comments = 1
         tokenize()
 
-    // Produce the next token. Sets token_start/pos and returns the tag.
     mut fn next_token() -> i32:
         skip_whitespace()
 
@@ -205,12 +172,10 @@ impl Lexer:
 
         let ch = src[(pos)]
 
-        // Newline
         if ch == CharCode.Newline:
             pos = pos + 1
             return TokenKind.TK_NEWLINE
 
-        // Single-character delimiters and punctuation
         if ch == CharCode.Lparen:
             pos = pos + 1
             return TokenKind.TK_L_PAREN
@@ -246,242 +211,220 @@ impl Lexer:
             return TokenKind.TK_AT
         if ch == CharCode.Caret:
             pos = pos + 1
-            if pos < slen and src[(pos)] == CharCode.Eq:  // ^=
+            if pos < slen and src[(pos)] == CharCode.Eq:
                 pos = pos + 1
                 return TokenKind.TK_CARET_EQ
             return TokenKind.TK_CARET
         if ch == CharCode.Ampersand:
             pos = pos + 1
-            if pos < slen and src[(pos)] == CharCode.Eq:  // &=
+            if pos < slen and src[(pos)] == CharCode.Eq:
                 pos = pos + 1
                 return TokenKind.TK_AMP_EQ
             return TokenKind.TK_AMPERSAND
 
-        // + compound operators
         if ch == CharCode.Plus:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Plus:  // ++ or ++= (D116)
+                if c2 == CharCode.Plus:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_PLUS_PLUS_EQ
                     return TokenKind.TK_PLUS_PLUS
-                if c2 == CharCode.Percent:  // +% or +%=
+                if c2 == CharCode.Percent:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_PLUS_WRAP_EQ
                     return TokenKind.TK_PLUS_WRAP
-                if c2 == CharCode.Pipe:  // +| or +|=
+                if c2 == CharCode.Pipe:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_PLUS_SAT_EQ
                     return TokenKind.TK_PLUS_SAT
-                if c2 == CharCode.Eq:  // +=
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_PLUS_EQ
             return TokenKind.TK_PLUS
 
-        // - compound operators
         if ch == CharCode.Minus:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Gt:  // ->
+                if c2 == CharCode.Gt:
                     pos = pos + 1
                     return TokenKind.TK_ARROW
-                if c2 == CharCode.Percent:  // -% or -%=
+                if c2 == CharCode.Percent:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_MINUS_WRAP_EQ
                     return TokenKind.TK_MINUS_WRAP
-                if c2 == CharCode.Pipe:  // -| or -|=
+                if c2 == CharCode.Pipe:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_MINUS_SAT_EQ
                     return TokenKind.TK_MINUS_SAT
-                if c2 == CharCode.Eq:  // -=
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_MINUS_EQ
             return TokenKind.TK_MINUS
 
-        // * compound operators
         if ch == CharCode.Star:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Percent:  // *% or *%=
+                if c2 == CharCode.Percent:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_STAR_WRAP_EQ
                     return TokenKind.TK_STAR_WRAP
-                if c2 == CharCode.Pipe:  // *| or *|=
+                if c2 == CharCode.Pipe:
                     pos = pos + 1
                     if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_STAR_SAT_EQ
                     return TokenKind.TK_STAR_SAT
-                if c2 == CharCode.Eq:  // *=
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_STAR_EQ
             return TokenKind.TK_STAR
 
-        // % compound
         if ch == CharCode.Percent:
             pos = pos + 1
             if pos < slen:
-                if src[(pos)] == CharCode.Eq:  // %=
+                if src[(pos)] == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_PERCENT_EQ
             return TokenKind.TK_PERCENT
 
-        // = compound
         if ch == CharCode.Eq:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Eq:  // ==
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_EQ_EQ
-                if c2 == CharCode.Tilde:  // =~
+                if c2 == CharCode.Tilde:
                     pos = pos + 1
                     return TokenKind.TK_EQ_TILDE
-                if c2 == CharCode.Gt:  // =>
+                if c2 == CharCode.Gt:
                     pos = pos + 1
                     return TokenKind.TK_FAT_ARROW
             return TokenKind.TK_EQ
 
-        // ! compound
         if ch == CharCode.Bang:
             pos = pos + 1
-            if pos < slen and src[(pos)] == CharCode.Eq:  // !=
+            if pos < slen and src[(pos)] == CharCode.Eq:
                 pos = pos + 1
                 return TokenKind.TK_BANG_EQ
-            if pos < slen and src[(pos)] == CharCode.Tilde:  // !~
+            if pos < slen and src[(pos)] == CharCode.Tilde:
                 pos = pos + 1
                 return TokenKind.TK_BANG_TILDE
             return TokenKind.TK_BANG
 
-        // ? compound
         if ch == CharCode.Question:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Dot:  // ?.
+                if c2 == CharCode.Dot:
                     pos = pos + 1
                     return TokenKind.TK_QUESTION_DOT
-                if c2 == CharCode.Question:  // ??
+                if c2 == CharCode.Question:
                     pos = pos + 1
                     return TokenKind.TK_QUESTION_QUESTION
             return TokenKind.TK_QUESTION
 
-        // < compound
         if ch == CharCode.Lt:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Eq:  // <=
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_LT_EQ
-                if c2 == CharCode.Lt:  // <<
+                if c2 == CharCode.Lt:
                     pos = pos + 1
-                    if pos < slen and src[(pos)] == CharCode.Eq:  // <<=
+                    if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_LT_LT_EQ
                     return TokenKind.TK_LT_LT
-                if c2 == CharCode.Pipe:  // <|
+                if c2 == CharCode.Pipe:
                     pos = pos + 1
                     return TokenKind.TK_LT_PIPE
             return TokenKind.TK_LT
 
-        // > compound
         if ch == CharCode.Gt:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Eq:  // >=
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_GT_EQ
-                if c2 == CharCode.Gt:  // >>
+                if c2 == CharCode.Gt:
                     pos = pos + 1
-                    if pos < slen and src[(pos)] == CharCode.Eq:  // >>=
+                    if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_GT_GT_EQ
                     return TokenKind.TK_GT_GT
             return TokenKind.TK_GT
 
-        // | compound
         if ch == CharCode.Pipe:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Gt:  // |>
+                if c2 == CharCode.Gt:
                     pos = pos + 1
                     return TokenKind.TK_PIPE_GT
-                if c2 == CharCode.Eq:  // |=
+                if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_PIPE_EQ
             return TokenKind.TK_PIPE
 
-        // / and //
         if ch == CharCode.Slash:
             if pos + 1 < slen:
                 let c2 = src[(pos + 1)]
-                if c2 == CharCode.Slash:  // // comment
+                if c2 == CharCode.Slash:
                     pos = pos + 2
                     while pos < slen and src[(pos)] != CharCode.Newline:
                         pos = pos + 1
                     if emit_comments != 0:
                         return TokenKind.TK_COMMENT
                     return next_token()
-            // #2233: first on its line outside every bracket, `/` opens a
-            // statement; the previous line's last token says nothing.
-            // #2525: decided before `/=`: where a regex can start, `/=` has no
-            // left operand to divide, so `/=> x/` is a regex beginning with `=`.
             if (line_start != 0 and bracket_depth == 0) or lexer_slash_starts_regex(last_sig_tag):
                 return lex_regex()
-            if pos + 1 < slen and src[(pos + 1)] == CharCode.Eq:  // /=
+            if pos + 1 < slen and src[(pos + 1)] == CharCode.Eq:
                 pos = pos + 2
                 return TokenKind.TK_SLASH_EQ
             pos = pos + 1
             return TokenKind.TK_SLASH
 
-        // . compound
         if ch == CharCode.Dot:
             pos = pos + 1
             if pos < slen:
                 let c2 = src[(pos)]
-                if c2 == CharCode.Dot:  // ..
+                if c2 == CharCode.Dot:
                     pos = pos + 1
-                    if pos < slen and src[(pos)] == CharCode.Eq:  // ..=
+                    if pos < slen and src[(pos)] == CharCode.Eq:
                         pos = pos + 1
                         return TokenKind.TK_DOT_DOT_EQ
-                    if pos < slen and src[(pos)] == CharCode.Dot:  // ...
+                    if pos < slen and src[(pos)] == CharCode.Dot:
                         pos = pos + 1
                         return TokenKind.TK_DOT_DOT_DOT
                     return TokenKind.TK_DOT_DOT
-                // `.=` (§4.2.5): method assignment, after `..=` and `..`
                 if c2 == CharCode.Eq:
                     pos = pos + 1
                     return TokenKind.TK_DOT_EQ
-                // .Uppercase = dot identifier
                 if c2 >= CharCode.A and c2 <= CharCode.Z:
                     return lex_dot_ident()
             return TokenKind.TK_DOT
 
-        // String literal
         if ch == CharCode.Dquote:
             return lex_string()
 
-        // Number literal. After a field-access dot it is a tuple index
-        // (§4.8 `pair.0`): an integer, never the start of a float, so `t.0.1`
-        // is two indices and `t.0.len()` a call on element 0 (#1450).
         if ch >= CharCode.D0 and ch <= CharCode.D9:
             if last_sig_tag == TokenKind.TK_DOT or last_sig_tag == TokenKind.TK_QUESTION_DOT:
                 while pos < slen and lex_is_digit(src[(pos)]):
@@ -492,42 +435,33 @@ impl Lexer:
         if ch == CharCode.Dollar:
             return lex_capture_ident()
 
-        // Identifier or keyword
         if is_ident_start(ch):
             return lex_ident()
 
-        // Character literal or label: 'x' / 'name
         if ch == CharCode.Squote:
             pos = pos + 1
-            // Try char literal first: 'x', '\n', '\x41', ...
             if pos < slen and src[(pos)] == CharCode.Backslash:
                 if pos + 1 < slen:
                     var p = pos + 1
-                    if src[p] == CharCode.LowerX and p + 2 < slen:  // xNN
+                    if src[p] == CharCode.LowerX and p + 2 < slen:
                         p = p + 2
                     if p + 1 < slen and src[(p + 1)] == CharCode.Squote:
                         pos = p + 2
                         return TokenKind.TK_CHAR_LIT
             if pos + 1 < slen and src[(pos + 1)] == CharCode.Squote:
-                // Single char: 'a'
                 pos = pos + 2
                 return TokenKind.TK_CHAR_LIT
-            // Label: 'name
             if pos < slen and is_ident_start(src[(pos)]):
                 while pos < slen and is_ident_continue(src[(pos)]):
                     pos = pos + 1
                 return TokenKind.TK_LABEL
             return TokenKind.TK_INVALID
 
-        // Even an invalid token is a source span. Consume the whole
-        // unrecognized scalar so recovery can slice either boundary.
         pos = pos + 1
         while pos < slen and (src[pos] & 0xC0) == 0x80:
             pos += 1
         TokenKind.TK_INVALID
 
-
-    // --- Internal helpers ---
 
     mut fn skip_whitespace():
         let src = source
@@ -541,12 +475,10 @@ impl Lexer:
     mut fn lex_string() -> i32:
         let src = source
         let slen = src.len()
-        pos = pos + 1  // skip opening "
+        pos = pos + 1
 
-        // Check for triple-quoted multi-line string: """..."""
         if pos + 1 < slen and src[(pos)] == CharCode.Dquote and src[(pos + 1)] == CharCode.Dquote:
-            pos = pos + 2  // skip the two additional quotes
-            // Skip optional leading newline after opening """
+            pos = pos + 2
             if pos < slen and src[(pos)] == CharCode.Newline:
                 pos = pos + 1
             while pos + 2 < slen:
@@ -556,12 +488,9 @@ impl Lexer:
                 if src[(pos)] == CharCode.Backslash:
                     pos = pos + 1
                 pos = pos + 1
-            // #1005: unterminated; the token runs to the end of the source and
-            // the parser names it (Parser.parse_primary).
             while pos < slen: pos = pos + 1
             return TokenKind.TK_INVALID
 
-        // Regular strings: no interpolation. Scan for closing `"`, handle `\` escapes.
         while pos < slen:
             let ch = src[(pos)]
             if ch == CharCode.Dquote:
@@ -570,8 +499,6 @@ impl Lexer:
             if ch == CharCode.Backslash and pos + 1 < slen:
                 pos = pos + 1
             pos = pos + 1
-        // #1005: unterminated at the end of the source. It was a string token
-        // the parser accepted, so `let s = "abc` at EOF checked clean.
         TokenKind.TK_INVALID
 
     mut fn lex_number() -> i32:
@@ -580,7 +507,6 @@ impl Lexer:
         var is_float = false
         var scanned_prefixed = false
 
-        // Check for 0x, 0b, 0o prefixes
         if src[(pos)] == CharCode.D0 and pos + 1 < slen:
             let prefix = src[(pos + 1)]
             if prefix == CharCode.LowerX or prefix == CharCode.X:
@@ -600,12 +526,9 @@ impl Lexer:
                     pos = pos + 1
 
         if not scanned_prefixed:
-            // Decimal digits
             while pos < slen and (lex_is_digit(src[(pos)]) or src[(pos)] == CharCode.Underscore):
                 pos = pos + 1
 
-            // A decimal point only when a digit follows (§30 FLOAT_LIT): `1.5` is a
-            // float, `1..n` a range, and `50.millis()` a member access (D188).
             if pos < slen and src[(pos)] == CharCode.Dot:
                 if pos + 1 < slen and lex_is_digit(src[(pos + 1)]):
                     is_float = true
@@ -613,22 +536,18 @@ impl Lexer:
                     while pos < slen and (lex_is_digit(src[(pos)]) or src[(pos)] == CharCode.Underscore):
                         pos = pos + 1
 
-            // Check for exponent (e/E followed by optional +/- and digits)
             if pos < slen:
                 let exp_ch = src[(pos)]
                 if exp_ch == CharCode.LowerE or exp_ch == CharCode.E:
                     is_float = true
                     pos = pos + 1
-                    // Optional sign
                     if pos < slen:
                         let sign_ch = src[(pos)]
                         if sign_ch == CharCode.Plus or sign_ch == CharCode.Minus:
                             pos = pos + 1
-                    // Exponent digits
                     while pos < slen and (lex_is_digit(src[(pos)]) or src[(pos)] == CharCode.Underscore):
                         pos = pos + 1
 
-        // Check for type suffix: 100i64, 3.14f32, 0xFFu32.
         let suffix_pos = pos
         let suffix_len = numeric_suffix_len(src, suffix_pos, slen)
         if suffix_len > 0:
@@ -683,7 +602,6 @@ fn suffix_accept(src: &str, pos: i32, slen: isize, suffix: &str, suf_len: i32) -
     for i in 0..suf_len:
         if src[(pos + i)] != suffix[i]:
             return false
-    // Make sure it's not followed by more identifier chars.
     if pos + suf_len < slen and is_ident_continue(src[(pos + suf_len)]):
         return false
     true
@@ -691,10 +609,6 @@ fn suffix_accept(src: &str, pos: i32, slen: isize, suffix: &str, suf_len: i32) -
 fn lex_fstring_quote_source_backslash_count(raw_backslashes: i32) -> i32:
     raw_backslashes / 2
 
-// The end of a raw string whose `r` ends just before `pos`: `#`* `"` ...
-// `"` `#`* with as many closing hashes. -1 when no `"` follows the hashes:
-// not a raw string; one past the end of the source when it never closes
-// (#1005).
 fn lex_raw_string_end(src: &str, pos: i32) -> i32:
     let slen = src.len()
     var p: isize = pos
@@ -725,35 +639,28 @@ impl Lexer:
             pos = pos + 1
         let text = src.slice(start, pos)
 
-        // c"..." -> C-string literal
         if text == "c" and pos < slen and src[(pos)] == CharCode.Dquote:
-            pos = pos + 1  // skip opening "
+            pos = pos + 1
             while pos < slen and src[(pos)] != CharCode.Dquote:
                 if src[(pos)] == CharCode.Backslash and pos + 1 < slen:
                     pos = pos + 1
                 pos = pos + 1
             if pos >= slen:
-                return TokenKind.TK_INVALID  // #1005: unterminated
-            pos = pos + 1  // skip closing "
+                return TokenKind.TK_INVALID
+            pos = pos + 1
             return TokenKind.TK_C_STRING_LIT
 
-        // r"..." / r#"..."# -> raw string literal (no escapes/interpolation).
-        // Scanned by a pure function and stored as a field write: `src` and
-        // `text` view self.source, and a `mut fn` call on self here would
-        // outlive them (§21.1; #1722).
         if text == "r":
             let raw_end = lex_raw_string_end(src, pos)
             if raw_end > slen:
-                pos = raw_end - 1  // #1005: unterminated
+                pos = raw_end - 1
                 return TokenKind.TK_INVALID
             if raw_end >= 0:
                 pos = raw_end
                 return TokenKind.TK_STRING_LIT
 
-        // f"..." -> interpolated string literal (f prefix + normal string lexing)
         if text == "f" and pos < slen and src[(pos)] == CharCode.Dquote:
-            pos = pos + 1  // skip opening "
-            // Lex string body with brace-depth tracking (same as normal strings)
+            pos = pos + 1
             var f_brace_depth = 0
             var f_expr_in_string = false
             var f_expr_in_raw_string = false
@@ -762,8 +669,6 @@ impl Lexer:
                 let fch = src[(pos)]
                 if f_brace_depth > 0:
                     if f_expr_in_raw_string:
-                        // Bare-quote nested string: verbatim bytes; \X is an
-                        // ordinary escape, a bare " closes it (#656).
                         if fch == CharCode.Backslash and pos + 1 < slen:
                             pos = pos + 2
                             continue
@@ -847,9 +752,8 @@ impl Lexer:
                         continue
                     pos = pos + 1
                 pos = pos + 1
-            return TokenKind.TK_INVALID  // #1005: unterminated
+            return TokenKind.TK_INVALID
 
-        // b'...' -> byte literal (tokenized as char literal).
         if text == "b" and pos < slen and src[(pos)] == CharCode.Squote:
             let bt = lex_byte_char_prefixed()
             if bt != -1:
@@ -877,7 +781,7 @@ impl Lexer:
     mut fn lex_regex() -> i32:
         let src = source
         let slen = src.len()
-        pos = pos + 1  // skip opening /
+        pos = pos + 1
         var in_class = 0
         while pos < slen:
             let ch = src[pos]
@@ -916,7 +820,7 @@ impl Lexer:
         let slen = src.len()
         if pos >= slen or src[(pos)] != CharCode.Squote:
             return -1
-        pos = pos + 1  // skip opening '
+        pos = pos + 1
         while pos < slen and src[(pos)] != CharCode.Squote:
             if src[(pos)] == CharCode.Backslash and pos + 1 < slen:
                 pos = pos + 1
@@ -925,8 +829,6 @@ impl Lexer:
             pos = pos + 1
         TokenKind.TK_CHAR_LIT
 
-
-// --- Character classification ---
 
 fn is_ident_start(ch: i32) -> bool:
     (ch >= CharCode.A and ch <= CharCode.Z) or (ch >= CharCode.LowerA and ch <= CharCode.LowerZ) or ch == CharCode.Underscore
@@ -976,7 +878,6 @@ fn lexer_slash_starts_regex(prev_tag: i32) -> bool:
         return true
     false
 
-// Compute the 0-based column of a byte offset by scanning backward.
 fn column_of(source: &str, pos: i32) -> i32:
     var p = pos
     while p > 0:
@@ -985,9 +886,6 @@ fn column_of(source: &str, pos: i32) -> i32:
             return pos - p - 1
     pos
 
-// The indentation (leading spaces and tabs) of the line holding byte offset
-// `pos`: the level a construct introduced on that line must exceed for an
-// indented body (§29.13 Form 2).
 fn line_indent_of(source: &str, pos: i32):
     let line_start = pos - column_of(source, pos)
     var indent: i32 = 0

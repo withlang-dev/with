@@ -1,12 +1,3 @@
-// compiler/SessionAdmission.with — D285 §6.2–§6.4 and §18.5c four-tier
-// bundle session admission and canonical capability manifest parser/verifier.
-//
-// Tiers:
-//   A (1) · compatible cleanup proof + matching EH convention
-//   B (2) · proven nounwind across reachable closure
-//   C (3) · strictly contracted native engine under mechanical containment
-//   D (4) · reject entire candidate before publication, naming artifact/export
-
 use rt.rt_core
 use std.crypto.sha256
 
@@ -17,10 +8,10 @@ let SESSION_TIER_D: i32 = 4
 
 type SessionProofEntry {
     entry_hex: str,
-    capability: str,   // "cleanup" | "nounwind" | "unproved"
-    convention: str,   // "itanium-v1" | "seh-v1" | "none"
+    capability: str,
+    convention: str,
     dep_digest: str,
-    proof_digest: str, // lowercase sha256 or "-"
+    proof_digest: str,
 }
 
 type SessionRequireRow {
@@ -134,9 +125,6 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
             line = line.slice(0, line.len() - 1)
         start = end + 1
         if line.len() == 0: continue
-        // build/wo.with appends the store record after the compiler's
-        // manifest. Accept one complete record in producer order, with
-        // no opportunity to substitute metadata or add a proof row.
         if seen_sha or trailer > 0 or line.starts_with("name "):
             let fields = ["name ", "key ", "corpus-sha ", "carried-sha ", "object-sha "]
             if trailer >= fields.len() or not line.starts_with(fields[trailer]):
@@ -250,7 +238,6 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
         m.error = "incomplete bundle store record"
         return m
     if not m.present:
-        // Legacy artifact with no capability block: valid legacy manifest, zero positive proof.
         m.valid = true
         return m
     if not seen_version:
@@ -318,8 +305,6 @@ fn session_admit_bundle_entry(
         reason: if not manifest.present: "legacy artifact lacks session capability proof and no enforceable Tier C contract" else: "entry unproved and no enforceable Tier C contract",
     }
 
-// D285 (§6.3): cryptographically verify session-proof-sha against the
-// length-prefixed canonical digest over manifest metadata and proof rows.
 fn session_verify_proof_sha(manifest: &SessionProofManifest, target: &str, abi_sha: &str, obj_name: &str, interface_sha: &str, fingerprint: &str) -> bool:
     if not manifest.valid or not manifest.present: return false
     var hash_in = session_len_prefix(f"{manifest.version}") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
@@ -352,8 +337,6 @@ fn session_check_entry_bindings(m: &SessionProofManifest, manifest_text: &str, o
         if entry.proof_digest != expected: return "object digest mismatch for " ++ entry.entry_hex
     ""
 
-// The caller supplies the identities of the live producer's outputs.
-// Ordinary cells do not publish a separate interface or fingerprint.
 fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str], root: &str, manifest_text: &str, object_sha: &str, interface_sha: &str = "", fingerprint: &str = "") -> str:
     if not m.valid: return m.error ++ ""
     if m.target != target or m.abi_sha != abi or m.object_name != object:
@@ -370,16 +353,11 @@ fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, o
         if not verdict.admitted: return symbol ++ ": " ++ verdict.reason
     ""
 
-// The signed direction distinguishes the two immutable BearSSL record
-// tables. Each is a size, two method pointers and an init pointer.
 fn session_record_table(symbol: &str) -> i32:
     if symbol == "__with_mod_n6644253779614175902__br_sslrec_in_chapol_vtable": return -1
     if symbol == "__with_mod_n6644253779614175902__br_sslrec_out_chapol_vtable": return 1
     0
 
-// D285 contracted synchronous API. Each key binds the complete store
-// manifest including object, interface, ABI, target and import rows.
-// A new artifact or entry needs contract review. No source rebuild.
 fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
     if name == "bearssl":
         if not [

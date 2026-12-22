@@ -1,35 +1,12 @@
-// CiGir — D121 step 3 (§16.2b.15 item 2): the ownership facts a package's
-// GObject-introspection files (`*.gir`) declare, read for the facade proof
-// engine (CiContractDraft.with).
-//
-// A `.gir` is XML keyed by C identifier, so it joins the corpus the way the
-// header attributes do. The facts kept, per function (`function`,
-// `constructor`, `method`): the return's `transfer-ownership` (`full`: the
-// caller owns it; `none`: it stays the callee's, a borrow; `container`: the
-// container is the caller's and its elements are not), whether the return
-// is nullable, the return's introspected type name (`utf8`, `filename`, a
-// record), the index of the instance parameter when the function is a
-// method, and each parameter's transfer in C parameter order (`full`: the
-// callee takes it). Per record or class: the function the file names as
-// its destroyer (`free-function`, `glib:unref-func`, `glib:free-func`).
-// Everything else a `.gir` says (callbacks, closures, out-parameters,
-// ref-functions) is not a fact the facade language states; the engine
-// reports it raw with its reason.
-//
-// Reading a file that is not well-formed XML, or an element the format
-// does not have, is an error with its line: nothing is repaired.
-
 use std.encoding.xml
 
 type GirFn {
     pub c_name: str,
-    // `ret=<full|none|container|->;rnull=<0|1>;rtype=<name>;inst=<-1|0>;p=<t,t,…>`
     pub facts: str,
 }
 
 type GirFacts {
     pub fns: List[GirFn],
-    // The functions the files name as a record's or class's destroyer.
     pub drops: List[str],
 }
 

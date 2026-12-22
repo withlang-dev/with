@@ -1,5 +1,3 @@
-// Type tags shared by semantic analysis and the frozen MIR type tables.
-// Keep this vocabulary independent of the semantic-analysis driver.
 use compiler.foundation.Ids.TypeId
 enum TypeKind: i32:
     TY_ERR = 0
@@ -23,46 +21,20 @@ enum TypeKind: i32:
     TY_NEVER = 18
     TY_GENERIC_INST = 19
     TY_EXTERN_FN = 20
-    // C's va_list, modeled per target (#1104): a pointer on Darwin and
-    // Windows, a 24-byte __va_list_tag on SysV x86_64, a 32-byte
-    // struct on AAPCS64 Linux. Opaque to With code; Copy; passed to a
-    // callee the way the target's C passes va_list (TypeLayout, FnAbi).
     TY_VA_LIST = 21
-    // §4.3d (D78): a SIMD vector, `Vector[T, N]`: d0 = the lane type, d1 = N.
-    // Copy; laid out as the target's vector of that shape (TypeLayout) and
-    // lowered to LLVM `<N x T>`.
     TY_VECTOR = 22
-    // §4.3d: `Mask[N, W]`, N lanes of a W-bit boolean (all ones or zero):
-    // d0 = W (8, 16, 32 or 64), d1 = N. What a lane-wise comparison yields.
     TY_MASK = 23
-    // §4.3d: a compile-time integer bound to a generic parameter — the lane
-    // count `N` of `fn dot[N](a: Vector[f32, N])`, inferred from the
-    // arguments (d0 = the value). Only ever a generic substitution, never
-    // the type of a value.
     TY_CONST_INT = 24
-    // #1217: C's jmp_buf, modeled per target (size and alignment in
-    // TypeLayout). Opaque to With code; Copy; zero-valid; passed by pointer
-    // (`*mut c_jmp_buf`) to `setjmp` and `longjmp`.
     TY_JMP_BUF = 25
 
-// §4.3d (D78): the vector operation Sema decided for a node
-// (Sema.vector_ops); MirLower lowers it and never re-derives it.
 enum VectorOp: i32:
-    // `f32x4(a, b, c, d)` / `Vector[T, N](...)`: the call's arguments are
-    // the lanes, in order.
     CONSTRUCT = 1
-    // `f32x4.splat(s)`: the one argument in every lane.
     SPLAT = 2
-    // `Vector[T, N].from_bits(u)` and `v.bits()`: the same bytes as the
-    // other lane type.
     FROM_BITS = 3
     BITS = 4
-    // `m.select(a, b)`: a's lane where m's is set, else b's.
     SELECT = 5
-    // `m.all()` / `m.any()`.
     ALL = 6
     ANY = 7
-    // `v.reduce_add()` … `v.reduce_xor()`.
     REDUCE_ADD = 8
     REDUCE_MUL = 9
     REDUCE_MIN = 10
@@ -70,9 +42,7 @@ enum VectorOp: i32:
     REDUCE_AND = 12
     REDUCE_OR = 13
     REDUCE_XOR = 14
-    // `v.x`, `v.wzyx`: the lanes Sema.vector_swizzles names.
     SWIZZLE = 15
-    // `m[i]`: a mask lane read as a bool (D80).
     MASK_LANE = 16
 
 impl Copy for VectorOp
@@ -81,34 +51,15 @@ enum BorrowKind: i32:
     SHARED = 0
     EXCLUSIVE = 1
 
-// §4.5 (D75, #1802): what a cast whose target relabels its source does with
-// the source (Sema.cast_modes). The target states the mode, as a parameter's
-// type does.
 enum CastMode: i32:
-    // An owned value crosses into or out of its distinct type: the source is
-    // consumed and the result owns it.
     MOVE = 1
-    // An owned place viewed as a view type (`n as &str`, `s as []u8`): the
-    // result borrows the place.
     BORROW = 2
-    // A cast through a reference (`r as str`, `r: &Name`): the result is the
-    // same reference, relabeled — a view with the source's origins.
     REF_RELABEL = 3
 
-// D61 (§15.4.7): how `:?` formats one registered type (Sema.debug_fmt_*).
 enum DebugFmtKind: i32:
-    // A formatter MirLower synthesizes: struct, enum, tuple, array, slice,
-    // List, Box — each component formatted with `:?`.
     SYNTH = 1
-    // An explicit `impl Debug`: its debug_str, at every depth.
     IMPL = 2
-    // A std collection's formatter method (HashMap, BTreeMap).
     HELPER = 3
-
-// ── Call intrinsic kinds ─────────────────────────────────────────
-// Attached to TermKind.TK_CALL terminators to mark known container/builtin
-// operations. Both LLVM and C backends read these instead of
-// inferring builtin kind from method names at codegen time.
 
 enum MirIntrinsic: i32:
     NONE
@@ -119,15 +70,9 @@ enum MirIntrinsic: i32:
     LIST_LEN
     LIST_SET
     LIST_REMOVE
-    // D116: `a ++ b` over sequences builds a List (the call's result);
-    // `a ++= b` extends the receiver (arg 0) by the sequence in arg 1.
     LIST_CONCAT
     LIST_EXTEND
-    // D115 Amendment 1: the head of an owned List, taken in O(1) by
-    // advancing the header (the pattern `[h, ..t]`); the call's result is
-    // the element.
     LIST_TAKE_FRONT
-    // #2289: a head put back on a failed guard (arg 1 is the element).
     LIST_RESTORE_FRONT
     MAP_NEW
     MAP_INSERT
@@ -204,37 +149,17 @@ enum MirIntrinsic: i32:
     ARR_ULEN32
     FMT_BUF_WRITE_STR_REF
     STR_CLONE_REF
-    // A floating-point math builtin (`cos(x)` / `x.cos()`); the MathBuiltins
-    // row id rides on the call (call_math_fn_ids) and picks the lowering.
     MATH_FN
-    // D44: walk a map's table in place. (map) -> slot count; (map, slot) ->
-    // occupied?; (map, slot) -> the slot's key / value, as a view when the
-    // destination is `&T` and read through it when the destination is `T`.
     MAP_CAPACITY
     MAP_SLOT_OCCUPIED
     MAP_KEY_AT
     MAP_VALUE_AT
-    // D63: `f.clone()` on a callable value — copies the pair; an owned
-    // environment (a `move ||` closure's heap cell) is cloned by the cell's
-    // clone fn.
     CLOSURE_CLONE
-    // D75 (§16.2b.5): C variadic definitions. VA_START starts the list in
-    // its binding (the call destination); VA_ARG reads the next argument
-    // through the list place (arg 0) as the destination's type and advances
-    // it; VA_END ends the list at its binding's scope exit (DK_VA_END).
     VA_START
     VA_ARG
     VA_END
-    // #1217: C setjmp/longjmp lowered directly in the caller's stack frame
-    // with LLVM's `returns_twice` / `noreturn` attributes and the target's
-    // C runtime symbol (`_setjmp`/`_longjmp`, Windows `__intrinsic_setjmpex`/`longjmp`).
     C_SETJMP
     C_LONGJMP
-    // §4.3d (D78): vector operations Sema decided (Sema.vector_ops).
-    // SIMD_BITCAST: `.bits()` / `from_bits` — arg 0 reinterpreted as the
-    // destination vector type. SIMD_SELECT: (mask, a, b) -> a lane where the
-    // mask lane is set, else b. SIMD_ALL / SIMD_ANY: (mask) -> bool.
-    // SIMD_REDUCE_*: (vector) -> the lane type.
     SIMD_BITCAST
     SIMD_SELECT
     SIMD_ALL
@@ -246,21 +171,13 @@ enum MirIntrinsic: i32:
     SIMD_REDUCE_AND
     SIMD_REDUCE_OR
     SIMD_REDUCE_XOR
-    // (mask, index) -> the lane as a bool, the index range-checked.
     SIMD_MASK_LANE
-    // (mask, index, bool) -> the mask with that lane set, range-checked.
     SIMD_MASK_LANE_SET
-    // D120: before a mutation of a List place MIR could not prove unique —
-    // a shared buffer (holders > 0) is copied first (copy-on-write). Last,
-    // so no ordinal above moves.
     LIST_MAKE_UNIQUE
     MAP_MAKE_UNIQUE
-    // #3803: structural MIR temporary-buffer reuse on dead uniquely-owned Lists.
     LIST_CAN_STEAL
     LIST_STEAL
 
-// Copy: MirIntrinsic is a lightweight integer tag passed by value, stored in
-// List/HashMap, and compared throughout MIR lowering and codegen.
 impl Copy for MirIntrinsic
 
 fn mir_len_method_intrinsic(base: MirIntrinsic, method_name: &str) -> MirIntrinsic:
@@ -272,11 +189,6 @@ fn mir_len_method_intrinsic(base: MirIntrinsic, method_name: &str) -> MirIntrins
         if method_name == "ulen32": return MirIntrinsic.ARR_ULEN32
     MirIntrinsic.NONE
 
-// D65 phase 5 (#2043): how a method call that is neither an ordinary call
-// nor a plain intrinsic lowers. Sema decides it from the receiver type and
-// the method it resolved (check_method_call_parts) and records it per call
-// and instance; MirLower switches on the record and never compares a method
-// or type name.
 enum MethodLowering: i32:
     None = 0
     PtrAsOption
@@ -293,25 +205,15 @@ enum MethodLowering: i32:
     ListTraverse
     UnwrapOr
     UnwrapOrElse
-    // `is_empty()` on a receiver with a `len` intrinsic and no `is_empty`
-    // one (#1010); the call's intrinsic record is that `len`.
     IsEmptyViaLen
-    // D117 (§13.3): `first()`/`last()`/`rest()` on a fixed array or slice —
-    // no `impl` can be written on those spellings, so Sema declares the
-    // result by receiver mode and MirLower expands from ordinary ops.
     SeqFirst
     SeqLast
     SeqRest
-    // D119 (§13.3): `shape()` on a fixed array or a List of fixed rows —
-    // the dimensions, outermost first, as a `[isize; k]`.
     SeqShape
-    // §11.4: built-in `Clone for &T` matched at Step 1 on `&&T` (`*value`).
     ViewClone
 
 impl Copy for MethodLowering
 
-// D65 phase 5 (#2043): which std generic a type is, by Sema's identity for
-// the instance's declaration — never by a later stage reading its name.
 enum StdGeneric: i32:
     None = 0
     List

@@ -1,7 +1,4 @@
 use rt.rt_core
-// Shared compiler-analysis records. Sema, MIR, diagnostics, and codegen all
-// emit this one schema so analysis commands join live compiler state instead
-// of parsing human-oriented dumps.
 
 enum AnalysisStage: i32:
     Ast = 1
@@ -39,21 +36,11 @@ enum AnalysisFactKind: i32:
     AstNode = 22
     MethodRegistration = 23
     MethodResolution = 24
-    // D51 stage 10 (ruling §63): one effective modeled-C fact with its
-    // provenance, under a resource, fn item, domain, callback or convention
-    // subject row (AnalysisContract.with).
     ForeignContract = 25
     GlobalEffect = 26
-    // One binary operator as codegen lowered it: the route mir_build_bin_op
-    // took (int, float, str, key-projection, structural, view, pointer, …)
-    // and the operand types it saw.
     Operator = 27
-    // #2211: a resolved name use — a global, a function as a value, a type
-    // name — with the referencing module and the declaration's module.
     Reference = 28
 
-// Stable analysis-domain receiver modes. Keep tools on this public schema rather
-// than exposing Sema's internal ReceiverMode representation.
 impl Copy for AnalysisFactKind
 
 enum AnalysisReceiverMode: i32:
@@ -84,8 +71,6 @@ enum AnalysisMethodRegistrationFlag: i32:
     Exact = 32
     Missing = 64
 
-// Public analysis-domain diagnostic severity. Compiler clients consume this
-// schema instead of reaching into Diagnostic.with's private representation.
 enum AnalysisDiagnosticSeverity: i32:
     Error = 1
     Warning = 2
@@ -113,8 +98,6 @@ enum AnalysisMarshalStrategy: i32:
     CalleeOwnedCopy = 8
     CalleeDirectValue = 9
     CalleeOwnedPlace = 10
-    // Handed to coerce_call_args_for_fn_value, which applies the callee's
-    // FnAbi (push_call_arg: the indirect copy or the direct value).
     CallBuilder = 11
 
 impl Copy for AnalysisMarshalStrategy

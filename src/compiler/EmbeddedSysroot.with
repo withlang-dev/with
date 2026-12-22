@@ -1,16 +1,3 @@
-// The darwin sysroot (#1915): the macOS libc headers and the libSystem /
-// libc++ link stubs, embedded in this binary at build time (build/sdk.with
-// run_darwin_sysroot_action writes the pack; build.with embeds it as the
-// `darwin_sysroot` blob) and materialized to a cache directory on first use.
-// A macOS link (-syslibroot) and c_import (-isysroot) read this directory, so
-// building a With program reads nothing from Xcode, the Command Line Tools
-// or an Apple SDK. WITH_SDKROOT, SDKROOT and with.toml's [c_import] sdk_path
-// name another SDK explicitly; nothing falls back to an installed one.
-//
-// The pack is text: "WITH-SYSROOT 1\n", then per file "F <path> <size>\n"
-// and its bytes, per alias "A <path> <target>\n" (the target's bytes again).
-// A compiler built off macOS carries an empty pack.
-
 use compiler.Runtime
 use compiler.TarExtract
 use rt.rt_core
@@ -18,24 +5,13 @@ use rt.rt_core
 
 extern let with_embedded_darwin_sysroot_start: u8
 extern let with_embedded_darwin_sysroot_end: u8
-// #1915 (D81): the SDK's build tools — cmake, its modules, ninja — that
-// `with get` builds a package from source with (build/sdk.with
-// run_sdk_build_tools_pack_action). Empty where this host's slice has none.
 extern let with_embedded_sdk_tools_start: u8
 extern let with_embedded_sdk_tools_end: u8
-// #1915 (D81): the Windows toolchain a Windows compiler carries — the SDK's
-// C runtime, clang resource directory and build tools, laid out as the SDK
-// is (build/sdk.with run_windows_sysroot_action), gzip-compressed. Empty on
-// every other host.
 extern let with_embedded_windows_sysroot_start: u8
 extern let with_embedded_windows_sysroot_end: u8
-// #1915 (D81): the linux sysroot (x86_64 or aarch64) — glibc 2.28 link stubs and crt
-// objects, compiler-rt, the glibc headers (build/sdk.with
-// run_linux_link_pack_action). Empty in every other host's compiler.
 extern let with_embedded_linux_sysroot_start: u8
 extern let with_embedded_linux_sysroot_end: u8
 
-// with.toml [c_import] sdk_path (§16.1), set by the frontend.
 var g_darwin_configured_sdk: str = ""
 var g_darwin_sysroot_dir: str = ""
 var g_darwin_sysroot_resolved: bool = false
@@ -86,7 +62,6 @@ fn es_dirname(path: &str) -> str:
             last = i as i32
     if last <= 0: "" else: path.slice(0, last)
 
-// The user's cache directory for what this compiler materializes.
 fn with_user_cache_dir() -> str:
     let xdg = runtime_getenv("XDG_CACHE_HOME")
     if xdg.len() > 0:
@@ -94,11 +69,9 @@ fn with_user_cache_dir() -> str:
     let home = runtime_getenv("HOME")
     if home.len() > 0:
         return home ++ "/.cache"
-    // A Windows shell sets no HOME; its per-user cache is LOCALAPPDATA.
     let local = runtime_getenv("LOCALAPPDATA")
     if local.len() > 0: local.replace("\\", "/") else: "/tmp/with-cache"
 
-// A path in the pack is relative and stays inside the sysroot.
 fn es_path_ok(rel: &str) -> bool:
     rel.len() > 0 and rel[0] != '/' and rel.find("..") < 0
 
@@ -113,8 +86,6 @@ fn es_parse_size(text: &str) -> i64:
         n = n * 10 + (ch - '0') as i64
     n
 
-// Writes every entry of `pack` under `dir`; "" on success, else the reason.
-// "E" is a file written executable.
 fn es_unpack(pack: &str, dir: &str) -> str:
     let magic = "WITH-SYSROOT 1\n"
     if not pack.starts_with(magic):
@@ -152,11 +123,6 @@ fn es_unpack(pack: &str, dir: &str) -> str:
             return "could not make " ++ dest ++ " executable"
     ""
 
-// Unpacks `pack` into <cache>/with/<kind>-<hash of the pack>, once, and
-// returns that directory; "" (the reason printed) when it cannot. Keyed by
-// the pack's hash, a compiler with other contents never reads this one's.
-// It is unpacked beside its final name and renamed into place, so a
-// concurrent build sees it complete or not at all.
 fn es_materialize(pack: &str, kind: &str, what: &str) -> str:
     let root = with_user_cache_dir() ++ "/with/" ++ kind ++ "-" ++ f"{with_str_hash(pack)}"
     let stamp = root ++ "/.with-sysroot-ready"
@@ -172,15 +138,12 @@ fn es_materialize(pack: &str, kind: &str, what: &str) -> str:
             runtime_eprint("error: could not write " ++ tmp ++ "/.with-sysroot-ready")
             return ""
         if runtime_rename(tmp, root) != 0:
-            // Another build won the rename; its copy is complete.
             runtime_remove_tree(tmp)
             if with_fs_file_exists(stamp) == 0:
                 runtime_eprint("error: could not move " ++ what ++ " into " ++ root)
                 return ""
     root
 
-// The materialized embedded sysroot, or "" when this binary carries none
-// (built off macOS) or it could not be written (the reason is printed).
 fn embedded_darwin_sysroot_dir() -> str:
     if g_darwin_sysroot_resolved:
         return with_str_clone_ref(g_darwin_sysroot_dir)
@@ -191,11 +154,6 @@ fn embedded_darwin_sysroot_dir() -> str:
     g_darwin_sysroot_dir = es_materialize(pack, "sysroot/darwin", "the darwin sysroot")
     with_str_clone_ref(g_darwin_sysroot_dir)
 
-// #1915 (D81): the materialized Windows toolchain (libc/windows, lib/clang/
-// <major>, bin/cmake.exe, bin/ninja.exe, share/cmake-<v>), or "" when this
-// binary carries none (built off Windows) or it could not be written (the
-// reason is printed). Unpacked beside its final name and renamed into
-// place, as es_materialize does, keyed by the pack's hash.
 fn embedded_windows_sysroot_dir() -> str:
     if g_windows_sysroot_resolved:
         return with_str_clone_ref(g_windows_sysroot_dir)
@@ -218,7 +176,6 @@ fn embedded_windows_sysroot_dir() -> str:
             return ""
         let _parent = runtime_mkdir_p(es_dirname(root))
         if runtime_rename(tmp, root) != 0:
-            // Another build won the rename; its copy is complete.
             runtime_remove_tree(tmp)
             if with_fs_file_exists(stamp) == 0:
                 runtime_eprint("error: could not move the Windows toolchain into " ++ root)
@@ -226,9 +183,6 @@ fn embedded_windows_sysroot_dir() -> str:
     g_windows_sysroot_dir = root
     with_str_clone_ref(g_windows_sysroot_dir)
 
-// #1915 (D81): the materialized linux sysroot a native linux-x86_64 link
-// and c_import read, or "" when this binary carries none or it could not
-// be written (the reason is printed).
 fn embedded_linux_sysroot_dir() -> str:
     if g_linux_sysroot_resolved:
         return with_str_clone_ref(g_linux_sysroot_dir)
@@ -239,10 +193,6 @@ fn embedded_linux_sysroot_dir() -> str:
     g_linux_sysroot_dir = es_materialize(pack, "sysroot/linux-" ++ runtime_sysinfo_arch(), "the linux sysroot")
     with_str_clone_ref(g_linux_sysroot_dir)
 
-// #1915 (D81): the materialized SDK build tools (bin/cmake, bin/ninja,
-// share/cmake-<v>), or "" when this binary carries none or they could not
-// be written (the reason is printed). A Windows compiler carries them in its
-// Windows toolchain.
 fn embedded_sdk_tools_dir() -> str:
     if g_sdk_tools_resolved:
         return with_str_clone_ref(g_sdk_tools_dir)
@@ -257,9 +207,6 @@ fn embedded_sdk_tools_dir() -> str:
     g_sdk_tools_dir = es_materialize(pack, "sdk-tools/" ++ runtime_sysinfo_os(), "the SDK build tools")
     with_str_clone_ref(g_sdk_tools_dir)
 
-// The macOS SDK a link and c_import read: WITH_SDKROOT, SDKROOT or with.toml
-// [c_import] sdk_path when one names it, else the embedded sysroot. "" only
-// when this compiler carries no sysroot and none is named.
 fn darwin_sdk_root() -> str:
     let with_sdkroot = runtime_getenv("WITH_SDKROOT")
     if with_sdkroot.len() > 0:
@@ -271,9 +218,6 @@ fn darwin_sdk_root() -> str:
         return with_str_clone_ref(g_darwin_configured_sdk)
     embedded_darwin_sysroot_dir()
 
-// Whether the macOS SDK c_import reads is the embedded sysroot: no SDK is
-// named (WITH_SDKROOT, SDKROOT, [c_import] sdk_path) and this binary
-// carries one. #2530's diagnostic names it, since it holds libc only.
 fn darwin_sdk_is_embedded() -> bool:
     if runtime_sysinfo_os() != "Macos": return false
     if runtime_getenv("WITH_SDKROOT").len() > 0: return false
@@ -281,14 +225,9 @@ fn darwin_sdk_is_embedded() -> bool:
     if g_darwin_configured_sdk.len() > 0: return false
     embedded_darwin_sysroot_dir().len() > 0
 
-// darwin_sdk_root() on a macOS host, "" elsewhere (c_import on another host
-// reads that host's headers; a cross target names its own).
 fn host_darwin_sdk_root() -> str:
     if runtime_sysinfo_os() != "Macos": "" else: darwin_sdk_root()
 
-// The sysroot whose C headers c_import and `with cc` read on this host:
-// the darwin one on macOS; on linux-x86_64 WITH_LINUX_SYSROOT or the
-// embedded one (#1915, D81); "" elsewhere.
 fn host_c_sysroot() -> str:
     if runtime_sysinfo_os() == "Macos":
         return darwin_sdk_root()

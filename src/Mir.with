@@ -1,7 +1,5 @@
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
-// Semantic-analysis adapters and named MIR diagnostics.
-// The data model and ownership validator live in MirCore without Sema/LLVM.
 use MirCore
 use Sema
 use InternPool
@@ -27,8 +25,6 @@ impl MirModule:
             sema_type_d2.push(sema.type_d2[i])
         for i in 0..sema.type_extra.len():
             sema_type_extra.push(sema.type_extra[i])
-        // Deep-copy like the type-table Vecs above: assigning the handle would
-        // leave sema and this module as two owners of one map, and both drop.
         for (tid, packed) in sema.bitpacked_types: sema_bitpacked_types.insert(tid, packed)
         for (tid, repr) in sema.disc_repr_types: sema_disc_repr_types.insert(tid, repr)
         for (tid, v) in sema.distinct_type_tids: sema_distinct_type_tids.insert(tid, v)
@@ -37,21 +33,11 @@ impl MirModule:
         sema_result_sym = sema.syms.result
         sema_task_sym = sema.syms.task
         sema_scoped_task_sym = sema.syms.scoped_task
-        // Sema's option-pointer rule (is_option_pointer_type) keys on the
-        // Option symbol alone. This was set only beside Box's, so a program
-        // that never loads std.box (`--no-prelude`) had a function pointer
-        // stored into an `Option[fn]` refused by the validator.
         sema_option_sym = sema.syms.option
         if sema.type_symbol_is_std_box(sema.syms.box):
             sema_box_sym = sema.syms.box
         snapshot_moved_drop_types(sema)
 
-    // D65 (#1647, #1639): Sema's call targets, keyed by this module's pool.
-    // Symbol ids belong to their pool (a Sema id probed against the output
-    // pool can select an unrelated symbol), so each is carried across by
-    // name. A signature outranks a generic template of the same name (a
-    // concrete specialization registers its own sig); a builtin never
-    // shadows either.
     mut fn snapshot_sema_callables(sema: &Sema, pool: &InternPool):
         for si in 0..sema.sig_names.len():
             let name = sema.pool_resolve(sema.sig_names[si])
@@ -72,8 +58,6 @@ impl MirModule:
             let mir_sym = pool.intern(sema.pool_resolve(generic_builtin)) as i32
             if not sema_callable_syms.contains(mir_sym):
                 sema_callable_syms.insert(mir_sym, MirCallableClass.Intrinsic as i32)
-        // #1735, #1742: each name's canonical signature (the one get_sig
-        // answers) — its parameter types and which parameters consume.
         for si in 0..sema.sig_names.len():
             let sema_sym = sema.sig_names[si]
             if sema.get_sig(sema_sym) != si:
@@ -96,10 +80,6 @@ impl MirModule:
                 sema_sig_param_data.push(param_ty)
                 sema_sig_param_data.push((not (borrows)) as i32)
 
-    // #1394, #1414, #1559, #1814, #2108, #2702: single-pass collection of
-    // drop-bearing, non-Copy array-fill, and uninstantiated-generic types over
-    // all lowered bodies. Reads place types through the typed validator's walk
-    // so the ownership validator looks each place up by the exact same type.
     mut fn snapshot_moved_drop_types(sema: &Sema):
         let moved: List[i32] = []
         let dropped: List[i32] = []
@@ -143,7 +123,6 @@ impl MirModule:
         sema_moved_drop_types = mir_filter_drop_glue_types(sema, moved)
         sema_dropped_types = mir_filter_drop_glue_types(sema, dropped)
         sema_storage_dead_drop_types = mir_filter_drop_glue_types(sema, dead)
-        // D111: a Copy element with drop glue (a str) needs a copy per slot too.
         for ty in filled:
             if ty > 0 and not sema_non_copy_fill_types.contains(ty) and (sema.is_copy_frozen(ty as TypeId) == 0 or sema.type_needs_drop_frozen(ty) != 0):
                 sema_non_copy_fill_types.insert(ty, 1)
@@ -165,9 +144,6 @@ fn dump_mir_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
         let body = &mir_mod.bodies[i]
         out = out ++ dump_mir_body(body, pool, sema)
     out
-
-// Streaming variant of dump_mir_module to avoid quadratic whole-module
-// concatenation when dumping large MIR corpora.
 
 fn print_mir_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
     with_write(f"mir module functions={mir_mod.bodies.len()}\n")
@@ -318,7 +294,6 @@ fn mir_term_text(body: &MirBody, bb: i32, pool: &InternPool, sema: &Sema) -> str
         let fn_text = mir_operand_text(body, d0, pool, sema)
         let args_text = mir_call_args_text(body, d1, pool, sema)
         let dest_text = mir_place_text_named(body, d2, pool, sema)
-        // §4.3c (D119): a literal whose elements stay in the frame.
         let stack_text = if body.stack_literal_kind(d1) == MIR_LITERAL_STATIC: " [static literal]" else if body.is_stack_literal_call(d1): " [stack literal]" else: ""
         return f"call {fn_text}({args_text}) -> [return: {dest_text}, next: bb{d3}];{stack_text}"
 
@@ -326,16 +301,6 @@ fn mir_term_text(body: &MirBody, bb: i32, pool: &InternPool, sema: &Sema) -> str
         return f"drop({mir_place_text_named(body, d0, pool, sema)}) -> bb{d1};"
 
     f"term<{kind}>({d0}, {d1}, {d2}, {d3});"
-
-// Display twin of mir_place_text: renders PK_FIELD tokens as field NAMES
-// (`_1.buf`, not `_1.f354`) so dump fixtures never pin pool-order-dependent
-// sym ids — any stdlib intern change shifted them and flapped the phase
-// lane. Token disambiguation follows tuple_index_from_field_token's rule:
-// a token below the base type's field count is an index, otherwise an
-// interned sym (either pool). Nested generic-inst field types degrade to
-// the raw `.f{token}` spelling rather than risk the frozen query's phase
-// bug in a formatter. The raw mir_place_text stays the drop-state KEY
-// spelling — do not switch key/hot-path callers to this.
 
 fn mir_place_text_named(body: &MirBody, place_id: i32, pool: &InternPool, sema: &Sema) -> str:
     if place_id < 0 or place_id >= body.place_locals.len():
@@ -442,8 +407,6 @@ fn mir_operand_text(body: &MirBody, operand_id: i32, pool: &InternPool, sema: &S
     let k = body.operand_kinds[operand_id]
     let d0 = body.operand_d0[operand_id]
 
-    // D111: a copy's hold is part of what it does (codegen retains, or
-    // takes and blanks the source), so the dump names it.
     let hold = body.operand_hold(operand_id)
     let held = if hold == MIR_HOLD_RETAIN: "+retain" else if hold == MIR_HOLD_TAKE: "+take" else: ""
     if k == OperandKind.OK_COPY:
@@ -550,12 +513,6 @@ fn mir_call_args_text(body: &MirBody, args_id: i32, pool: &InternPool, sema: &Se
         return ""
     mir_operand_slice_text(body, body.call_arg_operands, body.call_arg_starts[args_id], body.call_arg_counts[args_id], "<invalid call args>", pool, sema)
 
-// ── Drop-state dump (--dump-drop-state) ──────────────────────────
-
-
-// #1489: one builder per module dump. Appending each body to a growing
-// str copied the whole dump per body, quadratic over a stage1 module that
-// lowers every embedded corpus body (13k bodies, never finished).
 fn dump_drop_state_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
     let out = StringBuilder.new()
     out.push_str(f"drop-state module functions={mir_mod.bodies.len()}\n")
@@ -656,20 +613,6 @@ fn dump_drop_plan_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
         if i > 0: out.push_str("\n")
         out.push_str(dump_drop_plan_body(mir_mod.bodies[i], pool, sema))
     out.to_str()
-
-// Drop elaboration — the "Dead" arm (#614, drop-elaboration-soundness.md).
-// A `StmtKind.Drop` whose place is statically `Moved` at that point is provably
-// dead: the value was moved out, so emitting the drop double-drops it. Rewrite it
-// to `StmtKind.Nop` (codegen already treats Nop as a no-op). This is the analogue
-// of rustc's `DropStyle::Dead` in `elaborate_drops`.
-//
-// `Init` drops are left unchanged (always drop — correct). `Maybe` (conditional)
-// drops are left unchanged: their runtime drop-flag / branch structure (the M7
-// conditional-move feature) already gates them, and Nopping them would leak.
-//
-// The decision is computed read-only first — using the exact dataflow walk the
-// `--dump-drop-plan` diagnostic rides on — so the transfer functions observe the
-// original drops; the Nops are applied afterward.
 
 fn dump_place_map_module(mir_mod: &MirModule, pool: &InternPool, sema: &Sema):
     let out = StringBuilder.new()

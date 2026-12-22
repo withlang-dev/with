@@ -1,18 +1,6 @@
-// compiler/ClangBridge.with — libclang bridge for c_import, written in With.
-//
-// Wraps libclang into a flat i64-handle API for the With compiler.
-// All libclang types accessed through extern fn declarations.
-// No C headers needed — resolves at link time.
-
 use rt.rt_core
 use rt.platform
 use std.libc.strtod
-// This unit is compiled apart from the standard library, into an object
-// every stage links (clang_bridge.o), so it depends on the runtime alone.
-// `str` methods are declared in std.string (#3483): calling them from here
-// left the object with references to that module's functions, which the
-// Windows stage2 link does not define (#3511). The text operations it needs
-// are the runtime's, called directly.
 fn bridge_starts_with(s: &str, prefix: &str) -> bool: with_str_starts_with_ref(s, prefix) != 0
 fn bridge_ends_with(s: &str, suffix: &str) -> bool: with_str_ends_with_ref(s, suffix) != 0
 fn bridge_contains(s: &str, needle: &str) -> bool: with_str_contains_ref(s, needle) != 0
@@ -20,31 +8,19 @@ fn bridge_replace(s: &str, from: &str, to: &str): with_str_replace_ref(s, from, 
 fn bridge_byte_at(s: &str, index: i64): with_str_byte_at_ref(s, index)
 fn bridge_slice(s: &str, start: i64, end: i64): with_str_slice_ref(s, start, end)
 fn bridge_len(s: &str) -> isize: with_str_len(s) as isize
-// Where the piece of `s` that starts at `start` ends: at the next `sep`
-// byte, or at the end of the text. The pieces of a text are walked with
-// this, since a list of them is a library type.
 fn bridge_piece_end(s: &str, sep: i32, start: i64):
     var end = start
     while end < bridge_len(s) and with_str_byte_at_ref(s, end) != sep: end += 1
     end
 
-// ── libSystem extern fns ────────────────────────────────────────
-// mkstemp and realpath are the runtime's with_libc_* seams (one body per
-// backend; Windows has neither name), never the host's symbols.
 unsafe fn mkstemp(template_path: *mut c_char): with_libc_mkstemp(template_path)
 unsafe fn realpath(path: *const c_char, resolved_name: *mut c_char):
     with_libc_realpath(path, resolved_name)
-// unlink(2) under its own name here: the pinned seed predates #1919, so an
-// `extern fn unlink` in this module still collides with std.libc's `pub fn
-// unlink` once the compiler imports std.zip (compiler.TarExtract).
 @[link_name("unlink")]
 extern fn ci_unlink(path: *const u8) -> i32
 extern fn opendir(path: *const u8) -> *mut u8
 extern fn readdir(dirp: *mut u8) -> *mut u8
 extern fn closedir(dirp: *mut u8) -> i32
-
-// ── libclang types ──────────────────────────────────────────────
-// Struct layouts match the C ABI exactly.
 
 type CXCursor:
     kind: i32
@@ -81,8 +57,6 @@ type CXToken:
     ptr_data: i64
 impl Copy for CXToken
 
-// ── libclang extern fn declarations ─────────────────────────────
-// Index/TU
 extern fn clang_createIndex(exclude: i32, display: i32) -> *mut u8
 extern fn clang_disposeIndex(index: *mut u8)
 extern fn clang_parseTranslationUnit(index: *mut u8, src: *const u8, args: *const *const u8, nargs: i32, unsaved: *mut u8, nunsaved: u32, opts: u32) -> *mut u8
@@ -102,7 +76,6 @@ extern fn clang_getFile(tu: *mut u8, file_name: *const u8) -> *mut u8
 extern fn clang_getFileContents(tu: *mut u8, file: *mut u8, size: *mut u64) -> *const u8
 extern fn clang_Cursor_getTranslationUnit(cursor: CXCursor) -> *mut u8
 
-// Cursor queries
 extern fn clang_getCursorKind(cursor: CXCursor) -> i32
 extern fn clang_Cursor_isNull(cursor: CXCursor) -> i32
 extern fn clang_getCursorSpelling(cursor: CXCursor) -> CXString
@@ -140,7 +113,6 @@ extern fn clang_CXXMethod_isVirtual(cursor: CXCursor) -> u32
 extern fn clang_CXXMethod_isCopyAssignmentOperator(cursor: CXCursor) -> u32
 extern fn clang_CXXMethod_isMoveAssignmentOperator(cursor: CXCursor) -> u32
 
-// Type queries
 extern fn clang_getCanonicalType(ty: CXType) -> CXType
 extern fn clang_getTypeSpelling(ty: CXType) -> CXString
 extern fn clang_isConstQualifiedType(ty: CXType) -> i32
@@ -167,18 +139,14 @@ extern fn clang_getTypeDeclaration(ty: CXType) -> CXCursor
 extern fn clang_getEnumDeclIntegerType(cursor: CXCursor) -> CXType
 extern fn clang_getEnumConstantDeclValue(cursor: CXCursor) -> i64
 
-// Visitor
 extern fn clang_visitChildren(parent: CXCursor, visitor: *const u8, data: *mut u8) -> u32
 extern fn clang_getInclusions(tu: *mut u8, visitor: *const u8, data: *mut u8)
 
-// libclang CX_StorageClass values.
 let CB_CX_SC_EXTERN: i32 = 2
 
-// String
 extern fn clang_getCString(s: CXString) -> *const u8
 extern fn clang_disposeString(s: CXString)
 
-// File
 extern fn clang_getFileLocation(loc: CXSourceLocation, file: *mut *mut u8, line: *mut u32, col: *mut u32, offset: *mut u32)
 extern fn clang_getExpansionLocation(loc: CXSourceLocation, file: *mut *mut u8, line: *mut u32, col: *mut u32, offset: *mut u32)
 extern fn clang_getSpellingLocation(loc: CXSourceLocation, file: *mut *mut u8, line: *mut u32, col: *mut u32, offset: *mut u32)
@@ -187,17 +155,14 @@ extern fn clang_getPresumedLocation(loc: CXSourceLocation, filename: *mut CXStri
 extern fn clang_File_isEqual(f1: *mut u8, f2: *mut u8) -> i32
 extern fn clang_getFileName(file: *mut u8) -> CXString
 
-// Source range
 extern fn clang_getRange(begin: CXSourceLocation, end: CXSourceLocation) -> CXSourceRange
 extern fn clang_getRangeStart(range: CXSourceRange) -> CXSourceLocation
 extern fn clang_getRangeEnd(range: CXSourceRange) -> CXSourceLocation
 
-// Tokens
 extern fn clang_tokenize(tu: *mut u8, range: CXSourceRange, tokens: *mut *mut CXToken, count: *mut u32)
 extern fn clang_getTokenSpelling(tu: *mut u8, token: CXToken) -> CXString
 extern fn clang_disposeTokens(tu: *mut u8, tokens: *mut CXToken, count: u32)
 
-// Evaluation
 extern fn clang_EvalResult_getKind(result: *mut u8) -> i32
 extern fn clang_EvalResult_getAsLongLong(result: *mut u8) -> i64
 extern fn clang_EvalResult_isUnsignedInt(result: *mut u8) -> i32
@@ -206,7 +171,6 @@ extern fn clang_EvalResult_getAsDouble(result: *mut u8) -> f64
 extern fn clang_EvalResult_getAsStr(result: *mut u8) -> *const u8
 extern fn clang_EvalResult_dispose(result: *mut u8)
 
-// ── CXTypeKind constants ────────────────────────────────────────
 let CXType_Invalid: i32 = 0
 let CXType_Void: i32 = 2
 let CXType_Bool: i32 = 3
@@ -246,7 +210,6 @@ let CXType_Elaborated: i32 = 119
 let CXType_ExtVector: i32 = 176
 let CXType_Atomic: i32 = 177
 
-// ── CXCursorKind constants ──────────────────────────────────────
 let CXCursor_StructDecl: i32 = 2
 let CXCursor_UnionDecl: i32 = 3
 let CXCursor_ClassDecl: i32 = 4
@@ -264,7 +227,6 @@ let CXCursor_Constructor: i32 = 24
 let CXCursor_Destructor: i32 = 25
 let CXCursor_CXXBaseSpecifier: i32 = 44
 let CXCursor_TranslationUnit: i32 = 350
-// Attribute cursors are 400 up to the first preprocessing kind (Index.h).
 let CXCursor_FirstAttr: i32 = 400
 let CXCursor_FirstPreprocessing: i32 = 500
 let CXCursor_MacroDefinition: i32 = 501
@@ -272,15 +234,12 @@ let CXCursor_StaticAssert: i32 = 602
 
 let CXTranslationUnit_DetailedPreprocessingRecord: u32 = 1
 
-// ── CXChildVisitResult ──────────────────────────────────────────
 let CXChildVisit_Break: i32 = 0
 let CXChildVisit_Continue: i32 = 1
 let CXChildVisit_Recurse: i32 = 2
 
-// ── CXDiagnosticSeverity ────────────────────────────────────────
 let CXDiagnostic_Error: i32 = 3
 
-// ── CXCallingConv ───────────────────────────────────────────────
 let CXCallingConv_C: i32 = 1
 let CXCallingConv_X86StdCall: i32 = 2
 let CXCallingConv_X86FastCall: i32 = 3
@@ -289,12 +248,10 @@ let CXCallingConv_AAPCS: i32 = 6
 let CXCallingConv_AAPCS_VFP: i32 = 7
 let CXCallingConv_Win64: i32 = 10
 
-// ── CXEvalResultKind ────────────────────────────────────────────
 let CXEval_Int: i32 = 1
 let CXEval_Float: i32 = 2
 let CXEval_StrLiteral: i32 = 4
 
-// ── Implicit cast kind codes (returned by with_ci_implicit_cast_kind) ──
 let CB_CI_CAST_UNKNOWN: i32 = 0
 let CB_CI_CAST_LVALUE_TO_RVALUE: i32 = 1
 let CI_CAST_ARRAY_TO_POINTER: i32 = 2
@@ -314,7 +271,6 @@ let CB_CI_CAST_NOOP: i32 = 15
 let CI_CAST_NULL_TO_POINTER: i32 = 16
 let CB_CI_CAST_FLOAT_TO_BOOL: i32 = 17
 
-// ── Binary/Unary operator codes ─────────────────────────────────
 let CB_BO_ADD: i32 = 1
 let CB_BO_SUB: i32 = 2
 let CB_BO_MUL: i32 = 3
@@ -356,21 +312,14 @@ let CB_UO_PRE_DEC: i32 = 8
 let CB_UO_POST_INC: i32 = 9
 let CB_UO_POST_DEC: i32 = 10
 
-// ── MAX_TYPE_DEPTH ──────────────────────────────────────────────
 let MAX_TYPE_DEPTH: i32 = 16
-
-// ── Internal struct types ───────────────────────────────────────
 
 type FieldInfo:
     name: *mut u8
     type_spelling: *mut u8
     is_bitfield: i32
-    // D147: the declared width of a bitfield member, 0 otherwise.
     bit_width: i32
     clang_type: CXType
-    // #749: the field's own cursor. A C11 anonymous record member has no
-    // name, so by-name offset lookups fail; clang_Cursor_getOffsetOfField
-    // on this cursor is the nameless-field fallback.
     cursor: CXCursor
 
 type EnumConstInfo:
@@ -406,72 +355,37 @@ type CImportSession:
     err_msg: *mut u8
     tmp_path: *mut u8
     strings: *mut *mut u8
-    // i64: the session registry once crossed 2^30 entries on the emitted
-    // compiler C (#749 field-name queries), and i32 `cap * 2` overflowed.
     str_count: i64
     str_cap: i64
     header_file: *mut u8
-    // Phase 1: AST traversal
     cursors: *mut CXCursor
     cursor_count: i32
     cursor_cap: i32
     types: *mut CXType
     type_count: i32
     type_cap: i32
-    // Children cache
     child_starts: *mut i32
     child_counts: *mut i32
     child_indices: *mut i32
     child_indices_count: i32
     child_indices_cap: i32
     children_cache_cap: i32
-    // #744: decl idx -> stored cursor idx memo. Re-storing the cursor on
-    // every with_cimport_decl_cursor call minted duplicate cursor indexes,
-    // and every subtree walk from a fresh index rebuilt whole children
-    // caches (~125M duplicated cursors migrating the compiler C).
     decl_cursor_indices: *mut i32
     decl_cursor_cap: i32
-    // #747: store_cursor/store_type dedupe by node identity. Un-memoized
-    // minters (with_ci_type_declaration, per-query store_type) handed out a
-    // fresh index per call; each fresh index had cold child caches, so every
-    // subtree walk re-collected and re-stored whole subtrees — 261M stored
-    // cursors (11.5 GB) migrating a 2 MB slice of the emitted compiler C.
-    // Open-addressing tables of stored indexes, -1 empty; the entry count is
-    // cursor_count/type_count (exactly one entry per stored node).
     cursor_hash: *mut i32
     cursor_hash_cap: i64
     type_hash: *mut i32
     type_hash_cap: i64
-    // #747: cursor_idx -> owned spelling C string (NULL = uncached). Every
-    // lowering pass re-queried clang_getCursorSpelling for the same nodes;
-    // libclang's DeclarationName printer alone was ~34% of migrate translate
-    // CPU on the emitted compiler C. Entries and array freed at dispose.
     cursor_spellings: *mut *mut u8
     cursor_spellings_cap: i32
-    // A migration session (with_cimport_session_set_migration): a pointer to
-    // a reserved-spelled system record (`FILE *`) is spelled `*mut c_void`,
-    // because migrated code calls std.libc, whose stdio takes `*mut c_void`,
-    // and the migrator never emits system records. A c_import session keeps
-    // the record's identity — the toolchain libc facade's `CFile wraps *mut
-    // FILE` is a pointer to FILE, not to void (D51 ruling §5).
     migration: i32
-    // #1396: records with no tag and no typedef name, and the With name each
-    // one's first user gives it (NULL = nothing uses it). The first
-    // anon_file_scope_count entries are file-scope records; the rest are
-    // member records reached through an array or pointer field.
     anon_records: *mut CXCursor
     anon_record_names: *mut *mut u8
     anon_record_count: i32
     anon_record_cap: i32
     anon_file_scope_count: i32
-    // Declaration -> slot above: open addressing on the Decl, -1 empty,
-    // capacity a power of two kept above 10/7 of the count. A lookup only;
-    // no output is ordered by it.
     anon_hash: *mut i32
     anon_hash_cap: i64
-    // Every top-level declaration's spelling and every synthesized name, the
-    // names a synthesized one must not take: a hash set of owned C strings
-    // (emitted_name_slot), built on the first name.
     anon_taken: *mut *mut u8
     anon_taken_count: i32
     anon_taken_cap: i32
@@ -487,7 +401,7 @@ type MacroSession:
     values: *mut *mut u8
     locations: *mut *mut u8
     fn_like: *mut i32
-    origin_flags: *mut i32  // bit 0: system header; bit 1: preprocessing input
+    origin_flags: *mut i32
     params: *mut *mut *mut u8
     param_counts: *mut i32
     count: i32
@@ -496,8 +410,6 @@ type MacroSession:
 type MacroCollectContext:
     session: *mut CImportSession
     macros: *mut MacroSession
-
-// ── String helpers ──────────────────────────────────────────────
 
 unsafe fn c_strlen(s: *const u8) -> i64:
     if s as i64 == 0: return 0
@@ -562,7 +474,6 @@ unsafe fn c_strchr(s: *const u8, c: u8) -> *const u8:
     if c == 0: return (s as i64 + i) as *const u8
     0 as *const u8
 
-// Allocate and copy a with_str to a null-terminated C string
 unsafe fn str_to_cstr(s: &str) -> *mut u8:
     let out = with_alloc(bridge_len(s) + 1)
     if out as i64 == 0: return 0 as *mut u8
@@ -583,17 +494,6 @@ unsafe fn make_str(p: *const u8) -> str:
     let raw: [2]i64 = [owned as i64, len]
     let sp = &raw as *const str
     *sp
-
-// ── The path boundary ──────────────────────────────────────
-// Every file path or location this bridge hands upward is spelled with `/`,
-// whatever libclang or the host said: on Windows Clang spells locations
-// with `\` (and mixes separators within one path), and GetFullPathNameA
-// answers realpath with `\`. Consumers (the migrator's basename/stem rules,
-// the header-owner pairing, module paths, diagnostics, golden fixtures)
-// therefore see one spelling on every host; a location that must be
-// re-opened as a file works with `/` on every Win32 file API. This is the
-// only place that rewrites separators (#1143 shipped a `\`-aware basename
-// in the migrator instead; that arm is gone).
 
 /// `p` as an owned str with every `\` spelled `/`.
 unsafe fn make_path_str(p: *const u8) -> str:
@@ -617,7 +517,6 @@ unsafe fn clang_path_to_with(cxs: CXString):
     clang_disposeString(cxs)
     r
 
-// Session-tracked string allocation (freed on dispose)
 unsafe fn session_strdup(s: *mut CImportSession, p: *const u8) -> *mut u8:
     if p as i64 == 0: return 0 as *mut u8
     let dup = c_strdup(p)
@@ -635,13 +534,6 @@ unsafe fn session_strdup(s: *mut CImportSession, p: *const u8) -> *mut u8:
     (*s).str_count = (*s).str_count + 1
     dup
 
-// A `-> str` return transfers ownership (#747): the receiver's drop frees
-// the payload. Tracking the same allocation in the session made
-// with_cimport_dispose a second owner — every session str double-freed at
-// dispose. So this hands out an independent owned copy and tracks nothing;
-// session_strdup tracking remains for raw C-string session consumers only.
-// (The seed-era leak note retired with the 2026-08-17 reseed — the flip
-// seed drops owned strs, so the copy is properly owned everywhere.)
 unsafe fn session_make_str(s: *mut CImportSession, p: *const u8):
     make_str(p)
 
@@ -650,8 +542,6 @@ unsafe fn clang_str_to_with(s: *mut CImportSession, cxs: CXString):
     let r = session_make_str(s, cstr)
     clang_disposeString(cxs)
     r
-
-// ── Buffer builder (replaces snprintf) ──────────────────────────
 
 unsafe fn buf_append_str(buf: *mut u8, pos: *mut i64, cap: i64, s: *const u8):
     if s as i64 == 0: return
@@ -717,8 +607,6 @@ unsafe fn buf_append_i64(buf: *mut u8, pos: *mut i64, cap: i64, val: i64):
         v = v / 10
     buf_append_str(buf, pos, cap, ((&raw const tmp) as i64 + idx) as *const u8)
 
-// ── Dynamic array helpers ───────────────────────────────────────
-
 unsafe fn grow_ptr_array(arr: *mut *mut u8, count: i32, cap: *mut i32, elem_size: i64) -> *mut u8:
     if count < *cap: return *arr
     *cap = if *cap > 0: *cap * 2 else: 64
@@ -733,14 +621,6 @@ unsafe fn grow_ptr_array(arr: *mut *mut u8, count: i32, cap: *mut i32, elem_size
     *arr = new_buf
     new_buf
 
-// ── Global state ────────────────────────────────────────────────
-
-// Every name this c_import has emitted: an open-addressing hash set of owned
-// C strings (an empty slot is null; the capacity is a power of two, kept at
-// least twice the count). It was a list scanned linearly on every lookup,
-// which made c_import quadratic in a header's declarations: 3000 of them cost
-// 8x what 750 did, and windows.h timed the bzip2 and libcurl UATs out.
-// (This object is compiled without the prelude, so no std HashMap.)
 var g_emitted_names: *mut *mut u8 = 0 as *mut *mut u8
 var g_emitted_count: i32 = 0
 var g_emitted_cap: i32 = 0
@@ -749,15 +629,9 @@ var g_cimport_include_paths: *mut *mut u8 = 0 as *mut *mut u8
 var g_cimport_include_count: i32 = 0
 var g_cimport_include_capacity: i32 = 0
 var g_cimport_include_error: bool = false
-// Further clang arguments a migration asks for (`--macro-prefix-map`), one
-// NUL-terminated argument each, cleared with the include paths.
 var g_cimport_extra_args: *mut *mut u8 = 0 as *mut *mut u8
 var g_cimport_extra_arg_count: i32 = 0
 var g_cimport_extra_arg_capacity: i32 = 0
-// The macOS SDK c_import parses against (empty = none), resolved by
-// compiler.EmbeddedSysroot's darwin_sdk_root (#1915): WITH_SDKROOT, SDKROOT,
-// with.toml [c_import] sdk_path (§16.1), else the embedded sysroot. This
-// object stays import-free, so the caller hands the answer in.
 var g_cimport_sdk_path: str = ""
 
 fn with_cimport_set_sdk_path(path: &str) -> Unit:
@@ -771,9 +645,6 @@ var sdk_path_resolved: i32 = 0
 var resource_dir_buf: [1024]u8 = [0 as u8; 1024]
 var resource_dir_resolved: i32 = 0
 
-// A Windows c_import's C target and sysroot (#1915): the SDK's mingw-w64
-// libc, set by the frontend from the SDK the link reads. Empty (NUL first
-// byte) when the target is not Windows or the SDK carries no libc.
 var g_cimport_target_buf: [128]u8 = [0 as u8; 128]
 var g_cimport_sysroot_arg_buf: [1100]u8 = [0 as u8; 1100]
 
@@ -824,10 +695,6 @@ unsafe fn copy_first_line_to_buf(text: &str, dst: *mut u8, cap: i64) -> i32:
 unsafe fn c_path_to_str(path: *const u8):
     make_str(path)
 
-// linux-x86_64 (#1915): libc's headers are the sysroot's, and a library the
-// program names that the sysroot does not carry (zlib.h, curl/curl.h) is
-// looked up in the host's include directories after every sysroot one, so a
-// header the sysroot has is never the host's.
 unsafe fn cimport_push_host_library_dirs(args: *mut *const u8, nargs: i32) -> i32:
     if with_sysinfo_os() != "Linux":
         return nargs
@@ -840,13 +707,10 @@ unsafe fn cimport_push_host_library_dirs(args: *mut *const u8, nargs: i32) -> i3
     *((args as i64 + (nargs + 3) as i64 * 8) as *mut *const u8) = "/usr/include\0" as *const u8
     nargs + 4
 
-// How the sysroot is named to clang: -isysroot for Darwin's header search;
-// a Linux target's header search reads the driver's --sysroot (#1915).
 fn sysroot_flag() -> *const u8:
     if with_sysinfo_os() == "Linux": "--sysroot\0" as *const u8 else: "-isysroot\0" as *const u8
 
 unsafe fn get_sdk_path() -> *const u8:
-    // The darwin sysroot on macOS, the linux one on linux-x86_64 (#1915).
     if with_sysinfo_os() != "Macos" and not (with_sysinfo_os() == "Linux" and (with_sysinfo_arch() == "x86_64" or with_sysinfo_arch() == "aarch64")):
         return 0 as *const u8
     if sdk_path_resolved == 0:
@@ -858,11 +722,8 @@ unsafe fn get_sdk_path() -> *const u8:
         return &sdk_path_buf as *const [1024]u8 as *const u8
     0 as *const u8
 
-// Never an installed Apple SDK (#1915): only what the caller resolved.
 unsafe fn resolve_target_sdk_path(): with_str_clone_ref(g_cimport_sdk_path)
 
-// 1 when this is macOS and no target SDK could be resolved — used to add a
-// directional hint to a c_import header-parse failure (§16.1).
 fn with_cimport_macos_sdk_missing() -> bool:
     unsafe:
         if with_sysinfo_os() != "Macos":
@@ -871,18 +732,9 @@ fn with_cimport_macos_sdk_missing() -> bool:
             return true
     false
 
-// (Removed: find_clang_resource_dir_under / find_clang_resource_dir_from_llvm_config.
-// The seed no longer probes LLVM_PREFIX / llvm-config / /usr/local/llvm for an
-// external clang resource dir — clang's builtin headers are embedded in this
-// binary and materialized on demand. See get_clang_resource_dir below.)
-
 unsafe fn get_clang_resource_dir() -> *const u8:
     if resource_dir_resolved == 0:
         resource_dir_resolved = 1
-        // Explicit override only — an escape hatch for a header outside the
-        // embedded set. We do NOT auto-probe LLVM_PREFIX / llvm-config /
-        // /usr/local/llvm: the seed is self-contained and never trusts a
-        // system LLVM (see AGENTS.md → Self-Contained Toolchain).
         let explicit = with_getenv_str("WITH_CLANG_RESOURCE_DIR")
         if bridge_len(explicit) > 0:
             let _copied = copy_first_line_to_buf(explicit, &raw mut resource_dir_buf as *mut [1024]u8 as *mut u8, 1024)
@@ -890,9 +742,6 @@ unsafe fn get_clang_resource_dir() -> *const u8:
         return &resource_dir_buf as *const [1024]u8 as *const u8
     0 as *const u8
 
-// ── Name deduplication ──────────────────────────────────────────
-
-// A polynomial string hash kept below 2^30, so no step can overflow.
 unsafe fn emitted_name_hash(name: *const u8) -> i64:
     var h: i64 = 0
     var i: i64 = 0
@@ -903,7 +752,6 @@ unsafe fn emitted_name_hash(name: *const u8) -> i64:
         i = i + 1
     h
 
-// The slot holding `name`, or the empty slot where it belongs.
 unsafe fn emitted_name_slot(table: *mut *mut u8, cap: i32, name: *const u8) -> i64:
     var i = emitted_name_hash(name) % cap as i64
     while true:
@@ -938,14 +786,10 @@ unsafe fn mark_name_emitted(name: *const u8):
     *(slot as *mut *mut u8) = c_strdup(name)
     g_emitted_count = g_emitted_count + 1
 
-// ── Type translation helpers ────────────────────────────────────
-
 unsafe fn strip_qualifiers(s: *mut CImportSession, spelling: *const u8) -> *mut u8:
     if spelling as i64 == 0: return session_strdup(s, "\0" as *const u8)
     let buf = c_strdup(spelling)
     if buf as i64 == 0: return session_strdup(s, "\0" as *const u8)
-    // Remove "restrict", "volatile", "_Atomic" substrings
-    // Simplified: just track through session
     let result = session_strdup(s, buf as *const u8)
     with_free(buf)
     result
@@ -957,9 +801,6 @@ unsafe fn get_type_spelling(s: *mut CImportSession, ty: CXType):
     let result = session_make_str(s, cstr)
     clang_disposeString(cxs)
     result
-
-// Forward declaration pattern: translate_fn_type calls translate_type_recursive and vice versa.
-// In With, both are defined at module scope so mutual recursion works.
 
 unsafe fn cimport_type_decl_named(ty: CXType, name: *const u8):
     let spelling = clang_getCursorSpelling(clang_getTypeDeclaration(ty))
@@ -985,15 +826,9 @@ unsafe fn cimport_type_is_va_list(ty: CXType, depth: i32) -> bool:
 unsafe fn cimport_type_is_va_list_parameter(ty: CXType):
     if cimport_type_is_va_list(ty, 0): return true
     let canonical = clang_getCanonicalType(ty)
-    // A parameter of the SysV array typedef has already decayed. A
-    // va_list * instead points to an array, so retains its pointer layer.
     canonical.kind == CXType_Pointer and
         cimport_type_decl_named(clang_getPointeeType(canonical), "__va_list_tag\0" as *const u8)
 
-// #1217: C's jmp_buf (array typedef `int[48]` on Darwin arm64, `struct
-// __jmp_buf_tag[1]` on glibc, `_JBTYPE[16]` on Windows) maps to With's
-// per-target opaque `c_jmp_buf` value type (and `*mut c_jmp_buf` in C
-// parameter position, where the array typedef decays to a pointer).
 unsafe fn cimport_type_is_jmp_buf(ty: CXType, depth: i32) -> bool:
     if depth > MAX_TYPE_DEPTH: return false
     if ty.kind == CXType_Elaborated:
@@ -1011,9 +846,6 @@ unsafe fn translate_parameter_type(s: *mut CImportSession, ty: CXType, depth: i3
         return session_strdup(s, "c_va_list\0" as *const u8)
     if cimport_type_is_jmp_buf(ty, 0):
         return session_strdup(s, "*mut c_jmp_buf\0" as *const u8)
-    // C adjusts a parameter of array type to a pointer to its element
-    // (`int v[4]` is `int *v`); libclang reports the written array type.
-    // An incomplete array (`char *argv[]`) already translates as a pointer.
     let canonical = clang_getCanonicalType(ty)
     if canonical.kind == CXType_ConstantArray or canonical.kind == CXType_VariableArray:
         let elem = clang_getArrayElementType(canonical)
@@ -1069,8 +901,6 @@ unsafe fn option_wrapped(s: *mut CImportSession, ty: CXType, inner: *mut u8) -> 
 unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, depth: i32, is_last_struct_field: i32, preserve_incomplete_arrays: i32) -> *mut u8:
     if depth > MAX_TYPE_DEPTH:
         return session_strdup(s, "__UNSUPPORTED:type too complex\0" as *const u8)
-    // Follow typedef identity before canonicalization erases va_list on
-    // Darwin. A substring in an unrelated name is never a type identity.
     if cimport_type_is_va_list(ty, depth):
         return session_strdup(s, "c_va_list\0" as *const u8)
     if cimport_type_is_jmp_buf(ty, depth):
@@ -1081,23 +911,10 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         return translate_type_recursive_mode(s, clang_Type_getNamedType(ty), depth + 1, is_last_struct_field, preserve_incomplete_arrays)
     let canonical = clang_getCanonicalType(ty)
     let kind = canonical.kind
-    // typeof probes are Unexposed even when their canonical type is an
-    // array or pointer; libclang's decomposition APIs reject that wrapper.
-    // Keep original children whenever its kind exposes the actual shape,
-    // so ordinary pointer/array typedefs retain nested va_list identity.
     let shape = if ty.kind == kind: ty else: canonical
 
     if kind == CXType_Void: return session_strdup(s, "Unit\0" as *const u8)
     if kind == CXType_Bool: return session_strdup(s, "bool\0" as *const u8)
-    // D156: a migration is compiled against one data model, explicit in the
-    // text: every C integer type is spelled at the width the parsed model
-    // gives it (clang's own size), so a preprocessor choice the model made
-    // is never laundered behind a portable-looking alias. Only `char` stays
-    // symbolic: plain `char` (CXType_Char_S where signed, CXType_Char_U
-    // where unsigned) is `c_char`, the target's, because its sign is a
-    // representation portable C tolerates rather than a branch the
-    // preprocessor took. An explicit `signed char` is `i8`, `unsigned char`
-    // `u8`.
     if kind == CXType_Char_S or kind == CXType_Char_U: return session_strdup(s, "c_char\0" as *const u8)
     if kind == CXType_SChar: return session_strdup(s, "i8\0" as *const u8)
     if kind == CXType_UChar: return session_strdup(s, "u8\0" as *const u8)
@@ -1114,10 +931,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
     if kind == CXType_Half or kind == CXType_Float16: return session_strdup(s, "f16\0" as *const u8)
     if kind == CXType_Float: return session_strdup(s, "f32\0" as *const u8)
     if kind == CXType_Double: return session_strdup(s, "f64\0" as *const u8)
-    // #2176: `c_longdouble` is f64 where `long double` is a double (8 bytes:
-    // Apple arm64, Windows; CImport ci_c_type_aliases). Elsewhere it is x87
-    // extended or binary128, which With has no float for, so whatever needs
-    // it is omitted with this reason (wcstold, strtold reached from glibc).
     if kind == CXType_LongDouble:
         if clang_Type_getSizeOf(shape) == 8: return session_strdup(s, "f64\0" as *const u8)
         return session_strdup(s, "__UNSUPPORTED:long double is wider than a double on this target, and With has no float for it (§16.1)\0" as *const u8)
@@ -1128,19 +941,11 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         let can_pointee = clang_getCanonicalType(pointee)
         let is_const = clang_isConstQualifiedType(pointee)
         let is_volatile = clang_isVolatileQualifiedType(pointee)
-        // Function pointer
         if can_pointee.kind == CXType_FunctionProto or can_pointee.kind == CXType_FunctionNoProto:
             let fn_str = translate_fn_type(s, pointee, depth + 1)
             if fn_str as i64 == 0: return session_strdup(s, "*const i8\0" as *const u8)
             return fn_str
         let qual = if is_volatile != 0: "volatile\0" as *const u8 else: if is_const != 0: "const\0" as *const u8 else: "mut\0" as *const u8
-        // void pointer, and a pointer to an MSVC `__unaligned` pointee
-        // (winnt.h's UNALIGNED: `METARECORD UNALIGNED *PMETARECORD`). With
-        // has no unaligned pointer: a `*T` read assumes T's alignment, which
-        // the C contract says the address may not have. The address crosses
-        // as an untyped pointer, and a read through it names its type with
-        // an explicit cast (#1417). Its spelling was `*mut __unaligned
-        // struct tagMETARECORD`, which the import failed to parse.
         if can_pointee.kind == CXType_Void or type_is_unaligned_qualified(pointee):
             let buf: [64]u8 = [0 as u8; 64]
             let pos: i64 = 0
@@ -1148,14 +953,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, qual)
             buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, " c_void\0" as *const u8)
             return session_strdup(s, &buf as *const [64]u8 as *const u8)
-        // char pointer: a pointer to C's `char` is a pointer to `c_char`, the
-        // target's alias (§16.1, #2176: i8 where char is signed, u8 on
-        // AArch64/ARM Linux and wasm). Spelled `i8`, the pointee disagreed
-        // with the scalar's `c_char` on an unsigned-char target: a migrated
-        // `*p = *q` narrowed u8 to i8 and `it.ref = null as *const c_char`
-        // refused to assign a `*const i8` field (#2582).
-        // (D156: an explicit `signed char *` is `*i8`, as its scalar is;
-        // it takes the general pointer path below.)
         if can_pointee.kind == CXType_Char_S or can_pointee.kind == CXType_Char_U:
             let buf: [64]u8 = [0 as u8; 64]
             let pos: i64 = 0
@@ -1163,15 +960,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, qual)
             buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, " c_char\0" as *const u8)
             return session_strdup(s, &buf as *const [64]u8 as *const u8)
-        // In a migration session, a pointer to a reserved-spelled record from
-        // a system header (`__sFILE`, glibc's `_IO_FILE`, the UCRT's
-        // `_iobuf`: what `FILE *` is) is a `c_void` pointer: the migrator
-        // never emits system records, and std.libc's fopen returns
-        // `*mut c_void`. Only the pointer: such a record embedded by value in
-        // another system record keeps its name (`__darwin_mcontext32`'s
-        // `__es`), and a project's `_Tag` keeps its identity everywhere
-        // (c_algorithms' `_RBTreeNode`). A c_import keeps the pointee's
-        // identity (`*mut FILE`), which the toolchain libc facade names.
         if (*s).migration != 0 and can_pointee.kind == CXType_Record and record_is_reserved_system(can_pointee):
             let buf: [64]u8 = [0 as u8; 64]
             let pos: i64 = 0
@@ -1179,7 +967,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, qual)
             buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, " c_void\0" as *const u8)
             return session_strdup(s, &buf as *const [64]u8 as *const u8)
-        // General pointer
         let inner = option_wrapped(s, pointee, translate_type_recursive_mode(s, pointee, depth + 1, 0, preserve_incomplete_arrays))
         if inner as i64 == 0 or c_strncmp(inner as *const u8, "__UNSUPPORTED:\0" as *const u8, 14) == 0:
             return session_strdup(s, "*const i8\0" as *const u8)
@@ -1201,8 +988,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             return elem_str
         let buf: [2048]u8 = [0 as u8; 2048]
         let pos: i64 = 0
-        // D119: `[T; N]`; an array element joins the dimensions in index
-        // order, so C's `T a[2][3]` is `[T; 2, 3]`.
         let out = &raw mut buf as *mut [u8; 2048] as *mut u8
         let elem_semi = array_text_semicolon(elem_str as *const u8)
         buf_append_str(out, &raw mut pos, 2048, "[\0" as *const u8)
@@ -1213,7 +998,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         buf_append_str(out, &raw mut pos, 2048, "; \0" as *const u8)
         buf_append_i64(out, &raw mut pos, 2048, size)
         if elem_semi > 0:
-            // `, ` then the element's own dimensions, its `]` closing ours.
             buf_append_str(out, &raw mut pos, 2048, ",\0" as *const u8)
             buf_append_range(out, &raw mut pos, 2048, elem_str as *const u8, elem_semi + 1, c_strlen(elem_str as *const u8))
         else:
@@ -1239,8 +1023,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         return translate_fn_type(s, shape, depth + 1)
 
     if kind == CXType_Record:
-        // A named nested C++ record is hoisted under the same cached With
-        // name at declarations and use sites; `Outer::Inner` is not With syntax.
         if (*s).cxx:
             let decl = clang_getTypeDeclaration(canonical)
             if clang_Cursor_isAnonymous(decl) == 0:
@@ -1256,32 +1038,22 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             bare = (bare as i64 + 6) as *const u8
         if bare as i64 != 0 and c_strncmp(bare, "volatile \0" as *const u8, 9) == 0:
             bare = (bare as i64 + 9) as *const u8
-        // MSVC's `__unaligned` qualifies the object, not the record's name
-        // (a pointer to one imports untyped, above; #1417).
         if bare as i64 != 0 and c_strncmp(bare, "__unaligned \0" as *const u8, 12) == 0:
             bare = (bare as i64 + 12) as *const u8
         if bare as i64 != 0 and c_strncmp(bare, "struct \0" as *const u8, 7) == 0:
             bare = (bare as i64 + 7) as *const u8
         else if bare as i64 != 0 and c_strncmp(bare, "union \0" as *const u8, 6) == 0:
             bare = (bare as i64 + 6) as *const u8
-        // A leading underscore is a valid tag, not evidence of anonymity.
-        // Ask Clang about the declaration so typedefs retain record identity.
         if bare as i64 == 0 or *bare == 0 or clang_Cursor_isAnonymous(clang_getTypeDeclaration(canonical)) != 0:
             clang_disposeString(spelling)
-            // #1396: a file-scope record a declaration uses has the name
-            // that declaration gave it. A member record (`c_void` here) is
-            // named by the record translation that embeds it.
             let synthesized = session_anon_record_name(s, clang_getTypeDeclaration(canonical))
             if synthesized as i64 != 0:
                 return session_strdup(s, synthesized)
             return session_strdup(s, "c_void\0" as *const u8)
-        // A tag spelling a With builtin type name is declared renamed
-        // (CImport.ci_escape_type_name); its references follow it.
         if bridge_builtin_type_name(bare):
             let renamed = session_make_str(s, bare) ++ "_"
             clang_disposeString(spelling)
             return session_strdup(s, str_to_cstr(renamed) as *const u8)
-        // A tag that is a With keyword is declared escaped; references follow.
         let tag = session_make_str(s, bare)
         let escaped = clang_bridge_escape_reserved(tag)
         if escaped != tag:
@@ -1291,12 +1063,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         clang_disposeString(spelling)
         return result
 
-    // C11 6.7.2.2p3 (CImport.ci_enum_const_type): an enum whose enumerators
-    // all fit `int` is `i32`, as its constants are; one with a value int
-    // cannot hold is its underlying integer type. The alias the enum's
-    // declaration emits follows the same rule, so a signature, a local and
-    // the alias agree (a `c_uint` alias beside `i32` uses made every
-    // `return a & FLAG` a narrowing).
     if kind == CXType_Enum:
         let decl = clang_getTypeDeclaration(canonical)
         let int_ty = clang_getEnumDeclIntegerType(decl)
@@ -1314,9 +1080,6 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         if sz <= 4: return session_strdup(s, "Complex32\0" as *const u8)
         return session_strdup(s, "Complex64\0" as *const u8)
 
-    // §16.1 (D78): a `vector_size` / `ext_vector_type` type is `Vector[T, N]`,
-    // printed as the alias the typedef already says (`__m128` → `f32x4`,
-    // `__m128i` → `i64x2`) for the native widths.
     if kind == CXType_Vector or kind == CXType_ExtVector:
         return translate_vector_type(s, canonical)
 
@@ -1335,10 +1098,7 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             return translate_atomic_type(s, inner2, depth, is_last_struct_field, preserve_incomplete_arrays)
         return session_strdup(s, "Atomic[i32]\0" as *const u8)
 
-    // Default: unsupported — must produce a loud compile error
     session_strdup(s, "__UNSUPPORTED:unknown_type_kind\0" as *const u8)
-
-// §16.1 (D78): a C vector lane as the With primitive of its exact width and
 
 fn c_atomic_payload_supported(inner: &str) -> bool:
     if bridge_starts_with(inner, "*const ") or bridge_starts_with(inner, "*mut "): return true
@@ -1356,7 +1116,6 @@ unsafe fn translate_atomic_type(s: *mut CImportSession, inner_ty: CXType, depth:
     let out = session_strdup(s, cwrapped)
     with_free(cwrapped)
     out
-// signedness ("" when With has no vector of it: bool, half, long double).
 fn c_vector_lane_name(kind: i32, bytes: i64) -> str:
     if kind == CXType_Float: return "f32"
     if kind == CXType_Double: return "f64"
@@ -1366,8 +1125,6 @@ fn c_vector_lane_name(kind: i32, bytes: i64) -> str:
     if bytes != 1 and bytes != 2 and bytes != 4 and bytes != 8: return ""
     (if signed: "i" else: "u") ++ f"{bytes * 8}"
 
-// §16.1 (D78): the With spelling of a C vector type: the alias for the
-// native widths (N × width ∈ 128, 256, 512 bits), else `Vector[T, N]`.
 unsafe fn translate_vector_type(s: *mut CImportSession, canonical: CXType) -> *mut u8:
     let n = clang_getNumElements(canonical)
     let elem = clang_getCanonicalType(clang_getElementType(canonical))
@@ -1443,9 +1200,6 @@ unsafe fn translate_fn_type(s: *mut CImportSession, fn_type: CXType, depth: i32)
             buf_append_str(&raw mut params as *mut [4096]u8 as *mut u8, &raw mut pos, 4096, ", \0" as *const u8)
         let arg_type = clang_getArgType(fn_type, i as u32)
         let arg_str = translate_parameter_type(s, arg_type, depth + 1)
-        // #1024: a parameter c_import cannot translate makes the function
-        // type untranslatable, as an element does an array's; an `i32` in
-        // its place was a wrong ABI with no word.
         if arg_str as i64 == 0:
             return session_strdup(s, "__UNSUPPORTED:a function type's parameter type\0" as *const u8)
         if c_strncmp(arg_str as *const u8, "__UNSUPPORTED:\0" as *const u8, 14) == 0:
@@ -1467,12 +1221,6 @@ unsafe fn translate_fn_type(s: *mut CImportSession, fn_type: CXType, depth: i32)
     buf_append_str(&raw mut buf as *mut [8192]u8 as *mut u8, &raw mut bpos, 8192, ret_str as *const u8)
     session_strdup(s, &buf as *const [8192]u8 as *const u8)
 
-// ── Visitor callbacks ───────────────────────────────────────────
-// These receive CXCursor by pointer (With calling convention matches C ABI for >16B structs)
-
-// LinkageSpec also represents explicit `extern "C++"`. Read its language
-// literal at the spelling location, including `S_API`-style macro bodies;
-// no function mangling or name heuristic decides the imported linkage.
 unsafe fn cimport_linkage_is_c(s: *mut CImportSession, cursor: CXCursor):
     if clang_getCursorKind(cursor) != CXCursor_LinkageSpec: return false
     let file: *mut u8 = null
@@ -1517,7 +1265,6 @@ unsafe fn collect_decl(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32
         return CXChildVisit_Recurse
     if kind != CXCursor_FunctionDecl and kind != CXCursor_StructDecl and kind != CXCursor_UnionDecl and kind != CXCursor_EnumDecl and kind != CXCursor_TypedefDecl and kind != CXCursor_VarDecl and kind != CXCursor_StaticAssert and not ((*s).cxx and kind == CXCursor_ClassDecl):
         return CXChildVisit_Continue
-    // Macro probes are our own variables, filtered to the generated file below.
     if (*s).cxx and (*s).header_file as i64 == 0 and (kind == CXCursor_FunctionDecl or kind == CXCursor_VarDecl):
         if not cimport_linkage_is_c(s, parent):
             if kind == CXCursor_FunctionDecl: return CXChildVisit_Continue
@@ -1528,7 +1275,6 @@ unsafe fn collect_decl(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32
                 let integral = clang_EvalResult_getKind(value) == CXEval_Int
                 clang_EvalResult_dispose(value)
                 if not integral: return CXChildVisit_Continue
-    // Filter transitive includes
     if (*s).header_file as i64 != 0:
         let loc = clang_getCursorLocation(cursor)
         let file = 0 as *mut u8
@@ -1542,7 +1288,7 @@ unsafe fn session_append_decl(s: *mut CImportSession, cursor: CXCursor):
     if (*s).decl_count >= (*s).decl_cap:
         (*s).decl_cap = if (*s).decl_cap > 0: (*s).decl_cap * 2 else: 256
         let old_decls = (*s).decls
-        (*s).decls = with_alloc((*s).decl_cap as i64 * 32) as *mut CXCursor  // sizeof(CXCursor) = 32
+        (*s).decls = with_alloc((*s).decl_cap as i64 * 32) as *mut CXCursor
         if old_decls as i64 != 0 and (*s).decl_count > 0:
             with_memcpy((*s).decls as *mut u8, old_decls as *const u8, (*s).decl_count as i64 * 32)
         if old_decls as i64 != 0:
@@ -1551,13 +1297,6 @@ unsafe fn session_append_decl(s: *mut CImportSession, cursor: CXCursor):
     *dst = cursor
     (*s).decl_count = (*s).decl_count + 1
 
-// C gives a tag declared inside a record the scope the record is in: in
-// `struct _RH { long f; union __MIDL_0009 { long a; } u; };` (wtypes.h) the
-// union is a file-scope type, and in `struct S { enum { A, B } k; };` A and
-// B are file-scope constants. libclang lists such a definition only as the
-// record's child, so the top-level walk never saw it and the field named a
-// type nothing declared. Each one joins the declaration list just before the
-// top-level record that holds it, innermost first, as C declares them.
 @[callconv("c")]
 unsafe fn collect_nested_tag(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32:
     let kind = clang_getCursorKind(cursor)
@@ -1587,13 +1326,6 @@ unsafe fn hoist_nested_tags(s: *mut CImportSession):
         i = i + 1
     with_free(old as *mut u8)
 
-// C11 6.2.2p4: `extern T x;` in a function body declares the file-scope
-// object `x`. Where the translation unit has no file-scope declaration of
-// it (STC's `extern const uint8_t cutf8_dtab[];` inside an inline function,
-// the table defined in another unit), the block declaration is the only one
-// that gives `x` a type: it joins the declaration list as the variable's
-// declaration, once per name. Without it the function was refused as
-// untranslatable and the corpus could not be migrated (#3231).
 @[callconv("c")]
 unsafe fn collect_block_scope_extern(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32:
     if clang_getCursorKind(cursor) != CXCursor_VarDecl or clang_Cursor_getStorageClass(cursor) != CB_CX_SC_EXTERN:
@@ -1631,12 +1363,6 @@ unsafe fn session_decl_contains(s: *mut CImportSession, cursor: CXCursor) -> boo
         i = i + 1
     false
 
-// A record that is named only through a type — `struct __locale_data *`
-// inside another record's member, never declared at file scope — has no
-// cursor of its own in the top-level walk, yet the rendered member names
-// it. Every such record without a definition anywhere in the TU joins the
-// declaration list, so it renders `type X = opaque` next to its users
-// (glibc's __locale_struct under `use c_import("time.h")`).
 unsafe fn collect_undefined_record_type(s: *mut CImportSession, ty: CXType, depth: i32):
     if depth > MAX_TYPE_DEPTH: return
     if ty.kind == CXType_Typedef:
@@ -1669,9 +1395,6 @@ unsafe fn collect_member_record_types(cursor: CXCursor, parent: CXCursor, data: 
         collect_undefined_record_type(data as *mut CImportSession, clang_getCursorType(cursor), 0)
     CXChildVisit_Continue
 
-// Walks every collected declaration's types (record members, function
-// signatures, typedef targets, variables). Declarations appended on the way
-// are walked too; an undefined record has no members, so the walk ends.
 unsafe fn collect_undefined_records(s: *mut CImportSession):
     var i = 0
     while i < (*s).decl_count:
@@ -1685,30 +1408,6 @@ unsafe fn collect_undefined_records(s: *mut CImportSession):
             collect_undefined_record_type(s, clang_getTypedefDeclUnderlyingType(cursor), 0)
         i = i + 1
 
-// ── Records with no name (#1396) ────────────────────────────────
-// `struct { int b; } g;` declares a record with no tag and no typedef name;
-// libclang spells its cursor `struct (unnamed at file:line:col)`, which is no
-// With identifier. Each such file-scope record is named after the first
-// declaration, in translation-unit order, whose type uses it: `g_anon` for a
-// variable (also through arrays and pointers), `f_return_anon` / `f_p_anon`
-// for a function's result / parameter `p` (`f_argN_anon` when unnamed),
-// `T_anon` for a typedef reaching it through a pointer or array. A name
-// already spelled by another declaration takes the first free `_2`, `_3`, ...
-// suffix. Every reader — the cursor spelling cache and type translation —
-// answers with that one name. A record no declaration uses (winnt.h's
-// C_ASSERT(TYPE_ALIGNMENT(T)) builds one inside an expression) keeps no name:
-// nothing can refer to it, and CImport does not emit it.
-//
-// A member record with no name that a field holds directly (`struct { int x;
-// } inner;`, or a C11 anonymous member) is named by CImport's record
-// translation, `Parent_field` / `Parent_anon_N`, and translates as `c_void`
-// wherever it is not that field. One a field reaches through an array or a
-// pointer (winnt.h's `struct { ... } ScopeRecord[1];`) is named here by the
-// same rule, `Parent_field`, and type translation spells it: `[1]Parent_field`.
-
-// A declaration cursor's identity is its Decl (data[0]); the parent and
-// first-in-group words differ between a visited cursor and the one
-// clang_getTypeDeclaration returns, which clang_equalCursors ignores too.
 unsafe fn anon_record_hash(decl: CXCursor):
     ci_node_hash(0, decl.data[0], 0, 0)
 
@@ -1835,7 +1534,6 @@ unsafe fn name_anon_record(s: *mut CImportSession, decl: CXCursor, base: *const 
 unsafe fn name_anon_records_in_type(s: *mut CImportSession, ty: CXType, base: *const u8, depth: i32):
     if depth > MAX_TYPE_DEPTH: return
     let kind = ty.kind
-    // A typedef names what it reaches; its own declaration is walked too.
     if kind == CXType_Typedef or kind == CXType_Invalid: return
     if kind == CXType_Elaborated:
         name_anon_records_in_type(s, clang_Type_getNamedType(ty), base, depth + 1)
@@ -1853,7 +1551,6 @@ unsafe fn name_anon_records_in_type(s: *mut CImportSession, ty: CXType, base: *c
     else if kind == CXType_Record:
         name_anon_record(s, clang_getTypeDeclaration(ty), base)
     else:
-        // Attribute, paren and typeof sugar: the shape underneath.
         let modified = clang_Type_getModifiedType(ty)
         if modified.kind != CXType_Invalid:
             name_anon_records_in_type(s, modified, base, depth + 1)
@@ -1956,7 +1653,6 @@ unsafe fn name_member_anon_records(s: *mut CImportSession, record: CXCursor, par
                 is_direct = true
         let reached = member
         if is_direct:
-            // A C11 anonymous member has no name (collect_field stores "").
             var nested = 0 as *mut u8
             if ck == CXCursor_FieldDecl:
                 let fname = clang_getCursorSpelling(member)
@@ -1993,9 +1689,6 @@ type LocalAnonNamer:
 @[callconv("c")]
 unsafe fn name_local_anon_record(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32:
     let kind = clang_getCursorKind(cursor)
-    // A compound literal of a record with no tag (`(union { int *p; const
-    // int *cp; }){ .p = n }.cp`, M*LIB's M_CONST_CAST) instantiates a local
-    // record the way a local declares one: it is named `<fn>_literal_anon`.
     if kind == CXCursor_CompoundLiteralExpr:
         let namer = data as *mut LocalAnonNamer
         let s = (*namer).s
@@ -2043,7 +1736,6 @@ unsafe fn name_file_scope_anon_records(s: *mut CImportSession):
     if (*s).anon_file_scope_count > 0:
         name_file_scope_anon_record_users(s)
     name_local_anon_records(s)
-    // Member records behind an array or pointer, under each record's name.
     i = 0
     while i < (*s).decl_count:
         let cursor = *(((*s).decls as i64 + i as i64 * 32) as *const CXCursor)
@@ -2107,10 +1799,6 @@ unsafe fn name_local_anon_records(s: *mut CImportSession):
 unsafe fn collect_field(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32:
     let fc = data as *mut FieldCollector
     let cursor_kind = clang_getCursorKind(cursor)
-    // #749: a C11 anonymous record member (`union { ... };` with no
-    // declarator) has no FieldDecl cursor — only the bare record decl —
-    // yet occupies a field slot at its declaration position. Enumerate it
-    // so record layouts, decl rendering, and initializer lowering see it.
     var is_anon_member = 0
     if cursor_kind == CXCursor_StructDecl or cursor_kind == CXCursor_UnionDecl:
         if clang_Cursor_isAnonymousRecordDecl(cursor) != 0:
@@ -2132,9 +1820,6 @@ unsafe fn collect_field(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i3
     let canonical = clang_getCanonicalType(ty)
     let type_str = clang_getTypeSpelling(canonical)
     let fi = ((*fc).fields as i64 + (*fc).count as i64 * sizeof[FieldInfo]()) as *mut FieldInfo
-    // Anonymous members store an empty name regardless of clang's spelling
-    // ("(unnamed union at ...)" in some versions) — the empty name IS the
-    // downstream signal that this slot needs a synthesized identity.
     (*fi).name = if is_anon_member != 0: c_strdup("\0" as *const u8) else: c_strdup(clang_getCString(name))
     (*fi).type_spelling = c_strdup(clang_getCString(type_str))
     (*fi).clang_type = ty
@@ -2161,12 +1846,6 @@ unsafe fn ensure_fields_cached(s: *mut CImportSession, idx: isize):
     (*cache).fields = fc.fields
     (*cache).field_count = fc.count
 
-// Whether every enumerator of an enum fits `int` (translate_type's enum rule).
-// `unsigned_bits`: the width of the enum's integer type when it is unsigned,
-// else 0. clang hands an enumerator's value sign-extended from that width,
-// so `0x80000000u` reads as -2147483648 and looked as if it fit `int`: the
-// enum's alias was `u32` and every use of it `i32` (CImport's
-// ci_enum_const_value makes the same correction for the declaration).
 type EnumFitProbe { fits: i32, unsigned_bits: i64 }
 
 @[callconv("c")]
@@ -2188,7 +1867,7 @@ unsafe fn collect_enum_const(cursor: CXCursor, parent: CXCursor, data: *mut u8) 
     if (*ec).count >= (*ec).cap:
         (*ec).cap = if (*ec).cap > 0: (*ec).cap * 2 else: 16
         let old_consts = (*ec).consts
-        (*ec).consts = with_alloc((*ec).cap as i64 * 16) as *mut EnumConstInfo  // sizeof(EnumConstInfo) = 16
+        (*ec).consts = with_alloc((*ec).cap as i64 * 16) as *mut EnumConstInfo
         if (*ec).consts as i64 != 0:
             with_memset((*ec).consts as *mut u8, 0, (*ec).cap as i64 * 16)
             if old_consts as i64 != 0 and (*ec).count > 0:
@@ -2217,10 +1896,6 @@ unsafe fn ensure_enum_consts_cached(s: *mut CImportSession, idx: i32):
     clang_visitChildren(decl, collect_enum_const as *const u8, &raw mut ec as *mut EnumConstCollector as *mut u8)
     (*cache).enum_consts = ec.consts
     (*cache).enum_const_count = ec.count
-
-// ═══════════════════════════════════════════════════════════
-// Public API
-// ═══════════════════════════════════════════════════════════
 
 fn with_cimport_available() -> i32:
     1
@@ -2262,9 +1937,6 @@ fn with_cimport_reset_names() -> i32:
         g_emitted_cap = 0
         0
 
-// `only:` can discard a translated declaration. It has not been imported,
-// so a later header must be allowed to emit it. Reinsert the following
-// cluster after removing its slot so colliding names remain reachable.
 fn cimport_forget_emitted_name(name: &str):
     if bridge_len(name) == 0 or g_emitted_count == 0: return
     unsafe:
@@ -2288,8 +1960,6 @@ fn cimport_forget_emitted_name(name: &str):
 fn with_cimport_add_include_path(path: &str) -> i32:
     unsafe:
         if bridge_len(path) <= 0: return 0
-        // The final argv count is an int in libclang. Otherwise retain every
-        // path, including duplicate dependency roots, in the supplied order.
         if g_cimport_include_error or g_cimport_include_count >= 1073741818:
             g_cimport_include_error = true
             return 0
@@ -2316,9 +1986,6 @@ fn with_cimport_add_include_path(path: &str) -> i32:
         g_cimport_include_count = g_cimport_include_count + 1
         0
 
-// A whole clang argument beside the include paths (`-fmacro-prefix-map=OLD=NEW`
-// for a migration whose `__FILE__` spellings must not name the staging
-// directory). Cleared with the include paths.
 fn with_cimport_add_clang_arg(arg: &str) -> i32:
     unsafe:
         if bridge_len(arg) <= 0: return 0
@@ -2378,24 +2045,12 @@ fn with_cimport_add_windows_incdir(var_name: &str) -> i32:
         with_cimport_add_include_path(dir)
     0
 
-// c_import for Windows x86_64 parses against the SDK's libc (#1915):
-// mingw-w64's headers, for the <arch>-w64-windows-gnu target, with that libc
-// as clang's sysroot — so clang searches the sysroot's include/ and nothing
-// of the host (no gcc install on PATH, no Visual Studio, no Windows Kit).
-// `triple` "" clears it (not a Windows target). `sysroot` "" with a triple
-// means the SDK carries no libc: the parse then finds no system header, and
-// with_cimport_windows_libc_missing names the cause.
-// The triple this parse targets ("" when the parse is for the host): the
-// Windows selection or a named C model (#2060), read by the C type aliases
-// (#2176) so `long` and `char` are the parsed target's.
 fn with_cimport_target_triple() -> str:
     unsafe:
         if g_cimport_target_buf[0] == 0: return ""
         make_str(&g_cimport_target_buf as *const [128]u8 as *const u8)
 
 fn with_cimport_set_windows_target(triple: &str, sysroot: &str):
-    // A named C model (#2060) is the parse's target for the whole process:
-    // the frontend's per-compile Windows selection never replaces it.
     if cimport_has_c_model(): return
     unsafe:
         g_cimport_target_buf[0] = 0
@@ -2411,20 +2066,12 @@ fn with_cimport_set_windows_target(triple: &str, sysroot: &str):
         with_memcpy((&raw mut g_cimport_sysroot_arg_buf as *mut [1100]u8 as i64 + bridge_len(prefix)) as *mut u8, *(sysroot as *const str as *const *const u8), bridge_len(sysroot))
         g_cimport_sysroot_arg_buf[bridge_len(prefix) + bridge_len(sysroot)] = 0
 
-// 1 when this c_import targets Windows and the SDK carries no libc — the
-// hint a header-parse failure adds.
 fn with_cimport_windows_libc_missing() -> bool:
     unsafe:
         if g_cimport_target_buf[0] != 0 and g_cimport_sysroot_arg_buf[0] == 0:
             return true
     false
 
-// #2060: the C model a migration names (`with migrate --c-target <triple>
-// --c-sysroot <dir>`): the parse is for that target against that sysroot's
-// headers and reads nothing of the host — not its triple, not its sysroot,
-// not /usr/include. A corpus that must be the same bytes whichever host
-// migrates it (the std bundles, which std.libc carries to every target)
-// names its model; a migration that names none parses for the host.
 var g_cimport_model_isysroot_buf: [1100]u8 = [0 as u8; 1100]
 
 fn with_cimport_set_c_model(triple: &str, sysroot: &str):
@@ -2436,19 +2083,14 @@ fn with_cimport_set_c_model(triple: &str, sysroot: &str):
         with_memcpy(&raw mut g_cimport_model_isysroot_buf as *mut [1100]u8 as *mut u8, *(sysroot as *const str as *const *const u8), bridge_len(sysroot))
         g_cimport_model_isysroot_buf[bridge_len(sysroot)] = 0
 
-// 1 when this parse names its C model.
 fn cimport_has_c_model() -> bool:
     unsafe { g_cimport_model_isysroot_buf[0] != 0 }
 
-// The active C model's sysroot path, or "" when no C model is set.
 fn cimport_c_model_sysroot() -> str:
     unsafe:
         if g_cimport_model_isysroot_buf[0] == 0: return ""
         make_str(&g_cimport_model_isysroot_buf as *const [1100]u8 as *const u8)
 
-// Appends the target and sysroot (when set) to a parse's argv: the Windows
-// libc as --sysroot=, a named C model as -isysroot (where a Darwin target
-// also reads its SDK version) and --sysroot= (every other target's search).
 unsafe fn cimport_push_target_args(args: *mut *const u8, nargs: i32):
     var n = nargs
     if g_cimport_target_buf[0] != 0:
@@ -2466,13 +2108,6 @@ unsafe fn cimport_push_target_args(args: *mut *const u8, nargs: i32):
             n = n + 1
     n
 
-// c_import for a Windows target the SDK's libc does not cover yet
-// (windows-aarch64): libclang has no default system-header search path, so
-// `c_import("stdlib.h")` fails with 'file not found' unless the MSVC CRT +
-// Windows SDK include dirs are named in WITH_WINDOWS_*_INCDIR — the
-// include-side analog of Link.with's WITH_WINDOWS_*_LIBDIR for that target.
-// No-op off Windows / when unset. Order mirrors the vcvars INCLUDE search
-// order: MSVC, then Kit ucrt/shared/um.
 fn with_cimport_add_windows_system_includes() -> i32:
     if with_sysinfo_os() != "Windows": return 0
     with_cimport_add_windows_incdir("WITH_WINDOWS_MSVC_INCDIR")
@@ -2492,21 +2127,11 @@ fn with_cimport_set_resource_dir(path: &str) -> Unit:
         with_memcpy(&raw mut resource_dir_buf as *mut [1024]u8 as *mut u8, sp, len)
         resource_dir_buf[len] = 0
 
-// ── Parse ───────────────────────────────────────────────────
-
-// linux-x86_64 (#1915): when a Linux host cross-checks another Linux
-// architecture against a target sysroot, libc comes from `--sysroot`, while
-// arch-independent system library headers that the sysroot does not carry
-// (such as Mesa's `GL/gl.h` included by `GLFW/glfw3.h`) are looked up in
-// `/usr/include` after every sysroot directory — never in the host's
-// multiarch directory (`/usr/include/<host>-linux-gnu`).
 fn cimport_should_push_linux_cross_usr_include(host_os: &str, has_c_model: bool, target_triple: &str) -> bool:
     host_os == "Linux" and has_c_model and bridge_contains(target_triple, "-linux-")
 
-// Every declaration parse and macro probe uses the same language and target.
 unsafe fn cimport_build_args(args: *mut *const u8, cxx: bool):
     var n: i32 = 0
-    // A named C model replaces the host's sysroot and library directories.
     let sysroot = if cimport_has_c_model(): 0 as *const u8 else: get_sdk_path()
     if sysroot as i64 != 0:
         args[n] = sysroot_flag()
@@ -2525,12 +2150,7 @@ unsafe fn cimport_build_args(args: *mut *const u8, cxx: bool):
         n += 2
     args[n] = "-x\0" as *const u8
     args[n + 1] = if cxx: "c++\0" as *const u8 else: "c\0" as *const u8
-    // Restore glibc's ordinary POSIX/BSD surface, as the C importer does.
     args[n + 2] = "-D_DEFAULT_SOURCE\0" as *const u8
-    // Every error keeps its location: past clang's default limit of 20 the
-    // rest collapse into one location-less "too many errors emitted", which
-    // the macro probe reads as a header error and so threw away every probe
-    // of every pcre2 unit (#2265).
     args[n + 3] = "-ferror-limit=0\0" as *const u8
     n += 4
     var ip = 0
@@ -2546,13 +2166,8 @@ unsafe fn cimport_build_args(args: *mut *const u8, cxx: bool):
         ea += 1
     n
 
-// The bridge is compiled without the prelude. Own the temporary pointer
-// array here so every declaration/macro parse gets the complete search path.
 unsafe fn cimport_parse_translation_unit(index: *mut u8, path: *const u8, cxx: bool, options: u32) -> *mut u8:
     if g_cimport_include_error: return 0 as *mut u8
-    // At most fifteen fixed arguments: sysroot(2), host library dirs(4),
-    // target(3), resource(2), mode(4) — or, with a C model, target(5),
-    // optional Linux cross-target /usr/include(2), resource(2), mode(4).
     let capacity = 17 + g_cimport_include_count as i64 * 2 + g_cimport_extra_arg_count as i64
     let args = with_alloc(capacity * 8) as *mut *const u8
     if args as i64 == 0: return 0 as *mut u8
@@ -2561,8 +2176,6 @@ unsafe fn cimport_parse_translation_unit(index: *mut u8, path: *const u8, cxx: b
     with_free(args as *mut u8)
     tu
 
-// A non-null translation unit can contain Clang's error-recovery AST. Only
-// successfully parsed declarations may enter the With translator.
 unsafe fn cimport_record_parse_error(s: *mut CImportSession):
     let count = clang_getNumDiagnostics((*s).tu)
     var i: u32 = 0
@@ -2570,10 +2183,6 @@ unsafe fn cimport_record_parse_error(s: *mut CImportSession):
         let diag = clang_getDiagnostic((*s).tu, i)
         if clang_getDiagnosticSeverity(diag) >= CXDiagnostic_Error:
             let msg = clang_getDiagnosticSpelling(diag)
-            // The error names where it is (#2972): a migrated unit that
-            // fails to preprocess under its package's defines was reported
-            // by its spelling alone, and the failing `#if` could not be
-            // found among 250k lines of amalgamation.
             let loc = clang_getDiagnosticLocation(diag)
             let presumed_bits: [2]i64 = [0 as i64; 2]
             let presumed_line: u32 = 0
@@ -2584,14 +2193,6 @@ unsafe fn cimport_record_parse_error(s: *mut CImportSession):
             var text = make_str(clang_getCString(msg))
             if presumed_name as i64 != 0 and *presumed_name != 0:
                 let at_file = make_str(presumed_name)
-                // The synthetic main file is a throwaway temp with a
-                // per-run name (collect_inclusion skips it too): a c_import
-                // snippet's own error stays located by the snippet, as
-                // before. A migrated unit's `#line` names its real path. The
-                // temp is known by being this session's own file: on Windows
-                // its name is the system's (`…\Temp\witNNNN.tmp`), which no
-                // prefix names, and it reached every missing-header message,
-                // different on each run (#1915).
                 let own_temp = (*s).tmp_path as i64 != 0 and c_strcmp(presumed_name, (*s).tmp_path as *const u8) == 0
                 if not own_temp and not bridge_starts_with(at_file, "/tmp/with_cimport_") and not bridge_starts_with(at_file, "/private/tmp/with_cimport_"):
                     text = at_file ++ f":{presumed_line}:{presumed_col}: " ++ text
@@ -2604,12 +2205,8 @@ unsafe fn cimport_record_parse_error(s: *mut CImportSession):
         i += 1
     false
 
-// #744: monotonically increasing parse counter. Caches keyed by session
-// address also record the generation, so a session address recycled by a
-// later parse can never validate a stale cache.
 var g_cimport_parse_counter: i64 = 0
 
-// Marks a session as a migration's (CImportSession.migration).
 fn with_cimport_session_set_migration(session: i64) -> Unit:
     unsafe:
         let s = session as *mut CImportSession
@@ -2638,7 +2235,6 @@ fn with_cimport_parse(header_code: &str, cxx: bool = false) -> i64:
             (*s).err_msg = c_strdup("could not retain all c_import include paths\0" as *const u8)
             return s as i64
 
-        // Create temp file
         let template_path: [4096]u8 = [0 as u8; 4096]
         let tmpl = "/tmp/with_cimport_XXXXXX\0"
         let tp = *(&tmpl as *const *const u8)
@@ -2663,7 +2259,6 @@ fn with_cimport_parse(header_code: &str, cxx: bool = false) -> i64:
 
         if cimport_record_parse_error(s): return s as i64
 
-        // Collect top-level declarations
         let root = clang_getTranslationUnitCursor((*s).tu)
         (*s).header_file = 0 as *mut u8
         clang_visitChildren(root, collect_decl as *const u8, s as *mut u8)
@@ -2672,8 +2267,6 @@ fn with_cimport_parse(header_code: &str, cxx: bool = false) -> i64:
         collect_undefined_records(s)
         name_file_scope_anon_records(s)
         s as i64
-
-// ── Dispose ─────────────────────────────────────────────────
 
 fn with_cimport_dispose(session: i64):
     unsafe:
@@ -2700,7 +2293,6 @@ fn with_cimport_dispose(session: i64):
                     with_free((*cache).enum_consts as *mut u8)
                 i = i + 1
             with_free((*s).caches as *mut u8)
-        // Free tracked strings
         var si: i64 = 0
         while si < (*s).str_count:
             let entry = *(((*s).strings as i64 + si * 8) as *const *mut u8)
@@ -2708,7 +2300,6 @@ fn with_cimport_dispose(session: i64):
             si = si + 1
         if (*s).strings as i64 != 0:
             with_free((*s).strings as *mut u8)
-        // Free AST traversal arrays
         if (*s).cursors as i64 != 0: with_free((*s).cursors as *mut u8)
         if (*s).types as i64 != 0: with_free((*s).types as *mut u8)
         if (*s).child_starts as i64 != 0: with_free((*s).child_starts as *mut u8)
@@ -2724,7 +2315,6 @@ fn with_cimport_dispose(session: i64):
                 if sp_entry as i64 != 0: with_free(sp_entry)
                 spi = spi + 1
             with_free((*s).cursor_spellings as *mut u8)
-        // Cleanup temp file
         if (*s).tmp_path as i64 != 0:
             ci_unlink((*s).tmp_path as *const u8)
             with_free((*s).tmp_path)
@@ -2750,8 +2340,6 @@ fn with_cimport_dispose(session: i64):
             with_free((*s).anon_taken as *mut u8)
         with_free(s as *mut u8)
 
-// ── Error ───────────────────────────────────────────────────
-
 fn with_cimport_error(session: i64) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -2759,8 +2347,6 @@ fn with_cimport_error(session: i64) -> str:
         if (*s).err_msg as i64 != 0:
             return make_str((*s).err_msg as *const u8)
         ""
-
-// ── Included files ──────────────────────────────────────────
 
 var g_bridge_inclusion_files: str = ""
 
@@ -2771,7 +2357,6 @@ unsafe fn collect_inclusion(included_file: *mut u8, inclusion_stack: *mut u8, in
     let path = clang_path_to_with(clang_getFileName(included_file))
     if bridge_len(path) == 0:
         return
-    // The synthetic main file is a throwaway temp; it is not a dependency.
     if bridge_starts_with(path, "/tmp/with_cimport_") or bridge_starts_with(path, "/private/tmp/with_cimport_"):
         return
     g_bridge_inclusion_files = g_bridge_inclusion_files ++ path ++ "\n"
@@ -2791,8 +2376,6 @@ fn with_cimport_included_files(session: i64) -> str:
         let out = with_str_clone_ref(g_bridge_inclusion_files)
         g_bridge_inclusion_files = ""
         out
-
-// ── Declaration queries ─────────────────────────────────────
 
 fn with_cimport_decl_count(session: i64) -> i32:
     unsafe:
@@ -2820,12 +2403,6 @@ fn with_cimport_record_is_class(session: i64, idx: i32):
         let cursor = *(((*s).decls as i64 + idx as i64 * 32) as *const CXCursor)
         (*s).cxx and clang_getCursorKind(cursor) == CXCursor_ClassDecl
 
-// Layout equality cannot prove C value semantics: a destructor or special
-// copy/move operation may change both ownership and the by-value ABI. Keep
-// these records opaque, including explicitly defaulted special members;
-// libclang does not expose the complete triviality predicate. Ordinary
-// constructors alone do not affect copying or the value ABI. Base classes
-// are outside this import surface even when empty-base layout happens to fit.
 @[callconv("c")]
 unsafe fn collect_cxx_record_semantics(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32:
     let kind = clang_getCursorKind(cursor)
@@ -2852,8 +2429,6 @@ fn with_cimport_decl_name(session: i64, idx: isize) -> str:
     unsafe:
         let s = session as *mut CImportSession
         if s as i64 == 0 or idx < 0 or idx >= (*s).decl_count: return ""
-        // Route through the memoized decl cursor + spelling cache (#747):
-        // the driver's pre-scan passes re-query every decl's name.
         with_ci_cursor_spelling(session, with_cimport_decl_cursor(session, idx))
 
 /// #1396: the member record with no name a field reaches through an array
@@ -2911,8 +2486,6 @@ fn with_cimport_decl_cursor(session: i64, idx: isize) -> i32:
         *slot = stored
         stored
 
-// ── Function queries ────────────────────────────────────────
-
 fn with_cimport_fn_return_type(session: i64, idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -2922,8 +2495,6 @@ fn with_cimport_fn_return_type(session: i64, idx: i32) -> str:
         let ret = clang_getResultType(ty)
         get_type_spelling(s, ret)
 
-// The return type and a parameter's type as the header writes them, typedef
-// names kept (`CURL *`, where the canonical spelling above is `void *`).
 fn with_cimport_fn_return_type_written(session: i64, idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -2971,11 +2542,6 @@ fn with_cimport_param_is_restrict(session: i64, idx: i32, param: i32) -> i32:
         let ty = clang_getCursorType(arg)
         clang_isRestrictQualifiedType(ty)
 
-// libclang calls every unprototyped function type variadic. A K&R
-// definition (`void stop() { ... }`, `int f(a) int a; { ... }`) takes
-// exactly the parameters it lists, so a function this unit defines is
-// variadic only when its prototype says `...` (D75: a `...` definition is
-// unsafe to call and has the C convention; `stop()` is neither).
 fn with_cimport_fn_is_variadic(session: i64, idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -2986,11 +2552,6 @@ fn with_cimport_fn_is_variadic(session: i64, idx: i32) -> i32:
             return 0
         clang_isFunctionTypeVariadic(ty)
 
-// A declaration without a prototype (`int f();` before C23) whose
-// definition this unit does not show: its parameters are unknown. C calls
-// it with the default argument promotions and the fixed-argument
-// convention (C11 6.5.2.2p6), not the variadic one libclang's
-// clang_isFunctionTypeVariadic reports for every unprototyped type (#1831).
 fn with_cimport_fn_is_unprototyped(session: i64, idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -3038,17 +2599,9 @@ fn with_cimport_fn_is_noreturn(session: i64, idx: i32) -> i32:
         let fn_type = clang_getCursorType(cursor)
         let type_spelling = clang_getTypeSpelling(fn_type)
         let type_cstr = clang_getCString(type_spelling)
-        // GNU noreturn is in the type as exactly this; a bare "noreturn"
-        // substring also matched a parameter type like `noreturn_t` and an
-        // unnamed record's spelling, which carries its header's path.
         let type_is_noreturn = c_strstr(type_cstr, "__attribute__((noreturn))\0" as *const u8) as i64 != 0
         clang_disposeString(type_spelling)
         if type_is_noreturn: return 1
-        // `_Noreturn` and `[[noreturn]]` are declaration attributes, not part
-        // of the type, and are found by their tokens. Only those tokens: glibc spells `__attribute__ ((__const__))` and __THROW's
-        // `__attribute__ ((__nothrow__))` on hundreds of declarations, and a
-        // match on `__attribute__` itself made each of them `-> Never`
-        // (abs(-3) returned -3 on linux).
         if clang_Cursor_hasAttrs(cursor) == 0: return 0
         let extent = clang_getCursorExtent(cursor)
         let tu = clang_Cursor_getTranslationUnit(cursor)
@@ -3058,7 +2611,7 @@ fn with_cimport_fn_is_noreturn(session: i64, idx: i32) -> i32:
         var found: i32 = 0
         var ti: u32 = 0
         while ti < token_count:
-            let tok = *((tokens as i64 + ti as i64 * 24) as *const CXToken)  // sizeof(CXToken)=24
+            let tok = *((tokens as i64 + ti as i64 * 24) as *const CXToken)
             let sp = clang_getTokenSpelling(tu, tok)
             let cstr = clang_getCString(sp)
             if c_strcmp(cstr, "noreturn\0" as *const u8) == 0 or c_strcmp(cstr, "_Noreturn\0" as *const u8) == 0 or c_strcmp(cstr, "__noreturn__\0" as *const u8) == 0:
@@ -3070,12 +2623,6 @@ fn with_cimport_fn_is_noreturn(session: i64, idx: i32) -> i32:
             clang_disposeTokens(tu, tokens, token_count)
         found
 
-// D121 step 3 (§16.2b.15): the GNU attributes a function declaration
-// carries, as their tokens inside `__attribute__((…))` joined without
-// spaces and `;`-separated per attribute list: `malloc;nonnull(1,2);
-// returns_nonnull`. Read from the declaration's own tokens, as `noreturn`
-// is; "" when it carries none. Ownership metadata a library ships is
-// evidence below a proof and above the registry (§16.2b.2).
 fn with_cimport_fn_attributes(session: i64, idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -3086,26 +2633,18 @@ fn with_cimport_fn_attributes(session: i64, idx: i32) -> str:
         let tu = clang_Cursor_getTranslationUnit(cursor)
         let tokens = 0 as *mut CXToken
         let token_count: u32 = 0
-        // An extent with an end a macro produced (`f(...) TEMP_PRINTF(1, 2);`)
-        // ends inside the macro's definition: its tokens are the header's
-        // text between there and the declaration, `#else` and `#define`
-        // lines included. Those attributes are read from the AST below.
         if location_is_written(clang_getRangeStart(extent)) and location_is_written(clang_getRangeEnd(extent)):
             clang_tokenize(tu, extent, &raw mut tokens, &raw mut token_count)
         var out = ""
-        var depth: i32 = 0        // parentheses open inside an __attribute__
-        var armed = false         // the last token was `__attribute__`
+        var depth: i32 = 0
+        var armed = false
         var ti: u32 = 0
         while ti < token_count:
-            let tok = *((tokens as i64 + ti as i64 * 24) as *const CXToken)  // sizeof(CXToken)=24
+            let tok = *((tokens as i64 + ti as i64 * 24) as *const CXToken)
             let sp = clang_getTokenSpelling(tu, tok)
             let text = session_make_str(s, clang_getCString(sp) as *const u8)
             clang_disposeString(sp)
             if depth == 0:
-                // A definition's extent holds its body; the attributes a
-                // declaration carries end where the body begins (an
-                // amalgamation's `__attribute__((fallthrough))` inside a
-                // body is not the function's).
                 if text == "{": break
                 if armed and text == "(":
                     depth = 1
@@ -3125,11 +2664,6 @@ fn with_cimport_fn_attributes(session: i64, idx: i32) -> str:
             ti = ti + 1
         if tokens as i64 != 0:
             clang_disposeTokens(tu, tokens, token_count)
-        // The attributes in Clang's AST, spelled where they are written: an
-        // attribute a library passes through a function-like macro from
-        // another header (libpng's `PNG_INTERNAL_FUNCTION(…, PNG_ALLOCATED)`)
-        // leaves the declaration's extent in two files, and its tokens
-        // above read nothing.
         g_attr_children_out = ""
         clang_visitChildren(cursor, collect_attr_child as *const u8, s as *mut u8)
         var entry_at: i64 = 0
@@ -3143,7 +2677,6 @@ fn with_cimport_fn_attributes(session: i64, idx: i32) -> str:
 
 var g_attr_children_out: str = ""
 
-// Whether `loc` is text at the place it is used, not what a macro expanded to.
 unsafe fn location_is_written(loc: CXSourceLocation):
     let spelled_file = 0 as *mut u8
     let used_file = 0 as *mut u8
@@ -3164,9 +2697,6 @@ unsafe fn collect_attr_child(cursor: CXCursor, parent: CXCursor, data: *mut u8) 
     if bridge_len(text) > 0: g_attr_children_out = g_attr_children_out ++ text ++ ";"
     CXChildVisit_Continue
 
-// The tokens of `range` at its spelling (inside the macro definition that
-// wrote them), concatenated as the attribute scan writes an attribute
-// (`format(printf,1,2)`); "" when the two ends are not spelled in one file.
 unsafe fn cimport_spelled_text(s: *mut CImportSession, tu: *mut u8, range: CXSourceRange) -> str:
     let start_file = 0 as *mut u8
     let end_file = 0 as *mut u8
@@ -3181,11 +2711,6 @@ unsafe fn cimport_spelled_text(s: *mut CImportSession, tu: *mut u8, range: CXSou
     let tokens = 0 as *mut CXToken
     let count: u32 = 0
     clang_tokenize(tu, spelled, &raw mut tokens, &raw mut count)
-    // One attribute: its name and, when one follows, its balanced argument
-    // list. The range may run further: a macro argument is spelled where the
-    // macro is used (`arg` of `TEMP_PRINTF(fmt, arg)` at `TEMP_PRINTF(1, 2)`),
-    // which put the header's text from the definition to the declaration
-    // into the attribute (curl's printf functions).
     var out = ""
     var depth: i32 = 0
     var ti: u32 = 0
@@ -3204,13 +2729,6 @@ unsafe fn cimport_spelled_text(s: *mut CImportSession, tu: *mut u8, range: CXSou
         clang_disposeTokens(tu, tokens, count)
     out
 
-// Whether the declaration at `idx` carries `__attribute__((packed))` in
-// its own tokens. Read from tokens, not from the resulting alignment:
-// windows-gnu clang drops packed for bitfield storage units, so a packed
-// record can report a natural alignment there while every other target
-// honors the attribute — the attribute as written is the only spelling
-// all targets share (D147 point 1). A trailing attribute on a typedef of
-// an anonymous record is outside the record's extent and not seen here.
 unsafe fn cursor_has_packed_attr(cursor: CXCursor) -> bool:
     if clang_Cursor_hasAttrs(cursor) == 0: return false
     let extent = clang_getCursorExtent(cursor)
@@ -3223,7 +2741,7 @@ unsafe fn cursor_has_packed_attr(cursor: CXCursor) -> bool:
     var armed = false
     var ti: u32 = 0
     while ti < token_count:
-        let tok = *((tokens as i64 + ti as i64 * 24) as *const CXToken)  // sizeof(CXToken)=24
+        let tok = *((tokens as i64 + ti as i64 * 24) as *const CXToken)
         let sp = clang_getTokenSpelling(tu, tok)
         let cstr = clang_getCString(sp)
         if depth == 0:
@@ -3249,8 +2767,6 @@ fn with_ci_cursor_has_packed_attr(session: i64, cursor_idx: i32) -> bool:
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         cursor_has_packed_attr(cursor)
 
-// ── Translated type functions ───────────────────────────────
-
 fn with_cimport_fn_param_type_translated(session: i64, idx: isize, param: isize) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -3259,12 +2775,6 @@ fn with_cimport_fn_param_type_translated(session: i64, idx: isize, param: isize)
         let arg = clang_Cursor_getArgument(cursor, param as u32)
         let ty = clang_getCursorType(arg)
         let result = translate_parameter_type(s, ty, 0)
-        // D102 (§16.6): a function-pointer parameter is non-null. D107: in a
-        // migration, a corpus definition's parameter is `Option` by evidence
-        // (a continuing NULL test, a corpus caller passing NULL, a nullable
-        // sink), decided once by CiProject over the whole corpus; the
-        // migrator presents the verdict (ci_migrate_fn_param_nullable). The
-        // bridge never wraps a parameter from its declaration site.
         if result as i64 == 0: return ""
         session_make_str(s, result as *const u8)
 
@@ -3278,8 +2788,6 @@ fn with_cimport_fn_return_type_translated(session: i64, idx: i32) -> str:
         let result = option_wrapped(s, ret, translate_type_recursive(s, ret, 0, 0))
         if result as i64 == 0: return ""
         session_make_str(s, result as *const u8)
-
-// ── Struct queries ──────────────────────────────────────────
 
 fn with_cimport_struct_has_definition(session: i64, idx: i32) -> bool:
     unsafe:
@@ -3321,7 +2829,6 @@ fn with_cimport_struct_field_type(session: i64, idx: i32, field: i32) -> str:
         let fi = ((*cache).fields as i64 + field as i64 * sizeof[FieldInfo]()) as *const FieldInfo
         make_str((*fi).type_spelling as *const u8)
 
-// D147: the declared width of bitfield `field`, 0 for any other field.
 fn with_cimport_struct_field_bit_width(session: i64, idx: i32, field: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -3349,9 +2856,6 @@ type AnonymousRecordOffset:
     record: CXType
     bits: i64
 
-// libclang exposes an anonymous record member as a RecordDecl, while
-// clang_Cursor_getOffsetOfField accepts only FieldDecl. A promoted named leaf
-// has an offset in both records; their difference is the member's exact offset.
 @[callconv("c")]
 unsafe fn collect_anonymous_record_offset(cursor: CXCursor, parent: CXCursor, data: *mut u8) -> i32:
     let offset = data as *mut AnonymousRecordOffset
@@ -3378,7 +2882,6 @@ fn with_cimport_struct_field_offset(session: i64, idx: i32, field: i32) -> i64:
         let cursor = *(((*s).decls as i64 + idx as i64 * 32) as *const CXCursor)
         let ty = clang_getCursorType(cursor)
         let fi = ((*cache).fields as i64 + field as i64 * sizeof[FieldInfo]()) as *const FieldInfo
-        // #749: anonymous members have no name to look up; use their cursor.
         if (*fi).name as i64 == 0 or *((*fi).name as *const u8) == 0:
             var anon_offset_bits = clang_Cursor_getOffsetOfField((*fi).cursor)
             if anon_offset_bits < 0 and (*s).cxx:
@@ -3505,8 +3008,6 @@ fn with_cimport_struct_field_align(session: i64, idx: i32, field: i32) -> i64:
         let fi = ((*cache).fields as i64 + field as i64 * sizeof[FieldInfo]()) as *const FieldInfo
         clang_Type_getAlignOf((*fi).clang_type)
 
-// ── Enum queries ────────────────────────────────────────────
-
 fn with_cimport_enum_const_count(session: i64, idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -3553,8 +3054,6 @@ fn with_cimport_enum_int_type(session: i64, idx: i32) -> str:
         let cursor = *(((*s).decls as i64 + idx as i64 * 32) as *const CXCursor)
         let ty = clang_getEnumDeclIntegerType(cursor)
         get_type_spelling(s, ty)
-
-// ── Variable queries ────────────────────────────────────────
 
 fn with_cimport_var_type(session: i64, idx: i32) -> str:
     unsafe:
@@ -3688,8 +3187,6 @@ fn with_ci_cursor_in_file(session: i64, cursor_idx: i32, path: &str) -> i32:
         clang_disposeString(presumed_file)
         matches
 
-// ── Typedef queries ─────────────────────────────────────────
-
 fn with_cimport_typedef_underlying(session: i64, idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -3708,8 +3205,6 @@ fn with_cimport_typedef_underlying_translated(session: i64, idx: i32) -> str:
         if result as i64 == 0: return ""
         session_make_str(s, result as *const u8)
 
-// ── Hex float conversion ────────────────────────────────────
-
 fn with_cimport_hex_float_to_decimal(hex_str: &str) -> str:
     unsafe:
         let cstr = str_to_cstr(hex_str)
@@ -3717,16 +3212,12 @@ fn with_cimport_hex_float_to_decimal(hex_str: &str) -> str:
         let endptr = 0 as *mut c_char
         let val = strtod(cstr as *const c_char, &raw mut endptr)
         with_free(cstr)
-        // Format as decimal — simple approach: use a fixed buffer
         let buf: [64]u8 = [0 as u8; 64]
         let pos: i64 = 0
-        // Convert to integer part + fraction
         let int_part = val as i64
         buf_append_i64(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, int_part)
         buf_append_str(&raw mut buf as *mut [64]u8 as *mut u8, &raw mut pos, 64, ".0\0" as *const u8)
         make_str(&buf as *const [64]u8 as *const u8)
-
-// ── Path utilities ──────────────────────────────────────────
 
 fn with_cimport_realpath(path: &str) -> str:
     unsafe:
@@ -3738,24 +3229,14 @@ fn with_cimport_realpath(path: &str) -> str:
         if r as i64 == 0: return ""
         make_path_str(r as *const u8)
 
-// ── Macro extraction ────────────────────────────────────────
-
 unsafe fn cimport_location_path_is_system(path: *const u8) -> bool:
     if path as i64 == 0: return false
-    // Bridge locations are already `/`; the resource dir below comes from
-    // the environment or the embedding, and a caller may pass a raw path.
     let normalized = make_path_str(path)
-    // Embedded builtin headers remain system headers after materialization.
-    // Use the configured resource root, including an explicit override, and
-    // require a path boundary so a neighboring project directory stays public.
     let resource_dir = get_clang_resource_dir()
     if resource_dir as i64 != 0:
         let resource_root = bridge_replace(make_str(resource_dir), "\\", "/")
         let prefix = if bridge_ends_with(resource_root, "/"): resource_root else: resource_root ++ "/"
         if bridge_starts_with(normalized, prefix): return true
-    // The Windows C runtime this parse names as its sysroot (#1915): its
-    // headers are the system's, wherever the SDK or the compiler's own
-    // toolchain cache puts them.
     if g_cimport_sysroot_arg_buf[0] != 0:
         let sysroot_raw = make_str((&raw const g_cimport_sysroot_arg_buf as *const [1100]u8 as i64 + 10) as *const u8)
         let sysroot = bridge_replace(sysroot_raw, "\\", "/")
@@ -3771,7 +3252,6 @@ unsafe fn cimport_location_path_is_system(path: *const u8) -> bool:
     if bridge_contains(normalized, "/VC/Tools/MSVC/"): return true
     false
 
-// Declaration locations and macro cursors use one path classification.
 fn cimport_path_is_system(path: &str) -> bool:
     let terminated = path ++ "\0"
     unsafe { cimport_location_path_is_system(terminated as *const u8) }
@@ -3809,15 +3289,12 @@ unsafe fn macro_source_line_from_cursor(s: *mut CImportSession, cursor: CXCursor
     if file as i64 == 0:
         clang_getExpansionLocation(loc, &raw mut file, 0 as *mut u32, 0 as *mut u32, &raw mut offset)
     if file as i64 == 0: return ""
-    // Clang owns the exact buffer it parsed. Reopening and scanning the
-    // entire header for every definition made collection quadratic (#1163).
     let size: u64 = 0
     let contents = clang_getFileContents((*s).tu, file, &raw mut size)
     if contents as i64 == 0 or offset as u64 >= size: return ""
     let len = size as i64
     var start = offset as i64
     while start > 0 and contents[start - 1] != 10: start -= 1
-    // The macro name itself can start on a continued physical line.
     while start > 0:
         var previous_end = start - 1
         if previous_end > 0 and contents[previous_end - 1] == 13: previous_end -= 1
@@ -3831,15 +3308,10 @@ unsafe fn macro_source_line_from_cursor(s: *mut CImportSession, cursor: CXCursor
             if previous_end == start or contents[previous_end - 1] != 92: break
         end += 1
     if end > start and contents[end - 1] == 13: end -= 1
-    // This bridge is also compiled alone before the stdlib is available.
-    // Bound the scratch allocation to this logical definition, as the
-    // other Clang source-range readers do.
     let text = with_alloc(end - start + 1)
     var written: i64 = 0
     var pos = start
     while pos < end:
-        // C translation phase 2 removes backslash-newline before tokens
-        // are parsed; retaining it made continued function macros omitted.
         if contents[pos] == 92 and pos + 1 < len:
             if contents[pos + 1] == 10:
                 pos += 2
@@ -3906,9 +3378,6 @@ unsafe fn macro_session_grow(ms: *mut MacroSession):
     (*ms).param_counts = npc as *mut i32
 
 fn macro_source_is_define_line(source: &str) -> bool:
-    // C permits whitespace between `#` and `define` (glibc writes `#  define`).
-    // Recognize it so the raw source line — which preserves token adjacency,
-    // unlike libclang's space-inserting spelling reconstruction — is used.
     var i = 0
     while i < bridge_len(source) and (source[i] == 32 or source[i] == 9):
         i = i + 1
@@ -3925,7 +3394,6 @@ unsafe fn macro_session_add_from_define_line(ms: *mut MacroSession, line_ptr: *c
     var define_start = line_ptr
     while *(define_start) == 32 or *(define_start) == 9:
         define_start = (define_start as i64 + 1) as *const u8
-    // `#` then optional whitespace then `define` (glibc's `#  define`).
     if *define_start == 35:
         define_start = (define_start as i64 + 1) as *const u8
         while *(define_start) == 32 or *(define_start) == 9:
@@ -4068,16 +3536,12 @@ unsafe fn cimport_collect_macros_from_libclang(ms: *mut MacroSession, header_cod
 
 fn with_cimport_parse_macros(header_code: &str, cxx: bool = false) -> i64:
     unsafe:
-        let ms_size = 72  // sizeof(MacroSession)
+        let ms_size = 72
         let ms = with_alloc(ms_size) as *mut MacroSession
         if ms as i64 == 0: return 0
         with_memset(ms as *mut u8, 0, ms_size)
         if cimport_collect_macros_from_libclang(ms, header_code, cxx) != 0:
             return ms as i64
-        // §16.1: libclang is the only macro engine — no `cc -E -dM` fallback.
-        // A failed collection means the header parse itself failed; the
-        // c_import header-parse diagnostic surfaces that loudly. Return the
-        // empty session rather than a second engine that can disagree.
         ms as i64
 
 fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str, cxx: bool = false) -> str:
@@ -4112,13 +3576,9 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
             while pos < bridge_len(macro_names) and macro_names[pos] != 124:
                 pos = pos + 1
             if pos > start:
-                // `NAME()` names a function-like macro: it has no type to
-                // probe, only the question every macro is asked below.
                 let piece = bridge_slice(macro_names, start, pos)
                 let typed = bridge_len(piece) < 2 or piece[bridge_len(piece) - 1] != ')' or piece[bridge_len(piece) - 2] != '('
                 let name = if typed: piece else: bridge_slice(piece, 0, bridge_len(piece) - 2)
-                // A macro its file `#undef`s is not defined where the file
-                // ends: the declaration below exists only for such a name.
                 let probe_line = (if typed: "__typeof__(" ++ name ++ ") __with_macro_probe_" ++ name ++ ";\n" else: "") ++ "#ifndef " ++ name ++ "\nchar __with_macro_undef_" ++ name ++ ";\n#endif\n"
                 let probe_ptr = *(&probe_line as *const *const u8)
                 rt_write(fd, probe_ptr, bridge_len(probe_line))
@@ -4141,8 +3601,6 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
         var i: i32 = 0
         while i < (*s).decl_count:
             let cursor = *(((*s).decls as i64 + i as i64 * 32) as *const CXCursor)
-            // One bad macro must not discard valid siblings in this batch,
-            // but its recovery type is not evidence of a usable C expression.
             if clang_getCursorKind(cursor) == CXCursor_VarDecl and clang_isInvalidDeclaration(cursor) == 0:
                 let spelling = clang_str_to_with(s, clang_getCursorSpelling(cursor))
                 if bridge_len(spelling) > bridge_len(undef_prefix) and bridge_slice(spelling, 0, bridge_len(undef_prefix)) == undef_prefix:
@@ -4159,17 +3617,10 @@ fn with_cimport_collect_object_macro_types(header_code: &str, macro_names: &str,
         with_cimport_dispose(s as i64)
         result
 
-// One parse probes every macro in `macro_names` (`|A||B|`): probe k is the
-// declaration `__with_macro_probe_<name>` on line
-// with_cimport_macro_probe_first_line(header_code) + k. A parse per macro made
-// c_import cost macros x header: bzip2 and libcurl timed out on Windows,
-// where every parse re-reads windows.h. The parse keeps going past errors;
-// with_cimport_macro_probe_errors says which probes they belong to.
 fn with_cimport_parse_macro_probe(header_code: &str, macro_names: &str, cxx: bool = false) -> i64:
     unsafe:
         if bridge_len(macro_names) == 0:
             return 0
-        // A probe session can reuse a freed session address (#744).
         g_cimport_parse_counter = g_cimport_parse_counter + 1
 
         let size = sizeof[CImportSession]()
@@ -4213,15 +3664,12 @@ fn with_cimport_parse_macro_probe(header_code: &str, macro_names: &str, cxx: boo
         clang_visitChildren(root, collect_decl as *const u8, s as *mut u8)
         s as i64
 
-// The probe file is the header, a newline, then one probe per line.
 fn with_cimport_macro_probe_first_line(header_code: &str):
     var lines: i32 = 2
     for i in 0..bridge_len(header_code):
         if header_code[i] == '\n': lines = lines + 1
     lines
 
-// `|k|` for each probe k whose line carries an error; `*` when the header
-// itself (or a file it includes) has one, which no probe result survives.
 fn with_cimport_macro_probe_errors(session: i64, first_line: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -4280,8 +3728,6 @@ fn macro_origin_flags(session: i64, idx: i32) -> i32:
 
 fn with_cimport_macro_is_system(session: i64, idx: i32) -> i32: macro_origin_flags(session, idx) & 1
 
-// A migration preprocesses a generated preamble followed by #include of the
-// actual input file. Main-file macros belong to that driver, not the corpus.
 fn cimport_macro_is_from_input(session: i64, idx: i32) -> i32: macro_origin_flags(session, idx) & 2
 
 fn with_cimport_macro_is_fn_like(session: i64, idx: isize) -> i32:
@@ -4335,8 +3781,6 @@ fn with_cimport_macro_param_name(session: i64, idx: i32, param: i32) -> str:
         if params as i64 == 0: return ""
         make_str(*((params as i64 + param as i64 * 8) as *const *const u8))
 
-// ── Variable extras ─────────────────────────────────────────
-
 fn with_cimport_var_alignment(session: i64, idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -4353,8 +3797,6 @@ fn with_cimport_var_is_threadlocal(session: i64, idx: i32) -> i32:
         if s as i64 == 0 or idx < 0 or idx >= (*s).decl_count: return 0
         let cursor = *(((*s).decls as i64 + idx as i64 * 32) as *const CXCursor)
         clang_getCursorTLSKind(cursor)
-
-// ── Anonymous struct/union in struct fields ──────────────────
 
 fn with_cimport_struct_field_is_anonymous_record(session: i64, idx: isize, field: isize) -> i32:
     unsafe:
@@ -4373,8 +3815,6 @@ fn with_cimport_struct_field_is_anonymous_record(session: i64, idx: isize, field
             return 1
         0
 
-// ── Typedef anonymous record ────────────────────────────────
-
 fn with_cimport_typedef_anon_record_field_count(session: i64, idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -4385,10 +3825,7 @@ fn with_cimport_typedef_anon_record_field_count(session: i64, idx: i32) -> i32:
         if canonical.kind != CXType_Record: return -1
         let decl = clang_getTypeDeclaration(canonical)
         if clang_Cursor_isAnonymous(decl) == 0: return -1
-        // Count fields by ensuring cache for the declaration
-        // For now, return field count via type size / field enumeration approach
-        // This is a simplified version - the full C version traverses children
-        -1  // TODO: implement full anonymous record field enumeration
+        -1
 
 fn with_cimport_typedef_anon_is_union(session: i64, idx: i32) -> bool:
     unsafe:
@@ -4402,10 +3839,6 @@ fn with_cimport_typedef_anon_is_union(session: i64, idx: i32) -> bool:
         if decl.kind == CXCursor_UnionDecl: return true
         false
 
-// ── Phase 1: AST traversal ─────────────────────────────────
-
-// FNV-1a over the identity words of a node handle (rt's fnv_hash is private
-// to the runtime module). Word-granular mixing is enough for pointer keys.
 fn ci_node_hash(w0: i64, w1: i64, w2: i64, w3: i64):
     var h: u64 = 14695981039346656037
     h = (h ^ (w0 as u64)) *% 1099511628211
@@ -4417,8 +3850,6 @@ fn ci_node_hash(w0: i64, w1: i64, w2: i64, w3: i64):
 unsafe fn cursor_hash_of(cursor: CXCursor):
     ci_node_hash((cursor.kind as u32 as i64) | ((cursor.xdata as u32 as i64) << 32), cursor.data[0], cursor.data[1], cursor.data[2])
 
-// pad0 is C struct padding (undefined bytes in a by-value CXType) — hash and
-// compare only kind + data so identical types always collide into one entry.
 unsafe fn type_hash_of(ty: CXType):
     ci_node_hash(ty.kind as u32, ty.data[0], ty.data[1], 0)
 
@@ -4527,13 +3958,12 @@ unsafe fn collect_child_cursor(cursor: CXCursor, parent: CXCursor, data: *mut u8
 
 unsafe fn ensure_children_cached(s: *mut CImportSession, cursor_idx: i32):
     if cursor_idx < 0 or cursor_idx >= (*s).cursor_count: return
-    // Grow cache arrays if needed
     if cursor_idx >= (*s).children_cache_cap:
         let new_cap = if (*s).children_cache_cap > 0: (*s).children_cache_cap * 2 else: 256
         let new_cap2 = if new_cap > cursor_idx + 1: new_cap else: cursor_idx + 256
         let ns = with_alloc(new_cap2 as i64 * 4)
         let nc = with_alloc(new_cap2 as i64 * 4)
-        with_memset(ns, -1, new_cap2 as i64 * 4)  // -1 = uncached
+        with_memset(ns, -1, new_cap2 as i64 * 4)
         with_memset(nc, 0, new_cap2 as i64 * 4)
         if (*s).child_starts as i64 != 0 and (*s).children_cache_cap > 0:
             with_memcpy(ns, (*s).child_starts as *const u8, (*s).children_cache_cap as i64 * 4)
@@ -4543,18 +3973,13 @@ unsafe fn ensure_children_cached(s: *mut CImportSession, cursor_idx: i32):
         (*s).child_starts = ns as *mut i32
         (*s).child_counts = nc as *mut i32
         (*s).children_cache_cap = new_cap2
-    // Check if already cached
     let start_val = *(((*s).child_starts as i64 + cursor_idx as i64 * 4) as *const i32)
-    if start_val != -1: return  // already cached
-    // Collect children
+    if start_val != -1: return
     let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
     let cc = ChildCollector { session: s, indices: 0 as *mut i32, count: 0, cap: 0 }
     clang_visitChildren(cursor, collect_child_cursor as *const u8, &raw mut cc as *mut ChildCollector as *mut u8)
-    // Store results
     let flat_start = (*s).child_indices_count
     if cc.count > 0:
-        // Grow child_indices only when needed. Reallocating on every
-        // cursor cache fill makes large translation units quadratic.
         if (*s).child_indices_count + cc.count > (*s).child_indices_cap:
             while (*s).child_indices_count + cc.count > (*s).child_indices_cap:
                 (*s).child_indices_cap = if (*s).child_indices_cap > 0: (*s).child_indices_cap * 2 else: 256
@@ -4563,7 +3988,6 @@ unsafe fn ensure_children_cached(s: *mut CImportSession, cursor_idx: i32):
                 with_memcpy(new_ci, (*s).child_indices as *const u8, (*s).child_indices_count as i64 * 4)
             if (*s).child_indices as i64 != 0: with_free((*s).child_indices as *mut u8)
             (*s).child_indices = new_ci as *mut i32
-        // Copy indices
         with_memcpy(((*s).child_indices as i64 + flat_start as i64 * 4) as *mut u8, cc.indices as *const u8, cc.count as i64 * 4)
         (*s).child_indices_count = (*s).child_indices_count + cc.count
     if cc.indices as i64 != 0: with_free(cc.indices as *mut u8)
@@ -4603,9 +4027,6 @@ fn with_ci_cursor_kind(session: i64, cursor_idx: i32) -> i32:
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         clang_getCursorKind(cursor)
 
-// #749: true when the cursor is a C11 anonymous record MEMBER (an unnamed
-// `struct`/`union { ... };` that occupies a field slot), as opposed to a
-// mere nested type declaration.
 fn with_ci_cursor_is_anon_record_member(session: i64, cursor_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -4626,9 +4047,6 @@ fn with_ci_cursor_spelling(session: i64, cursor_idx: i32) -> str:
                 let definition = clang_getCursorDefinition(cursor)
                 if clang_Cursor_isNull(definition) == 0 and clang_equalCursors(cursor, definition) == 0:
                     return with_ci_cursor_spelling(session, store_cursor(s, definition))
-        // Memoized per stored cursor (see cursor_spellings). Store-dedupe
-        // (#747) makes cursor_idx canonical for a node, so one libclang
-        // spelling print per distinct node serves every lowering pass.
         if cursor_idx >= (*s).cursor_spellings_cap:
             let new_cap = if (*s).cursor_cap > cursor_idx: (*s).cursor_cap else: cursor_idx + 256
             let buf = with_alloc(new_cap as i64 * 8)
@@ -4641,8 +4059,6 @@ fn with_ci_cursor_spelling(session: i64, cursor_idx: i32) -> str:
         let slot = ((*s).cursor_spellings as i64 + cursor_idx as i64 * 8) as *mut *mut u8
         if (*slot) as i64 != 0:
             return make_str(*slot as *const u8)
-        // #1396: a file-scope record with no tag and no typedef name is
-        // spelled by the name its first user gave it, everywhere.
         let synthesized = session_file_scope_anon_record_name(s, cursor)
         var dup = 0 as *mut u8
         if synthesized as i64 != 0:
@@ -4667,7 +4083,6 @@ fn with_ci_cursor_spelling(session: i64, cursor_idx: i32) -> str:
                 anon_taken_add(s, dup as *const u8)
         if dup as i64 == 0:
             return ""
-        // Naming the parent can grow the spelling cache, invalidating `slot`.
         *(((*s).cursor_spellings as i64 + cursor_idx as i64 * 8) as *mut *mut u8) = dup
         make_str(dup as *const u8)
 
@@ -4722,10 +4137,6 @@ fn with_ci_type_is_const(session: i64, type_idx: i32) -> i32:
         let ty = *(((*s).types as i64 + type_idx as i64 * 24) as *const CXType)
         clang_isConstQualifiedType(ty)
 
-// Whether the type is a reserved-spelled record from a system header that a
-// migration session spells `c_void` behind a pointer: the pointee of
-// `FILE *` (record_is_reserved_system is the one rule). Never in a c_import
-// session, which keeps the record's identity.
 fn with_ci_type_is_reserved_system_record(session: i64, type_idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -4733,9 +4144,6 @@ fn with_ci_type_is_reserved_system_record(session: i64, type_idx: i32) -> bool:
         let canonical = clang_getCanonicalType(*(((*s).types as i64 + type_idx as i64 * 24) as *const CXType))
         canonical.kind == CXType_Record and record_is_reserved_system(canonical)
 
-// Whether the type is `_Atomic`-qualified (C11 6.7.2.4). Its translation is
-// the value type (translate_type_recursive_mode), so the qualifier is asked
-// here.
 fn with_ci_type_is_atomic(session: i64, type_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -4831,15 +4239,10 @@ fn with_ci_type_declaration(session: i64, type_idx: i32) -> i32:
         let ty = *(((*s).types as i64 + type_idx as i64 * 24) as *const CXType)
         let decl = clang_getTypeDeclaration(ty)
         if decl.kind == 0: return -1
-        // A record named before it is defined (`typedef struct T T;` and the
-        // struct later, glfw's `_GLFWplatform`) answers with that first
-        // declaration, which has no fields. Its definition is the
-        // declaration to read (invalid kinds are 70..73).
         let definition = clang_getCursorDefinition(decl)
         if definition.kind != 0 and (definition.kind < 70 or definition.kind > 73): return store_cursor(s, definition)
         store_cursor(s, decl)
 
-// 1 when the C spelling is a With builtin type name (CImport.ci_is_builtin_type_name).
 unsafe fn bridge_builtin_type_name(bare: *const u8) -> bool:
     let names = ["isize", "usize", "bool", "str", "char", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64", "Unit", "Never", "CStr", "BuilderError"]
     for name in names:
@@ -4855,7 +4258,6 @@ fn with_ci_type_translated(session: i64, type_idx: i32) -> str:
         if result as i64 == 0: return ""
         session_make_str(s, result as *const u8)
 
-// D102: whether a session type is a function pointer (through typedefs).
 fn with_ci_type_is_fn_pointer(session: i64, type_idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -4869,8 +4271,6 @@ fn cimport_type_is_va_list_at(session: i64, type_idx: i32, parameter: bool) -> b
         let ty = *(((*s).types as i64 + type_idx as i64 * 24) as *const CXType)
         if parameter: return cimport_type_is_va_list_parameter(ty)
         cimport_type_is_va_list(ty, 0)
-
-// ── Cursor extras ───────────────────────────────────────────
 
 fn with_ci_cursor_linkage(session: i64, cursor_idx: i32) -> i32:
     unsafe:
@@ -4907,7 +4307,6 @@ fn with_ci_cursor_is_anonymous(session: i64, cursor_idx: i32) -> i32:
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         clang_Cursor_isAnonymous(cursor)
 
-// D147: a field cursor's offset in bits from its record's start, or -1.
 fn with_ci_cursor_field_bit_offset(session: i64, cursor_idx: i32) -> i64:
     unsafe:
         let s = session as *mut CImportSession
@@ -4957,21 +4356,16 @@ fn with_ci_cursor_is_definition(session: i64, cursor_idx: i32) -> i32:
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         clang_isCursorDefinition(cursor)
 
-// ── Target info ─────────────────────────────────────────────
-
 fn with_ci_pointer_width(session: i64) -> i32:
     unsafe:
         let s = session as *mut CImportSession
         if s as i64 == 0 or (*s).tu as i64 == 0: return 8
-        // On 64-bit platforms, pointer width is 8
         8
 
 fn with_ci_sizeof_long(session: i64) -> i32:
-    // On aarch64 Darwin, sizeof(long) = 8
     8
 
 fn with_ci_char_is_signed(session: i64) -> i32:
-    // On aarch64 Darwin, char is signed
     1
 
 fn with_ci_target_triple(session: i64) -> str:
@@ -4984,8 +4378,6 @@ fn with_ci_target_triple(session: i64) -> str:
         let result = clang_str_to_with(s, triple)
         clang_TargetInfo_dispose(ti)
         result
-
-// ── Evaluation ──────────────────────────────────────────────
 
 fn with_ci_eval_int_valid(session: i64, cursor_idx: i32) -> bool:
     unsafe:
@@ -5067,8 +4459,6 @@ fn with_ci_eval_as_str(session: i64, cursor_idx: i32) -> str:
         clang_EvalResult_dispose(result)
         ""
 
-// ── Calling convention ──────────────────────────────────────
-
 fn with_ci_calling_conv(session: i64, type_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -5094,8 +4484,6 @@ fn with_ci_enum_int_type(session: i64, cursor_idx: i32) -> i32:
         if ty.kind == CXType_Invalid: return -1
         store_type(s, ty)
 
-// ── Type predicates ─────────────────────────────────────────
-
 fn with_ci_type_is_unsigned(session: i64, cursor_idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -5104,9 +4492,6 @@ fn with_ci_type_is_unsigned(session: i64, cursor_idx: i32) -> bool:
         let ty = clang_getCursorType(cursor)
         let canonical = clang_getCanonicalType(ty)
         let k = canonical.kind
-        // CXType_Char_U is plain `char` on an unsigned-char target (AArch64/ARM
-        // Linux), where the `c_char` alias is u8 (§16.1, #2176): its
-        // arithmetic is unsigned there, as C's is.
         if k == CXType_Char_U or k == CXType_UChar or k == CXType_UShort or k == CXType_UInt or k == CXType_ULong or k == CXType_ULongLong or k == CXType_UInt128:
             return true
         false
@@ -5121,10 +4506,6 @@ fn with_ci_type_is_pointer(session: i64, cursor_idx: i32) -> bool:
         if canonical.kind == CXType_Pointer: return true
         false
 
-// The width in bits of the arithmetic type of a cursor's value as c_import
-// models it (`long` is c_long, i64, on every target), or 0 for any other
-// type — an enum, a bool, a pointer. Reads the canonical kind only, never
-// clang_Type_getSizeOf, which crashes on some incomplete types.
 fn with_ci_scalar_type_bits(session: i64, cursor_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -5160,15 +4541,6 @@ fn with_ci_type_is_bool(session: i64, cursor_idx: i32) -> bool:
         if canonical.kind == CXType_Bool: return true
         false
 
-// ── Cursor location and source text ─────────────────────────
-
-// One spelling of a cursor's location, shared by every location query:
-// the presumed file, line and column; a cursor with no presumed file
-// (a builtin) falls back to its file location. Source text given to
-// c_import inline is parsed from a mkstemp file; its random name is no
-// location a reader can use, made the same diagnostic differ from run
-// to run, and (when only one of two queries renamed it) made a
-// declaration's key miss its own reference. It is `<c_import source>`.
 unsafe fn session_cursor_location(s: *mut CImportSession, cursor: CXCursor) -> str:
     let loc = clang_getCursorLocation(cursor)
     let presumed_bits: [2]i64 = [0 as i64; 2]
@@ -5210,9 +4582,6 @@ fn with_ci_cursor_location(session: i64, cursor_idx: i32) -> str:
         let s = session as *mut CImportSession
         if s as i64 == 0 or cursor_idx < 0 or cursor_idx >= (*s).cursor_count: return ""
         session_cursor_location(s, *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor))
-// Whether the cursor names a function parameter. C adjusts an array-spelled
-// parameter (`char *argv[]`, `int v[4]`) to a pointer, while libclang still
-// reports the written array type for a reference to it.
 fn with_ci_cursor_references_parameter(session: i64, cursor_idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -5304,8 +4673,6 @@ fn with_ci_cursor_referenced_location(session: i64, cursor_idx: i32) -> str:
             return ""
         session_cursor_location(s, referenced)
 
-// Whether the declaration `cursor_idx` refers to is in a system header
-// (one found through the sysroot's include directories).
 fn with_ci_cursor_referenced_in_system_header(session: i64, cursor_idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -5351,14 +4718,6 @@ unsafe fn define_skip_blank(contents: *const u8, from: i64, end: i64):
 
 fn define_ident_byte(c: u8): (c >= 'a' as u8 and c <= 'z' as u8) or (c >= 'A' as u8 and c <= 'Z' as u8) or (c >= '0' as u8 and c <= '9' as u8) or c == '_' as u8
 
-// D90: the object-like macro, defined in a system header, whose body the
-// expression at `cursor_idx` starts. "" when the expression's first token
-// was written where it is used, in one of the project's own macros, or in
-// a function-like macro. The answer is "<shape> <NAME>": `leaf` when the
-// body is one token, `paren` when it is one parenthesized expression,
-// `other` otherwise. The caller names the use only when the expression is
-// that whole body, which the shape lets it decide (libclang reports an
-// expression's end at its use, never inside the definition).
 fn with_ci_cursor_system_macro(session: i64, cursor_idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -5380,8 +4739,6 @@ fn with_ci_cursor_system_macro(session: i64, cursor_idx: i32) -> str:
         let contents = clang_getFileContents((*s).tu, spelled_file, &raw mut size)
         if contents as i64 == 0 or spelled as u64 >= size: return ""
         let len = size as i64
-        // The logical line the token is on: a definition may continue
-        // over several physical lines.
         var start = spelled as i64
         while start > 0 and contents[start - 1] != '\n' as u8: start -= 1
         while start > 0:
@@ -5412,7 +4769,6 @@ fn with_ci_cursor_system_macro(session: i64, cursor_idx: i32) -> str:
         with_memcpy(&raw mut name_buf as *mut [256]u8 as *mut u8, (contents as i64 + name_start) as *const u8, name_len)
         let body_start = define_skip_blank(contents, p, end)
         if body_start != spelled as i64: return ""
-        // The body's end: before a trailing comment and blanks.
         var body_end = body_start
         var q = body_start
         while q < end:
@@ -5425,7 +4781,6 @@ fn with_ci_cursor_system_macro(session: i64, cursor_idx: i32) -> str:
         var shape = "other"
         if one_token: shape = "leaf"
         else if contents[body_start] == '(' as u8:
-            // One parenthesized expression: the first `(` closes at the end.
             var depth = 0
             var closes_at: i64 = -1
             for bi in body_start..body_end:
@@ -5503,14 +4858,6 @@ unsafe fn source_range_spelling_offsets(range: CXSourceRange, file: *mut *mut u8
     *file = start_file
     1
 
-// A macro-expanded cursor's spelling range can start in the macro body and
-// end in an invocation argument: `DEFINE_GUID(name, ...)` expands to
-// `EXTERN_C const GUID name`, so the VarDecl's spelling starts at `extern` on
-// the #define line and ends at `name` in the invocation. Both ends lie in one
-// file, but the text between them is everything from the #define to the
-// invocation (15.6k lines of winnt.h, #1387), not the cursor's source. The
-// invocation (expansion start) falls strictly inside such a range; a range
-// wholly in the body or wholly in one argument does not straddle it.
 unsafe fn source_range_spelling_is_mixed(range: CXSourceRange, spelling_file: *mut u8, spelling_start: u32, spelling_end: u32) -> bool:
     let expansion_file = 0 as *mut u8
     let expansion_start: u32 = 0
@@ -5526,9 +4873,6 @@ unsafe fn source_range_preferred_text_offsets(range: CXSourceRange, file: *mut *
     let has_spelling = source_range_spelling_offsets(range, &raw mut spelling_file, &raw mut spelling_start, &raw mut spelling_end)
 
     if has_spelling != 0 and spelling_end > spelling_start:
-        // Macro cursors often expand to the invocation token. Prefer spelling
-        // when the cursor is wholly in the macro body or wholly in an argument;
-        // avoid mixed body+argument ranges because those span unrelated text.
         if not source_range_spelling_is_mixed(range, spelling_file, spelling_start, spelling_end):
             *file = spelling_file
             *start_off = spelling_start
@@ -5546,8 +4890,6 @@ unsafe fn source_range_preferred_text_offsets(range: CXSourceRange, file: *mut *
 
     0
 
-// Returns the start byte offset of a cursor's source range, or -1 if unavailable.
-// Used by the for-loop handler to classify children as init/cond/inc by position.
 fn with_ci_cursor_start_offset(session: i64, cursor_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -5607,8 +4949,6 @@ unsafe fn cursor_spelling_text_from_cursor(s: *mut CImportSession, cursor: CXCur
     if source_range_spelling_offsets(range, &raw mut file, &raw mut start_off, &raw mut end_off) == 0:
         return ""
     if end_off <= start_off: return ""
-    // #1387: a body+argument spelling range spans unrelated text; the cursor
-    // has no spelling text of its own.
     if source_range_spelling_is_mixed(range, file, start_off, end_off): return ""
     let buf_size: u64 = 0
     let contents = clang_getFileContents((*s).tu, file, &raw mut buf_size)
@@ -5622,11 +4962,6 @@ unsafe fn cursor_spelling_text_from_cursor(s: *mut CImportSession, cursor: CXCur
     result
 
 unsafe fn cursor_spelling_head_from_cursor(s: *mut CImportSession, cursor: CXCursor) -> str:
-    // Read only the leading identifier/keyword token at the cursor's spelling
-    // START location. Unlike cursor_spelling_text_from_cursor (which needs the
-    // whole extent in one file), this works when a macro-expanded cursor's range
-    // straddles files — operator keyword in the macro body, operand type in a
-    // header. Used to recover `sizeof`/`alignof` under macro expansion.
     let range = clang_getCursorExtent(cursor)
     let file = 0 as *mut u8
     let start_off: u32 = 0
@@ -5725,10 +5060,6 @@ fn with_ci_cursor_expansion_text(session: i64, cursor_idx: i32) -> str:
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         cursor_expansion_text_from_cursor(s, cursor)
 
-// Like `with_ci_cursor_expansion_text`, except when the cursor's expansion
-// range covers only a function-like macro's name (e.g. `T0_PUSH` or `T0_INT2`
-// for an AST node expanded from its argument), extends through the matching
-// `(...)` argument list in the expansion file.
 fn with_ci_cursor_macro_call_text(session: i64, cursor_idx: i32) -> str:
     unsafe:
         let s = session as *mut CImportSession
@@ -5747,9 +5078,6 @@ fn with_ci_cursor_macro_call_text(session: i64, cursor_idx: i32) -> str:
         let contents = clang_getFileContents((*s).tu, file, &raw mut buf_size)
         if contents as i64 == 0 or start_off as u64 >= buf_size: return ""
         var final_end = if end_off > start_off and end_off as u64 <= buf_size: end_off as u64 else: start_off as u64
-        // When clang maps both endpoints of a macro-expanded cursor to the
-        // start of the outer macro token (so end_off == start_off), advance
-        // across that identifier token before checking for a `(...)` arg list.
         if final_end == start_off as u64:
             var id_end = final_end
             while id_end < buf_size:
@@ -5829,8 +5157,6 @@ fn with_ci_cursor_pointee_type(session: i64, cursor_idx: i32) -> str:
         if result as i64 == 0: return ""
         session_make_str(s, result as *const u8)
 
-// ── Member expression ───────────────────────────────────────
-
 fn with_ci_member_is_arrow(session: i64, cursor_idx: i32) -> bool:
     unsafe:
         let s = session as *mut CImportSession
@@ -5869,9 +5195,6 @@ unsafe fn count_anon_member_ordinal(cursor: CXCursor, parent: CXCursor, data: *m
                 return CXChildVisit_Break
             (*c).ordinal = (*c).ordinal + 1
     else if kind == CXCursor_FieldDecl:
-        // A named field of tagless record type (`struct { ... } inner;`) also
-        // advances `anon_idx` in CImport's record renderers and field-name
-        // helpers, so count it here to keep `anon_N` ordinals identical.
         let canonical = clang_getCanonicalType(clang_getCursorType(cursor))
         if canonical.kind == CXType_Record:
             let fdecl = clang_getTypeDeclaration(canonical)
@@ -5882,12 +5205,6 @@ unsafe fn count_anon_member_ordinal(cursor: CXCursor, parent: CXCursor, data: *m
                 (*c).ordinal = (*c).ordinal + 1
     CXChildVisit_Continue
 
-// #749: the member's access path in the migrated With, including the
-// synthesized names of any anonymous record members between the base type
-// and the field. C flattens `x.payload0` through an unnamed union member;
-// the With rendering needs `x.anon_0.payload0` — the same anon_N ordinals
-// the decl renderer and ci_struct_field_emitted_name synthesize.
-// D147: 1 when the member a MemberRefExpr names is a bitfield, and its width.
 fn with_ci_member_is_bitfield(session: i64, cursor_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -5936,8 +5253,6 @@ fn with_ci_member_field_name(session: i64, cursor_idx: i32) -> str:
             return field
         path ++ "." ++ field
 
-// ── Binary/unary operators ──────────────────────────────────
-
 fn with_ci_binary_op(session: i64, cursor_idx: i32) -> i32:
     unsafe:
         let s = session as *mut CImportSession
@@ -5965,7 +5280,6 @@ fn with_ci_binary_op(session: i64, cursor_idx: i32) -> i32:
             let buf_size: u64 = 0
             let contents = clang_getFileContents((*s).tu, lhs_file, &raw mut buf_size)
             if contents as i64 != 0 and rhs_start_off as u64 <= buf_size:
-                // Extract operator text between lhs end and rhs start, trimmed
                 var op_s = lhs_end_off
                 var op_e = rhs_start_off
                 while op_s < op_e and (*((contents as i64 + op_s as i64) as *const u8) == 32 or *((contents as i64 + op_s as i64) as *const u8) == 9 or *((contents as i64 + op_s as i64) as *const u8) == 10):
@@ -5974,76 +5288,73 @@ fn with_ci_binary_op(session: i64, cursor_idx: i32) -> i32:
                     op_e = op_e - 1
                 let op_len = op_e - op_s
                 let c0 = *((contents as i64 + op_s as i64) as *const u8)
-                // Return values must match the BO_* constants in CImport.with (1-indexed)
                 if op_len == 1:
-                    if c0 == 43: return 1   // + = CB_BO_ADD
-                    if c0 == 45: return 2   // - = CB_BO_SUB
-                    if c0 == 42: return 3   // * = CB_BO_MUL
-                    if c0 == 47: return 4   // / = CB_BO_DIV
-                    if c0 == 37: return 5   // % = BO_REM
-                    if c0 == 38: return 6   // & = CB_BO_AND
-                    if c0 == 124: return 7  // | = CB_BO_OR
-                    if c0 == 94: return 8   // ^ = CB_BO_XOR
-                    if c0 == 60: return 13  // < = CB_BO_LT
-                    if c0 == 62: return 14  // > = CB_BO_GT
-                    if c0 == 61: return 19  // = = CB_BO_ASSIGN
-                    if c0 == 44: return 30  // , = CB_BO_COMMA
+                    if c0 == 43: return 1
+                    if c0 == 45: return 2
+                    if c0 == 42: return 3
+                    if c0 == 47: return 4
+                    if c0 == 37: return 5
+                    if c0 == 38: return 6
+                    if c0 == 124: return 7
+                    if c0 == 94: return 8
+                    if c0 == 60: return 13
+                    if c0 == 62: return 14
+                    if c0 == 61: return 19
+                    if c0 == 44: return 30
                 let c1 = *((contents as i64 + op_s as i64 + 1) as *const u8)
                 if op_len == 2:
-                    if c0 == 60 and c1 == 60: return 9    // << = CB_BO_SHL
-                    if c0 == 62 and c1 == 62: return 10   // >> = CB_BO_SHR
-                    if c0 == 61 and c1 == 61: return 11   // == = CB_BO_EQ
-                    if c0 == 33 and c1 == 61: return 12   // != = CB_BO_NE
-                    if c0 == 60 and c1 == 61: return 15   // <= = CB_BO_LE
-                    if c0 == 62 and c1 == 61: return 16   // >= = CB_BO_GE
-                    if c0 == 38 and c1 == 38: return 17   // && = CB_BO_LAND
-                    if c0 == 124 and c1 == 124: return 18 // || = CB_BO_LOR
-                    if c0 == 43 and c1 == 61: return 20   // += = CB_BO_ADD_ASSIGN
-                    if c0 == 45 and c1 == 61: return 21   // -= = CB_BO_SUB_ASSIGN
-                    if c0 == 42 and c1 == 61: return 22   // *= = CB_BO_MUL_ASSIGN
-                    if c0 == 47 and c1 == 61: return 23   // /= = CB_BO_DIV_ASSIGN
-                    if c0 == 37 and c1 == 61: return 24   // %= = BO_REM_ASSIGN
-                    if c0 == 38 and c1 == 61: return 25   // &= = CB_BO_AND_ASSIGN
-                    if c0 == 124 and c1 == 61: return 26  // |= = CB_BO_OR_ASSIGN
-                    if c0 == 94 and c1 == 61: return 27   // ^= = CB_BO_XOR_ASSIGN
+                    if c0 == 60 and c1 == 60: return 9
+                    if c0 == 62 and c1 == 62: return 10
+                    if c0 == 61 and c1 == 61: return 11
+                    if c0 == 33 and c1 == 61: return 12
+                    if c0 == 60 and c1 == 61: return 15
+                    if c0 == 62 and c1 == 61: return 16
+                    if c0 == 38 and c1 == 38: return 17
+                    if c0 == 124 and c1 == 124: return 18
+                    if c0 == 43 and c1 == 61: return 20
+                    if c0 == 45 and c1 == 61: return 21
+                    if c0 == 42 and c1 == 61: return 22
+                    if c0 == 47 and c1 == 61: return 23
+                    if c0 == 37 and c1 == 61: return 24
+                    if c0 == 38 and c1 == 61: return 25
+                    if c0 == 124 and c1 == 61: return 26
+                    if c0 == 94 and c1 == 61: return 27
                 if op_len == 3:
                     let c2 = *((contents as i64 + op_s as i64 + 2) as *const u8)
-                    if c0 == 60 and c1 == 60 and c2 == 61: return 28 // <<= = CB_BO_SHL_ASSIGN
-                    if c0 == 62 and c1 == 62 and c2 == 61: return 29 // >>=
-        // Fallback: use clang_Cursor_getBinaryOpcode API for macro expansions
-        // where source locations span across files (LHS at call site, RHS in macro def)
+                    if c0 == 60 and c1 == 60 and c2 == 61: return 28
+                    if c0 == 62 and c1 == 62 and c2 == 61: return 29
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         let cx_op = clang_Cursor_getBinaryOpcode(cursor)
-        if cx_op == 3: return 3    // CX_BO_Mul → CB_BO_MUL
-        if cx_op == 4: return 4    // CX_BO_Div → CB_BO_DIV
-        if cx_op == 5: return 5    // CX_BO_Rem → BO_REM
-        if cx_op == 6: return 1    // CX_BO_Add → CB_BO_ADD
-        if cx_op == 7: return 2    // CX_BO_Sub → CB_BO_SUB
-        if cx_op == 8: return 9    // CX_BO_Shl → CB_BO_SHL
-        if cx_op == 9: return 10   // CX_BO_Shr → CB_BO_SHR
-        if cx_op == 11: return 13  // CX_BO_LT → CB_BO_LT
-        if cx_op == 12: return 14  // CX_BO_GT → CB_BO_GT
-        if cx_op == 13: return 15  // CX_BO_LE → CB_BO_LE
-        if cx_op == 14: return 16  // CX_BO_GE → CB_BO_GE
-        if cx_op == 15: return 11  // CX_BO_EQ → CB_BO_EQ
-        if cx_op == 16: return 12  // CX_BO_NE → CB_BO_NE
-        if cx_op == 17: return 6   // CX_BO_And → CB_BO_AND
-        if cx_op == 18: return 8   // CX_BO_Xor → CB_BO_XOR
-        if cx_op == 19: return 7   // CX_BO_Or → CB_BO_OR
-        if cx_op == 20: return 17  // CX_BO_LAnd → CB_BO_LAND
-        if cx_op == 21: return 18  // CX_BO_LOr → CB_BO_LOR
-        if cx_op == 22: return 19  // CX_BO_Assign → CB_BO_ASSIGN
-        if cx_op == 23: return 22  // CX_BO_MulAssign → CB_BO_MUL_ASSIGN
-        if cx_op == 24: return 23  // CX_BO_DivAssign → CB_BO_DIV_ASSIGN
-        if cx_op == 25: return 24  // CX_BO_RemAssign → BO_REM_ASSIGN
-        if cx_op == 26: return 20  // CX_BO_AddAssign → CB_BO_ADD_ASSIGN
-        if cx_op == 27: return 21  // CX_BO_SubAssign → CB_BO_SUB_ASSIGN
-        if cx_op == 28: return 28  // CX_BO_ShlAssign → CB_BO_SHL_ASSIGN
-        if cx_op == 29: return 29  // CX_BO_ShrAssign → CB_BO_SHR_ASSIGN
-        if cx_op == 30: return 25  // CX_BO_AndAssign → CB_BO_AND_ASSIGN
-        if cx_op == 31: return 27  // CX_BO_XorAssign → CB_BO_XOR_ASSIGN
-        if cx_op == 32: return 26  // CX_BO_OrAssign → CB_BO_OR_ASSIGN
-        if cx_op == 33: return 30  // CX_BO_Comma → CB_BO_COMMA
+        if cx_op == 3: return 3
+        if cx_op == 4: return 4
+        if cx_op == 5: return 5
+        if cx_op == 6: return 1
+        if cx_op == 7: return 2
+        if cx_op == 8: return 9
+        if cx_op == 9: return 10
+        if cx_op == 11: return 13
+        if cx_op == 12: return 14
+        if cx_op == 13: return 15
+        if cx_op == 14: return 16
+        if cx_op == 15: return 11
+        if cx_op == 16: return 12
+        if cx_op == 17: return 6
+        if cx_op == 18: return 8
+        if cx_op == 19: return 7
+        if cx_op == 20: return 17
+        if cx_op == 21: return 18
+        if cx_op == 22: return 19
+        if cx_op == 23: return 22
+        if cx_op == 24: return 23
+        if cx_op == 25: return 24
+        if cx_op == 26: return 20
+        if cx_op == 27: return 21
+        if cx_op == 28: return 28
+        if cx_op == 29: return 29
+        if cx_op == 30: return 25
+        if cx_op == 31: return 27
+        if cx_op == 32: return 26
+        if cx_op == 33: return 30
         -1
 
 fn with_ci_unary_op(session: i64, cursor_idx: i32) -> i32:
@@ -6052,8 +5363,8 @@ fn with_ci_unary_op(session: i64, cursor_idx: i32) -> i32:
         if s as i64 == 0 or cursor_idx < 0 or cursor_idx >= (*s).cursor_count: return -1
         let cursor = *(((*s).cursors as i64 + cursor_idx as i64 * 32) as *const CXCursor)
         let cx_uop_direct = clang_getCursorUnaryOperatorKind(cursor)
-        if cx_uop_direct == 11: return 12 // CXUnaryOperator_Real → UO_REAL (__real__)
-        if cx_uop_direct == 12: return 13 // CXUnaryOperator_Imag → UO_IMAG (__imag__)
+        if cx_uop_direct == 11: return 12
+        if cx_uop_direct == 12: return 13
         let range = clang_getCursorExtent(cursor)
         ensure_children_cached(s, cursor_idx)
         if cursor_idx >= (*s).children_cache_cap: return -1
@@ -6083,21 +5394,18 @@ fn with_ci_unary_op(session: i64, cursor_idx: i32) -> i32:
         let buf_size: u64 = 0
         let contents = clang_getFileContents((*s).tu, op_file, &raw mut buf_size)
         if contents as i64 == 0: return -1
-        // Prefix operator
         if op_off < child_start_off:
             var len = child_start_off - op_off
             let op = (contents as i64 + op_off as i64) as *const u8
             while len > 0 and (*((op as i64 + len as i64 - 1) as *const u8) == 32 or *((op as i64 + len as i64 - 1) as *const u8) == 9): len = len - 1
-            // Return values must match UO_* constants in CImport.with (1-indexed)
-            if len == 1 and *op == 45: return 1  // - = CB_UO_MINUS
-            if len == 1 and *op == 126: return 2 // ~ = UO_NOT
-            if len == 1 and *op == 33: return 3  // ! = UO_LNOT
-            if len == 1 and *op == 38: return 4  // & = UO_ADDR
-            if len == 1 and *op == 42: return 5  // * = CB_UO_DEREF
-            if len == 1 and *op == 43: return 6  // + = CB_UO_PLUS
-            if len == 2 and *op == 43 and *((op as i64 + 1) as *const u8) == 43: return 7 // ++ = CB_UO_PRE_INC
-            if len == 2 and *op == 45 and *((op as i64 + 1) as *const u8) == 45: return 8 // -- = CB_UO_PRE_DEC
-        // Postfix operator
+            if len == 1 and *op == 45: return 1
+            if len == 1 and *op == 126: return 2
+            if len == 1 and *op == 33: return 3
+            if len == 1 and *op == 38: return 4
+            if len == 1 and *op == 42: return 5
+            if len == 1 and *op == 43: return 6
+            if len == 2 and *op == 43 and *((op as i64 + 1) as *const u8) == 43: return 7
+            if len == 2 and *op == 45 and *((op as i64 + 1) as *const u8) == 45: return 8
         let range_end_off: u32 = 0
         let range_end_file = 0 as *mut u8
         source_location_expansion_offset(clang_getRangeEnd(range), &raw mut range_end_file, &raw mut range_end_off)
@@ -6109,28 +5417,24 @@ fn with_ci_unary_op(session: i64, cursor_idx: i32) -> i32:
             while len2 > 0 and (*op2 == 32 or *op2 == 9):
                 op2 = (op2 as i64 + 1) as *const u8
                 len2 = len2 - 1
-            if len2 >= 2 and *op2 == 43 and *((op2 as i64 + 1) as *const u8) == 43: return 9  // x++ = CB_UO_POST_INC
-            if len2 >= 2 and *op2 == 45 and *((op2 as i64 + 1) as *const u8) == 45: return 10 // x-- = CB_UO_POST_DEC
-        // Fallback: use clang_getCursorUnaryOperatorKind for macro expansions
+            if len2 >= 2 and *op2 == 43 and *((op2 as i64 + 1) as *const u8) == 43: return 9
+            if len2 >= 2 and *op2 == 45 and *((op2 as i64 + 1) as *const u8) == 45: return 10
         let cx_uop = clang_getCursorUnaryOperatorKind(cursor)
-        if cx_uop == 1: return 9   // CXUnaryOperator_PostInc → CB_UO_POST_INC
-        if cx_uop == 2: return 10  // CXUnaryOperator_PostDec → CB_UO_POST_DEC
-        if cx_uop == 3: return 7   // CXUnaryOperator_PreInc → CB_UO_PRE_INC
-        if cx_uop == 4: return 8   // CXUnaryOperator_PreDec → CB_UO_PRE_DEC
-        if cx_uop == 5: return 4   // CXUnaryOperator_AddrOf → UO_ADDR
-        if cx_uop == 6: return 5   // CXUnaryOperator_Deref → CB_UO_DEREF
-        if cx_uop == 7: return 6   // CXUnaryOperator_Plus → CB_UO_PLUS
-        if cx_uop == 8: return 1   // CXUnaryOperator_Minus → CB_UO_MINUS
-        if cx_uop == 9: return 2   // CXUnaryOperator_Not → UO_NOT (bitwise ~)
-        if cx_uop == 10: return 3  // CXUnaryOperator_LNot → UO_LNOT (logical !)
-        if cx_uop == 11: return 12 // CXUnaryOperator_Real → UO_REAL (__real__)
-        if cx_uop == 12: return 13 // CXUnaryOperator_Imag → UO_IMAG (__imag__)
-        if cx_uop == 13: return 11 // CXUnaryOperator_Extension → UO_EXTENSION
+        if cx_uop == 1: return 9
+        if cx_uop == 2: return 10
+        if cx_uop == 3: return 7
+        if cx_uop == 4: return 8
+        if cx_uop == 5: return 4
+        if cx_uop == 6: return 5
+        if cx_uop == 7: return 6
+        if cx_uop == 8: return 1
+        if cx_uop == 9: return 2
+        if cx_uop == 10: return 3
+        if cx_uop == 11: return 12
+        if cx_uop == 12: return 13
+        if cx_uop == 13: return 11
         -1
 
-// ── Implicit cast kind ──────────────────────────────────────
-
-// Cast kind constants matching the C version
 let CIC_NOOP: i32 = 0
 let CIC_NULL_TO_PTR: i32 = 2
 let CIC_BOOL_TO_INT: i32 = 3
@@ -6161,8 +5465,6 @@ unsafe fn is_float_kind(k: i32) -> bool:
     false
 
 unsafe fn is_unsigned_kind(k: i32) -> bool:
-    // Char_U is plain `char` where it is unsigned (AArch64/ARM Linux, wasm):
-    // the `c_char` alias is u8 there (§16.1, #2176).
     if k == CXType_Char_U or (k >= CXType_UChar and k <= CXType_UInt128): return true
     false
 
@@ -6185,7 +5487,7 @@ fn with_ci_implicit_cast_kind(session: i64, cursor_idx: i32) -> i32:
         let sk = src_canon.kind
         if dk == CXType_Void: return CIC_TO_VOID
         if dk == CXType_Pointer and sk == CXType_Int:
-            if clang_getCursorKind(child_cursor) == 106:  // CXCursor_IntegerLiteral
+            if clang_getCursorKind(child_cursor) == 106:
                 return CIC_NULL_TO_PTR
         if sk == CXType_Bool:
             if is_int_kind(dk): return CIC_BOOL_TO_INT
@@ -6220,10 +5522,7 @@ fn with_ci_implicit_cast_kind(session: i64, cursor_idx: i32) -> i32:
             if src_sz > 0 and src_sz == dest_sz: return CIC_BITCAST
         CIC_NOOP
 
-// ── Anonymous struct field enumeration (simplified stubs) ────
-
 fn with_cimport_struct_field_anon_field_count(session: i64, idx: i32, field: i32) -> i32:
-    // TODO: implement full anonymous record field enumeration
     0
 
 fn with_cimport_struct_field_anon_field_name(session: i64, idx: i32, field: i32, sub_field: i32):
@@ -6241,9 +5540,6 @@ fn with_cimport_typedef_anon_field_type(session: i64, idx: i32, field: i32):
 fn with_cimport_typedef_anon_field_is_bitfield(session: i64, idx: i32, field: i32) -> i32:
     0
 
-// The With name of a C identifier that is a With keyword or collides with
-// the prelude: kept local here so clang_bridge.o stays standalone (runtime
-// calls alone; matches compiler.CNameEscape.ci_escape_reserved).
 fn clang_bridge_escape_reserved(name: &str) -> str:
     if name == "print" or name == "eprint" or name == "write" or name == "ewrite": return name ++ "_"
     if name == "print_i32" or name == "print_i64" or name == "print_bool": return name ++ "_"

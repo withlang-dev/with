@@ -226,8 +226,6 @@ fn suspend_compute_live_out_for_block(body: &MirBody, live_in: &List[i32], local
     out_bits
 
 fn suspend_is_scheduler_yield_intrinsic(intrinsic: MirIntrinsic) -> bool:
-    // Closed current-fiber suspension set. Update this helper whenever a
-    // runtime intrinsic can park/yield the caller instead of returning a Task.
     if intrinsic == MirIntrinsic.FIBER_AWAIT:
         return true
     if intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT:
@@ -308,17 +306,12 @@ fn suspend_body_has_direct_yield(sema: &Sema, body: &MirBody) -> bool:
             return true
     false
 
-// Fast check: does `body` materialize any closure constant at all?
-// Avoids scanning statements on every call argument in closure-free bodies.
 fn suspend_body_has_closure_const(body: &MirBody) -> bool:
     for ck in body.const_kinds:
         if ck == ConstKind.CK_CLOSURE:
             return true
     false
 
-// Map each local assigned a closure constant to that closure's MIR body index
-// (-1 if none), in one O(stmts) pass. Returns an empty list when the body has
-// no closure constants.
 fn suspend_build_local_closure_bodies(body: &MirBody, body_by_fn: &HashMap[i32, i32, Minted]) -> List[i32]:
     let out = []
     if not suspend_body_has_closure_const(body):
@@ -375,8 +368,6 @@ fn suspend_build_local_closure_bodies(body: &MirBody, body_by_fn: &HashMap[i32, 
         si = si + 1
     out
 
-// The closure body a call argument hands over, when the argument is the
-// local a closure constant was assigned to; -1 otherwise.
 fn suspend_closure_arg_body_cached(body: &MirBody, local_closures: &List[i32], operand_id: i32) -> i32:
     if local_closures.len() == 0:
         return -1
@@ -422,9 +413,6 @@ fn suspend_closure_arg_body(body: &MirBody, body_by_fn: &HashMap[i32, i32, Minte
             return suspend_body_index_for_sym(body_by_fn, body.const_d1[const_id])
     -1
 
-// §12.3 / D69: a closure handed straight to a call — a `for` body over a
-// Gen[T] among them — runs inside that call, so the call suspends when the
-// closure's body may.
 fn suspend_call_passes_suspending_closure_cached(body: &MirBody, local_closures: &List[i32], body_may_suspend: &List[i32], bb: i32) -> bool:
     if local_closures.len() == 0:
         return false
@@ -654,9 +642,6 @@ fn suspend_prov_origins_from_rvalue(bits: &List[i32], body: &MirBody, guard_loca
         return suspend_prov_origins_from_operand(bits, body, guard_count, d0)
     if kind == RvalueKind.RK_CAST:
         return suspend_prov_origins_from_operand(bits, body, guard_count, d0)
-    // #999: an aggregate carries every field's origins, as the liveness
-    // twin (suspend_gen_rvalue) reads every field: a guarded view wrapped
-    // in a tuple or struct lost its guard and crossed a suspension unseen.
     if kind == RvalueKind.RK_AGGREGATE and d1 >= 0 and d1 < body.agg_field_starts.len():
         let start = body.agg_field_starts[d1]
         for fi in 0..body.agg_field_counts[d1]:
@@ -881,10 +866,8 @@ fn suspend_emit_no_suspend_error(diags: DiagnosticList, sema: &Sema, body: &MirB
         let callee_idx = suspend_body_index_for_sym(body_by_fn, callee)
         let callee_suspends = callee != 0 and ((callee_idx >= 0 and callee_idx < body_may_suspend.len32() and body_may_suspend[callee_idx] != 0 and not suspend_callee_is_async_or_gen(sema, callee)) or suspend_callee_is_suspending_interface(sema, callee) or suspend_callee_is_channel_yield(sema, callee))
         if callee_suspends:
-            // D69: the loop over a generator runs the generator's body.
             if sema.generator_mir_only_fns.contains(callee):
                 let gen_fn: i32 = sema.generator_mir_only_fns.get(callee).unwrap()
-                // A generic gen fn's specialization is named by its declaration.
                 var gen_name = sema.pool_resolve(gen_fn)
                 if sema.concrete_specialization_by_sym.contains(gen_fn):
                     let spec_idx = sema.concrete_specialization_by_sym.get(gen_fn).unwrap()
@@ -1018,11 +1001,6 @@ fn suspend_check_no_suspend_body(ast: &AstPool, sema: &Sema, body_by_fn: &HashMa
         out = suspend_emit_no_suspend_error(out, sema, body, body_by_fn, body_may_suspend, site, bb)
     out
 
-// Backward liveness of a body's locals to a fixed point: live_in holds, per
-// block, the locals some later statement on some path reads before the block
-// starts; live_out the same at its end. A drop of a value with no user Drop
-// is not a read. One analysis for the suspend check below and for MirLower's
-// last-use copies (D111).
 type SuspendLiveness { live_in: List[i32], live_out: List[i32] }
 
 fn suspend_liveness(sema: &Sema, body: &MirBody) -> SuspendLiveness:
@@ -1044,8 +1022,6 @@ fn suspend_liveness(sema: &Sema, body: &MirBody) -> SuspendLiveness:
             bb = bb - 1
     SuspendLiveness { live_in, live_out }
 
-// The operand ids a statement's rvalue reads — the operands
-// suspend_gen_rvalue gens.
 fn suspend_rvalue_operands(body: &MirBody, rval_id: i32) -> List[i32]:
     var out: List[i32] = []
     if rval_id < 0 or rval_id >= body.rval_kinds.len():
@@ -1078,15 +1054,11 @@ fn suspend_call_operands(body: &MirBody, call_id: i32) -> List[i32]:
         out.push(body.call_arg_operands[body.call_arg_starts[call_id] + ai])
     out
 
-// The whole local a retained copy operand names, or -1.
 fn suspend_held_copy_local(body: &MirBody, operand_id: i32) -> i32:
     if operand_id < 0 or operand_id >= body.operand_kinds.len() or body.operand_kinds[operand_id] != OperandKind.OK_COPY or body.operand_hold(operand_id) != MIR_HOLD_RETAIN:
         return -1
     suspend_direct_place_local(body, body.operand_d0[operand_id])
 
-// What a statement does with `local` first: 1 reads it, 2 overwrites or ends
-// it whole, 0 neither. A borrow or a partial write counts as a read, and so
-// does a drop when `drops_read` (the D111 last-use pass ends a value there).
 fn last_use_stmt_event(body: &MirBody, stmt_id: i32, local: i32, drops_read: bool) -> i32:
     let kind = body.stmt_kind(stmt_id)
     let d0 = body.stmt_data0(stmt_id)
@@ -1116,8 +1088,6 @@ fn last_use_stmt_event(body: &MirBody, stmt_id: i32, local: i32, drops_read: boo
             return 1
     0
 
-// What a block's terminator does with `local`: 1 reads it, 2 defines it, 0
-// neither (a drop reads it when `drops_read`).
 fn last_use_term_event(body: &MirBody, bb: i32, local: i32, drops_read: bool) -> i32:
     let kind = body.term_kind(bb)
     if kind == TermKind.TK_CALL:
@@ -1163,9 +1133,6 @@ fn last_use_successors(body: &MirBody, bb: i32):
         out.push(body.term_data2(bb))
     out
 
-// For one local: per block, whether it is read on some path from the block's
-// start before anything overwrites or ends it (one bit per block, to a fixed
-// point).
 fn last_use_live_in(body: &MirBody, local: i32, drops_read: bool):
     let bb_count = body.block_count()
     let first: List[i32] = []
@@ -1195,8 +1162,6 @@ fn last_use_live_in(body: &MirBody, local: i32, drops_read: bool):
             bb = bb - 1
     live
 
-// Whether `local` is read after point `stmt_index` of `bb` (the terminator
-// when stmt_index is the block's statement count), before anything ends it.
 fn last_use_live_after(body: &MirBody, live_in: &List[i32], bb: i32, stmt_index: i32, local: i32, drops_read: bool) -> bool:
     var si = stmt_index + 1
     while si < body.bb_stmt_counts[bb]:
@@ -1229,20 +1194,12 @@ fn last_use_type_can_hold_view(sema: &Sema, tid: i32, from_normal_call: bool) ->
             return false
     true
 
-// Whether the value an operand copies can carry a view into its source's
-// buffer: an integer read out of a list (`out[i] = state[l]`) cannot, so it
-// makes no edge (it once did, and the copy of a plain element made the
-// destination list a "view" of the source, which kept every later handoff
-// of the source a retained copy: the stage 4 dataflow copied its state
-// vector at every statement of the compiler, 239,743 times per self-check).
 fn last_use_operand_can_carry_view(sema: &Sema, body: &MirBody, op: i32) -> bool:
     let place = body.operand_d0[op]
     if place < 0 or place >= body.place_sema_types.len():
         return true
     last_use_type_can_hold_view(sema, body.place_sema_types[place], false)
 
-// Directed edges `src -> dst` where `dst` may receive an unretained view
-// (reference, slice, iterator, or projection) into `src`'s buffer.
 fn last_use_build_view_edges(sema: &Sema, body: &MirBody):
     let local_count = body.local_count()
     let edges: List[List[i32]] = []
@@ -1384,13 +1341,6 @@ fn last_use_quick_after_verdict(body: &MirBody, bb: i32, stmt_index: i32, local:
         steps = steps + 1
     0
 
-// D111 & D120: at a variable's last use a copy is a move. A retained copy of a
-// whole local that nothing reads afterwards on any path (a drop is not a
-// read) becomes a take: codegen hands the value over and blanks the local,
-// so its later drop releases nothing — no retain, no release, and a CoW
-// collection buffer stays unique across the handoff. Earlier borrows, field
-// projections, or mutations of the local qualify as long as no view derived
-// from the local is read at or after the take point.
 fn mir_mark_last_use_holds(sema: &Sema, body: MirBody) -> MirBody:
     let out = body
     if out.operand_holds.len() == 0:

@@ -1,5 +1,3 @@
-// CLI entry point for With compiler.
-
 use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Lexer
@@ -99,10 +97,6 @@ enum PreludeMode: i32:
 
 const CLI_DEFAULT_DEBUG_OPT_LEVEL: i32 = 0
 const CLI_DEFAULT_BUILD_OPT_LEVEL: i32 = 1
-// #702: 64 GiB while pre-#691 leak-by-design memory dominates the battery
-// runner (measured demand ~35-40GB, all of it #608-retained state). The bar
-// returns to 8GB as the flip's acceptance test; this ceiling still trips
-// genuine runaways.
 const CLI_DEFAULT_BUILD_MEMORY_LIMIT_BYTES: i64 = 68719476736
 
 type CliOptions {
@@ -138,11 +132,11 @@ type CliOneLiner {
     mode: i32,
     error_msg: str,
     code_parts: List[str],
-    pre_parts: List[str],    // §18.5b (#957): `-e` code that runs once before the `-n`/`-p` loop
-    post_parts: List[str],   // … and once after it
-    files: List[str],        // §18.5b (#958): the input files of a `-n`/`-p` loop, in order; stdin when none
-    in_place: bool,          // `-i`: `-p` writes each file back
-    lossy: bool,             // `--lossy`: replace invalid UTF-8 bytes with U+FFFD instead of exiting 1
+    pre_parts: List[str],
+    post_parts: List[str],
+    files: List[str],
+    in_place: bool,
+    lossy: bool,
     args: List[str],
     opt_level: i32,
 }
@@ -162,24 +156,14 @@ type TestDiscovery {
 }
 
 type TestDirectives {
-    // The program's stdout, line for line (#1855): each `//! expect-stdout:`
-    // is one whole line, in order, and no other line prints. A substring
-    // match let `drop 1` pass on `drop 10`, a double drop's repeated line,
-    // and drops printed after `end`.
     expect_stdout: List[str],
-    // `//! expect-stdout-contains:` fragments, each somewhere in stdout: for
-    // output no run repeats (timings, addresses). Never beside expect-stdout.
     expect_stdout_contains: List[str],
     expect_stderr: List[str],
     expect_check_stdout: List[str],
     expect_check_stdout_not: List[str],
     expect_check_fail: List[str],
-    // Diagnostics a failing check must not print (#1336: an arity fixture
-    // passed while `unknown type 'T'` led its stderr).
     expect_check_fail_not: List[str],
     expect_build_fail: str,
-    // #1447: a build that must succeed and print these on its stderr (the
-    // warnings a build renders after codegen).
     expect_build_stderr: List[str],
     expect_build_stderr_not: List[str],
     has_expect_exit: bool,
@@ -187,16 +171,10 @@ type TestDirectives {
     check_only: bool,
     skip: bool,
     skip_reason: str,
-    // #795: a malformed platform-gate directive is a loud failure, never a
-    // silent no-op (an unknown value would otherwise read as a comment and
-    // the test would run everywhere).
     directive_error: str,
     extra_args: str,
     known_issue: str,
     evaluator_exclusion: str,
-    // `//! env: NAME=VALUE` pairs, set for the test's compile+run and
-    // restored after (the harness compiles in-process, so env-gated
-    // compiler modes like WITH_CODEGEN_UNITS are testable per file).
     env_pairs: List[str],
 }
 
@@ -270,10 +248,6 @@ fn cli_is_implicit_run(argc: i32) -> bool:
         return false
     cli_names_a_file(with_arg_at(1))
 
-// A first argument that contains a dot or a slash is a file, whatever it is
-// called: no subcommand has either (`with hello.potato`, `with ./notes`). A
-// bare word with neither is a subcommand lookup. The extension governs what
-// the toolchain discovers, never what a user names.
 fn cli_names_a_file(arg: &str) -> bool:
     if arg.len() == 0 or arg[0] == '-' or arg[0] == ':': return false
     for b in arg.bytes():
@@ -281,7 +255,6 @@ fn cli_names_a_file(arg: &str) -> bool:
     false
 
 fn cli_has_flag(argc: i32, flag: &str):
-    // One-liners can begin with a flag before -e/-n/-p.
     var i = 1
     while i < argc:
         if with_arg_at(i) == flag: return true
@@ -307,13 +280,9 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
         i = i + 1
     ""
 
-// Every flag the driver reads, for any command (#2198). A flag is known by
-// its name, the part before any `=`.
 fn cli_known_flags() -> List[str]:
     ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--recursive", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--strip-comments", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--orc-agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--orc-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
-// The first argument that looks like a flag and names none the driver
-// knows, or "". A flag's value (`-o out`, `--target x`) is skipped.
 fn cli_unknown_flag(argc: i32) -> str:
     let known = cli_known_flags()
     var i = 2
@@ -327,8 +296,6 @@ fn cli_unknown_flag(argc: i32) -> str:
         i = i + (if cli_option_takes_value(arg): 2 else: 1)
     ""
 
-// The known flag sharing the longest prefix with `arg`, if that prefix is
-// most of it.
 fn cli_nearest_flag(arg: &str) -> str:
     var best = ""
     var best_len = 0
@@ -454,11 +421,6 @@ fn cli_prelude_mode(argc: i32) -> i32:
 fn cli_runtime_available(argc: i32):
     not cli_has_flag(argc, "--no-runtime") and not cli_has_flag(argc, "--freestanding")
 
-// #3117: `with contract report c.<package> [function]`. What the package's
-// contract presents is read as `with analyze <contract> contract` reads it
-// (one set of facts, one rendering); what it leaves raw, and why, is in the
-// report `with get` wrote beside it. With a function: its contract lines,
-// or its raw reason.
 fn contract_report_lines_of(view: &str, function: &str):
     var out = ""
     var subject = ""
@@ -520,10 +482,6 @@ fn cli_analysis_wants_ceremony_sites(request: &str) -> bool:
         if sub == "ceremony-sites": return true
     false
 
-// When a request asks for `ceremony-sites` (alone or combined with `audit:all`
-// / `pub-lint`), snapshot `sema.ceremony_census_text()` immediately after Sema
-// (before MIR lowering checks deferred generic Drop specializations) so the
-// sites match `with check --ceremony-census` byte-for-byte in one pass.
 fn run_analyze_request(mut comp: Compilation, source: &str, request: &str) -> CompilerAnalysisResult:
     if not cli_analysis_wants_ceremony_sites(request) or request.starts_with("after-mir:"):
         return comp.analyze_file(source, request)
@@ -659,7 +617,6 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
         let mode = cli_one_liner_mode_for_flag(arg)
         if mode != CliOneLinerMode.None:
             result.seen = true
-            // `-p -i CODE` or `-n --lossy CODE`: flags are never code.
             while i + 1 < argc and (with_arg_at(i + 1) == "-i" or with_arg_at(i + 1) == "--lossy"):
                 if with_arg_at(i + 1) == "-i": result.in_place = true
                 else: result.lossy = true
@@ -668,9 +625,6 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
                 result.ok = false
                 result.error_msg = "error: " ++ arg ++ " requires a code argument"
                 return result
-            // §18.5b (#957): `-e` code before the first `-n`/`-p` runs once
-            // before the loop, and `-e` code after the last runs once after
-            // it. `result.mode` is the loop's once a loop part is seen.
             let looping = result.mode == CliOneLinerMode.Lines or result.mode == CliOneLinerMode.Print
             if mode == CliOneLinerMode.Eval:
                 if looping: result.post_parts.push(with_arg_at(i + 1))
@@ -688,7 +642,6 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
                 result.error_msg = "error: -e between two " ++ arg ++ " parts: code that runs once before the loop comes before the first " ++ arg ++ ", and code that runs once after it comes after the last (§18.5b)"
                 return result
             if not looping:
-                // The `-e` parts seen so far run before the loop.
                 for part in result.code_parts: result.pre_parts.push(with_str_clone_ref(part))
                 result.code_parts = []
             result.mode = mode
@@ -731,8 +684,6 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
             i = i + 1
             continue
         if with_str_len(arg) > 0 and with_str_byte_at_ref(arg, 0) != 45:
-            // §18.5b (#958): an operand after `-n`/`-p` code is an input
-            // file; the source is the flag's value, so it is never one.
             if result.mode == CliOneLinerMode.Lines or result.mode == CliOneLinerMode.Print: result.files.push(arg)
             else if result.seen:
                 result.ok = false
@@ -791,10 +742,6 @@ fn cli_rewrite_semicolons(code: &str):
         out.push_str(code.slice(cursor, code.len()))
     out.to_str()
 
-// The byte length of the `use` declarations `code` opens with, through the
-// newline that ends the last one (0 when it opens with anything else). Read
-// from the code's tokens, so a `use` inside a string or a name like `user`
-// is never one, and a braced import list may span lines.
 fn cli_leading_use_len(code: &str) -> isize:
     let lexer = Lexer.init(code, 0)
     let tokens = lexer.tokenize()
@@ -827,8 +774,6 @@ fn cli_leading_use_len(code: &str) -> isize:
         i = j + 1
     end
 
-// `code` with its first `n` bytes blanked to spaces, newlines kept: the same
-// length, lines and columns.
 fn cli_blank_prefix(code: &str, n: isize) -> str:
     if n <= 0: return with_str_clone_ref(code)
     let out = StringBuilder.with_capacity(code.len())
@@ -837,7 +782,6 @@ fn cli_blank_prefix(code: &str, n: isize) -> str:
     out.push_str(code.slice(n, code.len()))
     out.to_str()
 
-// §16.5: the C header path beside an artifact (libfoo.a -> libfoo.h).
 fn c_header_path_for(artifact_path: &str):
     var dot = -1
     var i = 0
@@ -849,7 +793,6 @@ fn c_header_path_for(artifact_path: &str):
     let stem = if dot < 0: with_str_clone_ref(artifact_path) else: artifact_path.slice(0, dot)
     stem ++ ".h"
 
-// A valid, unique C include-guard derived from the header's basename.
 fn c_header_guard_for(h_path: &str):
     var start = 0
     var i = 0
@@ -869,11 +812,8 @@ fn c_header_guard_for(h_path: &str):
     g.push_str("_")
     g.to_str()
 
-// Write `<artifact>.h` for the module's @[c_export] symbols, if any.
 fn emit_c_header_next_to(comp: &Compilation, artifact_path: &str) -> Unit:
     let h_path = c_header_path_for(artifact_path)
-    // View: a bare read would MOVE the Sema out of the borrowed Compilation
-    // and blank comp.zcu.last_sema (the root-15 class).
     let sema = &comp.zcu.last_sema
     let header = sema.cheader_generate(c_header_guard_for(h_path))
     if header.len() == 0:
@@ -912,8 +852,6 @@ fn cli_synthetic_add_mapping(syn: CliSyntheticSource, start: isize, text: &str, 
     syn.source_texts.push(with_str_clone_ref(text))
     syn
 
-// One code part on a line of its own, mapped back to the argument it came
-// from so a diagnostic points at the user's text (§18.5b.7).
 fn cli_append_mapped(syn: CliSyntheticSource, mut source: StringBuilder, text: &str, name: &str):
     let start = source.len()
     source.push_str(text)
@@ -928,11 +866,7 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     source.push_str("use std.regex\n")
     source.push_str("use std.math\n")
     source.push_str("use std.collections\n")
-    // #960: `sort` and `stable_sort` on a List (coreutils sort).
     source.push_str("use std.algorithms\n")
-    // D29 (#750): one-liners are synthesized programs; their generated header
-    // imports the ambient vocabulary explicitly now that the prelude closure
-    // is import-gated (scripting ergonomics until the D fallback tier lands).
     source.push_str("use std.string\n")
     source.push_str("use std.fixed_string\n")
     source.push_str("use std.box\n")
@@ -940,8 +874,6 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     source.push_str("use std.task\n")
     source.push_str("use std.thread\n")
     source.push_str("use std.builtins\n")
-    // §18.5b (#958): a loop over input files reads them, and strict UTF-8
-    // validation exits 1 cleanly on invalid bytes without a panic backtrace.
     if one.files.len() > 0: source.push_str("use std.fs\n")
     if one.files.len() > 0 or one.mode == CliOneLinerMode.Lines or one.mode == CliOneLinerMode.Print:
         source.push_str("use std.process\n")
@@ -951,17 +883,8 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
         for i in 0..one.code_parts.len(): syn = cli_append_mapped(syn, source, cli_rewrite_semicolons(one.code_parts[i]), f"<cli -e #{i + 1}>")
         syn.source = source.to_str()
         return syn
-    // The per-line loop takes a brace body (§29.13, the same AST as the
-    // indented form), so the code is spliced verbatim at column 0. Indenting
-    // every line of it to fit an indented body also indented the continuation
-    // lines of a multi-line string literal, changing its value (#1334), and
-    // shifted every column after the first line of the code away from what
-    // its diagnostics' mapping expects.
     let lines_mode = one.mode == CliOneLinerMode.Lines
     let flag = if lines_mode: "-n" else: "-p"
-    // A part's leading `use` declarations are the program's, not the loop
-    // body's (#2015): they are hoisted above the loop, and blanked to spaces
-    // in the body so every byte after them keeps its line and column.
     let rewritten_parts: List[str] = []
     let use_lens: List[isize] = []
     for i in 0..one.code_parts.len():
@@ -975,16 +898,11 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
             syn = cli_synthetic_add_mapping(syn, start, uses, f"<cli {flag} #{i + 1}>")
         rewritten_parts.push(rewritten)
         use_lens.push(use_len)
-    // §18.5b (#957): code that runs once before the loop.
     var eval_part = 0
     for part in one.pre_parts:
         eval_part += 1
         syn = cli_append_mapped(syn, source, cli_rewrite_semicolons(part), f"<cli -e #{eval_part}>")
-    // `last` is bound when the code names it and does not declare its own:
-    // the loop holds every line, so "this is the final one" is known.
     let wants_last = cli_parts_name(rewritten_parts, "last")
-    // §18.5b (#958): `filename` and `fnr` (the line's number within its
-    // file) are bound when the code names them, as `last` is.
     let wants_fnr = cli_parts_name(rewritten_parts, "fnr")
     let wants_filename = cli_parts_name(rewritten_parts, "filename")
     let from_files = one.files.len() > 0
@@ -1031,28 +949,21 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     if not lines_mode: source.push_str(if one.in_place: "__out.push(line)\n" else: "print(line)\n")
     source.push_str("}\n")
     if from_files:
-        // `-i`: the new text goes to a sibling and is renamed over the
-        // file, so a failure never leaves it half written. A file that
-        // ended without a newline still does.
         if one.in_place:
             source.push_str("let __tmp = __file ++ \".with-tmp\"\n")
             source.push_str("if write_file(__tmp, __out.join(\"\\n\") ++ (if __had_nl: \"\\n\" else: \"\")).is_err() or rename_file(__tmp, __file).is_err() {\neprint(\"with: cannot write \" ++ __file)\nexit_code(2)\n}\n")
         source.push_str("}\n")
-    // §18.5b (#957): code that runs once after the loop.
     for part in one.post_parts:
         eval_part += 1
         syn = cli_append_mapped(syn, source, cli_rewrite_semicolons(part), f"<cli -e #{eval_part}>")
     syn.source = source.to_str()
     syn
 
-// Whether some part names `word` and does not declare its own.
 fn cli_parts_name(parts: &List[str], word: &str) -> bool:
     for part in parts:
         if cli_code_names(part, word) and not part.contains("let " ++ word) and not part.contains("var " ++ word): return true
     false
 
-// Whether `code` names the identifier `word`: the word with no identifier
-// character on either side.
 fn cli_code_names(code: &str, word: &str) -> bool:
     var at: isize = 0
     while at + word.len() <= code.len():
@@ -1067,12 +978,9 @@ fn cli_code_names(code: &str, word: &str) -> bool:
 fn cli_ident_byte(b: u8) -> bool: (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
 
 fn cli_one_liner_bin_path:
-    // Preserve the program's argv[0] convention, including the host
-    // suffix (#1081), even though execution stays in the driver.
     let suffix = if with_sysinfo_os() == "Windows": ".exe" else: ""
     cli_one_liner_out_dir() ++ f"/with-cli-one-liner-{with_getpid()}-{with_clock_nanos()}" ++ suffix
 
-// #2354: keep the submission's private artifacts out of the working tree.
 fn cli_one_liner_out_dir:
     with_user_cache_dir() ++ "/with/one-liners"
 
@@ -1118,10 +1026,6 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
         return 1
     result.1
 
-// The arguments the driver reads: for `with run tool.with ...` and `with tool.with
-// ...`, everything through the source. What follows it is the program's
-// argv (run_program_args), never a driver flag: `with run bench.with -n 5` once
-// became the `-n` one-liner over an empty stdin, printed nothing and exited 0.
 fn cli_driver_argc(argc: i32) -> i32:
     if cli_is_implicit_run(argc): return 2
     if cli_command(argc) != "run": return argc
@@ -1133,35 +1037,18 @@ fn cli_driver_argc(argc: i32) -> i32:
         if with_arg_at(i) == source: return i + 1
     argc
 
-// `--release` among the driver's own arguments (run_cli's argc, never the
-// program's): the build leaves bounds unchecked (§4.3a, #2268).
 fn cli_release_flag(): cli_has_flag(cli_driver_argc(with_arg_count()), "--release")
 
 fn run_cli(full_argc: i32) -> i32:
     let argc = cli_driver_argc(full_argc)
-    // Run as ld64.lld (a link to this binary that `with cc` hands clang's
-    // driver, #1915): lld itself.
     let lld_tool = lld_flavor_for_tool_name(with_arg_at(0))
     if lld_tool.len() > 0: return with_ld_tool_main(lld_tool)
-    // `with cc ...` is clang; none of With's own flags apply to it.
     if cli_command(argc) == "cc": return with_cc_main()
-    // `with __ld ...` is lld (#1915): the compiler invoking itself for every
-    // native link, as `__ar` is for an archive. Not user CLI surface until
-    // the specification lists a `with ld`.
     if cli_command(argc) == "__ld": return with_ld_main()
-    // `with __dsymutil ...` is LLVM's dsymutil (#1915), for a debug build's
-    // .dSYM: the compiler invoking itself.
     if cli_command(argc) == "__dsymutil": return with_dsymutil_cli_main()
-    // #3692: parallel C-unit shard scanner invoked by `ci_facade_project`.
     if cli_command(argc) == "__facade-scan-shard": return (not migrate_run_facade_scan_shard(argc)) as i32
     if cli_command(argc) == "__facade-check-headers": return (not migrate_run_facade_check_headers(argc)) as i32
-    // `with __dlltool ...` is LLVM's dlltool (#1915), with which `with get`
-    // writes a Windows package's in-box DLL import libraries.
     if cli_command(argc) == "__dlltool": return with_dlltool_cli_main()
-    // `with __framework-stubs <dir> <Name>...`: the framework stubs `with get`
-    // writes for a package that links Apple frameworks (#1915).
-    // `with __sdk-tools`: the directory of the SDK build tools this compiler
-    // carries (cmake, ninja; #1915), unpacked on first use.
     if cli_command(argc) == "__sdk-tools":
         let tools_dir = embedded_sdk_tools_dir()
         if tools_dir.len() == 0:
@@ -1225,10 +1112,6 @@ fn run_cli(full_argc: i32) -> i32:
     if cli_command(argc) == "__d285-subproc":
         let mode = if argc >= 3: with_arg_at(2) else: ""
         return (not session_subproc_poison_test(mode)) as i32
-    // #2198: a flag the driver does not know is an error. It used to be
-    // ignored, so a misspelled `--validate-al` (or the removed
-    // `--dump-drop-flags`) printed `ok` for a check that never ran, and
-    // `build --emit-llvm` wrote an executable to the `.ll` path (#2634, #1097).
     let cli_cmd = cli_command(argc)
     if cli_cmd == "check" or cli_cmd == "ir" or cli_cmd == "run" or cli_cmd == "build" or cli_cmd == "test" or cli_cmd == "analyze":
         let unknown = cli_unknown_flag(argc)
@@ -1241,26 +1124,16 @@ fn run_cli(full_argc: i32) -> i32:
         let stub_args: List[str] = []
         for i in 2..argc: stub_args.push(with_arg_at(i))
         return with_framework_stubs_main(stub_args)
-    // `with __windows-import-libs <dir> <name>...`: the import libraries of
-    // in-box DLLs `with get` writes for a package that links them (#1915).
     if cli_command(argc) == "__windows-import-libs":
         let lib_args: List[str] = []
         for i in 2..argc: lib_args.push(with_arg_at(i))
         return with_windows_import_libs_main(lib_args)
-    // `with __ar qc lib.a a.o b.o` / `with __ranlib lib.a`: what CMake asks of
-    // an archiver, so a source build needs no binutils. They are the compiler
-    // invoking itself (the `__` prefix), not commands a user types. The
-    // archive is written with its symbol index; ranlib has nothing left to do.
-    // `with __pkg-config ...`: what a package's build asks of pkg-config,
-    // answered from the .pc files `with get` put on its search path.
     if cli_command(argc) == "__pkg-config":
         let pc_args = []
         for i in 2..argc: pc_args.push(with_arg_at(i))
         return with_pkg_config_main(pc_args)
     if cli_command(argc) == "__ranlib": return 0
     if cli_command(argc) == "__ar":
-        // `x` and `t`: libtool unpacks a convenience library before it
-        // archives the library that contains it.
         if argc == 4 and (with_arg_at(2) == "x" or with_arg_at(2) == "t"):
             return extract_static_archive(with_arg_at(3), ".", with_arg_at(2) == "t")
         if argc < 5:
@@ -1268,8 +1141,6 @@ fn run_cli(full_argc: i32) -> i32:
             return 2
         let named: List[str] = []
         for i in 4..argc: named.push(with_arg_at(i))
-        // `@objects.rsp`: the members a build system wrote to a file because
-        // the command line would be too long.
         let members = ar_expand_response_args(named, with_sysinfo_os() == "Windows", 0)
         if not members.ok: return 1
         return append_static_archive(with_arg_at(3), members.args)
@@ -1301,27 +1172,18 @@ fn run_cli(full_argc: i32) -> i32:
     let validate_all_flag = cli_has_flag(argc, "--validate-all")
     let debug_info = not cli_has_flag(argc, "-g0") and not cli_release_flag()
 
-    // --debug-alloc: enable the native debug allocator (see debug-allocator.md)
-    // in the program we are about to run. Runtime-gated via WITH_DEBUG_ALLOC; the
-    // flag is just a discoverable front door that sets it for the child process.
     if cli_has_flag(argc, "--debug-alloc"):
         with_setenv_str("WITH_DEBUG_ALLOC", "1")
     if cli_has_flag(argc, "--trace-alloc"):
         with_setenv_str("WITH_DEBUG_ALLOC_TRACE", "1")
-    // --sema-body-order-reverse: check top-level bodies last to first
-    // (WITH_SEMA_BODY_ORDER=reverse); `sema-order-check` compares it with
-    // the normal order.
     if cli_has_flag(argc, "--sema-body-order-reverse"):
         with_setenv_str("WITH_SEMA_BODY_ORDER", "reverse")
-    // --refuse-module-rounds: an error at each binding whose uses send
-    // the whole module through a second check (Frontend's literal rounds).
     if cli_has_flag(argc, "--refuse-module-rounds"):
         with_setenv_str("WITH_REFUSE_MODULE_ROUNDS", "1")
     let debug_alloc_filter = cli_value_or_prefix(argc, "--debug-alloc-filter", "--debug-alloc-filter=")
     if debug_alloc_filter.len() > 0:
         with_setenv_str("WITH_DEBUG_ALLOC_FILTER", debug_alloc_filter)
 
-    // Cache source and output paths — scanned once, used by all subcommands.
     let source = find_source_arg(argc)
     let output = find_output_arg(argc)
 
@@ -1329,7 +1191,6 @@ fn run_cli(full_argc: i32) -> i32:
     if one_liner.seen:
         return run_one_liner_command(argc, one_liner, no_std, alloc_mode, runtime_available, prelude_mode, debug_info)
 
-    // `with hello.with` is shorthand for `with run hello.with`
     if cli_is_implicit_run(argc):
         return run_run_command(cli_command(argc), "", opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, run_program_args(full_argc))
 
@@ -1362,8 +1223,6 @@ fn run_cli(full_argc: i32) -> i32:
             return 1
         return run_run_command(source, find_target_selector_arg(argc), opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, run_program_args(full_argc))
     if cli_command(argc) == "emit-c-header":
-        // §16.5: print the generated C header for this module's @[c_export]
-        // symbols to stdout.
         if source == "":
             with_eprint("error: 'emit-c-header' requires a source file argument")
             return 1
@@ -1392,9 +1251,6 @@ fn run_cli(full_argc: i32) -> i32:
             return 1
         comp.set_target_kind(ir_target.kind)
         if not cli_apply_c_sysroot(argc): return 1
-        // D38: `--bundle-corpus` keeps a corpus on its source (owned, defined
-        // in-unit) even in a compiler that embeds its bundle, and
-        // `--link-bundle` reads the same flags every compiling command does.
         comp.set_link_bundles(driver_link_bundle_args(argc))
         comp.set_bundle_fingerprint(driver_bundle_corpus_arg(argc), "")
         let pool = comp.compile_entry_file(source)
@@ -1406,8 +1262,6 @@ fn run_cli(full_argc: i32) -> i32:
             return 1
         return 0
     if cli_command(argc) == "__workspace-compile":
-        // D24 (#729, #921 C2): child entry for one process-isolated workspace
-        // compile, prelink, or link step.
         let a2 = with_arg_at(2)
         let a3 = with_arg_at(3)
         let a4 = if argc > 4: with_arg_at(4) else: ""
@@ -1497,10 +1351,6 @@ fn run_cli(full_argc: i32) -> i32:
         let comp = Compilation.init()
         comp.configure(0, no_std, alloc_mode, runtime_available)
         comp.set_prelude_mode(prelude_mode)
-        // §18.5: `--target` selects the platform the check is for — its
-        // layouts and @[target] guards, exactly as `build` and `ir` resolve
-        // them — so a cross bundle's interface fingerprint (below) is taken
-        // under the target the object was compiled for (#946).
         let check_target = driver_parse_build_target(argc)
         if not check_target.ok:
             with_eprint("error: " ++ check_target.error_msg)
@@ -1508,9 +1358,6 @@ fn run_cli(full_argc: i32) -> i32:
         comp.set_target_kind(check_target.kind)
         if not cli_apply_c_sysroot(argc): return 1
         comp.set_link_bundles(driver_link_bundle_args(argc))
-        // D39: `--bundle-fingerprint` on check is the interface-side pass of
-        // the bundle build's fingerprint comparison; a `.wi` root holding
-        // `module` sections is checked as the whole bundle it is.
         let bundle_corpus = driver_bundle_corpus_arg(argc)
         let bundle_fingerprint_path = driver_bundle_fingerprint_arg(argc)
         if bundle_fingerprint_path.len() > 0 and bundle_corpus.len() == 0:
@@ -1543,30 +1390,15 @@ fn run_cli(full_argc: i32) -> i32:
     if cli_command(argc) == "bench":
         return run_bench_command(argc, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info)
     if cli_command(argc) == "version" or cli_command(argc) == "--version":
-        // The version is stamped POST-LINK, not compiled in. The sentinel
-        // c-string below is a fixed-width slot the build's patch step
-        // (build/compiler.with run_patch_version_action) locates by byte-search
-        // and overwrites with `v<base>-g<commit>` + NUL. Keeping the commit
-        // out of the compiled source is what lets the compiler build cache
-        // across commits — every commit used to change out/gen/main.with and
-        // force a full recompile (see 2026-07-17-D13-commit-derived-compiler-versions-are-post-link-metadata.md D13).
-        // Read null-terminated so trailing slot padding never reaches stdout.
         if cli_has_flag(argc, "--abi-sha"):
-            // D38: the ABI identity this compiler was linked with (compiler.AbiStamp).
             with_write(compiler_abi_sha())
             with_write("\n")
             return 0
         if cli_has_flag(argc, "--self-id"):
-            // The sha256 of this compiler's unstamped image (compiler.AbiStamp);
-            // empty for an unstamped binary. The build cache asks another
-            // compiler binary for it instead of hashing the file.
             if compiler_self_id_is_stamped():
                 with_write(compiler_self_id())
             with_write("\n")
             return 0
-        // #1815: the generation this compiler is, and the one its embedded
-        // runtime objects came from (compiler.AbiStamp). The build records
-        // the first beside every runtime object set it compiles (.producer).
         if cli_has_flag(argc, "--generation"):
             with_write(compiler_generation())
             with_write("\n")
@@ -1584,9 +1416,6 @@ fn run_cli(full_argc: i32) -> i32:
     if cli_command(argc) == "clean":
         return run_clean_command()
     if cli_command(argc) == "install-user":
-        // #1146: anywhere but a project, the running compiler installs
-        // itself, as the help says; a project (a With checkout) runs its
-        // own install-user target, which installs the compiler it built.
         if build_graph_find_build_root(".").len() == 0: return run_install_self()
         return run_graph_target_command("install-user")
     if cli_command(argc) == "init":
@@ -1619,8 +1448,6 @@ fn run_cli(full_argc: i32) -> i32:
         return run_fmt_command(argc)
     let command = cli_command(argc)
     with_eprint("error: unknown command '" ++ command ++ "'")
-    // A bare word is a subcommand lookup, never a file: a file named so
-    // would change meaning the day a subcommand took that name.
     if with_fs_file_exists(command) != 0:
         with_eprint("  = help: `" ++ command ++ "` is a file here; run it as `with ./" ++ command ++ "` or `with run " ++ command ++ "`")
     print_usage()
@@ -1631,7 +1458,6 @@ fn main -> Unit:
     with_install_interrupt_handlers()
     comptime_workspace_native_register()
     let argc = with_arg_count()
-    // The allocation probe needs normal shutdown to run the leak walk.
     if argc == 2 and cli_command(argc) == "__jupyter-alloc-probe":
         session_engine_allocation_probe()
         return
@@ -1639,11 +1465,7 @@ fn main -> Unit:
         with_eprint("error: REPL not yet available")
         print_usage()
         return
-    // The runtime's exit, not libc's: the debug allocator's peak report
-    // prints on the way out (#2407).
     exit_code(run_cli(argc))
-
-// ── Command implementations ──────────────────────────────────────
 
 fn str_eq_text(a: &str, b: &str):
     a == b
@@ -1653,14 +1475,7 @@ fn has_output_prefix(arg: &str) -> bool:
         return false
     arg.starts_with("--output=")
 
-// Everything on the command line after the source `.w` is forwarded to the
-// program as its argv, so `with run tool.with a b` runs the program with a, b
-// (no separate build step needed). Returns "" when there are no trailing args.
-// The source is where the driver's arguments end (cli_driver_argc): the
-// implicit `with tool.with a b` has it at argv[1], which a scan from argv[2]
-// never found, so it forwarded nothing.
 fn run_program_args(argc: i32):
-    // NUL-terminated argv blob (the format with_exec_argv expects).
     var start = cli_driver_argc(argc)
     if start < argc and with_arg_at(start) == "--":
         start = start + 1
@@ -1668,9 +1483,6 @@ fn run_program_args(argc: i32):
     for i in start..argc: result = result ++ with_arg_at(i) ++ "\0"
     result
 
-// Find the first positional (non-flag) argument starting from argv[2].
-// Skips `-o <path>` pairs and `--output=...` prefixed options.
-// Returns "" if no source file found.
 fn find_source_arg(argc: i32) -> str:
     var i = 2
     while i < argc:
@@ -1687,7 +1499,7 @@ fn find_source_arg(argc: i32) -> str:
             skip = true
         if not skip:
             if with_str_len(arg) > 0:
-                if with_str_byte_at_ref(arg, 0) != 45 and not cli_is_build_target_selector(arg): // not '-' or ':target'
+                if with_str_byte_at_ref(arg, 0) != 45 and not cli_is_build_target_selector(arg):
                     return arg
         i = i + step
     ""
@@ -1722,10 +1534,6 @@ fn cleanup_binary_artifacts(bin_path: &str):
     if target_spec_is_wasm():
         let _js = build_graph_rt_remove_file(wasm_host_js_path(bin_path))
 
-// #1013: the runner's artifact (the synthesized test main, linked) is the
-// only reproducer of a failure that lives in that layout — a `with build`
-// of the fixture has no test main. A red run keeps it and says where it is
-// and how the runner invoked it; `--keep-binary` keeps it on green too.
 fn test_binary_absolute_path(bin_path: &str) -> str:
     if runtime_path_is_absolute(bin_path):
         return bin_path ++ ""
@@ -1734,8 +1542,6 @@ fn test_binary_absolute_path(bin_path: &str) -> str:
         return bin_path ++ ""
     cwd ++ "/" ++ bin_path
 
-// The exact environment run_test_process set for the child, as a shell
-// prefix, so the printed rerun line reproduces the run.
 fn test_child_env_prefix(test_name: &str, quiet: bool) -> str:
     var prefix = ""
     if test_name.len() > 0:
@@ -1744,8 +1550,6 @@ fn test_child_env_prefix(test_name: &str, quiet: bool) -> str:
         prefix = prefix ++ "WITH_TEST_SHORT=1 "
     prefix
 
-// `rerun_tests` names one child run per failure: the test name, or "" for
-// a whole-binary run (a fixture with a main or run expectations).
 fn finish_test_binary(bin_path: &str, keep: bool, rerun_tests: &List[str], quiet: bool):
     if with_sysinfo_os() == "Windows" and test_orc_requested():
         let _native = with_fs_remove_file(bin_path ++ ".native.dll")
@@ -1762,8 +1566,6 @@ fn single_run_reruns(rc: i32):
     if rc != 0:
         reruns.push("")
     reruns
-
-// ── Deep debug commands ─────────────────────────────────────────
 
 fn cli_double_dash_index(argc: i32) -> isize:
     var i = 2
@@ -1807,7 +1609,6 @@ fn reduce_split_lines_keep_empty(text: &str):
     var i = 0
     while i <= text.len():
         let at_end = i == text.len()
-        // A trailing newline ends the last line; it does not open an empty one.
         if at_end and i == start and i > 0:
             break
         let ch = if at_end: 10 else: text[i]
@@ -1829,11 +1630,6 @@ fn reduce_join_lines(lines: &List[str], skip_idx: i32):
         out = out ++ "\n"
     out
 
-// What a reduction must keep true. `--test <name>` runs each candidate
-// through the test runner (`with test {file} --filter <name>`; the runner
-// sets WITH_TEST_FILTER for the child exactly as `with test` does) and holds
-// while <name> still fails in the stage the original failed in (build vs
-// run) and, with --contains, with the same text.
 type ReducePredicate {
     dashdash: isize,
     contains: str,
@@ -1842,14 +1638,9 @@ type ReducePredicate {
     original_rc: i32,
     test_name: str,
     want_stage: str,
-    // #1100: `--baseline <compiler>`: a candidate also has to be accepted
-    // by that compiler (`<compiler> check {file}` exits 0), so what is left
-    // is a program a known-good compiler takes and the one under test does
-    // not, with nothing else wrong in it.
     baseline: str,
 }
 
-// Whether the baseline compiler accepts `candidate` (true with no baseline).
 fn reduce_baseline_accepts(pred: &ReducePredicate, candidate: &str, timeout_ms: i32) -> bool:
     if pred.baseline.len() == 0: return true
     var argv = build_graph_argv_append("", pred.baseline)
@@ -1900,7 +1691,6 @@ fn reduce_stderr_has_line(text: &str, line: &str) -> bool:
             return true
     false
 
-// The runner's ` = stage: <stage>` line for the first failure, or "".
 fn reduce_failure_stage(text: &str) -> str:
     let prefix = " = stage: "
     let lines = reduce_split_lines_keep_empty(text)
@@ -1910,9 +1700,6 @@ fn reduce_failure_stage(text: &str) -> str:
             return line.slice(prefix.len(), line.len())
     ""
 
-// A red runner run keeps its binary (#1013). The reducer is that binary's
-// only consumer here, so each candidate's copy goes once it is judged; run
-// `with test` on the reduced file to get one to keep.
 fn reduce_discard_kept_test_binary(text: &str):
     let prefix = "test binary kept: "
     let lines = reduce_split_lines_keep_empty(text)
@@ -2132,18 +1919,6 @@ fn build_action_safe_label(text: &str) -> str:
 fn build_action_scratch_dir(target_name: &str):
     "out/tmp/action-scratch/" ++ build_action_safe_label(target_name)
 
-// ── #921: native build runner ───────────────────────────────────────────
-// Action workers exec a compiled runner binary instead of re-entering the
-// compiler: build.with + std.build compile once into out/.build-state/
-// build-runner (cached by the same key as the graph cache), the runner
-// reconstructs the graph by calling build(ctx) at native speed and runs
-// the named action through std.build's driver seam
-// (Build.__driver_run_action, WITH_BUILD_ACTION_NAME). The comptime
-// evaluator stays authoritative for strict-effects runs and for actions
-// that reach the Workspace surface — those exit 97 and the driver re-runs
-// them through an evaluator worker, recording the target name in
-// out/.build-state/runner-fallback.list so later runs skip the retry.
-
 fn build_runner_entry_source():
     "use std.build\n" ++
     "use std.process\n" ++
@@ -2157,7 +1932,6 @@ fn build_runner_entry_source():
     "    let _c = set_env(\"WITH_BUILD_TOOLFS_SUPPRESS\", \"\")\n" ++
     "    __driver_exit(b.__driver_run_action(__runner_ctx(), __driver_action_name()))\n"
 
-// A runner for this build's key exists, here or in the shared store.
 fn build_runner_built(root: &str, options: &BuildCommandOptions) -> bool:
     let key = build_cache_graph_key(root, options.target_kind, 0)
     let bin_path = resolve_join(root, "out/.build-state/build-runner")
@@ -2171,16 +1945,12 @@ fn build_runner_ensure(root: &str, options: &BuildCommandOptions) -> str:
     let key = build_cache_graph_key(root, options.target_kind, 0)
     if with_fs_file_exists(bin_path) != 0 and with_fs_read_file(key_path) == key:
         return bin_path
-    // Another project built this very runner: take its copy.
     let shared = build_cache_runner_store_path(key)
     if shared.len() > 0 and with_fs_file_exists(shared) != 0 and with_fs_read_file(shared ++ ".key") == key:
         let _state = build_graph_rt_mkdir_p(resolve_join(root, "out/.build-state"))
         if build_runner_copy(shared, bin_path):
             let _k = with_fs_write_file(key_path, key)
             return bin_path
-    // #1906: the runner links against one named root of this driver's
-    // generation, never a probed one. Without it there is nothing of this
-    // generation to link, and the caller says so.
     let link_root = build_runner_link_root(root)
     if link_root.len() == 0 and build_runner_runtime_dirs_present(root):
         return ""
@@ -2192,14 +1962,6 @@ fn build_runner_ensure(root: &str, options: &BuildCommandOptions) -> str:
     comp.configure_options(runner_options)
     comp.set_tool_mode_entry_path(entry_path)
     let no_settings: List[str] = []
-    // #1797/#1906: the runner links exactly as stage1 does — against a
-    // runtime root the build names (WITH_RUNTIME_ROOT), which Link.with refuses
-    // when its .producer is another generation and never trades for another
-    // directory. Under WITH_OUT_DIR alone the link probed out/lib first, and
-    // a seed-compiled runner took the tree's own runtime whenever the stage
-    // chain had re-created it after prepare-bootstrap-link-root last ran
-    // (its freshness said nothing about out/lib): rt_compat_setenv_str read
-    // an address as a length, SIGSEGV in the runner's first set_env.
     let outer_out_dir = with_getenv_str("WITH_OUT_DIR")
     let outer_runtime_root = with_getenv_str("WITH_RUNTIME_ROOT")
     let _e_in = with_setenv_str("WITH_OUT_DIR", resolve_join(root, "out"))
@@ -2208,18 +1970,12 @@ fn build_runner_ensure(root: &str, options: &BuildCommandOptions) -> str:
     let _e_out = with_setenv_str("WITH_OUT_DIR", outer_out_dir)
     let _e_root_out = with_setenv_str("WITH_RUNTIME_ROOT", outer_runtime_root)
     if built == "" or comp.has_errors():
-        // Not silent (#1797): the fallback evaluator is the bootstrap path,
-        // and when it cannot run an action the build fails there with a
-        // message about that action, not about this link.
         with_eprint("error: build runner compile failed (diagnostics above; linked against " ++ link_root ++ "); actions fall back to comptime evaluation by the driver, which may not evaluate every action of this tree")
         let _rm = with_fs_remove_file(key_path)
         build_runner_fell_back = true
         return ""
     let _k = with_fs_write_file(key_path, key)
     with_eprint("[build] runner compiled " ++ build_graph_time_fmt(with_clock_nanos() - t0))
-    // Publish it for every other project with the same key: the binary
-    // first, then its key, each through a rename, so a reader that finds the
-    // key finds the whole binary.
     if shared.len() > 0 and build_graph_rt_mkdir_p(resolve_dirname(shared)) == 0:
         if build_runner_copy(bin_path, shared):
             let key_tmp = shared ++ f".key.tmp.{with_getpid()}"
@@ -2227,8 +1983,6 @@ fn build_runner_ensure(root: &str, options: &BuildCommandOptions) -> str:
                 let _publish = build_graph_rt_rename_file(key_tmp, shared ++ ".key")
     bin_path
 
-// Copy `from` to `to` through a temporary beside `to` and a rename, so a
-// concurrent build never runs a half-written runner; the copy is executable.
 fn build_runner_copy(from: &str, to: &str) -> bool:
     let data = with_fs_read_file(from)
     if data.len() == 0: return false
@@ -2239,13 +1993,6 @@ fn build_runner_copy(from: &str, to: &str) -> bool:
         return false
     true
 
-// #1906: the runtime root the runner links against — the first complete
-// runtime directory of this driver's generation (its .producer, or byte for
-// byte its embedded rt_core.o where none is recorded — #1815): the seed's
-// out/bootstrap-lib, or out/lib when a tree compiler drives the build. ""
-// when neither is: the runner cannot be linked yet. The link names this
-// root explicitly (WITH_RUNTIME_ROOT), so a directory of another
-// generation is never a candidate, whatever is on disk beside it.
 fn build_runner_link_root(root: &str) -> str:
     let dirs: List[str] = []
     dirs.push("out/bootstrap-lib")
@@ -2253,35 +2000,15 @@ fn build_runner_link_root(root: &str) -> str:
     for i in 0..dirs.len():
         let dir = resolve_join(root, dirs[i])
         if with_fs_file_exists(dir ++ "/cimport_stubs.o") == 0: continue
-        // out/bootstrap-lib is written by several targets, and
-        // `prepare-bootstrap-link-root` stamps it when the last has. Without
-        // the stamp the directory is still being filled: in a fresh
-        // worktree the runner was linked the moment cimport_stubs.o
-        // appeared, against a directory missing std's objects, and the
-        // first build failed ("undefined symbol … std_process").
         if dirs[i] == "out/bootstrap-lib" and with_fs_file_exists(dir ++ "/.prepared-link-root") == 0: continue
-        // The link's own test for a root it is named (#1899). build.with does
-        // not link the LLVM/Clang bridges, so any runtime root of this
-        // generation (including one matching this compiler's embedded runtime
-        // byte for byte) is valid for the action runner (#921).
         if link_stage_named_runtime_root_is_this_generation(dir): return dir
     ""
 
-// A project with no runtime directory at all links its runner from the
-// driver's embedded runtime, as it always did; one with a directory of
-// another generation and none of this one waits for prepare.
 fn build_runner_runtime_dirs_present(root: &str) -> bool:
     with_fs_file_exists(resolve_join(root, "out/bootstrap-lib/cimport_stubs.o")) != 0 or with_fs_file_exists(resolve_join(root, "out/lib/cimport_stubs.o")) != 0
 
-// The target that builds the runner's link root.
 const BUILD_RUNNER_ROOT_PREPARE: str = "prepare-bootstrap-link-root"
 
-// The runner's absence is said once. A `--no-deps` run that skipped the
-// prepare building its root refuses, naming it, rather than silently change
-// worlds (#1835): the action would evaluate in the driver's comptime
-// evaluator, which may not evaluate every action of this tree. A run that
-// skipped nothing (the target does not depend on the prepare: `:seed`)
-// evaluates at comptime with or without --no-deps, and says so.
 fn build_runner_explain_no_root(root: &str, target_name: &str, skipped_root_prepare: bool) -> i32:
     let generation = if compiler_generation_is_stamped(): compiler_generation() else: "unstamped"
     let message = "no runtime objects of this driver's generation (" ++ generation ++ ") under out/bootstrap-lib or out/lib to link the action runner against"
@@ -2323,9 +2050,6 @@ fn build_runner_effects_path(root: &str, target_name: &str):
     let _mk = with_fs_mkdir_p(dir)
     resolve_join(dir, "worker.effects")
 
-// The runner's effect records: the log's lines, and (#1899) one `read` record
-// per path the action read through ToolFs, each kept in its own file beside
-// the log (ToolFs.record_read).
 fn build_runner_read_effects(path: &str):
     let out: List[str] = []
     let text = with_fs_read_file(path)
@@ -2339,8 +2063,6 @@ fn build_runner_read_effects(path: &str):
             out.push("read\t" ++ with_fs_read_file(reads[i]))
     out
 
-// A runner starts with no effect records: neither the log nor the reads of
-// the action's previous run.
 fn build_runner_reset_effects(path: &str):
     let _rm = with_fs_remove_file(path)
     let _rm_reads = with_fs_remove_tree(path ++ ".reads")
@@ -2358,7 +2080,6 @@ fn build_runner_validate_outputs(root: &str, target: &BuildGraphTarget) -> i32:
             return 1
     0
 
-// Serial runner worker: inherit stdio like the evaluator worker path.
 fn run_build_action_runner_process(runner_path: &str, target: &BuildGraphTarget, effects_path: &str):
     let old_name = with_getenv_str("WITH_BUILD_ACTION_NAME")
     let old_effects = with_getenv_str("WITH_BUILD_EFFECTS_OUT")
@@ -2370,15 +2091,6 @@ fn run_build_action_runner_process(runner_path: &str, target: &BuildGraphTarget,
     let _re = with_setenv_str("WITH_BUILD_EFFECTS_OUT", old_effects)
     rc
 
-// Map a runner worker's raw exit into the driver's verdict: 97 re-runs the
-// action through the evaluator worker (and records the fallback for future
-// runs); success validates declared outputs and records the cache verdict
-// with the effect records the runner emitted.
-// #2230: the native attempt ran the action's With code up to the call that
-// needs the evaluator; every file it wrote before that is still there. The
-// evaluator's run starts from the target's declared outputs removed, and
-// the log names each one, so a half-written output never reaches a
-// dependent (pcre2's heap-8 test once ran a pcre2test from such a state).
 fn build_runner_discard_partial_outputs(root: &str, target: &BuildGraphTarget):
     let paths: List[str] = []
     if target.output.len() > 0: paths.push(target.output)
@@ -2459,12 +2171,6 @@ fn build_test_clear_worker_env_for_children():
     let _clear_worker = with_setenv_str("WITH_BUILD_TEST_WORKER", "")
     let _clear_force = with_setenv_str("WITH_BUILD_ACTION_FORCE", "")
 
-// #702: serial actions spawn a worker process like pooled actions and test
-// targets do. This partially reverses #683 (serial actions in-process to save
-// the child's ~0.85s build.with re-eval): pre-#691 the parent permanently
-// retains every action's comptime interpreter state, and one action can
-// spike gigabytes — the battery's parent must stay under the 8GB budget, so
-// the action's memory has to die with a child process. Revisit after #691.
 fn run_build_action_worker_process(target: &BuildGraphTarget, options: &BuildCommandOptions):
     let old_worker = with_getenv_str("WITH_BUILD_ACTION_WORKER")
     let old_force = with_getenv_str("WITH_BUILD_ACTION_FORCE")
@@ -2473,9 +2179,6 @@ fn run_build_action_worker_process(target: &BuildGraphTarget, options: &BuildCom
     let rc = with_exec_argv(build_target_worker_argv(target, options))
     let _restore_worker = with_setenv_str("WITH_BUILD_ACTION_WORKER", old_worker)
     let _restore_force = with_setenv_str("WITH_BUILD_ACTION_FORCE", old_force)
-    // The worker names its own failures, but a worker the kernel kills (the
-    // evaluator's heap past RAM: SIGKILL, 137) says nothing; the survey
-    // then listed the target as failed with no reason at all.
     if rc > 128 and rc < 160:
         with_eprint("error: build.with target '" ++ target.name ++ f"' worker was killed by signal {rc - 128}" ++ (if rc == 137: " (SIGKILL: out of memory?)" else: ""))
     else if rc != 0:
@@ -2491,18 +2194,6 @@ fn build_pool_parse_jobs(value: &str):
         out = out * 10 + (ch - 48)
     out
 
-// The next target to run, as an index into `remaining` (declaration
-// order), or -1 when none is ready. A target is ready when no dependency
-// is still pending in `remaining` or in flight in the pool (a dependency
-// that failed has finished: the survey skips its dependents when they
-// run). A poolable target — an allow_parallel Action or Test lane — is
-// picked first while the pool has a free lane, so the lanes fill before
-// the driver blocks on an in-process target; else the first ready serial
-// target.
-// `runner_gate` names the native runner's link-root prepare target while
-// it has not completed: no Action runs before it (#921: the runner is
-// ensured lazily at the first Action once the root is prepared; an Action
-// picked earlier falls back to the comptime evaluator).
 fn build_graph_pick_ready(graph: &BuildGraph, remaining: &List[i32], pool: &PoolState, width: i32, top_level: bool, runner_gate: &str, runner_upstream: &List[str], priority: &List[i64], slot_free: bool, longest: i64) -> i32:
     var first_serial: i32 = -1
     var best_lane: i32 = -1
@@ -2526,28 +2217,19 @@ fn build_graph_pick_ready(graph: &BuildGraph, remaining: &List[i32], pool: &Pool
             continue
         let poolable = build_graph_target_poolable(t, top_level)
         if poolable:
-            // The ready lane with the longest remaining path starts first
-            // (ties keep declaration order): a long target declared late
-            // no longer starts behind every short one and ends the run.
             if room and (slot_free or build_graph_on_critical_path(priority[remaining[k]], longest)) and (best_lane < 0 or priority[remaining[k]] > priority[remaining[best_lane]]): best_lane = k as i32
             continue
         if first_serial < 0: first_serial = k as i32
     if best_lane >= 0: best_lane else: first_serial
 
-// A lane on the critical path starts without a jobserver slot, so the chain
-// the battery's wall is made of never waits behind the flood of test lanes.
 fn build_graph_on_critical_path(own: i64, longest: i64): own * 10 >= longest * 9
 
-// What is left of running lane `pi`'s path in ms: its remaining path at
-// spawn less the time it has run.
 fn build_graph_lane_left(graph: &BuildGraph, pool: &PoolState, priority: &List[i64], pi: isize, now: i64) -> i64:
     let lane_ti = build_graph_find_target_index_by_name(graph, pool.names[pi])
     if lane_ti < 0: return 0
     let left = priority[lane_ti] - (now - pool.t0s[pi]) / 1000000
     if left < 0: 0 else: left
 
-// The longest remaining path among the targets not started and the lanes
-// still running.
 fn build_graph_longest_remaining(graph: &BuildGraph, remaining: &List[i32], pool: &PoolState, priority: &List[i64]):
     var longest: i64 = 0
     for remaining_item in remaining:
@@ -2559,11 +2241,6 @@ fn build_graph_longest_remaining(graph: &BuildGraph, remaining: &List[i32], pool
         if left > longest: longest = left
     longest
 
-// The running lanes on the critical path, one name per line: the jobserver's
-// `critical` file, read by a lane's own windows (par_run, the test runner),
-// which widen without slots while their lane is listed. A flat budget
-// starved the battery's long pole (2026-10-14: emit-c-smoke, one child at a
-// time behind 18 slot-holding lanes, 498 s).
 fn build_graph_critical_lanes(graph: &BuildGraph, pool: &PoolState, priority: &List[i64], longest: i64):
     var out = ""
     let now = with_clock_nanos()
@@ -2572,11 +2249,6 @@ fn build_graph_critical_lanes(graph: &BuildGraph, pool: &PoolState, priority: &L
         if build_graph_on_critical_path(build_graph_lane_left(graph, pool, priority, pi, now), longest): out = out ++ pool.names[pi] ++ "\n"
     out
 
-// Each target's remaining path in ms: its measured time plus the longest
-// remaining path among the targets that depend on it — what is left to run
-// once it starts, on a machine wide enough. Measured times come from the
-// battery's ledger (this tree's, else the machine's last battery in the
-// green store); a target never measured counts 0.
 fn build_graph_priorities(root: &str, graph: &BuildGraph):
     var ledger = with_fs_read_file(resolve_join(root, "out/.build-state/battery-times.tsv"))
     if ledger.len() == 0: ledger = with_fs_read_file(green_store_dir() ++ "/battery-times.tsv")
@@ -2597,7 +2269,6 @@ fn build_graph_priorities(root: &str, graph: &BuildGraph):
                     changed = true
     prio
 
-// A target's seconds in a ledger (`name<TAB>12.3s<TAB>…` lines) as ms, or 0.
 fn build_graph_ledger_ms(ledger: &str, name: &str) -> i64:
     let at = ("\n" ++ ledger).index_of("\n" ++ name ++ "\t")
     if at < 0: return 0
@@ -2610,18 +2281,11 @@ fn build_graph_ledger_ms(ledger: &str, name: &str) -> i64:
     let tenth = if dot < 0 or dot + 1 >= secs.len(): "0" else: secs.slice(dot + 1, dot + 2)
     build_pool_parse_jobs(whole) as i64 * 1000 + build_pool_parse_jobs(tenth) as i64 * 100
 
-// A target runs as a worker lane beside the others when the driver is the
-// top-level one and the target is a Test, RunCorpusTest or Action: each is
-// run by a `with build :name --no-deps` child, and the graph orders it.
-// Draining the lanes before every target not marked allow_parallel ran a
-// battery's targets one after another on an eighteen-core machine. The
-// evidence targets stay in the driver: they read the run's own failures.
 fn build_graph_target_poolable(t: &BuildGraphTarget, top_level: bool) -> bool:
     if not top_level: return false
     if t.name == "test-green" or t.name == "last-green" or t.name == "last-green-record": return false
     t.kind == 23 or t.kind == 2 or t.kind == 19
 
-// Every target `name` depends on, transitively, by name.
 fn build_graph_transitive_deps(graph: &BuildGraph, name: &str):
     let out: List[str] = []
     let frontier: List[str] = []
@@ -2638,37 +2302,21 @@ fn build_graph_transitive_deps(graph: &BuildGraph, name: &str):
                 frontier.push(dep.to_owned())
     out
 
-// Concurrency width for allow_parallel action workers (#680 stage B).
 fn build_pool_width() -> i32:
     let parsed = build_pool_parse_jobs(with_getenv_str("WITH_BUILD_JOBS"))
     if parsed > 0:
         if parsed > 32: return 32
         return parsed
-    // The pool is as wide as the machine, bounded by its memory (#2603: an
-    // 18-core container with 7.7 GiB ran 18 lanes and was killed): a lane
-    // divides its inner test window by the width (build_pool_spawn), so
-    // lanes multiply across cores rather than into oversubscription.
     build_graph_pool_width_for(build_graph_rt_cpu_cores(), build_graph_rt_memory_total())
 
-// Spawn an allow_parallel action target's worker without blocking; the env
-// dance mirrors run_build_test_worker_process (single-threaded driver, so
-// set-then-spawn-then-restore is race-free). Returns the child pid.
 fn build_pool_spawn(target: &BuildGraphTarget, options: &BuildCommandOptions, stdout_path: &str, stderr_path: &str, running: isize, background: bool):
     let old_worker = with_getenv_str("WITH_BUILD_ACTION_WORKER")
     let old_force = with_getenv_str("WITH_BUILD_ACTION_FORCE")
     let _set_worker = with_setenv_str("WITH_BUILD_ACTION_WORKER", target.name)
     let _set_force = with_setenv_str("WITH_BUILD_ACTION_FORCE", "1")
-    // #680: a pooled Test lane runs its own core-width sliding window; N
-    // lanes at full width oversubscribe multiplicatively (the plausible
-    // origin of #702's 20-34GB era). Divide the inner window by the pool
-    // width — Zig's max_rss admission, expressed as width. An explicit
-    // WITH_BUILD_TEST_JOBS from the user wins.
     let old_test_jobs = with_getenv_str("WITH_BUILD_TEST_JOBS")
     if target.kind == 2 and old_test_jobs.len() == 0:
         let cores = build_graph_rt_cpu_cores()
-        // The cores divided among the lanes running when this one starts
-        // (itself included): the first lanes of a phase take a wide window,
-        // and a lane started into a full pool takes the minimum.
         var inner = cores / (running + 1) as i32
         if inner < 2:
             inner = 2
@@ -2680,15 +2328,6 @@ fn build_pool_spawn(target: &BuildGraphTarget, options: &BuildCommandOptions, st
     let _restore_force = with_setenv_str("WITH_BUILD_ACTION_FORCE", old_force)
     pid
 
-// #921: pooled runner worker — same capture protocol as build_pool_spawn,
-// but the child is the compiled build runner, addressed by
-// WITH_BUILD_ACTION_NAME (std.build's driver seam) instead of the
-// evaluator worker env.
-// A lane off the critical path runs under `nice 10`, so the kernel gives
-// the lanes everything else waits on the CPU first. selfcheck, on the
-// critical path, ran 231 s beside the flood of test lanes that start with
-// it (45 s alone). The lane's children inherit the priority. "" where no
-// `nice` exists (Windows).
 fn build_pool_nice_prefix(background: bool) -> str:
     if not background or build_graph_rt_file_exists("/usr/bin/nice") == 0: return ""
     build_graph_argv_append(build_graph_argv_append(build_graph_argv_append("", "/usr/bin/nice"), "-n"), "10")
@@ -2704,15 +2343,8 @@ fn build_pool_spawn_runner(runner_path: &str, target: &BuildGraphTarget, effects
     let _re = with_setenv_str("WITH_BUILD_EFFECTS_OUT", old_effects)
     pid
 
-// Wait on the pool's oldest worker, replay its captured output, record its
-// wall time, and mark it completed on success.
 type PoolRetireResult { rc: i32, name: str, spent: i64, maxrss: i64, via_runner: i32, effects_path: str }
 
-// #921: pooled-worker bookkeeping. Deaths are stamped by a nonblocking reap
-// sweep the moment a child exits, not when FIFO retire order reaches it —
-// before this, a fast lane inherited the wall of any older sibling it
-// outlived (three lanes reporting an identical 88.9s), which misread the
-// pool's critical path. Output replay stays FIFO; only the clocks moved.
 type PoolState {
     names: List[str],
     pids: List[i32],
@@ -2727,7 +2359,6 @@ type PoolState {
     done_ats: List[i64],
     done_rsss: List[i64],
     retired: List[i32],
-    // The jobserver slot the lane started in, or -1; freed when it exits.
     slots: List[i32],
     oldest: i32,
 }
@@ -2735,11 +2366,6 @@ type PoolState {
 fn PoolState.new() -> Self:
     PoolState { names: [], pids: [], t0s: [], outs: [], errs: [], timeouts: [], via_runner: [], effects_paths: [], done: [], done_rcs: [], done_ats: [], done_rsss: [], retired: [], slots: [], oldest: 0 }
 
-// The lanes are the pool's children: they end with its scope. The graph loop
-// returns early on many paths (a refused target, an install whose source an
-// earlier failure never wrote); a lane still running then was orphaned and ran
-// on after the build reported (2026-10-29 battery: `with uat` and tools-tests
-// outlived `:battery` by minutes). Killing them here covers every such return.
 impl Drop for PoolState:
     move fn drop():
         for i in 0..names.len():
@@ -2753,7 +2379,6 @@ impl PoolState:
 
     fn live_len(): names.len() - oldest
 
-    // Children still running: spawned and not yet reaped by a sweep.
     fn running_len() -> isize:
         var n = 0
         for i in oldest..names.len():
@@ -2762,7 +2387,6 @@ impl PoolState:
 
     fn head_done(): has_live() and done[oldest] != 0
 
-    // Lane `i` has exited with `rc`: timestamp it and free its slot.
     mut fn finish(i: isize, rc: i32):
         done[i] = 1
         done_rcs[i] = rc
@@ -2772,13 +2396,6 @@ impl PoolState:
             build_graph_jobserver_release(with_getenv_str("WITH_BUILD_JOBSERVER"), slots[i])
             slots[i] = -1
 
-    // Admission counts running children, not unretired ones: a lane that
-    // finishes behind a slower, older sibling frees its slot at once instead
-    // of when FIFO retire order reaches it (2026-09-29 battery: behavior-tests
-    // held the head for 555 s while its finished siblings' slots sat idle).
-    // Blocks until fewer than `width` children run. A child waiting here is
-    // not being retired, so its budget runs from spawn: one past it is killed
-    // (with_exec_wait's timeout path) and reads as a timeout at retire.
     mut fn wait_for_slot(width: i32):
         sweep()
         while running_len() >= width:
@@ -2811,8 +2428,6 @@ impl PoolState:
         done_rsss.push(0)
         retired.push(0)
 
-    // One nonblocking pass over the live entries: reap and timestamp any
-    // child that has exited, in-order or not.
     mut fn sweep() -> Unit:
         for i in oldest..names.len():
             if done[i] != 0:
@@ -2823,20 +2438,12 @@ impl PoolState:
             finish(i, rc)
         return
 
-    // Block until the oldest worker is done (sweeping siblings while we
-    // wait), replay its captured output, and report its true wall/rss.
-    // Timeout semantics match the old blocking wait: the budget runs from
-    // retire, and expiry kills the child (with_exec_wait's timeout path).
-    // The first lane (in spawn order) that has finished and is not yet
-    // retired, or -1.
     mut fn next_done() -> isize:
         sweep()
         for i in oldest as isize..names.len():
             if retired[i] == 0 and done[i] != 0: return i
         -1
 
-    // Block until some lane finishes (enforcing each lane's budget as
-    // wait_for_slot does) and return it.
     mut fn wait_any_done() -> isize:
         while true:
             let d = next_done()
@@ -2850,7 +2457,6 @@ impl PoolState:
 
     mut fn retire_oldest() -> PoolRetireResult: retire_at(oldest)
 
-    // Retire lane `at`: wait for it, replay its output, report its wall.
     mut fn retire_at(at: isize) -> PoolRetireResult:
         let idx = at as i64
         sweep()
@@ -2875,10 +2481,6 @@ impl PoolState:
         let err_text = with_fs_read_file(errs[idx])
         if err_text.len() > 0:
             with_ewrite(err_text)
-        // A worker whose capture files are gone at retire ran an action that
-        // removed out/command/<target> (its scratch, once); whatever it
-        // printed is lost, and a failure would otherwise arrive with no
-        // message (the no-host-toolchain lane, 2026-10-18).
         if with_fs_file_exists(errs[idx]) == 0 or with_fs_file_exists(outs[idx]) == 0:
             with_eprint("error: build.with target '" ++ name ++ "' removed its own capture files under out/command/ while it ran; its output is lost (an action's scratch is a subdirectory of its capture directory, never the directory)")
         build_graph_time_eprint("[time] " ++ name ++ " " ++ build_graph_time_fmt(spent))
@@ -2888,24 +2490,12 @@ impl PoolState:
             with_eprint("error: build.with target '" ++ name ++ "' timed out")
             return PoolRetireResult { rc: 124, name: with_str_clone_ref(name), spent, maxrss: child_rss, via_runner: ran_via_runner, effects_path }
         if rc != 0:
-            // 97 from a runner worker is the evaluator-fallback signal the
-            // caller's finalize maps to a re-run, not a failure.
             if rc != 97 or ran_via_runner == 0:
                 with_eprint("error: build.with target '" ++ name ++ f"' failed with exit code {rc}")
             return PoolRetireResult { rc, name: with_str_clone_ref(name), spent, maxrss: child_rss, via_runner: ran_via_runner, effects_path }
         build_cache_forget_fingerprints()
         PoolRetireResult { rc: 0, name: with_str_clone_ref(name), spent, maxrss: child_rss, via_runner: ran_via_runner, effects_path }
 
-// #683: serial actions run IN-PROCESS — this driver already holds the
-// evaluated graph and sema; the former worker child recompiled build.with
-// (~0.85 s measured) just to reach the identical eval below. Pooled
-// targets still spawn (build_pool_spawn) because processes are what buy
-// their parallelism; this fn is also the pooled worker child's own
-// execution path (worker env set).
-// An action target's declared contract, checked before it runs by every
-// worker (the scheduler before a native-runner dispatch, the comptime path
-// here): a declared output, valid process arguments, every declared input
-// present, and the output's directory. 0, or the exit code of the failure.
 fn build_action_preflight(root: &str, target: &BuildGraphTarget) -> i32:
     if target.output.len() == 0:
         with_eprint("error: action target '" ++ target.name ++ "' requires a declared output")
@@ -2939,8 +2529,6 @@ unsafe fn run_build_action_from_build_w(root: &str, cfg: &ProjectConfig, target:
     if target.action_fn == 0:
         with_eprint("error: action target '" ++ target.name ++ "' is missing an evaluator action function")
         return build_action_run_result(1)
-    // The evaluator consumes its List params (write_scope frees them); the
-    // target still owns these buffers, so pass independent clones (#715 class).
     var result = comptime_eval_tool_action_result(sema_ptr, (*sema_ptr).ast, (*sema_ptr).pool, target.action_fn, cfg.package_name, cfg.package_version, root, target.name, bg_clone_str_list(target.inputs), target.output, bg_clone_str_list(target.extra_outputs), bg_clone_str_list(target.args), bg_clone_str_list(target.write_scopes), target.timeout_ms, target.cwd, bg_clone_str_list(target.env), target.network, (options.strict_effects) as i32)
     if result.runtime_exit_code != 0:
         if result.runtime_stderr.len() > 0:
@@ -2968,31 +2556,10 @@ unsafe fn run_build_action_from_build_w(root: &str, cfg: &ProjectConfig, target:
     build_action_run_result_with_effects(0, move result.effect_records)
 
 fn load_build_graph_from_build_w(root: &str, cfg: &ProjectConfig, options: &BuildCommandOptions) -> BuildGraphLoadResult:
-    // D19/#702: the evaluated graph is pure data; when the build sources,
-    // runner, with.toml, and graph-shaping options are unchanged, load the
-    // serialized graph (~0.2s) instead of re-evaluating build.with (~5s per
-    // invocation — including every worker spawn). Action workers are
-    // excluded: evaluating an action needs the live Sema only the real
-    // eval produces. Test-kind workers are admitted (#921 phase 0): pooled
-    // Test lanes spawn under the action-worker protocol but never evaluate
-    // an action closure — the child only needs the graph data, exactly like
-    // serial WITH_BUILD_TEST_WORKER children already run from this cache.
-    // Eval-time side effects (SDK materialization) persist
-    // on disk from the eval that wrote the cache; if their products are
-    // manually deleted, targets fail loudly on missing declared inputs —
-    // delete out/.build-state/build-graph.cache to force a re-eval.
     let graph_cache_key = build_cache_graph_key(root, options.target_kind, (options.strict_effects) as i32)
     let worker_name = with_getenv_str("WITH_BUILD_ACTION_WORKER")
     let cached = build_cache_graph_try_read(root, graph_cache_key)
     if cached.ok:
-        // A cached graph carries no Sema. The driver evaluates an action
-        // itself only when no runner can be spawned — a cold worktree before
-        // its bootstrap root exists — and then needs the live Sema the real
-        // eval produces: a placeholder refused every object action after
-        // `:deps` had written the cache ("capability type is not visible",
-        // #2493, every CI lane's first `build`). The cache is admitted only
-        // when the runner already exists, so an action never meets the
-        // placeholder; a worker admits it for the graph data alone.
         var cache_admitted = worker_name.len() == 0 and build_runner_built(root, options)
         if not cache_admitted:
             let wi = build_graph_find_target_index_by_name(cached, worker_name)
@@ -3014,10 +2581,6 @@ fn load_build_graph_from_build_w(root: &str, cfg: &ProjectConfig, options: &Buil
     if entry_sym == 0:
         graph.error_msg = "build.with evaluation entry was not typechecked"
         return BuildGraphLoadResult { graph, sema }
-    // When this process is a build target worker, the parent already ran
-    // build(ctx) with live ToolFs effects; re-running them here would repeat
-    // non-idempotent comptime filesystem mutations (e.g. extract_tar's symlink
-    // -> EEXIST). Re-evaluate only to rebuild the declarative graph.
     let suppress_side_effects = (build_action_worker_env_enabled() or build_test_worker_env_enabled()) as i32
     var eval_result = unsafe { comptime_eval_tool_build_result(&raw mut sema as *mut Sema, sema.ast, sema.pool, entry_sym, cfg.package_name, cfg.package_version, root, (options.strict_effects) as i32, suppress_side_effects) }
     if eval_result.error_msg.len() > 0:
@@ -3026,8 +2589,6 @@ fn load_build_graph_from_build_w(root: &str, cfg: &ProjectConfig, options: &Buil
         return BuildGraphLoadResult { graph, sema }
     var materialized = materialize_build_graph_from_comptime(sema, eval_result.value, move eval_result.extras)
     build_cache_record_build_effects(root, eval_result.effect_records)
-    // Keyed on the environment this evaluation just read (#1925), not the
-    // previous one's.
     build_cache_graph_write(root, build_cache_graph_key(root, options.target_kind, (options.strict_effects) as i32), materialized.graph)
     BuildGraphLoadResult { graph: move materialized.graph, sema: move materialized.sema }
 
@@ -3147,13 +2708,8 @@ fn build_options_for_graph_target(root: &str, base: &BuildCommandOptions, target
         options.output_kind = BuildOutputKind.Binary
     options
 
-// WITH_BUILD_NO_EARLY_CUTOFF=1 restores "a dependency ran, so rebuild": no
-// content comparison then spares a target whose dependency ran, neither the
-// cutoff below nor a build store entry (#1899).
 fn build_graph_early_cutoff_enabled() -> bool: with_getenv_str("WITH_BUILD_NO_EARLY_CUTOFF").len() == 0
 
-// Whether dependency `dep_name`, which ran in this invocation, left its
-// declared outputs byte-identical to what they were when it was dispatched.
 fn build_graph_dep_outputs_unchanged(root: &str, graph: &BuildGraph, dep_name: &str, names: &List[str], digests: &List[str]) -> bool:
     if not build_graph_early_cutoff_enabled(): return false
     var before = ""
@@ -3166,34 +2722,19 @@ fn build_graph_dep_outputs_unchanged(root: &str, graph: &BuildGraph, dep_name: &
     with_eprint("[cutoff] '" ++ dep_name ++ "' re-ran to identical outputs; its dependents stay fresh")
     true
 
-// out/gen holds this tree's generated compiler modules: the embedded stdlib,
-// runtime, bundles and clang resource, and the normalized main.with. A symlink
-// shares them with another tree, and a build there rewrites them under this
-// tree's compile. On 2026-10-02 a stage2 so built embedded a sibling
-// worktree's std/task.with and could not infer a type its own sources infer,
-// read for an afternoon as a self-miscompile. Generated sources are per
-// tree (D50): refuse the link, name it, say what to do instead.
 fn build_graph_refuse_shared_gen_dir(root: &str) -> i32:
     let link = build_graph_rt_readlink(root ++ "/out/gen")
     if link.len() == 0: return 0
     with_eprint("error: out/gen is a symlink to '" ++ link ++ "': generated sources are per tree, and a build in the tree it points at rewrites this tree's embedded stdlib under its compile; copy the directory instead (rm out/gen && cp -R <that tree>/out/gen out/gen)")
     1
 
-// The first dependency of `target` that failed or was skipped, or "".
 fn build_graph_first_broken_dep(target: &BuildGraphTarget, failed: &List[str]) -> str:
     for dep in target.deps:
         if failed.contains(dep): return dep
     ""
 
-// `with run` builds a target only to run it: the person asked for their
-// program's output, so the build's timing report stays out of it (a failed
-// build still prints its errors). `with build` and the compiler's own lanes
-// report times as before.
 var build_graph_quiet_times: bool = false
 
-// When this `with build` started: every [time] line ends with `@<elapsed>`,
-// so a log reads as a timeline (which lane ended when) and not only as a
-// list of durations; a lane's own lines count from the lane's start.
 var build_graph_time_origin: i64 = 0
 
 fn build_graph_time_eprint(line: &str):
@@ -3203,24 +2744,15 @@ fn build_graph_time_eprint(line: &str):
     else:
         with_eprint(line)
 
-// #2489: set when the build runner could not be compiled and the driver
-// evaluates the actions itself. An in-process target's peak is then the
-// driver's own growth (the comptime evaluator's), not the target's.
 var build_runner_fell_back: bool = false
 
-// `in_process`: `peak` is the driver's high-water delta around the target;
-// otherwise it is the child's own (wait4).
 fn build_graph_enforce_rss(root: &str, graph: &BuildGraph, name: &str, peak: i64, in_process: bool):
     let message = build_graph_rss_budget_error(graph, name, peak)
     if message.len() == 0: return 0
     if not build_graph_rss_budget_judged(in_process, build_runner_fell_back):
-        // Said, not judged: the failed runner compile is already an error
-        // line of this build.
         with_eprint("note: " ++ build_graph_rss_unjudged_note(name, peak))
         return 0
     with_eprint("error: " ++ message)
-    // Workers and synchronous dispatch may already have recorded outputs.
-    // A failed budget must not become a successful cache hit on the next run.
     if build_cache_invalidate_target(root, name) != 0:
         with_eprint("error: could not invalidate build cache for '" ++ name ++ "'")
     1
@@ -3230,9 +2762,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
     if graph.targets.len() == 0:
         with_eprint("error: build.with did not declare any targets")
         return 1
-    // --survey: keep going past test/action target failures, report the
-    // full matrix at the end. Evidence recorders (test-green/last-green)
-    // are skipped once anything has failed.
     let survey_failed: List[str] = []
     let force_action_worker_target = build_action_force_env_enabled()
     let output_rc = build_graph_validate_outputs(root, graph, options.output_path)
@@ -3246,13 +2775,8 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
         return generated_rc
     let completed_targets: List[str] = []
     let skipped_targets: List[str] = []
-    // Early cutoff: a target's output digest taken when it was dispatched, by
-    // name. A dependency that re-ran and produced the same bytes has not
-    // changed anything its dependents can see (Go's content ID).
     let cutoff_names: List[str] = []
     let cutoff_digests: List[str] = []
-    // Per-target wall time: only the top-level driver records/reports; worker
-    // re-entries (forced action / test workers) stay silent.
     let times_top_level = not force_action_worker_target and not build_test_worker_env_enabled()
     let run_t0 = with_clock_nanos()
     let timed_names: List[str] = []
@@ -3261,17 +2785,9 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
     var timing_name = ""
     var timing_rss0: i64 = 0
     var timing_t0: i64 = 0
-    // #680 stage B: allow_parallel action targets run as concurrent workers.
-    // Declaration order stays the program order — the pool only overlaps runs
-    // of consecutive marked targets; any other execution drains it first.
     let pool = PoolState.new()
     var pool_failed_rc: i32 = 0
     let pool_width = build_pool_width()
-    // The test-process budget every lane's runner shares (BuildGraphTests.with
-    // build_graph_jobserver_acquire): one slot per core unless the caller set
-    // WITH_BUILD_JOBSERVER_SLOTS, set up once by the outermost driver and
-    // inherited by its lanes. A driver a lane starts joins its budget: it
-    // never recreates the directory under the running lanes' slots.
     var owns_js = false
     if times_top_level and with_getenv_str("WITH_BUILD_JOBSERVER").len() == 0:
         let js_dir = resolve_join(root, "out/.build-state/jobserver")
@@ -3281,54 +2797,23 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
             owns_js = true
             if build_graph_test_parse_jobs(with_getenv_str("WITH_BUILD_JOBSERVER_SLOTS")) <= 0:
                 with_setenv_str("WITH_BUILD_JOBSERVER_SLOTS", f"{build_graph_rt_cpu_cores()}")
-    // The driver takes a slot for every lane it starts (one slot per core
-    // for lanes and the tests they add, 2026-10-14: a lane's own test ran
-    // outside the budget, so 18 lanes plus 18 extra tests ran at once and
-    // the critical compile of stage3 took 275 s against 71 s alone). It
-    // holds one slot ahead in `held_slot`.
     let js_dir = if times_top_level: with_getenv_str("WITH_BUILD_JOBSERVER") else: "" ++ ""
     let js_slots = build_graph_test_parse_jobs(with_getenv_str("WITH_BUILD_JOBSERVER_SLOTS"))
     let use_js = js_dir.len() > 0 and js_slots > 0
     var held_slot: i32 = -1
     var critical_written = ""
-    // #921: the native runner is ensured lazily at the first eligible
-    // Action target so non-action invocations never pay its compile.
     var runner_checked = false
     var runner_path = ""
     var runner_fallback: List[str] = []
-    // #1075/#1074/#1797/#1906: the runner links against a runtime root of
-    // this driver's generation (build_runner_link_root: the seed's
-    // out/bootstrap-lib, or out/lib under a tree compiler), named to the
-    // link explicitly. It is compiled once prepare-bootstrap-link-root has
-    // completed in this run (or is not in the graph: --no-deps, a project
-    // without one) AND such a root exists; the prepare's freshness alone
-    // said nothing about out/lib, which the stage chain re-creates after it
-    // (#1906), and existence of the files said nothing about which
-    // generation built them (#1797). A project with no runtime directory
-    // links the runner from the embedded runtime, as it always did. Until
-    // the root is ready, actions evaluate at comptime, as before, and the
-    // driver says so (build_runner_explain_no_root).
     let bootstrap_root_target = BUILD_RUNNER_ROOT_PREPARE
     var bootstrap_root_scheduled = false
     for bi in 0..graph.targets.len():
         if (&graph.targets[bi]).name == bootstrap_root_target: bootstrap_root_scheduled = true
-    // Readiness scheduling: the next target is the first in declaration
-    // order whose dependencies are finished and none in flight — a poolable
-    // one while the pool has a free lane, else a serial one, which runs
-    // in-process beside the lanes. Walking the list in order instead let
-    // every serial target drain the pool first, so a battery's eighty
-    // targets ran one after another on an eighteen-core machine (the gate:
-    // 713 s of target time in 719 s of wall).
     let remaining: List[i32] = []
     for ri in 0..graph.targets.len(): remaining.push(ri as i32)
-    // The targets upstream of the runner's prepare target run before it
-    // whatever their kind; every other Action waits for it.
     let runner_upstream = if bootstrap_root_scheduled: build_graph_transitive_deps(graph, bootstrap_root_target) else: List.new()
     let priority = build_graph_priorities(root, graph)
     while remaining.len() > 0:
-        // Every finished lane is retired before the next pick, so the
-        // targets that wait on it are ready now, not when FIFO order
-        // reaches it.
         var finished = pool.next_done()
         while finished >= 0:
             let done_lane = pool.retire_at(finished)
@@ -3352,7 +2837,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
         let runner_gate = if bootstrap_root_scheduled and not completed_targets.contains(bootstrap_root_target): bootstrap_root_target else: ""
         if use_js and held_slot < 0: held_slot = build_graph_jobserver_acquire(js_dir, js_slots)
         let longest = build_graph_longest_remaining(graph, remaining, pool, priority)
-        // Only the driver that made the jobserver names the critical lanes.
         if use_js and owns_js:
             let critical = build_graph_critical_lanes(graph, pool, priority, longest)
             if critical != critical_written:
@@ -3360,29 +2844,21 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 critical_written = critical
         let pick = build_graph_pick_ready(graph, remaining, pool, pool_width, times_top_level, runner_gate, runner_upstream, priority, not use_js or held_slot >= 0, longest)
         if pick < 0 and use_js and held_slot < 0 and build_graph_pick_ready(graph, remaining, pool, pool_width, times_top_level, runner_gate, runner_upstream, priority, true, longest) >= 0:
-            // A lane is ready and only a slot is missing: a test process
-            // anywhere frees one, or a lane finishes.
             while pool.next_done() < 0:
                 held_slot = build_graph_jobserver_acquire(js_dir, js_slots)
                 if held_slot >= 0: break
                 build_graph_rt_usleep(10000)
             continue
         if pick < 0:
-            // Nothing can start: the slot held ahead goes back, so the
-            // lanes' own tests can widen into it.
             build_graph_jobserver_release(js_dir, held_slot)
             held_slot = -1
             if not pool.has_live():
-                // #3024: in a survey the remaining targets usually wait on
-                // one that failed; that failure is the news, 400 lines up.
-                // A cycle is the verdict only when nothing failed.
                 if survey_failed.len() > 0:
                     let waiting = [graph.targets[ri].name for ri in remaining]
                     with_eprint(f"error: build.with: {survey_failed.len()} target(s) failed: {survey_failed.join(", ")}; {waiting.len()} target(s) that wait on them cannot start: {waiting.join(", ")}")
                 else:
                     with_eprint("error: build.with targets wait on one another: none of the remaining targets is ready (a dependency cycle)")
                 return 1
-            // Nothing is ready until a lane finishes: retire the first to.
             let first_done = pool.wait_any_done()
             let waited = pool.retire_at(first_done)
             let waited_rc = build_pool_finalize_retire(root, graph, options, waited)
@@ -3443,9 +2919,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 if completed_targets.contains(dep_name):
                     dep_rebuilt = true
                     break
-        // An in-flight dep IS a rebuilding dep. Groups only propagate that
-        // bit and execute nothing, so they pass through without draining —
-        // a Group between marked targets must not break the wave.
         if pool_dep_inflight:
             dep_rebuilt = true
         if target.kind != 9 and pool_dep_inflight:
@@ -3464,8 +2937,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                         pool_failed_rc = final_rc
             if pool_failed_rc != 0:
                 return pool_failed_rc
-        // With its dependencies finished, a non-Group target asks again: one
-        // that re-ran to byte-identical outputs did not rebuild anything.
         if target.kind != 9 and dep_rebuilt:
             dep_rebuilt = false
             for di in 0..target.deps.len():
@@ -3474,10 +2945,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 if build_graph_dep_outputs_unchanged(root, graph, dep_name, cutoff_names, cutoff_digests): continue
                 dep_rebuilt = true
                 break
-        // Survey keeps going past a failure, never through one: a target whose
-        // dependency failed or was itself skipped does not run (zlib-promote
-        // once overwrote lib/std/engines/zlib after zlib-test failed), and counts as a
-        // failure of the run.
         if survey:
             let broken_dep = build_graph_first_broken_dep(target, survey_failed)
             if broken_dep.len() > 0:
@@ -3495,23 +2962,14 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                     skipped_targets.push(with_str_clone_ref(target.name))
                     completed_targets.push(with_str_clone_ref(target.name))
                     continue
-            // #1899: another worktree may have built this very target from
-            // these very inputs; a restored target is a fresh one.
             else if not force_action_worker_target and (not dep_rebuilt or build_graph_early_cutoff_enabled()) and build_cache_store_restore(root, target):
                 skipped_targets.push(with_str_clone_ref(target.name))
                 completed_targets.push(with_str_clone_ref(target.name))
                 continue
-        // About to run: remember what its outputs are now, and what its
-        // inputs are (#1654: the record after the run must not describe an
-        // input the action never saw).
         cutoff_names.push(with_str_clone_ref(target.name))
         cutoff_digests.push(build_cache_cutoff_digest(root, target))
         if build_cache_is_cacheable(target.kind):
             build_cache_snapshot_inputs(root, target)
-        // An action's declared contract is checked before it runs, whichever
-        // worker runs it: the native runner paths below dispatched without it,
-        // so an action whose declared input was missing ran and succeeded,
-        // and only the comptime fallback reported it.
         if target.kind == 23 and not build_action_worker_env_enabled():
             let preflight_rc = build_action_preflight(root, target)
             if preflight_rc != 0:
@@ -3521,11 +2979,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 return preflight_rc
         if target.kind == 23 and not runner_checked and not build_action_worker_env_enabled() and not options.strict_effects:
             let prepare_done = not bootstrap_root_scheduled or completed_targets.contains(bootstrap_root_target)
-            // #1899: a runner already built for this key (here, or by any
-            // project into the machine-wide store) is a finished binary: it
-            // links nothing, so it needs no root and no prepare. A worktree
-            // whose targets the build store serves runs its few remaining
-            // actions natively instead of evaluating each at comptime.
             if build_runner_built(root, options) or build_runner_link_root(root).len() > 0 or (prepare_done and not build_runner_runtime_dirs_present(root)):
                 runner_checked = true
                 runner_path = build_runner_ensure(root, options)
@@ -3537,31 +2990,14 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                 let _e1 = with_setenv_str("WITH_BUILD_RUNNER_ROOT", root)
                 let _e2 = with_setenv_str("WITH_BUILD_RUNNER_PKG", cfg.package_name)
                 let _e3 = with_setenv_str("WITH_BUILD_RUNNER_PKG_VER", cfg.package_version)
-                // #921 C1: native Workspace.compile spawns `with
-                // __workspace-compile` children through this compiler.
                 let _e5 = with_setenv_str("WITH_BUILD_COMPILER", with_arg_at(0))
                 if with_getenv_str("WITH_TOOL_CAPABILITY_TOKEN").len() == 0:
                     let _e4 = with_setenv_str("WITH_TOOL_CAPABILITY_TOKEN", f"runner-{with_getpid()}-{with_clock_nanos()}")
-        // #680: Action AND Test lanes pool when flagged parallel-safe. A
-        // pooled Test child divides the inner sliding window by the pool
-        // width (see build_pool_spawn) so lanes multiply across cores, not
-        // into oversubscription.
-        // An Action lane without the runner is a `build :name --no-deps`
-        // child that evaluates build.with again: ~55 s under the seed around a
-        // 2 s compile, and a cold worktree has no runner until the seed's
-        // bootstrap runtime exists, so its eighteen bootstrap objects took
-        // 16 min of a 25 min battery (2026-10-14). Until the runner exists,
-        // an Action runs in the driver.
         let will_pool = build_graph_target_poolable(target, times_top_level) and (target.kind != 23 or runner_path.len() > 0)
-        // A serial target runs beside the lanes (its dependencies are
-        // finished, build_graph_pick_ready); a lane's failure stops a
-        // non-survey run before the next target starts.
         if not will_pool and not survey and pool_failed_rc != 0:
             return pool_failed_rc
         if will_pool:
             pool.wait_for_slot(pool_width)
-            // Retire, in order, every finished lane at the head: its output
-            // replays and a failure stops the run as soon as order allows.
             while pool.head_done():
                 var retire = pool.retire_oldest()
                 let retire_rc = build_pool_finalize_retire(root, graph, options, retire)
@@ -3610,8 +3046,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
             pool.push(with_str_clone_ref(target.name), pid, spawn_t0, worker_stdout, worker_stderr, if target.timeout_ms > 0: target.timeout_ms else: 1200000, (via_runner) as i32, effects_path, lane_slot)
             continue
         if times_top_level:
-            // #747: the timing label is retained across the iteration while
-            // target keeps its name — an owned copy, not a field move.
             timing_name = with_str_clone_ref(target.name)
             timing_t0 = with_clock_nanos()
             timing_rss0 = build_graph_rt_self_maxrss()
@@ -3626,12 +3060,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
             if survey and survey_failed.len() > 0 and (target.name == "test-green" or target.name == "last-green" or target.name == "last-green-record"):
                 with_eprint("survey: skipping evidence target '" ++ target.name ++ "' (earlier failures)")
                 continue
-            // Until the runner exists (a cold worktree: the seed's bootstrap
-            // runtime is what the first Actions build), an Action runs here,
-            // in the driver's own evaluation of build.with. The worker child it
-            // took before evaluated build.with again around a 2 s compile: 18 s
-            // under stage1, 55 s under the seed, eighteen times in a row
-            // (2026-10-14, 961 s of a cold battery's wall).
             if not build_action_worker_env_enabled() and (runner_path.len() > 0 or options.strict_effects):
                 var worker_rc: i32 = 0
                 if build_runner_target_eligible(target, options, runner_path, runner_fallback):
@@ -3639,9 +3067,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
                     let raw_rc = run_build_action_runner_process(runner_path, target, effects_path)
                     worker_rc = build_runner_postprocess(root, target, raw_rc, effects_path, options)
                     if worker_rc != 0 and raw_rc != 97:
-                        // The pooled retire prints this for pool workers; the
-                        // serial runner path matches so a crashing action
-                        // names its target on stderr in every worker mode.
                         with_eprint("error: build.with target '" ++ target.name ++ f"' failed with exit code {worker_rc}")
                 else:
                     worker_rc = run_build_action_worker_process(target, options)
@@ -3675,9 +3100,6 @@ unsafe fn run_build_graph(root: &str, cfg: &ProjectConfig, graph: &BuildGraph, a
             let test_compiler = build_graph_test_compiler(root, target)
             var survey_target_failed = false
             if test_compiler.len() > 0:
-                // The tests are children of this worker, not workers: a
-                // `with build` a test runs must not inherit "run every
-                // target even when fresh".
                 build_action_clear_worker_env_for_children()
                 build_test_clear_worker_env_for_children()
                 test_pool_prewarm_caches(root, target, test_compiler, test_files)
@@ -3905,9 +3327,6 @@ fn run_graph_target_command(target_name: &str):
     graph_options.selected_targets.push(with_str_clone_ref(target_name))
     run_build_command(build_options, graph_options)
 
-// Returns the INDEX, not a copy: returning the element bit-copied its
-// inputs/outputs/args vectors out of the caller's graph, and the copy's drop
-// freed buffers the graph still owned (#715 class). Callers borrow the element.
 fn build_graph_find_target_index_by_name(graph: &BuildGraph, target_name: &str) -> i32:
     for i in 0..graph.targets.len():
         if (&graph.targets[i]).name == target_name:
@@ -3994,50 +3413,17 @@ fn build_command_validate_target(options: &BuildCommandOptions, cfg: &ProjectCon
     if options.target_kind < 0:
         with_eprint("error: invalid with.toml: unsupported target.default '" ++ cfg.target_default ++ "'")
         return 1
-    // §18.5: a non-native target selection either has a real cross
-    // path (target_spec_cross_supported) or fails loudly; it never
-    // falls back to native output.
     if not build_graph_target_is_host(options.target_kind) and not target_spec_cross_supported(options.target_kind):
         with_eprint("error: cross-target build for '" ++ build_graph_target_name(options.target_kind) ++ "' is not implemented yet; host is " ++ build_graph_target_name(build_graph_host_target_kind()))
         return 1
     0
 
-// #2016: a target's declared environment (Target.with_env) holds for however
-// the target is built: an action's processes get it from their runner, and a
-// compile the driver runs in-process gets it here, set around the compile
-// with what was there put back after. Returns the NAME=old pairs to restore.
-// (The driver once dropped it for in-process compiles, so with-sha256's debug
-// map named the worktree its WITH_FILE_PREFIX_MAP was declared to hide.)
-
-// Always-on wall-clock report: every top-level `with build <target>` prints how
-// long it took, unconditionally (worker re-entries — WITH_BUILD_*_WORKER — stay
-// silent). The build measures itself; no external `time` wrapper is ever needed.
 fn build_report_wall(target_name: &str, t0: i64):
     if with_getenv_str("WITH_BUILD_ACTION_WORKER").len() > 0 or with_getenv_str("WITH_BUILD_TEST_WORKER").len() > 0:
         return
     let label = if target_name.len() > 0: ":" ++ target_name else: "(default)"
     with_eprint("[build] " ++ label ++ " wall " ++ build_graph_time_fmt(with_clock_nanos() - t0))
 
-// #702: the install fast path. `:install-user` after a green battery reduces
-// to: verify out/release/bin/with is the exact binary last-green blessed,
-// install it through the .Install kind's placement (temp + rename + run
-// `<dest> version`). Same guarantee require-last-green enforces, none of the
-// graph machinery. (`:update-seed` is gone: src/main is the seed pinned in
-// seed.lock and only `with build :seed` writes it — the battery is driven by
-// the pinned seed, as CI is.) Because the graph never runs here, everything
-// a reseed publishes is published by this path: the compiler and its dSYM.
-
-// #745/#757: during the battery the release candidate only ever runs as a
-// spawned pure-compiler child (workers, tests). It first evaluates build.with
-// as the ORCHESTRATOR — comptime evaluator, action graph, worker/runner
-// spawning — after it is already installed as the seed, with no gate in
-// between; and build.with + build/*.with + tools are never checked by the new
-// compiler at all. Two regressions shipped through green batteries that
-// way (the D27 element-view flip wedging emit_c.with; the clone-storm 64 GiB
-// evaluator blow-up). Before a candidate can become the seed, run it once
-// as the checker of the build system's own source and once as the
-// orchestrator of a forced action (a graph-cache miss by fingerprint, so
-// the full build.with evaluation runs), under a time and memory budget.
 fn reseed_gate_smoke(root: &str, compiler_path: &str) -> i32:
     let gate_dir = resolve_join(root, "out/command/reseed-gate")
     with_fs_mkdir_p(gate_dir)
@@ -4053,16 +3439,8 @@ fn reseed_gate_smoke(root: &str, compiler_path: &str) -> i32:
         with_ewrite(with_fs_read_file(check_err))
         with_eprint(f"error: reseed gate: candidate cannot check build.with (exit {check_rc}); the build system's own source must typecheck under the new compiler before it can be the seed (#745)")
         return 1
-    // Orchestrator smoke: a forced Action target run by the candidate. Its
-    // fingerprint differs from the seed's, so the graph cache misses and the
-    // candidate evaluates build.with in full, compiles its runner, and runs the
-    // action natively — the whole post-reseed path, exercised pre-reseed.
     let smoke_override = with_getenv_str("WITH_RESEED_SMOKE_TARGET")
     let smoke_target = if smoke_override.len() > 0: smoke_override else: "compiler-main-source"
-    // The graph cache is keyed by compiler fingerprint, so a never-installed
-    // candidate misses — unless it already orchestrated this repo once (a
-    // manual run, or the refusal demo). Drop the cache so the smoke always
-    // evaluates build.with through the candidate's comptime evaluator (#931).
     with_fs_remove_file(build_cache_graph_path(root))
     let old_force = with_getenv_str("WITH_BUILD_ACTION_FORCE")
     with_setenv_str("WITH_BUILD_ACTION_FORCE", "1")
@@ -4080,19 +3458,9 @@ fn reseed_gate_smoke(root: &str, compiler_path: &str) -> i32:
         with_ewrite(with_fs_read_file(smoke_err))
         with_eprint(f"error: reseed gate: candidate failed as build orchestrator on ':{smoke_target}' (exit {smoke_rc}); a regression confined to build.with evaluation or the action graph would detonate on the first post-reseed build (#757)")
         return 1
-    // #1182: re-baselined 1024M -> 2048M (Eric, 2026-09-18). The orchestrator
-    // compiles the native build runner in-process, ~1.25 GB and steady since
-    // at least 2026-09-12; the clone storm this guards against was 64 GiB.
     if smoke_rss / 1048576 > 2048:
         with_eprint(f"error: reseed gate: candidate as orchestrator peaked at {smoke_rss / 1048576}M (limit 2048M, #679 tripwire) — the clone-storm class (#757)")
         return 1
-    // The orchestrator survives a runner compile failure by falling back to
-    // comptime evaluation, so a candidate that cannot compile build.with
-    // natively still exits 0 here — and then dies as the seed on the first
-    // action the evaluator cannot run (`:seed` on `str.trim`, 2026-09-24:
-    // the D63 build passed its battery, was installed and published, and
-    // could not drive `:seed-driver`). The fallback is a warning for the
-    // driver; for the gate it is the failure it exists to catch.
     let smoke_err_text = with_fs_read_file(smoke_err)
     if smoke_err_text.contains("build runner compile failed"):
         with_ewrite(smoke_err_text)
@@ -4101,9 +3469,6 @@ fn reseed_gate_smoke(root: &str, compiler_path: &str) -> i32:
     with_write("[reseed-gate] candidate checks build.with, compiles the native build runner and orchestrates ':" ++ smoke_target ++ "' natively (" ++ build_graph_time_fmt(spent) ++ f", peak {smoke_rss / 1048576}M)\n")
     0
 
-// `with install-user` outside a project: the downloaded compiler puts
-// itself on ~/.local/bin, by the same placement as the build's install
-// (temp sibling, rename, `<dest> version` proving it starts).
 fn run_install_self() -> i32:
     let self_exe = with_self_exe()
     let data = with_fs_read_file(self_exe)
@@ -4149,14 +3514,6 @@ fn cli_fast_install_blessed(root: &str, target_name: &str) -> i32:
     let gate_rc = reseed_gate_smoke(root, compiler_path)
     if gate_rc != 0:
         return gate_rc
-    // The .Install kind's own placement, never a write into the existing
-    // file: truncating the installed, previously-executed binary in place
-    // kept its inode, and macOS SIGKILLed the next launch (2026-09-22, after
-    // this path had printed success). Temp sibling + rename + `<dest> version`
-    // proving the installed file starts and is this compiler.
-    // The home as every other store resolves it: $HOME, else %USERPROFILE%
-    // on Windows (#1884); with neither, the install stops here rather than
-    // writing /.local/bin/with.
     let home = build_graph_home_dir()
     if home.len() == 0:
         with_eprint("[" ++ target_name ++ "] error: HOME (or USERPROFILE on Windows) is unset or empty: no home for ~/.local/bin/with\n")
@@ -4167,16 +3524,6 @@ fn cli_fast_install_blessed(root: &str, target_name: &str) -> i32:
     with_write("[" ++ target_name ++ "] " ++ dest ++ " <- out/release/bin/with (" ++ verified_by ++ ")\n")
     cli_install_compiler_dsym(root, target_name, dest)
 
-// The installed compiler's debug info: lldb on ~/.local/bin/with gets source
-// lines, arguments and dotted breakpoints only from a dSYM beside it. The
-// release is stage2's image, stamped (build.with's stage2 target), and stamping
-// patches bytes but keeps the Mach-O UUID, so stage2's `with-stage2.dSYM` is
-// the release's. It installs as `with.dSYM` with its DWARF file named after
-// the binary, through a temp sibling and a rename. An old one is removed
-// first either way: a dSYM left from an earlier install describes a
-// different binary. (This read `out/release/bin/with.unstamped.dSYM`, which
-// no build has written since the release became stage2's image, so every
-// install went without one.)
 const RELEASE_DSYM: str = "out/stage/bin/with-stage2.dSYM"
 
 fn cli_install_compiler_dsym(root: &str, target_name: &str, dest: &str) -> i32:
@@ -4220,18 +3567,8 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
             if actual_options.output_kind != BuildOutputKind.Binary:
                 with_eprint("error: build.with tool-mode only supports binary builds")
                 return 1
-            // #702: installing a blessed artifact must not re-enter the build
-            // system — the battery already proved everything and last-green
-            // already recorded the verified sha. Verify against the manifest
-            // and copy; no graph evaluation.
             if graph_options.selected_target == "install-user" and graph_options.selected_targets.len() <= 1:
                 return cli_fast_install_blessed(root, graph_options.selected_target)
-            // The driver names itself (#2759): an action resolving "the
-            // seed/compiler" through WITH, then PATH, then src/main got a
-            // different compiler than the one invoked whenever PATH held
-            // one — on win10 a plain `src\main.exe build :dev` handed the
-            // bootstrap bridges to an old PATH with.exe. An explicit WITH
-            // still wins (the battery pins the seed that way).
             if with_getenv_str("WITH").len() == 0:
                 let self_exe = with_self_exe()
                 if self_exe.len() > 0:
@@ -4245,15 +3582,10 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
                 return 1
             if graph_options.selected_target == "effects" and graph_options.selected_targets.len() <= 1:
                 return build_cache_print_effects(root, graph, "")
-            // Every `:target` selector names a root (`build :a :b` builds
-            // both closures in one graph); none falls back to the default.
             let selected_names: List[str] = []
             for si in 0..graph_options.selected_targets.len():
                 selected_names.push(with_str_clone_ref(graph_options.selected_targets[si]))
             if selected_names.len() == 0 and graph.default_target.len() > 0:
-                // Clone: a bare field read on an assignment RHS moves the str
-                // out of graph (blank-on-move), and the filter below would
-                // copy an empty default_target (#782 class).
                 selected_names.push(with_str_clone_ref(graph.default_target))
             let selected_target_name = selected_names.join("+")
             let selected_graph = if graph_options.no_deps: build_graph_filter_single_targets(graph, selected_names) else: build_graph_filter_targets(graph, selected_names)
@@ -4272,10 +3604,6 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
             if graph_options.graph_only or graph_options.dry_run:
                 with_write(selected_graph.raw_text)
                 return 0
-            // The gate's fast source checks (`gate-fast`: the lexical census,
-            // doc-path-check, spec-inventory-check) run first and alone, so a
-            // red stops the gate before any compiler is built (Eric,
-            // 2026-11-10). The battery reaches the gate the same way.
             var wants_gate = false
             for name in selected_names:
                 if name in ["gate", "battery"]: wants_gate = true
@@ -4293,8 +3621,6 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
                         return fast_rc
             if not repo_lock_acquire(selected_target_name):
                 return 1
-            // #1835: what --no-deps skipped is what the target's full closure
-            // holds beyond itself; only a skipped root prepare is refused.
             let skipped_root_prepare = graph_options.no_deps and build_graph_find_target_index_by_name(build_graph_filter_targets(graph, selected_names), BUILD_RUNNER_ROOT_PREPARE) >= 0
             let build_rc = unsafe { run_build_graph(root, cfg, selected_graph, &raw mut load_result.sema as *mut Sema, actual_options, graph_options.survey, skipped_root_prepare) }
             repo_lock_release()
@@ -4314,10 +3640,6 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
         actual_options = build_command_apply_project_target_default(actual_options, cfg)
         if build_command_validate_target(actual_options, cfg) != 0:
             return 1
-        // #747 instance E: `var actual_source = actual_options.source_path`
-        // MOVES the field out (flip var-binding transfer), so this branch must
-        // give it back like the empty-source branch does — the compile below
-        // reads actual_options.source_path ("cannot open ''" otherwise).
         actual_options.source_path = actual_source
     if graph_options.no_deps:
         with_eprint("error: --no-deps is only supported for build.with action and test targets")
@@ -4434,22 +3756,8 @@ fn run_run_command(source_file: &str, selected_target_hint: &str, opt_level: i32
     comp.set_debug_info(debug_info)
     comp.set_release(cli_release_flag())
     comp.set_target_kind(cli_platform_target_kind)
-    // `with run --link-bundle <prefix> app.with` reads the bundle's interface
-    // and links its object, as `check` and `build` do. The option was
-    // dropped here and the program compiled from the package's source
-    // without a word. Only the driver's own arguments count: what follows
-    // the source is the program's.
     let run_driver_argc = cli_driver_argc(with_arg_count())
     comp.set_link_bundles(driver_link_bundle_args(run_driver_argc))
-    // The binary, its object and the object's nm report live in a directory
-    // of this invocation's own (#1374). Named by the source alone
-    // (out/<stem>, out/<stem>.o, out/<stem>.o.undef), two `with run`s of one
-    // program in one directory rewrote and deleted each other's files mid-link:
-    // a link that read the other's emptied report linked no runtime at all.
-    // The directory is scratch, so it is the system's: under out/ it was
-    // out/<the source's directory>, and an absolute source left that whole
-    // path behind, empty, in the caller's directory (`with run
-    // ~/tools/x.with` made ./out/Users/…/tools).
     let scratch = runtime_temp_dir()
     let run_dir = (if scratch.len() > 0: scratch else: link_stage_artifact_root()) ++ f"/with-run.{with_getpid()}.{with_clock_nanos()}"
     let bin_path = comp.build_binary_to_path(source_file, run_dir ++ "/" ++ link_stage_basename(link_stage_output_path_for_source(source_file)))
@@ -4458,7 +3766,6 @@ fn run_run_command(source_file: &str, selected_target_hint: &str, opt_level: i32
         with_eprint("error: run failed")
         return 1
     comp.print_warnings()
-    // Forward `with run prog.with a b` args to the program (space-joined argv).
     let run_rc = if target_spec_is_wasm():
         build_graph_rt_exec_argv(wasm_program_exec_argv(bin_path) ++ prog_args)
     else if prog_args == "":
@@ -4468,16 +3775,11 @@ fn run_run_command(source_file: &str, selected_target_hint: &str, opt_level: i32
     build_graph_rt_remove_tree(run_dir)
     run_rc
 
-// A wasm program runs through its emitted JS host under node (WITH_NODE
-// names the interpreter; default `node` from PATH): the NUL-terminated
-// argv prefix `node <prog>.js` that stands in for the native binary path.
 fn wasm_program_exec_argv(bin_path: &str):
     let node_env = build_graph_rt_getenv("WITH_NODE")
     let node: str = if node_env.len() > 0: node_env ++ "" else: "node"
     build_graph_argv_append(build_graph_argv_append("", node), wasm_host_js_path(bin_path))
 
-// `--target` for `run` and `test` (§18.5): the parser `build` uses, applied
-// to every Compilation those commands create. Kind 0 is the host.
 var cli_platform_target_kind: i32 = 0
 
 fn cli_apply_platform_target(argc: i32) -> i32:
@@ -4563,7 +3865,6 @@ fn dump_tokens(source_file: &str, deterministic: bool) -> i32:
             with_write(f"tok[{i}] tag={tag_text} span={start}..{end} lex=\"{escaped}\"\n")
         return 0
 
-    // Compatibility debug output, similar to stage0 `tokens` command.
     for i in 0..tokens.len():
         let tk = tokens.get_tag(i)
         let start = tokens.get_start(i)
@@ -4584,17 +3885,11 @@ fn dump_resolved_artifact(source_file: &str, no_std: bool, alloc_mode: bool, run
     with_write(resolved_text)
     0
 
-// A check-tier Compilation for the `check` dump/trace artifacts. D39
-// `--link-bundle` prefixes apply to every command that compiles, so a dump
-// of a consumer sees the bundle's interface exactly as a build does.
 fn cli_check_compilation(no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32):
     let comp = Compilation.init()
     comp.configure(0, no_std, alloc_mode, runtime_available)
     comp.set_prelude_mode(prelude_mode)
     comp.set_link_bundles(driver_link_bundle_args(with_arg_count()))
-    // D38: a dump or trace of a bundle corpus reads the corpus's source,
-    // as `check` does; without this every `--dump-*`/`--trace-*` resolved
-    // the corpus to the embedded interface and dumped no corpus body.
     comp.set_bundle_fingerprint(driver_bundle_corpus_arg(with_arg_count()), "")
     comp
 
@@ -4668,8 +3963,6 @@ fn dump_drop_plan_artifact(source_file: &str, no_std: bool, alloc_mode: bool, ru
     with_write(text)
     0
 
-// CLAUDE.md ceremony census: the typed ceremony sites of one compilation,
-// one `pattern<TAB>path<TAB>line` per site (tools/ceremony_census.with totals them).
 fn ceremony_census_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32):
     let comp = cli_check_compilation(no_std, alloc_mode, runtime_available, prelude_mode)
     with_write(comp.ceremony_census_file(source_file))
@@ -4703,7 +3996,6 @@ fn dump_place_map_artifact(source_file: &str, no_std: bool, alloc_mode: bool, ru
     0
 
 fn trace_cleanup_edge_artifact(source_file: &str, spec: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
-    // #760: an invalid spec is a hard error, not marker text with rc=0.
     if mir_cleanup_edge_spec_ok(spec) == false:
         with_eprint("error: invalid --trace-cleanup-edge spec '" ++ spec ++ "'; expected fn:bbFROM->bbTO")
         return 1
@@ -4739,30 +4031,27 @@ fn escape_dump_lexeme(text: &str):
     for i in 0..text.len():
         let ch = text[i]
         var esc = ""
-        if ch == 92:  // '\'
+        if ch == 92:
             esc = "\\\\"
-        else if ch == 34:  // '"'
+        else if ch == 34:
             esc = "\\\""
-        else if ch == 10:  // '\n'
+        else if ch == 10:
             esc = "\\n"
-        else if ch == 13:  // '\r'
+        else if ch == 13:
             esc = "\\r"
-        else if ch == 9:  // '\t'
+        else if ch == 9:
             esc = "\\t"
         else:
             continue
-        // Flush the non-special run before this escape.
         if i > run_start:
             out.push_str(text.slice(run_start, i))
         out.push_str(esc)
         run_start = i + 1
-    // Flush any remaining non-special run.
     if run_start < text.len():
         out.push_str(text.slice(run_start, text.len()))
     out.to_str()
 
 fn dump_tag_name(tag: i32, lexeme: &str) -> str:
-    // Keep deterministic dump names identical to Stage0 for brace delimiters.
     if tag == TokenKind.TK_L_BRACE:
         return "'" ++ lexeme ++ "'"
     if tag == TokenKind.TK_R_BRACE:
@@ -4793,7 +4082,6 @@ fn discover_test_functions(text: &str) -> TestDiscovery:
         if fn_name.starts_with("test_"):
             test_names.push(with_str_clone_ref(fn_name))
         else:
-            // Check @[test] attribute via fn metadata flags
             let meta = pool.find_fn_meta(decl)
             if meta >= 0 and (pool.fn_meta_flags(meta) % 8192) / 4096 == 1:
                 test_names.push(with_str_clone_ref(fn_name))
@@ -4921,10 +4209,6 @@ fn test_arch_is_aarch64(arch: &str) -> bool:
 fn test_arch_is_x86_64(arch: &str) -> bool:
     arch == "x86_64" or arch == "amd64" or arch == "x64"
 
-// #795: value-keyed platform gates (`skip-on:` / `only-on:`). A gate value
-// is an OS (windows, linux, darwin), an ISA (aarch64, x86_64), or an
-// os-arch pair (windows-aarch64). Unknown values are directive errors —
-// a mistyped gate must fail loudly, never silently run everywhere.
 fn test_gate_value_is_os(value: &str) -> bool:
     value == "windows" or value == "linux" or value == "darwin"
 
@@ -4938,7 +4222,6 @@ fn test_gate_os_matches(value: &str):
 fn test_gate_value_is_arch(value: &str) -> bool:
     test_arch_is_aarch64(value) or test_arch_is_x86_64(value)
 
-// 1 = host matches, 0 = host does not match, -1 = invalid value.
 fn test_gate_matches(value: &str) -> i32:
     if test_gate_value_is_os(value):
         return (test_gate_os_matches(value)) as i32
@@ -4960,8 +4243,6 @@ fn test_gate_matches(value: &str) -> i32:
     -1
 
 fn test_arch_matches(required: &str, host: &str) -> bool:
-    // Canonicalize the ISA spellings a directive may use so a
-    // `requires-arch: aarch64` gate also matches an "arm64" host.
     if test_arch_is_aarch64(required): return test_arch_is_aarch64(host)
     if test_arch_is_x86_64(required): return test_arch_is_x86_64(host)
     required == host
@@ -4984,7 +4265,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
     let expect_error_prefix = "//! expect-error: "
     let expect_build_fail_prefix = "//! expect-build-fail: "
     let expect_build_stderr_prefix = "//! expect-build-stderr: "
-    // What a successful build must not say: a warning that is gone (#2261).
     let expect_build_stderr_not_prefix = "//! expect-build-stderr-not: "
     let args_prefix = "//! args: "
     let env_prefix = "//! env: "
@@ -5008,7 +4288,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
             if line.starts_with(expect_stdout_prefix):
                 result.expect_stdout.push(line.slice(expect_stdout_prefix.len(), line.len()))
             else if line == "//! expect-stdout:":
-                // An empty line whose trailing space an editor trimmed.
                 result.expect_stdout.push("")
             else if line.starts_with(expect_stdout_contains_prefix):
                 let fragment = line.slice(expect_stdout_contains_prefix.len(), line.len())
@@ -5046,9 +4325,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
                 result.skip_reason = line.slice(skip_prefix.len(), line.len())
                 return result
             else if line.starts_with(skip_on_prefix):
-                // #795: `skip-on: <os|arch|os-arch> <reason>` — skip on
-                // matching hosts; the reason binds the gate to an issue
-                // (D23 discipline). Repeatable for multiple platforms.
                 let rest = line.slice(skip_on_prefix.len(), line.len())
                 var gate_sp: i64 = -1
                 var gsi: i64 = 0
@@ -5071,9 +4347,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
                     result.skip_reason = gate_reason
                     return result
             else if line.starts_with(only_on_prefix):
-                // #795: `only-on: <os|arch|os-arch>` — the test's nature is
-                // platform-specific (e.g. inline asm hardcoding one ISA's
-                // registers); runs only on matching hosts.
                 let only_value = line.slice(only_on_prefix.len(), line.len())
                 let only_m = test_gate_matches(only_value)
                 if only_m < 0:
@@ -5099,7 +4372,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
                     return result
                 result.evaluator_exclusion = reason
             else if line.starts_with("//! expect-debug-alloc: ") or line.starts_with("//! debug-alloc-filter: "):
-                // tools/debug_drop.with's directives (the debug-alloc lane).
                 {}
             else if line.starts_with("//!"):
                 if unknown_line.len() == 0:
@@ -5110,9 +4382,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
                 if header_error.len() > 0:
                     result.directive_error = header_error
                     return result
-                // #1529: the first line that is not `//!` ends the header. A
-                // directive below it was never read, and its fixture passed
-                // on expectations nobody checked; name it instead.
                 result.directive_error = test_orphan_directive_error(text, i + 1, nr_of_offset(text, i) + 1)
                 return result
             start = i + 1
@@ -5121,13 +4390,6 @@ fn parse_test_directives_for_target(target: &str, inventory: bool = false) -> Te
     result.directive_error = header_error
     result
 
-// #1855: a `//!` header line the runner does not read is an expectation
-// nothing checks (`//! expect-stdout-not:`, `//! expect-run-output:`, a
-// `//! 65` that lost its `expect-stdout:`), and its fixture passed on it.
-// A header that holds a directive holds only directives; a lone `//!` doc
-// line is left alone unless it reads as an `expect` directive. The exact
-// lines and the fragments are two answers to one question; a header gives
-// one.
 fn test_header_error(unknown_line: &str, line_no: i32, directives: &TestDirectives) -> str:
     if unknown_line.len() > 0 and (unknown_line.starts_with("//! expect") or test_directives_present(directives)):
         return f"`{unknown_line}` on line {line_no} is not a directive the test runner reads, so nothing checks it; a test's `//!` header holds only directives"
@@ -5152,8 +4414,6 @@ fn test_directive_line_is_known(line: &str) -> bool:
         if line.starts_with(p): return true
     line == "//! skip" or line == "//! check-only" or line == "//! expect-stdout:"
 
-// The first directive the header parser would honor that sits after the
-// header ends (`from`, on line `line_no`), as a directive error; "" if none.
 fn test_orphan_directive_error(text: &str, from: i32, line_no: i32) -> str:
     var start = from
     var n = line_no
@@ -5208,13 +4468,6 @@ fn run_test_compiler_command(target: &str, command_name: &str, directives: &Test
         argv = build_graph_argv_append(argv, capture_dir ++ "/out")
     argv = test_append_extra_args(argv, directives.extra_args)
     argv = build_graph_argv_append(argv, target)
-    // The same hang guard the build graph gives a whole test file (#2362): a
-    // lower one here is not a guard, it is a second, invisible verdict. A
-    // `--dump-typed` of the compiler's Frontend (700k lines) runs 19s idle on
-    // a 2-core box and 47s with three siblings beside it; on a slow CI runner
-    // with four workers it crossed a 60s limit and reported as a plain check
-    // failure (#1086, windows x86_64), and a 300 s ceiling the same way on a
-    // 4-core arm64 runner (#2902).
     let rc = with_exec_argv_capture(argv, stdout_path, stderr_path, TEST_HANG_GUARD_MS)
     let out_text = with_fs_read_file(stdout_path)
     let err_text = with_fs_read_file(stderr_path)
@@ -5229,14 +4482,10 @@ fn run_test_compiler_command(target: &str, command_name: &str, directives: &Test
 fn test_output_contains_expected(actual: &str, expected: &str) -> bool:
     expected.len() == 0 or actual.contains(expected)
 
-// 124 is the capture's own verdict (the child was killed at the ceiling),
-// not the compiler's; name it so a slow run never reads as a compile error.
 fn test_check_failure_message(rc: i32) -> str:
     if rc == 124: return f"check was still running after {TEST_HANG_GUARD_MS / 60000} minutes, so the hang guard stopped it"
     f"check failed with exit code {rc}"
 
-// The child's own words follow the verdict: "check failed with exit code 1"
-// alone hid the diagnostic (or panic) behind it.
 fn emit_test_child_stderr(stderr: &str):
     var text = with_str_clone_ref(stderr)
     if text.len() == 0:
@@ -5251,7 +4500,6 @@ fn emit_test_child_stderr(stderr: &str):
         with_eprint(" | " ++ lines[i])
 
 fn run_test_directive_command(target: &str, directives: &TestDirectives, quiet: bool) -> i32:
-    // #795: malformed platform gates fail loudly on every host.
     if directives.directive_error.len() > 0:
         emit_test_stage_error(directives.directive_error, target, "directives", "")
         return 1
@@ -5354,12 +4602,9 @@ fn test_effective_opt_level(default_opt: i32, args: &str) -> i32:
     if test_extra_arg_present(args, "-O3"): return 3
     default_opt
 
-// #1048: the flags a fixture's `//! args:` may give a test that runs
-// in-process (no check or build directive): the ones this path applies.
 fn test_run_path_applies(token: &str) -> bool:
     token == "-O0" or token == "-O1" or token == "-O2" or token == "-O3" or token == "--no-std" or token == "--freestanding" or token == "--no-runtime" or token == "--alloc" or token == "--no-prelude" or token == "--prelude=none" or token == "--prelude=core" or token == "--prelude=alloc" or token == "--prelude=full" or token.starts_with("--overflow=")
 
-// The `--overflow=<mode>` a fixture names, -1 for none.
 fn test_effective_overflow_mode(args: &str) -> i32:
     for token in args.split(" "):
         if token.starts_with("--overflow="): return overflow_mode_parse(token.slice(11, token.len()))
@@ -5423,10 +4668,6 @@ fn test_capture_suffix(test_name: &str) -> str:
         return "." ++ test_name
     ".run"
 
-// This compiler's path as a child process can run it: with_self_exe is
-// the one owner of that answer (a bare name a child in another
-// directory cannot resolve stayed bare here, and on Windows the child
-// then could not name itself either — #2759's test on win10).
 fn test_running_compiler_path() -> str:
     let self_exe = with_self_exe()
     if self_exe.len() > 0:
@@ -5449,15 +4690,8 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
         let _set_filter = build_graph_rt_setenv("WITH_TEST_FILTER", test_name)
     if quiet or controlled:
         let _set_short = build_graph_rt_setenv("WITH_TEST_SHORT", if quiet: "1" else: "")
-    // A test that drives a compiler (test/behavior/lib/pre_d_build_runner.with)
-    // drives the one under test: this one. Before, it guessed a binary under
-    // out/ and, in a tree that had built only stage1, ran a path that did not
-    // exist (exit 127).
     let old_compiler = build_graph_rt_getenv("WITH_TEST_COMPILER") ++ ""
     let _set_compiler = build_graph_rt_setenv("WITH_TEST_COMPILER", test_running_compiler_path())
-    // A test binary is never a build worker, whoever launched `with test`: a
-    // lane driven by an older compiler (the pinned seed) still hands its
-    // worker switches down, and a `with build` the test runs would obey them.
     build_action_clear_worker_env_for_children()
     build_test_clear_worker_env_for_children()
     var argv = ""
@@ -5479,8 +4713,6 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
         let _restore_short = build_graph_rt_setenv("WITH_TEST_SHORT", old_short)
     let _restore_compiler = build_graph_rt_setenv("WITH_TEST_COMPILER", old_compiler)
     let out_text = with_fs_read_file(out_path)
-    // 124 is the capture's verdict that it stopped the binary: say so, not
-    // an exit code the test never returned.
     let err_text = with_fs_read_file(err_path) ++ (if rc == 124: f"error: the test was still running after {TEST_HANG_GUARD_MS / 60000} minutes, so the hang guard stopped it\n" else: "")
     let _cleanup_stdout = build_graph_rt_remove_file(out_path)
     let _cleanup_stderr = build_graph_rt_remove_file(err_path)
@@ -5499,8 +4731,6 @@ fn test_validate_output(stream_name: &str, actual: &str, expected_values: &List[
             return false
     true
 
-// The lines of a captured stream: `\n` ends a line, a `\r` before it is the
-// platform's, and a last line without `\n` still counts.
 fn test_output_lines(text: &str) -> List[str]:
     let lines: List[str] = []
     let n = text.len()
@@ -5525,7 +4755,6 @@ fn test_line_containing(lines: &List[str], fragment: &str) -> str:
         if line.contains(fragment): return line
     ""
 
-// The number of leading lines the two agree on.
 fn test_lines_agree(expected: &List[str], actual: &List[str]) -> isize:
     var k = 0
     while k < expected.len() and k < actual.len() and expected[k] == actual[k]: k = k + 1
@@ -5537,11 +4766,6 @@ fn test_lines_in_order(expected: &List[str], actual: &List[str]) -> bool:
         if k < expected.len() and actual_item == expected[k]: k = k + 1
     k == expected.len()
 
-// Why the printed lines are not the expected ones, from the class a
-// substring match also caught to the ones it hid (#1855): a line printed
-// nowhere, a line printed only inside a longer one (`drop 1` in `drop 10`),
-// a line printed more or fewer times than listed (a double drop), the lines
-// out of order, and lines the expectations do not list.
 fn test_stdout_mismatch(expected: &List[str], actual: &List[str], stdout: &str) -> str:
     for expected_item in expected:
         if not stdout.contains(expected_item): return "missing expected output: " ++ expected_item
@@ -5558,7 +4782,6 @@ fn test_stdout_mismatch(expected: &List[str], actual: &List[str], stdout: &str) 
 fn stdout_line_at(lines: &List[str], k: isize):
     if k < lines.len(): "`" ++ lines[k] ++ "`" else: "no more lines"
 
-// A window of `lines` from just before line `k`, numbered from 1.
 fn test_eprint_lines(label: &str, lines: &List[str], k: isize):
     let total = lines.len()
     with_eprint(f" = {label} ({total} lines):")
@@ -5570,8 +4793,6 @@ fn test_eprint_lines(label: &str, lines: &List[str], k: isize):
     for i in from..to: with_eprint(f" | {i + 1}: " ++ lines[i])
     if to < total: with_eprint(f" | ... {total - to} more")
 
-// `//! expect-stdout:` lines are the program's stdout: every line, in order,
-// and nothing else (#1855).
 fn test_validate_stdout_lines(stdout: &str, expected: &List[str], target: &str, test_name: &str) -> bool:
     let actual = test_output_lines(stdout)
     let k = test_lines_agree(expected, actual)
@@ -5623,8 +4844,6 @@ fn test_agreement_worker(target: &str, selected: &str, quiet: bool, bin_path: &s
     argv = build_graph_argv_append(argv, target)
     if with_fs_write_file(dir ++ "/stdin", "") != 0:
         return TestRunResult { rc: -1, stdout: "", stderr: "failed to create agreement stdin" }
-    // Only the runner that built the executable authorizes the paired launch.
-    // --test-argv0 alone is data and cannot authorize executing that path.
     let pair = orc and (with_sysinfo_os() != "Windows" or with_fs_file_exists(bin_path ++ ".native.dll") != 0)
     let previous = with_getenv_str("WITH_TEST_ORC_NATIVE")
     if pair: runtime_setenv("WITH_TEST_ORC_NATIVE", test_program_argv0(bin_path, with_sysinfo_os()))
@@ -5690,8 +4909,6 @@ fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, 
         return true
     test_agreement_failure(difference, native, target, selected, directives, f"{engine} {kind} status={rc} stdout=[{observed.stdout}] stderr=[{observed.stderr}]")
 
-// The supervisor records the native process independently. Its byte counts
-// frame arbitrary output, including a string resembling a worker header.
 fn test_paired_agreement(worker: &TestRunResult, target: &str, selected: &str, directives: &TestDirectives) -> bool:
     let line = worker.stdout.find("\n")
     if worker.rc == 0 and line > 0:
@@ -5728,26 +4945,17 @@ fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet:
     let result = run_test_process(bin_path, test_name, quiet)
     if validate_test_run(result, directives, target, test_name):
         return 0
-    // Quiet spares the log a passing test's output. A failing test's output
-    // is the diagnosis (its panic line names the assertion).
     if quiet:
         if result.stdout.len() > 0: with_write(result.stdout)
         if result.stderr.len() > 0: with_ewrite(result.stderr)
     1
 
-// `//! known-issue: #NNN` (BDFL ruling 2026-07-26, Rust compiletest
-// known-bug model): the fixture documents an open bug and MUST stay red.
-// Both directions are enforced — a red is tolerated (loudly), and a green
-// fails the file until the directive is removed with the issue's fix.
 fn run_test_file_with_build_settings(target: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool, verbose: bool, quiet: bool, keep_binary: bool, filter: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], link_search_paths: &List[str], link_rpaths: &List[str]) -> i32:
     if cli_has_flag(with_arg_count(), "--object-pairs"):
         let dir = test_binary_absolute_path(test_capture_dir(target, "objects"))
         let ok = test_object_pairs(test_binary_absolute_path(target), test_running_compiler_path(), dir, target_spec_os() ++ "-" ++ target_spec_arch(), TEST_HANG_GUARD_MS)
         return (not ok) as i32
     var directives = parse_test_directives_for_target(target)
-    // These are directive verdicts, not outcomes of executing a known bug.
-    // A skip is neither an unexpected pass nor an expected failure; malformed
-    // directives must fail even when the fixture names a known issue.
     if directives.skip or directives.directive_error.len() > 0:
         return run_test_directive_command(target, directives, quiet)
     let known_issue = move directives.known_issue
@@ -5763,8 +4971,6 @@ fn run_test_file_with_build_settings(target: &str, opt_level: i32, no_std: bool,
     0
 
 fn run_test_file_with_build_settings_inner(target: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool, verbose: bool, quiet: bool, keep_binary: bool, filter: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], link_search_paths: &List[str], link_rpaths: &List[str]) -> i32:
-    // `//! env:` pairs apply to the compile (in-process) and the run
-    // (inherited), and restore after so one test cannot poison the next.
     let env_directives = parse_test_directives_for_target(target)
     if env_directives.env_pairs.len() == 0:
         return run_test_file_env_applied(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
@@ -5786,11 +4992,6 @@ fn run_test_file_with_build_settings_inner(target: &str, opt_level: i32, no_std:
             with_setenv_str(pair.slice(0, eq), saved[ei])
     env_rc
 
-// #2011: `with test --validate-all` first checks a test that is meant to
-// compile with every MIR validator (`check --validate-all`), so a battery
-// lane sees invalid ownership MIR that runs green: a drop of a moved place,
-// a read of a released handle. A test that expects a check or build failure,
-// or is skipped here, is not judged.
 fn test_flag_configures_compilation(token: &str) -> bool:
     if token == "-h" or token == "--help" or token == "--debug-alloc" or token == "--trace-alloc":
         return false
@@ -5800,10 +5001,6 @@ fn run_test_validate_all(target: &str, directives: &TestDirectives) -> i32:
     if directives.skip or directives.expect_check_fail.len() > 0 or directives.expect_build_fail.len() > 0:
         return 0
     let vd = parse_test_directives_for_target(target)
-    // Only the fixture's flags that configure how it compiles (prelude tier,
-    // std, runtime, overflow, optimization) apply; a dump or trace request
-    // would print in place of the verdict, and its value would be read as a
-    // file.
     var kept = ""
     for token in vd.extra_args.split(" "):
         if test_flag_configures_compilation(token):
@@ -5818,8 +5015,6 @@ fn run_test_validate_all(target: &str, directives: &TestDirectives) -> i32:
 
 fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool, verbose: bool, quiet: bool, keep_binary: bool, filter: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], link_search_paths: &List[str], link_rpaths: &List[str]) -> i32:
     let directives = parse_test_directives_for_target(target)
-    // `--validate-only` judges the MIR and runs nothing: a lane over every
-    // test costs one check each, not a second run of the suite.
     let validate_only = cli_has_flag(with_arg_count(), "--validate-only")
     if (validate_only or cli_has_flag(with_arg_count(), "--validate-all")) and run_test_validate_all(target, directives) != 0:
         print_test_summary(target, 0, 1, quiet)
@@ -5835,8 +5030,6 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
             else:
                 print_test_summary(target, 0, 1, quiet)
         return directive_rc
-    // #1048: this path compiles in-process; a header arg it does not apply
-    // left the fixture passing without testing what it names.
     for token in directives.extra_args.split(" "):
         let flag = token.trim()
         if flag.len() > 0 and not test_run_path_applies(flag):
@@ -5856,8 +5049,6 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
     comp.set_debug_info(debug_info)
     comp.set_release(cli_release_flag())
     comp.set_target_kind(cli_platform_target_kind)
-    // `with test --link-bundle <prefix>`: a test of a tree's own modules
-    // links the tree's bundle (#3351), as `build` and `check` read the flag.
     comp.set_link_bundles(driver_link_bundle_args(with_arg_count()))
     let synthetic_source = maybe_synthesize_test_source(target)
     comp.set_link_paths(link_search_paths, link_rpaths)
@@ -6004,9 +5195,6 @@ fn test_command_collect_targets(argc: i32) -> List[str]:
 fn test_is_compiler_contract(d: &TestDirectives) -> bool:
     d.check_only or d.expect_check_fail.len() > 0 or d.expect_check_stdout.len() > 0 or d.expect_check_stdout_not.len() > 0 or d.expect_build_fail.len() > 0 or d.expect_build_stderr.len() > 0 or d.expect_build_stderr_not.len() > 0
 
-// One portable review inventory. The path and selector identify the run,
-// and the platform predicates identify exactly which targets it covers.
-// A rename, changed gate or new exclusion cannot borrow another case's pass.
 fn test_inventory_keys(path: &str, d: &TestDirectives) -> List[str]:
     let text = with_fs_read_file(path)
     var gates = ""
@@ -6141,16 +5329,9 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     if rc == 0: test_report_selector_manifest(manifest)
     rc
 
-// The two lanes independently select their cases. Commit the identities,
-// platform predicates and capability partition only after the pool has
-// checked each child's ordered verdicts (or its keyed cache entry).
 fn test_report_selector_manifest(manifest: &List[str]):
     with_eprint("agreement selectors sha256=" ++ build_cache_sha256_text(manifest.join("\n")))
 
-// GATE-A-5: Full TestAgreement harness ORC path across test/behavior/*.with,
-// including native-capability cases (.wo bundle bodies, C FFI, fibers,
-// subprocesses, ambient host I/O) excluded on the pure-evaluator path in
-// test/foundations/agreement.tsv.
 fn test_orc_agreement_suite(dir: &str) -> i32:
     let root = test_command_root()
     let files = build_graph_test_target_files(root, dir ++ "/*.with")
@@ -6211,12 +5392,7 @@ fn test_orc_agreement_suite(dir: &str) -> i32:
     if rc == 0: test_report_selector_manifest(manifest)
     rc
 
-// A PID is an observable program input. POSIX execve lets two fresh images
-// see the same real PID. Save the environment before arbitrary guest code
-// runs. The supervisor retains both byte streams and the actual wait status.
 fn test_process_environment() -> List[str]:
-    // Save the environment before creating LLJIT, which would otherwise
-    // be the first user to open LLVM's process lookup handle.
     if not wl_open_process_symbols(): return []
     let entries = List[str].new()
     var location = wl_search_symbol("environ")
@@ -6235,9 +5411,6 @@ fn test_process_environment() -> List[str]:
             cursor += 8
     entries
 
-// Unlike execve, the hosted PE entry shares the process environment.
-// Keep the whole UTF-16 block, including empty entries and drive state.
-// Replacing the block removes variables introduced by the ORC guest.
 fn test_windows_save_environment() -> i64:
     if not wl_open_process_symbols(): return 0
     let addr = wl_search_symbol("GetEnvironmentStringsW")
@@ -6256,9 +5429,6 @@ fn test_windows_restore_environment(block: i64) -> bool:
         let ok = restore(block)
         release(block) != 0 and ok != 0
 
-// Invoke the independently linked AOT image in this guest process. The
-// outer supervisor owns both streams and observes its actual exit status.
-// The DLL contains its own runtime, globals and module initializers.
 fn test_windows_native_after_guest(path: &str, dir: &str, frame: &str, cwd: &str) -> i32:
     let load_addr = wl_search_symbol("LoadLibraryExA")
     let proc_addr = wl_search_symbol("GetProcAddress")
@@ -6321,7 +5491,6 @@ fn test_exec_native_after_guest(path: &str, dir: &str, frame: &str, cwd: &str, e
             *(cursor as *mut i64) = with_str_to_cstr_ref(value) as i64
             cursor += 8
         let _failed = exec(binary, (&raw const argv) as i64, envp)
-        // Only an exec error returns to this image.
         with_fs_remove_file(dir ++ "/guest-frame")
         cursor = envp
         while cursor < envp + environment.len() * 8:
@@ -6332,9 +5501,6 @@ fn test_exec_native_after_guest(path: &str, dir: &str, frame: &str, cwd: &str, e
     with_eprint("could not execute native test image")
     1
 
-// A guard-page fault terminates the guest process. Keep the verdict
-// writer alive in the supervising --orc-case worker, which owns the
-// capture files. Its child can only compile and run the selected JIT case.
 fn test_orc_case_supervisor(argc: i32) -> i32:
     let ticket = f"{with_getpid()}-{with_clock_nanos()}"
     let dir = runtime_temp_dir() ++ "/with_orc_guest_" ++ ticket
@@ -6418,11 +5584,6 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
         let graph_options = build_graph_command_options_default()
         graph_options.selected_target = "test"
         return run_build_command(build_options, graph_options)
-    // Two or more files run as a build.with test lane runs them: on the build
-    // graph's pool, a worker per core, every failure reported and passes
-    // cached machine-wide. Before, the files ran one after another and the
-    // first failure ended the run, so a set of tests took their sum and
-    // hid every failure after the first.
     let files: List[str] = []
     for ti in 0..targets.len():
         let target = targets[ti]
@@ -6463,10 +5624,6 @@ fn test_pool_target_disables_std(target: &BuildGraphTarget) -> bool:
             return true
     false
 
-// Fast scan of a batch of test files for cohesive #3401 Step 6 `stdpkg`
-// modules they import, returning one canonical dotted module path per unique
-// `stdpkg` unit so a single pre-warm check populates every unit once before
-// parallel workers spawn.
 fn test_pool_collect_warmup_std_modules(test_files: &List[str]) -> List[str]:
     let seen_units = List[str].with_capacity(0)
     let modules = List[str].with_capacity(0)
@@ -6500,9 +5657,6 @@ fn test_pool_collect_warmup_std_modules(test_files: &List[str]) -> List[str]:
                     modules.push(mod_dotted)
     pkg_bundle_sort_strings(modules)
 
-// Pre-warm the #682 prelude snapshot and any #3401 Step 6 `stdpkg` bundles
-// referenced by a parallel test batch ONCE before spawning N workers, so all
-// workers share the warm caches instead of racing on a cold start.
 fn test_pool_prewarm_caches(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str]):
     if test_files.len() <= 1 or compiler_path.len() == 0:
         return
@@ -6512,8 +5666,6 @@ fn test_pool_prewarm_caches(root: &str, target: &BuildGraphTarget, compiler_path
     let no_pkg = with_getenv_str("WITH_NO_PACKAGE_BUNDLES") == "1"
     if no_snap and no_pkg:
         return
-    // Skip pre-warming when 0 or 1 files actually need to run (all other
-    // files already have cached PASS verdicts under this compiler).
     let compiler_fp = build_cache_test_compiler_fingerprint(compiler_path)
     let argv_shape = build_graph_argv_append(build_graph_append_test_args(build_graph_argv_append("", "test"), target), "--quiet")
     let prior = build_cache_load_test_verdicts(root, compiler_fp, target.name)
@@ -6558,8 +5710,6 @@ fn test_pool_prewarm_caches(root: &str, target: &BuildGraphTarget, compiler_path
     let _rm2 = with_fs_remove_file(out_path)
     let _rm3 = with_fs_remove_file(err_path)
 
-// The options each file's run takes: every argument that is not a test file
-// or directory, a value-taking option with its value.
 fn test_command_pass_through_args(argc: i32) -> List[str]:
     let args: List[str] = []
     var i = 2
@@ -6574,8 +5724,6 @@ fn test_command_pass_through_args(argc: i32) -> List[str]:
         i = i + 1
     args
 
-// Where the lane keeps its per-file captures (out/test-graph/…) and how its
-// verdict keys name a file: the working directory.
 fn test_command_root() -> str:
     let cwd = runtime_cwd()
     if cwd.len() == 0: "." else: cwd
@@ -6639,11 +5787,6 @@ fn run_bench_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, 
         return 0
     run_bench_file(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, filter)
 
-// D29 (#750) work item 1: the migrator applies the compiler's insert-use
-// fix-it to its own output — migrated C is a synthesized program, so it
-// carries its imports explicitly. Loops the live gate diagnostics to a
-// fixpoint; anything still gated after that is a loud failure, and non-gate
-// diagnostics stay with the downstream compile that owns them.
 fn migrate_header_insert_offset(text: &str) -> i64:
     var last_use_end = -1 as i64
     var line_start = 0 as i64
@@ -6677,8 +5820,6 @@ fn migrate_apply_std_use_fixits(output_path: &str) -> i32:
             let use_line = "use " ++ parts[1]
             if not ("\n" ++ block).contains("\n" ++ use_line ++ "\n"):
                 block = block ++ use_line ++ "\n"
-        // #2781: an output that does not check is a failed migration, not a
-        // written file; the analysis printed its errors above.
         if block.len() == 0:
             if errors == 0: return 0
             eprint(f"migrate: {output_path} does not check ({errors} error(s) above)")
@@ -6706,33 +5847,19 @@ fn run_migrate_command(argc: i32) -> i32:
         return 1
     migrate_parse_c_as_c_import()
 
-    // Hidden developer mode: run the CiIR/CiPrint roundtrip harness
-    // and exit. Used by the cli-selfhost-ir-roundtrip test.
     if with_arg_at(2) == "--ir-roundtrip":
         return ci_ir_roundtrip_test()
 
-    // The result is With functions (Eric, 2026-10-04): exporting them
-    // under their C names is a different program — a symbol that collides
-    // with a linked C library's, a public ABI nobody asked for — so it is
-    // spelled, with `--c-export`, by whoever still has C calling them.
     migrate_set_no_c_export(1)
 
-    // Parse arguments
     var source_path = ""
     var output_path = ""
     var exclude_basenames = ""
     var unchecked_output = false
-    // #2060: the C model — the target and the sysroot whose headers the
-    // parse reads instead of the host's. Named together or not at all.
     var c_target = ""
     var c_sysroot = ""
-    // D121: `--facade NAME` draws the package's facade draft instead of a
-    // migration (CiMigrate.with migrate_c_facade).
     var facade_name = ""
-    // `--gir FILE`: a GObject-introspection file outside the input tree
-    // (every `.gir` under the input directory is read without it).
     var gir_path = ""
-    // `--facts FILE`: the package registry's facts file (registry/c/<package>/facts.with).
     var facts_path = ""
     var ai = 2
     while ai < argc:
@@ -6744,7 +5871,6 @@ fn run_migrate_command(argc: i32) -> i32:
             facade_name = with_arg_at(ai + 1)
             ai = ai + 2
             continue
-        // D159: the contracts artifact of a directory migration.
         if arg == "--emit-contracts" and ai + 1 < argc:
             ci_migrate_set_contracts_path(with_arg_at(ai + 1))
             ai = ai + 2
@@ -6787,12 +5913,11 @@ fn run_migrate_command(argc: i32) -> i32:
             continue
         if arg == "--check" or arg == "--diff" or arg == "--stats":
             ai = ai + 1
-            continue  // TODO: implement modes
+            continue
         if arg == "--c-export":
             migrate_set_no_c_export(0)
             ai = ai + 1
             continue
-        // The default, still accepted where it is spelled.
         if arg == "--no-c-export":
             migrate_set_no_c_export(1)
             ai = ai + 1
@@ -6846,7 +5971,7 @@ fn run_migrate_command(argc: i32) -> i32:
             exclude_basenames = exclude_basenames ++ "|" ++ arg.slice(10, arg.len()) ++ "|"
             ai = ai + 1
             continue
-        if arg.len() > 0 and arg[0] != 45:  // not a flag
+        if arg.len() > 0 and arg[0] != 45:
             source_path = arg
         ai = ai + 1
 
@@ -6865,27 +5990,18 @@ fn run_migrate_command(argc: i32) -> i32:
     if facade_name.len() > 0:
         return migrate_c_facade(source_path, facade_name, exclude_basenames, output_path, gir_path, facts_path)
 
-    // A directory is one the file system says is one. It was read from the
-    // spelling (no `.c` or `.h` ending, and more than two characters), so
-    // `with migrate c -o w` answered "cannot read c".
     let is_dir = with_fs_is_dir(source_path) != 0 or source_path.ends_with("/")
 
     if is_dir:
-        // Directory mode
         if output_path.len() == 0:
             output_path = source_path ++ "_migrated"
         let directory_rc = migrate_c_directory(source_path, output_path, exclude_basenames)
-        // #3344: a directory's output is checked as a file's is (#2781): it
-        // said "N functions translated" over files that did not compile. A
-        // corpus migrated into a std package (`--no-prelude`,
-        // `--shared-defs`) is checked by its own lane, in its package.
         if directory_rc != 0 or unchecked_output: return directory_rc
         var unchecked = 0
         for name in with_fs_list_files(output_path).split("\n"):
             if name.ends_with(".with") and migrate_apply_std_use_fixits(name) != 0: unchecked += 1
         return (unchecked > 0) as i32
 
-    // Single file mode — default output: replace .c with .w
     if output_path.len() == 0:
         if source_path.len() > 2 and source_path.slice(source_path.len() - 2, source_path.len()) == ".c":
             output_path = source_path.slice(0, source_path.len() - 2) ++ ".with"
@@ -7230,9 +6346,6 @@ fn repl_build_unit(imports: &List[str], decls: &List[str], stmts: &List[str], cu
     out
 
 fn repl_bin_path:
-    // Same host exe suffix as cli_one_liner_bin_path (#1081): an
-    // extensionless relative binary does not launch on Windows, so
-    // every repl line exited -2 there (#809).
     let suffix = if with_sysinfo_os() == "Windows": ".exe" else: ""
     f"out/tmp/with-repl-{with_getpid()}-{with_clock_nanos()}" ++ suffix
 
@@ -7296,8 +6409,6 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
     if no_std:
         with_eprint("error: repl requires the standard library")
         return 1
-    // ENG-007: `with repl` shares the persistent in-process ORC SessionEngine
-    // with `with kernel` (no full-session binary rebuild or prior-turn replay).
     let cwd = runtime_getcwd()
     let created = session_engine_create(test_running_compiler_path(), cwd, 1)
     var eng = created.0
@@ -7373,7 +6484,6 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                     break
                 entry = entry ++ "\n" ++ next_raw
 
-        // SEM-003: dispatch `%` magic commands identically to `with kernel`
         let cmd = jupyter_parse_command(entry)
         if cmd.is_command and not cmd.timed():
             var site = sess_diagnostic("session", 1, 1)
@@ -7415,8 +6525,6 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 1
-            // Rejection before execution leaves a ready engine without an
-            // unwind. Let the next entry correct it, but report it at EOF.
             if not res.caught_unwind:
                 exit_status = 1
     jupyter_dbg_close(dbg)
@@ -7467,8 +6575,6 @@ fn run_fmt_command(argc: i32) -> i32:
             continue
         files.push(arg)
         i = i + 1
-    // `--strip-comments` removes comments and leaves the code as written, so
-    // a layout flag beside it has nothing to apply to.
     if cli_has_flag(argc, "--strip-comments"):
         if prefer_brace or prefer_colon or cli_max_width > 0:
             eprint("error: --strip-comments leaves the code as written; run `with fmt` again for --prefer-colon, --prefer-brace or --max-width")
@@ -7918,8 +7024,6 @@ fn print_help_attributes:
         "  - The parser currently recognizes packed, inline, noinline, and align.\n" ++
         "  - Other attributes may be documented in the spec but are not all implemented yet.\n"
     )
-
-// ── Package management commands ─────────────────────────────────
 
 fn cli_parse_small_int(s: &str):
     var result: i32 = 0
@@ -8405,8 +7509,6 @@ fn run_init_command(argc: i32) -> i32:
         return 1
     if cli_init_write_new_file(test_path, cli_init_test_template()) != 0:
         return 1
-    // §18.5d: every project has an acceptance scenario and the one-page
-    // grammar of the verbs (`with uat` runs them).
     if not is_lib:
         if with_fs_mkdir_p(uat_dir) != 0:
             with_eprint("error: failed to create " ++ uat_dir ++ " directory")
@@ -8437,12 +7539,9 @@ fn run_init_command(argc: i32) -> i32:
     cli_init_try_git_init(target_dir)
     0
 
-// The scenario every new application starts with (§18.5d): build it, run
-// it, expect its greeting — what `with init`'s main.with prints.
 fn cli_init_uat_template(name: &str):
     "scenario: the program prints its greeting\n\nrun: with build\nrun: ./out/bin/" ++ name ++ "\nexpect exit: 0\nexpect stdout: hello from " ++ name ++ "\n"
 
-// The verbs, one page (uat-plan.md §3), with three worked examples.
 fn cli_init_uat_readme_template(name: &str):
     "# Acceptance scenarios (`with uat`)\n\nA scenario is what a person does at a terminal and what they expect to\nsee, one step per line, in `uat/<name>.uat`. `with uat` runs every scenario\nthat applies on this host; `with uat <name>` runs one; `with uat --list`\nshows them; `with uat --keep` keeps the temporary directories of passing\nscenarios. Captures land in `out/uat/<name>/`.\n\n```\nscenario: the program prints its greeting\n\nrun: with build\nrun: ./out/bin/" ++ name ++ "\nexpect exit: 0\nexpect stdout: hello from " ++ name ++ "\n```\n\n## The verbs\n\n```\nscenario: <title>                       # first line\nrequires: network, display, opengl, lib <name>, tool <name>, env <NAME>\nplatforms: darwin, linux, windows       # where the scenario runs at all\n\nnew directory                           # a fresh temporary directory becomes the cwd\nrun: <command>                          # exit 0 expected\nrun (fails): <command>                  # a non-zero exit expected\nwrite <path> from <fixture>             # copy uat/fixtures/<fixture> to <path>\nwrite <path>:                           # the indented lines below become the file\n    <text>\ncopy <path> to <path>                   # a project file into the scenario's cwd\ncopy $NAME to <path>                    # the file the environment variable names\nenv <NAME>=<value>                      # for the rest of the scenario\nstdin:                                  # for the next run:\n    <text>\nexpect exit: <int>\nexpect stdout: <text>                   # exact, trailing line endings trimmed\nexpect stdout contains: <text>\nexpect stderr contains: <text>\nexpect file <path> exists\nexpect file <path> contains: <text>\nexpect image: <path> ~ <fixture> [within N%]   # PNG similarity (default 2%; --record-images updates references)\nexpect (human): <text>                  # recorded and printed, never executed\n```\n\n`with` at the head of a `run:` line is the toolchain running the scenario\n(`WITH_UAT_WITH=<path>` overrides it). An `expect` applies to the most\nrecent `run:`. An unmet `requires:` skips the scenario with the reason;\nskips do not fail the suite.\n\n## With input\n\n```\nscenario: the program echoes its input\n\nstdin:\n    hello\nrun: with -n 'print(line)'\nexpect stdout: hello\n```\n\n## With a check a person makes\n\n```\nscenario: the window shows the spiral\nrequires: display\n\nrun: with run -- --frames 60\nexpect exit: 0\nexpect (human): colored balls moving on a field of black\n```\n"
 
@@ -8554,9 +7653,6 @@ fn run_get_command(argc: i32) -> i32:
         if options.cli_options.len() > 0:
             with_eprint("error: --option requires a package (e.g. with get --option with_ssl=openssl c.libcurl)")
             return 1
-        // #2355: with.toml says what the project depends on; the lock records
-        // how. A pin the lock does not hold (an edited with.toml) is
-        // installed and locked first, so the lock never overrides it.
         let toml = with_fs_read_file(root ++ "/with.toml")
         let pinned_all = project_config_c_dep_options_from_toml(toml)
         let pins = cli_manifest_c_deps(toml)
@@ -8578,7 +7674,6 @@ fn run_get_command(argc: i32) -> i32:
         with_eprint("error: invalid package spec '" ++ spec ++ "'")
         get_command_usage()
         return 1
-    // Parse name and version from spec
     let pkg_part = spec.slice(2, spec.len())
     var pkg_name = with_str_clone_ref(pkg_part)
     var pkg_version = ""
@@ -8591,9 +7686,6 @@ fn run_get_command(argc: i32) -> i32:
         with_eprint("error: invalid package spec '" ++ spec ++ "'")
         get_command_usage()
         return 1
-    // #2355: a bare name installs what with.toml pins; it bumped the pin to
-    // the newest version and reported it as `added`. `c.<name>@<version>`
-    // still changes the pin.
     if pkg_version.len() == 0:
         for pin in cli_manifest_c_deps(with_fs_read_file(root ++ "/with.toml")):
             if pin.name == pkg_name and pin.constraint.len() > 0:
@@ -8601,10 +7693,6 @@ fn run_get_command(argc: i32) -> i32:
                 with_eprint("c." ++ pkg_name ++ " is pinned at " ++ pin.constraint ++ " in with.toml; `with get c." ++ pkg_name ++ "@<version>` changes the pin")
     get_install_c_dep(root, pkg_name, pkg_version, options.force_reinstall, options.cli_options)
 
-// Install `c.<pkg_name>` at `pkg_version` ("" for the newest), lock it and
-// pin it in with.toml.
-// This compiler's version, `v0.16.0`: the build writes it over the slot
-// (build/compiler.with), so the slot is spelled once.
 fn compiler_version_text(): with_str_from_cstr(c"WITHVERSIONSTAMPv1XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".ptr)
 
 fn get_install_c_dep(root: &str, pkg_name: &str, pkg_version: &str, force_reinstall: bool, cli_options: &List[str]) -> i32:
@@ -8625,9 +7713,6 @@ fn get_install_c_dep(root: &str, pkg_name: &str, pkg_version: &str, force_reinst
     let resolved_version = conan_install(pkg_name, pkg_version, root, force_reinstall)
     if resolved_version.len() == 0:
         return 1
-    // #3241: a facts file the reader refuses is the registry's defect, and
-    // a package without its facade is not what the program was written
-    // against: say which line, and do not add it.
     let refused = conan_facts_refused()
     if refused.len() > 0:
         with_eprint("error: the registry's facts could not be read (" ++ refused ++ "); no facade was written, so c." ++ pkg_name ++ " is not added")
@@ -8730,7 +7815,6 @@ fn run_update_command(argc: i32) -> i32:
 
 
 fn d285_gate_a4_cli_main() -> bool:
-    // 1. A4-01: ORC materialize, execute, pin, retire, reclaim at -O1 and -O2
     let p1 = orc_probe_platform_capabilities(1)
     let p2 = orc_probe_platform_capabilities(2)
     if not p1.probe_ok:
@@ -8741,14 +7825,12 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print(f"PASS A4-01: target={p1.target_name} provider={p1.provider} eh={p1.eh_convention} (-O1,-O2)")
 
-    // 1b. A4-02: Candidate abort leaves zero resident units/bytes and unchanged revision
     let a2 = session_eh_candidate_abort_probe()
     if not a2.0:
         with_eprint(f"FAIL A4-02: {a2.1}")
         return false
     print("PASS A4-02: candidate abort reclaims tracker and leaves zero resident state")
 
-    // 2. A4-03: Cross-unit native EH unwinding through two separate ORC trackers
     let eh1 = session_eh_cross_unit_probe(1)
     let eh2 = session_eh_cross_unit_probe(2)
     if not eh1.ok:
@@ -8763,7 +7845,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS A4-03-foreign: Itanium WITHSESS personality and Windows SEH filter reject foreign exceptions")
 
-    // 3. A4-04 / A4-05 / A4-07 / A4-09: Independent cleanup_depth, unwind_active, containment_depth
     var ctx = session_exec_context_new(1, 1, 7)
     ctx.interrupt_requested_epoch = 7
     if not session_interrupt_should_deliver(ctx):
@@ -8791,7 +7872,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS A4-04/05/07/09: cleanup_depth, unwind_active, containment_depth guards verified")
 
-    // 4. A4-08 / A4-11: Four-tier bundle admission & capability manifest validation
     let good_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     let sym_a_hex = session_hex_encode_bytes("with_fn_a")
     let sym_b_hex = session_hex_encode_bytes("with_fn_b")
@@ -8821,7 +7901,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS A4-08/A4-11: four-tier bundle admission and capability manifest validation verified")
 
-    // 5. Pure-With PE32+ auditor (by-construction Windows entryless-PE defense on every host)
     let bad_pe = List[u8].new()
     bad_pe.push(0x4D)
     bad_pe.push(0x5A)
@@ -8831,7 +7910,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS PE-audit: entryless PE32+ verifier active")
 
-    // 6. A4-06 (ASY-005): Suspending async-scope cleanup (end native EH -> park/join -> re-enter native EH)
     let a6_1 = session_eh_suspending_cleanup_probe(1)
     let a6_2 = session_eh_suspending_cleanup_probe(2)
     if not a6_1.0:
@@ -8842,7 +7920,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS A4-06: ASY-005 suspending cleanup ends/reenters native EH while unwind_active=1 (-O1,-O2)")
 
-    // 7. A4-07 / A4-09: Live subprocess proofs for double-panic and Tier C contained-panic termination
     let self_bin = with_self_exe()
     let sub_dir = runtime_temp_dir() ++ f"/d285_sub_{runtime_getpid()}"
     let _smk = with_fs_mkdir_p(sub_dir)
@@ -8876,17 +7953,12 @@ fn d285_gate_a4_cli_main() -> bool:
     if not terminal: return false
     print("PASS A4-07-cleanup: Drop and defer during panic, interrupt, cancellation and suspended join (-O1,-O2)")
 
-    // 8. A4-12: Pin-counted retirement & ResourceLimit(jit-bytes) enforcement
     let a12 = session_eh_pin_and_budget_probe()
     if not a12.0:
         with_eprint(f"FAIL A4-12: {a12.1}")
         return false
     print("PASS A4-12: pin-counted retirement and ResourceLimit(jit-bytes) enforced")
 
-    // 9. Real compiled With cells in ORC JIT at BOTH -O1 and -O2 (A4-03..A4-12,
-    //    including Windows entryless-PE typed local thunks, A4-04b ownership edges,
-    //    A4-05b stale interrupt, A4-08 mixed nounwind+cleanup, A4-10 Tier C status
-    //    translation, and A4-12 C callback status handoff).
     let cells_o1 = session_run_real_with_cells_probe(self_bin, 1)
     if not cells_o1.0:
         with_eprint(f"FAIL A4-real-cells (-O1): {cells_o1.1}")
@@ -8897,7 +7969,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS A4-real-cells: real compiled With A4-03..A4-12 cells verified at -O1 and -O2")
 
-    // 10. Cryptographic session-proof-sha verification & tamper rejection + Tier C containment wrapper
     var tc_ctx = session_exec_context_new(77, 1, 1)
     let tc_rc = session_tier_c_call_contained((&raw mut tc_ctx) as i64, 0)
     if tc_rc != 0 or tc_ctx.containment_depth != 0 or tc_ctx.tt_event_count != 2:
@@ -8916,7 +7987,6 @@ fn d285_gate_a4_cli_main() -> bool:
         return false
     print("PASS A4-08/11-sha: canonical session-proof-sha verification, tamper rejection, and Tier C containment wrapper verified")
 
-    // 11. §7.3 Versioned case-inventory artifact
     let signing_prof = if p1.target_name == "darwin_aarch64": "ad-hoc" else: "unsigned"
     let pe_note = if p1.provider == "win-pe": "entryless-pe-ok" else: "n/a"
     let inv = List[SessionVerdictRecord].new()

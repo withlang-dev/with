@@ -1,32 +1,3 @@
-// ContractProfile — D51 stage 11 (ruling §7, §59, §62; spec §16.2b.12): a
-// convention profile applied to the facade that adopts it.
-//
-// A profile is `c convention pkg.vN:` in the package `use convention pkg.vN`
-// resolves to (Parser.with parse_c_convention). Adopting it is the explicit act
-// that makes its rules trusted facade evidence, so inside the adopted profile
-// a rule may state from a name what core With never infers: `unref: drop
-// *_unref` is a destruction contract. Every capability-granting match is
-// unique-or-nothing (ruling §7.1): a rule that finds one valid candidate for
-// a subject states the clause; zero or several contribute nothing, and the
-// compiler never picks. An explicit clause on the subject shadows the
-// profile's (ruling §7.2): the facade expresses the exceptions.
-//
-// The pass runs in the frontend once every `<c_import …>` translation is in
-// the pool and before the facades render (Frontend.with
-// apply_convention_profiles_frontend), because the renderer reads clauses
-// off the AST: a profile-stated `drop` must be a clause on the resource item
-// by then. Each stated clause carries its rule as a trailing operand
-// (Ast.with facade_clause_profile_rule) — the provenance Sema's diagnostics and
-// the contract view print — and every outcome, applied or not, is an
-// NK_CONTRACT_PROFILE_MATCH record on the `use convention` item, so the audit
-// reports the ambiguous and the shadowed (ruling §63) from the same facts.
-//
-// Candidates are judged by the shape the renderer and Sema's verification
-// read (facade_accepts_repr, verify_facade_resource): a `drop` takes the
-// representation alone, a `destroys`/`init` takes it first, a `from` returns
-// it or fills an out parameter pointing at it. Sema verifies the stated
-// clause again afterwards as it verifies any clause.
-
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
@@ -37,7 +8,6 @@ use compiler.CNameEscape.ci_preamble_runtime_extern
 use rt.rt_core
 
 
-// `*` matches any run of characters; everything else matches itself.
 fn facade_profile_glob(pattern: &str, name: &str):
     facade_profile_glob_at(pattern, 0, name, 0)
 
@@ -54,7 +24,6 @@ fn facade_profile_glob_at(pattern: &str, pi: i32, name: &str, ni: i32) -> bool:
     if ni == nn or pattern[pi] != name[ni]: return false
     facade_profile_glob_at(pattern, pi + 1, name, ni + 1)
 
-// The `c convention` block named `dotted`, or 0.
 fn facade_profile_find(pool: &AstPool, intern: &InternPool, dotted: &str) -> i32:
     for di in 0..pool.decl_count():
         let decl = pool.get_decl(di)
@@ -71,9 +40,6 @@ fn facade_profile_dotted(pool: &AstPool, intern: &InternPool, item: i32):
         dotted = dotted ++ intern.resolve((pool.get_extra(start + i)) as Symbol)
     dotted
 
-// The imported C functions in the pool, one declaring node per name (a
-// c_import may declare a name as both the extern and its wrapper; the
-// first is the one the facade's own clauses resolve, facade_render_find_fn).
 fn facade_profile_imported_fns(pool: &AstPool, intern: &InternPool, ci: &List[i32]) -> (List[str], List[i32]):
     let names: List[str] = []
     let decls: List[i32] = []
@@ -84,8 +50,6 @@ fn facade_profile_imported_fns(pool: &AstPool, intern: &InternPool, ci: &List[i3
         if kind != NodeKind.NK_EXTERN_FN and kind != NodeKind.NK_FN_DECL: continue
         if pool.find_fn_meta(decl) < 0: continue
         let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol))
-        // The translation's own support declarations (libc's allocator under a
-        // private name, #3292) are not functions of the header.
         if name.starts_with("__with_ci_") or ci_preamble_runtime_extern(name): continue
         var seen = false
         for k in 0..names.len():
@@ -99,9 +63,6 @@ fn facade_profile_p0(pool: &AstPool, intern: &InternPool, decl: i32) -> str:
     if facade_render_param_count(pool, decl) == 0: return ""
     facade_render_unalias(pool, intern, facade_render_param_type(pool, intern, decl, 0))
 
-// Sema's facade_accepts_repr, read off the AST text: the representation
-// itself, a `void *` for an object pointer, or a pointer to it (the
-// in-place shape).
 fn facade_profile_accepts(p0: &str, repr: &str) -> bool:
     if p0.len() == 0: return false
     if p0 == repr: return true
@@ -114,8 +75,6 @@ fn facade_profile_return(pool: &AstPool, intern: &InternPool, decl: i32) -> str:
     if ret == 0: return ""
     facade_render_unalias(pool, intern, render_type_expr(pool, intern, ret as NodeId))
 
-// Whether `decl` has the shape a resource-rule template of `kind` states
-// over a resource wrapping `repr`.
 fn facade_profile_shape_fits(pool: &AstPool, intern: &InternPool, decl: i32, kind: i32, out_ref: i32, repr: &str) -> bool:
     if kind == CONTRACT_CLAUSE_FROM:
         if out_ref == 0: return facade_profile_return(pool, intern, decl) == repr
@@ -130,11 +89,6 @@ fn facade_profile_shape_fits(pool: &AstPool, intern: &InternPool, decl: i32, kin
         return ret.len() == 0 or ret == repr or ret == "*const c_void" or ret == "*mut c_void" or not ret.starts_with("*")
     facade_profile_accepts(p0, repr)
 
-// The explicit (or earlier-profile) clause on `resource` that states the
-// fact class `kind` would: `drop` is one fact; `retain` is one fact;
-// production (`from`/`init`) is one shape (verify_facade_resource refuses
-// both); a `destroys` is shadowed by any destroy clause naming the same
-// function.
 fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource: i32, kind: i32, fn_name: &str) -> i32:
     let extra_start = pool.get_data1(resource as NodeId)
     for k in 0..pool.get_data2(resource as NodeId):
@@ -148,8 +102,6 @@ fn facade_profile_shadowing_clause(pool: &AstPool, intern: &InternPool, resource
             if named == fn_name: return clause
     0
 
-// An fn item anywhere describing `fn_name` (the facade's exception to the
-// profile, ruling §7.2), or 0.
 fn facade_profile_explicit_fn_item(pool: &AstPool, intern: &InternPool, fn_name: &str) -> i32:
     let items = facade_render_all_items(pool, NodeKind.NK_CONTRACT_FN)
     for item in items:
@@ -164,10 +116,6 @@ fn facade_profile_record(mut pool: AstPool, at: i32, rule: i32, status: i32, sub
     for candidate in candidates: pool.add_extra(candidate)
     pool.add_node(NodeKind.NK_CONTRACT_PROFILE_MATCH, pool.get_start(at as NodeId), pool.get_end(at as NodeId), rule, status, extra_start) as i32
 
-// The clause a rule states on a subject: the template's operands with the
-// pattern replaced by the matched function, the rule appended, the span the
-// `use convention` item's (a diagnostic about the clause points at the
-// adoption, in the facade's own file).
 fn facade_profile_clause(mut pool: AstPool, at: i32, template: i32, fn_sym: i32, rule: i32):
     let kind = pool.get_data0(template as NodeId)
     let ops = pool.get_data1(template as NodeId)
@@ -179,22 +127,18 @@ fn facade_profile_clause(mut pool: AstPool, at: i32, template: i32, fn_sym: i32,
     pool.add_extra(rule)
     pool.add_node(NodeKind.NK_CONTRACT_CLAUSE, pool.get_start(at as NodeId), pool.get_end(at as NodeId), kind, extra_start, count + 1) as i32
 
-// Rewrites a node's extra list as `head ++ tail`.
 fn facade_profile_append_extras(mut pool: AstPool, node: i32, head_start: i32, head_count: i32, tail: &List[i32]):
     let extra_start = pool.extra_len()
     for i in 0..head_count: pool.add_extra(pool.get_extra(head_start + i))
     for tail_item in tail: pool.add_extra(tail_item)
     extra_start
 
-// Applies `profile` to `facade` for its `use convention` item `at`: states
-// every uniquely matched rule and records every outcome on the item.
 fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], facade: i32, at: i32, profile: i32):
     var p = pool
     let records: List[i32] = []
     let (names, decls) = facade_profile_imported_fns(p, intern, ci)
     let rule_start = p.get_data1(profile as NodeId)
     let rule_count = p.get_data2(profile as NodeId)
-    // Resource rules, per resource of the adopting facade.
     let item_start = p.get_data1(facade as NodeId)
     let item_count = p.get_data2(facade as NodeId)
     for ii in 0..item_count:
@@ -235,9 +179,6 @@ fn facade_profile_apply(pool: AstPool, intern: &InternPool, ci: &List[i32], faca
             p.set_data1(resource as NodeId, new_start)
             p.set_data2(resource as NodeId, p.get_data2(resource as NodeId) + 1)
             records.push(facade_profile_record(p, at, rule, CONTRACT_PROFILE_APPLIED, resource, candidates))
-    // Fn rules, per imported function whose first parameter receives a
-    // resource of this facade and that no resource clause assigns: the
-    // rules that match it are its candidates.
     let reprs: List[str] = []
     for ii in 0..item_count:
         let resource = p.get_extra(item_start + ii)

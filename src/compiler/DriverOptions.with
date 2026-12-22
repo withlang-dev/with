@@ -1,5 +1,3 @@
-// Structured CLI option values for compiler-driver commands.
-
 use rt.rt_core
 
 use Overflow
@@ -25,8 +23,6 @@ type BuildCommandOptions {
     source_path: str,
     output_path: str,
     output_kind: BuildOutputKind,
-    // --emit-all: C emission writes every function and global, reached or
-    // not (the emit-c lane's whole-std coverage case).
     emit_all: bool,
     opt_level: i32,
     debug_info: bool,
@@ -45,23 +41,9 @@ type BuildCommandOptions {
     link_libs: List[str],
     link_search_paths: List[str],
     link_rpaths: List[str],
-    // D38: extra objects handed straight to the link (`--link-object <path>`,
-    // repeatable) — how build.with gives a stage link its .wo bundle objects.
     link_objects: List[str],
-    // D39: `--link-bundle <prefix>` (repeatable): `<prefix>.o` joins the link,
-    // `<prefix>.manifest` names the modules codegen declares only, and
-    // `<prefix>.wi` is the interface the resolver reads for them — how a
-    // compiler with an empty embedded index (stage1) links a bundle.
     link_bundles: List[str],
-    // D38: with --emit-obj, also write the .wo bundle manifest here
-    // (`--emit-bundle-manifest <path>`): the compiler's abi-sha, the target,
-    // and one link-name prefix per module compiled into the object.
     bundle_manifest_path: str,
-    // D39: with --emit-obj, also write the bundle's `.wi` interface here
-    // (`--emit-bundle-interface <path>`), and its exported-declaration
-    // fingerprint (`--bundle-fingerprint <path>`, also accepted by `check`);
-    // `--bundle-corpus <rel>` names the modules both cover
-    // (`<embedded-std>/<rel>/…`, or the single module `<embedded-std>/<rel>.with`).
     bundle_interface_path: str,
     bundle_fingerprint_path: str,
     bundle_corpus: str,
@@ -69,17 +51,11 @@ type BuildCommandOptions {
 }
 
 type BuildGraphCommandOptions {
-    // The first `:target` selector ("" when none): pseudo-target dispatch
-    // (install-user, effects) and labels still speak of one. The graph
-    // itself is selected by selected_targets, every selector in order.
     selected_target: str,
     selected_targets: List[str],
     graph_only: bool,
     dry_run: bool,
     no_deps: bool,
-    // Keep-going for test/action targets: record failures, run every
-    // remaining target, report the full matrix at the end (exit nonzero if
-    // any failed). Kills the one-buried-failure-per-run "strata crawl".
     survey: bool,
     explain_target: str,
 }
@@ -248,7 +224,6 @@ fn driver_has_flag(argc: i32, flag: &str) -> bool:
         i = i + 1
     false
 
-// Every value following an occurrence of `flag` (`--flag a --flag b` → [a, b]).
 fn driver_flag_values(argc: i32, flag: &str):
     let out: List[str] = []
     var i = 1
@@ -260,8 +235,6 @@ fn driver_flag_values(argc: i32, flag: &str):
         i = i + 1
     out
 
-// D39: `--link-bundle <prefix>` values, for every command that compiles
-// (build, check, analyze).
 fn driver_link_bundle_args(argc: i32):
     driver_flag_values(argc, "--link-bundle")
 
@@ -269,9 +242,6 @@ fn driver_first_flag_value(argc: i32, flag: &str) -> str:
     let values = driver_flag_values(argc, flag)
     if values.len() == 0: "" else: with_str_clone_ref(values[0])
 
-// D39: `--bundle-corpus <rel>` and `--bundle-fingerprint <path>` — the
-// fingerprint pass runs on a source root and on an emitted .wi root through
-// `check`, so both are read outside the build option parse too.
 fn driver_bundle_corpus_arg(argc: i32):
     driver_first_flag_value(argc, "--bundle-corpus")
 
@@ -323,9 +293,6 @@ fn driver_explain_arg(argc: i32) -> str:
         i = i + 1
     ""
 
-// Target triples accepted by --target (§18.5). Returns the
-// std.build.BuildTarget kind, or -1 for a triple this compiler
-// cannot represent.
 fn driver_target_triple_kind(triple: &str) -> i32:
     target_spec_parse_kind(triple)
 
@@ -360,9 +327,6 @@ fn driver_parse_build_target(argc: i32) -> DriverTargetParseResult:
             let parsed = driver_target_triple_kind(value)
             if parsed < 0:
                 return DriverTargetParseResult { false, 0, true, "unsupported target triple '" ++ value ++ "'; see §18.5 for the accepted triples" }
-            // A wasm target needs LLVM's WebAssembly backend. A compiler linked
-            // against an SDK without it (build/compiler.with aliases the backend's
-            // entry points to a no-op then) says so here, before any codegen.
             if (parsed == 7 or parsed == 8) and not embedded_llvm_wasm_backend_linked():
                 return DriverTargetParseResult { false, 0, true, "--target=" ++ value ++ " needs LLVM's WebAssembly backend, and this compiler was linked against an LLVM SDK built without it; rebuild the SDK with tools/build-static-llvm.sh (its default target set includes WebAssembly)" }
             kind = parsed
@@ -378,9 +342,6 @@ fn driver_build_target_arg(argc: i32) -> str:
         i = i + 1
     ""
 
-// Every `:target` selector, in command-line order, duplicates dropped.
-// Taking only the first silently discarded the rest, so
-// `build :zlib-promote :pcre2-promote` promoted zlib and said nothing.
 fn driver_build_target_args(argc: i32):
     let out: List[str] = []
     var i = 2
@@ -561,10 +522,6 @@ fn parse_build_command_options(argc: i32) -> BuildCommandParseResult:
     graph.graph_only = driver_has_flag(argc, "--graph")
     graph.dry_run = driver_has_flag(argc, "--dry-run")
     graph.no_deps = driver_has_flag(argc, "--no-deps")
-    // Survey (keep going past test/action failures, report them all at the
-    // end) is the DEFAULT — Eric's ruling 2026-08-15 after fail-fast
-    // serialized a 25-run discovery campaign. --fail-fast opts into
-    // stop-at-first-failure; --survey stays accepted as a no-op.
     graph.survey = not driver_has_flag(argc, "--fail-fast")
     graph.explain_target = driver_explain_arg(argc)
     BuildCommandParseResult { ok: true, error_msg: "", build, graph }

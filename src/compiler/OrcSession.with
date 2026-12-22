@@ -1,16 +1,3 @@
-// compiler/OrcSession.with — D285 ORC JIT materialization, candidate
-// transactions, pin-counted retirement, and platform providers.
-//
-// Implements §3 and §4 of 017-orc-session-unwind.md:
-//   - Eager in-memory object emission + bare JITDylib isolation (no ambient
-//     process symbol search, JIT-004).
-//   - Candidate transaction: prepare -> isolate -> materialize -> force Ready
-//     -> validate -> single snapshot publish (or full abort cleanup).
-//   - Pin-counted unit retirement and page-rounded jit-bytes accounting.
-//   - Mach-O / ELF explicit JITLink provider.
-//   - Windows x64 (x86_64-w64-windows-gnu) and ARM64 (aarch64-pc-windows-msvc)
-//     shared entryless-PE materializer + pure-With PE header/import auditor.
-
 use compiler.LlvmBridge.*
 use compiler.Runtime
 use compiler.Link
@@ -24,8 +11,8 @@ let ORC_UNIT_PUBLISHED: i32 = 1
 let ORC_UNIT_RETIRED: i32 = 2
 let ORC_UNIT_RECLAIMED: i32 = 3
 
-let ORC_DEFAULT_JIT_BYTES_LIMIT: i64 = 536870912 // 512 MiB (RUN-010)
-let ORC_PAGE_GRANULARITY: i64 = 16384            // conservative 16 KiB page rounding
+let ORC_DEFAULT_JIT_BYTES_LIMIT: i64 = 536870912
+let ORC_PAGE_GRANULARITY: i64 = 16384
 
 type OrcTargetCapability {
     triple: str,
@@ -95,9 +82,6 @@ type OrcFunctionVersion {
     active: bool,
 }
 
-// The most recent submission, including a candidate rejected before
-// publication. Each stage consumes its start time once. Early returns
-// close the current stage when recording the failed submission.
 type OrcAttempt {
     compiling_since: i64,
     materializing_since: i64,
@@ -140,8 +124,6 @@ type OrcMetrics {
     reclaimed_units: i32,
 }
 
-// Priority belongs to the current cell's imports, never to the order in
-// which a session happened to acquire its handles.
 type OrcNativePaths { paths: List[str], packages: List[str] }
 
 fn orc_native_path(mut inputs: OrcNativePaths, path: &str, package: bool):
@@ -150,9 +132,6 @@ fn orc_native_path(mut inputs: OrcNativePaths, path: &str, package: bool):
     if package: inputs.packages.push(path ++ "")
 
 type OrcNativeLibrary {
-    // The candidate owns a new loader reference until publication.
-    // A committed import belongs to the session (owner zero), independent
-    // of the lifetime or reuse of any cell's JITDylib.
     owner: i64,
     handle: i64,
     path: str,
@@ -175,8 +154,6 @@ type OrcSession {
     jit_bytes_limit: i64,
     jit_bytes_resident: i64,
     jit_bytes_denied: i64,
-    // Track the LLVM handles from acquisition, including failures before
-    // the first export becomes ready and there is an OrcUnit to inspect.
     trackers_created: i64,
     trackers_removed: i64,
     trackers_released: i64,
@@ -188,8 +165,6 @@ type OrcSession {
     approved_addrs: List[u64],
     required_bindings: isize,
 }
-
-// ── Pure platform & accounting helpers (tested across all targets on every host) ──
 
 fn orc_provider_for_target(target_name: &str) -> str:
     if target_name == "windows_x86_64" or target_name == "windows_aarch64": return "win-pe"
@@ -205,8 +180,6 @@ fn orc_page_round(bytes: i64) -> i64:
     if bytes <= 0: return ORC_PAGE_GRANULARITY
     let rem = bytes % ORC_PAGE_GRANULARITY
     if rem == 0: bytes else: bytes + (ORC_PAGE_GRANULARITY - rem)
-
-// ── Pure PE32+ entryless DLL & import directory auditor (D285 §4.2) ──────────
 
 fn pe_u16(data: &List[u8], off: i64) -> u32:
     if off < 0 or off + 2 > data.len(): return 0
@@ -320,7 +293,6 @@ fn orc_audit_pe_bytes(data: &List[u8]) -> OrcPeAudit:
         let rsize = pe_u32(data, s + 16)
         let rptr = pe_u32(data, s + 20)
         let schars = pe_u32(data, s + 36)
-        // IMAGE_SCN_MEM_EXECUTE (0x20000000) | IMAGE_SCN_MEM_WRITE (0x80000000)
         if (schars & 0x20000000) != 0 and (schars & 0x80000000) != 0:
             audit.has_rwx_section = true
             audit.error = "PE audit: executable writable (RWX) section forbidden"
@@ -350,7 +322,6 @@ fn orc_audit_pe_bytes(data: &List[u8]) -> OrcPeAudit:
             while thunk_off >= 0 and thunk_off + 8 <= data.len():
                 let entry = pe_u64(data, thunk_off)
                 if entry == 0: break
-                // Not an ordinal import (bit 63 clear)
                 if (entry & 0x8000000000000000) == 0:
                     let hint_off = pe_rva_to_offset(entry as u32, sec_vaddr, sec_vsize, sec_raw_ptr, sec_raw_size)
                     let sym_name = pe_cstr(data, hint_off + 2)
@@ -361,8 +332,6 @@ fn orc_audit_pe_bytes(data: &List[u8]) -> OrcPeAudit:
             desc = desc + 20
     audit.ok = true
     audit
-
-// ── ORC C API callbacks ─────────────────────────────────────────
 
 fn orc_jitlink_layer_creator(ctx: *mut u8, es: *mut u8, triple: *const u8) -> *mut u8:
     if ctx as i64 == -1 and triple as i64 == -1: return 0 as *mut u8
@@ -384,7 +353,6 @@ fn orc_lookup_callback(err_addr: i64, result_addr: i64, num_pairs: u64, ctx_addr
             (*st).done = 1
             return
         if num_pairs > 0 and result_addr != 0:
-            // LLVMOrcCSymbolMapPair: { Name (8), Address (8), Flags (2), pad (6) }
             (*st).addr = *((result_addr + 8) as *const u64)
         (*st).done = 1
 
@@ -412,7 +380,6 @@ fn orc_lookup_in_dylib(es: i64, jd: i64, mangled_sym: i64) -> (u64, str):
 fn orc_define_absolute_symbols(lljit: i64, jd: i64, names: &List[str], addrs: &List[u64]) -> str:
     if names.len() == 0: return ""
     unsafe:
-        // Each LLVMOrcCSymbolMapPair is 24 bytes: Name (8), Address (8), GenericFlags (1), TargetFlags (1), pad (6)
         let n = names.len()
         let buf = with_alloc(n * 24)
         for i in 0..n:
@@ -425,8 +392,6 @@ fn orc_define_absolute_symbols(lljit: i64, jd: i64, names: &List[str], addrs: &L
         let mu = wl_orc_absolute_symbols(buf as i64, n)
         with_free(buf)
         wl_orc_dylib_define(jd, mu)
-
-// ── OrcSession lifecycle ────────────────────────────────────────
 
 fn orc_session_empty(opt_level: i32, jit_bytes_limit: i64) -> OrcSession:
     let limit = if jit_bytes_limit > 0: jit_bytes_limit else: ORC_DEFAULT_JIT_BYTES_LIMIT
@@ -500,9 +465,6 @@ fn orc_check_jit_space(mut session: OrcSession, requested: i64) -> str:
 fn orc_candidate_begin(mut session: OrcSession, estimated_bytes: i64) -> (OrcSession, OrcCandidate, str):
     orc_candidate_begin_with_imports(session, estimated_bytes, [])
 
-// With runtime calls and the target's lowering helpers always have their
-// exact ABI binding. A foreign declaration naming a platform function may
-// instead select its explicitly linked provider for this candidate only.
 fn orc_can_defer(session: &OrcSession, name: &str) -> bool:
     for i in session.required_bindings..session.approved_names.len():
         if session.approved_names[i] == name: return true
@@ -540,8 +502,6 @@ fn orc_candidate_begin_with_imports(mut session: OrcSession, estimated_bytes: i6
     }
     let space = orc_check_jit_space(session, reserved)
     if space.len() > 0: return (session, cand, space)
-    // LLJIT keeps each JITDylib until session disposal. A cleared, bare
-    // dylib can serve a later candidate without retaining its predecessor.
     let jd = if session.idle_dylibs.len() > 0: session.idle_dylibs.pop().unwrap() else: wl_orc_es_create_bare_dylib(session.es, cand.dylib_name)
     if jd == 0:
         return (session, cand, "ORC: failed to create bare JITDylib " ++ cand.dylib_name)
@@ -552,11 +512,6 @@ fn orc_candidate_begin_with_imports(mut session: OrcSession, estimated_bytes: i6
     session.next_submission_id = sub_id + 1
     cand.dylib_handle = jd
     (session, cand, "")
-
-// ── Windows entryless-PE materializer (D285 §4.2, #3972) ────────
-// Shared by x86_64-w64-windows-gnu and aarch64-pc-windows-msvc.
-// Resolves kernel32 DLL loader/SEH APIs at runtime via LLVMSearchForAddressOfSymbol
-// so non-Windows hosts carry zero link-time Windows symbol dependencies.
 
 var g_win_load_lib_addr: u64 = 0
 var g_win_get_proc_addr: u64 = 0
@@ -582,9 +537,6 @@ fn orc_win_pe_unload_unit(handle: i64, image_path: &str):
 
 var g_orc_pe_seq: i64 = 0
 
-// Both PE entry points use the target SDK import archives. An entryless
-// DLL uses the UCRT directly and must not acquire an executable startup
-// object or a linker search path inherited from the host.
 fn orc_win_pe_libraries(arm64: bool) -> (str, str):
     let arch = if arm64: "aarch64" else: "x86_64"
     let root = link_stage_windows_libc_root()
@@ -665,7 +617,6 @@ fn orc_win_pe_materialize_object(mut session: OrcSession, mut cand: OrcCandidate
         let load_fn: extern "C" fn(*const u8, i64, u32) -> i64 = *(&g_win_load_lib_addr as *const u64 as *const extern "C" fn(*const u8, i64, u32) -> i64)
         let path_cs = with_cstr_lend(dll_path)
         defer: with_cstr_release(path_cs)
-        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
         hmod = load_fn(path_cs, 0, 0x00000900 as u32)
     if hmod == 0:
         runtime_remove_tree(work_dir)
@@ -838,9 +789,6 @@ fn orc_candidate_add_object_buf(mut session: OrcSession, mut cand: OrcCandidate,
         return orc_win_pe_materialize_object(session, cand, obj_buf, demanded_exports)
     orc_candidate_add_object_group(session, cand, obj_buf, demanded_exports, [])
 
-// The cell and the members it pulls from archives have exactly one
-// lifetime. Attach them to one ResourceTracker before demanding an
-// export, including on any failure partway through materialization.
 fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidate, obj_buf: i64, demanded_exports: &List[str], members: &List[i64]) -> (OrcSession, OrcCandidate, i64, str):
     var mapped = orc_page_round(wl_mem_buf_size(obj_buf))
     for buf in members: mapped += orc_page_round(wl_mem_buf_size(buf))
@@ -865,9 +813,6 @@ fn orc_candidate_add_object_group(mut session: OrcSession, mut cand: OrcCandidat
     if add_err.len() > 0:
         let removed = session.remove_tracker(rt)
         return (session, cand, 0, "ORC materialize failed: " ++ add_err ++ removed)
-    // A root's .eh_frame can share the cell's DW.ref personality via
-    // COMDAT. Its Delta32 edges need the same placement as the body.
-    // Keep each reservation scoped to synchronous JITLink lookups.
     if members.len() > 0 and target_spec_resolved_name() == "linux_x86_64":
         cand.small_code_model = true
     let low = cand.small_code_model
@@ -929,9 +874,6 @@ fn orc_candidate_publish(mut session: OrcSession, mut cand: OrcCandidate) -> (Or
     cand.committed = true
     (session, cand, "")
 
-// These are the foreign ABI edges of the reviewed Tier C manifests.
-// A symbol in a different loaded image never supplies a missing edge.
-// Windows resolves imports through its PE import table and pinned SDK.
 fn orc_engine_runtime_library(target: &str, name: &str) -> str:
     let math = name == "ceil" or name == "pow" or name == "log"
     if not math and not [
@@ -947,8 +889,6 @@ fn orc_engine_runtime_library(target: &str, name: &str) -> str:
     if target.starts_with("linux_"): return if math: "libm.so.6" else: "libc.so.6"
     ""
 
-// Only borrow images already linked by the compiler and runtime. Balance
-// the temporary reference after resolving the function against that image.
 fn orc_runtime_address(name: &str, library: &str) -> u64:
     if library.len() == 0: return 0
     let o = wl_search_symbol("dlopen")
@@ -959,7 +899,6 @@ fn orc_runtime_address(name: &str, library: &str) -> u64:
         let open: extern "C" fn(*const u8, i32) -> i64 = *(&o as *const u64 as *const extern "C" fn(*const u8, i32) -> i64)
         let lookup: extern "C" fn(i64, *const u8) -> u64 = *(&s as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
         let close: extern "C" fn(i64) -> i32 = *(&c as *const u64 as *const extern "C" fn(i64) -> i32)
-        // RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD
         let flags: i32 = if target_spec_os() == "Macos": 22 else: 6
         let native_library = with_cstr_lend(library)
         defer: with_cstr_release(native_library)
@@ -971,10 +910,6 @@ fn orc_runtime_address(name: &str, library: &str) -> u64:
         if close(handle) != 0: return 0
         return address
 
-// A search generator keeps a permanent handle in LLVM and survives
-// JITDylibClear. Bind only the imports selected from this candidate.
-// Resolving the three loader operations never authorizes a process-wide
-// lookup of a guest symbol.
 fn orc_open_native_libraries(mut session: OrcSession, cand: &OrcCandidate, paths: &List[str], imports: &List[str], artifact: &str) -> (OrcSession, str):
     let jd = cand.dylib_handle
     if jd == 0 or cand.aborted or cand.committed: return (session, artifact ++ ": no active native binding candidate")
@@ -984,7 +919,6 @@ fn orc_open_native_libraries(mut session: OrcSession, cand: &OrcCandidate, paths
     if open_addr == 0 or lookup_addr == 0 or wl_search_symbol("dlclose") == 0:
         return (session, artifact ++ ": missing native loader for " ++ paths.join(", "))
     let open: extern "C" fn(*const u8, i32) -> i64 = unsafe { *(&open_addr as *const u64 as *const extern "C" fn(*const u8, i32) -> i64) }
-    // RTLD_NOW | RTLD_LOCAL. The local flag is zero on ELF.
     let flags: i32 = if target_spec_os() == "Macos": 6 else: 2
     for path in paths:
         if path.len() == 0 or path.len() >= 4096 or path.contains("\0"):
@@ -1039,7 +973,6 @@ fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, in
         if session.approved_names.contains(symbol) and not cand.deferred_imports.contains(symbol): continue
         if symbol.starts_with("__with_mod_") or symbol.starts_with("__with_sess_"):
             return (session, artifact ++ ": reserved native import " ++ symbol)
-        // Archive selection has already checked collisions at its tier.
         if definitions.contains(symbol): continue
         var (address, provider, issue) = orc_native_provider(session, jd, inputs, symbol, false)
         if issue.len() == 0 and address == 0:
@@ -1078,9 +1011,6 @@ fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, 
             if error.len() == 0: error = "ORC: cannot unload " ++ session.native_libraries[i].path
             continue
         let _closed = session.native_libraries.remove(i)
-        // A successful dlclose balances our reference. DF_1_NODELETE or
-        // another owner can keep the mapping resident. Check without
-        // loading a missing image and balance the observation as well.
         if target_spec_os() == "Linux" and jd == 0:
             let open_addr = wl_search_symbol("dlopen")
             if open_addr == 0:
@@ -1088,7 +1018,7 @@ fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, 
                 continue
             let open: extern "C" fn(*const u8, i32) -> i64 = unsafe *(&open_addr as *const u64 as *const extern "C" fn(*const u8, i32) -> i64)
             let name = with_cstr_lend(_closed.path)
-            let resident = open(name, 6) // RTLD_NOW | RTLD_NOLOAD
+            let resident = open(name, 6)
             with_cstr_release(name)
             if resident != 0:
                 with_eprint("JIT-011: released the session reference but " ++ _closed.path ++ " remains loaded in this process")
@@ -1099,7 +1029,6 @@ fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, 
 fn orc_candidate_abort(mut session: OrcSession, mut cand: OrcCandidate) -> (OrcSession, OrcCandidate, str):
     if cand.committed: return (session, cand, "ORC: cannot abort committed candidate")
     var first_err = ""
-    // Release trackers in reverse order
     var ui = cand.unit_indices.len() - 1
     while ui >= 0:
         let idx = cand.unit_indices[ui]
@@ -1164,8 +1093,6 @@ fn orc_unit_unpin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSes
         ui = ui + 1
     panic(f"cannot release unknown ORC unit {unit_id} ({reason})")
 
-// Checkout is legal only for a retained mapping. A reclaimed tracker
-// never returns to the dispatch table.
 fn orc_reactivate_recorded_unit(mut session: OrcSession, unit_id: i64):
     for (i, unit) in session.units.enumerate():
         if unit.unit_id != unit_id: continue
@@ -1210,7 +1137,6 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
             if rt != 0:
                 let rerr = session.remove_tracker(rt, true)
                 if rerr.len() > 0:
-                    // An unsuccessful removal did not free this allocation.
                     if first_err.len() == 0: first_err = rerr
                     ui += 1
                     continue
@@ -1227,8 +1153,6 @@ fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
             if jd != 0 and not released.contains(jd): released.push(jd)
             reclaimed = reclaimed + 1
         ui = ui + 1
-    // Unit IDs are monotonic. Candidate indices are only used before
-    // publication. Retain the counters, not retired export vectors.
     var i = session.units.len()
     while i > 0:
         i -= 1
@@ -1313,8 +1237,6 @@ fn orc_session_dispose(mut session: OrcSession) -> str:
     if first_err.len() == 0: first_err = closed.1
     first_err
 
-// ── Platform capability probe (with kernel status / GATE-A-4) ───
-
 fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
     let target_name = target_spec_resolved_name()
     var cap = OrcTargetCapability {
@@ -1335,7 +1257,6 @@ fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
         cap.detail = serr
         return cap
     cap.triple = with_str_clone_ref(session.triple)
-    // Emit a tiny native function `fn __with_orc_probe() -> i64: 42` in memory
     let ctx = wl_context_create()
     let m = wl_module_create("with_orc_probe", ctx)
     let tm = wl_init_jit_target_machine(m, opt_level)

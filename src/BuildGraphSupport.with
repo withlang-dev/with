@@ -1,5 +1,3 @@
-// BuildGraphSupport -- path and argv helpers shared by build graph execution.
-
 use compiler.SourceExt
 use Resolve
 use BuildGraphModel
@@ -7,11 +5,6 @@ use BuildGraphRuntime
 use compiler.Runtime
 use rt.rt_core
 
-// #2362: how long `with test` lets one test binary run before it stops it.
-// A hang guard, not a speed budget (#2371): a passing test on a slow host
-// (WIPE's 16-seed simulation took 160 s on a Steam Deck) was killed at a
-// fixed 120 s and reported as a failure. Thirty minutes, as a build
-// target's own ceiling.
 const TEST_HANG_GUARD_MS: i32 = 1800000
 
 fn build_graph_output_path(root: &str, target: &BuildGraphTarget, output_path: &str, target_count: isize) -> str:
@@ -75,12 +68,10 @@ fn build_graph_dirname(path: &str) -> str:
             last_slash = i as i32
     if last_slash < 0:
         return "."
-    // The root's parent is the root (POSIX dirname): `/` and `/a` (#1021).
     if last_slash == 0: return "/"
     path.slice(0, last_slash)
 
 fn build_graph_path_basename(path: &str) -> str:
-    // POSIX basename of the root is the root (#1021).
     if path == "/": return "/"
     let dir = build_graph_dirname(path)
     if dir == ".":
@@ -164,11 +155,6 @@ fn build_graph_process_arg_valid(arg: &str) -> bool:
             return false
     true
 
-// Whether `path` stays inside the project at `root`. An absolute path is
-// contained when it is the root or lies beneath it (#1885: an in-root
-// `WITH_WO_DIR`, spelled absolute with a drive letter, was refused as an
-// escape); the comparison is on `/`-normalized spellings, and on Windows
-// ignores case, as the file system does.
 fn build_graph_path_project_contained(root: &str, path: &str) -> bool:
     if path.len() == 0:
         return true
@@ -187,23 +173,12 @@ fn build_graph_path_project_contained(root: &str, path: &str) -> bool:
             return false
     true
 
-// One expansion for an install destination: the install operation writes
-// through it and the freshness check looks for the output through it (#1157:
-// the check tested the literal `$HOME/...`, so every Install target was
-// permanently stale and everything downstream of it rebuilt).
-// The home directory an install destination's `$HOME/` names: $HOME, else
-// on Windows %USERPROFILE% ('\\' as '/'), which a Windows shell other than
-// Git Bash sets instead (#1915; build/wo.with wo_home spells it the same).
 fn build_graph_home_dir() -> str:
     let home = build_graph_rt_getenv("HOME")
     if home.len() > 0 or runtime_sysinfo_os() != "Windows":
         return home
     build_graph_rt_getenv("USERPROFILE").replace("\\", "/")
 
-// #970: the install variable a destination starts with whose value is empty
-// ("$HOME", "$INSTALL_BINDIR" or "$INSTALL_LIBDIR"), else "". An install
-// refuses such a destination: expansion falls back to a project path, and
-// with HOME unset `$HOME/x` was installed into ./$HOME/x.
 fn build_graph_install_prefix_unset(path: &str) -> str:
     if path.starts_with("$HOME/") and build_graph_home_dir().len() == 0: return "$HOME"
     if path.starts_with("$INSTALL_BINDIR/") and build_graph_install_bindir().len() == 0: return "$INSTALL_BINDIR"
@@ -239,9 +214,6 @@ fn build_graph_install_bindir():
 fn build_graph_install_libdir():
     resolve_join(build_graph_install_bindir(), "runtime")
 
-// `path`, absolute, relative to `root` when it lies beneath it: "." for the
-// root itself, "" when it does not. Separators compare as `/`; on Windows
-// the two spellings compare without case.
 fn build_graph_path_under_root(root: &str, path: &str) -> str:
     if root.len() == 0 or not runtime_path_is_absolute(root):
         return ""
@@ -306,10 +278,6 @@ fn build_graph_exec_argv(target: &BuildGraphTarget, operation_name: &str, argv_b
         return rc
     0
 
-// A target's declared environment (`with_env`), set around a child it runs
-// and put back after: returns the NAME=old pairs to restore. Every target
-// kind that runs a child reads it (actions in main.with; #965: command and
-// corpus targets, which dropped it).
 fn build_graph_apply_target_env(target: &BuildGraphTarget):
     let saved: List[str] = []
     for i in 0..target.env.len():
@@ -329,7 +297,6 @@ fn build_graph_restore_target_env(saved: &List[str]):
         let _set = with_setenv_str(entry.slice(0, eq), entry.slice(eq + 1, entry.len()))
         i = i - 1
 
-// #965: the timeout a target declares (`timeout`), else five minutes.
 fn build_graph_target_timeout_ms(target: &BuildGraphTarget) -> i32: if target.timeout_ms > 0: target.timeout_ms else: 300000
 
 fn build_graph_validate_process_args(target: &BuildGraphTarget) -> i32:
@@ -427,16 +394,6 @@ fn build_graph_rss_fmt(bytes: i64) -> str:
         return "0M"
     f"{(bytes + 524288) / 1048576}M"
 
-// Per-invocation wall-time + peak-RSS record: chronological TSV beside the
-// cache state (the dir build_cache_state_dir names), plus a slowest-first
-// stderr summary with the RSS high-water target (#679/#702 — the 8 GB
-// budget needs per-target attribution, like wall time got in c3de4c0b).
-// Pooled children report exact wait4 rusage; in-process targets report the
-// orchestrator's high-water DELTA around the target (0 when it stayed under
-// the existing mark — attribution, not absolute footprint).
-// Durations and sizes must never enter hashed build inputs or artifacts.
-// Reporting is unconditional policy-wise; only an explicitly budgeted target
-// may turn a successful build into a memory-budget failure (#1665).
 fn build_graph_rss_budget_error(graph: &BuildGraph, name: &str, peak: i64) -> str:
     for i in 0..graph.targets.len():
         let target = &graph.targets[i]
@@ -447,13 +404,6 @@ fn build_graph_rss_budget_error(graph: &BuildGraph, name: &str, peak: i64) -> st
         return ""
     ""
 
-// #2489: whether a measured peak is the target's, so a budget can be held
-// against it. A pooled child's is (wait4). An in-process target's is the
-// driver's high-water delta, which is the compile's footprint when the
-// build runner evaluates the actions and the driver's own comptime
-// evaluator's when the runner did not compile and the driver falls back:
-// stage1 then read 4.4 GB against a 2 GB budget on a tree whose compile
-// peaks near 1.5 GB.
 fn build_graph_rss_budget_judged(in_process: bool, runner_fell_back: bool) -> bool: not (in_process and runner_fell_back)
 
 fn build_graph_rss_unjudged_note(name: &str, peak: i64):

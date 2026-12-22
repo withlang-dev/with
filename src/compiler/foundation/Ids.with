@@ -1,8 +1,3 @@
-// Wave 1 foundations: stable numeric IDs.
-//
-// Compiler state uses explicit ID domains even when the runtime
-// representation is i32 in bootstrap stages.
-
 type FileId = distinct i32
 impl Copy for FileId
 type ModuleId = i32

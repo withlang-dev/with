@@ -43,7 +43,6 @@ use InternPool
 use std.string.StringBuilder
 use std.memo
 use std.collections.Minted
-// Frontend pipeline: lex -> parse -> import resolution -> sema.
 
 use compiler.FrontendCore
 
@@ -64,7 +63,6 @@ fn frontend_cimport_unlock():
 
 fn frontend_cimport_compiler_fingerprint_line() -> str:
     if frontend_cimport_compiler_fingerprint_ready != 0:
-        // #761 instance 2: independent copy, never the global's own header.
         return frontend_cimport_compiler_fingerprint ++ ""
     frontend_cimport_compiler_fingerprint_ready = 1
     if compiler_self_id_is_stamped():
@@ -121,49 +119,23 @@ impl Zcu:
         if has_c_import == 0:
             return out
 
-        // CImport, CiMigrate, and the clang bridge still own process-global
-        // mutable session state. Parallel workspaces may compile ordinary With
-        // code concurrently, but c_import expansion must remain serialized until
-        // those globals move behind explicit session handles.
         frontend_cimport_lock()
-        // Emitted names deduplicate declarations only within this compilation.
-        // `with test` can compile several targets in one process, so carrying the
-        // bridge table across Zcu instances would make a later single-import cache
-        // entry omit the required C support prelude.
         with_cimport_reset_names()
         ci_reset_macro_consts()
 
-        // Materialize clang's builtin headers embedded in this binary before
-        // libclang parses anything, so c_import is self-contained at runtime (#312).
-        // (Also keeps the materializer in the compile graph for the bridge's
-        // with_ensure_clang_resource_dir extern.)
         let _resource_dir = ensure_clang_resource_dir()
         record_frontend_tracked_input(ensure_clang_resource_identity_file())
 
-        // Pass project config include paths to clang bridge. Always rebuild the
-        // list (clear+set) so a prior compile in the same process — `with test`
-        // runs many — cannot leak stale include dirs.
         ci_set_include_paths(project_config.c_import_include_paths)
-        // Windows: parse against the SDK's libc, the one the link
-        // reads (#1915, Link.with link_stage_windows_libc_root). A Windows target
-        // whose SDK carries no libc for its arch keeps the explicit
-        // WITH_WINDOWS_*_INCDIR dirs; both are no-ops off Windows.
         if link_stage_windows_c_target_uses_sdk_libc():
             ci_set_windows_target(link_stage_windows_c_target(), link_stage_windows_libc_root())
         else if target_spec_active_kind() != 0 and target_spec_active_kind() != target_spec_host_kind():
-            // #2176 (§16.1): a cross target parses the header as that
-            // target — its `long`, its `char`, its layouts — never as the
-            // host's; the With-side aliases read the same triple.
             ci_set_windows_target(target_spec_llvm_triple(), "")
         else:
             ci_set_windows_target("", "")
             ci_add_windows_system_includes()
-        // §16.1: pass the configured target SDK sysroot (empty resets any prior).
         ci_set_sdk_path(project_config.c_import_sdk_path)
 
-        // Precompute ordered c_import keys for this compilation so a persistent
-        // session can reuse a complete multi-header sequence without mixing a
-        // cached prefix with an uncached suffix.
         let ci_resolved = frontend_new_list_str()
         let ci_keys = frontend_new_list_str()
         for i in 0..base_count:
@@ -172,7 +144,6 @@ impl Zcu:
             let header_sym = out.get_data0(decl)
             let header_spec = with_str_clone_ref(self.pool.resolve(header_sym as Symbol))
             let decl_dir = decl_source_dir_frontend(i)
-            // §18.8: the fetched package this header belongs to is the one linked.
             let noted_config = move self.project_config
             project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
             let resolved_header_spec = project_config_resolve_c_import_header(project_config, decl_dir, header_spec)
@@ -206,9 +177,6 @@ impl Zcu:
                 ordered_ci.push(ci_f)
                 continue
 
-            // Preserve the original c_import declaration as an ownership marker so
-            // later sema passes can still tell which modules directly use c_import,
-            // even if header expansion is deduplicated elsewhere in the merged AST.
             ordered.push(decl as i32)
             ordered_paths.push(frontend_owned_text(decl_source_path_frontend(i)))
             ordered_file_ids.push(decl_source_file_id_frontend(i))
@@ -224,35 +192,25 @@ impl Zcu:
             var synthetic = ""
             let cached = c_import_cache_lookup(cache_key)
             if cached.len() > 0:
-                // Already injected in this compilation — skip to avoid duplicate declarations
                 if trace_c_import_cache:
                     runtime_eprint("c_import cache hit (memory) — skipping duplicate")
                 if session_record_ok:
                     session_fresh.push(SessionHeaderEntry { key: cache_key.to_owned(), translation: "", dependencies: "", warnings: "", duplicate: true })
                 continue
             else:
-                // CImport output is context-sensitive because generation deduplicates
-                // shared declarations across all c_imports in a compilation. The fs
-                // cache is only reusable when this compilation has one c_import; a
-                // persistent session reuses an entire matched sequence in order.
                 let standalone = c_import_count == 1
                 let reuse = session_all_hit
                 let previous = if reuse: session_header.entries[ci_index].translation.to_owned() else if standalone and not session_header.enabled: c_import_fs_cache_lookup(cache_key) else: ""
                 if reuse or previous.len() > 0:
                     if trace_c_import_cache:
                         runtime_eprint(if reuse: "c_import cache hit (session)" else: "c_import cache hit (fs)")
-                    // What the translator printed on the miss, printed again:
-                    // a header warns on every build, not only the first (#1465).
                     let warnings = if reuse: session_header.entries[ci_index].warnings.to_owned() else: c_import_fs_cache_warnings(cache_key)
                     if warnings.len() > 0:
                         runtime_eprint(warnings.slice(0, warnings.len() - 1))
                     synthetic = previous
                     if synthetic.len() > 0:
                         c_import_cache_store(cache_key, synthetic)
-                        // Populate dedup table so subsequent c_imports don't re-emit these names
                         ci_mark_cached_names(synthetic)
-                    // The cached translation depends on every header in its manifest;
-                    // track them so incremental builds re-translate on header changes.
                     let manifest = if reuse: session_header.entries[ci_index].dependencies.to_owned() else: c_import_fs_cache_deps_manifest(cache_key)
                     let hit_dep_paths = c_import_deps_manifest_paths(manifest)
                     for hit_dep_path in hit_dep_paths:
@@ -261,18 +219,12 @@ impl Zcu:
                     if trace_c_import_cache:
                         runtime_eprint("c_import cache miss")
                     let libclang_header_spec = c_import_decode_escapes(resolved_header_spec)
-                    // §16.2a: apply no_methods opt-out for this import before generation.
                     let nm_packed = out.get_data2(decl)
                     let nm_start = out.get_data1(decl)
                     let nm_base = nm_start + c_import_link_count(nm_packed) + c_import_allow_count(nm_packed)
                     let nm_types = frontend_new_list_str()
                     for nmi in 0..c_import_no_methods_count(nm_packed):
                         nm_types.push(frontend_owned_text(self.pool.resolve((out.get_extra(nm_base + nmi)) as Symbol)))
-                    // D122 (§16.2b.6): a record a facade borrows as a view is
-                    // presented by the facade's `impl T` (ContractRender.with
-                    // facade_render_record_view_methods); §16.2a sugar on it
-                    // would be a second method of each name. The cache key
-                    // (c_import_cache_key_frontend) carries the same names.
                     let view_types = facade_render_record_view_names(out, self.pool, 0)
                     for view_type in view_types:
                         nm_types.push(frontend_owned_text(view_type))
@@ -304,11 +256,6 @@ impl Zcu:
                             c_import_emit_header_error_detail_frontend(decl, header_spec, libclang_error)
                             continue
                         else if with_cimport_available() != 0:
-                            // #1753: libclang read the header and it adds
-                            // nothing the earlier c_imports did not already
-                            // declare; that is not a failure, and the
-                            // hand-written fallback below (for a compiler
-                            // without libclang) knows none of it.
                             if session_record_ok:
                                 session_fresh.push(SessionHeaderEntry {
                                     key: cache_key.to_owned(),
@@ -330,29 +277,14 @@ impl Zcu:
             if synthetic.len() == 0:
                 continue
             c_import_record_omissions_frontend(synthetic)
-            // #2244: a name the translator recorded as omitted must not also
-            // be declared in the translation. A declaration without the body
-            // the translator gave up on links to nothing and traps at the
-            // call (a facade over it was accepted silently): the
-            // contradiction is a hard error naming the function and the
-            // reason, never a stub.
             for contradiction in c_import_declared_and_omitted(synthetic):
                 let span = Span { file: 0, start: out.get_start(decl), end: out.get_end(decl) }
                 diagnostics.emit(Diagnostic.err("c_import: '" ++ contradiction ++ "' is declared by the translation and recorded as omitted (" ++ c_import_omitted_reason_frontend(contradiction) ++ "); a translation that gave up on a body produces no declaration for it", span))
 
             let before = out.decl_count()
-            // The translation is a source of its own: a diagnostic inside it
-            // renders the generated declaration, not the importer's text at
-            // the same byte offset (which was the importer's EOF for every
-            // c_import error and warning). Its decls keep the importer's
-            // module path — ownership is the importer's — but carry this file
-            // id, so span reasoning never crosses the two coordinate spaces.
             let ci_file_id = FileId(next_file_id)
             next_file_id = next_file_id + 1
             add_source_text_mapping(ci_file_id, "<c_import " ++ header_spec ++ ">", synthetic)
-            // WITH_DUMP_C_IMPORT=1: the header's translation, as the parser
-            // sees it — a diagnostic at `<c_import HEADER>:line:col` points
-            // into this (the facade's rendering has WITH_DUMP_CONTRACT).
             if with_getenv_str("WITH_DUMP_C_IMPORT").len() > 0:
                 eprint("<c_import " ++ header_spec ++ ">\n" ++ synthetic)
             let lexer = Lexer.init(synthetic, ci_file_id)
@@ -362,23 +294,15 @@ impl Zcu:
             diagnostics = move parser.diags
 
             let after = out.decl_count()
-            // #1831: a declaration c_import records as unprototyped (`int
-            // f();`) carries that on its node — flag bit 1 of NK_EXTERN_FN —
-            // so Sema gives its calls the fixed-argument convention. Only
-            // c_import's generated text states it; no source a person
-            // writes can.
             let unprototyped = c_import_unprototyped_names(synthetic)
             if unprototyped.len() > 0:
                 for ui in before..after:
                     let udecl = out.get_decl(ui)
                     if out.kind(udecl) == NodeKind.NK_EXTERN_FN and unprototyped.contains("|" ++ c_import_decl_bound_name_frontend(out, udecl) ++ "|"):
                         out.set_data2(udecl, out.get_data2(udecl) | 2)
-            // Mark all c_import-synthesized declarations
             let ci_owner_path = decl_source_path_frontend(i)
             let ci_owner_file_id = ci_file_id
 
-            // §16.2 selective import: keep only the requested symbols (and their
-            // auto-methods); strict completeness is validated below.
             let only_count = c_import_only_count_frontend(out, decl)
             var di = before
             while di < after:
@@ -394,8 +318,6 @@ impl Zcu:
                     let dname = c_import_decl_bound_name_frontend(out, dnode)
                     include = frontend_is_cimport_support_name(dname) or c_import_only_matches_frontend(out, decl, dname)
                 if not include:
-                    // A name the header provides but `only:` left out: a use
-                    // names the list, not a misspelling (§16.2).
                     let dropped = c_import_decl_bound_name_frontend(out, dnode)
                     ci_forget_filtered_name(dropped)
                     if not self.c_import_omitted_symbols.contains(dropped):
@@ -404,21 +326,15 @@ impl Zcu:
                     ordered.push(dnode as i32)
                     ordered_paths.push(frontend_owned_text(ci_owner_path))
                     ordered_file_ids.push(ci_owner_file_id)
-                    // c_import origin, carrying where the importing `use c_import`
-                    // sits in its module: §18.2 orders explicit imports by
-                    // position (Sema.import_position_of, #1221).
                     ordered_ci.push(out.get_start(decl) + 1)
                 di = di + 1
 
-            // A requested symbol that was never produced (omitted, untranslated, or
-            // absent from the header) is a loud failure (§16.2).
             if only_count > 0:
                 for oi in 0..only_count:
                     let oname = c_import_only_name_frontend(out, decl, oi)
                     if not c_import_produced_name_frontend(out, before, after, oname):
                         c_import_emit_selective_missing_frontend(out, decl, oname)
 
-            // strict: any unacknowledged omission turns the whole import non-zero.
             if c_import_is_strict_frontend(out, decl):
                 c_import_emit_strict_omissions_frontend(out, decl, synthetic)
 
@@ -449,16 +365,6 @@ impl Zcu:
             session_header.loaded_this_cell = true
             session_header.loads += 1
 
-        // §16.2a: "User-written `impl` methods always take priority over
-        // auto-generated ones." A method c_import generates for a C type
-        // (`xdoc_root` presented as `xdoc.root`) yields to a written method
-        // of the same name. Kept, both registered and MIR lowered the
-        // generated body, which Sema never checked (#2403: "call of
-        // `xdoc_root` has callee kind 0").
-        // A later c_import in the same module may carry the concrete definition
-        // of a struct/union an earlier c_import saw only as a forward
-        // declaration (`type Foo = opaque`). Drop the superseded opaque decl
-        // so the module declares `Foo` once — as its concrete record.
         let written_methods: List[i32] = []
         let concrete_ci_types: HashMap[i64, i32, Minted] = [:]
         for oi in 0..ordered.len():
@@ -550,8 +456,6 @@ impl Zcu:
         last_resolved.modules[from_mid].import_start = new_start
         last_resolved.modules[from_mid].import_count = existing_count + 1
 
-    // #2817: a c_import header that uses `_Complex` imports std.complex on demand
-    // so Complex32/Complex64 are the single std.complex types (one type per meaning).
     mut fn import_std_complex_for_c_imports_frontend(pool: AstPool, importers: &List[str]) -> AstPool:
         var out = pool
         let complex_fpath = resolve_module_path_frontend("std/complex", "")
@@ -608,13 +512,6 @@ impl Zcu:
             add_resolved_import_edge_frontend(imp_mid, complex_mid, "std.complex")
         out
 
-    // The toolchain libc facade (compiler/LibcContract.with; ruling §5, spec
-    // §16.3c): once every `<c_import …>` translation is in the pool, the part
-    // of it the imported declarations support is parsed as the synthetic
-    // file `<toolchain facade libc>` — its provenance — and owned by the
-    // module whose c_import declared the first function it describes, so it
-    // renders beside that module's own facades. Names the program's own
-    // facades state are left to them.
     mut fn inject_toolchain_facades_frontend(pool: AstPool) -> AstPool:
         let out = project_owned_annotations_frontend(pool)
         var claimed = frontend_new_list_str()
@@ -623,11 +520,6 @@ impl Zcu:
             let decl = out.get_decl(i)
             let kind = out.kind(decl)
             if kind == NodeKind.NK_CONTRACT:
-                // The runtime's own `libc` blocks (in-unit under D30) are not
-                // the program's facades: as with the object-linked runtime,
-                // they leave the toolchain facade its names. Claimed, they
-                // took `domain environ` out of its text while its getenv row
-                // still named it ("unknown domain 'environ'").
                 if not decl_source_path_frontend(i).starts_with("<embedded-rt>/"):
                     claimed = collect_facade_claims_frontend(out, decl as i32, claimed)
                 continue
@@ -642,8 +534,6 @@ impl Zcu:
             return out
         splice_facade_text_frontend(out, text, "<toolchain facade libc>", owner)
 
-    // A facade's text parsed as its own synthetic file, owned by the module
-    // of decl `owner`, like a `<c_import …>` translation.
     mut fn splice_facade_text_frontend(pool: AstPool, text: &str, file_name: &str, owner: i32) -> AstPool:
         var out = pool
         let file_id = FileId(next_file_id)
@@ -658,16 +548,6 @@ impl Zcu:
         append_decl_source_paths(out.decl_count() - before, decl_source_path_frontend(owner), file_id)
         out
 
-    // `owns:`/`borrows:` are deprecated spellings of facade clauses (plan
-    // stage 4, modeled-c-implementation-plan.md; the compatibility
-    // precedent is `retains:`, spec §16.3c). Each import's entries are
-    // projected into the facade they spell — `owns: ["ctor -> dtor"]` is
-    // `resource <Ctor> wraps <ctor's return>` / `from ctor` / `drop dtor`,
-    // `borrows: ["fn(i) -> ctor"]` is `fn fn` / `lend` — spliced as the
-    // synthetic file `<c_import annotations>` and rendered and verified like
-    // any facade, with a warning naming the clauses to write instead. A
-    // malformed entry, or one naming a declaration the import did not
-    // produce, is an error: it never silently does nothing.
     mut fn project_owned_annotations_frontend(pool: AstPool) -> AstPool:
         var out = pool
         for i in 0..out.decl_count():
@@ -718,16 +598,11 @@ impl Zcu:
                 out = splice_facade_text_frontend(out, ("contract c_import_annotations:\n" ++ text), "<c_import annotations>", i)
         out
 
-    // The names a program's facade block states: its resources, its
-    // producers, and its fn items.
     fn collect_facade_claims_frontend(pool: &AstPool, facade: i32, claimed: List[str]) -> List[str]:
         let extra_start = pool.get_data1(facade as NodeId)
         for i in 0..pool.get_data2(facade as NodeId):
             let item = pool.get_extra(extra_start + i)
             let kind = pool.kind(item as NodeId)
-            // A domain the program declares is its own (§16.2b.7: a facade
-            // may merge domains that name the same state); the toolchain
-            // facade leaves the name to it.
             if kind != NodeKind.NK_CONTRACT_RESOURCE and kind != NodeKind.NK_CONTRACT_FN and kind != NodeKind.NK_CONTRACT_DOMAIN:
                 continue
             claimed.push(frontend_owned_text(self.pool.resolve((pool.get_data0(item as NodeId)) as Symbol)))
@@ -739,13 +614,6 @@ impl Zcu:
                         claimed.push(frontend_owned_text(self.pool.resolve((pool.get_extra(pool.get_data1(clause as NodeId))) as Symbol)))
         claimed
 
-    // D51 stage 11 (ruling §7, §59; spec §16.2b.12): each `use convention
-    // pkg.vN` item applies its profile (compiler/ContractProfile.with) to the
-    // facade adopting it, before the facades render — a profile-stated
-    // `drop` is a clause on the resource item by then. The profile's module
-    // was imported by the item's synthetic use decl (Parser.with), so a missing
-    // module is already the unresolved-import error naming the package; a
-    // module that resolved but declares no such block is named here.
     mut fn apply_convention_profiles_frontend(pool: AstPool) -> AstPool:
         var out = pool
         let base_count = out.decl_count()
@@ -771,23 +639,6 @@ impl Zcu:
                 out = facade_profile_apply(out, self.pool, decl_is_c_import, decl as i32, item, profile)
         out
 
-    // D51 §16.2b stage 4a: each `c facade` block's resources, rendered as
-    // ordinary With (compiler/ContractRender.with) once every source file and every
-    // `<c_import …>` translation is in the pool, spliced in as the synthetic
-    // file `<facade NAME>` with the facade's own module as owner. The decls
-    // are ordinary user declarations, not c_import ones: a c_import-origin
-    // symbol is hidden from modules without a c_import of their own, and a
-    // resource type must be usable wherever its module is imported.
-    // D121 step 5 (§16.2b.15): a project overrides any single fact of the
-    // facade `with get` wrote (`.with/deps/c/<name>/<version>/facade.with`,
-    // reached as `facades.<name>`). The items of every `c facade <name>:`
-    // block in the project's own source join the written block before it
-    // renders: a written fn item or resource the project also describes is
-    // dropped (the project's clause is the one contract, §16.2b.2, an
-    // explicit facade clause over the evidence tiers), every other written
-    // item stays, and the project's blocks are left empty. One block renders
-    // the whole facade in one module, so a written item that names a type
-    // the project's resource renders (a borrow of it) resolves.
     fn merge_fetched_facades_frontend(pool: AstPool) -> AstPool:
         let out = pool
         let count = out.decl_count()
@@ -841,14 +692,7 @@ impl Zcu:
             if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
             let facade_name = with_str_clone_ref(self.pool.resolve(out.get_data0(decl) as Symbol))
-            // Ruling Amendment 3: a function presented twice has a declaration
-            // per later presentation, in the pool before the block is rendered.
-            // Each is the import's declaration under another name, so it
-            // takes the import's origin: every rule that asks whether a
-            // function is a c_import translation, and which library it
-            // belongs to, answers for it as for the function it names.
             let (aliases, origins, presented) = facade_render_presentation_aliases(out, self.pool, decl as i32, decl_is_c_import)
-            // D214: a second presentation of a producer is a producer too.
             var pi = 0
             while pi + 1 < presented.len():
                 out = facade_render_alias_producer(out, self.pool, decl as i32, presented[pi], presented[pi + 1])
@@ -860,26 +704,13 @@ impl Zcu:
             let text = facade_render_block(out, self.pool, decl as i32, decl_is_c_import)
             if text.len() == 0:
                 continue
-            // WITH_DUMP_CONTRACT=1: the rendered text, as the parser sees it — a
-            // diagnostic at `<facade NAME>:line:col` points into this.
             if with_getenv_str("WITH_DUMP_CONTRACT").len() > 0:
                 eprint("<facade " ++ facade_name ++ ">\n" ++ text)
             out = splice_facade_text_frontend(out, text, "<facade " ++ facade_name ++ ">", i)
         out
 
     fn c_import_cache_key_frontend(pool: &AstPool, decl: i32, header_spec: &str) -> str:
-        // v19: a macro that forwards its parameters to one call takes the
-        // callee's parameter types (#3516);
-        // v18: the #357 COwned owning/borrowing wrappers are retired — libc's
-        // owned resources are the toolchain libc facade, rendered after
-        // translation, and `owns:`/`borrows:` no longer shape the text; v17:
-        // uppercase-initial wrapper parameters get a `p_` prefix and a
-        // bare integer-suffix macro (`L`) is no longer an empty literal; v16
-        // evaluated macro constants annotate by value range (#775); v15
-        // suffixed >i64::MAX literals.
-        // v21 records the runtime's exact with_free(*mut c_void) contract.
         var key = header_spec ++ "\n#format:cimport-v21\n#links:"
-        // Preserve existing C cache keys; only C++ adds a language discriminator.
         if c_import_is_cxx_frontend(pool, decl): key = key ++ "\n#lang:c++\n"
         let link_start = pool.get_data1(decl as NodeId)
         let packed_counts = pool.get_data2(decl as NodeId)
@@ -897,12 +728,9 @@ impl Zcu:
         for ni in 0..nm_count:
             let nm_sym = pool.get_extra(link_start + link_count + allow_count + ni)
             key = key ++ "|" ++ self.pool.resolve(nm_sym as Symbol)
-        // D122: the record views the facades borrow take no §16.2a sugar.
         let view_types = facade_render_record_view_names(pool, self.pool, 0)
         for view_type in view_types:
             key = key ++ "|view:" ++ view_type
-        // §16.2 selective/strict imports must not share cached output with a
-        // permissive whole import of the same header.
         let strict_flag = (c_import_is_strict_frontend(pool, decl)) as i32
         key = key ++ "\n#strict:" ++ f"{strict_flag}" ++ "\n#only:"
         let only_count = c_import_only_count_frontend(pool, decl)
@@ -911,10 +739,6 @@ impl Zcu:
         key = key ++ "\n#defines:"
         for di in 0..project_config.c_import_defines.len():
             key = key ++ "|" ++ project_config.c_import_defines[di]
-        // The target and sysroot the header is read from (#2530, #3700):
-        // include the resolved target AND the active C model sysroot (never
-        // the host sysroot for a non-native target) so a cross-target
-        // `with check --target ...` cannot be served from a host cache entry.
         key = key ++ "\n#target:" ++ target_spec_resolved_name()
         key = key ++ "\n#sysroot:" ++ ci_active_sysroot()
         key = key ++ c_import_header_content_fingerprint_line(header_spec)
@@ -923,7 +747,6 @@ impl Zcu:
         if epoch.len() > 0:
             key = key ++ "\n#epoch:" ++ epoch
         if session_header.enabled:
-            // Include search order is part of a persistent session's input.
             for directory in &project_config.c_import_include_paths:
                 key = key ++ f"\n#include:{directory.len()}:" ++ directory
         key
@@ -955,7 +778,6 @@ fn c_import_fs_cache_entry_path(cache_key: &str, ext: &str) -> str:
     if dir.len() == 0:
         return ""
     let h = runtime_str_hash(cache_key)
-    // Make hash positive for filename
     var hash_str = f"{h}"
     if h < 0:
         hash_str = f"n{0 - h}"
@@ -1002,10 +824,6 @@ fn cimport_deps_sorted_unique_paths(files: &str):
         pos = line_end + 1
     out
 
-// Dependency manifest stored beside each cached translation (#553). The set
-// of transitively included headers is only known after parsing, so it cannot
-// live in the cache key; instead the manifest records each file's length and
-// content hash, and lookup re-validates them. Any mismatch is a cache miss.
 let CIMPORT_DEPS_MANIFEST_HEADER: str = "cimport-deps-v1"
 
 fn c_import_build_deps_manifest(files: &str):
@@ -1085,14 +903,10 @@ fn c_import_fs_cache_lookup(cache_key: &str) -> str:
     let path = c_import_fs_cache_entry_path(cache_key, ".with")
     if path.len() == 0:
         return ""
-    // A cached translation is only valid while every header it read is
-    // unchanged. No manifest means an unverifiable entry: treat as a miss.
     if not c_import_deps_manifest_entries_valid(c_import_fs_cache_deps_manifest(cache_key)):
         return ""
     runtime_read_file(path)
 
-// The warnings the translation printed (c_import_warnings), stored beside
-// it: a hit replays them, so a build prints the same thing hit or miss.
 fn c_import_fs_cache_warnings(cache_key: &str) -> str:
     let path = c_import_fs_cache_entry_path(cache_key, ".warnings")
     if path.len() == 0:
@@ -1104,18 +918,10 @@ fn c_import_fs_cache_store(cache_key: &str, value: &str, warnings: &str):
     if dir.len() == 0:
         return
     runtime_mkdir_p(dir)
-    // Write the manifest and the warnings before the content: a partial entry
-    // then lacks the content and reads as a plain miss instead of a hit that
-    // is unvalidated or silent.
     runtime_write_file(c_import_fs_cache_entry_path(cache_key, ".deps"), c_import_build_deps_manifest(c_import_included_files()))
     runtime_write_file(c_import_fs_cache_entry_path(cache_key, ".warnings"), warnings)
     runtime_write_file(c_import_fs_cache_entry_path(cache_key, ".with"), value)
 
-// #2244: the names a translation records as omitted (`@with-cimport-omitted`
-// manifest lines) that the same translation also declares (`fn name(`,
-// `unsafe fn name(`, `extern fn name(`, with or without `pub`). A declared
-// omission is a stub: the body was given up on, yet a declaration binds the
-// name and a call reaches nothing.
 fn c_import_declared_and_omitted(synthetic: &str) -> List[str]:
     let out = []
     let prefix = "//! @with-cimport-omitted|"
@@ -1135,8 +941,6 @@ fn c_import_declared_and_omitted(synthetic: &str) -> List[str]:
         if c_import_starts_with(line, "//"): continue
         let at = line.find("fn ")
         if at < 0: continue
-        // A declaration starts the line (any `pub`/`unsafe`/`extern`
-        // prefix), never a call inside a body.
         let head = line.slice(0, at)
         if head.len() == 0 or head == "pub " or head == "unsafe " or head == "pub unsafe " or head == "extern " or head == "pub extern " or c_import_starts_with(head, "extern \"C\" ") or c_import_starts_with(head, "pub extern \"C\" "):
             let after_fn = line.slice(at + 3, line.len())
@@ -1194,17 +998,12 @@ impl Zcu:
         else:
             "failed to compile C header snippet"
         var full_msg = if detail.len() > 0: msg ++ ": " ++ detail else: msg
-        // §16.1: if the target macOS SDK could not be resolved, name the missing
-        // target input and the remedies (never a host tool — none is used).
         if with_cimport_macos_sdk_missing():
             full_msg = full_msg ++ "; no macOS SDK for target headers: this compiler carries no darwin sysroot (#1915) — set WITH_SDKROOT or SDKROOT, or configure [c_import] sdk_path in with.toml"
-        // #2530: a header outside the embedded (libc-only) sysroot reads as
-        // a bare "file not found"; name what was searched and both ways out.
         else if ci_darwin_sdk_is_embedded():
             let missing = ci_missing_header_name(detail)
             if missing.len() > 0:
                 full_msg = full_msg ++ "; the embedded macOS sysroot this compiler carries (#1915) holds libc only, and '" ++ missing ++ "' is not in it — name an SDK that has it (WITH_SDKROOT, SDKROOT, or [c_import] sdk_path in with.toml), or take the library through `with get`"
-        // #1915: a Windows c_import parses the SDK's libc headers only.
         if with_cimport_windows_libc_missing():
             full_msg = full_msg ++ "; the LLVM SDK carries no Windows C runtime (libc/windows) — install an SDK built with `with build :sdk-windows-libc`, or name one with WITH_WINDOWS_LIBC_DIR"
         diagnostics.emit(Diagnostic.err(full_msg, span))
@@ -1221,8 +1020,6 @@ impl Zcu:
         }
         diagnostics.emit(Diagnostic.err("c_import: untranslated " ++ kind ++ " '" ++ display_name ++ "'; add it to allow_untranslated to acknowledge omission", span))
 
-    // §16.2 selective-import record, appended to the extra array after the
-    // no_methods group: [strict_flag, only_count, only_name_0, ...].
     fn c_import_select_base_frontend(pool: &AstPool, decl: i32) -> i32:
         let link_start = pool.get_data1(decl as NodeId)
         let packed = pool.get_data2(decl as NodeId)
@@ -1240,8 +1037,6 @@ impl Zcu:
     fn c_import_only_name_frontend(pool: &AstPool, decl: i32, idx: i32) -> str:
         with_str_clone_ref(self.pool.resolve((pool.get_extra(c_import_select_base_frontend(pool, decl) + 2 + idx)) as Symbol))
 
-    // #357 ownership-annotation record: [owns_count, owns..., borrows_count,
-    // borrows...] follows the selective-import record [strict, only_count, only...].
     fn c_import_ann_base_frontend(pool: &AstPool, decl: i32) -> i32:
         let sel = c_import_select_base_frontend(pool, decl)
         sel + 2 + pool.get_extra(sel + 1)
@@ -1260,23 +1055,14 @@ impl Zcu:
         let ab = c_import_ann_base_frontend(pool, decl)
         with_str_clone_ref(self.pool.resolve((pool.get_extra(ab + 2 + pool.get_extra(ab) + idx)) as Symbol))
 
-    // A produced declaration's bound name (fn/type/const/extern all store the
-    // name symbol in d0). For `Type.method` names, the leading segment before the
-    // dot is the type a selective import would have requested.
     fn c_import_decl_bound_name_frontend(pool: &AstPool, decl: i32) -> str:
         with_str_clone_ref(self.pool.resolve(pool.get_data0(decl as NodeId) as Symbol))
 
-// Foundational scaffolding a selective import must always keep: the unnamed
-// helper decls and the `c_*` C-primitive typedefs (c_int, c_char, …) that the
-// requested symbols resolve through. (A header type a requested symbol depends
-// on must itself be listed in `only`.)
 fn frontend_is_cimport_support_name(name: &str) -> bool:
     if name.len() == 0:
         return true
     name.len() >= 2 and name[0] == 99 and name[1] == 95
 
-// True when `dname` is `want` or a `want.member` method of it — so selecting a
-// type keeps its auto-generated methods.
 fn frontend_name_selects(want: &str, dname: &str) -> bool:
     if dname == want:
         return true
@@ -1310,8 +1096,6 @@ impl Zcu:
             msg = msg ++ " (no such declaration in the header, or it was not translated)"
         diagnostics.emit(Diagnostic.err(msg, span))
 
-    // strict: every omission recorded in `synthetic` that is not acknowledged via
-    // allow_untranslated becomes a non-zero import failure.
     mut fn c_import_emit_strict_omissions_frontend(pool: &AstPool, decl: i32, synthetic: &str):
         let prefix = "//! @with-cimport-omitted|"
         var pos = 0
@@ -1877,13 +1661,6 @@ impl Zcu:
             let read_ns = runtime_clock_nanos() - t_read
             runtime_eprint(f"[profile] frontend.read  {read_ns / 1000000}.{(read_ns % 1000000) / 1000} ms  bytes={raw_text.len()}")
 
-        // #3686: the entry file is a module of the standard library this
-        // compiler embeds (`with check lib/std/string.with`). The module is
-        // already in every program, from the embedded copy, through the
-        // prelude or through whichever module imports it; checked as a
-        // program of its own it was there twice, every impl a duplicate.
-        // It is checked as that module: its text is the entry file's, and
-        // the program is one import of it.
         let std_rel = frontend_std_tree_rel(path)
         let embedded = if std_rel.len() > 0: embedded_std_resolve_path(std_rel) else: ""
         if embedded.len() > 0:

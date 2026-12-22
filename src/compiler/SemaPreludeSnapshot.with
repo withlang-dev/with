@@ -1,16 +1,3 @@
-// #682-inc3: serialized SemaDecl prelude prefix snapshot.
-//
-// Captures the deterministic declaration/type/trait/impl/signature tables
-// produced by SemaDecl (`compute_method_origins_range` +
-// `collect_declarations_range`) over the canonical prelude prefix `[0..N)`.
-//
-// Symbols minted by SemaDecl beyond `base_sym_count` (the InternPool size
-// right after prelude parse/comptime) are stored in `extra_sym_texts` and
-// encoded as negative indices `-(sym - base_sym_count)`. On load, after user
-// source has parsed, `extra_sym_texts` are interned in exact order and mapped
-// back to live symbol ids, yielding 100% bit-identical semantic facts with vs
-// without the snapshot.
-
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
@@ -42,8 +29,6 @@ fn sema_snap_decode_sym(raw: i32, remap: &List[i32]) -> i32:
 
 fn sema_snap_pair_hi(k: i64) -> i32: (k >> 32) as i32
 fn sema_snap_pair_lo(k: i64) -> i32: (k & 4294967295) as i32
-
-// ── Sorted map / set writers ─────────────────────────────────────
 
 impl SnapWriter:
     mut fn write_sym_list(xs: &List[i32], base_syms: i32):
@@ -149,8 +134,6 @@ impl SnapWriter:
             write_i32(if key_is_sym: sema_snap_encode_sym(k, base_syms) else: k)
             let xs = m.get(k).unwrap()
             write_i32_list(xs)
-
-// ── Readers ──────────────────────────────────────────────────────
 
 impl SnapReader:
     mut fn read_sym_list(remap: &List[i32]) -> List[i32]:
@@ -289,29 +272,22 @@ impl SnapReader:
             out.insert(if key_is_sym: sema_snap_decode_sym(rk, remap) else: rk, xs)
         out
 
-// ── Encode ───────────────────────────────────────────────────────
-
 fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_count: i32) -> str:
     var w = SnapWriter.with_capacity(262144)
     w.write_i32(prelude_decl_count)
     w.write_i32(base_sym_count)
 
-    // Lazy-skip flags for `[0..prelude_decl_count)` so a user program that
-    // newly demands a previously-skipped prelude `.wi` decl (or displaces an
-    // interface alias) safely misses and re-runs SemaDecl on the prefix.
     var lazy_skips = List[bool].with_capacity(prelude_decl_count)
     for di in 0..prelude_decl_count:
         lazy_skips.push(sema.decl_is_lazy_skipped(di))
     w.write_bool_list(lazy_skips)
 
-    // Symbols minted by SemaDecl after `base_sym_count`.
     let total_syms = sema.pool.symbol_count()
     let extra_sym_count = if total_syms > base_sym_count: total_syms - base_sym_count else: 0
     w.write_i32(extra_sym_count)
     for si in (base_sym_count + 1)..(total_syms + 1):
         w.write_str(sema.pool.resolve_symbol(si as Symbol))
 
-    // 1. Type table (SoA) with symbol slots encoded.
     let type_count = sema.type_kinds.len32()
     var enc_d0 = List[i32].with_capacity(type_count)
     for tid in 0..type_count:
@@ -349,7 +325,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i32_list(sema.type_d2)
     w.write_i32_list(enc_extra)
 
-    // 2. Named types, candidates, and type metadata maps.
     w.write_map_i32_i32(sema.named_types, true, false, base_sym_count)
     w.write_map_i32_i32(sema.type_decl_nodes, true, false, base_sym_count)
     w.write_map_i32_i32(sema.type_decl_tids, false, false, base_sym_count)
@@ -386,7 +361,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.variadic_fn_type_set, false, false, base_sym_count)
     w.write_map_i32_i32(sema.mut_param_fn_type_masks, false, false, base_sym_count)
 
-    // 3. Variants & discriminant enums.
     w.write_map_i32_i32(sema.variant_lookup, true, false, base_sym_count)
     w.write_map_i32_i32(sema.variant_type_ids, true, false, base_sym_count)
     w.write_map_i32_list_i32(sema.variant_owner_tids, true, base_sym_count)
@@ -396,7 +370,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i64_list(sema.disc_value_list)
     w.write_map_i32_i32(sema.disc_has_payload, false, false, base_sym_count)
 
-    // 4. Colliding decl identities (#751 / #1457 / #2520).
     w.write_map_i32_i32(sema.colliding_type_names, true, false, base_sym_count)
     w.write_map_i64_pair_i32(sema.type_identity_syms, true, true, true, base_sym_count)
     w.write_map_i32_i32(sema.type_identity_tids, true, false, base_sym_count)
@@ -406,7 +379,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.trait_identity_first, true, true, base_sym_count)
     w.write_map_i64_pair_i32(sema.impl_identity_traits, true, true, false, base_sym_count)
 
-    // 5. Traits & impls.
     w.write_map_i32_i32(sema.trait_decl_node_cache, true, false, base_sym_count)
     w.write_sym_list(sema.trait_method_names, base_sym_count)
     w.write_isize_list(sema.trait_method_starts)
@@ -462,7 +434,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_sym_list(sema.blanket_trait_identities, base_sym_count)
     w.write_i32_list(sema.blanket_impl_nodes)
 
-    // 6. Method origins & method lookup slot log.
     w.write_map_i32_i32(sema.method_impl_nodes, true, false, base_sym_count)
     w.write_map_i32_i32(sema.method_decl_impl_nodes, false, false, base_sym_count)
     w.write_map_i32_i32(sema.method_decl_origins, false, false, base_sym_count)
@@ -495,7 +466,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_sym_list(sema.trait_ext_fn_syms, base_sym_count)
     w.write_str_list(sema.trait_ext_paths)
 
-    // 7. Signatures, functions, generics, generators, externs, globals.
     w.write_sym_list(sema.sig_names, base_sym_count)
     w.write_i32_list(sema.sig_type_ids)
     w.write_i32_list(sema.sig_ret_types)
@@ -559,7 +529,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.extern_var_type_ids, false, false, base_sym_count)
     w.write_map_i32_i32(sema.retained_extern_params, true, false, base_sym_count)
 
-    // 8. Module-level globals, bindings, visibility, displaced symbols.
     w.write_map_i32_i32(sema.const_global_syms, true, false, base_sym_count)
     w.write_map_i32_i32(sema.untyped_const_decls, true, false, base_sym_count)
     w.write_i32_list(sema.untyped_const_alt_decls)
@@ -609,8 +578,6 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     hw.write_raw_str(payload)
     hw.finish()
 
-// ── Decode into a fresh Sema (after Sema.init) ───────────────────
-
 fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelude_decls: i32) -> bool:
     if bytes.len() < 28 or not bytes.starts_with(SEMA_PRELUDE_SNAP_MAGIC):
         return false
@@ -632,7 +599,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     if not r.ok or stored_decls != expected_prelude_decls or base_sym_count <= 0 or sema.pool.symbol_count() < base_sym_count:
         return false
 
-    // Verify lazy-skip demand mask BEFORE interning any extra symbols.
     let snap_lazy_skips = r.read_bool_list()
     if not r.ok or snap_lazy_skips.len() != expected_prelude_decls:
         return false
@@ -640,7 +606,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
         if sema.decl_is_lazy_skipped(di) != snap_lazy_skips[di]:
             return false
 
-    // Intern SemaDecl-minted symbols in exact order and build remap table.
     let extra_sym_count = r.read_i32()
     if not r.ok or extra_sym_count < 0 or (extra_sym_count as i64) * 4 > bytes.len() - r.pos:
         return false
@@ -650,7 +615,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
         if not r.ok: return false
         remap.push(sema.pool_intern(sym_text))
 
-    // 1. Type table (SoA).
     let type_kinds = r.read_i32_list()
     var type_d0 = r.read_i32_list()
     let type_d1 = r.read_i32_list()
@@ -680,7 +644,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
                 let pc = type_extra[vp + 1]
                 vp = vp + 2 + pc
 
-    // 2. Named types, candidates, and type metadata maps.
     let named_types = r.read_map_i32_i32(true, false, remap)
     let type_decl_nodes = r.read_map_i32_i32(true, false, remap)
     let type_decl_tids = r.read_map_i32_i32(false, false, remap)
@@ -717,7 +680,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let variadic_fn_type_set = r.read_map_i32_i32(false, false, remap)
     let mut_param_fn_type_masks = r.read_map_i32_i32(false, false, remap)
 
-    // 3. Variants & discriminant enums.
     let variant_lookup = r.read_map_i32_i32(true, false, remap)
     let variant_type_ids = r.read_map_i32_i32(true, false, remap)
     let variant_owner_tids = r.read_map_i32_list_i32(true, remap)
@@ -727,7 +689,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let disc_value_list = r.read_i64_list()
     let disc_has_payload = r.read_map_i32_i32(false, false, remap)
 
-    // 4. Colliding decl identities.
     let colliding_type_names = r.read_map_i32_i32(true, false, remap)
     let type_identity_syms = r.read_map_i64_pair_i32(true, true, true, remap)
     let type_identity_tids = r.read_map_i32_i32(true, false, remap)
@@ -737,7 +698,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let trait_identity_first = r.read_map_i32_i32(true, true, remap)
     let impl_identity_traits = r.read_map_i64_pair_i32(true, true, false, remap)
 
-    // 5. Traits & impls.
     let trait_decl_node_cache = r.read_map_i32_i32(true, false, remap)
     let trait_method_names = r.read_sym_list(remap)
     let trait_method_starts = r.read_isize_list()
@@ -793,7 +753,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let blanket_trait_identities = r.read_sym_list(remap)
     let blanket_impl_nodes = r.read_i32_list()
 
-    // 6. Method origins & method lookup slot log.
     let method_impl_nodes = r.read_map_i32_i32(true, false, remap)
     let method_decl_impl_nodes = r.read_map_i32_i32(false, false, remap)
     let method_decl_origins = r.read_map_i32_i32(false, false, remap)
@@ -826,7 +785,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let trait_ext_fn_syms = r.read_sym_list(remap)
     let trait_ext_paths = r.read_str_list()
 
-    // 7. Signatures, functions, generics, generators, externs, globals.
     let sig_names = r.read_sym_list(remap)
     let sig_type_ids = r.read_i32_list()
     let sig_ret_types = r.read_i32_list()
@@ -890,7 +848,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let extern_var_type_ids = r.read_map_i32_i32(false, false, remap)
     let retained_extern_params = r.read_map_i32_i32(true, false, remap)
 
-    // 8. Module-level globals, bindings, visibility, displaced symbols.
     let const_global_syms = r.read_map_i32_i32(true, false, remap)
     let untyped_const_decls = r.read_map_i32_i32(true, false, remap)
     let untyped_const_alt_decls = r.read_i32_list()
@@ -943,7 +900,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     if name_use_nodes.len() != name_use_kinds.len() or name_use_nodes.len() != name_use_paths.len() or name_use_nodes.len() != name_use_names.len() or name_use_nodes.len() != name_use_from.len():
         return false
 
-    // ── Commit decoded tables into `sema` and rebuild derived indices ──
     sema.type_kinds = type_kinds
     sema.type_d0 = type_d0
     sema.type_d1 = type_d1
@@ -1267,11 +1223,6 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
 
     true
 
-// ── Prefix-split eligibility & SemaDecl driver ───────────────────
-
-// Pure AST + config predicate: answers identically with or without a cached
-// Sema snapshot so warm-snapshot and `WITH_NO_PRELUDE_SNAPSHOT=1` execute in
-// the exact same prelude-prefix-first order and produce bit-identical facts.
 fn sema_prelude_can_split(sema: &Sema, prelude_decls: i32) -> bool:
     let dc = sema.ast.decl_count()
     if prelude_decls <= 0 or prelude_decls > dc:
@@ -1283,7 +1234,6 @@ fn sema_prelude_can_split(sema: &Sema, prelude_decls: i32) -> bool:
     if sema_permute_tags_enabled():
         return false
 
-    // Collect names introduced by the tail `[prelude_decls..dc)`.
     let tail_types: HashMap[i32, i32, Minted] = [:]
     let tail_traits: HashMap[i32, i32, Minted] = [:]
     let tail_inherent_owners: HashMap[i32, i32, Minted] = [:]
@@ -1316,7 +1266,6 @@ fn sema_prelude_can_split(sema: &Sema, prelude_decls: i32) -> bool:
         else if kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_LET_DECL:
             tail_values.insert(name, 1)
 
-    // Verify no prelude decl collides with any tail name.
     for di in 0..prelude_decls:
         let decl = sema.ast.get_decl(di)
         let kind = sema.ast.kind(decl)

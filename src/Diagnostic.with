@@ -1,5 +1,3 @@
-// Wave 1 foundations: diagnostics model + deterministic rendering.
-
 use Span
 use Source
 use DiagnosticRender
@@ -11,7 +9,6 @@ enum DiagSeverity: i32:
     Warning = 2
     Note = 3
 
-// Legacy aliases kept for existing callers.
 const SEV_ERROR: i32 = DiagSeverity.Error
 const SEV_WARNING: i32 = DiagSeverity.Warning
 
@@ -20,7 +17,6 @@ type DiagnosticLabel {
     message: str,
 }
 
-// Legacy alias kept for existing callers.
 type Label = DiagnosticLabel
 
 type Diagnostic {
@@ -104,18 +100,11 @@ impl Diagnostic:
         let no_texts: List[str] = []
         render_with_label_sources(source, no_paths, no_texts)
 
-    // Render with the primary span shifted back into an original file's
-    // coordinates (generated-source mapping). Takes the offset instead of a
-    // mutated copy: copying a Diagnostic out of a stored list aliases its
-    // label/note buffers and double-frees on drop (#715 class).
     fn render_at_offset(source: &Source, gen_start: i32):
         let no_paths: List[str] = []
         let no_texts: List[str] = []
         render_with_label_sources_at_offset(source, no_paths, no_texts, gen_start)
 
-    // #670: a label whose span lives in another file must resolve line/col
-    // against THAT file's text and say which file it is. label_paths/label_texts
-    // are parallel to labels; an empty path means "same file as the primary".
     fn render_with_label_sources(source: &Source, label_paths: &List[str], label_texts: &List[str]):
         render_with_label_sources_at_offset(source, label_paths, label_texts, 0)
 
@@ -149,8 +138,6 @@ impl Diagnostic:
                 let lloc2 = label_source.offset_to_location(lab.span.start)
                 with_eprint(render_diag_label_line_in_file(label_path, lloc2.line, lloc2.col, label_message))
             else:
-                // A one-liner's spans are offsets into the generated program;
-                // the label is shifted into the user's code as the primary is.
                 let lstart = lab.span.start - gen_start
                 let lloc = source.offset_to_location(if lstart < 0: 0 else: lstart)
                 with_eprint(render_diag_label_line(lloc.line, lloc.col, label_message))
@@ -171,17 +158,11 @@ fn DiagnosticList.init -> DiagnosticList:
         items: [],
     }
 
-// No-op: reserved for future manual memory management.
 impl DiagnosticList:
     fn deinit():
         return
 
     mut fn emit(diag: Diagnostic) -> Unit:
-        // #759: an identical diagnostic (severity, message, primary span,
-        // code) re-derived by a later pass over the same AST is one
-        // diagnostic — the comptime-transform sema and check_module both
-        // run declaration collection, and every decl-phase error rendered
-        // twice. Same node + same words twice is never signal.
         for i in 0..items.len():
             let existing = items[i]
             if existing.severity == diag.severity and
@@ -193,10 +174,6 @@ impl DiagnosticList:
                 return
         items.push(diag)
 
-    // The diagnostics from `start` on in source order: file, then offset,
-    // then message; equal keys keep their emission order. A phase whose
-    // work order is not the program's (bodies checked callee first, or in
-    // parallel) reports in the program's order.
     mut fn sort_from(start: isize):
         let rest: List[Diagnostic] = []
         while items.len() > start:
@@ -208,8 +185,6 @@ impl DiagnosticList:
                     best = i as i32
             items.push(rest.remove(best))
 
-    // Forgets the diagnostics from `count` on: a check whose only purpose
-    // was to hear something reports nothing.
     mut fn truncate(count: isize):
         while items.len() > count:
             items.remove(count)

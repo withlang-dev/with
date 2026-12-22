@@ -1,5 +1,3 @@
-// Core frontend pipeline (pure With, no CImport/libclang/lld dependencies):
-// lex -> parse -> import resolution -> comptime -> sema.
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
@@ -42,10 +40,6 @@ fn frontend_owned_text(text: &str) -> str:
         return ""
     runtime_str_clone(text)
 
-// A .wi line's shape for the on-demand merge: skipped (`use`, `module`,
-// comment, blank), a named declaration, an impl (named by its target), a
-// function (its bare method name answers too), or one the classifier
-// cannot name — always parsed.
 const INTERFACE_LINE_SKIP = 0
 const INTERFACE_LINE_DECL = 1
 const INTERFACE_LINE_IMPL = 2
@@ -104,7 +98,6 @@ fn interface_line_brace_delta(line: &str) -> i32:
         i += 1
     delta
 
-// The dotted identifier starting at `start`.
 fn interface_name_token(line: &str, start: i64):
     var end = start
     while end < line.len():
@@ -148,11 +141,6 @@ impl Zcu:
             return
         if runtime_read_file(path).len() == 0:
             return
-        // #747 instance C: capture by move, not copy — an unspelled field
-        // read left the field's stale List header live while insert_unique
-        // consumed (and freed) the buffer; the NEXT call iterated recycled
-        // memory (release-lane c_import SEGV: quoted-path text read as a
-        // str header in tracked_input_str_compare).
         let paths = move self.tracked_input_paths
         tracked_input_paths = tracked_input_insert_unique(paths, path)
 
@@ -165,10 +153,6 @@ fn count_non_use_decls_frontend(pool: &AstPool):
     count
 
 impl Zcu:
-    // §18.3 (D100): every `use` of the merged program, once the module graph
-    // is loaded: a target under an `internal` path segment is importable only
-    // from inside its parent's tree (resolve_internal_import_refusal). One
-    // pass here covers every path that loaded a module.
     mut fn check_internal_imports_frontend(pool: &AstPool):
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di)
@@ -179,12 +163,8 @@ impl Zcu:
             let dotted = use_path_name_frontend(pool, ps, pc)
             let target = resolve_module_path_frontend(dotted, decl_source_dir_frontend(di))
             if target.len() == 0: continue
-            // One module, one file: a directory holding both spellings of a
-            // module would let an edit to one of them go unread.
             let other = source_file_other_extension(target)
             if other.len() > 0 and with_fs_file_exists(other) != 0 and with_fs_file_exists(target) != 0:
-                // Under `out/` both are build outputs, and the `.w` one was
-                // written before the extension changed: `with clean`.
                 let stale_output = ("/" ++ target.replace("\\", "/")).contains("/out/")
                 let advice = if stale_output: "; the `.w` file is an earlier build's output: `with clean` removes it" else: "; keep one (With source files are named `.with`)"
                 diagnostics.emit(Diagnostic.err("module '" ++ dotted.replace("/", ".") ++ "' is both '" ++ target ++ "' and '" ++ other ++ "'" ++ advice, Span { file: decl_source_file_id_frontend(di), start: pool.get_start(decl), end: pool.get_end(decl) }))
@@ -193,9 +173,6 @@ impl Zcu:
             let span = Span { file: decl_source_file_id_frontend(di), start: pool.get_start(decl), end: pool.get_end(decl) }
             diagnostics.emit(Diagnostic.err(refusal, span))
 
-    // §18.1 (#2948): a group whose base names no module (`use std.{fs,
-    // process}`) names a module per member. The member files, or none
-    // when a member is missing (then the base's not-found error stands).
     mut fn group_member_files_frontend(pool: &AstPool, decl: i32, dir: &str) -> List[str]:
         let out = []
         let ps = pool.get_data0(decl as NodeId)
@@ -210,9 +187,6 @@ impl Zcu:
             out.push(path)
         out
 
-    // D198 (§16.2b.15): a `c_import` whose header resolves to a file inside
-    // a fetched package is also this module's import of that package's
-    // facade (Resolve.with makes the edge; this parses the file in).
     mut fn import_fetched_facade_frontend(pool: AstPool, decl: i32, di: i32) -> AstPool:
         let dir = decl_source_dir_frontend(di)
         for input in resolve_fetched_package_inputs(dir): record_frontend_tracked_input(input)
@@ -223,8 +197,6 @@ impl Zcu:
         add_imported_path(path)
         parse_imported_file_frontend(path, pool)
 
-    // A `use` whose path names no module: a root group's members are
-    // parsed in, anything else is reported.
     mut fn import_group_or_report_frontend(pool: AstPool, decl: i32, di: i32) -> AstPool:
         var merged = pool
         let members = group_member_files_frontend(merged, decl, decl_source_dir_frontend(di))
@@ -239,8 +211,6 @@ impl Zcu:
 
 
     mut fn emit_missing_import_frontend(pool: &AstPool, decl: i32):
-        // #932: name the module — an unnamed miss cost a debugger session
-        // to bisect (a fresh clone lacks the build-generated modules).
         let path_start = pool.get_data0(decl as NodeId)
         let path_count = pool.get_data1(decl as NodeId)
         var dotted = ""
@@ -340,11 +310,6 @@ impl Sema:
                     continue
                 if imp.path_text == "std.prelude" or imp.path_text == "std.prelude_core" or imp.path_text == "std.prelude_alloc":
                     global_frontier.push(imp.target_module)
-            // The ambient tier is the prelude's enumerated list (§18.2, D29):
-            // the prelude modules and the modules they name. What those
-            // modules import for themselves stays theirs — std.regex reaches
-            // the pcre2 interface through its own `use std.engines.pcre2.*`, and pcre2's
-            // three thousand names are not every program's namespace.
             let seen_global: HashMap[i32, i32, Minted] = [:]
             while global_frontier.len() > 0:
                 let last = global_frontier.len() - 1
@@ -378,11 +343,6 @@ impl FrontendPreparedPool:
         taken
 
 impl Zcu:
-    // #682-inc1: expand the prelude USE (decl 0) and its transitive closure
-    // into the pool AHEAD of the user source. Dedup (imported_paths) and
-    // decl_source_paths bookkeeping match process_imports_frontend phase 1,
-    // which later sees these paths as already imported and skips re-parsing;
-    // its prelude tier is collected from the recorded prefix range instead.
     mut fn expand_prelude_closure_frontend(pool: AstPool) -> AstPool:
         var merged_pool = pool
         if merged_pool.decl_count() == 0 or merged_pool.kind(merged_pool.get_decl(0)) != NodeKind.NK_USE_DECL:
@@ -415,20 +375,12 @@ impl Zcu:
             pi = pi + 1
         merged_pool
 
-    // D30 (the flip, step 4): the runtime module set
-    // parses into the unit right after the prelude closure, from the
-    // embedded sources. The nm-driven link then self-suppresses the
-    // .w-derived rt objects (their symbols are defined in-unit); only
-    // fiber_asm.o still comes from the object world (platform assembly).
-    // On by default since step 4; a --no-std unit gets none.
     mut fn parse_runtime_modules_frontend(pool: AstPool) -> AstPool:
         var merged_pool = pool
         let platform = embedded_rt_platform_file()
         if platform.len() == 0:
             diagnostics.emit(Diagnostic.err("rt-in-unit: no runtime platform source for target '" ++ target_spec_name() ++ "'", Span { file: 0, start: 0, end: 0 }))
             return merged_pool
-        // The target's module set, owned by EmbeddedRuntime (on wasm the
-        // fiber stubs stand in for the fiber and channel runtimes).
         let files = embedded_rt_unit_files()
         for file in files:
             let rel = file
@@ -441,9 +393,6 @@ impl Zcu:
                 merged_pool = parse_imported_file_frontend(path, merged_pool)
         merged_pool
 
-    // #682-inc3: pre-merge prelude-demanded `.wi` interface declarations into
-    // the prelude prefix pool and keep only remaining un-parsed lines in
-    // `pending_iface_paths`/`pending_iface_texts` for user code.
     mut fn merge_prelude_interface_sections_on_demand(pool: AstPool) -> AstPool:
         if pending_iface_paths.len() == 0:
             return pool
@@ -514,7 +463,6 @@ impl Zcu:
                 line_done[li] = 1
                 chunk_has = true
         displace_colliding_interface_fns(out, base)
-        // Re-pack remaining un-parsed lines per section for user code.
         let rem_paths = frontend_new_list_str()
         let rem_texts = frontend_new_list_str()
         var rem_sec: isize = 0
@@ -534,28 +482,17 @@ impl Zcu:
         pending_iface_texts = rem_texts
         out
 
-    // #682-inc3: prepare the canonical, self-contained prelude prefix:
-    //   1. pre-merge prelude-demanded `.wi` interface declarations,
-    //   2. resolve prelude dependency graph & reorder prelude decls,
-    //   3. run prelude comptime transform (e.g. `BuilderError` derives),
-    //   4. optionally capture the SemaDecl prelude prefix snapshot bytes.
-    // Runs identically on snapshot miss and `WITH_NO_PRELUDE_SNAPSHOT=1`
-    // (with only `capture_sema` disabled when snapshots are off) so NodeIds,
-    // FileIds, SymbolIds, and semantic facts match bit-for-bit.
     mut fn prepare_canonical_prelude_prefix(pool: AstPool, prelude_module: &str, capture_sema: bool) -> AstPool:
         if diagnostics.has_errors() or tracked_input_paths.len() > 0 or not prelude_snapshot_paths_all_embedded(imported_paths, decl_source_paths, source_text_names, pending_iface_paths):
             return pool
         if pool.decl_count() <= 1 or pool.kind(pool.get_decl(0)) != NodeKind.NK_USE_DECL:
             return pool
 
-        // Step 1: pre-merge prelude-demanded `.wi` lines.
         var out = merge_prelude_interface_sections_on_demand(pool)
         prelude_iface_merged = true
         if diagnostics.has_errors():
             return out
 
-        // Step 2: capture prelude ResolveCache (when saving) and build prelude
-        // dependency graph on a forked InternPool so `self.pool` stays clean.
         if capture_sema:
             prelude_resolve_cache = resolve_capture_prelude_cache(prelude_module, self.pool)
         let res_intern = InternPool.init()
@@ -567,8 +504,6 @@ impl Zcu:
         if res_art.diags.has_errors():
             return out
 
-        // Step 3: save decl 0 (`use <prelude_module>`), filter prelude non-use
-        // decls, and dependency-reorder them into their post-import order.
         let decl0 = out.get_decl(0)
         let path0 = frontend_owned_text(decl_source_path_frontend(0))
         let fid0 = decl_source_file_id_frontend(0)
@@ -594,9 +529,6 @@ impl Zcu:
         let ord_fids = reordered.take_file_ids()
         let ord_ci = reordered.take_ci_flags()
 
-        // Apply within-tier deduplication/displacement (matching
-        // `process_imports_frontend` with empty higher tiers) so the canonical
-        // prelude prefix is already in its final post-import shape.
         let empty_higher = sema_new_list_i32()
         let dedup_decls = []
         let dedup_paths = frontend_new_list_str()
@@ -637,8 +569,6 @@ impl Zcu:
         displace_c_import_wrappers(out)
         displace_colliding_c_import_fns(out)
 
-        // Step 4: desugar trait impl receivers, resolve bare receiver fields,
-        // and run prelude comptime transform (expanding `BuilderError` etc.).
         out.inherit_trait_impl_receivers(self.pool)
         out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
         let is_no_std = prelude_mode != PRELUDE_FULL()
@@ -680,8 +610,6 @@ impl Zcu:
             prelude_sema_decls = sema_decls
             prelude_sema_nodes = out.node_count()
 
-        // Step 5: capture SemaDecl prelude prefix snapshot on a forked
-        // InternPool so SemaDecl-minted symbols do not shift user parse ids.
         if capture_sema and not diagnostics.has_errors() and sema_decls > 0:
             let base_sym_count = self.pool.symbol_count()
             let cap_intern = InternPool.init()
@@ -712,7 +640,6 @@ impl Zcu:
         last_resolved = ResolveResult.init()
         resolved_root_path = ""
 
-        // Step 6: restore synthetic decl 0 (`use <prelude_module>`) at index 0.
         let final_decls = [decl0 as i32]
         let final_paths = frontend_new_list_str()
         final_paths.push(path0)
@@ -734,7 +661,6 @@ impl Zcu:
         prelude_prefix_non_use = count_non_use_decls_frontend(out)
         out
 
-    // The Sema that checks the final pool, configured from this frontend.
     mut fn new_module_sema(text: &str, pool: &AstPool) -> Sema:
         let sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
         sema.source_text = with_str_clone_ref(text)
@@ -774,13 +700,6 @@ impl Zcu:
         current_source_path = with_str_clone_ref(name)
         current_source_text = with_str_clone_ref(normalized_text)
 
-        // Phase 1+2: Lex + Parse.  When prelude is enabled, parse the prelude
-        // USE declaration first, then (#682-inc1) expand the prelude closure
-        // into the pool BEFORE the user source parses: the closure occupies a
-        // node/intern/file-id PREFIX that is byte-deterministic for a given
-        // compiler fingerprint + prelude mode — the snapshot boundary for
-        // #682's later increments. Final decl ORDER is unchanged: the
-        // three-tier import merge already emits prelude → user imports → root.
         let t_parse = runtime_clock_nanos()
         var pool = AstPool.new()
         prelude_prefix_decls = 0
@@ -792,7 +711,6 @@ impl Zcu:
         prelude_sema_intact = false
         prelude_sema_snapshot_bytes = ""
         var pending_iface_after_prelude: isize = 0
-        // D39: a `.wi` root (`with check x.wi`) parses in interface flavor.
         let interface_root = name.ends_with(".wi")
         if prelude_mode != PRELUDE_NONE():
             let prelude_module = if prelude_mode == PRELUDE_CORE(): "std.prelude_core" else if prelude_mode == PRELUDE_ALLOC(): "std.prelude_alloc" else: "std.prelude"
@@ -838,8 +756,6 @@ impl Zcu:
                 diagnostics = pparser.take_diags()
                 seed_decl_source_paths(pool, name, file_id)
                 pool = expand_prelude_closure_frontend(pool)
-                // The in-unit runtime is written against std: a --no-std program
-                // (core/alloc prelude, its own panic handler and entry) gets none.
                 if include_rt:
                     pool = parse_runtime_modules_frontend(pool)
                 prelude_prefix_decls = pool.decl_count()
@@ -919,8 +835,6 @@ impl Zcu:
             let parse_ns = runtime_clock_nanos() - t_parse
             runtime_eprint(f"[profile] frontend.parse  {parse_ns / 1000000}.{(parse_ns % 1000000) / 1000} ms  decls={pool.decl_count()}")
 
-        // #682-inc1: the pool now carries the prelude prefix ahead of user
-        // decls — the root file's own decl count excludes it.
         let root_local_decl_count = count_non_use_decls_frontend(pool) - prelude_prefix_non_use
 
         check_internal_imports_frontend(pool)
@@ -931,7 +845,6 @@ impl Zcu:
 
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_source:resolve")
-        // Wave 4: sidecar resolved artifact.
         let t_resolve = runtime_clock_nanos()
         let _sp_diag = move self.diagnostics
         let std_fallback_enabled = prelude_mode == PRELUDE_FULL() and not project_config.no_std and not interface_root
@@ -941,20 +854,12 @@ impl Zcu:
             runtime_eprint(f"[profile] frontend.resolve  {resolve_ns / 1000000}.{(resolve_ns % 1000000) / 1000} ms")
         diagnostics = artifacts.take_diags()
         set_resolve_snapshot(artifacts.result, name)
-        // #930: the resolver numbered imported modules from next_file_id;
-        // advance past them so no later registration reuses one of their ids.
         for mod in last_resolved.modules:
             let mod_file_id = mod.file_id as i32
             if mod_file_id >= next_file_id:
                 next_file_id = mod_file_id + 1
         capture_last_link_lib_names()
         if diagnostics.has_errors():
-            // #661: resolve-phase parse errors carry resolve-generation file
-            // ids the render lookup can't resolve, so rendering used to fall
-            // back to the ROOT text (phantom carets at root EOF). Register the
-            // resolved texts for this render only. Registering them on the
-            // success path is forbidden: those ids collide with the merge
-            // generation's ids and poison every span-derived fact (#667).
             register_resolved_source_texts()
             render_all_diagnostics_frontend()
             set_typed_snapshot("", AstPool.new())
@@ -962,19 +867,11 @@ impl Zcu:
 
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_source:imports")
-        // Build the sema/codegen pool via recursive syntactic import expansion.
-        // The prelude closure is already in the pool as the #682-inc1 prefix
-        // (its `use` decl sits at position 0); the merge collects that tier
-        // from the prefix range and expands only user imports.
         let t_imports = runtime_clock_nanos()
         pool = process_imports_frontend(pool)
         if do_profile:
             let imports_ns = runtime_clock_nanos() - t_imports
             runtime_eprint(f"[profile] frontend.imports  {imports_ns / 1000000}.{(imports_ns % 1000000) / 1000} ms")
-        // Every module is registered now (the prelude closure first, the
-        // root's imports here): a std module loaded from two files is
-        // refused before anything resolves against two instances of it
-        // (Zcu add_imported_path).
         for message in import_conflict_messages():
             diagnostics.emit(Diagnostic.err(message, Span { file: 0, start: 0, end: 0 }))
         if pending_iface_paths.len() > 0:
@@ -1000,13 +897,8 @@ impl Zcu:
             set_typed_snapshot("", AstPool.new())
             return AstPool.new()
 
-        // D7's trait body carve-out keeps receiver-vs-associated information in
-        // the trait signature. Once every import is present, desugar that known
-        // receiver into each impl method before either Sema pass observes it.
         pool.inherit_trait_impl_receivers(self.pool)
 
-        // Comptime transform: fold forced comptime expressions and prune dead
-        // comptime branches before final sema.
         let t_comptime = runtime_clock_nanos()
         let needs_comptime = if self.pool.lookup_symbol("JsonWriter") as i32 != 0: true else if prelude_comptime_done and prelude_sema_intact: pool.has_comptime_work_from(prelude_sema_nodes, prelude_sema_decls, self.pool) else: pool.has_comptime_nodes() or pool.has_type_derives() or pool.has_error_type_decls()
         if needs_comptime:
@@ -1021,7 +913,6 @@ impl Zcu:
                 pre_si = pre_si + 1
             pool.resolve_receiver_field_names(self.pool, decl_is_c_import, pre_generated_files, file_package_ids())
             pool.clone_default_method_bodies(self.pool)
-            // §4.4b: a compile-time function is checked on this tree.
             pool.prepare_enum_iterables(self.pool)
             var pre_sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
             pre_sema.source_text = with_str_clone_ref(text)
@@ -1032,15 +923,9 @@ impl Zcu:
             pre_sema.source_text_file_ids = sema_clone_file_id_list(source_text_file_ids)
             pre_sema.source_text_names = sema_clone_str_list(source_text_names)
             pre_sema.source_texts = sema_clone_str_list(source_texts)
-            // PR#713: clone — the same map is handed to pre_sema AND sema below;
-            // a shared header is a teardown double-free.
             pre_sema.ci_omitted_symbols = sema_clone_str_str_hashmap(c_import_omitted_symbols)
             pre_sema.tool_mode_entry_path = frontend_owned_text(tool_mode_entry_path)
             pre_sema.runtime_available = (project_config.runtime_available) as i32
-            // The pre-sema collects every declaration the comptime transform
-            // demands and diagnoses them with the same tier flags as the
-            // checker below; without `no_std` here a `--no-std` program's
-            // `async fn` was judged against the std tier.
             if project_config.no_std:
                 pre_sema.no_std = 1
             if project_config.alloc_mode:
@@ -1063,9 +948,6 @@ impl Zcu:
             if profile_comptime:
                 let prepare_ns = runtime_clock_nanos() - t_prepare
                 runtime_eprint(f"[profile] frontend.comptime.prepare  {prepare_ns / 1000000}.{(prepare_ns % 1000000) / 1000} ms")
-            // The comptime transform must run against the same intern pool that
-            // pre-sema prepared, otherwise cloned AST symbol ids may be resolved
-            // against a stale symbol table in the transform pass.
             self.pool.require_same_storage(pre_sema.pool, "Frontend comptime transform")
             let t_transform = runtime_clock_nanos()
             pool = pre_sema.comptime_transform_module(pool, self.pool)
@@ -1087,8 +969,6 @@ impl Zcu:
                 set_typed_snapshot("", AstPool.new())
                 return AstPool.new()
 
-            // The transform deep-clones function metadata. This is normally a
-            // no-op, and also covers any generated trait impls before freeze.
             pool.inherit_trait_impl_receivers(self.pool)
 
         if do_profile:
@@ -1096,10 +976,6 @@ impl Zcu:
             if comptime_ns > 100000:
                 runtime_eprint(f"[profile] frontend.comptime  {comptime_ns / 1000000}.{(comptime_ns % 1000000) / 1000} ms")
 
-        // §9.5: a bare receiver field name in its type's own package's methods,
-        // on the final pool (the comptime transform may replace it).
-        // A c_import's translation and a rendered `c facade` are the
-        // compiler's own text: the rule is for modules people write.
         let generated_files = []
         var si: isize = 0
         while si < source_text_names.len():
@@ -1108,30 +984,18 @@ impl Zcu:
                 generated_files.push(source_text_file_ids[si])
             si = si + 1
         pool.resolve_receiver_field_names(self.pool, decl_is_c_import, generated_files, file_package_ids())
-        // Each impl's own copy of its trait's default method bodies.
         pool.clone_default_method_bodies(self.pool)
-        // §4.4b: the variant lists a loop over an enum's name will need,
-        // after the bodies above exist and before the freeze below.
         pool.prepare_enum_iterables(self.pool)
 
-        // The comptime transform may replace the AstPool and remap every node. Cache
-        // only the final pool: MIR preparation must never re-enter Sema with the
-        // pre-transform pool against post-transform semantic/intern state.
         set_typed_snapshot("", pool)
-        // AstPool construction is complete — freeze to catch any future mutations.
         pool.freeze()
 
         if zcu_debug_init_enabled():
             runtime_eprint("[frontend] compile_source:sema")
         let t_sema = runtime_clock_nanos()
-        // #3099: how much of Sema is the D89 probe and the D93 rounds.
         var probe_ns: i64 = 0
         var rounds_ns: i64 = 0
         var probed = 0
-        // D89 (§4.3): a field whose numeric type its uses decide makes the
-        // program one that is checked twice: first to hear what the uses
-        // demand, with nothing reported, then with every such field at the
-        // type decided. A program without one is checked once, as before.
         var field_decisions = []
         if frontend_has_inferred_numeric_fields(pool):
             let reported = diagnostics.count()
@@ -1148,27 +1012,9 @@ impl Zcu:
         var sema = new_module_sema(text, pool)
         sema.field_decisions = sema_clone_i32_list(field_decisions)
         sema_check_module_with_prelude_snapshot(sema)
-        // D93 (§4.3c rule 1): a binding whose literal takes its type from
-        // its uses makes the program one that is checked twice, as D89's
-        // fields do: the check above heard the demands, and this one has
-        // every such binding at the type decided. A program with no demand
-        // is checked once.
-        // #2532: a decision can make a new demand (`files.push(p)` demands
-        // of `files` only once `p`, an element of a decided `site_paths`,
-        // has a type), so the program is checked until no demand changes a
-        // binding's type; each round decides at least one, so it ends.
-        // A round hears demands only of the bindings still undecided, so
-        // the decisions accumulate: a later round's entry for a binding
-        // comes after an earlier one and wins (literal_decision reads the
-        // last), and a binding no later round mentions keeps its decision.
         var literal_rounds = 0
         let literal_decisions = []
-        // Built before the rounds consume the demands; a line per binding.
         let demand_report = sema.literal_demand_report()
-        // `--refuse-module-rounds`: a program that needs a second check of
-        // the whole module is refused, at each binding that makes it one.
-        // The compiler checks itself this way (`selfcheck`): twelve such
-        // bindings in its own sources once doubled Sema on every build.
         let round_forcers = if runtime_getenv("WITH_REFUSE_MODULE_ROUNDS").len() > 0: sema.literal_round_forcers() else: []
         while sema.literal_demands.len() > 0 and sema.literal_demands_change_types() and literal_rounds < 8:
             for code in sema.literal_decisions_from_demands(): literal_decisions.push(code)
@@ -1181,8 +1027,6 @@ impl Zcu:
             sema_check_module_with_prelude_snapshot(sema)
             rounds_ns = rounds_ns + (runtime_clock_nanos() - t_round)
             literal_rounds += 1
-        // Only a JSON conversion of a previously unnamed shape needs this
-        // expansion. Wait for literal demands to settle before deriving.
         let requests = sema.json_shape_requests()
         if requests.len() > 0:
             let before = pool.decl_count()
@@ -1224,10 +1068,6 @@ impl Zcu:
             runtime_eprint("error: parser returned an empty module without diagnostics for '" ++ name ++ "'")
             return AstPool.new()
 
-        // Positive completion evidence for the no-silent-fallbacks guard:
-        // only this return has run sema. Every earlier bail leaves the
-        // marker unset, so a success verdict downstream cannot be minted
-        // from a pipeline that silently stopped after parse (03f false-green).
         frontend_sema_completed = 1
         pool
 
@@ -1279,9 +1119,6 @@ impl Zcu:
             runtime_eprint("error: compiler produced an empty module for '" ++ path ++ "'")
         pool
 
-    // Make every resolved module's source text findable by file id for
-    // diagnostic rendering, regardless of whether its parse produced any
-    // decls or the merge loop ever ran (#661).
     mut fn register_resolved_source_texts():
         for mod in last_resolved.modules:
             if mod.module_id == 0 or mod.path.len() == 0:
@@ -1301,7 +1138,6 @@ impl Zcu:
 
     mut fn merge_resolved_modules_frontend(root_pool: AstPool, root_path: &str) -> AstPool:
         var merged_pool = root_pool
-        // Noted after the loop: `mod` is a view into self.last_resolved.
         let refused_runtime = []
 
         for mod in last_resolved.modules:
@@ -1338,14 +1174,6 @@ impl Zcu:
             note_refused_runtime_source(refused_runtime_item)
         strip_use_decls_frontend(merged_pool)
 
-    // ── D39 on-demand interface sections ─────────────────────────────
-    // S is every symbol the source's nodes carry. A declaration whose name
-    // is in S (a method's bare name too, an impl's target type) is parsed,
-    // and its nodes extend S until no declaration is newly demanded.
-    // The emitter puts headers at column zero, with attributes before them
-    // and indented bodies after them. Keep that whole declaration together:
-    // an attribute or method must never be parsed without its owner.
-    // Unclassified declarations are always parsed so errors stay visible.
     mut fn merge_interface_sections_on_demand(pool: AstPool, paths: &List[str], texts: &List[str], root_tail: i32) -> AstPool:
         merge_interface_sections_on_demand_from(pool, paths, texts, root_tail, 0)
 
@@ -1355,9 +1183,6 @@ impl Zcu:
         let t_start = runtime_clock_nanos()
         iface_mentioned = [:]
         note_interface_mentions(out, mention_from, out.node_count())
-        // A call the compiler emits on its own, which no source mentions:
-        // main's `?` exit (§10.2, D190). Seeded here so its interface line
-        // is merged and Sema resolves the callee it names (D65).
         if mention_from == 0:
             iface_mentioned.insert(self.pool.intern("with_main_error_exit") as i32, 1)
         if mention_from > 0 and iface_mentioned.len() == 0:
@@ -1378,9 +1203,6 @@ impl Zcu:
                     li = li + 1
                     continue
                 let start = li
-                // Canonical standalone attributes belong to the following
-                // header. Leave a dangling attribute unclassified: parsing
-                // it must diagnose the malformed interface.
                 while li < lines.len() and (lines[li].starts_with("@[") and lines[li].ends_with("]") or lines[li].len() == 0 or lines[li].starts_with("//")):
                     li = li + 1
                 let header = if li < lines.len(): frontend_owned_text(lines[li]) else: ""
@@ -1432,9 +1254,6 @@ impl Zcu:
                 line_done[li] = 1
                 chunk_lines = chunk_lines + line_counts[li]
         displace_colliding_interface_fns(out, base)
-        // The root's declarations stay the pool's tail: after the import
-        // merge the order is prelude → imports → root, and is_local_decl
-        // takes the last root_tail entries. The chunks go before them.
         let total = out.decl_count()
         if root_tail > 0 and total > base and base >= root_tail:
             let order = []
@@ -1469,18 +1288,6 @@ impl Zcu:
             runtime_eprint(f"[profile] frontend.interface  {ns / 1000000}.{(ns % 1000000) / 1000} ms  sections={paths.len()} lines={parsed_lines} of {decl_lines}")
         out
 
-    // #1362: an interface fn is its module's, like a source fn (#1350). When
-    // a declaration of another module already takes its short name — a user
-    // `fn is_digit(ch: u8)`, std.string's `is_alnum`, another corpus's
-    // `u128_mul_would_overflow` — it is displaced to `name$in$<module>`
-    // (frontend_displace_fn_decl) instead of sharing the flat name: under one
-    // flat symbol the interface signature was checked against the other
-    // module's function (analyze audit:all: "finalized source type or LLVM
-    // parameter disagrees with FnAbi"). Sema binds it for the references its
-    // visibility admits (resolve_displaced_fn_ident, §18.1 precedence, the
-    // §18.2 gate); its link name keeps the bundle's module-qualified name
-    // (fn_abi_module_link_name). The earlier declaration keeps the short name,
-    // so a source definition always does (D39: the interface yields).
     fn displace_colliding_interface_fns(pool: &AstPool, base: i32):
         let taken: HashMap[i32, str, Minted] = [:]
         for di in 0..pool.decl_count():
@@ -1499,36 +1306,9 @@ impl Zcu:
             if not taken.contains(name):
                 taken.insert(name, frontend_owned_text(path))
                 continue
-            // A runtime ABI symbol's interface declaration (the runtime
-            // bundle's, D30 step 3) beside an `extern fn with_*` of the same
-            // name is the same symbol twice, not a collision: it stays flat,
-            // and the tier verdict drops it where a higher tier declares the
-            // symbol (the compiler's own modules do, until step 4).
             if taken.get(name).unwrap() != path and not frontend_fn_decl_is_c_export(pool, self.pool, decl) and not codegen_is_runtime_abi_symbol(self.pool.resolve(name as Symbol)):
                 frontend_displace_fn_decl(pool, self.pool, decl, path)
 
-    // #1703 (§18.2, §18.3): a module's top-level values are its own, as its
-    // fns are (#1350). When another owner's declaration already holds a
-    // value's name — std.engines.pcre2's `pub let PACKAGE` beside a program's `const
-    // PACKAGE`, a header's `PI` beside std.math's — this one is displaced to
-    // its module-qualified identity (frontend_displace_fn_decl) instead of
-    // colliding in the flat global table, and Sema binds each reference by
-    // §18.2 precedence (Sema.resolve_displaced_global_ident). The root
-    // module's own declarations keep their names, then the others in
-    // declaration order. A c_import's values are its importer's import, not
-    // its declarations, so they are an owner of their own. A same-owner
-    // duplicate keeps one name (Sema's "shadowing is not allowed"), and
-    // interface storage keeps its own table (D39).
-    // #2815: a header's `extern var` IS the C symbol — `stdin` is libc's
-    // whatever With names it — so it keeps its name (as a header's extern fn
-    // does, D29) and a With value that shares the name is the one displaced:
-    // std.io's `stdin` beside glibc's `extern FILE *stdin` met as one global
-    // declared twice ("conflicting global declaration"), and displacing the
-    // extern instead gave LLVM two globals named `stdin`. §18.2 then binds
-    // each reference by import order (resolve_displaced_global_ident), so
-    // `stdin` is the import written last's and `io.stdin` std.io's. Two
-    // headers' externs of one symbol are that symbol declared twice, which
-    // Sema accepts (collect_extern_var).
     mut fn displace_colliding_globals(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
         for pass in 0..3:
@@ -1541,18 +1321,11 @@ impl Zcu:
                     continue
                 let from_c_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
                 let path = decl_source_path_frontend(di)
-                // Pass 0: externs take their names; 1: the root module's
-                // own values; 2: every other owner's, in declaration order.
-                // A With module's own `extern var` reaches another module's
-                // definition (#113, #2335): it is that symbol declared twice,
-                // never a displacement (collect_extern_var accepts it).
                 if kind == NodeKind.NK_EXTERN_VAR and not from_c_import:
                     continue
                 let wanted_pass = if kind == NodeKind.NK_EXTERN_VAR: 0 else if not from_c_import and path == current_source_path: 1 else: 2
                 if pass != wanted_pass:
                     continue
-                // Each c_import is an owner of its own (#1753): two headers
-                // that define one constant are two imports (D70).
                 let owner = if from_c_import: path ++ f"/c_import{decl_is_c_import[di]}" else: path
                 let name = pool.get_data0(decl as NodeId)
                 if not taken.contains(name):
@@ -1562,18 +1335,6 @@ impl Zcu:
                     if di < prelude_sema_decls:
                         prelude_sema_intact = false
 
-    // #1663: a c_import's modeled wrapper — the safe `fn` CImport renders
-    // over a renamed raw extern for a curated contract (#379: `memchr(__s:
-    // []u8, __c)`) — has its C function's name, and another module may
-    // declare that function as an extern of its own (std.engines.pcre2.defs's `memchr`,
-    // which pcre2_match calls with a pointer and a length). They are two
-    // With declarations with two signatures, not one C symbol declared
-    // twice, but the flat function table held one of them — the wrapper —
-    // and pcre2_match's calls bound to the importer's wrapper. The wrapper is
-    // displaced to its importer's module-qualified identity and the extern
-    // keeps the flat name; Sema binds each module's calls by §18.2
-    // precedence (resolve_displaced_fn_ident: the importer's to its wrapper,
-    // std.engines.pcre2's to its own import).
     mut fn displace_c_import_wrappers(pool: &AstPool):
         let extern_names = []
         let extern_paths = []
@@ -1591,19 +1352,10 @@ impl Zcu:
             let from_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
             let name = pool.get_data0(decl as NodeId)
             let path = decl_source_path_frontend(di)
-            // D30: a c_import translation's `extern fn with_alloc` declares
-            // the in-unit runtime's own symbol, not another C function; the
-            // definition keeps its flat name and the extern binds to it.
-            // Displaced, every c_import program under the lane linked
-            // against a with_alloc no object defined.
             if frontend_is_runtime_abi_def(path, self.pool, name):
                 continue
             var e: isize = 0
             while e < extern_names.len():
-                // A header's extern also must not overwrite another source
-                // module's ordinary With function (e.g. clock(seconds)).
-                // Keep manual extern-to-With bridge behavior: this separation
-                // applies when either side came from c_import.
                 if extern_names[e] == name and extern_paths[e] != path and (from_import or extern_imports[e]):
                     frontend_displace_fn_decl(pool, self.pool, decl, path)
                     if di < prelude_sema_decls:
@@ -1611,27 +1363,8 @@ impl Zcu:
                     break
                 e = e + 1
 
-    // #1882 (§18.2, D70: every import is a namespace): a function a c_import
-    // header DEFINES — a `static inline` body, a rendered wrapper — is its
-    // importer's import, not a global declaration. When another owner
-    // already holds its short name — a bundle's private
-    // `u128_mul_would_overflow` (lib/std/engines/pcre2/defs.with, reached over the prelude
-    // edge), a user module's own fn, another import's definition — the flat
-    // table bound that owner's calls to the header's function ("expects 1
-    // argument(s), found 2" from inside the bundle) or gave two bodies one
-    // symbol ("body index map mismatch"). The import's function is displaced
-    // to its importer's module-qualified identity; the importer's calls bind
-    // to it (resolve_displaced_fn_ident: the current module's own displaced
-    // declaration) and every other owner's calls to their own. Non-import
-    // declarations take their names first, whatever the merge order; each
-    // c_import is an owner of its own (#1753). A header's extern stays the
-    // one global C symbol (D29).
     mut fn displace_colliding_c_import_fns(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
-        // §18.2 precedence:
-        //   pass 0: non-c_import user decls and non-displaceable bundle interfaces
-        //   pass 1: user c_import decls (tier 3 — beat displaceable std fns)
-        //   pass 2: displaceable std decls (tier 4/5 — yield to user & c_import)
         for pass in 0..3:
             for di in 0..pool.decl_count():
                 let decl = pool.get_decl(di) as i32
@@ -1689,9 +1422,6 @@ impl Zcu:
                 return bare != 0 and iface_mentioned.contains(bare)
         false
 
-    // D266 (§13.3): iterator adapters (`iter_<stage>`, `iter_<stage>_views`,
-    // `iter_<stage>_into`) and owned-temp list stages (`list_<stage>_owned`)
-    // are dispatched by Sema from the stage name `<stage>` in `x |> <stage>`.
     fn interface_adapter_fn_demanded(name: &str) -> bool:
         if name.starts_with("iter_") and name.len() > 5:
             let rest = name.slice(5, name.len())
@@ -1712,8 +1442,6 @@ impl Zcu:
                 return true
         false
 
-    // The symbols nodes [from, to) carry: identifiers, member and type
-    // names, struct, variant, use and declaration names, a method's owner.
     mut fn note_interface_mentions(pool: &AstPool, from: i32, to: i32):
         for n in from..to:
             let node = n as NodeId
@@ -1723,14 +1451,8 @@ impl Zcu:
             else if kind == NodeKind.NK_FN_DECL:
                 let name = pool.get_data0(node)
                 iface_mentioned.insert(name, 1)
-                // A `writes` clause names its globals in side tables, not
-                // identifier nodes; the globals it names are uses too (D79).
-                // Unnoted, a program built against a bundle never merged the
-                // .wi line of a global only its clause names, and the clause
-                // reported the global as none (pcre2-wo-drift).
                 for wi in 0..pool.fn_global_write_count(node):
                     iface_mentioned.insert(pool.fn_global_write_name(node, wi), 1)
-                // So are the globals a `from` clause names (§21.1 rule 6).
                 for oi in 0..pool.fn_view_origin_count(node):
                     iface_mentioned.insert(pool.fn_view_origin_name(node, oi), 1)
                 let text = self.pool.resolve(name as Symbol)
@@ -1788,12 +1510,6 @@ impl Zcu:
         out
 
     mut fn process_imports_frontend(pool: AstPool) -> AstPool:
-        // Three-tier import resolution (later-wins in the decl list):
-        //   1. Prelude imports   (lowest priority — first in list)
-        //   2. Explicit user imports (middle)
-        //   3. Root-file definitions (highest — last in list)
-        // Shadowed fn/extern_fn decls are dropped entirely so the sema and
-        // codegen never see the duplicate.
         var merged_pool = pool
         let initial_count = merged_pool.decl_count()
         if initial_count > 0:
@@ -1813,7 +1529,6 @@ impl Zcu:
         let root_file_ids = []
         let root_c_import = []
 
-        // Phase 1: Expand prelude USE (position 0) and its transitive imports.
         let has_prelude = prelude_mode != PRELUDE_NONE() and initial_count > 0 and merged_pool.kind(merged_pool.get_decl(0)) == NodeKind.NK_USE_DECL
         if has_prelude:
             let first = merged_pool.get_decl(0)
@@ -1827,12 +1542,6 @@ impl Zcu:
                     merged_pool = parse_imported_file_frontend(fpath, merged_pool)
                 else if fpath.len() == 0:
                     emit_missing_import_frontend(merged_pool, first)
-            // Scan the prelude-closure decls. #682-inc1: when the frontend
-            // pre-expanded the closure, it sits at the deterministic PREFIX
-            // [1..prelude_prefix_decls) ahead of the user decls (and the
-            // use-expansion above deduped to a no-op); otherwise (legacy
-            // entries) the closure was just appended from initial_count on.
-            // Nested USE decls get expanded transitively either way.
             let prefix_decls = prelude_prefix_decls
             var pi = if prefix_decls > 0: 1 else: initial_count
             while (prefix_decls > 0 and pi < prefix_decls) or (prefix_decls == 0 and pi < merged_pool.decl_count()):
@@ -1864,8 +1573,6 @@ impl Zcu:
                 pi = pi + 1
         let after_prelude = merged_pool.decl_count()
 
-        // Phase 2: Process root-file decls. With the #682-inc1 prefix they
-        // start after it; legacy entries start right after the use decl.
         let user_start = if prelude_prefix_decls > 0: prelude_prefix_decls else: (has_prelude) as i32
         for ui in user_start..initial_count:
             let decl = merged_pool.get_decl(ui)
@@ -1894,7 +1601,6 @@ impl Zcu:
                     else if upfpath.len() == 0:
                         merged_pool = import_group_or_report_frontend(merged_pool, decl, ui)
 
-        // Scan decls added by user-import expansion (from after_prelude onward).
         var ui2 = after_prelude
         while ui2 < merged_pool.decl_count():
             let decl = merged_pool.get_decl(ui2)
@@ -1925,10 +1631,6 @@ impl Zcu:
                         emit_missing_import_frontend(merged_pool, decl)
             ui2 = ui2 + 1
 
-        // D29 (§18.2 tier 5): load on-demand unique std fallback modules (and
-        // their transitive closure) into the prelude/std tier (lowest priority,
-        // ahead of user imports and root decls), with no `use` edge from user
-        // modules.
         if prelude_mode == PRELUDE_FULL() and not project_config.no_std and last_resolved.fallback_modules.len() > 0:
             let fallback_paths = frontend_new_list_str()
             for fb_mod in last_resolved.fallback_modules:
@@ -1972,10 +1674,6 @@ impl Zcu:
             for opi in 1..prelude_prefix_decls:
                 orig_prelude_decls.push(merged_pool.get_decl(opi) as i32)
 
-        // #682-inc3: when the canonical prelude prefix was already dependency-
-        // ordered by `prepare_canonical_prelude_prefix` and no std fallback
-        // modules were appended, do not re-run DFS post-order on cyclic std
-        // imports (DFS post-order is not idempotent on cycles).
         if not (prelude_sema_decls > 0 and last_resolved.fallback_modules.len() == 0):
             var prelude_reordered = reorder_import_tier_frontend(prelude_ordered, prelude_paths, prelude_file_ids, prelude_c_import)
             prelude_ordered = prelude_reordered.take_decls()
@@ -1989,12 +1687,7 @@ impl Zcu:
         user_import_file_ids = user_reordered.take_file_ids()
         user_import_c_import = user_reordered.take_ci_flags()
 
-        // Collect fn names from higher-priority tiers for deduplication.
         let root_fn_names = []
-        // #2554: a `@[c_export]` definition defines the C symbol a root
-        // `extern fn` of the same name declares; only a root DEFINITION of
-        // the name may shadow it. Dropped, the definition vanished and the
-        // link failed with the symbol undefined.
         let root_defined_fn_names = []
         for root_ordered_item in root_ordered:
             let rd = root_ordered_item
@@ -2021,24 +1714,16 @@ impl Zcu:
             if merged_pool.kind(ud as NodeId) == NodeKind.NK_TYPE_DECL:
                 higher_type_names.push(merged_pool.get_data0(ud as NodeId))
 
-        // Rebuild decl list: prelude → user imports → root.
-        // Drop fn/extern_fn decls shadowed by a higher-priority tier.
         while merged_pool.decl_count() > 0:
             merged_pool.state.decls.pop()
         let rebuilt_paths = frontend_new_list_str()
         let rebuilt_file_ids = []
         let rebuilt_c_import = []
-        // Combine user + root fn names for prelude cross-tier shadowing.
         let higher_fn_names = []
         for root_fn_name in root_fn_names:
             higher_fn_names.push(root_fn_name)
         for user_fn_name in user_fn_names:
             higher_fn_names.push(user_fn_name)
-        // D30 R2c: runtime DEFINITIONS (bodied fns from <embedded-rt>/) are
-        // never decl-dropped by a bodiless extern in a higher tier — the
-        // extern is the redundant one (its symbol resolves in-unit) and is
-        // dropped from the higher tier instead. Higher-tier BODIED fns
-        // still shadow normally. Empty for a --no-std unit.
         let embedded_rt_fn_names = []
         let higher_bodied_fn_names = []
         var oi: isize = 0
@@ -2056,17 +1741,6 @@ impl Zcu:
             if merged_pool.kind(ud as NodeId) == NodeKind.NK_FN_DECL:
                 higher_bodied_fn_names.push(merged_pool.get_data0(ud as NodeId))
         var prelude_any_modified = false
-        // D29 scaffolding (#750): NON-GENERIC user type declarations shadow
-        // prelude/std types through Sema's tier-aware resolution (std
-        // blindness + the §18.2 import gate + per-tier codegen symbols).
-        // The Box/Rc module drops below stay: a user GENERIC Box/Rc is
-        // outside the shadow mask (generic identity waits on #751), and the
-        // std-Box/Rc special-casing keys type paths by flat symbol — both
-        // generic Boxes coexisting mislays std Box's pointer representation
-        // (invalid frees). Leaf-module drops remain sound. The flat signature
-        // table holds one entry per symbol: a shadowed FN decl of another
-        // module is displaced to its module-qualified identity (#1350), a
-        // same-module duplicate is dropped (frontend_fn_tier_verdict).
         oi = 0
         while oi < prelude_ordered.len():
             let id = prelude_ordered[oi]
@@ -2080,12 +1754,6 @@ impl Zcu:
                 prelude_any_modified = true
                 oi = oi + 1
                 continue
-            // #682-inc3: a pre-merged `.wi` interface fn in the prelude tier
-            // matches `displace_colliding_interface_fns` semantics: a runtime
-            // ABI symbol coexists flat with a higher-tier `extern fn` (and
-            // yields to a bodied higher-tier def), while non-ABI interface fns
-            // are displaced to their module-qualified name instead of triggering
-            // "extern fn shadows prelude function".
             let is_iface_fn = ik == NodeKind.NK_FN_DECL and merged_pool.fn_decl_body_is_interface(id as NodeId)
             if is_iface_fn:
                 if not frontend_fn_decl_is_method(merged_pool, self.pool, id):
@@ -2105,17 +1773,11 @@ impl Zcu:
                             frontend_displace_fn_decl(merged_pool, self.pool, id, prelude_path)
                             prelude_any_modified = true
             else:
-                // Runtime defs ignore higher-tier EXTERNS (def-wins: the extern
-                // is dropped from its tier instead) but keep within-tier dedupe
-                // and still yield to higher-tier BODIED fns.
                 let rt_def = ik == NodeKind.NK_FN_DECL and prelude_path.starts_with("<embedded-rt>/")
                 let shadow_names = if rt_def: &higher_bodied_fn_names else: &higher_fn_names
                 let prelude_verdict = if ik == NodeKind.NK_FN_DECL or ik == NodeKind.NK_EXTERN_FN: frontend_fn_tier_verdict(prelude_ordered, prelude_paths, merged_pool, self.pool, oi, shadow_names) else: FRONTEND_FN_KEEP
                 if prelude_verdict != FRONTEND_FN_KEEP:
                     prelude_any_modified = true
-                    // Error when a prelude fn (with a body) is shadowed by an extern fn
-                    // (no body). The extern silently replaces the real function with an
-                    // unresolved C symbol, causing a cryptic linker error later.
                     if ik == NodeKind.NK_FN_DECL:
                         let shadowed_name = merged_pool.get_data0(id as NodeId)
                         if frontend_name_shadowed_by_extern(root_ordered, merged_pool, shadowed_name):
@@ -2123,12 +1785,6 @@ impl Zcu:
                             diagnostics.emit(Diagnostic.err(f"extern fn '{sname}' shadows prelude function '{sname}'", Span { file: 0, start: merged_pool.get_start(id as NodeId), end: merged_pool.get_end(id as NodeId) }))
                             oi = oi + 1
                             continue
-                    // A runtime ABI symbol (FnAbi's codegen_is_runtime_abi_symbol:
-                    // `with_*`, `rt_*`, ...) is a flat name the compiler emits
-                    // calls to; it keeps the pre-#1350 decl-drop. Any other runtime
-                    // fn is displaced like any prelude fn: dropped, its module's
-                    // calls bound to a program's same-named fn (`make_str`, `ptr`;
-                    // D30 ruling 4).
                     if prelude_verdict == FRONTEND_FN_DROP or (rt_def and codegen_is_runtime_abi_symbol(self.pool.resolve(merged_pool.get_data0(id as NodeId) as Symbol))):
                         oi = oi + 1
                         continue
@@ -2143,8 +1799,6 @@ impl Zcu:
             rebuilt_file_ids.push(prelude_file_ids[oi])
             rebuilt_c_import.push(prelude_c_import[oi])
             oi = oi + 1
-        // Verify prelude decl prefix `[0..prelude_sema_decls)` is untouched
-        // (same length, exact same decl order, zero drops/displacements).
         var intact = prelude_sema_decls > 0 and not prelude_any_modified and last_resolved.fallback_modules.len() == 0 and merged_pool.decl_count() == prelude_sema_decls and orig_prelude_decls.len() == prelude_sema_decls
         if intact:
             for pi_chk in 0..prelude_sema_decls:
@@ -2233,17 +1887,6 @@ const FRONTEND_FN_KEEP = 0
 const FRONTEND_FN_DROP = 1
 const FRONTEND_FN_DISPLACE = 2
 
-// The flat merge's verdict for one fn decl of a lower-precedence tier. A
-// same-name decl of higher precedence takes the short name. When that decl
-// belongs to ANOTHER module, this one is DISPLACED, not dropped (#1350): it
-// keeps its own module-qualified identity (frontend_displace_fn_decl), and
-// Sema binds its module's own references (and its importers') to it. Dropping
-// it bound them to the other module's function — a user `fn is_digit(u8)`
-// silently became std.string's is_alnum's callee, and std.engines.pcre2's own
-// `is_digit` call became "not visible". A same-module duplicate, an extern
-// (one global C symbol in every tier) and a c_export fn (one exported C
-// name) keep the drop. Same-tier With functions can also come from an
-// eagerly loaded interface (see #3351 below).
 fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool, intern: &InternPool, idx: isize, higher_names: &List[i32]) -> i32:
     let current = tier[idx]
     let current_kind = pool.kind(current as NodeId)
@@ -2252,27 +1895,9 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
     let iname = pool.get_data0(current as NodeId)
     let displaceable = frontend_fn_decl_is_displaceable(pool, intern, current)
     if frontend_list_contains_i32(higher_names, iname):
-        // An extern declaration is its module's view of a C symbol
-        // (Sema.extern_view_sig): a higher tier's declaration of the name
-        // never drops it. Dropped, a corpus's `extern fn strlen` bound its
-        // callers to another corpus's generation of the declaration.
         if current_kind == NodeKind.NK_EXTERN_FN: return FRONTEND_FN_KEEP
         return if displaceable: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
 
-    // Within-tier precedence:
-    // - a real fn beats an extern fn of the same name in its own module,
-    //   regardless of order
-    // - an extern fn and a standard-library fn of ANOTHER module both stand
-    //   (#1919): the extern is its module's global C symbol, the std fn (a
-    //   With wrapper named like the C function, std.libc's `unlink`) is
-    //   displaced to its module-qualified identity (below), and each
-    //   module's references bind to its own. Dropping the extern bound
-    //   `extern fn unlink` in one module to std.libc's `pub fn unlink` once
-    //   any module imported std.libc, and the call became "requires an
-    //   explicit import". Outside the standard library an extern still
-    //   binds to a same-name fn of the program: the compiler's own bridges
-    //   declare `extern fn wl_*` for functions LlvmBridge.with defines.
-    // - otherwise, a later decl of the same rank wins
     if current_kind == NodeKind.NK_EXTERN_FN:
         var k: isize = 0
         while k < tier.len():
@@ -2296,25 +1921,16 @@ fn frontend_fn_tier_verdict(tier: &List[i32], paths: &List[str], pool: &AstPool,
         let jd = tier[j]
         let jk = pool.kind(jd as NodeId)
         if (jk == NodeKind.NK_FN_DECL or jk == NodeKind.NK_EXTERN_FN) and pool.get_data0(jd as NodeId) == iname:
-            // Same-module generic declarations are structural overload
-            // candidates, not shadowing declarations. Keep each template for
-            // sema to select after argument types are known.
             if frontend_fn_decl_is_generic(pool, current) and frontend_fn_decl_is_generic(pool, jd) and paths[idx] == paths[j]:
                 j = j + 1
                 continue
             let other_rank = frontend_fn_decl_rank(jk)
-            // #3351: an interface function keeps its module identity whether
-            // the other module comes from the same bundle or from source
-            // (e.g. Lsp.json_find and std.json.json_find). Dropping the
-            // earlier declaration loses a row from the bundle fingerprint.
             let interface_fn = current_kind == NodeKind.NK_FN_DECL and jk == NodeKind.NK_FN_DECL and pool.fn_decl_body_is_interface(current as NodeId) and not frontend_fn_decl_is_c_export(pool, intern, current) and not codegen_is_runtime_abi_symbol(intern.resolve(iname as Symbol))
             if other_rank >= current_rank:
                 return if (displaceable or interface_fn) and paths[idx] != paths[j]: FRONTEND_FN_DISPLACE else: FRONTEND_FN_DROP
         j = j + 1
     FRONTEND_FN_KEEP
 
-// A definition from the in-unit runtime of a symbol the compiler calls by
-// its flat name (FnAbi.codegen_is_runtime_abi_symbol).
 fn frontend_is_runtime_abi_def(path: &str, intern: &InternPool, name: i32):
     path.starts_with("<embedded-rt>/") and codegen_is_runtime_abi_symbol(intern.resolve(name as Symbol))
 
@@ -2323,14 +1939,8 @@ fn frontend_fn_decl_is_displaceable(pool: &AstPool, intern: &InternPool, decl: i
 
 fn frontend_fn_decl_is_c_export(pool: &AstPool, intern: &InternPool, decl: i32) -> bool:
     let meta = pool.find_fn_meta(decl as NodeId)
-    // The tp_start slot of a non-generic fn carries its callconv.
     meta >= 0 and pool.fn_meta_tp_count(meta) == 0 and pool.fn_meta_tp_start(meta) != 0 and intern.resolve(pool.fn_meta_tp_start(meta) as Symbol).starts_with("c_export:")
 
-// A displaced fn's (or, #1703, module value's) identity: its name qualified by its module's canonical
-// path (checkout-independent, D38), spelled with `$` so no source name can
-// collide with it. Sema recognizes the `$in$` infix, keeps the short name for
-// diagnostics, and resolves each module's references
-// (Sema.record_displaced_fn, Sema.resolve_displaced_fn_ident).
 fn frontend_displace_fn_decl(pool: &AstPool, intern: &InternPool, decl: i32, path: &str):
     let name = with_str_clone_ref(intern.resolve(pool.get_data0(decl as NodeId) as Symbol))
     let canonical = codegen_canonical_module_path(path)
@@ -2516,13 +2126,10 @@ fn frontend_parent_module_rel(module_rel: &str) -> str:
         i = i - 1
     ""
 
-// The facade `with get` wrote for a fetched package (D121 step 5), by its
-// place: `.with/deps/c/<name>/<version>/facade.with`.
 fn frontend_path_is_fetched_facade(path: &str):
     let p = path.replace("\\", "/")
     ("/" ++ p).contains("/.with/deps/c/") and p.ends_with("/contract.with")
 
-// `name.with` first, then `name.w`, as Resolve finds a module.
 fn frontend_resolve_module_rel(module_dir: &str, rel_path: &str) -> str:
     let found = frontend_resolve_module_rel_named(module_dir, rel_path)
     if found.len() > 0 or not rel_path.ends_with(".with"): return found
@@ -2541,8 +2148,6 @@ fn frontend_resolve_module_rel_named(module_dir: &str, rel_path: &str) -> str:
     if rooted.len() > 0:
         return rooted
 
-    // Generated With modules live under out/gen but still participate in
-    // normal module resolution. They are source modules, not runtime exports.
     let gen_cand = resolve_join("out/gen", rel_path)
     if resolve_file_exists(gen_cand):
         return gen_cand
@@ -2606,7 +2211,6 @@ impl Zcu:
                 let embedded_fallback = embedded_std_resolve_path(rel_fallback)
                 if embedded_fallback.len() > 0:
                     return embedded_fallback
-            // Not embedded — fall through to filesystem resolution
 
         let source_dir = if source_dir_raw.len() > 0: with_str_clone_ref(source_dir_raw) else: source_dir
         let has_root_fallback = source_dir != self.source_dir
@@ -2626,13 +2230,6 @@ impl Zcu:
                 return frontend_resolve_module_rel(self.source_dir, rel_fallback)
         ""
 
-    // D30 step 3: outside the lane a runtime module reaches a unit only as
-    // its interface — the rt bundle's, embedded or beside this compiler's
-    // runtime root. Parsed from source, its bodies would join a program that
-    // links the runtime objects, every symbol twice (the duplicate-symbol
-    // flood of a stage1 without its bundle). Refused by name, once per
-    // module, at every parse of an imported module; the lane and the rt
-    // bundle's own build read the source on purpose.
     fn runtime_source_is_refused(path: &str, src: &ModuleSource) -> bool:
         if src.interface or embedded_rt_rel_path(path).len() == 0:
             return false
@@ -2654,19 +2251,6 @@ impl Zcu:
         if full_text.len() == 0:
             return target_pool
 
-        // D39: a registered interface section is not parsed here: its `use`
-        // lines, read as text, put its imports on the worklist, and its
-        // declarations are parsed on demand once every source module is in.
-        // A tree bundle is built from its modules' sources (#3351): the
-        // interfaces they import (the runtime's, an embedded bundle's) are
-        // read on demand, exactly as a compile of the same sources reads
-        // them. Read whole, the Windows runtime's `pthread_self` took the
-        // name LlvmBridge's own extern declares, and the bundle did not
-        // build there.
-        // The interface's own check reads the bundle's sections (and the
-        // runtime bundle's sections for non-tree corpus bundles) whole, and
-        // other imported corpus interfaces on demand so colliding names
-        // displace cleanly (#3013).
         let canonical = bundle_canonical_module_path(path)
         let read_whole = if bundle_corpus_is_tree(bundle_corpus): interface_eager and bundle_corpus_contains(bundle_corpus, canonical) else if bundle_corpus.len() > 0: bundle_corpus_contains(bundle_corpus, canonical) or bundle_corpus_contains("rt", canonical) else: interface_eager
         let on_demand = src.interface and not read_whole
@@ -2674,9 +2258,6 @@ impl Zcu:
             let section_file_id = FileId(next_file_id)
             next_file_id = next_file_id + 1
             add_source_text_mapping(section_file_id, path, full_text)
-            // Path and text go in together, before the imports below recurse
-            // and push their own sections (an interleaved pair once attributed
-            // pcre2_compile_8 to pcre2_compile_cgroup.with).
             let use_lines = resolve_interface_use_lines(full_text)
             pending_iface_paths.push(frontend_owned_text(path))
             pending_iface_texts.push(full_text)
@@ -2717,9 +2298,6 @@ impl Zcu:
         append_decl_source_paths(merged_pool.decl_count() - before, path, file_id)
         merged_pool
 
-// `std/<rel>.with` when `path` is a file of the standard library's source
-// tree (`lib/std/<rel>.with`, at the working directory or below any
-// directory), "" otherwise.
 fn frontend_std_tree_rel(path: &str) -> str:
     if not path.ends_with(".with"): return ""
     if path.starts_with("lib/std/"): return path.slice(4, path.len())
@@ -2732,13 +2310,11 @@ fn frontend_normalize_module_path(module_name: &str):
 fn frontend_dirname(path: &str) -> str:
     var i = path.len() - 1
     while i >= 0:
-        if path[i] == 47 or path[i] == 92: // '/' or '\\'
+        if path[i] == 47 or path[i] == 92:
             return path.slice(0, i)
         i = i - 1
     "."
 
-// D89: whether any field of the program takes its numeric type from its
-// uses (the parser marks such a field's type node).
 fn frontend_has_inferred_numeric_fields(pool: &AstPool) -> bool:
     for i in 1..pool.node_count():
         if pool.kind(i as NodeId) == NodeKind.NK_TYPE_NAMED and pool.get_data2(i as NodeId) != 0: return true

@@ -33,9 +33,6 @@ use rt.compat_runtime
 use std.collections.Minted
 
 
-// #1668: the value of a float literal's text, rounded once the way the
-// backend rounds it (strtod is correctly rounded), so a comptime result
-// agrees with the same arithmetic at run time.
 fn comptime_parse_float(text: &str, narrow: bool = false) -> f64:
     comptime if Target.os == .Wasi:
         with_parse_float_ref(float_literal_value_text(text))
@@ -44,9 +41,6 @@ fn comptime_parse_float(text: &str, narrow: bool = false) -> f64:
             Ok(c) => if narrow: strtof(c.as_cstr().ptr(), 0 as *mut *mut c_char) as f64 else: strtod(c.as_cstr().ptr(), 0 as *mut *mut c_char)
             Err(_) => 0.0
 
-// D125 (§4.2.6): a float to an integer of `bits` truncates toward zero,
-// saturates to the integer's range, and NaN gives 0; the result is the
-// integer's bits in an i64.
 fn comptime_float_to_int_saturating(real: f64, bits: i32, unsigned: bool) -> i64:
     if real != real:
         return 0
@@ -68,9 +62,6 @@ fn comptime_float_of(value: &ComptimeValue) -> f64:
 
 const COMPTIME_RECURSION_LIMIT: i32 = 256
 const COMPTIME_STEP_LIMIT: i32 = 50000
-// Tool-mode functions are build programs. They can legitimately walk large
-// generated source trees and run many small capability calls; keep the guard
-// high enough for real project actions while still catching runaway loops.
 const COMPTIME_TOOL_STEP_LIMIT: i32 = 1000000000
 const COMPTIME_STRING_BYTE_BUDGET: i64 = 134217728
 const COMPTIME_TOOL_STRING_BYTE_BUDGET: i64 = 1073741824
@@ -81,13 +72,9 @@ enum ComptimeControlKind: i32:
     CTL_BREAK = 2
     CTL_CONTINUE = 3
     CTL_ERROR = 4
-    // A failed ? unwinds through the active blocks of this call. An
-    // ordinary return, even one returning Err, skips error-only cleanups.
     CTL_PROPAGATE = 5
     CTL_GOTO = 6
 
-// A comprehension in progress: its elements so far, and the signal that
-// stopped it when that is not a value.
 type ComptimeComprehension {
     signal: ComptimeControl,
     elems: List[ComptimeValue],
@@ -100,7 +87,6 @@ type ComptimeControl {
     value: ComptimeValue,
     label: i32,
 }
-// #747: str field — owned, non-Copy now; moves/clones spell intent.
 
 type ComptimeCapabilityRecord {
     kind: i32,
@@ -240,7 +226,6 @@ type ComptimeGenericResolvedArgs {
     tp_tys: List[i32],
 }
 
-// #2220: evaluator arena allocation kinds (provenance + escape diagnostics).
 enum ComptimeArenaKind: i32:
     ARENA_HEAP = 0
     ARENA_LIST = 1
@@ -254,8 +239,6 @@ type ComptimeArenaReloc {
     value: ComptimeValue,
 }
 
-// A record and its first field can have the same address and size. Track
-// destructor identity separately from the field's byte representation.
 type ComptimeArenaResource {
     offset: i64,
     size: i64,
@@ -276,8 +259,6 @@ type ComptimeArenaAlloc {
     resources: List[ComptimeArenaResource],
 }
 
-// A resource keeps its identity across snapshots of an aggregate. The
-// owner is the slot responsible for its drop, or a statement temporary.
 const CT_TEMPORARY: isize = -1
 const CT_RELEASED: isize = -2
 const CT_HEAP: isize = -3
@@ -315,10 +296,7 @@ type ComptimeEvaluator ephemeral {
     ast: &AstPool,
     pool: &InternPool,
     slot_syms: List[i32],
-    // A parameter or capture borrowed by place shares its caller's slot,
-    // including the arena allocation created when its address is taken.
     slot_places: List[isize],
-    // For observed pattern bindings, the root slot followed by field indices.
     slot_projections: List[List[isize]],
     frame_starts: List[isize],
     evaluated_indices: List[EvaluatedIndex],
@@ -340,9 +318,6 @@ type ComptimeEvaluator ephemeral {
     active_fn_syms: List[i32],
     active_instances: List[i32],
     capability_records: List[ComptimeCapabilityRecord],
-    // #679: decl_node -> decl index, precomputed once — every interpreted
-    // call resolved its module context via an O(decls) linear scan (3-4
-    // per call), the dominant cost of action-heavy comptime evaluation.
     decl_index_by_node: HashMap[i32, i32, Minted],
     workspace_records: List[ComptimeWorkspaceRecord],
     current_workspace_id: i32,
@@ -351,10 +326,6 @@ type ComptimeEvaluator ephemeral {
     step_budget: i32,
     string_bytes_allocated: i64,
     string_byte_budget: i64,
-    // Every comptime StringBuilder is one growable buffer here, named by
-    // its index from the value header (#1944): a push appends in place and a
-    // read never clones the contents. A chunk-per-push chain cost three
-    // allocations per byte and never released one until the evaluator did.
     builders: List[StringBuilder],
     source_text_cache_path: str,
     source_text_cache: str,
@@ -378,35 +349,13 @@ type ComptimeEvaluator ephemeral {
     tool_identity_paths: List[str],
     tool_identity_values: List[str],
     strict_effects: i32,
-    // >0 while a D21 Unit-returning mutator pipeline stage is evaluating.
-    // Collection evaluators still perform their ordinary rebind, but expose
-    // the updated receiver as the pipeline carrier instead of the Unit result.
     pipeline_receiver_carrier_depth: i32,
-    // #2220: the type a site demands of the expression being evaluated (Law
-    // 2's demand, in the evaluator). Top-level folding runs before Sema, so
-    // typed_expr_types is empty and `List.new()` under `var v: List[i32] =`
-    // saw only the generic base; the annotation is the demand that binds it.
     expected_types: List[i32],
-    // #2220: the functions whose bodies are being evaluated, innermost last:
-    // a `collection.new()` the fold reaches before Sema typed its body has
-    // Sema type that body on demand, so the uses (D93) give the element type.
     body_fn_nodes: List[i32],
     test_return_type: i32,
-    // Top-level comptime folding precedes Sema, so D21 carrier roots cannot
-    // rely only on Sema.pipeline_carrier_kinds. Record the root established by
-    // each evaluated carrier stage for the next stage in the same chain.
     pipeline_receiver_carrier_roots: HashMap[i32, i32, Minted],
-    // A comptime call owns a private parameter scope. Preserve the final
-    // `mut self` value across that scope's pop so the method-call boundary can
-    // write it back to the caller's place, exactly like runtime share-place.
     last_call_has_mut_receiver: i32,
     last_call_mut_receiver: ComptimeValue,
-    // Worker mode: when a build target runs in a subprocess worker, build(ctx)
-    // is re-evaluated only to reconstruct the declarative graph. The parent
-    // already performed every comptime ToolFs mutation, so the worker must not
-    // repeat them (re-running non-idempotent ops like extract_tar's symlink
-    // fails with EEXIST). Reads stay live so the graph still observes the
-    // parent's outputs.
     suppress_toolfs_writes: i32,
     has_pending_diag: i32,
     pending_diag: Diagnostic,
@@ -547,8 +496,6 @@ fn comptime_type_name_has_base(type_name: &str, base_name: &str) -> bool:
         return true
     false
 
-// A string literal's value from its interned payload: delegates to the unified
-// front-end decoder (Ast.ast_decode_string_payload).
 fn comptime_decode_string_escapes(text: &str) -> str: ast_decode_string_payload(text)
 
 fn comptime_tool_path_is_project_relative(path: &str) -> bool:
@@ -636,11 +583,6 @@ fn comptime_tool_path_is_parent_of(parent: &str, child: &str) -> bool:
         return false
     child.starts_with(parent) and child[parent.len()] == 47
 
-// The C library's text for an OS error number, in std.fs.IoError's shape:
-// `No such file or directory (os error 2)`. Seed-bound (#2773): src/ links
-// the pinned seed's runtime, which has no with_os_error_text yet, so a
-// Win32 code is still read as an errno here; the next seed pin calls
-// with_os_error_text, as IoError.message does.
 fn comptime_os_error_message(code: i32):
     comptime if Target.os == .Wasi:
         f"os error {code}"
@@ -733,11 +675,6 @@ fn comptime_tar_sum(data: &str):
         sum = sum + data[i] as i64
     sum
 
-// The gzip member std.build's ToolFs.write_tar_gz writes: zlib's deflate at
-// its default level, window bits 15 + 16, memLevel 8, default strategy —
-// byte for byte, so an action's archive is the same whichever worker ran
-// it (#1915: the evaluator wrote stored blocks, a 157 MB Windows toolchain
-// where the runner wrote 22.5 MB). "" when zlib fails.
 fn comptime_gzip_deflate(data: &str) -> str:
     let bytes: List[u8] = List.with_capacity(data.len())
     for i in 0..data.len(): bytes.push(data[i] as u8)
@@ -751,8 +688,6 @@ fn comptime_tar_entry_name(path: &str, directory: bool) -> str:
     let normalized = comptime_tool_path_normalize(path)
     if normalized == "." or not comptime_tool_path_is_project_relative(normalized):
         return ""
-    // A name longer than the 100-byte name field is split into the USTAR
-    // prefix by comptime_tar_build_header, as std.build's writer does.
     if directory: normalized ++ "/" else: normalized
 
 fn comptime_tar_link_name(target: &str) -> str:
@@ -782,9 +717,6 @@ fn comptime_tar_link_target_safe(output_dir: &str, output_path: &str, target: &s
         return true
     comptime_tool_path_is_same_or_child(resolved, root)
 
-// The header std.build's tool_tar_build_header writes, byte for byte: a name
-// longer than 100 bytes is split at a '/' into the 155-byte USTAR prefix and
-// a leaf of at most 100, the last such '/' when several fit.
 fn comptime_tar_build_header(name: &str, mode: i32, size: i64, kind: i32, link_name: &str) -> str:
     if name.len() == 0 or mode < 0 or size < 0 or link_name.len() > 100:
         return ""
@@ -1122,10 +1054,6 @@ fn comptime_eval_result_invalid() -> ComptimeEvalResult:
         effect_records: [],
     }
 
-// Consumes the evaluator: this drains its owned state (extras, effect
-// records, pending diag, synced sema) into the result. Through a &view
-// those reads were silent aliasing bit-copies — the caller's drop then
-// freed what the result now owns (D22 §13.6, #730).
 impl ComptimeEvaluator:
     unsafe mut fn finish(sema_ptr: *mut Sema, value: ComptimeValue) -> ComptimeEvalResult:
         let out_has_pending_diag = has_pending_diag
@@ -1140,12 +1068,6 @@ impl ComptimeEvaluator:
         runtime_stderr = ""
         let out_effects = move self.effect_records
         effect_records = []
-        // Release the original `ast` moved into `*sema_ptr` by
-        // `comptime_take_sema`, then bit-move `sema` back into `*sema_ptr` and
-        // zero `sema` so the evaluator's drop is a no-op and no CoW handles
-        // are leaked or extra-retained (#2407). `(*sema_ptr).pool` was a
-        // non-owning copy of `sema.pool`'s handle (never reassigned during
-        // eval), so overwriting it needs no drop.
         var old_ast: AstPool
         with_memcpy(&raw mut old_ast as *mut u8, &raw const (*sema_ptr).ast as *const u8, sizeof[AstPool]() as i64)
         with_memcpy(sema_ptr as *mut u8, &raw const sema as *const u8, sizeof[Sema]() as i64)
@@ -1205,9 +1127,6 @@ fn ce_clone_str_list(values: &List[str]):
         out.push(with_str_clone_ref(value))
     out
 
-// A record read out of capability_records is a bitwise copy: its five List[str]
-// fields alias the stored element's buffers. Anything that RETAINS a record
-// (mint_capability, workspace minting) must own an independent copy.
 fn ce_clone_capability_record(r: &ComptimeCapabilityRecord) -> ComptimeCapabilityRecord:
     ComptimeCapabilityRecord {
         kind: r.kind,
@@ -1253,9 +1172,6 @@ fn ce_clone_link_command(c: &LinkStageCommand) -> LinkStageCommand:
         cleanup_files: ce_clone_str_list(c.cleanup_files),
     }
 
-// Independent deep clone: every workspace-record read below goes through
-// this, because a bare element copy shares the stored record's buffers and
-// both owners free them post-#691 (the workspace-file double free).
 fn ce_clone_workspace_record(r: &ComptimeWorkspaceRecord) -> ComptimeWorkspaceRecord:
     ComptimeWorkspaceRecord {
         name: with_str_clone_ref(r.name),
@@ -1280,9 +1196,6 @@ fn ce_clone_workspace_record(r: &ComptimeWorkspaceRecord) -> ComptimeWorkspaceRe
         pending_link_command: ce_clone_link_command(r.pending_link_command),
     }
 
-// Independent deep clone: thread jobs and the consuming executor own
-// their plan; a bare element copy would share every List buffer with the
-// plans vec still held by the results loop (parallel-multi double free).
 fn ce_clone_compile_plan(p: &ComptimeWorkspaceCompilePlan) -> ComptimeWorkspaceCompilePlan:
     ComptimeWorkspaceCompilePlan {
         valid: p.valid,
@@ -1355,9 +1268,6 @@ fn cpp_put_list(out: &str, v: &List[str]):
 
 fn cpp_put_bool(out: &str, b: bool) -> str: out ++ (if b: "1\n" else: "0\n")
 
-// Process-isolated workspace compiles (D24, #729): the parallel() plan
-// crosses to a child `with __workspace-compile` process as this
-// length-prefixed text; independent builds never share an address space.
 fn comptime_plan_serialize(p: &ComptimeWorkspaceCompilePlan):
     var out = ""
     out = cpp_put_int(out, p.valid)
@@ -1661,13 +1571,6 @@ fn comptime_action_capability_record(package_name: &str, package_version: &str, 
     }
 
 impl ComptimeEvaluator:
-    // Read of the value arena. extra_values GROWS during almost every
-    // evaluation step; a `let x = extra_values.get(i)` view dangles as soon
-    // as a push reallocates (stage2's map-insert loop read a freed buffer).
-    // Copy the value header OUT before any push. The text is shared, never
-    // cloned: a field read in a loop deep-cloned the 248 KB abilists text
-    // on every `self.bytes[i]` of the sysroot action (#1944). A boundary
-    // that transfers the text into an ordinary owning str clones it there.
     fn extra_value_at(index: i64) -> ComptimeValue:
         comptime_value_share(extra_values[index])
 
@@ -1701,22 +1604,11 @@ impl ComptimeEvaluator:
             fail(0, "incomplete workspace interception for '" ++ record.name ++ "': " ++ reason)
             return
 
-// The evaluator owns the Sema while it runs and hands it back in `finish`.
-// Reading `*sema_ptr` directly under D120 retains every CoW handle in the
-// Sema (and raw-pointer overwrite drops nothing), leaking both the live
-// tables and any placeholder Sema (~32 KB per comptime evaluation). Instead,
-// bit-move the Sema out with zero retains, zero `*sema_ptr`, and install
-// only cloned `pool`/`ast` handles so caller views (`&self.pool`, `&self.ast`)
-// pointing inside `*sema_ptr` stay valid until `finish` releases them.
 unsafe fn comptime_take_sema(sema_ptr: *mut Sema, ast: &AstPool) -> Sema:
     let ast_for_eval = ast.clone()
     var taken: Sema
     with_memcpy(&raw mut taken as *mut u8, sema_ptr as *const u8, sizeof[Sema]() as i64)
     with_memset(sema_ptr as *mut u8, 0, sizeof[Sema]() as i64)
-    // Keep caller `&self.pool` / `&self.ast` views valid while `taken` is live
-    // in the evaluator: `pool` is never reassigned during eval (non-owning
-    // handle copy), and the original `taken.ast` moves into `*sema_ptr` to be
-    // released in `finish`.
     with_memcpy(&raw mut (*sema_ptr).pool as *mut u8, &raw const taken.pool as *const u8, sizeof[InternPool]() as i64)
     with_memcpy(&raw mut (*sema_ptr).ast as *mut u8, &raw const taken.ast as *const u8, sizeof[AstPool]() as i64)
     with_memset(&raw mut taken.ast as *mut u8, 0, sizeof[AstPool]() as i64)
@@ -1744,9 +1636,6 @@ unsafe fn comptime_force_eval_expr(sema_ptr: *mut Sema, ast: &AstPool, pool: &In
     var result = comptime_force_eval_expr_result(sema_ptr, ast, pool, node)
     return move result.value
 
-// A fresh test worker enters here after ordinary Sema (including §17.1).
-// No capability record or tool context is minted. A completed observation
-// travels in a single length-framed message, independently of worker status.
 enum EvaluatorMode: i32:
     Constant = 0
     Tool = 1
@@ -1757,8 +1646,6 @@ unsafe fn comptime_eval_test(sema_ptr: *mut Sema, ast: &AstPool, pool: &InternPo
     sema = sema.prepare_comptime_eval_copy()
     var evaluator = ComptimeEvaluator.init(sema, ast, pool, 1)
     evaluator.runtime_mode = EvaluatorMode.Test
-    // Leave space for diagnostics on the worker's native stack. A recursive
-    // call can keep several large expression and control frames live.
     evaluator.recursion_limit = 64
     evaluator.test_env.push("WITH_TEST_FILTER=" ++ selected)
     evaluator.test_argv0 = argv0 ++ ""
@@ -1841,26 +1728,18 @@ impl ComptimeEvaluator:
             return comptime_value_invalid()
         comptime_value_invalid()
 
-    // D104: the chain of calls the evaluation is inside, outermost first
-    // (`fib -> helper`), or "" at the top level. It is what makes a refusal
-    // three calls deep a one-line diagnosis instead of a re-derivation.
     fn witness_chain() -> str:
         var chain = ""
         var last = 0
         for i in 0..active_fn_syms.len():
             let sym: i32 = active_fn_syms[i]
-            if sym == last: continue   // recursion reads as one frame
+            if sym == last: continue
             if chain.len() > 0: chain = chain ++ " -> "
             chain = chain ++ pool.resolve(sym as Symbol)
             last = sym
         chain
 
     mut fn fail(node: i32, msg_in: &str) -> ComptimeControl:
-        // The message names its source line: the build driver prints
-        // error_msg alone (the pending diagnostic is not rendered there), and
-        // "generic comptime function expects 1 type argument(s)" over a
-        // 300-line action named nothing (#1866, #1804). Inside a call, the
-        // witness chain follows (D104).
         let chain = witness_chain()
         let msg = if chain.len() > 0: msg_in ++ "; reached through " ++ chain else: msg_in.to_owned()
         let loc_prefix = if require_success != 0: node_location(node) else: ""
@@ -1897,9 +1776,6 @@ impl ComptimeEvaluator:
         if kind == CapabilityKind.CK_BUILD_WORKSPACE: return "Workspace"
         ""
 
-    // D29 (#750): the evaluator's by-name type demands are compiler-internal
-    // (the user's comptime code was already import-checked by Sema), so they
-    // resolve ambiently — the §18.2 gate is for user-spelled references.
     mut fn capability_type_id(kind: i32, node: i32) -> i32:
         let type_name = capability_type_name(kind)
         if type_name.len() == 0:
@@ -1908,9 +1784,6 @@ impl ComptimeEvaluator:
         let type_sym = pool.intern(type_name) as i32
         let tid = sema.lookup_named_type_ambient(type_sym)
         if tid == 0:
-            // Names the type: "capability type is not visible" alone left
-            // #2493 (every object action refused by a fresh-clone driver)
-            // without its first fact.
             fail(node, "capability type '" ++ type_name ++ "' is not visible to the comptime evaluator from module '" ++ sema.current_module_path ++ "' (no type of that name resolves ambiently)")
             return 0
         tid
@@ -1977,8 +1850,6 @@ impl ComptimeEvaluator:
                 if elem_value.kind == ComptimeValueKind.CV_INVALID:
                     return elem_value
                 elems.push(elem_value)
-            // Nested defaults append their own fields first. Only the
-            // completed elements occupy the contiguous parent range.
             let start = extra_values.len()
             for elem in elems.into_iter(): extra_values.push(elem)
             return comptime_value_array(resolved as i32, start, elem_count)
@@ -2023,8 +1894,6 @@ impl ComptimeEvaluator:
         let ret_type = sema.sig_return_type(sig_idx)
         if tp_syms.len() == 0:
             return ret_type
-        // Local copies: Sema.substitute_type takes its substitution vectors by
-        // value, and the borrowed params must stay usable at the call sites.
         let subst_syms: List[i32] = []
         let subst_tys: List[i32] = []
         for i in 0..tp_syms.len():
@@ -2044,11 +1913,6 @@ impl ComptimeEvaluator:
                     if default_value.kind == ComptimeValueKind.CV_INVALID:
                         return comptime_control_error()
                     return comptime_control_value(default_value)
-        // #767: fold-order evaluation can compute an int body value in the
-        // operand's default representation (~0 -> 64-bit -1) before the tail
-        // expr has its checked type record. The declared return type is the
-        // authoritative demand — adapt the value exactly like runtime return
-        // coercion would (mask to width/signedness).
         if (signal.kind == ComptimeControlKind.CTL_RETURN or signal.kind == ComptimeControlKind.CTL_VALUE) and ret_type != 0:
             if float_demand(ret_type, signal.value):
                 return comptime_control_value(as_float(signal.value, ret_type))
@@ -2199,8 +2063,6 @@ impl ComptimeEvaluator:
             pending_link_command: link_stage_empty_command(),
         }
 
-    // Consumes: the record moves into the registry slot (a view here
-    // bit-copies through #730 and the caller's drop guts the stored vecs).
     mut fn store_workspace_record(workspace_id: i32, record: ComptimeWorkspaceRecord):
         let slot_index = workspace_id as i64
         with workspace_records.slot(slot_index) as mut slot:
@@ -2248,11 +2110,7 @@ impl ComptimeEvaluator:
         let n = extra_values.len()
         n as i32
 
-    // CV_STRUCT and CV_ENUM reserve data1 for a one-based resource id.
-    // Copies of the evaluator representation share the same obligation.
     mut fn test_register_resource(value: &ComptimeValue, node: i32) -> i64:
-        // Match bounded implementations once per concrete type, including
-        // the common case of a generic record with no destructor.
         let ty = value.type_id
         if not test_drop_sigs.contains(ty):
             let resolved = sema.own_drop_signature(ty)
@@ -2265,8 +2123,6 @@ impl ComptimeEvaluator:
         test_temporaries.push(result)
         test_resources.len()
 
-    // A reference has no owned children. An enum stores only the active
-    // payload, and a shape stores its fields in Sema's canonical order.
     fn test_view(ty: i32) -> bool:
         ty > 0 and sema.get_type_kind(sema.resolve_alias(ty as TypeId)) == TypeKind.TY_REF
 
@@ -2277,14 +2133,10 @@ impl ComptimeEvaluator:
             return v.extra_count
         0
 
-    // Only transfer obligations leaving this scope. In particular, a
-    // returned observation of a caller's place leaves its owner intact.
     mut fn test_transfer(v: &ComptimeValue, dest: isize, first: isize, exact: bool = false):
         if (v.kind == ComptimeValueKind.CV_STRUCT or v.kind == ComptimeValueKind.CV_ENUM) and v.data1 > 0:
             let id = v.data1 - 1
             let owner = test_resources[id].owner
-            // An owning bind or explicit drop can take a heap payload.
-            // Observations and scope exits leave the heap owner intact.
             let take = first == CT_TEMPORARY and owner == CT_HEAP
             if owner == first or (not exact and (owner > first or take)):
                 test_resources[id].owner = dest
@@ -2310,9 +2162,6 @@ impl ComptimeEvaluator:
                 if subst.ok == 0: return
                 eval_fn_symbol_call_values_with_resolved_type_args(sym, [comptime_value_share(v)], site, subst.tp_syms, subst.tp_tys, sig)
             if signal.kind != ComptimeControlKind.CTL_VALUE: return
-        // Records, tuples and fixed arrays release the last member first.
-        // Shapes use canonical name order (§4.3e). Lists release from the
-        // front, and enum payloads follow their declaration.
         let count = test_owned_count(v)
         let reverse = v.kind == ComptimeValueKind.CV_ARRAY or v.kind == ComptimeValueKind.CV_TUPLE or (v.kind == ComptimeValueKind.CV_STRUCT and not sema.type_is_shape(v.type_id))
         for step in 0..count:
@@ -2373,8 +2222,6 @@ impl ComptimeEvaluator:
             slot_values[idx] = value
             return
         if test_resources.len() > 0:
-            // The replaced snapshot becomes a temporary. Retained fields
-            // stay in the slot and removed elements can move into a result.
             let old = comptime_value_share(slot_values[idx])
             test_transfer(old, CT_TEMPORARY, idx, true)
             test_temporaries.push(old)
@@ -2400,14 +2247,11 @@ impl ComptimeEvaluator:
             return arena_load_value(alloc_id, 0, slot_type_ids[idx], node)
         comptime_control_value(comptime_value_share(slot_values[idx]))
 
-    // ── #2220: Evaluator Arena & Provenance ───────────────────────────────
     mut fn arena_alloc(byte_size: i64, kind: i32, elem_type: i32, node: i32, alignment: i64 = 1) -> i32:
         if byte_size < 0 or byte_size > 67108864:
             fail(node, f"invalid comptime arena allocation size: {byte_size}")
             return 0
         let id = (arena_allocs.len() + 1) as i32
-        // An address can recur. Its allocation id never does, so a stale
-        // pointer still diagnoses a use after free even after reuse.
         var base_addr = (arena_next_addr + alignment - 1) & (0 - alignment)
         var reused = false
         if kind == ComptimeArenaKind.ARENA_HEAP and runtime_mode == EvaluatorMode.Test:
@@ -2509,8 +2353,6 @@ impl ComptimeEvaluator:
                 return i as i32
         -1
 
-    // An address exposed by a string names its bytes, without a trailing
-    // zero. Keep the guest address stable for subsequent reads of a slot.
     mut fn arena_text_pointer(text: &ComptimeValue, ty: i32, node: i32) -> ComptimeControl:
         if text.prov_alloc > 0:
             return comptime_control_value(comptime_value_ptr(ty, text.data0, text.prov_alloc, 0))
@@ -2642,8 +2484,6 @@ impl ComptimeEvaluator:
         if tk == TypeKind.TY_ENUM and sema.enum_repr_type(resolved as i32) != 0 and not sema.disc_has_payload.contains(resolved as i32):
             return comptime_control_value(comptime_value_int(type_id, arena_read_le(idx, offset, size, false)))
         let ri = arena_find_reloc(idx, offset)
-        // A single field can fill its entire enclosing record. A pointer
-        // relocation describes that field, not the enclosing record.
         if ri >= 0 and arena_allocs[idx].relocs[ri].size == size and (runtime_mode != EvaluatorMode.Test or (arena_allocs[idx].relocs[ri].value.kind != ComptimeValueKind.CV_PTR and arena_allocs[idx].relocs[ri].value.kind != ComptimeValueKind.CV_INT)):
             var rv = comptime_value_clone(arena_allocs[idx].relocs[ri].value)
             if type_id != 0 and rv.kind == ComptimeValueKind.CV_ENUM:
@@ -2667,8 +2507,6 @@ impl ComptimeEvaluator:
                 if entry.offset == offset and entry.ty == resolved as i32:
                     record.data1 = entry.id
                     break
-            // A shared atomic view may update this cell through a pointer.
-            // Keep the address of the load so we never re-evaluate its place.
             if runtime_mode == EvaluatorMode.Test and sema.resolve_atomic_order_type(type_id) != 0:
                 record.prov_alloc = alloc_id
                 record.data0 = offset
@@ -2910,8 +2748,6 @@ impl ComptimeEvaluator:
         if pk == NodeKind.NK_INDEX:
             let base = ast.get_data0(cur as NodeId)
             let base_ty = sema.resolve_alias(node_type_or(base, 0) as TypeId)
-            // A fixed array is inline storage. Resolve its place once, then
-            // offset within that allocation, including for nested arrays.
             let array = runtime_mode == EvaluatorMode.Test and sema.get_type_kind(base_ty) == TypeKind.TY_ARRAY
             let base_sig = if array: eval_place_addr(base, 0, cur) else: eval_expr(base)
             if base_sig.kind != ComptimeControlKind.CTL_VALUE:
@@ -3131,23 +2967,11 @@ impl ComptimeEvaluator:
         let value = with_getenv_str(name)
         record_effect("env\t" ++ comptime_effect_escape(target_name) ++ "\t" ++ comptime_effect_escape(name) ++ "\t" ++ comptime_sha256_text(value))
 
-    // #1899: a path an action reads through ToolFs is an input of what it
-    // makes, declared or not; the driver keys the action's cache record on it
-    // (build_cache_record). A read inside the action's own write scope is of
-    // what it wrote, and build(ctx)'s reads (no write scope, or a worker's
-    // graph reconstruction) are the graph's. The path is recorded unescaped:
-    // records reach the driver as a List, never as lines. Twin of
-    // ToolFs.record_read in lib/std/build.with.
     mut fn record_read_effect(record: &ComptimeCapabilityRecord, resolved: &str):
         if record.write_scoped == 0 or suppress_toolfs_writes != 0: return
         if capability_write_file_allowed(record, capability_project_relative_path(record, resolved)): return
         record_effect("read\t" ++ resolved)
 
-    // #2452: a directory build(ctx) lists is an input of the graph: a file
-    // added there or deleted makes a different graph (a different input or
-    // target list). The driver's graph cache key re-lists each recorded
-    // directory (build_cache_graph_env_fingerprint); keyed on build.with alone,
-    // a deleted source stayed a declared input of the cached graph.
     mut fn record_listing_effect(record: &ComptimeCapabilityRecord, resolved: &str):
         if record.write_scoped != 0: return
         record_effect("list\t" ++ resolved)
@@ -3296,8 +3120,6 @@ impl ComptimeEvaluator:
         var i = end - 1
         while i >= 0:
             if i < floor and i >= global_end:
-                // D184. Only the script's published bindings live in the
-                // implicit main frame. Intermediate callers are invisible.
                 if depth > 1 and sema.script_slot_types.contains(sym):
                     if i >= frame_starts[1]: i = frame_starts[1] - 1
                     if i < 0: break
@@ -3309,8 +3131,6 @@ impl ComptimeEvaluator:
             i = i - 1
         -1
 
-    // Resolve in the caller, even if a preceding parameter shadows the
-    // argument. A method's implicit receiver precedes the written arguments.
     fn caller_argument(node: i32, argc: isize, index: isize) -> i32:
         if node == 0 or ast.kind(node as NodeId) != NodeKind.NK_CALL: return -1
         let written = ast.get_data2(node as NodeId)
@@ -3330,19 +3150,10 @@ impl ComptimeEvaluator:
 
     mut fn bind_parameter(sym: i32, value: ComptimeValue, mode: i32, node: i32, argc: isize, index: isize, caller_end: isize, view: bool = false):
         let place = if mode != 0 or (runtime_mode == EvaluatorMode.Test and view): caller_slot(node, argc, index, caller_end) else: -1
-        // A shared parameter can expose the caller's address just like a
-        // mutable one. A conversion to a different value owns its own slot.
         let alias = place >= 0 and (mode != 0 or (slot_values[place].kind == value.kind and slot_values[place].type_id == value.type_id))
         bind_value(sym, value, mode, mode == 0 and not view)
         if alias: slot_places[slot_places.len() - 1] = place
 
-    // #2248: a module-level `let` the evaluator reaches is Sema's to admit.
-    // find_module_let_decl scans every module's declarations by name, so a
-    // comptime subject read what a runtime use of the same name was refused
-    // (`comptime match HIDDEN` through a module the current one never
-    // imports; `comptime match Target.os` through a corpus-private std.os on
-    // one compiler generation and not the other). Sema's gate decides, from
-    // the module being evaluated, and the message is the runtime use's.
     fn module_let_visible(decl: i32) -> i32: sema.decl_node_visible_from_current(decl)
 
     fn invisible_name_message(sym: i32) -> str:
@@ -3368,7 +3179,6 @@ impl ComptimeEvaluator:
                 return fail(node, "cannot assign to immutable variable")
             update_slot_value(idx, value)
             return comptime_control_value(comptime_value_void(sema.ty_void as i32))
-        // Implicit `self.field = val` inside mut methods (e.g. ListIter.next, Enumerated.next).
         let self_idx = lookup_slot_index(pool.intern("self") as i32)
         if self_idx >= 0:
             let self_sig = deref_control(read_slot_value(self_idx, node), node)
@@ -3393,8 +3203,6 @@ impl ComptimeEvaluator:
             return comptime_control_error()
         if not arena_store_value(ptr.prov_alloc, off, elem_ty, value, node):
             return comptime_control_error()
-        // A move into heap storage ends the source slot's obligation. The
-        // owning load constructs the next value from the stored fields.
         if test_resources.len() > 0 and arena_allocs[ptr.prov_alloc - 1].kind == ComptimeArenaKind.ARENA_HEAP:
             test_transfer(value, CT_HEAP, CT_TEMPORARY)
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
@@ -3430,8 +3238,6 @@ impl ComptimeEvaluator:
                 return struct_field_index(slot_values[self_idx].type_id, tsym) >= 0
         false
 
-    // Union members share one representation. Restore the prior bytes
-    // before a narrower write, then read every member from that storage.
     mut fn update_union(base: &ComptimeValue, field: i32, value: &ComptimeValue, node: i32) -> ComptimeControl:
         let ty = base.type_id
         let size = sema.type_layout_size_of(ty)
@@ -3446,8 +3252,6 @@ impl ComptimeEvaluator:
         snapshot
 
     mut fn assign_place(target: i32, value: ComptimeValue, node: i32, require_mut_slot: bool) -> ComptimeControl:
-        // Collect projection chain leaf-to-root, walk root-to-leaf evaluating
-        // each root and index expression once, then rebuild containers leaf-to-root.
         let rev_kinds = []
         let rev_nodes = []
         let rev_args = []
@@ -3646,8 +3450,6 @@ impl ComptimeEvaluator:
         if root_is_deref:
             return store_through_ptr(root_ptr, 0, updated, node)
         if root_kind == NodeKind.NK_IDENT:
-            // A `let` forbids rebinding its name, not a store into a field or
-            // element of its value (D65).
             return store_into_ident(ast.get_data0(root as NodeId), updated, node, false)
         fail(node, "comptime assignment target is not an assignable place")
 
@@ -3701,16 +3503,8 @@ impl ComptimeEvaluator:
             return with_str_clone_ref(sema.current_module_path)
         "<unknown>"
 
-    // Memoized by path: eval_fn_symbol_call_values_with_type_args captures
-    // the caller's text on EVERY interpreted call (the capture must be eager
-    // — module context switches to the callee before defaults evaluate), and
-    // the uncached read re-hit the disk per call: ~35 GB of never-freed str
-    // and most of an action's wall clock in open/read (#741).
     mut fn current_source_text() -> str: source_text_for_path(current_source_path())
 
-    // Only a call-site default (`#line`, `#src`) needs the caller's text, so
-    // a call reads it then, not on every call: the eager read cloned the
-    // 187 KB build.sdk source per user function call (#1944).
     mut fn source_text_for_path(path: &str) -> str:
         if path != "<unknown>":
             if path == source_text_cache_path:
@@ -3760,9 +3554,6 @@ impl ComptimeEvaluator:
     mut fn write_back_mut_receiver(recv_node: i32, value: ComptimeValue, node: i32) -> ComptimeControl:
         if is_assignable_place(recv_node):
             return assign_place(recv_node, value, node, false)
-        // An rvalue receiver is an ordinary statement temporary. It has no
-        // outer binding to update, but D21 may still carry its final value to
-        // the next Unit-mutator pipeline stage.
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
 
     mut fn reserve_string_bytes(node: i32, amount: i64) -> i32:
@@ -3786,8 +3577,6 @@ impl ComptimeEvaluator:
             total = total + part.len()
         if reserve_string_bytes(node, total) == 0:
             return comptime_control_error()
-        // List's fields are std's (D100): the runtime hands back the first
-        // element's address, bounds-checked.
         let parts_ptr = if parts.len() == 0: 0 as *const str else: with_vec_get_ptr_es(parts as *const List[str] as *mut u8, 0, sizeof[str]()) as *const str
         comptime_control_value(comptime_value_str(with_str_concat_n(parts_ptr, parts.len())))
 
@@ -3820,10 +3609,6 @@ impl ComptimeEvaluator:
             return is_string_builder_type(value.type_id)
         false
 
-    // A fresh buffer; the header names it by index. The header is a plain
-    // value the evaluator copies between slots, so two headers may name one
-    // buffer — only after a move, which Sema has already checked, so the
-    // source header is dead.
     mut fn empty_string_builder_value(type_id: i32, capacity: i64) -> ComptimeValue:
         let id = builders.len()
         builders.push(StringBuilder.with_capacity(capacity))
@@ -3872,7 +3657,6 @@ impl ComptimeEvaluator:
         fail(node, "StringBuilder method requires a StringBuilder value")
         comptime_value_invalid()
 
-    // The one copy a materialization makes: an owned str of the buffer.
     mut fn materialize_string_builder(value: ComptimeValue, node: i32) -> str:
         let builder = string_builder_from_value(value, node)
         if builder.kind != ComptimeValueKind.CV_STRING_BUILDER:
@@ -3881,11 +3665,6 @@ impl ComptimeEvaluator:
             return ""
         builders[builder.extra_start].to_str()
 
-    // D227: a method the evaluator runs itself is still a function of the
-    // standard library when the library declares it; then another package's
-    // compile-time code reaches it only if it is declared `comptime fn`. A
-    // method the library does not declare is the compiler's own operation,
-    // as reflection on a type is. True when the call was refused.
     mut fn native_method_refused(owner: &str, field: i32, node: i32) -> bool:
         if runtime_mode != EvaluatorMode.Constant: return false
         let method = with_str_clone_ref(pool.resolve(field as Symbol))
@@ -3919,10 +3698,6 @@ impl ComptimeEvaluator:
             return comptime_control_value(empty_string_builder_value(result_type, comptime_value_intlike(capacity_signal.value)))
         fail(node, "StringBuilder static method '" ++ method ++ "' is not comptime-evaluable yet")
 
-// The builtin collection method surface the evaluator implements itself
-// (mirrors SemaCheck.fn_symbol_is_builtin_vec_comptime_allowed, plus the
-// map surface eval_map_method_call handles). Unknown methods still fail
-// inside the handlers with a named diagnostic.
 fn comptime_pipeline_builtin_method(name: &str):
     (name == "push" or name == "pop" or name == "get" or name == "set" or name == "clear" or name == "len" or name == "is_empty" or name == "capacity" or name == "contains" or name == "insert" or name == "remove" or name == "clone" or name == "first" or name == "last" or name == "rest" or name == "join" or name == "iter" or name == "iter_ref" or name == "into_iter" or name == "enumerate" or name == "map" or name == "filter" or name == "filter_map" or name == "take" or name == "skip" or name == "take_while" or name == "skip_while" or name == "fold" or name == "reduce" or name == "any" or name == "all" or name == "none" or name == "count" or name == "sum" or name == "product" or name == "find" or name == "position" or name == "for_each" or name == "collect" or name == "keys" or name == "into_keys" or name == "values" or name == "into_values" or name == "drain" or name == "increment" or name == "decrement") as i32
 
@@ -4002,37 +3777,6 @@ impl ComptimeEvaluator:
                 return typed
         fallback
 
-    // #943: comptime folding runs *before* sema. Frontend.compile_source calls
-    // comptime_transform_module against a Sema prepared only by
-    // prepare_for_comptime_transform, which never runs check_expr — so
-    // typed_expr_types is empty for the nodes being folded and node_type_or
-    // falls through to its default. Defaulting an integer literal to i32 there
-    // discards the width the programmer wrote, and every later operation
-    // inherits it: `3000000001i64 + 0i64` truncated its operand to 32 bits and
-    // returned -1294967295.
-    //
-    // A suffixed literal carries its own width, and that is readable pre-sema.
-    // Consult it before defaulting. Sema applies the same precedence for
-    // NK_INT_LIT (suffix first, then expected type), so a node folded here gets
-    // the type it will be assigned once checking does run.
-    //
-    // For an unsuffixed literal, mirror sema's own default rule rather than
-    // hardcoding i32: SemaCheck picks i64 when the value is outside i32 range
-    // and i32 otherwise. Hardcoding i32 here made `var x: i64 = 3000000001`
-    // narrow at the literal even though no i32 was ever written.
-    // #943 invariant: a CV_INT payload must be the canonical representation of
-    // its value *in its own type_id*. `(i32, 3000000001)` is not a value of any
-    // i32 — it is the state every defect in this campaign passed through, and
-    // truncating it to fit is what made the corruption silent.
-    //
-    // Constructing through here makes that state unrepresentable rather than
-    // merely discouraged. Truncation is an identity on a canonical payload, so
-    // this fires only on a genuine compiler bug, never on user input. It is an
-    // internal-error abort for the same reason ast_pool_phase_bug is: the
-    // alternative is emitting a wrong constant into someone's binary.
-    //
-    // Width >= 64 always passes — any i64 payload is canonical for a 64-bit
-    // type, signed or not.
     fn checked_int_value(type_id: i32, value: i64) -> ComptimeValue:
         let width = comptime_int_width(type_id)
         let is_unsigned = comptime_int_is_unsigned(type_id)
@@ -4092,8 +3836,6 @@ impl ComptimeEvaluator:
             return sema.get_type_d1(resolved) == 0
         false
 
-    // CV_INT uses both payload words at width 128. Extend a narrow operand
-    // according to its own signedness before interpreting the destination.
     fn wide_bits(value: &ComptimeValue) -> u128:
         let lo = value.data0 as u64 as u128
         if comptime_int_width(value.type_id) == 128:
@@ -4183,8 +3925,6 @@ impl ComptimeEvaluator:
             return 0
         let count = rhs as u32
         if op == BinaryOp.OP_SHL:
-            // Shift in the operand's width. Discard outgoing bits and
-            // sign-extend a signed result before the canonicality check.
             return comptime_bit_result(lhs << count, width, comptime_int_is_unsigned(result_ty))
         if comptime_int_is_unsigned(result_ty):
             return exact_int_logical_shr_word(lhs, rhs as i32)
@@ -4350,8 +4090,6 @@ impl ComptimeEvaluator:
             let subst = sema.lookup_generic_subst(sym)
             if subst != 0:
                 return subst
-            // #2248: the visible candidate, as an annotation resolves it;
-            // the flat named_types table named every module's type.
             return sema.lookup_named_type_visible(sym)
         if kind == NodeKind.NK_INDEX:
             let base = ast.get_data0(node as NodeId)
@@ -4376,12 +4114,6 @@ impl ComptimeEvaluator:
                     return 0
                 args.push(arg2)
                 arg_count = 2
-            // #589: CREATE the instantiation if missing (ensure_, not find_) — a
-            // comptime type receiver like Arc[Rc[i32]].implements(Send) must not
-            // depend on the exact instantiation happening to exist elsewhere in
-            // the program. Same create-on-demand this evaluator already uses for
-            // TypeInfo type args; no diagnostics (this probe is speculative —
-            // value receivers legitimately return 0 and fall through).
             let base_tid = sema.lookup_named_type_visible(base_sym)
             return sema.ensure_generic_inst_type_for_template(base_sym, base_tid, args, arg_count) as i32
         0
@@ -4389,9 +4121,6 @@ impl ComptimeEvaluator:
     mut fn static_receiver_type(node: i32) -> i32:
         let sym = binding_sym(node)
         if sym != 0:
-            // A bound type parameter shadows a module global of the same
-            // name: `T.name()` inside `print[T]` names the instance's type
-            // even when the calling program has a global `T`.
             let sema_sym = sema.pool_lookup_symbol(pool.resolve(sym as Symbol))
             let is_type_param = sema_sym != 0 and sema.lookup_generic_subst(sema_sym) != 0
             let slot = lookup_slot_index(sym)
@@ -4443,9 +4172,6 @@ impl ComptimeEvaluator:
             extra_values.push(comptime_value_clone(payload_value))
         comptime_control_value(comptime_value_array(array_tid, arr_start, field_count))
 
-    // §4.4b: `false` then `true` for `bool`; an enum's variants in
-    // declaration order, each the value the run-time table holds (a
-    // representation enum's is its integer, as a cast to it gives).
     mut fn eval_type_values_array(type_id: i32) -> ComptimeControl:
         let resolved = sema.resolve_alias(type_id as TypeId) as i32
         let is_bool = sema.get_type_kind(resolved as TypeId) == TypeKind.TY_BOOL
@@ -4496,8 +4222,6 @@ impl ComptimeEvaluator:
             return fail(node, "collection.new() takes no arguments in comptime")
         let resolved = sema.resolve_alias(result_type as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
-            // #2220: the fold runs before Sema, so the use-site demand (D93)
-            // is not yet known here; the binding's annotation is.
             return fail(node, "collection.new() has no element type here: comptime folding runs before Sema types the uses, so write the binding's type (`var v: " ++ sema.type_name(resolved) ++ "[…] = …`)")
         let type_name = sema.type_name(result_type)
         let empty_start = extra_values.len()
@@ -4605,9 +4329,6 @@ impl ComptimeEvaluator:
             var arg_signal = eval_expr(ast.get_extra(extra_start))
             if arg_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return arg_signal
-            // D172: the argument may have changed the list in place,
-            // e.g. xs.push(xs.pop().unwrap()). Read the live slot at the
-            // call boundary without evaluating a receiver call twice.
             if recv_node != 0 and ast.kind(recv_node as NodeId) == NodeKind.NK_IDENT:
                 let slot = lookup_slot_index(ast.get_data0(recv_node as NodeId))
                 if slot >= 0:
@@ -4712,19 +4433,10 @@ impl ComptimeEvaluator:
                 return rebind
             return comptime_control_value(removed)
 
-        // All other List methods (`reverse`, `sort`, `iter`, `as_ptr`, pipeline
-        // stages via implicit `.iter()`, etc.) execute their real stdlib bodies.
         eval_user_method_value_with_callee(recv_node, recv_value, field, extra_start, arg_count, node, 0, explicit_callee)
 
-    // #2386 (D117): `first`, `last` and `rest` of a fixed array or slice are
-    // compiler-declared, with no std body for the evaluator to run (List's
-    // are std bodies). The arena is immutable, so `Some` names the element's
-    // own slot and `rest` is a view of the tail, as `pop` keeps a prefix.
     mut fn eval_array_view_method_call(recv_value: &ComptimeValue, field: i32, arg_count: i32, node: i32) -> ComptimeControl:
         let method = pool.resolve(field as Symbol)
-        // An array's length is its arena count, as a List's is: `[1, 2,
-        // 3].len()` in a `comptime` expression was refused as "not
-        // comptime-evaluable yet" while the same call on a List worked.
         if arg_count == 0 and method == "len":
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_isize as i32), recv_value.extra_count))
         if arg_count == 0 and method == "is_empty":
@@ -4733,10 +4445,6 @@ impl ComptimeEvaluator:
             return fail(node, "method '" ++ method ++ "' is not comptime-evaluable yet")
         let count = recv_value.extra_count
         if method == "rest":
-            // A const is evaluated before Sema types its expressions; the
-            // tail's length is its arena count whatever the call node says,
-            // and an untyped array's tail is typed from its element, so an
-            // empty tail still knows what first() yields.
             var rest_tid = node_type_or(node, recv_value.type_id)
             if rest_tid == 0 and count > 0:
                 let rest_elem = extra_value_at(recv_value.extra_start).type_id
@@ -4746,9 +4454,6 @@ impl ComptimeEvaluator:
                 return comptime_control_value(comptime_value_array(rest_tid, recv_value.extra_start, 0))
             return comptime_control_value(comptime_value_array(rest_tid, recv_value.extra_start + 1, count - 1))
         let slot = if method == "first": recv_value.extra_start else: recv_value.extra_start + count - 1
-        // A const is evaluated before Sema types its expressions: the
-        // Option[&T] comes from the element's own type when the call node
-        // has none, and from the receiver's for an empty array.
         var elem_tid = if count > 0: extra_value_at(slot).type_id else: 0
         if elem_tid == 0:
             var recv_resolved = sema.resolve_alias(recv_value.type_id as TypeId)
@@ -4764,7 +4469,6 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_enum(result_tid, sema.syms.none, recv_value.extra_start, 0))
         comptime_control_value(comptime_value_enum(result_tid, sema.syms.some, slot, 1))
 
-    // D96: containers compare by the same Key projection as equality.
     mut fn keys_equal(a: &ComptimeValue, b: &ComptimeValue, node: i32, depth: i32 = 0) -> bool:
         if runtime_mode == EvaluatorMode.Test:
             if depth >= recursion_limit:
@@ -4785,8 +4489,6 @@ impl ComptimeEvaluator:
             if runtime_mode == EvaluatorMode.Test: return keys_equal(left.value, right.value, node, depth + 1)
             return comptime_values_equal(left.value, right.value, extra_values)
         if runtime_mode == EvaluatorMode.Test and a.kind == b.kind:
-            // §11.7. Sema records the concrete Eq contract of each part.
-            // A Box contributes its payload, not its allocation address.
             let ty = sema.resolve_alias(a.type_id as TypeId) as i32
             let sig = sema.concrete_eq_sigs.get(ty) ?? -1
             if sig >= 0:
@@ -4950,12 +4652,8 @@ impl ComptimeEvaluator:
             extra_values.push(removed)
             return comptime_control_value(comptime_value_enum(remove_opt_tid, sema.syms.some, some_start, 1))
 
-        // All other HashMap methods (`keys`, `values`, `iter`, etc.) run their
-        // real stdlib With bodies.
         eval_user_method_value_with_callee(recv_node, recv_value, field, extra_start, arg_count, node, 0, explicit_callee)
 
-    // Keep a tree set's snapshot in iteration order. Comparisons can append
-    // evaluator temporaries, so finish them before publishing the range.
     mut fn ordered_set_insert(mut items: List[ComptimeValue], item: &ComptimeValue, node: i32):
         var pos = items.len()
         while pos > 0:
@@ -5084,9 +4782,6 @@ impl ComptimeEvaluator:
         eval_user_method_value_with_callee(recv_node, recv_value, field, extra_start, arg_count, node, 0, explicit_callee)
 
     mut fn collection_option_result_tid(recv_value: &ComptimeValue, node: i32, arg_index: i32, borrowed: i32) -> i32:
-        // Comptime fn bodies are evaluated before sema types their
-        // expressions, so the call node often has no type; derive
-        // Option[T] / Option[&V] / Option[V] from the receiver instead.
         let typed = node_type_or(node, 0)
         if typed != 0:
             return typed
@@ -5106,9 +4801,6 @@ impl ComptimeEvaluator:
     mut fn map_option_result_tid(recv_value: &ComptimeValue, node: i32, borrowed: i32) -> i32:
         collection_option_result_tid(recv_value, node, 1, borrowed)
 
-    // The runtime unwrap/expect intrinsics report the caller's location
-    // and, for Result, render the error with Debug. Evaluate the argument
-    // even on success, as for any other call.
     mut fn test_unwrap(receiver: &ComptimeValue, option: bool, is_expect: bool, first: i32, count: i32, node: i32) -> ComptimeControl:
         if count != is_expect as i32:
             return fail(node, "wrong argument count for unwrap or expect")
@@ -5142,8 +4834,6 @@ impl ComptimeEvaluator:
 
     mut fn eval_option_method_call(recv_value: &ComptimeValue, field: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if native_method_refused("Option", field, node): return comptime_control_error()
-        // §10.5's non-closure combinators. The closure-taking ones (map,
-        // and_then, filter) wait on comptime closure evaluation (#665.3).
         let method = pool.resolve(field as Symbol)
         let is_some = same_variant(recv_value.data0, sema.syms.some)
 
@@ -5268,10 +4958,6 @@ impl ComptimeEvaluator:
             if arg_count != 0:
                 return fail(node, "str.clone() takes no arguments")
             return comptime_control_value(comptime_value_str(with_str_clone_ref(text)))
-        // The rest of MirLower's str intrinsic set (#1866): the build layer
-        // runs here whenever the native runner cannot be linked yet, and
-        // build/seed.with's seed_lock_value trims every lock line. Same runtime
-        // helpers as codegen, so comptime and runtime agree byte for byte.
         if method == "to_upper" or method == "upper" or method == "to_lower" or method == "lower":
             if arg_count != 0:
                 return fail(node, "str." ++ method ++ "() takes no arguments")
@@ -5299,9 +4985,6 @@ impl ComptimeEvaluator:
             if count < 0:
                 return fail(node, "str.repeat() count is negative in comptime")
             return comptime_control_value(comptime_value_str(with_str_repeat_ref(text, count)))
-        // Not a runtime-helper builtin: a std `impl str` method with a With
-        // body (`trim`, `trim_start`, `trim_end`, #2225/#2206) evaluates as
-        // any plain function does (D104), through the user-method path.
         let typed_recv = comptime_value_clone(recv_value)
         if typed_recv.type_id == 0: typed_recv.type_id = sema.ty_str as i32
         eval_user_method_value(recv_node, typed_recv, field, extra_start, arg_count, node, 0)
@@ -5366,11 +5049,6 @@ impl ComptimeEvaluator:
             return comptime_value_ref(ref_ty, arena_allocs[aid - 1].base_addr, aid, snap, val.type_id)
         comptime_value_clone(val)
 
-    // The same receiver and spelling can denote distinct trait methods.
-    // A checked call already carries the identity of the selected method.
-    // Runtime tests run after checking. A generic method call already has
-    // its full inference context here, including the demand on its result.
-    // Rechecking against only the argument values loses that context.
     fn checked_generic_method(node: i32, sym: i32, recv: i32) -> i32:
         if runtime_mode != EvaluatorMode.Test: return -1
         let sig = sema.resolved_call_sigs.get(node) ?? -1
@@ -5385,8 +5063,6 @@ impl ComptimeEvaluator:
         let sym = sema.sig_names[sig]
         if (sema.method_name_syms.get(sym) ?? 0) != method: return -1
         if sema.sig_specialization_template_node(sig) != 0: return -1
-        // A dyn call site can receive a different concrete type each time.
-        // A previous receiver's implementation is only valid for its owner.
         if owner != 0 and (sema.sig_get_param_count(sig) == 0 or sema.method_owner_symbol_for_type(sema.sig_receiver_deref_type(sig)) != owner): return -1
         sig
 
@@ -5403,8 +5079,6 @@ impl ComptimeEvaluator:
             recv_ty = sema.ensure_exact_type(TypeKind.TY_REF, recv_value.extra_count as i32, 0, 0) as i32
             recv_value.type_id = recv_ty
 
-        // Check if this method is reached via implicit observing `.iter()`
-        // (e.g. `v |> filter(...)`, `v.enumerate()`, `v |> map(...) |> sum()`).
         let direct_resolved = sema.auto_deref_method_type(recv_ty as TypeId, method, 0, 0) as i32
         let direct_owner = sema.method_owner_symbol_for_type(direct_resolved)
         let has_direct =
@@ -5452,9 +5126,6 @@ impl ComptimeEvaluator:
             return fail(node, "method receiver type is unavailable in comptime")
 
         var fn_sym = sema.lookup_generic_method_fn(owner, method)
-        // A value and a view of it can implement the same trait separately.
-        // Prefer the specialization selected at this call site when it
-        // still describes this receiver (including an implicit self).
         if runtime_mode == EvaluatorMode.Test:
             let recorded = sema.resolved_call_sigs.get(node) ?? -1
             let template = sema.sig_specialization_template_node(recorded)
@@ -5533,9 +5204,6 @@ impl ComptimeEvaluator:
                     if fn_param_is_mut_self(ast.fn_param_flags(ast.fn_meta_param_start(rm_meta), 0)) != 0:
                         receiver_mode = ReceiverMode.Mut
 
-        // If passing a collection to a non-mutating view/iterator method
-        // (`iter`, `into_iter`, `keys`, `values`), wrap it as a provenance-tagged
-        // `CV_REF` so any escaping iterator/view carries its arena origin.
         let mname = pool.resolve(method as Symbol)
         var pass_recv = comptime_value_clone(recv_value)
         if receiver_mode != ReceiverMode.Mut and (pass_recv.kind == ComptimeValueKind.CV_LIST or pass_recv.kind == ComptimeValueKind.CV_MAP or pass_recv.kind == ComptimeValueKind.CV_SET):
@@ -5543,8 +5211,6 @@ impl ComptimeEvaluator:
                 pass_recv = wrap_collection_ref(pass_recv, node)
                 if pass_recv.kind == ComptimeValueKind.CV_INVALID:
                     return comptime_control_error()
-            // Views exposing the list's storage must point into the caller's
-            // allocation, even when the method itself only reads self.
             else if pass_recv.kind == ComptimeValueKind.CV_LIST and (mname == "as_ptr" or mname == "as_mut_ptr" or (concrete_sig >= 0 and sema.fn_symbol_is_iter_of_self(fn_sym) and sema.type_is_ephemeral_value(sema.sig_return_type(concrete_sig)))):
                 pass_recv = list_ensure_arena(pass_recv, node)
                 if pass_recv.kind == ComptimeValueKind.CV_INVALID:
@@ -5792,7 +5458,6 @@ impl ComptimeEvaluator:
             if tk != TypeKind.TY_STRUCT and tk != TypeKind.TY_GENERIC_INST:
                 return fail(node, "type.fields() requires a struct type")
             return eval_type_fields_array(recv_type)
-        // §4.4b: the declared values of a type that implements `Values`.
         if method == "values" and sema.type_implements_values(recv_type):
             if arg_count != 0:
                 return fail(node, "type.values() takes no arguments")
@@ -5803,8 +5468,6 @@ impl ComptimeEvaluator:
             if sema.type_reflection_variant_base(recv_type) == 0:
                 return fail(node, "type.variants() requires an enum type")
             return eval_type_variants_array(recv_type)
-        // Static / associated methods on concrete types (`Materialized[T].default()`,
-        // `C.from_iter(self)`, `List[T].from_gen(g)`, user static constructors).
         let owner = sema.method_owner_symbol_for_type(resolved_recv as i32)
         if owner != 0:
             let arg_values = List[ComptimeValue].new()
@@ -5845,10 +5508,6 @@ impl ComptimeEvaluator:
             enum_type = sema.variant_type_ids.get(resolved_variant).unwrap()
         if enum_type == 0:
             return fail(node, "enum variant constructor type is unknown in comptime")
-        // Every payload is evaluated before any is pushed: a nested payload
-        // variant pushes its own extras while it is evaluated, and a start
-        // taken first pointed at them — `AppError.Db(DbError.NotFound(a, b))`
-        // folded to `.Db(a)` and matched nothing at run time (#3016).
         let values: List[ComptimeValue] = []
         for i in 0..arg_count:
             var arg_signal = eval_expr(ast.get_extra(extra_start + i))
@@ -5883,7 +5542,6 @@ impl ComptimeEvaluator:
         if value.kind != ComptimeValueKind.CV_STR:
             fail(node, "capability method " ++ method ++ " expects a string argument")
             return ""
-        // D32: take intended; clone until the D32 compiler is the seed (old §2.4 Drop-owner gate)
         value.text
 
     mut fn capability_arg_i32(args: &ComptimeValue, index: i32, method: &str, node: i32) -> i32:
@@ -6091,7 +5749,6 @@ impl ComptimeEvaluator:
     fn workspace_str_option(options: &ComptimeValue, field_name: &str) -> str:
         let value = struct_field_value_by_name(options, field_name)
         if value.kind == ComptimeValueKind.CV_STR:
-            // D32: take intended; clone until the D32 compiler is the seed (old §2.4 Drop-owner gate)
             return value.text
         ""
 
@@ -6408,7 +6065,6 @@ impl ComptimeEvaluator:
         if field.kind != ComptimeValueKind.CV_STR:
             fail(node, "LinkCommand." ++ name ++ " must be a string")
             return ""
-        // D32: take intended; clone until the D32 compiler is the seed (old §2.4 Drop-owner gate)
         field.text
 
     mut fn link_command_str_list_field(value: &ComptimeValue, name: &str, node: i32) -> List[str]:
@@ -6441,8 +6097,6 @@ impl ComptimeEvaluator:
             if name.kind != ComptimeValueKind.CV_STR or env_value.kind != ComptimeValueKind.CV_STR:
                 fail(node, "LinkCommand.env entries must contain string name and value fields")
                 return out
-            // D32: take intended; clone until the D32 compiler is the seed
-            // (old §2.4 Drop-owner gate on ComptimeValue).
             out.push(LinkStageEnvVar { name: name.text, value: env_value.text })
         out
 
@@ -6744,8 +6398,6 @@ impl ComptimeEvaluator:
             plan.is_migrate = 1
             plan.absolute_output = workspace_path(capability.project_root, migrate_output)
             plan.final_output = migrate_output
-            // The migration honors the workspace's prelude mode: a
-            // .wo corpus is migrated for a --no-prelude compile.
             plan.prelude_mode = workspace_i32_option(options, "prelude_mode", 0)
             plan.migrate_is_dir = migrate_is_dir
             plan.migrate_source = migrate_source
@@ -7022,8 +6674,6 @@ impl ComptimeEvaluator:
             return ComptimeArchiveEntry { kind: -1, source_path: "", archive_path: "", mode: 0 }
         ComptimeArchiveEntry {
             kind,
-            // D32: take intended; clone until the D32 compiler is the seed
-            // (old §2.4 Drop-owner gate on ComptimeValue).
             source_path: source_value.text,
             archive_path: archive_value.text,
             mode: mode_value.data0 as i32,
@@ -7215,10 +6865,6 @@ impl ComptimeEvaluator:
         let _close = rt_close(fd)
         rc
 
-// ToolFs methods that mutate the filesystem (all return i32, 0 == success).
-// Worker-mode build(ctx) re-evaluation skips these; read/query/path methods
-// (exists, read_text, list_files, join, normalize, ...) are not listed and run
-// normally so the reconstructed graph still observes the parent's outputs.
 fn comptime_toolfs_method_is_mutating(method: &str):
     method == "write_text" or method == "write_binary" or method == "copy_file" or method == "chmod" or method == "rename" or method == "copy_tree" or method == "symlink" or method == "write_tar" or method == "write_tar_gz" or method == "extract_tar" or method == "mkdir_all" or method == "remove_file" or method == "remove_tree"
 
@@ -7250,10 +6896,6 @@ impl ComptimeEvaluator:
             return comptime_control_error()
         let record = ce_clone_capability_record(capability_records[handle])
 
-        // In worker mode the parent already performed every ToolFs mutation during
-        // its own build(ctx) evaluation; the worker re-evaluates build(ctx) only to
-        // rebuild the declarative graph, so mutating ops are skipped and report
-        // success. Reads fall through and observe the parent's outputs on disk.
         if suppress_toolfs_writes != 0 and comptime_toolfs_method_is_mutating(method):
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), 0))
 
@@ -7349,9 +6991,6 @@ impl ComptimeEvaluator:
                 return comptime_control_value(comptime_value_bool(with_fs_file_exists(resolved) != 0))
             if method == "is_dir":
                 return comptime_control_value(comptime_value_bool(with_fs_is_dir(resolved) != 0))
-            // #953: read_text mirrors ToolFs.read_text's native contract — a
-            // file that cannot be read is a build-tool defect reported with
-            // the OS error, never ""; read_text_opt is the optional-file probe.
             if method == "read_text":
                 let status: i32 = 0
                 let text = with_fs_read_file_status(resolved, &raw mut status as *mut i32)
@@ -7563,7 +7202,6 @@ impl ComptimeEvaluator:
                 return comptime_control_error()
             let bytes_value = extra_value_at((args_signal.value.extra_start + 1))
             let data = if bytes_value.kind == ComptimeValueKind.CV_BYTES:
-                // The arena shares this text; the file write takes its own.
                 with_str_clone_ref(bytes_value.text)
             else:
                 if bytes_value.kind == ComptimeValueKind.CV_LIST:
@@ -7792,9 +7430,6 @@ impl ComptimeEvaluator:
         let child_type = capability_type_id(child_kind, node)
         if child_type == 0:
             return comptime_control_error()
-        // The child record is stored alongside its parent in capability_records;
-        // handle-copied vec fields would be freed by both elements' drop glue
-        // at evaluator teardown, so the child owns clones (#715 class).
         let child = comptime_capability_record(child_kind, record.package_name, record.package_version, record.project_root)
         child.target_name = move record.target_name
         child.inputs = ce_clone_str_list(record.inputs)
@@ -7967,9 +7602,6 @@ impl ComptimeEvaluator:
             if result.kind == ComptimeValueKind.CV_INVALID:
                 return comptime_control_error()
             if record.intercept_active != 0:
-                // The enqueue retains the result inside the Complete message;
-                // hand it an independent clone so the `result` we return to the
-                // build script stays valid (a consumed view blanks its source).
                 record = enqueue_workspace_compile_result(record, comptime_value_clone(result), compiled.messages, node)
                 if had_error != 0:
                     return comptime_control_error()
@@ -7998,11 +7630,7 @@ impl ComptimeEvaluator:
             return eval_workspace_capability_method(recv_value, method, extra_start, arg_count, node)
         fail(node, "capability method dispatch is not implemented for " ++ capability_registry_kind_name(kind) ++ "." ++ method)
 
-    // Each test has private global storage initialized in MIR's dependency
-    // order, including initializers whose effects are observable.
     mut fn test_init_globals() -> ComptimeControl:
-        // Declarations with static zero initialization have no initializer
-        // to order. Their storage exists before any initializer runs.
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_LET_DECL or ast.get_data1(decl) != 0: continue
@@ -8015,7 +7643,6 @@ impl ComptimeEvaluator:
         global_end = slot_syms.len()
         for di in sema.global_init_order:
             let decl = ast.get_decl(di)
-            // Constants are resolved at their use site by eval_ident.
             if ast.is_const_decl_node(decl): continue
             let init = eval_module_let_decl(decl as i32, decl as i32)
             if init.kind != ComptimeControlKind.CTL_VALUE: return init
@@ -8115,10 +7742,6 @@ impl ComptimeEvaluator:
             return fail(node, read_result.error_msg)
         comptime_control_value(comptime_value_str(read_result.contents))
 
-    // A map literal, `[:]` or `[k: v, …]` (#2220): its pairs in order, a
-    // later pair replacing an earlier one with an equal key, as `insert`
-    // does. Every pair is evaluated before the map is laid out, since an
-    // element's own evaluation appends to the same arena.
     mut fn eval_map_lit(node: i32) -> ComptimeControl:
         var map_type = node_type_or(node, 0)
         if map_type == 0:
@@ -8164,13 +7787,8 @@ impl ComptimeEvaluator:
     mut fn eval_array(node: i32) -> ComptimeControl:
         let extra_start = ast.get_data0(node as NodeId)
         var count = ast.get_data1(node as NodeId)
-        // §4.3a (#1478): a `[value; N]` with a `const` count holds the one
-        // value; Sema evaluated N (array_fill_counts). Evaluating the value
-        // once per element is what the parser's literal-count desugar does.
         let fill_count_node = ast.get_data2(node as NodeId)
         if fill_count_node != 0:
-            // A top-level `const A = [v; N]` is evaluated before its literal
-            // is checked, so the count is evaluated here when Sema has not.
             if sema.array_fill_counts.contains(node):
                 count = sema.array_fill_counts.get(node).unwrap()
             else:
@@ -8180,9 +7798,6 @@ impl ComptimeEvaluator:
                 if count_signal.value.kind != ComptimeValueKind.CV_INT or count_signal.value.data0 < 0:
                     return fail(fill_count_node, "`[value; N]`: the count is not a compile-time integer constant (§4.3a)")
                 count = count_signal.value.data0 as i32
-        // Every element first, then the run of extra values: an element's
-        // own evaluation pushes extra values (a call's arguments, a nested
-        // aggregate), which interleaved with the elements (#2026).
         let elems: List[ComptimeValue] = []
         for i in 0..count:
             var elem_signal = eval_expr(ast.get_extra(extra_start + (if fill_count_node != 0: 0 else: i)))
@@ -8192,8 +7807,6 @@ impl ComptimeEvaluator:
         let checked_type = node_type_or(node, 0)
         let ordered = runtime_mode == EvaluatorMode.Test and checked_type != 0 and sema.std_generic_of(checked_type) == StdGeneric.BTreeSet
         if ordered or (checked_type != 0 and sema.std_generic_of(checked_type) == StdGeneric.HashSet):
-            // Key projection may itself append extra values. Finish all
-            // equality tests before writing the contiguous element range.
             var unique = List[ComptimeValue].new()
             for elem in elems.into_iter():
                 if ordered:
@@ -8213,19 +7826,12 @@ impl ComptimeEvaluator:
         let start = extra_values.len()
         for elem in elems.into_iter():
             push_extra_value(elem)
-        // #2760: Sema owns what the brackets built (D113: a List unless a
-        // fixed array is demanded). A literal it typed `List[T]` is a list
-        // here too, as a comprehension's is; as CV_ARRAY its `.len()` and
-        // `push` were "not comptime-evaluable yet".
-        // A constant's initializer is evaluated before its literal is
-        // checked: the demand at the site (an annotation, #2220) stands in.
         var type_id = node_type_or(node, 0)
         if type_id == 0 and expected_types.len() > 0: type_id = list_demand(expected_types[expected_types.len() - 1])
         if type_id != 0 and sema.std_generic_of(type_id) == StdGeneric.List:
             return comptime_control_value(comptime_value_list(type_id, start, count))
         comptime_control_value(comptime_value_array(type_id, start, count))
 
-    // `demanded` when it is a `List[T]`, or a reference to one; else 0.
     fn list_demand(demanded: i32) -> i32:
         if demanded == 0: return 0
         let through = sema.auto_deref_ref_ptr_type(sema.resolve_alias(demanded as TypeId)) as i32
@@ -8234,8 +7840,6 @@ impl ComptimeEvaluator:
     mut fn eval_tuple(node: i32) -> ComptimeControl:
         let extra_start = ast.get_data0(node as NodeId)
         let count = ast.get_data1(node as NodeId)
-        // As eval_array: the elements first, then their run (#2026: a
-        // `(rc, fs.read_text(p))` tuple read back `p`, the call's argument).
         let elems: List[ComptimeValue] = []
         for i in 0..count:
             var elem_signal = eval_expr(ast.get_extra(extra_start + i))
@@ -8293,9 +7897,6 @@ impl ComptimeEvaluator:
             init_syms.push(field_sym)
             init_values.push(move field_signal.value)
 
-        // As in MIR, explicit initializers run in written order, followed
-        // by defaults in declaration order. Finish these calls before
-        // recording the contiguous range of the completed fields.
         if init_syms.len() < field_total:
             let decl = sema.struct_literal_decl_node(ast.get_data0(node as NodeId), type_id)
             if decl != 0 and type_decl_sub_kind(ast.get_data2(decl as NodeId)) == TypeDeclKind.Struct:
@@ -8351,8 +7952,6 @@ impl ComptimeEvaluator:
     fn float_demand(target: i32, v: &ComptimeValue) -> bool:
         target > 0 and (v.kind == ComptimeValueKind.CV_INT or v.kind == ComptimeValueKind.CV_FLOAT) and sema.get_type_kind(sema.resolve_alias(target as TypeId)) == TypeKind.TY_FLOAT
 
-    // The destination decides the rounding precision for both an explicit
-    // cast and an implicit numeric conversion (§4.2.6).
     fn as_float(v: &ComptimeValue, target: i32) -> ComptimeValue:
         let narrow = sema.get_type_d0(sema.resolve_alias(target as TypeId)) == 32
         let floating = v.kind == ComptimeValueKind.CV_FLOAT
@@ -8377,7 +7976,6 @@ impl ComptimeEvaluator:
         let target_type = node_type_or(node, resolve_type_expr_quiet(ast.get_data1(node as NodeId)))
         if target_type == 0:
             return fail(node, "comptime cast target type is unknown")
-        // D125 (§4.2.6): the same conversion a runtime cast performs.
         let target = sema.resolve_alias(target_type as TypeId)
         let target_kind = sema.get_type_kind(target)
         if runtime_mode == EvaluatorMode.Test and target_kind == TypeKind.TY_PTR:
@@ -8403,8 +8001,6 @@ impl ComptimeEvaluator:
                 return comptime_control_value(comptime_value_ptr(target_type, source.value.data0, source.value.prov_alloc, source.value.prov_op))
             let source_ty = sema.resolve_alias(node_type_or(operand, source.value.type_id) as TypeId) as i32
             if source.value.kind == ComptimeValueKind.CV_STRUCT and sema.cast_is_box_of(source_ty, target as i32):
-                // Only std.box can give up an owner this way. A borrowed
-                // receiver below denotes the address of the cell instead.
                 let ptr = extra_value_at(source.value.extra_start)
                 if source.value.data1 > 0: test_resources[source.value.data1 - 1].owner = CT_RELEASED
                 return comptime_control_value(comptime_value_ptr(target_type, ptr.data0, ptr.prov_alloc, ptr.prov_op))
@@ -8449,7 +8045,6 @@ impl ComptimeEvaluator:
         if target_kind == TypeKind.TY_PTR and (is_ptr or is_int):
             return comptime_control_value(comptime_value_ptr(target_type, value_signal.value.data0, value_signal.value.prov_alloc, value_signal.value.prov_op))
         if target_kind == TypeKind.TY_INT and (is_int or is_ptr):
-            // Keep the low bits in two's complement, preserving or poisoning provenance.
             let bits = sema.get_type_d0(target)
             if bits == 128: return comptime_control_value(wide_coerce(value_signal.value, target_type))
             let trunc = int_truncate_to_width(value_signal.value.data0, bits, sema.get_type_d1(target) == 0)
@@ -8462,8 +8057,6 @@ impl ComptimeEvaluator:
                     return comptime_control_value(comptime_value_int_prov(target_type, trunc, -1, ComptimePoisonOp.POISON_NARROW_CAST))
                 return comptime_control_value(comptime_value_int_prov(target_type, trunc, pa, 0))
             return comptime_control_value(comptime_value_int(target_type, trunc))
-        // A number is true when it is not zero; for a float that is every
-        // value but the two zeros, NaN included.
         if target_kind == TypeKind.TY_BOOL and (is_int or is_float) and value_signal.value.kind != ComptimeValueKind.CV_BOOL:
             let not_zero = if is_float: value_signal.value.real != 0.0 else: wide_bits(value_signal.value) != 0
             return comptime_control_value(comptime_value_bool(not_zero))
@@ -8492,9 +8085,6 @@ impl ComptimeEvaluator:
             let extra_len = extra_values.len()
             return comptime_control_value(comptime_value_enum(node_type_or(node, enum_tid), sym, extra_len as i32, 0))
         let disc = sema.enum_variant_discriminant_for_type(enum_resolved as i32, sym)
-        // The value is the enum's, not its representation's: typed as the
-        // integer it lost its variant when a constant was folded back into
-        // source (`Pair { os: .Linux }` became `Pair { os: 1 }`).
         comptime_control_value(comptime_value_int(node_type_or(node, enum_resolved as i32), disc))
 
     mut fn eval_variant_shorthand(node: i32) -> ComptimeControl:
@@ -8503,20 +8093,11 @@ impl ComptimeEvaluator:
         var sym = spelled
         if sema.comp_resolved.contains(node):
             sym = sema.comp_resolved.get(node).unwrap()
-        // The variant tables hold the bare name and `Enum.Variant`; a
-        // resolution spelled otherwise falls back to the name as written.
         if not sema.variant_lookup.contains(sym) and sema.variant_lookup.contains(spelled):
             sym = spelled
-        // §17 (#2950): a variant of an enum that carries payloads is the
-        // enum value Option and Result already are at comptime — the
-        // variant with its evaluated payload (CV_ENUM); a bare one of such
-        // an enum too. A discriminant-only enum stays its integer.
         var payload_enum = false
         if sema.variant_lookup.contains(sym):
             let owner_tid = sema.resolve_alias(sema.variant_type_ids.get(sym).unwrap() as TypeId) as i32
-            // An enum with no discriminant representation is a payload enum
-            // (its variants are not integers), as is one the payload table
-            // names.
             payload_enum = not sema.disc_repr_types.contains(owner_tid) or sema.disc_has_payload.contains(owner_tid)
         if arg_count != 0 or payload_enum:
             if not sema.variant_lookup.contains(sym):
@@ -8529,8 +8110,6 @@ impl ComptimeEvaluator:
                 if arg_signal.kind != ComptimeControlKind.CTL_VALUE:
                     return arg_signal
                 values.push(move arg_signal.value)
-            // Pushed after every payload is evaluated: a nested value's own
-            // extras must not interleave with this variant's.
             let start = extra_values.len()
             for v in values.into_iter():
                 extra_values.push(v)
@@ -8559,8 +8138,6 @@ impl ComptimeEvaluator:
         let idx = lookup_slot_index(sym)
         if idx >= 0:
             return read_slot_value(idx, node)
-        // Implicit `self.field` lookup inside method bodies (e.g. ListIter.next,
-        // List.sort, Enumerated.next, MapKeys.next).
         let self_idx = lookup_slot_index(pool.intern("self") as i32)
         if self_idx >= 0:
             let self_sig = deref_control(read_slot_value(self_idx, node), node)
@@ -8584,10 +8161,6 @@ impl ComptimeEvaluator:
                         return comptime_control_value(comptime_value_int(sema.ty_i64 as i32, sv.extra_count))
                     if fname == "start":
                         return comptime_control_value(comptime_value_int(sema.ty_i64 as i32, 0))
-        // A local `const` in scope where Sema asks (a `[v; N]` count, #1478):
-        // its initializer is a compile-time constant (§9.1b). Only a live
-        // binding (Sema drops a name's decl when its scope ends), and only a
-        // `const` — a local `let` is a runtime value.
         if sema.binding_decl_nodes.contains(sym) and sema.binding_value_nodes.contains(sym):
             let local_decl: i32 = sema.binding_decl_nodes.get(sym).unwrap()
             if ast.is_const_decl_node(local_decl as NodeId):
@@ -8603,15 +8176,9 @@ impl ComptimeEvaluator:
             return eval_disc_variant_sym(sym, node)
         if find_fn_decl_node(sym) != 0:
             return comptime_control_value(comptime_value_fn(node_type_or(node, 0), sym))
-        // #2248: a type some module declares and this one cannot see
-        // (`HiddenT.is_copy()` through a module never imported here).
         let sema_sym = sema.pool_lookup_symbol(pool.resolve(sym as Symbol))
         if sema_sym != 0 and sema.named_type_candidate_head(sema_sym) >= 0 and sema.lookup_named_type_visible(sema_sym) == 0:
             return fail(node, invisible_name_message(sym))
-        // #2949: a name the unit holds no declaration of at all (`Target`
-        // without `use std.os.Target` on the release compiler, whose unit
-        // never parsed std.os): the import gate's case when the gate knows
-        // the module, else said plainly — never "a runtime value".
         let gated = invisible_name_message(sym)
         if gated.contains("requires an explicit import"):
             return fail(node, gated)
@@ -8620,8 +8187,6 @@ impl ComptimeEvaluator:
             return fail(node, "'" ++ name ++ "' is not a declaration this unit can see at comptime; a standard-library name needs its import, `use std.<module>." ++ name ++ "` (§18.1)")
         fail(node, "runtime value is not available at comptime")
 
-    // A field and a method selected through the same receiver traverse
-    // the same chain of Sema-selected Deref implementations.
     mut fn eval_receiver_steps(base: i32, node: i32, receiver: ComptimeControl) -> ComptimeControl:
         var result = receiver
         let steps = sema.autoderef_step_counts.get(base) ?? 0
@@ -8640,15 +8205,10 @@ impl ComptimeEvaluator:
         let field = ast.get_data1(node as NodeId)
         if ast.kind(base as NodeId) == NodeKind.NK_IDENT:
             let base_sym = ast.get_data0(base as NodeId)
-            // Canonicalize base/field/qualified names into the Sema pool
-            // (recovered-fix rule for qualified enum access; the evaluator
-            // looked tables up with AST-pool syms and silently missed).
             let base_sema_sym = sema.pool_lookup_symbol(pool.resolve(base_sym as Symbol))
             let field_sema_sym = sema.pool_lookup_symbol(pool.resolve(field as Symbol))
-            // #2248: the enum must be visible from here, as a type name is.
             let base_tid: i32 = if base_sema_sym != 0: sema.lookup_named_type_visible(base_sema_sym) else: 0
             if base_tid != 0:
-                // #3441: `uInt.max` in a constant, as in a function body.
                 let member_fn = if field_sema_sym != 0: sema.numeric_member_fn(base_tid, field_sema_sym) else: 0
                 if member_fn != 0: return eval_fn_symbol_call(member_fn, 0, 0, node)
                 let base_resolved = sema.resolve_alias(base_tid as TypeId)
@@ -8663,7 +8223,6 @@ impl ComptimeEvaluator:
             return base_signal
         base_signal = eval_receiver_steps(base, node, base_signal)
         if base_signal.kind != ComptimeControlKind.CTL_VALUE: return base_signal
-        // Sema exposes Box payload fields without a trait-call step.
         while runtime_mode == EvaluatorMode.Test and base_signal.value.kind == ComptimeValueKind.CV_STRUCT and sema.type_is_std_box_inst(base_signal.value.type_id) and struct_field_index(base_signal.value.type_id, field) < 0:
             let ptr = extra_value_at(base_signal.value.extra_start)
             base_signal = load_through_ptr(ptr, 0, base, node)
@@ -8718,9 +8277,6 @@ impl ComptimeEvaluator:
             return comptime_control_value(extra_value_at((base_signal.value.extra_start + field_index)))
         fail(node, "comptime field access requires a struct value, got " ++ comptime_value_kind_name(base_signal.value.kind))
 
-    // `s[a..b]` on a comptime str (D71: a view; here the bytes it names),
-    // bounds-checked; `s[..b]` and `s[a..]` spell 0 and the length. The std
-    // `trim`/`trim_start`/`trim_end` bodies are built on it (#2225).
     mut fn bounds_failure(node: i32, diagnostic: &str, message: &str) -> ComptimeControl:
         if runtime_mode != EvaluatorMode.Test: return fail(node, diagnostic)
         test_stop = "panic"
@@ -8730,8 +8286,6 @@ impl ComptimeEvaluator:
         comptime_control_error()
 
     mut fn eval_checked_text_slice(text: &str, start: i64, end: i64, node: i32) -> ComptimeControl:
-        // str.slice in the host runtime panics on a continuation byte.
-        // This is the guest's panic, never a failure of the worker.
         if start < end and ((text[start] & 0xc0) == 0x80 or (end < text.len() and (text[end] & 0xc0) == 0x80)):
             let message = "string slice inside a UTF-8 character"
             return bounds_failure(node, message, message)
@@ -8742,10 +8296,8 @@ impl ComptimeEvaluator:
         if base_signal.kind != ComptimeControlKind.CTL_VALUE:
             return base_signal
         let base = move base_signal.value
-        // The whole of an array or a list is that sequence (`table[..]`).
         if (base.kind == ComptimeValueKind.CV_ARRAY or base.kind == ComptimeValueKind.CV_LIST) and ast.get_data1(node as NodeId) == 0 and ast.get_data2(node as NodeId) == 0:
             return comptime_control_value(base)
-        // A read-only slice observes the selected contiguous elements.
         if base.kind == ComptimeValueKind.CV_ARRAY or base.kind == ComptimeValueKind.CV_LIST:
             var from: i64 = 0
             if ast.get_data1(node as NodeId) != 0:
@@ -8789,8 +8341,6 @@ impl ComptimeEvaluator:
             return bounds_failure(node, "comptime str slice out of bounds", "string slice out of range")
         eval_checked_text_slice(base.text, start, end, node)
 
-    // §6.3: the read and write in a compound assignment share the same
-    // projection node. A mut argument also writes to its original place.
     mut fn place_index(node: i32, expr: i32) -> ComptimeControl:
         var i = evaluated_indices.len()
         while i > 0:
@@ -8826,28 +8376,16 @@ impl ComptimeEvaluator:
             if index < 0 or index >= base.extra_count as i64:
                 return bounds_failure(node, "comptime index out of bounds", "index out of bounds")
             return comptime_control_value(extra_value_at((base.extra_start + index as i32)))
-        // `s[i]` on a str is the byte at i (D27: the element place), u8 —
-        // bounds-checked, never byte_at's silent 0.
         if base.kind == ComptimeValueKind.CV_STR:
             if index < 0 or index >= base.text.len():
                 return bounds_failure(node, "comptime str index out of bounds", "index out of bounds")
-            // `& 255`: a byte is 0..255 whatever the host compiler that built
-            // this evaluator did to the widening (the pre-#1017 seed
-            // sign-extended it).
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_u8 as i32), (base.text[index] as i64) & 255))
-        // A List[u8] the evaluator holds as bytes (ToolFs.read_binary,
-        // StringBuilder.bytes): `xs[i]` is its one element spelling (D71).
         if base.kind == ComptimeValueKind.CV_BYTES:
             if index < 0 or index >= base.text.len():
                 return fail(node, "comptime List[u8] index out of bounds")
             return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_u8 as i32), (base.text[index] as i64) & 255))
         fail(node, "comptime index requires an array, tuple, vec, or str")
 
-    // §17 (#2950): a format spec at comptime formats through the runtime's
-    // own writers, the ones a runtime f-string's FMT_BUF_WRITE_FMT calls:
-    // numbers by their spec, everything else as its display text padded.
-    // §15.4.7. A panic and a debug interpolation use the same recursive
-    // representation, including escaped strings in nested payloads.
     mut fn test_debug_text(value: &ComptimeValue, node: i32, display_enum: bool = false) -> str:
         if value.kind == ComptimeValueKind.CV_REF:
             let target = deref_ref_value(value, node)
@@ -8911,8 +8449,6 @@ impl ComptimeEvaluator:
             fail(node, "comptime f-string `:?` (debug formatting) is not supported yet")
             return ""
         let buf = with_fmt_buf_new()
-        // A discriminant uses integer storage but its default display is
-        // the variant name. Apply alignment to that text (§15.4.6).
         let named = mode == 0 and value.type_id > 0 and sema.get_type_kind(sema.resolve_alias(value.type_id as TypeId)) == TypeKind.TY_ENUM
         if value.kind == ComptimeValueKind.CV_INT and not named:
             let ty = sema.resolve_alias(value.type_id as TypeId)
@@ -8949,8 +8485,6 @@ impl ComptimeEvaluator:
                 return "true"
             return "false"
         if value.kind == ComptimeValueKind.CV_FLOAT:
-            // Interpolation uses Display. Constant materialization keeps its
-            // own round-tripping spelling in comptime_float_text.
             return with_fmt_f64(value.real)
         fail(node, "comptime f-string does not support " ++ comptime_value_kind_name(value.kind) ++ " interpolation yet")
         ""
@@ -8994,13 +8528,9 @@ impl ComptimeEvaluator:
                     return fail(node, "integer overflow in comptime")
                 if width == 128:
                     return comptime_control_value(wide_value(target_ty, ((words.hi as u64 as u128) << 64) | (words.lo as u64 as u128)))
-                // int_literal_expr_bits returns the two's-complement pattern
-                // *within* width, so sign-extend it into the i64 payload.
                 return comptime_control_value(checked_int_value(target_ty, int_truncate_to_width(words.lo, width, false)))
         None
 
-    // D190. The entry wrapper sees the outcome after the entry body's
-    // defers, including a failed ? in an implicit main.
     mut fn test_main_result(value: &ComptimeValue, node: i32) -> ComptimeControl:
         if same_variant(value.data0, sema.syms.err):
             let err = extra_value_at(value.extra_start)
@@ -9032,8 +8562,6 @@ impl ComptimeEvaluator:
             if value.extra_count == 0: return comptime_control_value(comptime_value_void(sema.ty_void as i32))
             return comptime_control_value(extra_value_at(value.extra_start))
         var result = value
-        // Like MIR, wrap a converted Err from the innermost variant out.
-        // An implicit main instead passes its original error to the entry.
         let source_err = sema.result_error_type(result.type_id)
         if source_err != 0 and not sema.main_question_nodes.contains(node):
             let target_err = sema.result_error_type(test_return_type)
@@ -9065,7 +8593,6 @@ impl ComptimeEvaluator:
             return eval_place_addr(ast.get_data1(node as NodeId), node_type_or(node, 0), node)
         if op == UnaryOp.UOP_REF:
             let inner_node = ast.get_data1(node as NodeId)
-            // `&*ptr` -> checked reference into the arena allocation (used by ord_compare).
             var unwrapped_inner = inner_node
             while unwrapped_inner != 0 and ast.kind(unwrapped_inner as NodeId) == NodeKind.NK_GROUPED:
                 unwrapped_inner = ast.get_data0(unwrapped_inner as NodeId)
@@ -9081,7 +8608,6 @@ impl ComptimeEvaluator:
                     if off < 0:
                         return comptime_control_error()
                     return comptime_control_value(comptime_value_ref(node_type_or(node, 0), ptr_sig.value.data0, ptr_sig.value.prov_alloc, -1, elem_ty))
-            // `&list[i]` -> view into the list's arena allocation (ListIter.next).
             if unwrapped_inner != 0 and ast.kind(unwrapped_inner as NodeId) == NodeKind.NK_INDEX:
                 let base_node = ast.get_data0(unwrapped_inner as NodeId)
                 let idx_node = ast.get_data1(unwrapped_inner as NodeId)
@@ -9125,9 +8651,6 @@ impl ComptimeEvaluator:
                 push_extra_value(comptime_value_clone(ref_inner.value))
                 return comptime_control_value(comptime_value_ref(node_type_or(node, ref_inner.value.type_id), arena_allocs[aid - 1].base_addr, aid, snap, ref_inner.value.type_id))
             return comptime_control_value(ref_inner.value)
-        // #943: check negated signed integer literals (`-128i8`, `-2147483648i32`)
-        // BEFORE evaluating the positive operand alone, which would overflow the
-        // signed type (`128i8` is out of range for `i8`).
         if op == UnaryOp.UOP_NEGATE:
             let pre_ty = node_type_or(node, 0)
             if pre_ty != 0 and sema.get_type_kind(sema.resolve_alias(pre_ty as TypeId)) == TypeKind.TY_INT:
@@ -9156,8 +8679,6 @@ impl ComptimeEvaluator:
             return inner
         let result_ty = node_type_or(node, inner.value.type_id)
         if op == UnaryOp.UOP_NEGATE and inner.value.kind == ComptimeValueKind.CV_FLOAT:
-            // Negation flips the sign bit even for zero. Subtracting from
-            // positive zero would lose the sign of -0.0.
             return comptime_control_value(comptime_value_float(result_ty, -inner.value.real, ""))
         if op == UnaryOp.UOP_NEGATE:
             if comptime_value_is_intlike(inner.value) == false:
@@ -9165,8 +8686,6 @@ impl ComptimeEvaluator:
             if inner.value.prov_alloc != 0:
                 let pop = if inner.value.prov_alloc < 0: inner.value.prov_op else: ComptimePoisonOp.POISON_NEG
                 return comptime_control_value(comptime_value_int_prov(result_ty, 0 - inner.value.data0, -1, pop))
-            // #943: `-2147483648i32` is i32::MIN and must evaluate without
-            // overflowing the positive operand first.
             let exact = eval_exact_negated_int_literal(node, result_ty)
             if exact.is_some():
                 return exact.unwrap()
@@ -9181,9 +8700,6 @@ impl ComptimeEvaluator:
         if op == UnaryOp.UOP_BIT_NOT:
             if comptime_value_is_intlike(inner.value) == false:
                 return fail(node, "bitwise not requires integer comptime values")
-            // Mask to the result width/signedness: bare two's-complement
-            // flip left ~0u32 as 64-bit -1 and the const materialization
-            // rejected it against u32.
             if comptime_int_width(result_ty) == 128:
                 return comptime_control_value(wide_value(result_ty, ~wide_bits(inner.value)))
             let bn_flipped = 0 - comptime_value_intlike(inner.value) - 1
@@ -9212,10 +8728,6 @@ impl ComptimeEvaluator:
         if comptime_value_is_intlike(lhs) and comptime_value_is_intlike(rhs):
             let lv = comptime_value_intlike(lhs)
             let rv = comptime_value_intlike(rhs)
-            // #943: ordering must follow the operand's signedness. These are
-            // i64 payloads, so an unsigned value in the upper half of its range
-            // has the sign bit set — `u64::MAX < 1` compared signed is `-1 < 1`,
-            // i.e. true. Equality is unaffected: it compares bit patterns.
             let cmp_unsigned = comptime_int_is_unsigned(if lhs.type_id != 0: lhs.type_id else: rhs.type_id)
             if comptime_int_width(lhs.type_id) == 128 or comptime_int_width(rhs.type_id) == 128:
                 let a = wide_bits(lhs)
@@ -9340,8 +8852,6 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_bool(rhs_truthy != 0))
 
         if op == BinaryOp.OP_DEFAULT:
-            // `opt ?? fallback` (#2386): the payload of a Some, else the
-            // fallback, evaluated only for a None.
             let opt_signal = eval_expr(ast.get_data1(node as NodeId))
             if opt_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return opt_signal
@@ -9376,7 +8886,6 @@ impl ComptimeEvaluator:
                 return fail(node, "string concatenation requires comptime strings")
             return concat_comptime_strings(node, lhs.text, rhs.text)
 
-        // Pointer arithmetic (`ptr + n`, `ptr - n`, `ptr - ptr`).
         if lhs.kind == ComptimeValueKind.CV_PTR and comptime_value_is_intlike(rhs) and (op == BinaryOp.OP_ADD or op == BinaryOp.OP_SUB):
             let pt_res = sema.resolve_alias(lhs.type_id as TypeId)
             let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: 0
@@ -9388,15 +8897,12 @@ impl ComptimeEvaluator:
                 return comptime_control_value(comptime_value_ptr(lhs.type_id, next_addr, -1, pop))
             return comptime_control_value(comptime_value_ptr(lhs.type_id, next_addr, lhs.prov_alloc, lhs.prov_op))
         if lhs.kind == ComptimeValueKind.CV_PTR and rhs.kind == ComptimeValueKind.CV_PTR and op == BinaryOp.OP_SUB:
-            // §16. Raw address subtraction is a byte difference.
             let diff = lhs.data0 -% rhs.data0
             if lhs.prov_alloc > 0 and lhs.prov_alloc == rhs.prov_alloc:
                 return comptime_control_value(comptime_value_int(sema.ty_isize as i32, diff))
             let pop = if lhs.prov_alloc < 0: lhs.prov_op else if rhs.prov_alloc < 0: rhs.prov_op else: ComptimePoisonOp.POISON_SUB_DIFF_ALLOCS
             return comptime_control_value(comptime_value_int_prov(sema.ty_isize as i32, diff, -1, pop))
 
-        // Untyped constants can have integer payloads on both sides of
-        // an operation whose demanded type is floating point.
         let float_ty = node_type_or(node, if lhs.kind == ComptimeValueKind.CV_FLOAT: lhs.type_id else: rhs.type_id)
         if float_demand(float_ty, lhs) or lhs.kind == ComptimeValueKind.CV_FLOAT or rhs.kind == ComptimeValueKind.CV_FLOAT:
             if (lhs.kind != ComptimeValueKind.CV_FLOAT and comptime_value_is_intlike(lhs) == false) or (rhs.kind != ComptimeValueKind.CV_FLOAT and comptime_value_is_intlike(rhs) == false):
@@ -9410,11 +8916,6 @@ impl ComptimeEvaluator:
                 else: return fail(node, "operator is not comptime-evaluable on floats")
             return comptime_control_value(as_float(comptime_value_float(float_ty, real, ""), float_ty))
         if comptime_value_is_intlike(lhs) == false or comptime_value_is_intlike(rhs) == false:
-            // An operator on a user's type is a call of its method (#1819):
-            // Sema chose the method, and the evaluator calls it as any
-            // other function, the package rule included.
-            // Fold-order evaluation can reach an operator Sema has not
-            // checked yet: ask Sema now, as a generic call does.
             if not sema.operator_method_calls.contains(node):
                 let _checked = sema.check_expr(node)
             if sema.operator_method_calls.contains(node) and not sema.operator_method_derived.contains(node):
@@ -9426,10 +8927,6 @@ impl ComptimeEvaluator:
         let lv = comptime_value_intlike(lhs)
         let rv = comptime_value_intlike(rhs)
         let result_ty = node_type_or(node, if lhs.type_id != 0: lhs.type_id else: rhs.type_id)
-        // #2220: Provenance travels with the value through every integer operation.
-        // Adding/subtracting an offset keeps the allocation tag; subtracting two
-        // addresses in the same allocation produces a plain untagged difference;
-        // any other operation on a tagged value yields a poisoned value naming the op.
         var out_prov: i32 = 0
         var out_poison: i32 = 0
         let lp = lhs.prov_alloc
@@ -9497,8 +8994,6 @@ impl ComptimeEvaluator:
                     sv.prov_op = out_poison
                     return comptime_control_value(sv)
                 return fail(node, "integer overflow in comptime")
-            // #943: an i64 payload for an unsigned type is a bit pattern, so
-            // signed division reads it wrong — u64::MAX / 3 became -1 / 3 = 0.
             let q = if comptime_int_is_unsigned(result_ty): ((lv as u64) / (rv as u64)) as i64 else: lv / rv
             var dv = checked_int_value(result_ty, q)
             dv.prov_alloc = out_prov
@@ -9514,7 +9009,6 @@ impl ComptimeEvaluator:
                     zv.prov_op = out_poison
                     return comptime_control_value(zv)
                 return fail(node, "integer overflow in comptime")
-            // #943: same as OP_DIV — u64::MAX % 7 became -1 % 7 = -1.
             let rem = if comptime_int_is_unsigned(result_ty): ((lv as u64) % (rv as u64)) as i64 else: lv % rv
             var mv = checked_int_value(result_ty, rem)
             mv.prov_alloc = out_prov
@@ -9542,19 +9036,9 @@ impl ComptimeEvaluator:
             return comptime_control_value(xv)
         unsupported(node)
 
-    // A pattern let (§9.7; NK_LET_ELSE over its NK_LET_PATTERN head):
-    // `let (rc, out) = f()` binds the pattern's names; a refutable pattern
-    // that does not match runs its `else`, which does not fall through.
-    // #2026: build.with's `let (rc, audit) = …` reached the generic refusal.
-    // Only a successful pattern takes ownership, after any guard. A
-    // pattern observing an existing place leaves the owner's drop there.
     mut fn test_claim_pattern(node: i32, start: isize, pattern: i32, subject: &ComptimeValue):
         if test_resources.len() == 0: return
-        // Observing a field leaves the enclosing value responsible for
-        // releasing it, even when that owner is a statement temporary.
         if not sema.consuming_pattern_subjects.contains(node): return
-        // Only the matched pattern disarms the outer destructor. Field
-        // cleanup remains live until each field is transferred or dropped.
         if (subject.kind == ComptimeValueKind.CV_STRUCT or subject.kind == ComptimeValueKind.CV_ENUM) and subject.data1 > 0 and sema.pattern_disarms_drop_subject(pattern, subject.type_id) != 0:
             test_resources[subject.data1 - 1].drop_sig = -1
         for i in start..slot_values.len():
@@ -9582,20 +9066,17 @@ impl ComptimeEvaluator:
             return fail(else_body, "a let-else branch must not fall through")
         else_signal
 
-    // The type a binding's annotation declares, 0 without one.
     mut fn local_annotation_type(flags: i32) -> i32:
         let ann_extra = sema.local_let_type_ann_extra(flags)
         if ann_extra < 0: return 0
         resolve_type_expr_quiet(ast.get_extra(ann_extra))
 
-    // The innermost demanded type, 0 when nothing is demanded.
     fn expected_type() -> i32:
         if expected_types.len() == 0: 0 else: expected_types[expected_types.len() - 1]
 
     mut fn eval_let_binding(node: i32) -> ComptimeControl:
         let flags = ast.get_data2(node as NodeId)
         let is_mut = flags % 2
-        // #2220: the annotation is the demand on the initializer.
         let demanded = local_annotation_type(flags)
         let init_node = ast.get_data1(node as NodeId)
         if init_node == 0:
@@ -9611,15 +9092,6 @@ impl ComptimeEvaluator:
             return value_signal
         if float_demand(demanded, value_signal.value):
             value_signal.value = as_float(value_signal.value, demanded)
-        // #943: a local `let`/`var` annotation is the declared type of the
-        // binding, and pre-sema it is the only place that width is written.
-        // Without this, `var h: u64 = 5381` bound an i32-typed 5381 and every
-        // later `h * 33` was evaluated at 32 bits.
-        //
-        // Retype only when the value fits the annotation. A value that does not
-        // fit is left as-is so sema still reports the mismatch — narrowing it
-        // here would turn a diagnosable error into a silently masked one, which
-        // is the defect this fix exists to remove.
         let retype_to = local_annotation_int_type(flags, value_signal.value)
         if retype_to != 0:
             let raw = comptime_value_intlike(value_signal.value)
@@ -9633,11 +9105,6 @@ impl ComptimeEvaluator:
             bind_value(name, move value_signal.value, is_mut)
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
 
-    // Returns the integer type this binding's annotation declares, or 0 to
-    // leave the value's own type alone. 0 is returned when there is no
-    // annotation, when it is not an integer type, when it already matches, or
-    // when the value does not fit it — see the caller for why the last case is
-    // deliberately left to sema.
     mut fn local_annotation_int_type(flags: i32, value: &ComptimeValue) -> i32:
         if value.kind != ComptimeValueKind.CV_INT:
             return 0
@@ -9661,8 +9128,6 @@ impl ComptimeEvaluator:
         var target = ast.get_data0(node as NodeId)
         while target != 0 and ast.kind(target as NodeId) == NodeKind.NK_GROUPED:
             target = ast.get_data0(target as NodeId)
-        // §4.2.5. In `a[index()] .= f().g()` the innermost call and the
-        // store share the same index node. Retain its result until the store.
         let saved_depth = assignment_depth
         assignment_depth = frame_starts.len()
         var value_signal = eval_expr(ast.get_data1(node as NodeId))
@@ -9670,17 +9135,10 @@ impl ComptimeEvaluator:
         if value_signal.kind != ComptimeControlKind.CTL_VALUE:
             return value_signal
         let stored = assign_place(target, value_signal.value, node, true)
-        // §9.1 / D60: an assignment the body returns yields a read of its
-        // place after the store, as it does at runtime.
         if stored.kind != ComptimeControlKind.CTL_VALUE or not sema.tail_reads_place(node):
             return stored
-        // The store already evaluated the place. Reading its expression
-        // again would repeat index effects and create a second owner for
-        // the resource just transferred into a pointer's storage.
         value_signal
 
-    // §2.5. A single statement in a body has the same lexical lifetime
-    // as the corresponding block. Only its result can leave the scope.
     mut fn eval_scoped_body(body: i32) -> ComptimeControl:
         if ast.kind(body as NodeId) == NodeKind.NK_BLOCK: return eval_expr(body)
         push_scope()
@@ -9706,15 +9164,9 @@ impl ComptimeEvaluator:
             return eval_scoped_body(else_node)
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
 
-    // One variant has two spellings in the evaluator: the bare name
-    // (`syms.some`, what the builtin producers write) and Sema's resolved
-    // `Owner.Name` (what a user-written `Some(x)` and a pattern carry). The
-    // subject's type already settles the enum; its variants compare by name.
     fn same_variant(a: i64, b: i64) -> bool:
         a == b or sema.unqualified_enum_variant_sym(a as i32) == sema.unqualified_enum_variant_sym(b as i32)
 
-    // D144. Observed payloads alias the subject. Rebuild only the path
-    // through the subject on writes so a clone retains its old snapshot.
     mut fn replace_projection(base: &ComptimeValue, path: &List[isize], depth: isize, value: &ComptimeValue) -> ComptimeValue:
         if depth == path.len(): return comptime_value_share(value)
         let field = path[depth]
@@ -9745,8 +9197,6 @@ impl ComptimeEvaluator:
         if pat == 0:
             return true
         let kind = ast.kind(pat as NodeId)
-        // Nested subjects (for example Some(&Token)) have their own
-        // reference layers. A binding keeps the view, a shape inspects it.
         if value.kind == ComptimeValueKind.CV_REF and (kind == NodeKind.NK_PAT_VARIANT or kind == NodeKind.NK_PAT_ENUM_SHORTHAND or kind == NodeKind.NK_PAT_STRUCT or kind == NodeKind.NK_PAT_TUPLE or kind == NodeKind.NK_PAT_SLICE):
             let target = deref_ref_value(value, node)
             if target.kind != ComptimeControlKind.CTL_VALUE: return false
@@ -9756,8 +9206,6 @@ impl ComptimeEvaluator:
         if runtime_mode == EvaluatorMode.Test and kind == NodeKind.NK_PAT_REST:
             return true
         if runtime_mode == EvaluatorMode.Test and kind == NodeKind.NK_PAT_SLICE:
-            // §9.7. Bind snapshots only. test_claim_pattern transfers the
-            // selected elements after the entire arm and guard succeed.
             if value.kind != ComptimeValueKind.CV_LIST and value.kind != ComptimeValueKind.CV_ARRAY and value.kind != ComptimeValueKind.CV_BYTES:
                 fail(pat, "expected a sequence in a slice pattern")
                 return false
@@ -9769,11 +9217,7 @@ impl ComptimeEvaluator:
             let rest = ast.get_data2(pat as NodeId)
             let tail = ast.get_extra(start + 1 + head)
             if count < head + tail or (ast.get_extra(start) == 0 and count != head + tail): return false
-            // Owned Lists are taken from the back, then the front, then
-            // the remainder. Scope exit releases those slots in reverse.
             let list = items.kind == ComptimeValueKind.CV_LIST
-            // §9.7. An owned array is taken apart into locals, including
-            // unnamed locals for discarded elements that need a drop.
             let take_array = items.kind == ComptimeValueKind.CV_ARRAY and sema.owned_slice_patterns.contains(pat) and test_resources.len() > 0
             if list:
                 for i in 0..tail:
@@ -9799,8 +9243,6 @@ impl ComptimeEvaluator:
                 for i in head..(count - tail):
                     bind_value(0, iterable_item_at(items, i), 0, false)
             else if list and count > head + tail and test_resources.len() > 0 and ast.kind(node as NodeId) == NodeKind.NK_MATCH_ARM:
-                // A bare remainder lives through the arm body. A let
-                // leaves it with the statement temporary instead.
                 bind_value(0, comptime_value_list(items.type_id, items.extra_start + head, count - head - tail), 0, false)
             if list: return true
             for i in 0..tail:
@@ -9874,8 +9316,6 @@ impl ComptimeEvaluator:
                 return false
             let count = ast.get_data1(pat as NodeId)
             let extra_start = ast.get_data0(pat as NodeId)
-            // §9.7 tuple rest (#1366): `..` covers the middle elements and
-            // `..name` binds them as a tuple, as check_pattern types it.
             let rest = ast.tuple_pattern_rest_index(pat)
             if rest < 0 and value.extra_count != count:
                 return false
@@ -9944,8 +9384,6 @@ impl ComptimeEvaluator:
                     bind_value(field_sym, fv, 0, false)
             return true
         if kind == NodeKind.NK_FIELD_ACCESS:
-            // Qualified enum constant as a pattern (`Direction.North =>`):
-            // evaluate the pattern expression and compare values.
             let qp = eval_expr(pat)
             if qp.kind == ComptimeControlKind.CTL_VALUE:
                 if comptime_value_is_intlike(value) and comptime_value_is_intlike(qp.value):
@@ -9967,9 +9405,6 @@ impl ComptimeEvaluator:
             let arm = ast.get_extra(extra_start + i)
             push_scope()
             let pat = ast.get_data0(arm as NodeId)
-            // Share per arm: passing the field by value MOVED the subject
-            // into arm 1's match; arms 2+ compared a move-blanked struct
-            // (kind=0) and nothing ever matched past the first arm.
             if match_subject_pattern(pat, comptime_value_share(subject_signal.value), arm, node, ast.get_data0(node as NodeId)):
                 let guard = ast.get_data2(arm as NodeId)
                 var guard_ok = true
@@ -9992,8 +9427,6 @@ impl ComptimeEvaluator:
             pop_scope()
         let subj_kind = subject_signal.value.kind as i32
         let subj_d0 = subject_signal.value.data0
-        // The report names what was compared: an enum subject's variant and
-        // payload count, and each variant arm's resolved symbol and binders.
         var detail = f"subject kind={subj_kind} data0={subj_d0}"
         if subject_signal.value.kind == ComptimeValueKind.CV_ENUM:
             detail = f"subject variant `{pool.resolve(subj_d0 as Symbol)}` with {subject_signal.value.extra_count} payload value(s), type {sema.type_name(subject_signal.value.type_id as TypeId)}"
@@ -10139,8 +9572,6 @@ impl ComptimeEvaluator:
             for elem in elems.into_iter():
                 push_extra_value(elem)
             return comptime_control_value(comptime_value_list(0, start, count))
-        // Fallback: `Gen[T]` protocol (`move fn each(body: fn(T) -> bool)`),
-        // e.g. `__IterAsGen` inside `List.from_gen` / `collect[List]()`.
         let gen_elem = sema.resolve_gen_for(node, 0, iter_val0.type_id)
         if gen_elem != 0 and sema.gen_for_each_syms.contains(node):
             let each_fn = sema.gen_for_each_syms.get(node).unwrap()
@@ -10193,13 +9624,10 @@ impl ComptimeEvaluator:
                 return iterable_signal
         let binding = ast.get_data0(node as NodeId)
         let body = ast.get_data2(node as NodeId)
-        // #2220: a map iterates its entries as (key, value) tuples, D44's
-        // `for (k, v) in map`; the entries sit in extra_values as pairs.
         let count = comptime_iterable_count(iterable_signal.value, true, true)
         if count < 0:
             return fail(node, "comptime for requires an array, tuple, vec, map, or range")
 
-        // `for (k, v) in …`: the binding is a pattern the parser marked.
         let binds_pattern = ast.has_pattern_binding(node as NodeId, binding)
         let for_meta = ast.find_for_meta(node as NodeId)
         let index_binding = if for_meta >= 0: ast.for_meta_index_binding(for_meta) else: 0
@@ -10231,9 +9659,6 @@ impl ComptimeEvaluator:
         loop_labels.pop()
         comptime_control_value(comptime_value_void(sema.ty_void as i32))
 
-    // `[expr for pat in iter … if cond]` (§13.6, #2142): the element
-    // expression once per binding of its clauses that passes the filter, in
-    // clause order. The result is the collection Sema typed the node as.
     mut fn eval_array_comprehension(node: i32) -> ComptimeControl:
         let start_state = ComptimeComprehension { signal: comptime_control_value(comptime_value_void(sema.ty_void as i32)), elems: [] }
         var done = eval_comprehension_clause(node, 0, start_state)
@@ -10361,7 +9786,6 @@ impl ComptimeEvaluator:
             saved_subst_tys: saved_subst_tys,
         }
 
-    // Consumes: saved subst vecs move back into sema (see restore_label_registry).
     mut fn restore_generic_substitutions(snapshot: ComptimeGenericSubstSnapshot):
         var owned = snapshot
         sema.generic_subst_param_syms = move owned.saved_subst_syms
@@ -10445,8 +9869,6 @@ impl ComptimeEvaluator:
 
     mut fn eval_callable_value_call_values(callee_val: &ComptimeValue, arg_values: &List[ComptimeValue], node: i32) -> ComptimeControl:
         if callee_val.kind == ComptimeValueKind.CV_FN:
-            // A method value was specialized when it was taken, potentially
-            // in a different function from the call through the value.
             let sig = sema.get_sig(callee_val.data0 as i32)
             let template = sema.sig_specialization_template_node(sig)
             if template != 0:
@@ -10507,8 +9929,6 @@ impl ComptimeEvaluator:
             return res
         fail(node, "callee is not a comptime callable value")
 
-    // Only calls classified by Sema as math intrinsics reach this path.
-    // Evaluate at the selected width, including a single rounding for fma.
     fn math_result[T](name: &str, x: T, y: T, z: T) -> T:
         match name:
             "sqrt" => x.sqrt()
@@ -10574,8 +9994,6 @@ impl ComptimeEvaluator:
         let callee = ast.get_data0(node as NodeId)
         let arg_count = ast.get_data2(node as NodeId)
         if runtime_mode == EvaluatorMode.Test:
-            // §2.4. Both explicit spellings consume their argument through
-            // the same destructor and field glue as an implicit scope exit.
             let instance = if active_instances.len() > 0: active_instances[active_instances.len() - 1] else: 0
             var dropped = 0
             if arg_count == 1 and sema.call_callee_kind(node) == CallCalleeKind.StdDrop:
@@ -10612,9 +10030,6 @@ impl ComptimeEvaluator:
             if recv_type == 0:
                 return fail(type_node, "TypeInfo." ++ method_name ++ " type argument could not be resolved")
             return eval_static_type_method_call(recv_type, typeinfo_field, ast.get_data1(node as NodeId), arg_count, node)
-        // D147: a layout fact in a comptime body — `sizeof[T]()`, `alignof[T]()`,
-        // `offsetof[T](field)` — is Sema's own (TypeLayout), read here so a
-        // migrated record asserts its layout where the file is built.
         let layout_callee = ast.kind(callee as NodeId)
         if layout_callee == NodeKind.NK_TYPE_GENERIC or layout_callee == NodeKind.NK_INDEX:
             let layout_name = sema.generic_builtin_callee_name(callee)
@@ -10641,8 +10056,6 @@ impl ComptimeEvaluator:
                 else:
                     fact = sema.type_layout_align_of(tid)
                 return comptime_control_value(comptime_value_int(sema.ty_i64 as i32, fact))
-        // Explicit generic method call (`it.collect[List]()`): unwrap the
-        // `NK_INDEX`/`NK_MULTI_INDEX` around `NK_FIELD_ACCESS`.
         var method_callee = callee
         var method_explicit_callee: i32 = 0
         if (layout_callee == NodeKind.NK_INDEX or layout_callee == NodeKind.NK_MULTI_INDEX) and ast.kind(ast.get_data0(callee as NodeId) as NodeId) == NodeKind.NK_FIELD_ACCESS:
@@ -10732,8 +10145,6 @@ impl ComptimeEvaluator:
             if callee_sig.value.kind == ComptimeValueKind.CV_FN or callee_sig.value.kind == ComptimeValueKind.CV_CLOSURE or callee_sig.value.kind == ComptimeValueKind.CV_GEN_COLLECTOR:
                 return eval_fn_value_call(callee_sig.value, ast.get_data1(node as NodeId), arg_count, node)
             return fail(node, "only direct comptime function calls are supported")
-        // A facade can have the same surface spelling as the raw producer.
-        // Dispatch the function selected by Sema, including its checks.
         let spelled = ast.get_data0(callee as NodeId)
         let selected = if sema.call_callee_kind(node) == CallCalleeKind.Function: sema.comp_resolved.get(node) ?? 0 else: 0
         let fn_sym = if selected != 0 and selected != sema.pool_lookup_symbol(pool.resolve(spelled as Symbol)): selected else: spelled
@@ -10760,9 +10171,6 @@ impl ComptimeEvaluator:
             return eval_variant_constructor_call(fn_sym, ast.get_data1(node as NodeId), arg_count, node)
         if sema.precondition_form_calls.contains(node):
             return eval_precondition_form(fn_sym, ast.get_data1(node as NodeId), arg_count, node)
-        // Implicit `self.method(...)` or `self.field(...)` inside method bodies
-        // (e.g. `len()` inside `List.sort()`, `into_iter()` inside `HashMap.iter()`,
-        // `(self.pred)(x)` / `pred(x)`).
         if find_fn_decl_node(fn_sym) == 0 and fn_sym != sema.syms.src and fn_sym != sema.syms.embed_file:
             let self_slot = lookup_slot_index(pool.intern("self") as i32)
             if self_slot >= 0:
@@ -10783,8 +10191,6 @@ impl ComptimeEvaluator:
                     return eval_builtin_value_method_call(0, self_val, 0, fn_sym, ast.get_data1(node as NodeId), arg_count, node, "method", 0)
         eval_fn_symbol_call(fn_sym, ast.get_data1(node as NodeId), arg_count, node)
 
-    // D86 (§18.2): `assert`/`require`/`check` evaluate the condition, and
-    // the message only when it is false (MirLower.with lower_precondition_form).
     mut fn eval_precondition_form(fn_sym: i32, extra_start: i32, arg_count: i32, node: i32) -> ComptimeControl:
         if arg_count < 1:
             return fail(node, "a precondition form takes its condition first")
@@ -10827,9 +10233,6 @@ impl ComptimeEvaluator:
             arg_values.push(move arg_signal.value)
         eval_fn_symbol_call_values(fn_sym, arg_values, node)
 
-    // Test execution is single-threaded. Ordering arguments have already
-    // been evaluated. The payload cell is shared by every view of the
-    // atomic, including a view passed through a function parameter.
     mut fn test_atomic(node: i32, op: MirIntrinsic, args: &List[ComptimeValue], result_ty: i32) -> ComptimeControl:
         if args.len() == 0: return fail(node, "missing atomic receiver")
         let receiver = deref_ref_value(args[0], node)
@@ -10913,8 +10316,6 @@ impl ComptimeEvaluator:
         if runtime_mode == EvaluatorMode.Test and (fn_name == "with_i64_to_str" or fn_name == "with_i32_to_str"):
             if arg_values.len() != 1 or not comptime_value_is_intlike(arg_values[0]):
                 return fail(node, fn_name ++ " expects an integer")
-            // The runtime receives a signed integer. A discriminant passed
-            // here has already crossed the enum-to-integer boundary.
             let n = comptime_value_intlike(arg_values[0])
             let text = if fn_name == "with_i32_to_str": f"{n as i32}" else: f"{n}"
             return comptime_control_value(comptime_value_str(text))
@@ -11061,11 +10462,6 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_bool(result != 0))
         if runtime_mode == EvaluatorMode.Test and fn_name != "with_sysinfo_os" and fn_name != "with_sysinfo_arch":
             return fail(node, "test requires native capability " ++ fn_name)
-        // #2460: host facts and jobserver plumbing a tool action reaches
-        // through std's free functions. The evaluator in tool mode *is* the
-        // build process, so its own pid is the slot owner a native runner
-        // would name; the slot symlink/remove pair is driver state outside
-        // any action's declared write scope by design (build/par.with).
         if fn_name == "with_getpid":
             if arg_values.len() != 0:
                 return fail(node, "with_getpid takes no arguments")
@@ -11088,9 +10484,6 @@ impl ComptimeEvaluator:
         if fn_name == "with_sysinfo_os" or fn_name == "with_sysinfo_arch" or fn_name == "with_sysinfo_hostname":
             if arg_values.len() != 0:
                 return fail(node, "sysinfo runtime call takes no arguments")
-            // os/arch reflect the --target selection so comptime platform
-            // dispatch bakes target values, never the host's (§18.5).
-            // hostname is inherently a host property and stays host.
             if fn_name == "with_sysinfo_os":
                 return comptime_control_value(comptime_value_str(target_spec_os()))
             if fn_name == "with_sysinfo_arch":
@@ -11130,8 +10523,6 @@ impl ComptimeEvaluator:
         if recorded.is_some():
             concrete_sig = recorded.unwrap()
         else:
-            // Fold-order evaluation can reach a call Sema has not checked yet:
-            // ask Sema now, as eval_user_method_value does for methods.
             let arg_types: List[i32] = []
             let arg_nodes: List[i32] = []
             for arg_value in arg_values:
@@ -11145,8 +10536,6 @@ impl ComptimeEvaluator:
             return ComptimeGenericResolvedArgs { ok: 0, tp_syms: [], tp_tys: [] }
         concrete_method_comptime_type_args(fn_sym, concrete_sig, node)
 
-    // Written arguments have already been evaluated once in source order.
-    // Sema's parameter order omits the implicit receiver and includes defaults.
     fn written_argument_index(node: i32, argc: isize, index: isize) -> isize:
         if node == 0 or ast.kind(node as NodeId) != NodeKind.NK_CALL or not sema.has_resolved_call_args(node): return index
         let written = ast.get_data2(node as NodeId)
@@ -11155,7 +10544,6 @@ impl ComptimeEvaluator:
         if pi < 0 or pi >= sema.get_resolved_call_arg_count(node): return index
         if sema.resolved_call_arg_is_default(node, pi): return -1
         let arg = sema.get_resolved_call_arg(node, pi as i32)
-        // Preserve Sema's implicit binding symbol below the default sentinel.
         if arg < 0: return (arg as isize) - 1
         let start = ast.get_data1(node as NodeId)
         for i in 0..written:
@@ -11173,9 +10561,6 @@ impl ComptimeEvaluator:
         if has_generic_subst:
             restore_generic_substitutions(generic_snapshot)
 
-    // Like MIR lowering, restore the typed expressions of this concrete
-    // body. The AST is shared across instantiations. In particular, a
-    // pointer to T must use this call's T for allocation and field layout.
     mut fn test_specialization(fn_node: i32, node: i32, tp_syms: &List[i32], tp_tys: &List[i32], known_sig: i32) -> i32:
         let sig = if known_sig >= 0: known_sig else: sema.resolved_call_sigs.get(node) ?? -1
         if sema.sig_specialization_template_node(sig) != fn_node: return -1
@@ -11191,7 +10576,6 @@ impl ComptimeEvaluator:
         last_call_has_mut_receiver = 0
         last_call_mut_receiver = comptime_value_invalid()
         let fn_name = with_str_clone_ref(pool.resolve(fn_sym as Symbol))
-        // Step 4 (#2220): evaluator arena memory builtins.
         if fn_name == "with_alloc" or fn_name == "with_alloc_zeroed" or fn_name == "with_alloc_aligned":
             let argc = if fn_name == "with_alloc": 1 else: 2
             if arg_values.len() != argc: return fail(node, "wrong allocation argument count")
@@ -11258,40 +10642,17 @@ impl ComptimeEvaluator:
                 return fail(node, "StringBuilder constructor result type is unknown in comptime")
             return eval_string_builder_ctor_values(result_type, string_builder_constructor, arg_values, node)
         let fn_node = find_fn_decl_node(fn_sym)
-        // A compile-time call that crosses a package boundary reaches only a
-        // `comptime fn`: the marker is the author's promise to importers
-        // that the function stays evaluable, and it is what tells a bundle
-        // which bodies to carry. Inside a package no marker is needed.
-        // The callee's file is Sema's record of where the function is
-        // declared; the caller is the function this call is evaluated in,
-        // or, outside any, the module whose expression is being evaluated.
-        // The evaluation of a build file is the capability-bearing mode
-        // (§17.1b): it runs commands, reads the environment and prints
-        // under what the driver grants, so the promise does not apply.
         if fn_node != 0 and runtime_mode == EvaluatorMode.Test and (ast.get_data2(fn_node as NodeId) / FnFlags.ASYNC) % 2 != 0:
             return fail(node, "test requires fibers in " ++ fn_name)
         if fn_node != 0 and runtime_mode == EvaluatorMode.Constant and (ast.get_data2(fn_node as NodeId) / FnFlags.COMPTIME) % 2 == 0:
             let callee_package = sema.package_of(sema.fn_symbol_source_path(fn_sym))
             let caller_path = if active_fn_syms.len() > 0: sema.fn_symbol_source_path(active_fn_syms[active_fn_syms.len() - 1]) else: current_source_path()
             let caller_package = sema.package_of(caller_path)
-            // The build and compiler APIs are the capability-bearing mode
-            // (§17.1b): the capability registry is where they are stated.
             if callee_package != caller_package and not sema.fn_symbol_is_tool_comptime_allowed(fn_sym):
-                // A name displaced by another module's same name carries
-                // its module after `$in$`; the message names the function.
                 let displaced = fn_name.index_of("$in$")
                 let shown = if displaced > 0: fn_name.slice(0, displaced) else: fn_name
                 return fail(node, "cannot evaluate '" ++ shown ++ "' at compile time: it belongs to another package (" ++ sema_package_display(callee_package) ++ ") and is not declared `comptime fn`")
-        // D91 (§17.1a): the target's OS and architecture are a declared
-        // build input, readable by any compile-time code. Whether the
-        // runtime symbol is an extern, an interface declaration (the runtime
-        // bundle's, D30 R3) or, with the runtime in-unit (D30), its body:
-        // that body reads the host (rt_sysinfo_os), never the target, and
-        // its c"..." literal is not comptime-evaluable.
         let reads_target = sema.fn_comptime_answer_is_compilers(fn_sym)
-        // Bundles expose process operations as interface declarations.
-        // The synthesized main reads its filter through std.process.env,
-        // so intercept precisely this module before looking for a body.
         if runtime_mode == EvaluatorMode.Test and fn_node != 0:
             let path = sema.fn_symbol_source_path(fn_sym)
             if path.ends_with("/std/io.with") and sema.package_of(path) == "<std>" and (fn_name == "read_line" or fn_name == "read_all"):
@@ -11314,9 +10675,6 @@ impl ComptimeEvaluator:
                     test_stop = "exit"
                     had_error = 1
                     return comptime_control_error()
-        // D39: an interface declaration has no body to evaluate. A runtime ABI
-        // function's (the runtime bundle's interface, D30 step 3) is judged
-        // below as the extern it is to compile time, by D104's wording.
         if fn_node != 0 and ast.fn_decl_body_is_interface(fn_node as NodeId) and ast.fn_decl_evaluation_body(fn_node as NodeId) == 0 and not reads_target and not sema.fn_is_in_unit_runtime_abi_def(fn_sym):
             return fail(node, "cannot evaluate '" ++ fn_name ++ "' at comptime: an interface declaration has no body (D39)")
         if fn_node != 0:
@@ -11343,28 +10701,13 @@ impl ComptimeEvaluator:
                         return comptime_control_value(empty_string_builder_value(ret_type_for_constructor, 0))
                     if arg_values.len() == 1:
                         return eval_string_builder_ctor_values(ret_type_for_constructor, "with_capacity", arg_values, node)
-        // A runtime ABI function compiled in-unit (D30) has, to the
-        // evaluator, the body the object-linked runtime gives it: none. Its
-        // in-unit body is the runtime's (raw memory, syscalls), and walking
-        // into it reported the runtime's internals instead of the call.
         let bodiless = fn_node == 0 or sema.fn_is_in_unit_runtime_abi_def(fn_sym)
-        // Compiler-answered std methods can also have With bodies. A test
-        // calling one is not requesting a native runtime capability.
         if (reads_target and runtime_mode != EvaluatorMode.Test) or (bodiless and runtime_mode != EvaluatorMode.Constant):
             let runtime_signal = eval_allowed_runtime_call(fn_sym, arg_values, node)
             if runtime_signal.kind != ComptimeControlKind.CTL_ERROR or had_error != 0:
                 return runtime_signal
-        // D104 (§17.1): a plain function is judged here, when a compile-time
-        // call reaches it — its body is evaluated and a forbidden operation
-        // inside is refused with the chain of calls that led there. Only a
-        // callee with no With body (an extern, a runtime-only intrinsic) is
-        // refused at the call.
         if bodiless:
             return fail(node, "'" ++ pool.resolve(fn_sym as Symbol) ++ "' has no With body to evaluate at compile time (an extern or a runtime intrinsic)")
-        // D104: a `comptime fn` is a checked promise, kept by Sema at the
-        // declaration (check_comptime_call_restriction over its body); the
-        // evaluator only runs bodies and reports what it meets, with the
-        // chain.
         if active_fn_syms.len() >= recursion_limit:
             return fail(node, "comptime recursion limit exceeded")
 
@@ -11379,9 +10722,6 @@ impl ComptimeEvaluator:
         let explicit_tp_count = tp_syms.len()
         if explicit_tp_count < tp_count:
             return fail(node, f"generic comptime function expects {tp_count} type argument(s), found {explicit_tp_count}")
-        // A plain body is Sema-checked before it runs (its facts, not a
-        // re-derivation, shape the values: §4.9a's `Some` wrapping). A generic
-        // body is checked per specialization by its own path.
         if tp_count == 0 and explicit_tp_count == 0:
             sema.check_fn_body_before_eval(fn_node)
         let specialization = if runtime_mode == EvaluatorMode.Test and explicit_tp_count > 0: test_specialization(fn_node, node, tp_syms, tp_tys, known_sig) else: -1
@@ -11409,11 +10749,7 @@ impl ComptimeEvaluator:
                     saved_subst_syms: [],
                     saved_subst_tys: [],
                 }
-        // #679: same-file calls (the hot case in interpreted loops) skip the
-        // context switch — decl_path clones a str per call otherwise.
         let ctx_file = decl_file_id(fn_node)
-        // The path moves out only when the context switches: a same-file call
-        // keeps it in place (the alias the seed inferred kept it too).
         let switch_ctx = ctx_file != sema.local_file_id or sema.current_module_path.len() == 0
         let saved_path = if switch_ctx: move self.sema.current_module_path else: ""
         if switch_ctx:
@@ -11444,17 +10780,9 @@ impl ComptimeEvaluator:
                     return fill
                 bind_value(param_name, fill.value, 0, false)
             else if ai >= 0 and ai < arg_count:
-                // #2760: an argument literal evaluated before Sema typed it
-                // is an array value; at a `List` parameter it is the list
-                // the parameter's type says it is.
                 let arg = if float_demand(param_ty, arg_values[ai]): as_float(arg_values[ai], param_ty) else: comptime_value_clone(arg_values[ai])
                 let as_list = if arg.kind == ComptimeValueKind.CV_ARRAY and param_sig >= 0 and i < sema.sig_get_param_count(param_sig): list_demand(sema.sig_param_type(param_sig, i)) else: 0
-                // The destructor body sees self while the enclosing drop
-                // still owns its field glue. Only a field consumed by the
-                // body leaves that owner.
                 let dropping = (arg.kind == ComptimeValueKind.CV_STRUCT or arg.kind == ComptimeValueKind.CV_ENUM) and arg.data1 > 0 and test_resources.len() >= arg.data1 and test_resources[arg.data1 - 1].owner == CT_RELEASED
-                // A trait call from an autoderef step can have no concrete
-                // parameter type here. Its declared receiver still borrows.
                 let view = slice or dropping or test_view(param_ty) or fn_param_is_ref_self(param_flags) != 0
                 bind_parameter(param_name, if as_list != 0: comptime_value_list(as_list, arg.extra_start, arg.extra_count) else: arg, param_mut, node, arg_count, ai, caller_end, view)
             else:
@@ -11530,15 +10858,11 @@ impl ComptimeEvaluator:
         test_escape(body_signal.value)
         leave_fn_call_frame(saved_file, switch_ctx, saved_path, has_generic_subst, generic_snapshot)
         for (i, projection) in projections.enumerate():
-            // The root binding belongs to the caller. Resolve it only after
-            // restoring that frame, just as for an indexed receiver.
             if not is_assignable_place(projection): return fail(node, "mutable argument lost its caller place")
             let stored = assign_place(projection, updates[i], node, true)
             if stored.kind != ComptimeControlKind.CTL_VALUE: return stored
         last_call_has_mut_receiver = has_mut_receiver
         last_call_mut_receiver = final_mut_receiver
-        // Only a falling-through tail receives Sema's implicit Ok. An
-        // explicit return (including an early Err) already has its tag.
         if body_signal.kind == ComptimeControlKind.CTL_VALUE and param_sig >= 0 and sema.implicit_ok_tail_sigs.contains(param_sig):
             let start = extra_values.len()
             push_extra_value(body_signal.value)
@@ -11576,9 +10900,6 @@ impl ComptimeEvaluator:
                     return fail(node, "parallel does not support partially consumed intercepted workspaces yet")
             let capability = ce_clone_capability_record(capability_records[capability_handle])
             if par_project_root.len() == 0:
-                // A bare field read here MOVES the str out of the owned local
-                // (blanking it) and workspace_compile_plan below would see an
-                // empty project_root ('/out/bin' mkdir failure).
                 par_project_root = with_str_clone_ref(capability.project_root)
             let plan = workspace_compile_plan(record, capability, node)
             if plan.valid == 0:
@@ -11590,13 +10911,6 @@ impl ComptimeEvaluator:
         if plans.len() == 1:
             native_results.push(comptime_execute_workspace_compile_plan(ce_clone_compile_plan(plans[0]), intercepted[0] != 0))
         else:
-            // D24 (#729, BDFL ruling 2026-07-26): independent builds never
-            // share an address space. Each parallel workspace compile runs as
-            // its own `with __workspace-compile` child process; the plan
-            // crosses as a serialized file and the result comes back the same
-            // way. An intercept-active workspace still runs in-process (its
-            // message stream needs the live Compilation), sequentially, like
-            // the single-plan path.
             let par_dir = par_project_root ++ "/out/.workspace-parallel"
             let _par_mkdir = with_fs_mkdir_p(par_dir)
             let self_exe = with_arg_at(0)
@@ -11674,9 +10988,6 @@ impl ComptimeEvaluator:
                     else:
                         []
                 record.intercept_started = 1
-                // The enqueue retains the result inside the Complete message;
-                // hand it a clone so the copy pushed into `results` below (the
-                // value returned to the build script) stays valid.
                 record = enqueue_workspace_compile_result(record, comptime_value_clone(result), messages, node)
                 if had_error != 0:
                     return comptime_control_error()
@@ -11709,8 +11020,6 @@ impl ComptimeEvaluator:
     fn eval_continue(node: i32) -> ComptimeControl:
         comptime_control_continue(ast.get_data0(node as NodeId))
 
-    // A guarded scope owns its guard until after exit, even when control
-    // leaves through return, break, or continue.
     mut fn eval_with(node: i32) -> ComptimeControl:
         let kind = ast.kind(node as NodeId)
         let encoded = ast.get_data2(node as NodeId)
@@ -11742,8 +11051,6 @@ impl ComptimeEvaluator:
         else:
             bind_value(decode_with_binding_sym(encoded), source.value, decode_with_binding_is_mut(encoded))
         var result = eval_expr(ast.get_data1(node as NodeId))
-        // §7.2. A mutable builder yields its final binding on fallthrough.
-        // A return or break carries its original control signal.
         if result.kind == ComptimeControlKind.CTL_VALUE and not guarded:
             if kind == NodeKind.NK_WITH_EXPR and decode_with_binding_is_mut(encoded) != 0:
                 result = read_slot_value(first, node)
@@ -11770,8 +11077,6 @@ impl ComptimeEvaluator:
         pop_scope()
         result
 
-    // §2.4. A deferred body runs with this block's bindings still live.
-    // Its temporaries end before the next deferred body starts.
     mut fn eval_cleanups(deferred: &List[i32], start: isize, on_error: bool) -> ComptimeControl:
         var i = deferred.len()
         while i > start and had_error == 0 and test_stop.len() == 0:
@@ -11804,8 +11109,6 @@ impl ComptimeEvaluator:
         let block_label = if block_meta >= 0: ast.block_meta_label(block_meta) else: 0
         push_scope()
         let deferred = []
-        // A label records the lifetime boundary to restore on a backward
-        // goto. A jump to an outer block unwinds this entire block first.
         let labels = []
         var i = 0
         while i <= stmt_count:
@@ -11843,9 +11146,6 @@ impl ComptimeEvaluator:
             if stmt_signal.kind != ComptimeControlKind.CTL_VALUE:
                 return eval_block_exit(deferred, stmt_signal, block_label)
             if i == stmt_count:
-                // Only this callable's return type determines whether its
-                // last expression is discarded. A generic body may have no
-                // entry on the demand stack and see its caller's void.
                 if test_resources.len() > 0 and body_fn_nodes.len() > 0 and test_return_type == sema.ty_void as i32 and ast.fn_decl_evaluation_body(body_fn_nodes[body_fn_nodes.len() - 1] as NodeId) == node:
                     test_finish_statement(temp_start)
                 return eval_block_exit(deferred, stmt_signal, block_label)
@@ -11857,8 +11157,6 @@ impl ComptimeEvaluator:
         let msg_sym = ast.get_data0(node as NodeId)
         fail(node, with_str_clone_ref(pool.resolve(msg_sym as Symbol)))
 
-    // Mirror lower_width. Selecting only value fields leaves the resource
-    // identities of unselected fields in the original place.
     mut fn project_width(node: i32, source: &ComptimeValue, target: i32) -> ComptimeControl:
         let start = extra_values.len()
         let count = sema.type_reflection_field_count(target)
@@ -11871,9 +11169,6 @@ impl ComptimeEvaluator:
             push_extra_value(child)
         comptime_control_value(comptime_value_struct(target, start, count))
 
-    // §4.9a (D103): Sema decided this value is `Some(value)` at its demand
-    // (`value_to_option_nodes`); the Option is built here around the
-    // evaluated value, as MirLower builds it around the lowered one.
     mut fn eval_expr(node: i32) -> ComptimeControl:
         let mark = evaluated_indices.len()
         var signal = eval_expr_node(node)
@@ -11928,8 +11223,6 @@ impl ComptimeEvaluator:
                 if comptime_int_width(ty) == 128:
                     return comptime_control_value(wide_value(ty, ((exact.hi as u64 as u128) << 64) | (exact.lo as u64 as u128)))
                 return comptime_control_value(checked_int_value(ty, comptime_bit_result(exact.lo, comptime_int_width(ty), comptime_int_is_unsigned(ty))))
-            // Sema can demand a signed bit mask (i8 & 0xff). Interpret
-            // those bits in the selected type before checking canonicality.
             let ty = comptime_int_literal_type(node, fast.value, sema.ty_i32 as i32)
             return comptime_control_value(checked_int_value(ty, comptime_bit_result(fast.value, comptime_int_width(ty), comptime_int_is_unsigned(ty))))
         if kind == NodeKind.NK_FLOAT_LIT:
@@ -11949,8 +11242,6 @@ impl ComptimeEvaluator:
             if moved.kind != ComptimeControlKind.CTL_VALUE: return moved
             if runtime_mode == EvaluatorMode.Test and ast.kind(inner as NodeId) == NodeKind.NK_FIELD_ACCESS and is_assignable_place(inner):
                 let ty = node_type_or(inner, moved.value.type_id)
-                // D32 resets owning storage even for values such as str
-                // and List which can also be copied.
                 if ty > 0 and sema.type_needs_drop(ty) != 0:
                     let resolved = sema.resolve_alias(ty as TypeId)
                     let empty = if sema.get_type_kind(resolved) == TypeKind.TY_ENUM and sema.enum_repr_type(resolved as i32) == 0:
@@ -12004,11 +11295,8 @@ impl ComptimeEvaluator:
             if kind == NodeKind.NK_GOTO:
                 return ComptimeControl { kind: ComptimeControlKind.CTL_GOTO, value: comptime_value_void(sema.ty_void as i32), label: ast.get_data0(node as NodeId) }
             if kind == NodeKind.NK_LABEL: return eval_expr(ast.get_data1(node as NodeId))
-            // A one-statement body can be represented without a block.
             if kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER:
                 return eval_cleanups([node], 0, false)
-        // A labelled loop: the loop carries its own label (for_meta), and
-        // the wrapper only declares it.
         if kind == NodeKind.NK_LABEL and ast.kind(ast.get_data1(node as NodeId) as NodeId) == NodeKind.NK_FOR:
             return eval_for(ast.get_data1(node as NodeId))
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
@@ -12052,14 +11340,6 @@ impl Sema:
         let value = unsafe { comptime_force_eval_expr(self as *mut Sema, ast, pool, node) }
         comptime_value_is_valid(value)
 
-    // Every global's initializer is checked and typed, whatever failed
-    // before it: a global left untyped after another's error made each later
-    // use of it a false diagnostic ("missing return", "bitwise operator
-    // requires integer operands"; #1836). A comptime value is evaluated only
-    // when its own check found no error. An initializer that reads a
-    // global declared later checks that one's first (check_ident), so the
-    // order of declarations never decides a type; one that reads its own
-    // global is refused.
     mut fn check_top_level_let_values():
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
@@ -12069,38 +11349,22 @@ impl Sema:
         for di in 0..ast.decl_count():
             check_top_level_let_value(di)
 
-    // The global `sym`'s initializer, checked before a use reads its type;
-    // false when the use is inside that initializer's own check.
     mut fn check_top_level_let_before_use(sym: i32, node: i32) -> bool:
         let di = top_level_let_pending.get(sym) ?? -1
         if di < 0: return true
         let state = top_level_let_state.get(ast.get_decl(di) as i32) ?? 0
         if state == 1 and di == top_level_let_current:
-            // A function body checked inside the initializer (a callee
-            // checked first, or a function the initializer only names: a C
-            // vtable's `init` storing `&vtable`) does not run now. A global
-            // that declares its type has it already; whether running that
-            // body during initialization reads the global is the effect
-            // graph's question (D175, report_global_init_cycle).
             let decl = ast.get_decl(di)
             if current_fn_sig_idx >= 0 and top_level_let_type_ann_extra(ast.get_data2(decl)) >= 0: return true
             emit_error("the initializer of global `" ++ pool_resolve(sym) ++ "` reads its own value", node)
             return false
-        // The use may sit in a function body checked inside an initializer
-        // (a callee checked first): its file, module and locals are the
-        // caller's to get back, as ensure_body_typed keeps them.
         if state == 0 and top_level_let_current >= 0:
             let saved_file_id = local_file_id
-            // Cloned, not copied: under the pinned seed a plain copy of the
-            // field is a view of it, and the restore below is a no-op
-            // (resolve_trait_default_method_type; seed-bound).
             let saved_module_path = with_str_clone_ref(current_module_path)
             let saved_module_has_ci = current_module_has_ci
             let caller_env = enter_callee_lexical_env()
             check_top_level_let_value(di)
             leave_callee_lexical_env(caller_env)
-            // Leaving restores the caller's scope, the global's slot with it:
-            // the type its initializer settled is the global's from now on.
             let settled = typed_binding_types.get(ast.get_decl(di) as i32) ?? 0
             if settled != 0: scope_update_type(sym, settled)
             local_file_id = saved_file_id
@@ -12114,20 +11378,13 @@ impl Sema:
             return
         update_decl_source_context(di)
         let value = ast.get_data1(decl)
-        // Zero-initialized `var x: T`, or D39 interface-provided storage:
-        // no initializer to check.
         if value == 0 or ast.let_decl_is_interface_provided(decl):
             return
         top_level_let_state.insert(decl as i32, 1)
         let outer = top_level_let_current
         top_level_let_current = di
-        // The initializer's callees are checked first, as a function's are:
-        // a call reads what their bodies infer (`trim` returns a view of its
-        // receiver, so `word().trim()` views a temporary, D174).
         check_callee_bodies_first(di)
         update_decl_source_context(di)
-        // D175: the initializer is a body of the global effect graph, so the
-        // globals it reads, directly or through what it calls, order it.
         let saved_effect_body = current_effect_body
         current_effect_body = global_init_body(di)
         check_top_level_let_initializer(di, decl, value)
@@ -12146,63 +11403,35 @@ impl Sema:
             with_eprint(f"[tll] di={di} decl={decl} name='{pool_resolve(name)}' value={value} vkind={ast.kind(value as NodeId) as i32} ann_extra={t_ae} ann_node={t_an} ann_kind={t_ak} ann_name='{t_asym}' resolved={resolve_type_expr(t_an) as i32}")
         let errors_before = diags.count_by_severity(DiagSeverity.Error)
         let is_comptime_value = ast.kind(value as NodeId) == NodeKind.NK_COMPTIME
-        // #643: every top-level initializer must be checked, including a
-        // plain annotated `let`/`var`. Skipping an initializer merely
-        // because collection already knew its declared type left nested
-        // expressions absent from typed_expr_types. Runtime-init MIR then
-        // lowered those unchecked expressions with fallback types; a cast
-        // used as a raw-pointer index base became TY_VOID and reached LLVM
-        // as a store of void. The annotation is the expected type, not a
-        // substitute for checking the value.
         let type_value = if is_comptime_value and ast.get_data0(value as NodeId) != 0: ast.get_data0(value as NodeId) else: value
         let ann_extra = top_level_let_type_ann_extra(flags)
         var ann_type = if ann_extra >= 0: resolve_type_expr(ast.get_extra(ann_extra)) else: 0 as TypeId
-        // #3194 (§4.3c rule 1): a private module-level literal at the type
-        // its module's uses decided, as a local's is (check_let_binding).
         if ann_extra < 0 and ast.kind(type_value as NodeId) == NodeKind.NK_ARRAY_LIT and literal_decisions.len() > 0:
             ann_type = literal_decision(decl) as TypeId
-        // A `pub` binding's type is the module's promise to readers who do
-        // not see its bodies (law 6): it is stated, never taken from uses.
         if ann_extra < 0 and (flags / 2) % 2 == 1 and ast.kind(type_value as NodeId) == NodeKind.NK_ARRAY_LIT and ast.get_data1(type_value as NodeId) == 0:
             emit_error_with_help("a `pub` binding of an empty literal states its type (§4.3c)", decl, "its uses decide a private binding's type; a `pub` one is the module's interface: `pub var " ++ with_str_clone_ref(pool_resolve(name)) ++ ": List[T] = []`")
             return
-        // A global binding is a binding: its value is checked as a local
-        // `let`'s is, the annotation an owned demand (D22 §6.2) and an
-        // unannotated value in value context. `let v: str = word().trim()`
-        // was a type mismatch here and correct in a function.
         var val_type = if ann_type != 0: check_expr_with_owned_demand(type_value, ann_type) else: check_expr_value_context(type_value)
-        // D174: an unannotated global is an unannotated binding. A view into
-        // a temporary of its initializer dies when the initializer ends, so
-        // the global takes the Copy value it views (`let last =
-        // seed_list()[1]`, `let text = word().trim()`); a non-Copy view is
-        // refused, as a local's is.
         if ann_type == 0 and val_type != 0:
             let viewed = copy_out_of_temporary(type_value, val_type as i32)
             if viewed != 0 and record_contextual_copy_adjustment(type_value, viewed, val_type as i32) != 0:
                 val_type = viewed as TypeId
             else if reject_view_into_temporary(type_value, "global `" ++ with_str_clone_ref(pool_resolve(name)) ++ "` binds"):
                 return
-        // The annotation is an owned demand like a local one's (#1803).
         if ann_type != 0 and val_type != 0 and has_contextual_copy_adjustment(type_value) == 0 and not reject_implicit_numeric_narrowing(type_value, ann_type as i32, val_type as i32):
             if types_compatible(ann_type, val_type) == false:
                 if arithmetic_result_type(ann_type, val_type) == 0:
                     emit_error("type mismatch in binding", decl)
         let final_type = if ann_type != 0: ann_type else: val_type
         if final_type != 0:
-            // An annotated constant was judged at its declaration.
             if ann_type == 0: reject_interior_constant(decl as i32, name, final_type as i32)
             typed_binding_types.insert(decl as i32, final_type as i32)
             scope_update_type(name, final_type as i32)
             let canonical_name = pool_lookup_symbol(pool_resolve(name))
             if canonical_name != 0 and canonical_name != name:
                 scope_update_type(canonical_name, final_type as i32)
-        // A value Sema copies out of a view (D174) keeps its exact view type:
-        // the adjustment it carries yields the global's type, and MIR lowers
-        // the view at its own type before copying through it.
         if final_type != 0 and has_contextual_copy_adjustment(type_value) == 0:
             typed_expr_types.insert(value, final_type as i32)
-            // Only NK_COMPTIME stores an inner expression in data0. For an
-            // ordinary literal/identifier, data0 is a symbol, not a node.
             if type_value != value:
                 typed_expr_types.insert(type_value, final_type as i32)
         if is_comptime_value and diags.count_by_severity(DiagSeverity.Error) == errors_before:

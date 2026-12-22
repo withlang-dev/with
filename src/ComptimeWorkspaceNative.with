@@ -1,8 +1,3 @@
-// Native workspace-compilation backend for ComptimeEval (build.with workspaces
-// and `with __workspace-compile` subprocesses). Registered at startup by
-// src/main.with so ComptimeEval itself stays free of Compilation / CiMigrate /
-// LLVM / libclang / lld dependencies (required for standalone with1.wasm, #2363).
-
 use Ast
 use CiMigrate
 use ComptimeEval
@@ -331,7 +326,6 @@ fn comptime_workspace_compile_subprocess_with_messages(plan_path: &str, result_p
         return false
     true
 
-// Child entry for `with __workspace-compile` (D24, #729, #921 C2).
 fn comptime_workspace_compile_subprocess_args(a2: &str, a3: &str, a4: &str) -> bool:
     if a2 == "--prelink":
         return comptime_workspace_prelink_subprocess(a3, a4)

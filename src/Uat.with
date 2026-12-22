@@ -1,18 +1,3 @@
-// `with uat` — a project's acceptance scenarios (spec §18.5d, D67;
-// uat-plan.md): plain-text files under `uat/`, one scenario each, a
-// header (`scenario:`, `requires:`, `platforms:`) and one step per line in
-// the verbs a person would say at a terminal. The runner parses every
-// scenario, skips the ones whose requirements this host cannot meet (with
-// the reason), performs the rest step by step, and reports one verdict per
-// scenario and one line per failed step. `expect (human):` is recorded and
-// printed, never executed. Nothing here is a framework: the verbs are the
-// runner's.
-//
-// Captures: out/uat/<scenario>/step-<N>.stdout|.stderr; the human checks:
-// out/uat/human-checks.txt. `new directory` moves the scenario into
-// out/uat/<scenario>/tmp/, deleted on pass unless `--keep`. `with` at the
-// head of a `run:` line is the running toolchain, or `WITH_UAT_WITH`.
-
 use rt.rt_core
 use rt.compat_runtime
 use std.process
@@ -26,15 +11,8 @@ use std.builtins.print
 use std.builtins.eprint
 
 
-// A step that hangs is stopped; one that is slow is not a hang. Drawing
-// OpenSSL's contract from its build (`with get c.openssl`, two thousand
-// units) takes eleven minutes on a 32-core machine, past the ten this was.
-// Measured 2026-11-30 on 16-core win10: cold `with get c.libevent` (building
-// openssl + libevent and drawing both contracts) took 901 s; 4-core
-// windows-latest nightly 46393576926 hit 1800 s right after `built libevent`.
 const UAT_RUN_TIMEOUT_MS: i32 = 2700000
 
-// Verbs (the grammar of uat-plan.md §3).
 const UAT_NEW_DIRECTORY: i32 = 1
 const UAT_RUN: i32 = 2
 const UAT_RUN_FAILS: i32 = 3
@@ -54,20 +32,20 @@ const UAT_EXPECT_HUMAN: i32 = 16
 
 type UatStep {
     verb: i32,
-    a: str,       // the verb's first operand: a command line, a path, a name, text
-    b: str,       // its second: a fixture, a destination, a value, an int as text
-    c: str,       // optional third operand (e.g. image tolerance percent text)
-    line: isize,  // 1-based, for the report
+    a: str,
+    b: str,
+    c: str,
+    line: isize,
 }
 
 type UatScenario {
-    name: str,            // the file stem
+    name: str,
     path: str,
     title: str,
     requires: List[str],
     platforms: List[str],
     steps: List[UatStep],
-    problem: str,         // a parse error, with its line already named
+    problem: str,
 }
 
 type UatRun {
@@ -76,8 +54,6 @@ type UatRun {
     stderr: str,
     label: str,
 }
-
-// ── parsing ──────────────────────────────────────────────────────────────
 
 fn uat_trim_trailing_line_endings(text: &str):
     var end = text.len()
@@ -94,9 +70,6 @@ fn uat_split_list(text: &str):
 
 fn uat_rest_after(line: &str, prefix: &str) -> str: line.slice(prefix.len(), line.len()).trim()
 
-// The lines of an indented block after `at` (exclusive), de-indented by
-// the first line's indentation; returns the block and the index of the
-// first line after it.
 fn uat_indented_block(lines: &List[str], at: i32) -> (str, i32):
     var i = at + 1
     var indent = -1
@@ -115,14 +88,12 @@ fn uat_indented_block(lines: &List[str], at: i32) -> (str, i32):
         let cut = if spaces < indent: spaces else: indent
         out = out ++ raw.slice(cut, raw.len()) ++ "\n"
         i = i + 1
-    // A block ends where the file does; trailing blank lines are not content.
     (uat_trim_trailing_line_endings(out) ++ "\n", i)
 
 fn uat_step_ext(verb: i32, a: str, b: str, c: str, line: isize) -> UatStep: UatStep { verb, a, b, c, line }
 
 fn uat_step(verb: i32, a: str, b: str, line: isize) -> UatStep: uat_step_ext(verb, a, b, "", line)
 
-// A non-negative decimal percentage in [0, 100]; (false, 0.0) otherwise.
 fn uat_parse_percent(text: &str) -> (bool, f64):
     if text.len() == 0: return (false, 0.0)
     var whole: f64 = 0.0
@@ -160,7 +131,6 @@ fn uat_fixture_path(root: &str, name: &str) -> str:
     if name.starts_with("fixtures/"): return uat_join(root, "uat/" ++ name)
     uat_join(root, "uat/fixtures/" ++ name)
 
-// A decimal integer with an optional sign; (false, 0) otherwise.
 fn uat_parse_int(text: &str) -> (bool, i64):
     var i = 0
     var neg = false
@@ -280,7 +250,6 @@ fn uat_parse(path: &str, text: &str) -> UatScenario:
         else if line.starts_with("expect stdout:"):
             let stdout_text = uat_rest_after(line, "expect stdout:")
             if stdout_text.len() == 0:
-                // Several lines: an indented block, compared exactly.
                 let (block, next) = uat_indented_block(lines, i)
                 sc.steps.push(uat_step(UAT_EXPECT_STDOUT, uat_trim_trailing_line_endings(block), "", lineno))
                 i = next
@@ -328,8 +297,6 @@ fn uat_parse(path: &str, text: &str) -> UatScenario:
         return uat_error(sc, 1, "a scenario starts with 'scenario: <title>'")
     sc
 
-// A command line into argv: whitespace-separated, single or double quotes
-// group, a backslash escapes the next character inside double quotes.
 fn uat_split_command(text: &str):
     let out: List[str] = []
     var cur = ""
@@ -367,8 +334,6 @@ fn uat_argv_blob(items: &List[str]):
         out = out ++ item ++ "\0"
     out
 
-// ── host probes (`requires:`) ─────────────────────────────────────────────
-
 fn uat_host_platform() -> str:
     let name = target_spec_os()
     if name == "Macos": return "darwin"
@@ -376,11 +341,6 @@ fn uat_host_platform() -> str:
     if name == "Windows": return "windows"
     name
 
-// #1166: a `platforms:` entry is an OS (darwin, linux, windows), an
-// architecture (aarch64, x86_64), or an os-arch pair (linux-x86_64) —
-// the test gates' forms (#795), so a scenario can say the one host
-// combination it cannot run on without giving up the OS everywhere.
-// 1 = host matches, 0 = host does not match, -1 = unknown value.
 fn uat_platform_is_os(value: &str):
     value == "windows" or value == "linux" or value == "darwin"
 
@@ -448,8 +408,6 @@ fn uat_declared_platforms(sc: &UatScenario) -> List[str]:
                 matched = true
                 break
         if matched: out.push(plat.to_owned())
-    // Include any explicitly declared `os-arch` platform (such as non-gating
-    // `windows-aarch64`, D137) not already expanded from `uat_supported_platforms`.
     for entry in sc.platforms:
         if entry.contains("-"):
             var seen = false
@@ -460,10 +418,6 @@ fn uat_declared_platforms(sc: &UatScenario) -> List[str]:
             if not seen: out.push(entry.to_owned())
     out
 
-// #3700 (class 14): D49 input digest of a UAT scenario — its `.uat` script,
-// every fixture it copies via `write ... from ...`, and every registry
-// `facts.with` for packages it installs via `with get c.<pkg>`. Normalized to
-// LF so Windows CRLF checkouts hash identically to Unix checkouts.
 fn uat_sha256_text(text: &str) -> str:
     let digest: [32]u8 = [0 as u8; 32]
     sha256_hash_str(text, &raw mut digest[0] as *mut u8)
@@ -520,7 +474,6 @@ fn uat_scenario_input_sha256(root: &str, sc: &UatScenario) -> str:
             blob = blob ++ "facts:" ++ pkg ++ "\0" ++ uat_normalize_lf(uat_read_text(fpath)) ++ "\0"
     uat_sha256_text(blob)
 
-// Ledger `uat/platform-passes.tsv`: `scenario\tplatform\tinput_sha256`.
 type UatPassEntry {
     scenario: str,
     platform: str,
@@ -569,11 +522,6 @@ fn uat_record_pass_entry(root: &str, scenario: &str, platform: &str, sha256: &st
         updated.push(UatPassEntry { scenario: scenario.to_owned(), platform: platform.to_owned(), sha256: sha256.to_owned() })
     uat_write_pass_ledger(root, updated)
 
-// Available C sysroot on this host for cross-checking a target's UAT program
-// (#3700 class 5). Returns (available, sysroot_path); empty sysroot_path with
-// available=true is only valid when the host SDK is universal across arches
-// (macOS Darwin SDK). Same-OS cross-arch on Linux and Windows must resolve an
-// explicit target sysroot rather than relying on the host's own arch headers.
 fn uat_cross_sysroot_for(root: &str, target: &str) -> (bool, str):
     let host_os = uat_host_platform()
     if target.starts_with("darwin_"):
@@ -601,8 +549,6 @@ fn uat_probe_capture(argv: &List[str], scratch: &str):
     with_fs_mkdir_p(scratch)
     with_exec_argv_capture_cwd(uat_argv_blob(argv), scratch ++ "/probe.stdout", scratch ++ "/probe.stderr", 20000, ".")
 
-// Whether the console session's screen is locked: `ioreg` (in the base
-// system) prints the session dictionary with `"CGSSessionScreenIsLocked"=Yes`.
 fn uat_darwin_screen_locked(scratch: &str) -> bool:
     let argv: List[str] = []
     argv.push("/usr/sbin/ioreg")
@@ -612,7 +558,6 @@ fn uat_darwin_screen_locked(scratch: &str) -> bool:
     if uat_probe_capture(argv, scratch) != 0: return false
     uat_read_text(scratch ++ "/probe.stdout").contains("\"CGSSessionScreenIsLocked\"=Yes")
 
-// "" when the requirement is met, else the reason the scenario skips.
 fn uat_unmet(req: &str, scratch: &str) -> str:
     if req == "network":
         if env("WITH_UAT_OFFLINE").len() > 0: return "requires network: WITH_UAT_OFFLINE is set"
@@ -622,14 +567,7 @@ fn uat_unmet(req: &str, scratch: &str) -> str:
         let host = uat_host_platform()
         if host == "linux" and env("DISPLAY").len() == 0 and env("WAYLAND_DISPLAY").len() == 0: return "requires " ++ req ++ ": none"
         if host == "darwin" and env("SSH_CONNECTION").len() > 0: return "requires " ++ req ++ ": none (ssh session)"
-        // Windows: an ssh session runs in session 0, which has no desktop;
-        // with nobody logged on the console there is no monitor either, and
-        // GLFW fails to initialize its platform (v0.16.0.1 Windows leg).
         if host == "windows" and env("SSH_CONNECTION").len() > 0: return "requires " ++ req ++ ": none (ssh session)"
-        // A locked session has a display online and no window can open on
-        // it: GLFW finds no monitor and the scenario failed red, with the
-        // compiler blameless (2026-10-05 battery). The session's own record
-        // says so.
         if host == "darwin" and uat_darwin_screen_locked(scratch): return "requires " ++ req ++ ": the screen is locked"
         return ""
     if req.starts_with("lib "):
@@ -669,11 +607,9 @@ fn uat_skip_reason(sc: &UatScenario, scratch: &str) -> str:
         if why.len() > 0: return why
     ""
 
-// ── running ──────────────────────────────────────────────────────────────
-
 type UatOutcome {
-    verdict: str,     // "pass", "skip", "FAIL"
-    detail: str,      // the failed step's line, or the skip reason
+    verdict: str,
+    detail: str,
     stderr_path: str,
     steps: isize,
     human: List[str],
@@ -698,18 +634,11 @@ fn uat_read_text(path: &str): with_fs_read_file(path)
 fn uat_fail(steps: isize, step: &UatStep, what: &str, stderr_path: &str, human: List[str]) -> UatOutcome:
     UatOutcome { verdict: "FAIL", detail: f"step {steps} (line {step.line}): {what}", stderr_path: stderr_path, steps, human }
 
-// The toolchain a `run:` line's leading `with` names: WITH_UAT_WITH, else
-// the running binary.
 fn uat_exe_suffix_for(executable: bool, path: &str): if executable and uat_host_platform() == "windows" and not path.ends_with(".exe"): ".exe" else: ""
 
 fn uat_toolchain(self_path: &str) -> str:
     let override = env("WITH_UAT_WITH")
     let named = if override.len() > 0: override else: self_path.to_owned()
-    // A step runs in the scenario's own directory, and a `with get` there
-    // hands its own path to the package's build as the C compiler. A
-    // toolchain named by a relative path (`out/release/bin/with uat lz4`)
-    // named nothing from that directory: CMake's compiler test failed with
-    // "The system cannot find the path specified".
     let pwd = runtime_cwd()
     if runtime_path_is_absolute(named) or pwd.len() == 0 or not (named.contains("/") or named.contains("\\")): named else: pwd ++ "/" ++ named
 
@@ -758,9 +687,6 @@ fn uat_cross_check_project(sc: &UatScenario, root: &str, self_path: &str, temp_d
         let target = uat_platform_to_target(plat)
         var sysroot = ""
         if needs_c:
-            // A `with get` package's generated `contract.with` and `config.h`
-            // are built for the host OS; cross-check same-OS alternate arches
-            // unconditionally, and cross-OS targets when explicitly requested.
             let same_os = plat.starts_with(host_os ++ "-")
             if not same_os and not cross_os_c: continue
             let (avail, dir) = uat_cross_sysroot_for(root, target)
@@ -785,10 +711,6 @@ fn uat_cross_check_project(sc: &UatScenario, root: &str, self_path: &str, temp_d
         let _unset = set_env("WITH_CLANG_RESOURCE_DIR", "")
     UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
 
-// A scenario that writes a file before any `new directory` writes it into
-// the project itself. What it created there is removed when it ends (unless
-// `--keep`): a run leaves the project as it found it. A file that was there
-// before the run is the project's and stays.
 fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpts):
     let created: List[str] = []
     for si in 0..sc.steps.len():
@@ -802,9 +724,6 @@ fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRun
         for path in created:
             with_fs_remove_file(path)
     if outcome.verdict == "pass" and opts.cold_and_warm and uat_scenario_uses_get(sc):
-        // #3700 (class 10): re-run package scenarios a second time so both the
-        // cold build-from-source path and the warm build-cache restore path are
-        // exercised.
         let warm_opts = UatRunOpts { keep: opts.keep, from_source: opts.from_source, cold_and_warm: false, cross_check: false, record_images: false }
         let warm = uat_run_steps(sc, root, self_path, warm_opts)
         if warm.verdict != "pass":
@@ -843,9 +762,6 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpt
                 if opts.from_source and verb == UAT_RUN:
                     argv = uat_inject_from_source(argv)
                 argv[0] = uat_toolchain(self_path)
-            // `./bin/with` names a file of the scenario directory. Windows resolves
-            // a relative program against the runner; prefer `.exe` when present,
-            // otherwise keep the extensionless path (`with build -o proto_app`).
             else if uat_host_platform() == "windows" and argv[0].starts_with("./"):
                 let rel = uat_join(cwd, argv[0].slice(2, argv[0].len()))
                 let with_exe = rel ++ uat_exe_suffix_for(true, argv[0])
@@ -877,12 +793,8 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpt
         else if verb == UAT_WRITE_INLINE:
             if uat_write_text(uat_join(cwd, step.a), step.b) != 0: return uat_fail(steps, step, "could not write " ++ step.a, "", human)
         else if verb == UAT_COPY:
-            // `copy $NAME to <path>`: the file the environment variable names.
-            // `copy with to <path>`: the toolchain itself, made executable —
-            // an install layout's `bin/with`.
             let src = if step.a == "with": uat_toolchain(self_path) else if step.a.starts_with("$"): uat_join(root, env(step.a.slice(1, step.a.len()))) else: uat_join(root, step.a)
             if with_fs_file_exists(src) == 0: return uat_fail(steps, step, "nothing to copy at " ++ step.a, "", human)
-            // On Windows an executable is named `.exe`: `bin/with` is `bin/with.exe`.
             let dst = uat_join(cwd, step.b) ++ uat_exe_suffix_for(step.a == "with", step.b)
             if uat_write_text(dst, uat_read_text(src)) != 0: return uat_fail(steps, step, "could not write " ++ step.b, "", human)
             if step.a == "with" and with_fs_chmod(dst, 493) != 0: return uat_fail(steps, step, "could not make " ++ step.b ++ " executable", "", human)
@@ -953,17 +865,11 @@ fn uat_run_steps(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpt
         with_fs_remove_tree(temp_dir)
     UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
 
-// ── the command ──────────────────────────────────────────────────────────
-
 fn uat_dots(name: &str):
     var out = "uat: " ++ name ++ " "
     while out.len() < 50: out = out ++ "."
     out ++ " "
 
-// A relative path made absolute against the shell's PWD: a scenario's
-// `new directory` changes the cwd its commands run in, and the project
-// root and a relative toolchain path must survive that. Without PWD it
-// stays as it is.
 fn uat_abs(path: &str) -> str:
     if runtime_path_is_absolute(path): return path
     let pwd = runtime_cwd()
@@ -971,8 +877,6 @@ fn uat_abs(path: &str) -> str:
     if path == ".": pwd else: pwd ++ "/" ++ path
 
 fn uat_project_root():
-    // The project is the current directory (as `with test` and `with init`
-    // take it); scenarios live in its `uat/`.
     uat_abs(".")
 
 fn uat_list_scenarios(root: &str):
@@ -1013,9 +917,6 @@ fn uat_check_platform_passes(root: &str, paths: &List[str]) -> bool:
 fn run_uat_command(argv: &List[str]) -> i32:
     var list_only = false
     var keep = false
-    // `--strict` (the battery's mode): a scenario this host is listed for
-    // and cannot run is BLOCKED, and the run fails. A scenario that is not
-    // for this platform is still a skip.
     var strict = false
     var from_source = env("WITH_UAT_FROM_SOURCE") == "1"
     var cold_and_warm = env("WITH_UAT_COLD_AND_WARM") == "1"
@@ -1046,10 +947,6 @@ fn run_uat_command(argv: &List[str]) -> i32:
             eprint("error: one scenario name at most")
             return 2
     let root = uat_project_root()
-    // A scenario's `with get` reads this checkout's package registry
-    // (registry/c/<name>/facts.with, D136) rather than the repository's main:
-    // the battery proves the tree, its facts included. `WITH_REGISTRY` set
-    // by the caller stands.
     if env("WITH_REGISTRY").len() == 0 and with_fs_file_exists(uat_join(root, "registry/README.md")) != 0: set_env("WITH_REGISTRY", "file://" ++ root)
     let paths = uat_list_scenarios(root)
     if paths.len() == 0:
@@ -1067,7 +964,6 @@ fn run_uat_command(argv: &List[str]) -> i32:
     var found = false
     var human_all = ""
     for path in paths:
-        // Reported paths are the project's own (`uat/<name>.uat`).
         let shown = if path.starts_with(root ++ "/"): path.slice(root.len() + 1, path.len()) else: path
         let sc = uat_parse(shown, uat_read_text(path))
         if wanted.len() > 0 and sc.name != wanted: continue

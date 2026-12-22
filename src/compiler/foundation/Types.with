@@ -1,11 +1,5 @@
-// Wave 1 foundations: internable type keys.
-//
-// Canonical keys are encoded to deterministic strings for HashMap lookups.
-
 use compiler.foundation.Ids
 use rt.rt_core
-
-// (int_to_string removed — using f-strings)
 
 fn TYPE_KEY_INVALID -> i32: 0
 fn TYPE_KEY_NAMED -> i32: 1
@@ -29,7 +23,6 @@ type TypeKey {
     arg1: i32,
     flags: i32,
 }
-// #747: str field — owned, non-Copy now; moves/clones spell intent.
 
 fn type_key_invalid -> TypeKey:
     TypeKey {
@@ -195,6 +188,5 @@ fn type_key_to_string(key: &TypeKey) -> str:
         return f"gapply2:{key.name}:{key.arg0}:{key.arg1}:n={key.flags}"
     "invalid"
 
-// #747: explicit owned copy — TypeKey's name is an owned str now.
 fn type_key_clone(key: &TypeKey) -> TypeKey:
     TypeKey { tag: key.tag, name: with_str_clone_ref(key.name), arg0: key.arg0, arg1: key.arg1, flags: key.flags }

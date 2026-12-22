@@ -1,9 +1,3 @@
-// §31.8.5: the closed-world table of known synchronous outside functions.
-// A function is listed when it does all of its work before returning on the
-// calling thread: it starts no thread, invokes any function pointer it was
-// given only before returning, and retains no pointer for later cross-thread
-// use. Six ISO C functions fail that definition and are explicitly excluded.
-
 use compiler.ClangBridge
 
 fn ci_sync_table_has(words: &str, name: &str) -> bool:
@@ -16,33 +10,24 @@ fn ci_is_excluded_iso_c_sync(name: &str) -> bool:
 
 fn ci_is_known_iso_c_sync(name: &str) -> bool:
     if ci_is_excluded_iso_c_sync(name): return false
-    // <ctype.h>, <wctype.h>, <locale.h>, <fenv.h>, <setjmp.h>, <assert.h>, <inttypes.h>
     let ctype_etc = "isalnum isalpha isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit tolower toupper iswalnum iswalpha iswblank iswcntrl iswdigit iswgraph iswlower iswprint iswpunct iswspace iswupper iswxdigit iswctype wctype towlower towupper towctrans wctrans setlocale localeconv feclearexcept fegetexceptflag feraiseexcept fesetexceptflag fetestexcept fegetround fesetround fegetenv feholdexcept fesetenv feupdateenv setjmp longjmp _setjmp _longjmp __assert_fail __assert_rtn _wassert imaxabs imaxdiv strtoimax strtoumax wcstoimax wcstoumax"
     if ci_sync_table_has(ctype_etc, name): return true
-    // <stdio.h> (excluding setbuf, setvbuf)
     let stdio_fns = "remove rename tmpfile tmpnam fclose fflush fopen freopen fprintf fscanf printf scanf snprintf sprintf sscanf vfprintf vfscanf vprintf vscanf vsnprintf vsprintf vsscanf fgetc fgets fputc fputs getc getchar puts putc putchar ungetc fread fwrite fgetpos fseek fsetpos ftell rewind clearerr feof ferror perror"
     if ci_sync_table_has(stdio_fns, name): return true
-    // <stdlib.h> (excluding atexit, at_quick_exit, set_constraint_handler_s)
     let stdlib_fns = "atof atoi atol atoll strtod strtof strtold strtol strtoll strtoul strtoull rand srand aligned_alloc calloc free malloc realloc abort exit _Exit quick_exit getenv system bsearch qsort abs labs llabs div ldiv lldiv mblen mbtowc wctomb mbstowcs wcstombs"
     if ci_sync_table_has(stdlib_fns, name): return true
-    // <string.h> (excluding strtok)
     let string_fns = "memcpy memmove strcpy strncpy strcat strncat memcmp strcmp strcoll strncmp strxfrm memchr strchr strcspn strpbrk strrchr strspn strstr memset strerror strlen"
     if ci_sync_table_has(string_fns, name): return true
-    // <time.h>
     let time_fns = "clock difftime mktime time timespec_get asctime ctime gmtime localtime strftime"
     if ci_sync_table_has(time_fns, name): return true
-    // <uchar.h>, <wchar.h>
     let wchar_fns = "mbrtoc16 c16rtomb mbrtoc32 c32rtomb fwprintf fwscanf swprintf swscanf vfwprintf vfwscanf vswprintf vswscanf vwprintf vwscanf wprintf wscanf fgetwc fgetws fputwc fputws fwide getwc getwchar putwc putwchar ungetwc wcstod wcstof wcstold wcstol wcstoll wcstoul wcstoull wcscpy wcsncpy wmemcpy wmemmove wcscat wcsncat wcscmp wcscoll wcsncmp wcsxfrm wmemcmp wcschr wcscspn wcspbrk wcsrchr wcsspn wcsstr wcstok wmemchr wcslen wmemset wcsftime btowc wctob mbsinit mbrlen mbrtowc wcrtomb mbsrtowcs wcsrtombs"
     if ci_sync_table_has(wchar_fns, name): return true
-    // <math.h> and <complex.h> (base names + f/l float/long-double variants)
     let math_base = "acos asin atan atan2 cos sin tan acosh asinh atanh cosh sinh tanh exp exp2 expm1 frexp ilogb ldexp log log10 log1p log2 logb modf scalbn scalbln cbrt fabs hypot pow sqrt erf erfc lgamma tgamma ceil floor nearbyint rint lrint llrint round lround llround trunc fmod remainder remquo copysign nan nextafter nexttoward fdim fmax fmin fma cacos casin catan ccos csin ctan cacosh casinh catanh ccosh csinh ctanh cexp clog cabs cpow csqrt carg cimag conj cproj creal"
     if ci_sync_table_has(math_base, name): return true
     if (name.ends_with("f") or name.ends_with("l")) and name.len() > 2:
         let stem = name.slice(0, name.len() - 1)
         if ci_sync_table_has(math_base, stem): return true
-    // <stdatomic.h>
     if name.starts_with("atomic_"): return true
-    // <threads.h>: only the 21 synchronization/identity functions
     let threads_sync = "call_once mtx_init mtx_lock mtx_timedlock mtx_trylock mtx_unlock mtx_destroy cnd_init cnd_signal cnd_broadcast cnd_wait cnd_timedwait cnd_destroy tss_create tss_get tss_set tss_delete thrd_current thrd_equal thrd_yield thrd_sleep"
     ci_sync_table_has(threads_sync, name)
 
@@ -59,7 +44,6 @@ fn ci_is_known_posix_sync(name: &str) -> bool:
     if ci_sync_table_has(posix_pthread, name): return true
     if name.starts_with("pthread_mutexattr_") or name.starts_with("pthread_rwlock_") or name.starts_with("pthread_rwlockattr_") or name.starts_with("pthread_cond_") or name.starts_with("pthread_condattr_"):
         return true
-    // Platform errno accessors expanded by <errno.h>
     name == "__errno_location" or name == "__error" or name == "_errno"
 
 fn ci_is_known_windows_sync(name: &str) -> bool:
@@ -72,13 +56,11 @@ fn ci_is_known_builtin_sync(name: &str) -> bool:
     if name.starts_with("__builtin_"):
         let rest = name.slice(10, name.len())
         if ci_is_known_iso_c_sync(rest) or ci_is_known_posix_sync(rest): return true
-        // Fortified builtins (__builtin___memcpy_chk, etc.)
         if rest.starts_with("__") and rest.ends_with("_chk") and rest.len() > 6:
             let inner = rest.slice(2, rest.len() - 4)
             if ci_is_known_iso_c_sync(inner) or ci_is_known_posix_sync(inner): return true
         let inplace = "expect expect_with_probability unpredictable clz clzl clzll clzs ctz ctzl ctzll ctzs popcount popcountl popcountll parity parityl parityll ffs ffsl ffsll bswap16 bswap32 bswap64 bitreverse8 bitreverse16 bitreverse32 bitreverse64 add_overflow sub_overflow mul_overflow sadd_overflow saddl_overflow saddll_overflow ssub_overflow ssubl_overflow ssubll_overflow smul_overflow smull_overflow smulll_overflow uadd_overflow uaddl_overflow uaddll_overflow usub_overflow usubl_overflow usubll_overflow umul_overflow umull_overflow umulll_overflow unreachable trap prefetch assume assume_aligned constant_p object_size dynamic_object_size choose_expr types_compatible_p offsetof alloca alloca_with_align va_start va_end va_copy isnan isinf isinf_sign isfinite isnormal signbit fpclassify huge_val huge_valf huge_vall inf inff infl nan nanf nanl nans nansf nansl rotateleft8 rotateleft16 rotateleft32 rotateleft64 rotateright8 rotateright16 rotateright32 rotateright64"
         return ci_sync_table_has(inplace, rest)
-    // Fortified libc wrappers (__memcpy_chk, __snprintf_chk, etc.)
     if name.starts_with("__") and name.ends_with("_chk") and name.len() > 6:
         let inner = name.slice(2, name.len() - 4)
         return ci_is_known_iso_c_sync(inner) or ci_is_known_posix_sync(inner)
@@ -87,8 +69,6 @@ fn ci_is_known_builtin_sync(name: &str) -> bool:
 fn ci_is_known_synchronous_fn(name: &str) -> bool:
     if name.len() == 0 or ci_is_excluded_iso_c_sync(name): return false
     ci_is_known_iso_c_sync(name) or ci_is_known_posix_sync(name) or ci_is_known_windows_sync(name) or ci_is_known_builtin_sync(name)
-
-// ── §31.8.5 (#3891): Closed-world 6-rule `runs no threads` proof scanner ────
 
 let CI_CK_FUNCTION: i32 = 8
 let CI_CK_VAR: i32 = 9
@@ -168,9 +148,6 @@ fn ci_threads_is_known_benign_fn_attr_name(attr_name: &str) -> bool:
     attr_name == "no_sanitize_thread" or attr_name == "no_sanitize_undefined" or
     attr_name == "overloadable" or attr_name == "availability"
 
-// Rule 5 & Rule 6 pragma scan on raw C source text (catches `#pragma omp`,
-// `#pragma init`, `#pragma fini`, `#pragma section`, `#pragma data_seg`,
-// `#pragma const_seg`, `#pragma code_seg` even when parsed without -fopenmp).
 fn ci_threads_scan_pragmas(input_path: &str, source: &str) -> str:
     var in_block_comment = false
     var line_no = 0
@@ -273,13 +250,10 @@ fn ci_threads_walk_subtree(session: i64, cur: i32, defined_fns: &HashMap[str, bo
     let kind = with_ci_cursor_kind(session, cur)
     let kind_name = with_ci_cursor_kind_name(session, cur)
     let loc = with_ci_cursor_location(session, cur)
-    // Rule 3: inline assembly
     if kind == CI_CXK_ASM_STMT or kind == CI_CXK_MS_ASM_STMT:
         return f"inline assembly at {loc} (§31.8.5 rule 3)"
-    // Rule 5: OpenMP directive
     if kind_name.starts_with("OMP"):
         return f"OpenMP directive `{kind_name}` at {loc} (§31.8.5 rule 5)"
-    // Track local function-pointer variable initializers & assignments for Rule 4
     if kind == CI_CK_VAR:
         let vname = with_ci_cursor_spelling(session, cur)
         let vty = with_ci_cursor_type(session, cur)
@@ -296,12 +270,10 @@ fn ci_threads_walk_subtree(session: i64, cur: i32, defined_fns: &HashMap[str, bo
                 let prev = local_ok.get(lname).copied() ?? false
                 let rhs_ok = ci_threads_expr_is_resolvable_fnptr(session, rhs, defined_fns, local_ok, defined_globals)
                 local_ok.insert(lname, prev and rhs_ok)
-    // Rule 2: function call or function address taken
     if kind == CI_CXK_DECL_REF and ci_threads_is_fn_type(session, cur):
         let fname = with_ci_cursor_spelling(session, cur)
         if fname.len() > 0:
             fn_refs.push(f"{fname}\t{loc}")
-    // Rule 4: indirect call
     if kind == CI_CXK_CALL_EXPR and with_ci_num_children(session, cur) > 0:
         let callee = ci_threads_peel_expr(session, with_ci_child(session, cur, 0))
         let is_direct_fn = callee >= 0 and with_ci_cursor_kind(session, callee) == CI_CXK_DECL_REF and ci_threads_is_fn_type(session, callee)
@@ -346,15 +318,11 @@ fn ci_threads_var_has_fn_addr(session: i64, cur: i32) -> bool:
         if ci_threads_var_has_fn_addr(session, with_ci_child(session, cur, i)): return true
     false
 
-// Scans one parsed C unit for §31.8.5 rules 2-6. Records defined functions in
-// `defined_fns` and all function calls/address-takes in `fn_refs`. Returns ""
-// if no direct failure (rules 3-6) occurred, or the first failure reason.
 fn ci_threads_scan_unit(session: i64, input_path: &str, raw_source: &str, mut defined_fns: HashMap[str, bool], mut fn_refs: List[str]) -> str:
     let pragma_fail = ci_threads_scan_pragmas(input_path, raw_source)
     if pragma_fail.len() > 0: return pragma_fail
     let root = with_ci_root_cursor(session)
     if root < 0: return ""
-    // Pass 1: collect all library-defined functions and globals in this unit.
     let defined_globals: HashMap[str, bool] = [:]
     let n = with_ci_num_children(session, root)
     for i in 0..n:
@@ -367,19 +335,16 @@ fn ci_threads_scan_unit(session: i64, input_path: &str, raw_source: &str, mut de
             defined_fns.insert(name, true)
         else if ck == CI_CK_VAR and with_ci_cursor_is_definition(session, child) != 0 and name.len() > 0:
             defined_globals.insert(name, true)
-    // Pass 2: judge every non-system top-level declaration.
     for i in 0..n:
         let child = with_ci_child(session, root, i)
         let ck = with_ci_cursor_kind(session, child)
         let loc = with_ci_cursor_location(session, child)
         let name = with_ci_cursor_spelling(session, child)
         if ci_threads_is_system_loc(name, loc): continue
-        // Rule 3: file-scope assembly block
         if ck == CI_CXK_UNEXPOSED_DECL:
             let txt = with_ci_cursor_source_text(session, child).trim()
             if txt.starts_with("asm") or txt.starts_with("__asm"):
                 return f"file-scope assembly at {loc} (§31.8.5 rule 3)"
-        // Rule 6: section attribute on an object holding a function's address
         if ck == CI_CK_VAR:
             for ai in 0..with_ci_num_children(session, child):
                 let ac = with_ci_child(session, child, ai)

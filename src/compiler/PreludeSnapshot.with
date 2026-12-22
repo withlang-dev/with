@@ -1,13 +1,3 @@
-// #682-inc2: serialized frontend prelude prefix snapshot keyed by compiler
-// fingerprint, prelude mode, runtime-in-unit flag, and active target.
-//
-// Captures the deterministic prefix right after `expand_prelude_closure_frontend`
-// (plus optional `parse_runtime_modules_frontend`): the AstPool SoA tables and
-// parser metadata, InternPool symbols, Zcu prefix attribution/source tables,
-// and per-module Resolve prelude summaries. Every entry is canonical
-// (`<embedded-std>/...` or `<embedded-rt>/...`): no user path, host path, or
-// timestamp ever enters the snapshot bytes.
-
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
@@ -27,9 +17,6 @@ const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 5
 
 var g_prelude_snapshot_tmp_seq: i32 = 0
 
-// Per-module Resolve summary types live here so PreludeSnapshot has no
-// dependency on Resolve (and its embedded-bundle externs) and can be tested
-// directly in standalone internals binaries.
 type ResolvePreludeImport {
     index_in_module: i32,
     kind: i32,
@@ -213,8 +200,6 @@ fn prelude_snapshot_paths_all_embedded(imported: &List[str], decl_paths: &List[s
         if not p.starts_with("<embedded-"): return false
     true
 
-// ── Binary encoder / decoder ──────────────────────────────────────
-
 type SnapWriter {
     buf: List[u8],
 }
@@ -362,8 +347,6 @@ impl SnapReader:
             out.push(FileId(read_i32()))
         out
 
-// ── Section serializers ───────────────────────────────────────────
-
 impl SnapWriter:
     mut fn write_intern_pool(intern: &InternPool):
         let count = intern.symbol_count()
@@ -392,9 +375,7 @@ impl SnapWriter:
         write_i32_list(st.decls)
         write_str_list(st.strings)
 
-        // Metadata vectors whose lookup maps are rebuilt on load.
         write_i32_list(st.fn_meta)
-        // fn_param_defaults scanned in deterministic fn_meta order.
         var default_ps = []
         var default_pi = []
         var default_node = []
@@ -459,7 +440,6 @@ impl SnapWriter:
         write_i32_list(st.default_body_clones)
         write_i32_list(st.default_body_clone_fn_nodes)
 
-        // Sparse per-node maps scanned in deterministic 1..node_count order.
         var membership_pairs = []
         var untyped_const_pairs = []
         var call_named_pairs = []
@@ -606,8 +586,6 @@ impl SnapWriter:
             write_i32_list(mod.link_libs)
             write_str_list(mod.extra_sym_texts)
             write_str_list(mod.fb_extra_def_names)
-
-// ── Section deserializers ─────────────────────────────────────────
 
 impl SnapReader:
     mut fn read_intern_symbols() -> List[str]:
@@ -871,7 +849,6 @@ impl SnapReader:
             if c_fn != 0:
                 st.default_fn_impl_nodes.insert(c_fn, c_impl)
 
-        // Sparse per-node maps
         let membership_pairs = read_i32_list()
         if not ok or membership_pairs.len() % 2 != 0:
             ok = false
@@ -1123,8 +1100,6 @@ impl SnapReader:
             })
         cache
 
-// ── Top-level encode / decode / atomic disk IO ────────────────────
-
 fn prelude_snapshot_encode_v2(fingerprint: &str, intern: &InternPool, ast: &AstPool, prelude_prefix_decls: i32, prelude_prefix_non_use: i32, prelude_iface_merged: bool, prelude_comptime_done: bool, prelude_sema_decls: i32, prelude_sema_nodes: i32, next_file_id: i32, imported_paths: &List[str], decl_source_paths: &List[str], decl_source_file_ids: &List[FileId], decl_is_c_import: &List[i32], source_text_file_ids: &List[FileId], source_text_names: &List[str], source_texts: &List[str], pending_iface_paths: &List[str], pending_iface_texts: &List[str], resolve_cache: &ResolvePreludeCache, sema_snapshot_bytes: &str) -> str:
     var pw = SnapWriter.with_capacity(1048576 + sema_snapshot_bytes.len())
     pw.write_intern_pool(intern)
@@ -1138,8 +1113,6 @@ fn prelude_snapshot_encode_v2(fingerprint: &str, intern: &InternPool, ast: &AstP
     pw.write_i32(next_file_id)
     pw.write_str_list(imported_paths)
 
-    // Decl 0 is the synthetic root `use` whose path/file_id belong to the
-    // caller's file; serialize only [1..N) so no user path ever enters disk.
     let dlen = decl_source_paths.len()
     let tail_count = if dlen > 0: snap_i32(dlen - 1) else: 0
     pw.write_i32(tail_count)
@@ -1238,7 +1211,6 @@ fn prelude_snapshot_decode(bytes: &str, expected_fingerprint: &str, intern: &Int
     if pending_iface_paths.len() != pending_iface_texts.len():
         return prelude_snapshot_miss()
 
-    // Commit symbols into InternPool only after full validation succeeds.
     for (si, sym_text) in intern_symbols.enumerate():
         let id = intern.intern_str(sym_text) as i32
         if id != snap_i32(si + 1):

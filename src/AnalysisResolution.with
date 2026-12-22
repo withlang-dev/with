@@ -1,36 +1,6 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
-// AnalysisResolution — D65 phase 1 (#1647): `audit:resolution`, in
-// `audit:all`. Every MIR call must agree with Sema's resolution of the call
-// it lowers: Sema decides what a call invokes (a signature, a generic
-// template, a builtin, a callable value); MIR materializes it. A MIR callee
-// Sema knows no function for was re-derived from an AST spelling after
-// Sema — #1635's `let r = c.run; r(21)` became a GENERIC_CALL to a function
-// named `r` with the argument dropped, and every validator stayed silent
-// (#1639).
-//
-// Reads both producers' facts and re-derives nothing: Sema's tables
-// (get_sig, generic_fn_node_for_symbol, call_callable_types,
-// call_callee_is_builtin, resolved_call_sigs) and the MIR call tables. The
-// comparison itself (mir_resolution_check_call, MirCore) takes Sema's
-// answer as a record, so test/internals plants a body and an answer and
-// exercises the rule without a Sema.
-//
-// Phase 1 covers callees and argument counts: a `const fn` callee, a place
-// callee, the argument count against the same Sema fact, the call node's
-// own resolution, and a call Sema resolved inside a lowered body that MIR
-// never lowered. Phase 3 covers places and bindings: every place lowered
-// from a source field access (its projection, its type, its base after
-// Sema's autoderef) and every immutable non-Copy `let` (alias of a place
-// iff Sema bound a view). Phase 4 covers call-argument transfer: a named
-// owned binding moves only into a parameter Sema consumes and is copied
-// only into one it borrows. Phase 5 covers resolved calls: a direct call
-// lowered from a source call calls the function Sema resolved it to and
-// hands its value to the conversion Sema recorded (MIR knows nothing about
-// facades: a C name's bridge, case or presented view reaches MIR only as
-// those records). Phase 2 (codegen mode provenance) is
-// audit:codegen's; the plan is mir-sema-hardening.md.
 
 use AnalysisTypes
 use Ast
@@ -57,13 +27,10 @@ fn resolution_column(source: &str, offset: i32):
         start = start - 1
     offset - start
 
-// The Sema symbol a MIR-pool symbol names, by text: ids belong to their pool.
 fn resolution_sema_sym(sema: &Sema, pool: &InternPool, mir_sym: i32) -> i32:
     if mir_sym == 0: return 0
     sema.pool_lookup_symbol(pool.resolve(mir_sym as Symbol))
 
-// A body's source: the declaration's own file and text (an imported module
-// is not at the main file's offsets).
 type ResolutionSite { path: str, source: str }
 
 fn resolution_site(sema: &Sema, pool: &InternPool, body: &MirBody, fallback_path: &str, fallback_source: &str) -> ResolutionSite:
@@ -82,12 +49,6 @@ fn resolution_where(sema: &Sema, site: &ResolutionSite, node: i32) -> str:
     let start = sema.ast.get_start(node as NodeId)
     site.path ++ f":{resolution_line(site.source, start)}:{resolution_column(site.source, start)} node {node}"
 
-// Sema's answer for the call terminating `bb`, as the record the comparison
-// takes. Order: a callable type Sema recorded for the call node is the
-// resolution whatever the callee spells (D29: a callable binding preempts a
-// module-level function of the same name); then the callee symbol's
-// signature, its generic template, Sema's builtin classification of the
-// call node, a body of this module; else unresolved.
 fn resolution_sema_answer(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, body: &MirBody, bb: i32) -> CalleeResolution:
     let callee_operand = body.term_data0(bb)
     let call_id = body.term_data1(bb)
@@ -107,8 +68,6 @@ fn resolution_sema_answer(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, b
                 return answer
     let sym = mir_call_const_fn_sym(body, callee_operand)
     if sym == 0:
-        // §13.6 (D274): a comprehension push closure invokes `FromIter.from_gen`'s
-        // yield body `fn(Elem) -> bool` recorded by Sema on `comp_from_gen_push_tys`.
         if node_valid and sema.comp_from_gen_push_tys.contains(node):
             let push_ty = sema.resolve_alias(sema.comp_from_gen_push_tys.get(node).unwrap() as TypeId) as i32
             let yield_ty = sema.fn_type_param_type(push_ty, 0)
@@ -125,10 +84,6 @@ fn resolution_sema_answer(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, b
                 answer.kind = CalleeResolutionKind.Callable
                 answer.param_count = sema.get_type_d1(resolved_fn)
                 return answer
-        // A desugared combinator (`opt.map(f)`, `res.or_else(f)`, `filter`)
-        // invokes an ARGUMENT's value and carries the combinator call as its
-        // node: the callable Sema typed that argument with is the callee's
-        // fact. Any other place callee has no Sema resolution and is judged.
         if node_valid and sema.ast.kind(node as NodeId) == NodeKind.NK_CALL and sema.typed_expr_types.contains(node):
             let argc = body.call_arg_counts[call_id]
             let resolved = sema.has_resolved_call_args(node)
@@ -196,7 +151,6 @@ fn resolution_violation(mut report: AnalysisReport, sema: &Sema, site: &Resoluti
     report.add(fact)
     report.fail("resolution: " ++ fn_name ++ " at " ++ resolution_where(sema, site, node) ++ ": " ++ message)
 
-// Rule 1–4: every MIR call terminator against Sema's answer for its node.
 fn resolution_audit_calls(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     for bi in 0..mir_mod.bodies.len():
@@ -217,15 +171,11 @@ fn resolution_audit_calls(mut report: AnalysisReport, sema: &Sema, mir_mod: &Mir
             resolution_violation(report, sema, site, body, bb, body.call_ast_node(body.term_data1(bb)), fn_name, message)
     checked
 
-// The indices 0..keys.len() ordered by key (heap sort). The stdlib has no
-// sort yet; this is the analyzer's own and stays here.
 fn resolution_sorted_by_key(keys: &List[i64]):
     let order: List[i32] = []
     let n = keys.len()
     for i in 0..n: order.push(i as i32)
-    // Empty and singleton inputs have no heap parent (n / 2 - 1 is -1).
     if n < 2: return order
-    // sift(root, heap_size): every pass is the same loop.
     var root = n / 2 - 1
     var heap = n
     var building = true
@@ -260,12 +210,6 @@ fn resolution_sorted_by_key(keys: &List[i64]):
 
 fn resolution_span_key(file: i32, offset: i32) -> i64: ((file as i64) << 32) | (offset as i64)
 
-// Rule 5: a call Sema resolved (resolved_call_sigs) inside a function MIR
-// lowered must have a MIR call fact carrying its node; otherwise MIR
-// dropped or re-spelled a call Sema accepted. Spans of the lowered
-// declarations locate the enclosing body (uninstantiated generic templates
-// have no body and are not judged); the nodes of a body's closures are
-// inside its span and their calls are in the module's call facts.
 fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     let lowered_nodes: HashMap[i32, i32, Minted] = [:]
     let elided_nodes: HashMap[i32, i32, Minted] = [:]
@@ -293,9 +237,6 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
         span_end_keys.push(resolution_span_key(file, sema.ast.get_end(decl_node as NodeId)))
         span_bodies.push(bi_i32)
     let order = resolution_sorted_by_key(span_keys)
-    // prefix_max_end[i]: the greatest end key among order[0..=i], so the
-    // backward walk from a binary-search hit stops as soon as no earlier
-    // span can still contain the node.
     let prefix_max_end: List[i64] = []
     var running: i64 = -1
     for order_item in order:
@@ -308,22 +249,15 @@ fn resolution_audit_unlowered_calls(mut report: AnalysisReport, sema: &Sema, mir
         if node <= 0 or node >= sema.ast.node_count(): continue
         if sema.ast.kind(node as NodeId) != NodeKind.NK_CALL: continue
         if lowered_nodes.contains(node): continue
-        // MIR stated it materialized this call without a call (the index
-        // loop of `for x in v.iter()`).
         if elided_nodes.contains(node):
             elided = elided + 1
             continue
-        // An explicit `x.drop()` Sema resolved to the type's Drop impl is
-        // materialized by MIR as the drop operation (glue plus field drops),
-        // not a call: the same facts MirLower's gate reads (the `drop`
-        // method symbol, type_has_drop_impl on the receiver, no argument).
         if resolution_is_drop_impl_call(sema, node):
             drop_calls = drop_calls + 1
             continue
         let file = sema.ast.file(node as NodeId) as i32
         let node_key = resolution_span_key(file, sema.ast.get_start(node as NodeId))
         let node_end_key = resolution_span_key(file, sema.ast.get_end(node as NodeId))
-        // Last span starting at or before the node.
         var lo: i32 = 0
         var hi = order.len()
         while lo < hi:
@@ -356,8 +290,6 @@ fn resolution_is_drop_impl_call(sema: &Sema, node: i32) -> bool:
     let recv_ty = sema.typed_expr_types.get(sema.ast.get_data0(callee as NodeId))
     recv_ty.is_some() and sema.type_has_drop_impl(recv_ty.unwrap())
 
-// D65 phase 3 (#1647): a type with its references and raw pointers peeled,
-// the nominal a field projection reads through.
 fn resolution_peeled(sema: &Sema, tid: i32) -> i32:
     var cur = if tid > 0: sema.resolve_alias(tid as TypeId) as i32 else: 0
     for _ in 0..8:
@@ -366,19 +298,12 @@ fn resolution_peeled(sema: &Sema, tid: i32) -> i32:
         cur = sema.resolve_alias(sema.get_type_d0(cur as TypeId) as TypeId) as i32
     cur
 
-// Sema's type of a field access's base after its recorded autoderef steps.
 fn resolution_field_base_type(sema: &Sema, base_expr: i32) -> i32:
     let count = sema.autoderef_step_counts.get(base_expr) ?? 0
     if count > 0:
         return sema.autoderef_step_tys[(sema.autoderef_step_starts.get(base_expr).unwrap() + count - 1)]
     sema.typed_expr_types.get(base_expr) ?? 0
 
-// Every place lowered from a source field access agrees with Sema's facts
-// for that node: it projects the field the node names, its type is the
-// type Sema gave the node, and its base is the declaration Sema's base
-// expression has after Sema's autoderef (the module-identity and payload
-// class of #1446/#1442). A disagreement means MIR picked a place from its
-// own lookup.
 fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var decls = 0
@@ -400,9 +325,6 @@ fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mo
             let last = body.place_proj_starts[place] + count - 1
             let kind = if count > 0: body.proj_kinds[last] else: -1
             let proj_field = if count > 0: body.proj_d0[last] else: 0
-            // Sema's facts for the node in this body's instance: a
-            // template's node carries one type in typed_expr_types, the
-            // last instance checked (#1647).
             let inst_ty = sema.field_access_type_in_body(body.instance_sym, node)
             if inst_ty <= 0 and body.instance_sym != 0:
                 unrecorded = unrecorded + 1
@@ -411,16 +333,12 @@ fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mo
             let sema_ty = if inst_ty > 0: inst_ty else: sema.typed_expr_types.get(node) ?? 0
             let mir_ty = body.place_sema_types[place]
             let inst_owner = sema.field_access_owner_in_body(body.instance_sym, node)
-            // A positional owner (a tuple, a payload) records no owner: in a
-            // specialization its base is judged through the field's type.
             let sema_base = if inst_owner > 0: resolution_peeled(sema, inst_owner) else if body.instance_sym != 0: 0 else: resolution_peeled(sema, resolution_field_base_type(sema, sema.ast.get_data0(node as NodeId)))
             let mir_base = if base >= 0 and base < body.place_sema_types.len(): resolution_peeled(sema, body.place_sema_types[base]) else: 0
             let expected_field = sema.range_bound_fields.get(node) ?? sema.ast.get_data1(node as NodeId)
             let verdict = mir_field_place_verdict(kind, proj_field, expected_field, if mir_ty > 0: sema.resolve_alias(mir_ty as TypeId) as i32 else: 0, if sema_ty > 0: sema.resolve_alias(sema_ty as TypeId) as i32 else: 0, mir_base, sema_base)
             if verdict.len() > 0:
                 report.fail(f"resolution: {fn_name} at {resolution_where(sema, site, node)}: {verdict} (field `{pool.resolve(sema.ast.get_data1(node as NodeId) as Symbol)}`, MIR {sema.type_name(mir_ty)}, Sema {sema.type_name(sema_ty)})")
-            // The projection carries the declaration index Sema resolved the
-            // node to in this body's instance (#1647: not a name lookup).
             let sema_decl = sema.field_decl_index_in_body(body.instance_sym, node)
             if kind == ProjKind.PK_FIELD and sema_decl >= 0:
                 decls = decls + 1
@@ -430,11 +348,6 @@ fn resolution_audit_field_places(mut report: AnalysisReport, sema: &Sema, mir_mo
     report.note(f"resolution-audit: field-places judged={checked} in-specialization-bodies={in_specializations} declaration-indexes={decls} unrecorded={unrecorded}")
     checked
 
-// Every immutable non-Copy `let` is materialized in Sema's category: a
-// binding Sema made a view of a place (D22/D27: a binding names what is
-// there) aliases that place in MIR, and one Sema made an owner owns a local.
-// An owning local over a view is a second owner of the place's value (the
-// #747 field move); an alias over an owner leaves a value nobody drops.
 fn resolution_audit_let_bindings(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var aliases = 0
@@ -459,13 +372,6 @@ fn resolution_audit_let_bindings(mut report: AnalysisReport, sema: &Sema, mir_mo
     report.note(f"resolution-audit: let-bindings judged={checked} mir-aliases={aliases} sema-place-views={views}")
     checked
 
-// Every place lowered from a source index expression agrees with Sema's
-// facts for the node in the body's instance (#1647): it is an index
-// projection, its type is the element place type Sema checked, and the base
-// it indexes is the type Sema's base expression had. A specialization's
-// body reads its own instance's record (index_element_in_body), never the
-// one type per node typed_expr_types keeps; a node Sema never checked as a
-// positional index in that body is itself a violation.
 fn resolution_audit_index_places(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var in_specializations = 0
@@ -497,9 +403,6 @@ fn resolution_audit_index_places(mut report: AnalysisReport, sema: &Sema, mir_mo
     report.note(f"resolution-audit: index-places judged={checked} in-specialization-bodies={in_specializations} unjudged=0")
     checked
 
-// Every aliasing `let` names a place rooted at a binding Sema recorded as
-// an origin of the view it binds (expr_view_dep_*): MIR materializes the
-// view Sema proved, it does not pick another place by its own lookup.
 fn resolution_audit_view_origins(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var with_origins = 0
@@ -528,9 +431,6 @@ fn resolution_audit_view_origins(mut report: AnalysisReport, sema: &Sema, mir_mo
     report.note(f"resolution-audit: alias-lets judged={checked} with-sema-origins={with_origins}")
     checked
 
-// Every closure capture MIR materialized as a snapshot or as a reference
-// to an alias place agrees with Sema's capture mode, and a closure has the
-// captures Sema recorded (D62/D63: the capture record is Sema's).
 fn resolution_audit_captures(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     for bi in 0..mir_mod.bodies.len():
@@ -562,9 +462,6 @@ fn resolution_audit_captures(mut report: AnalysisReport, sema: &Sema, mir_mod: &
                     report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: capture {k} `{sema.pool_resolve(sema.closure_capture_summary_sym(node, k))}`: {verdict}")
     checked
 
-// Phase 4: every call argument that reads a named owned binding transfers
-// it the way Sema's signature says (D5/D65): a share-place parameter or an
-// extern bit-copy parameter borrows, any other non-Copy parameter consumes.
 fn resolution_audit_call_effects(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var judged = 0
@@ -607,12 +504,6 @@ fn resolution_audit_call_effects(mut report: AnalysisReport, sema: &Sema, mir_mo
     report.note(f"resolution-audit: call-arguments named-owned={judged} into-borrowing-params={judged_borrows}")
     checked
 
-// #2774: a parameter typed `&T` receives a reference (a `ref(...)`
-// temporary or a reference-typed place) or a place of exactly `T`, whose
-// address codegen passes (an in-place receiver), never a value of another
-// type. An enum argument into an `&i64` reached the call as the enum (Sema
-// accepted the conversion, MIR recorded no auto-reference) and the callee
-// read eight bytes from four, while every audit here passed.
 fn resolution_audit_ref_params(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     for bi in 0..mir_mod.bodies.len():
@@ -644,10 +535,6 @@ fn resolution_audit_ref_params(mut report: AnalysisReport, sema: &Sema, mir_mod:
                 report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, body.call_ast_node(call_id))}: call to `{sema.pool_resolve(sema.sig_names[sig])}` argument {ai}: a {sema.type_name(arg_ty)} value passed for a {sema.type_name(param_ty)} parameter")
     checked
 
-// D65 phase 5 (#1647): every call MIR lowered from a source call whose
-// callee is a bare name carries Sema's record of what the name resolved to
-// (CallCalleeKind); MirLower dispatches on it and nothing else. A call with
-// no record is a call MIR lowered by its own reading of the name.
 fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var builtins = 0
@@ -666,19 +553,13 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
             let node = body.call_ast_node(call_id)
             if node <= 0 or node >= sema.ast.node_count() or sema.ast.kind(node as NodeId) != NodeKind.NK_CALL: continue
             let callee = sema.ast.get_data0(node as NodeId)
-            // #2043: a builtin call carries Sema's record of which builtin
-            // it is; codegen's builtin dispatch switches on that record.
             let any_kind = sema.call_callee_kind(node)
-            // #2043: a builtin method call carries Sema's intrinsic; a MIR call
-            // that names an intrinsic names Sema's (MIR reads it, never decides).
             let sema_intrinsic = sema.method_intrinsic_in_body(body.instance_sym, node)
             if sema_intrinsic != MirIntrinsic.NONE:
                 method_intrinsics = method_intrinsics + 1
                 let mir_intrinsic = body.call_intrinsic(call_id)
                 if mir_intrinsic != MirIntrinsic.NONE and mir_intrinsic != MirIntrinsic.GENERIC_CALL and mir_intrinsic != sema_intrinsic:
                     report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: MIR call intrinsic {mir_intrinsic as i32} disagrees with Sema's {sema_intrinsic as i32}")
-            // Every method call MIR lowered was checked as one by Sema in this
-            // instance, so its lowering kind is Sema's record (MethodLowering).
             if sema.ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS and not sema.call_callable_types.contains(node):
                 method_calls = method_calls + 1
                 if not sema.method_call_recorded_in_body(body.instance_sym, node):
@@ -696,8 +577,6 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
             let kind = sema.call_callee_kind(node)
             if kind == CallCalleeKind.None:
                 report.fail(f"resolution: {pool.resolve(body.fn_sym as Symbol)} at {resolution_where(sema, site, node)}: MIR lowered a call of `{pool.resolve(sema.ast.get_data0(callee as NodeId) as Symbol)}` Sema recorded no callee kind for")
-            // #2043: a builtin's arguments are its MIR operands; a call that
-            // carries fewer leaves codegen reading another call's operands.
             if kind == CallCalleeKind.Intrinsic:
                 let source_argc = if sema.has_resolved_call_args(node): sema.get_resolved_call_arg_count(node) else: sema.ast.get_data2(node as NodeId)
                 if body.call_arg_counts[call_id] != source_argc:
@@ -705,8 +584,6 @@ fn resolution_audit_callee_kinds(mut report: AnalysisReport, sema: &Sema, mir_mo
     report.note(f"resolution-audit: name-callee-kinds judged={checked} builtin-calls={builtins} method-builtin-calls={method_builtins} method-intrinsic-calls={method_intrinsics} method-calls={method_calls} without-lowering-record={method_calls_unrecorded}")
     checked
 
-// The source call a MIR call lowers: the call node itself, or a pipeline
-// stage's call (`x |> f(a)` carries the pipeline node). 0 for anything else.
 fn resolution_source_call(sema: &Sema, node: i32) -> i32:
     if node <= 0 or node >= sema.ast.node_count(): return 0
     let kind = sema.ast.kind(node as NodeId)
@@ -716,8 +593,6 @@ fn resolution_source_call(sema: &Sema, node: i32) -> i32:
         if stage > 0 and sema.ast.kind(stage as NodeId) == NodeKind.NK_CALL: return stage
     0
 
-// Whether some call in `body` hands the value in `place`'s local to
-// `conv` (a Sema symbol) as its first argument.
 fn resolution_converted(sema: &Sema, pool: &InternPool, body: &MirBody, place: i32, conv: i32) -> bool:
     if place < 0 or place >= body.place_locals.len(): return false
     let local = body.place_locals[place]
@@ -734,17 +609,6 @@ fn resolution_converted(sema: &Sema, pool: &InternPool, body: &MirBody, place: i
         if arg_place >= 0 and arg_place < body.place_locals.len() and body.place_locals[arg_place] == local: return true
     false
 
-// D65 phase 5 (#2043): facade rendering is ordinary calls plus effects, and
-// MIR knows nothing about facades. Every direct MIR call lowered from a
-// source call is the call Sema resolved: a name Sema resolved to a
-// function calls that function (comp_resolved — a facade's C name is its
-// bridge or its variadic case, D64/D66), a method call Sema resolved to
-// another method than it spells calls Sema's (method_call_fields), and a
-// call whose value Sema converts (call_value_conversions — a presented text
-// view, §16.2b.8) hands its result to the conversion. A call MIR lowered by
-// its own reading of the spelling — the raw C declaration, the pointer as
-// the value — disagrees here (red before: a facade call in a pipeline
-// stage, which MirLower's facade tables never reached).
 fn resolution_audit_resolved_calls(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var foreign = 0
@@ -799,16 +663,9 @@ fn resolution_audit_resolved_calls(mut report: AnalysisReport, sema: &Sema, mir_
     report.note(f"resolution-audit: resolved-calls judged={checked} foreign={foreign} redirected={redirected} retargeted-methods={methods} value-conversions={conversions}")
     checked
 
-// D65 (operand types): the operand MIR lowered for an expression has the
-// type Sema gave that expression in this instance. A wrapper lowered as its
-// own bytes (a distinct's `.value` typed as the wrapper) or a call folded to
-// a bare constant (`TotalF64(1.0)` as an `f64`) reaches codegen with the
-// wrong type, and codegen picks its formatter, comparison or ABI from it.
 fn resolution_audit_expr_operands(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, pool: &InternPool, source_path: &str, source_text: &str):
     var checked = 0
     var disagree = 0
-    // #767: expressions that lowered to a value and have no type Sema
-    // recorded (the lowering fell back to deriving one), by node kind.
     var unrecorded = 0
     let unrecorded_kinds: HashMap[i32, i32] = [:]
     for bi in 0..mir_mod.bodies.len():

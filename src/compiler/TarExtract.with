@@ -1,9 +1,3 @@
-// Unpacking archives in-process, for `with get` (#1915): Conan packages and
-// source archives are unpacked by this compiler, not by the host's tar or
-// unzip. gzip is std.zlib (the zlib corpus), zip is std.zip, xz and bzip2
-// are compiler.Xz and compiler.Bzip2, and the tar reader is here: ustar, pax `path`/`linkpath` records and GNU
-// long names; regular files, directories, symlinks and hard links.
-
 use compiler.Runtime
 use std.zlib
 use std.zip
@@ -27,7 +21,6 @@ fn te_field(data: &str, at: i64, width: i64):
         end = end + 1
     runtime_raw_slice(data, at, end)
 
-// The value of `key` in a pax extended header, or "".
 fn te_pax_value(text: &str, key: &str) -> str:
     var pos: i64 = 0
     while pos < text.len():
@@ -45,7 +38,6 @@ fn te_pax_value(text: &str, key: &str) -> str:
         pos = pos + record
     ""
 
-// `name` without its first `strip` components; "" when nothing is left.
 fn te_strip(name: &str, strip: i32) -> str:
     var rest = name.to_owned()
     for _ in 0..strip:
@@ -74,7 +66,6 @@ fn te_is_abs_link(link: &str) -> bool:
     if link.len() >= 2 and link[1] == ':': return true
     false
 
-// Splits a path on `/` and `\` and resolves `.` and `..` segments cleanly.
 fn te_norm_segments(path: &str) -> List[str]:
     var out = []
     var start: i64 = 0
@@ -93,9 +84,6 @@ fn te_norm_segments(path: &str) -> List[str]:
         start = i + 1
     out
 
-// Resolves a relative symlink `link` placed at `out` under extraction root
-// `dest`, returning the resolved target path if it stays inside `dest`, or ""
-// if it is absolute or climbs outside `dest`.
 fn te_resolve_symlink_target(dest: &str, out: &str, link: &str) -> str:
     if link.len() == 0 or te_is_abs_link(link): return ""
     let dest_segs = te_norm_segments(dest)
@@ -112,8 +100,6 @@ fn te_resolve_symlink_target(dest: &str, out: &str, link: &str) -> str:
         resolved = resolved ++ "/" ++ target_segs[i]
     resolved
 
-// Fallback for Windows hosts without Developer Mode / SeCreateSymbolicLinkPrivilege:
-// materializes a tar symlink by copying its validated target inside `dest`.
 fn te_materialize_symlink_fallback(dest: &str, out: &str, link: &str) -> str:
     let target = te_resolve_symlink_target(dest, out, link)
     if target.len() == 0:
@@ -130,23 +116,16 @@ fn te_materialize_symlink_fallback(dest: &str, out: &str, link: &str) -> str:
         return "could not materialize symlink " ++ out ++ " to " ++ link
     ""
 
-// Unpacks the tar image `data` into `dest`, dropping the first `strip`
-// components of every name. "" on success, else why not.
 fn tar_extract_text(data: &str, dest: &str, strip: i32):
     let all: List[str] = []
     tar_extract_text_keep(data, dest, strip, all)
 
-// Whether the stripped name `rel` is under one of `keep`; every name is when
-// `keep` is empty.
 fn te_kept(rel: &str, keep: &List[str]) -> bool:
     if keep.len() == 0: return true
     for prefix in keep:
         if rel.starts_with(prefix) or prefix == rel ++ "/": return true
     false
 
-// tar_extract_text, writing only the entries whose stripped name starts with
-// one of `keep`: the few directories of a large source archive a step needs
-// (compiler.WindowsImportLibs).
 fn tar_extract_text_keep(data: &str, dest: &str, strip: i32, keep: &List[str]) -> str:
     if runtime_mkdir_p(dest) != 0: return "could not create " ++ dest
     var at: i64 = 0
@@ -214,7 +193,6 @@ fn tar_extract_text_keep(data: &str, dest: &str, strip: i32, keep: &List[str]) -
         else if kind == '0' or kind == 0 or kind == '7':
             if runtime_write_file(out, payload) != 0: return "could not write " ++ out
             if mode > 0: with_fs_chmod(out, (mode % 4096) as i32)
-        // Device, fifo and other entries have no place in a package.
     for (di, out) in deferred_out.enumerate():
         let link = deferred_link[di]
         let _old = runtime_remove_file(out)
@@ -228,13 +206,10 @@ fn te_bytes(text: &str):
     for i in 0..text.len(): out.push(text[i])
     out
 
-// Unpacks the gzip-compressed tar `archive` into `dest`. "" or why not.
 fn tar_gz_extract(archive: &str, dest: &str, strip: i32):
     let all: List[str] = []
     tar_gz_extract_keep(archive, dest, strip, all)
 
-// Unpacks the gzip-compressed tar image `packed` (bytes in memory, an
-// embedded blob) into `dest`. "" or why not.
 fn tar_gz_extract_data(packed: &str, dest: &str, strip: i32) -> str:
     match decompress_gzip_with_limit(te_bytes(packed), 8589934592):
         .Ok(tar) =>
@@ -243,7 +218,6 @@ fn tar_gz_extract_data(packed: &str, dest: &str, strip: i32) -> str:
             tar_extract_text(text, dest, strip)
         .Err(e) => "an embedded archive: " ++ e.message
 
-// tar_gz_extract, writing only the entries under one of `keep`.
 fn tar_gz_extract_keep(archive: &str, dest: &str, strip: i32, keep: &List[str]) -> str:
     let packed = runtime_read_file(archive)
     if packed.len() == 0: return "could not read " ++ archive
@@ -254,7 +228,6 @@ fn tar_gz_extract_keep(archive: &str, dest: &str, strip: i32, keep: &List[str]) 
             tar_extract_text_keep(text, dest, strip, keep)
         .Err(e) => archive ++ ": " ++ e.message
 
-// Unpacks the xz-compressed tar `archive` into `dest`. "" or why not.
 fn tar_xz_extract(archive: &str, dest: &str, strip: i32) -> str:
     let packed = runtime_read_file(archive)
     if packed.len() == 0: return "could not read " ++ archive
@@ -262,7 +235,6 @@ fn tar_xz_extract(archive: &str, dest: &str, strip: i32) -> str:
     if r[1].len() > 0: return archive ++ ": " ++ r[1]
     tar_extract_text(r[0], dest, strip)
 
-// Unpacks the bzip2-compressed tar `archive` into `dest`. "" or why not.
 fn tar_bz2_extract(archive: &str, dest: &str, strip: i32) -> str:
     let packed = runtime_read_file(archive)
     if packed.len() == 0: return "could not read " ++ archive
@@ -270,14 +242,11 @@ fn tar_bz2_extract(archive: &str, dest: &str, strip: i32) -> str:
     if r[1].len() > 0: return archive ++ ": " ++ r[1]
     tar_extract_text(r[0], dest, strip)
 
-// Unpacks the zip `archive` into `dest`. "" or why not.
 fn zip_extract(archive: &str, dest: &str) -> str:
     match extract(archive, dest):
         .Ok(_) => ""
         .Err(e) => archive ++ ": " ++ e.message
 
-// Unpacks `archive` into `dest` by what its first bytes say it is: a gzip,
-// xz or bzip2 tarball, or a zip (a URL's name need not say). "" or why not.
 fn archive_extract(archive: &str, dest: &str) -> str:
     let head = runtime_read_file(archive)
     if head.len() < 6: return "could not read " ++ archive

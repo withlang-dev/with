@@ -1,8 +1,3 @@
-// Wave 1 foundations: deterministic handle arena.
-//
-// This is a simple bump-style arena with two storage lanes (`i32`, `str`)
-// keyed by `ArenaId`. Deallocation is bulk-only via reset.
-
 use compiler.foundation.Ids
 
 pub fn ARENA_SLOT_EMPTY -> i32: 0
@@ -23,7 +18,6 @@ pub fn Arena.init -> Arena:
     var a = Arena {
         slots: List.new(),
     }
-    // Slot 0 reserved for invalid handle.
     a.slots.push(ArenaSlot {
         kind: ARENA_SLOT_EMPTY(),
         int_value: 0,

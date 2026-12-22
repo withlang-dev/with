@@ -1,8 +1,3 @@
-// LockFile — deterministic `.with/lock.json` handling for fetched packages.
-//
-// Manual `[deps.c.X]` entries are intentionally not represented here: they
-// point at user-owned paths and have no fetched artifact to hash-pin.
-
 use compiler.Runtime
 use compiler.ConanClient
 use compiler.ProjectConfig
@@ -17,17 +12,10 @@ type LockEntry {
     package_id: str,
     package_rev: str,
     sha256: str,
-    // D121 step 5: the commit of the toolchain's repository whose registry
-    // facts file (registry/c/<name>/facts.with, D136) the package's facade was
-    // built with, and that file's digest; "" when none was used. A restore
-    // fetches the file at that commit.
     registry: str,
     facts_sha256: str,
-    // #2757: per-platform effective recipe options (such as TLS backend),
-    // stored as `"<platform>|<opt1>,<opt2>"`, sorted by platform.
     platform_options: List[str],
 }
-// #747: str field — owned, non-Copy now; moves/clones spell intent.
 
 fn lock_entry_none() -> LockEntry:
     LockEntry { name: "", source: "", version: "", recipe_rev: "", package_id: "", package_rev: "", sha256: "", registry: "", facts_sha256: "", platform_options: [] }
@@ -83,9 +71,6 @@ fn lock_platform_options_for(items: &List[str], platform: &str) -> str:
             return lock_platform_opt_val(item)
     ""
 
-// #2757: when another platform in the lock recorded different options than
-// `current_opts` on `platform`, returns a human-readable summary of the
-// difference; "" when all recorded platforms agree.
 fn lock_platform_diff_note(entry: &LockEntry, platform: &str, current_opts: &str) -> str:
     if current_opts.len() == 0: return ""
     var others = ""
@@ -415,8 +400,6 @@ fn lock_write(project_root: &str, lock: &LockFile) -> i32:
         text = text ++ "    " ++ q ++ lock_json_escape(entry.name) ++ q ++ ": {\n"
         text = text ++ lock_json_string("source", entry.source, true)
         let has_opts = entry.platform_options.len() > 0
-        // D121 step 5: the registry commit and facts digest the facade was
-        // built with, when the registry had a file for the package.
         let pinned = entry.registry.len() > 0 or entry.facts_sha256.len() > 0
         let has_more_after_version = entry.source == "conan" or entry.source == "built" or has_opts
         text = text ++ lock_json_string("version", entry.version, has_more_after_version)
@@ -477,12 +460,7 @@ fn lock_ref_version(req: &str) -> str:
         end = at
     req.slice((slash + 1), end)
 
-// Removal deletes every installed version of the requested package. Walk
-// from the remaining direct dependencies, using the same requirements
-// as the lock writer. Stale entries in the lock are not dependency roots.
 fn lock_c_removal_error(root: &str, removing: &str) -> str:
-    // An uninstalled declaration has no native files to take away.
-    // Allow a project with missing metadata to clean up its manifest.
     if runtime_file_exists(root ++ "/.with/deps/c/" ++ removing) == 0: return ""
     let config = project_config_read_manifest(root, false)
     if config.manifest_error.len() > 0: return config.manifest_error ++ ""
@@ -517,7 +495,6 @@ fn lock_entry_from_installed_c_dep(project_root: &str, name: &str, version: &str
     let package_id = lock_json_extract_string(meta, "package_id")
     let package_rev = lock_json_extract_string(meta, "package_revision")
     let dep_name = "c." ++ name
-    // D121 step 5: the registry pin the facade was built with (facade.json).
     let pin = runtime_read_file(dep_dir ++ "/contract.json")
     let registry = lock_json_extract_string(pin, "registry_commit")
     let facts_sha256 = lock_json_extract_string(pin, "facts_sha256")
@@ -527,7 +504,6 @@ fn lock_entry_from_installed_c_dep(project_root: &str, name: &str, version: &str
         platform_options.push(lock_platform_id() ++ "|" ++ opts.join(","))
     if recipe_rev == "system" and package_id == "system" and package_rev == "system":
         return LockEntry { name: dep_name, source: "system", version: with_str_clone_ref(version), recipe_rev: "", package_id: "", package_rev: "", sha256: "", registry: "", facts_sha256: "", platform_options }
-    // Built from source: what pins it is the source archive's digest.
     if recipe_rev == "built":
         return LockEntry { name: dep_name, source: "built", version: with_str_clone_ref(version), recipe_rev: "", package_id: "", package_rev: "", sha256: package_rev, registry, facts_sha256, platform_options }
     let tgz_path = dep_dir ++ "/conan_package.tgz"
@@ -537,10 +513,6 @@ fn lock_entry_from_installed_c_dep(project_root: &str, name: &str, version: &str
         return lock_entry_none()
     LockEntry { name: dep_name, source: "conan", version: with_str_clone_ref(version), recipe_rev, package_id, package_rev, sha256: digest, registry, facts_sha256, platform_options }
 
-// The dedup memo travels WITH the lock through the recursion: sibling
-// subtrees must see each other's visits, and an owned List parameter is
-// consumed by the first recursive call (pre-#691 handle-copy aliasing is
-// gone), so both are threaded as one walk value.
 type LockDepWalk { lock: LockFile, seen: List[str] }
 
 fn lock_upsert_installed_c_dep_tree_seen(walk: LockDepWalk, project_root: &str, name: &str, version: &str) -> LockDepWalk:
@@ -604,8 +576,6 @@ fn lock_restore_entry(project_root: &str, entry: &LockEntry) -> i32:
             return 0
         runtime_eprint("error: unsupported system package in lock file: " ++ entry.name ++ "@" ++ entry.version)
         return 1
-    // D121 step 5: a facade rebuilt by the restore uses the registry at the
-    // commit the lock pinned.
     conan_set_registry_commit(entry.registry)
     if entry.source == "built":
         if conan_restore_locked_source(c_name, entry.version, entry.sha256, project_root):
@@ -669,10 +639,6 @@ fn lock_restore(project_root: &str) -> i32:
         for opt in plat_opts.split(","):
             if opt.len() > 0: restore_opts.push(c_name ++ ":" ++ opt)
     conan_set_restore_options(restore_opts)
-    // Restore built packages whose options vary across platforms first, so if
-    // a package falls back to another TLS backend on this platform (e.g.
-    // macos openssl -> linux-aarch64 mbedtls, #2757), we know not to restore
-    // the other platform's transitive binary backend.
     let switched_away_openssl = []
     let restored_names = []
     for entry in lock.entries:
@@ -700,14 +666,11 @@ fn lock_restore(project_root: &str) -> i32:
             return rc
     0
 
-// #747: explicit owned copy — LockEntry's fields are owned strs now.
 fn lock_entry_clone(e: &LockEntry) -> LockEntry:
     let opts = []
     for item in e.platform_options: opts.push(with_str_clone_ref(item))
     LockEntry { name: with_str_clone_ref(e.name), source: with_str_clone_ref(e.source), version: with_str_clone_ref(e.version), recipe_rev: with_str_clone_ref(e.recipe_rev), package_id: with_str_clone_ref(e.package_id), package_rev: with_str_clone_ref(e.package_rev), sha256: with_str_clone_ref(e.sha256), registry: with_str_clone_ref(e.registry), facts_sha256: with_str_clone_ref(e.facts_sha256), platform_options: opts }
 
-// #2757: whether the lock's entry for `c.<name>` on the current platform
-// holds every pinned option in `pinned_for_pkg`.
 fn lock_holds_options(lock: &LockFile, name: &str, pinned_for_pkg: &List[str]) -> bool:
     if pinned_for_pkg.len() == 0: return true
     let platform = lock_platform_id()
@@ -721,8 +684,6 @@ fn lock_holds_options(lock: &LockFile, name: &str, pinned_for_pkg: &List[str]) -
         return true
     false
 
-// #2355: a with.toml constraint that names one version, not a range
-// (`[>=3 <4]`, `^1.2`, ...). Only such a pin can disagree with the lock.
 fn lock_pin_is_exact(constraint: &str) -> bool:
     if constraint.len() == 0: return false
     for i in 0..constraint.len():
@@ -730,9 +691,6 @@ fn lock_pin_is_exact(constraint: &str) -> bool:
         if ch == '[' or ch == '<' or ch == '>' or ch == '~' or ch == '^' or ch == '*' or ch == ' ' or ch == ',': return false
     true
 
-// #2355: whether the lock already holds `c.<name>` at `version`. A pin it
-// does not hold is installed before a restore, so the lock never overrides
-// with.toml.
 fn lock_holds_pin(lock: &LockFile, name: &str, version: &str) -> bool:
     for entry in lock.entries:
         if entry.name == "c." ++ name and entry.version == version: return true

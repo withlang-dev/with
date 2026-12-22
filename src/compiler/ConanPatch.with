@@ -1,14 +1,8 @@
-// Applying a recipe's patches (unified diff) to an extracted source tree, so a
-// source build needs no `patch` program. Strict: a hunk applies where its
-// context and removed lines match exactly — at the stated line, or the nearest
-// place they do — and anything else is an error naming the file and hunk.
-
 fn cp_lines(text: &str):
     let out: List[str] = []
     for raw in text.split("\n"): out.push(if raw.ends_with("\r"): raw.slice(0, raw.len() - 1).to_owned() else: raw.to_owned())
     out
 
-// `--- a/src/x.c<TAB>date` -> `src/x.c`: the first path component goes (-p1).
 fn cp_header_path(line: &str) -> str:
     var path = line.slice(4, line.len()).trim().to_owned()
     let tab = path.find("\t")
@@ -17,7 +11,6 @@ fn cp_header_path(line: &str) -> str:
     let slash = path.find("/")
     if slash >= 0: path.slice(slash + 1, path.len()).to_owned() else: path
 
-// `@@ -12,7 +12,9 @@` -> 12 (1-based line in the old file; 0 for an empty one).
 fn cp_hunk_old_start(line: &str) -> i32:
     let dash = line.find("-")
     if dash < 0: return -1
@@ -36,7 +29,6 @@ fn cp_matches_at(file: &List[str], at: i32, old: &List[str]) -> bool:
         if file[at + i] != old[i]: return false
     true
 
-// Where `old` sits in `file`, preferring `want` and then the nearest line; -1 if nowhere.
 fn cp_locate(file: &List[str], want: i32, old: &List[str]) -> i32:
     if cp_matches_at(file, want, old): return want
     for distance in 1..file.len() + 1:
@@ -46,15 +38,10 @@ fn cp_locate(file: &List[str], want: i32, old: &List[str]) -> i32:
 
 type CpHunk { old_start: i32, old: List[str], new: List[str] }
 
-// The patched text of one file, or the problem. Pure: the caller reads and
-// writes through its `read`/`write` callables itself — a callable is not
-// Copy (D63), and calling through the binding observes it while passing it
-// into this helper on every file of the loop would move it.
 fn cp_patched_text(path: &str, creates: bool, original: &str, hunks: &List[CpHunk]) -> (str, str):
     if not creates and original.len() == 0: return ("", "patch targets " ++ path ++ ", which is not in the source")
     let ends_with_newline = creates or original.ends_with("\n")
     var file = cp_lines(original)
-    // A trailing newline leaves one empty piece after the last line.
     if file.len() > 0 and file[file.len() - 1].len() == 0:
         let _last = file.pop()
     var shift: i32 = 0
@@ -72,7 +59,6 @@ fn cp_patched_text(path: &str, creates: bool, original: &str, hunks: &List[CpHun
     if ends_with_newline and file.len() > 0: text = text ++ "\n"
     (text, "")
 
-// Applies every file's hunks. Returns "" or what went wrong.
 fn conan_apply_patch(patch: &str, root: &str, read: fn(&str) -> str, write: fn(&str, &str) -> i32) -> str:
     let lines = cp_lines(patch)
     var path = ""
@@ -108,7 +94,6 @@ fn conan_apply_patch(patch: &str, root: &str, read: fn(&str) -> str, write: fn(&
             let last = hunks.len() - 1
             if line.starts_with("+"): hunks[last].new.push(line.slice(1, line.len()).to_owned())
             else if line.starts_with("-"): hunks[last].old.push(line.slice(1, line.len()).to_owned())
-            // The patch text's own final newline leaves one empty piece: not a context line.
             else if line.len() == 0 and i == lines.len() - 1: in_hunk = false
             else if line.starts_with(" ") or line.len() == 0:
                 let body = if line.len() == 0: "" else: line.slice(1, line.len())

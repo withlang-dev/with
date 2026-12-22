@@ -1,18 +1,7 @@
-// compiler/WasmHost.with — the JavaScript host emitted beside every wasm
-// program (the emscripten-shaped "userspace" for a With module).
-//
-// A With program compiled for wasm32 imports WASI preview1 system calls
-// and nothing else (rt/wasm.with). Any WASI host runs it (wasmtime, node's
-// wasi module); this file writes `<program>.js`, a host that runs it in
-// node with the real filesystem, argv, env, and stdio, and in a browser
-// with an in-memory filesystem and console stdio. The JS is data the
-// compiler emits, kept here as the string it is.
-
 use compiler.Runtime
 use rt.rt_core
 
 
-// `foo.wasm` -> `foo.js`; a bare `foo` -> `foo.js`.
 fn wasm_host_js_path(bin_path: &str) -> str:
     if bin_path.ends_with(".wasm"):
         return bin_path.slice(0, bin_path.len() - 5) ++ ".js"

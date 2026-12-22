@@ -1,15 +1,7 @@
-// Token — Token definitions for the With language.
-//
-// The lexer produces a flat list of tokens. Each token carries a tag
-// and a span pointing back into the source text. Literal values and
-// identifier text are recovered from the source via the span.
-
 use Span
 use compiler.foundation.Ids.FileId
 
-// All token kinds produced by the lexer.
 enum TokenKind: i32:
-    // Literals
     TK_INT_LIT = 0
     TK_FLOAT_LIT = 1
     TK_STRING_LIT = 2
@@ -20,11 +12,9 @@ enum TokenKind: i32:
     TK_CHAR_LIT = 7
     TK_TRUE = 8
     TK_FALSE = 9
-    // Identifiers
     TK_IDENT = 10
     TK_DOT_IDENT = 11
     TK_LABEL = 12
-    // Keywords
     TK_KW_FN = 13
     TK_KW_LET = 14
     TK_KW_VAR = 15
@@ -52,7 +42,6 @@ enum TokenKind: i32:
     TK_KW_PUB = 37
     TK_KW_ASYNC = 38
     TK_KW_AWAIT = 39
-    // 40 was `spawn`, which had no construct (§29.11, D235).
     TK_KW_UNSAFE = 41
     TK_KW_COMPTIME = 42
     TK_KW_GEN = 43
@@ -65,7 +54,6 @@ enum TokenKind: i32:
     TK_KW_NOT = 51
     TK_KW_AND = 52
     TK_KW_OR = 53
-    // Operators
     TK_PLUS = 54
     TK_MINUS = 55
     TK_STAR = 56
@@ -105,27 +93,22 @@ enum TokenKind: i32:
     TK_STAR_EQ = 90
     TK_SLASH_EQ = 91
     TK_PERCENT_EQ = 92
-    // Delimiters
     TK_L_PAREN = 93
     TK_R_PAREN = 94
     TK_L_BRACKET = 95
     TK_R_BRACKET = 96
     TK_L_BRACE = 97
     TK_R_BRACE = 98
-    // Punctuation
     TK_COLON = 99
     TK_COMMA = 100
     TK_DOT = 101
     TK_SEMICOLON = 102
-    // Structural
     TK_NEWLINE = 103
     TK_INDENT = 104
     TK_DEDENT = 105
-    // Special
     TK_COMMENT = 106
     TK_EOF = 107
     TK_INVALID = 108
-    // Extended keywords
     TK_KW_CONST = 109
     TK_KW_IT = 110
     TK_KW_ERRDEFER = 111
@@ -134,7 +117,6 @@ enum TokenKind: i32:
     TK_KW_OPAQUE = 114
     TK_KW_NULL = 115
     TK_KW_UNION = 116
-    // Extended operators
     TK_AMP_EQ = 117
     TK_PIPE_EQ = 118
     TK_CARET_EQ = 119
@@ -152,11 +134,8 @@ enum TokenKind: i32:
     TK_STAR_SAT_EQ = 131
     TK_KW_ASM = 132
     TK_KW_GOTO = 133
-    // mut.md Rev 8 §12 — module-level place declarations.
     TK_KW_GLOBAL = 134
-    // mutability.md — call-site passing mode keywords.
     TK_KW_COPY = 135
-    // Regex integration.
     TK_REGEX_LIT = 136
     TK_EQ_TILDE = 137
     TK_BANG_TILDE = 138
@@ -165,7 +144,6 @@ enum TokenKind: i32:
     TK_PLUS_PLUS_EQ = 141
     TK_DOT_EQ = 142
 
-// Lookup table: keyword string -> tag. Returns -1 if not a keyword.
 fn tag_from_keyword(s: &str) -> i32:
     if s == "fn": return TokenKind.TK_KW_FN
     if s == "let": return TokenKind.TK_KW_LET
@@ -214,9 +192,6 @@ fn tag_from_keyword(s: &str) -> i32:
     if s == "no_suspend": return TokenKind.TK_KW_NO_SUSPEND
     contextual_keyword(s)
 
-// §29.11: the words that are keywords only where their construct can begin.
-// The lexer gives each its keyword token and then keeps it only there
-// (lexer_contextual_words); everywhere else the word is an identifier.
 fn contextual_keyword(word: &str) -> i32:
     if word == "extend": return TokenKind.TK_KW_EXTEND
     if word == "dyn": return TokenKind.TK_KW_DYN
@@ -230,7 +205,6 @@ fn contextual_keyword(word: &str) -> i32:
     if word == "global": return TokenKind.TK_KW_GLOBAL
     -1
 
-// Returns a human-readable name for a token tag (for diagnostics).
 fn tag_name(tag: i32) -> str:
     if tag == TokenKind.TK_INT_LIT: return "integer literal"
     if tag == TokenKind.TK_FLOAT_LIT: return "float literal"
@@ -364,8 +338,6 @@ fn tag_name(tag: i32) -> str:
     if tag == TokenKind.TK_INVALID: return "invalid token"
     "unknown"
 
-// A growable list of tokens stored as parallel arrays for
-// cache-friendly iteration over tags alone.
 type TokenList {
     tags: List[i32],
     starts: List[i32],
@@ -379,7 +351,6 @@ fn TokenList.new -> TokenList:
         ends: [],
     }
 
-// No-op: reserved for future manual memory management.
 impl TokenList:
     fn deinit():
         return
@@ -401,7 +372,6 @@ impl TokenList:
     fn get_end(index: isize) -> i32:
         ends[index]
 
-    // Convenience: construct a Span for token at index with a given file_id.
     fn get_span(index: i32, file_id: FileId) -> Span:
         Span {
             file: file_id,
@@ -409,6 +379,5 @@ impl TokenList:
             end: ends[index],
         }
 
-// Also expose a keyword_lookup alias for the lexer.
 fn keyword_lookup(text: &str):
     tag_from_keyword(text)

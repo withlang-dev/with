@@ -1,26 +1,9 @@
-// CiPrint — pretty-printer for the CiIR migrator IR.
-//
-// This is the sole owner of indentation, parenthesization, array
-// decay, `unsafe` raw-access wrapping, cast rendering, and semicolons. It
-// never queries libclang and never makes semantic decisions — those
-// happened in the lowering pass that produced the IR.
-//
-// Phase-A skeleton: exhaustive switches over every CiExpr /
-// CiStmt / CiDecl kind. A handful of core kinds are implemented
-// (literals, identifiers, binary, unary, cast, block, if, return,
-// var decl, etc.) so Phase-A's round-trip harness can hand-build
-// nontrivial IR and assert on the output. Every other arm returns
-// a bracketed `<ci:unimpl:KIND>` placeholder so the structure is
-// observable during development. Subsequent B-phase commits replace
-// the placeholders one kind at a time.
 use CiIR
 use CiMigrate
 use CImport
 use std.collections.HashMap
 use rt.rt_core
 
-
-// ── Helpers ────────────────────────────────────────────────────
 
 fn ci_make_indent(n: i32):
     var out = ""
@@ -30,18 +13,10 @@ fn ci_make_indent(n: i32):
         i = i + 1
     out
 
-// The end of a migrated `do … while` (§13.5b, §13.5c). A condition that
-// needs statements first is a block whose value is the condition, so a
-// `continue` runs them too, as C's does.
 fn ci_do_while_tail(indent: &str, depth: i32, setup_text: &str, cond_text: &str) -> str:
     if setup_text.len() == 0: return indent ++ "} while " ++ cond_text ++ "\n"
     indent ++ "} while {\n" ++ setup_text ++ ci_make_indent(depth + 4) ++ cond_text ++ "\n" ++ indent ++ "}\n"
 
-// Prepend `spaces` spaces to non-empty lines of `text`.
-//
-// The bare `\n` separators that CIS_BLOCK inserts between children
-// stay bare when a container above the block re-indents, so generated
-// output never contains whitespace-only lines.
 fn ci_reindent_spaces(text: &str, spaces: i32) -> str:
     if text.len() == 0:
         return ""
@@ -50,12 +25,6 @@ fn ci_reindent_spaces(text: &str, spaces: i32) -> str:
     while k < spaces:
         prefix = prefix ++ " "
         k = k + 1
-    // Always loop through lines, even at spaces=0, so reindent_spaces
-    // matches ci_indent_block's normalization: every line ends with
-    // a trailing newline, including the last. This is crucial for
-    // CIS_BLOCK's child-separator convention — the legacy
-    // `ci_indent_block(s, indent) ++ push("\n")` pattern produces
-    // two trailing newlines after each child, and we need the same.
     let parts: List[str] = []
     var start = 0
     let tlen = text.len()
@@ -70,10 +39,6 @@ fn ci_reindent_spaces(text: &str, spaces: i32) -> str:
         start = end + 1
     parts.join("")
 
-// Pure decimal literal predicate. Used by the unsigned-wrap
-// binary printer to decide whether to wrap an operand in
-// `(L as c_uint)` so With's literal type inference picks the
-// unsigned type that matches `+%`/`-%`/`*%`.
 fn ci_is_decimal_literal_str(s: &str) -> bool:
     if s.len() == 0: return false
     var i = 0
@@ -128,8 +93,6 @@ fn ci_stmt_ir_ends_with_terminator(stmts: CiStmtPool, id: CiStmtId) -> bool:
         return (else_b as i32) != 0 and ci_stmt_ir_ends_with_terminator(stmts, then_b) and ci_stmt_ir_ends_with_terminator(stmts, else_b)
     false
 
-// Whether ci_print_stmt renders `id` as nothing: an unlabeled block whose
-// statements all render nothing (an empty statement, a discarded pure value).
 fn ci_stmt_ir_renders_nothing(stmts: CiStmtPool, id: CiStmtId) -> bool:
     if (id as i32) == 0 or stmts.kind(id) != CiStmtKind.CIS_BLOCK or stmts.get_d2(id) != 0:
         return false
@@ -139,12 +102,6 @@ fn ci_stmt_ir_renders_nothing(stmts: CiStmtPool, id: CiStmtId) -> bool:
             return false
     true
 
-// Whether the text ci_print_stmt renders for `id`, as the tail of a function
-// body with no return type, infers Unit (D43, #1838): only then may a C
-// `void` function omit `-> Unit`. It follows the printer's layout. `top` is
-// the body's own level, where a tail assignment is a statement; in an arm an
-// assignment is its value, and an empty arm prints `0`. Anything not shown to
-// be Unit answers false, which keeps `-> Unit`: never wrong, only spelled.
 fn ci_stmt_ir_tail_is_unit(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: CiStmtId, top: bool) -> bool:
     if (id as i32) == 0:
         return false
@@ -156,32 +113,24 @@ fn ci_stmt_ir_tail_is_unit(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePo
     if kind == CiStmtKind.CIS_EXPR:
         return stmts.get_flags(id) == CI_STMT_EXPR_VOID
     if kind == CiStmtKind.CIS_ASSIGN:
-        // A memcpy-shaped assignment renders as a `with_memcpy`/`with_memset`
-        // call, whose value is a pointer.
         return top and not ci_type_needs_memcpy_assignment(types, exprs.get_type((stmts.get_d0(id)) as CiExprId))
     if kind == CiStmtKind.CIS_BLOCK:
         if stmts.get_d2(id) != 0:
             return false
         let start = stmts.get_d0(id)
         let count = stmts.get_d1(id)
-        // The printer's `let x: T = with 0 as … { … }` form of a
-        // declare-then-assign block is decided on its last statement like
-        // any block: an assignment, Unit at the top.
         var i = count - 1
         while i >= 0:
             let child = (stmts.get_extra(start + i)) as CiStmtId
             if not ci_stmt_ir_renders_nothing(stmts, child):
                 return ci_stmt_ir_tail_is_unit(stmts, exprs, types, child, top)
             i = i - 1
-        // Nothing rendered: the body is `return`; an arm prints `0`.
         return top
     if kind == CiStmtKind.CIS_IF:
         let then_b = (stmts.get_d1(id)) as CiStmtId
         let else_b = (stmts.get_d2(id)) as CiStmtId
         if (else_b as i32) == 0:
             return true
-        // A terminating then-arm prints the else-arm after the `if`, at
-        // this level.
         if ci_stmt_ir_ends_with_terminator(stmts, then_b):
             if ci_stmt_ir_renders_nothing(stmts, else_b):
                 return true
@@ -198,9 +147,6 @@ fn ci_stmt_ir_tail_is_unit(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePo
         return true
     false
 
-// Operator precedence table. Larger = binds tighter. Used by Phase-B
-// B3 to decide when to drop redundant parens; Phase A always wraps
-// binary / unary expressions in explicit parentheses.
 fn ci_bin_op_prec(op: i32) -> i32:
     if op == CiBinOp.CIBO_LOGICAL_OR: return 1
     if op == CiBinOp.CIBO_LOGICAL_AND: return 2
@@ -275,14 +221,6 @@ fn ci_float_type_name(bits: i32) -> str:
     if bits == 64: return "f64"
     "f64"
 
-// Wrap an expression source snippet in `(unsafe ...)` for rendering
-// raw pointer access. Keeping the `unsafe` wrapping in one place makes
-// it cheap to change the convention later.
-// Inside an `unsafe fn` body the context is already unsafe, so the prefix is
-// omitted (SemaCheck warns on it); the parentheses stay so precedence does.
-// #3344: `name = value` where `name` is a raw extern global, as one
-// statement inside `unsafe` with its operands bare; "" when the target is
-// no such global or the function is already `unsafe fn`.
 fn ci_print_raw_extern_assignment(indent: &str, exprs: CiExprPool, types: CiTypePool, lhs: CiExprId, rhs: CiExprId) -> str:
     if g_ci_print_in_unsafe_fn or not ci_expr_root_is_raw_extern_var(exprs, lhs): return ""
     g_ci_print_in_unsafe_fn = true
@@ -295,9 +233,6 @@ fn ci_wrap_unsafe(inner: &str) -> str:
     if g_ci_print_in_unsafe_fn: return "(" ++ inner ++ ")"
     "(unsafe " ++ inner ++ ")"
 
-// The operand of a wrapped expression: whatever `unsafe` it needs, the wrapper
-// supplies, so its own raw operations print without a prefix. A prefix inside
-// a prefix was the last "redundant unsafe prefix inside unsafe context".
 fn ci_print_wrapped_operand(exprs: CiExprPool, types: CiTypePool, id: CiExprId, depth: i32, wants_ptr: i32):
     let saved = g_ci_print_in_unsafe_fn
     g_ci_print_in_unsafe_fn = true
@@ -388,8 +323,6 @@ fn ci_print_compact_stmt_local(stmts: CiStmtPool, exprs: CiExprPool, types: CiTy
         let body = (stmts.get_d0(id)) as CiStmtId
         let cond = (stmts.get_d1(id)) as CiExprId
         let cond_setup = (stmts.get_d2(id)) as CiStmtId
-        // §13.5b: C's `do { … } while (cond)` is With's `do … while cond`;
-        // `continue` reaches the condition in both.
         var out = indent ++ "do {\n"
         let body_text = ci_print_compact_stmt_local(stmts, exprs, types, body, depth + 4)
         if body_text.len() > 0:
@@ -448,8 +381,6 @@ fn ci_print_compact_stmt_local(stmts: CiStmtPool, exprs: CiExprPool, types: CiTy
 
     ci_print_stmt(stmts, exprs, types, id, depth)
 
-// ── CiType printing ──────────────────────────────────────────
-
 fn ci_type_has_raw_pointer(types: CiTypePool, id: CiTypeId) -> bool:
     if (id as i32) == 0:
         return false
@@ -504,11 +435,6 @@ fn ci_print_type(types: CiTypePool, id: CiTypeId) -> str:
             return "Unit"
         if ci_str_contains(name, "-> void"):
             return ci_str_replace(name, "-> void", "-> Unit")
-        // #3371 (§16.1): a C type With has no type for (a `long double`
-        // wider than a double) is named by the reason it has none. A body
-        // that holds a value of it has no rendering: the marker once
-        // reached the output as a type (`x as __UNSUPPORTED:…`), and a
-        // `let` that dropped its annotation computed the value as an f64.
         if ci_starts_with_str(name, "__UNSUPPORTED:"): ci_print_note_unknown("a value of an unsupported type (" ++ name.slice(14, name.len()) ++ ")")
         return with_str_clone_ref(name)
     if kind == CiTypeKind.CT_FN_PTR:
@@ -528,8 +454,6 @@ fn ci_print_type(types: CiTypePool, id: CiTypeId) -> str:
         return out ++ ") -> " ++ (if ret_text == "void": "Unit" else: ret_text)
     "<ci:ty:unimpl>"
 
-// A place expression: a name, a field, an element, a dereference. Anything
-// else is a value and has no address to take.
 fn ci_expr_is_place(exprs: CiExprPool, id: CiExprId):
     let kind = exprs.kind(id)
     kind == CiExprKind.CIE_IDENT or kind == CiExprKind.CIE_FIELD or kind == CiExprKind.CIE_INDEX or kind == CiExprKind.CIE_DEREF
@@ -542,10 +466,6 @@ fn ci_field_base_needs_borrow(types: CiTypePool, ty: CiTypeId) -> bool:
         let name = types.get_string(types.get_d0(ty))
         if ci_starts_with_str(name, "*") or ci_contains_str(name, "::(") or ci_contains_str(name, "(unnamed"):
             return false
-        // An anonymous record (a struct's unnamed union member, zlib's
-        // `ct_data.fc`) translates as `c_void`: its With name is synthesized
-        // by the emitter, so no borrow can spell it. Plain `base.field`
-        // reads it through the place, as it did before the borrow form.
         if name == "c_void" or name == "Complex32" or name == "Complex64":
             return false
     kind == CiTypeKind.CT_STRUCT or kind == CiTypeKind.CT_NAMED
@@ -576,24 +496,13 @@ fn ci_type_needs_memcpy_assignment(types: CiTypePool, ty: CiTypeId) -> bool:
         let printed = ci_print_type(types, ty)
         if ci_starts_with_str(printed, "extern ") or ci_starts_with_str(printed, "unsafe extern "):
             return false
-        // D102: a nullable function pointer is one pointer-sized word.
         if ci_starts_with_str(printed, "Option[extern ") or ci_starts_with_str(printed, "Option[unsafe extern "):
             return false
         return not ci_named_type_is_scalar(name) and not ci_starts_with_str(name, "*")
     false
 
-// Mirror of the migrator's unsafe-fn-body context (set through
-// ci_migrate_set_unsafe_function_body_context; CiPrint cannot depend on
-// CImport). The memcpy assignment calls an extern and must supply its own
-// unsafe context when the surrounding function is not `unsafe fn` (#749:
-// value-returning carrier functions are plain fns).
 var g_ci_print_in_unsafe_fn: bool = false
 
-// #3344: the file-scope variables of the unit being printed that the
-// migration declares `extern` (no unit defines them): `|name|` keys. `raw`
-// ones are neither `const` nor thread-local; `ptr` ones are arrays of
-// unknown size, declared as pointers. Set per unit by
-// ci_migrate_collect_extern_vars.
 var g_ci_print_raw_extern_vars: HashMap[str, bool] = [:]
 var g_ci_print_ptr_extern_vars: HashMap[str, bool] = [:]
 
@@ -633,10 +542,6 @@ fn ci_expr_root_is_raw_extern_var(exprs: CiExprPool, id: CiExprId) -> bool:
 fn ci_print_set_unsafe_fn_context(enabled: bool) -> Unit:
     g_ci_print_in_unsafe_fn = enabled
 
-// D159 step 2: how a `return` prints inside a method whose out-parameter is
-// its return (`return x` is `return (x, out)`, a bare `return` is
-// `return out`) or whose return is a view of the receiver (`return p` is
-// `return unsafe { &*(p) }`). CiMigrate sets it around one body.
 var g_ci_print_return_out: str = ""
 var g_ci_print_return_status: bool = false
 var g_ci_print_return_view: bool = false
@@ -659,28 +564,15 @@ fn ci_print_return_stmt(exprs: CiExprPool, types: CiTypePool, e: CiExprId, inden
         return indent ++ "return (" ++ expr_text ++ ", " ++ g_ci_print_return_out ++ ")\n"
     indent ++ "return " ++ expr_text ++ "\n"
 
-// D30 R4c: with_memcpy is the runtime's own safe definition wherever a
-// migration declares it, so the copy needs no `unsafe` of its own in a
-// plain fn either; a block holding only that call is vacuous and refused.
-// A record assignment's copy. In a `c_import` translation `with_memcpy` is
-// the translation's own extern, a raw call (#3218); in `with migrate` output
-// it is the runtime's safe definition, where a wrapper would be vacuous
-// (R4c). ci_migrate_wrap_call_if_needed knows which.
 fn ci_print_memcpy_stmt(indent: &str, call: &str):
     indent ++ ci_migrate_wrap_call_if_needed("with_memcpy", call) ++ "\n"
 
-// D147: a designated-init pair of a bitfield member is a setter pair,
-// its name index encoded negative; the record is built from the plain
-// pairs and the setters run on it after.
 fn ci_init_pair_setter_encode(name_idx: i32) -> i32: -name_idx - 1
 
 fn ci_init_pair_is_setter(raw: i32) -> bool: raw < 0
 
 fn ci_init_pair_name(exprs: CiExprPool, raw: i32) -> str: exprs.get_string(if raw < 0: -raw - 1 else: raw)
 
-// A bitfield member read is a getter call whose callee is a field marked
-// d2 == 3 (CiExprPool.bitfield_getter_call); an assignment to one is the
-// setter, `base.set_member(value)`, which masks the value to the width.
 fn ci_bitfield_accessor_call(exprs: CiExprPool, id: CiExprId) -> bool:
     if exprs.kind(id) != CiExprKind.CIE_CALL: return false
     let callee = (exprs.get_d0(id)) as CiExprId
@@ -700,14 +592,6 @@ fn ci_print_memcpy_assignment(indent: &str, exprs: CiExprPool, types: CiTypePool
         return indent ++ "unsafe {\n" ++ inner ++ indent ++ "}\n"
     let lhs_str = ci_print_expr(exprs, types, lhs, 0, 1)
     let ty_text = ci_print_sizeof_type_text(ci_print_type(types, ty))
-    // A designated-init rhs renders as C's own compound-literal assignment
-    // semantics: zero the destination, then store the mentioned fields.
-    // This never depends on the With type having field defaults (partial
-    // carrier inits, struct-typed union arms, with_str fields), and a
-    // zero-pair init (C's `{0}`) is just the zeroing alone. A one-pair
-    // nested init (the anonymous-member union arm) flattens to a member
-    // store. The zeroing is `T.zeroed()` (D101, #2214): the lowering
-    // refused any record that is not zero-valid.
     if exprs.kind(rhs) == CiExprKind.CIE_DESIGNATED_INIT:
         var out = indent ++ lhs_str ++ " = " ++ ci_print_type(types, ty) ++ ".zeroed()\n"
         let start = exprs.get_d0(rhs)
@@ -728,9 +612,6 @@ fn ci_print_memcpy_assignment(indent: &str, exprs: CiExprPool, types: CiTypePool
                 out = out ++ indent ++ lhs_str ++ "." ++ field_name ++ " = " ++ ci_print_expr(exprs, types, val_id, 0, 0) ++ "\n"
             i = i + 1
         return out
-    // The source must be a place: `&raw const` of a value (a call's result, a
-    // literal, a cast, a conditional) is no address (#2551: it compiled to a
-    // read from nowhere), so a value is bound first and copied from there.
     let rhs_kind = exprs.kind(rhs)
     let rhs_is_place = ci_expr_is_place(exprs, rhs)
     if not rhs_is_place:
@@ -756,26 +637,11 @@ fn i32_to_string(n: i32):
     i64_to_string(n)
 
 
-// ── CiExpr printing ──────────────────────────────────────────
-//
-// `parent_prec` is the precedence of the enclosing operator; when
-// zero, no enclosing context needs parenthesization help. Phase-A
-// always wraps binary/unary in explicit parens, so this parameter
-// is read but not yet used for dropping parens. `wants_ptr` is the
-// Phase-B array-decay hook: when true, an array-typed expression in
-// this position must be emitted as `&base[0] as *mut T`. Also
-// unused in A2; B4 turns it on.
-
 fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec: i32, wants_ptr: i32) -> str:
     if (id as i32) == 0:
         return "<ci:expr:0>"
     let kind = exprs.kind(id)
 
-    // Literals — d0 indexes into the expr-pool string table, which
-    // holds the already-formatted text (decimal digits, suffix-
-    // stripped float, full quoted string, etc.). The lowering pass
-    // is responsible for producing identical bytes to the legacy
-    // path; the printer is verbatim.
     if kind == CiExprKind.CIE_INT_LIT:
         return with_str_clone_ref(exprs.get_string(exprs.get_d0(id)))
     if kind == CiExprKind.CIE_FLOAT_LIT:
@@ -794,21 +660,10 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
     if kind == CiExprKind.CIE_NULL_PTR:
         return "null"
 
-    // References
     if kind == CiExprKind.CIE_IDENT:
-        // #3344 (§31.4): a C global no unit of the migration defines, and
-        // that is neither `const` nor thread-local, is raw to read and to
-        // write; its name prints inside `unsafe`, as a raw index does.
-        // A name is no raw dereference or index, so it is the block form.
         if wants_ptr == 0 and not g_ci_print_in_unsafe_fn and ci_print_is_raw_extern_var(exprs.get_string(exprs.get_d0(id))): return "unsafe { " ++ exprs.get_string(exprs.get_d0(id)) ++ " }"
         return with_str_clone_ref(exprs.get_string(exprs.get_d0(id)))
 
-    // Arithmetic / logical. For unsigned wrap arithmetic
-    // (+%, -%, *%) where BOTH operands are bare decimal literals,
-    // wrap the LHS in `(L as c_uint)` so With's literal-type
-    // inference picks unsigned. When at least one operand is a
-    // typed expression, the typed side anchors inference and a
-    // bare literal adopts its type.
     if kind == CiExprKind.CIE_BINARY:
         let op = exprs.get_d0(id)
         let lhs = (exprs.get_d1(id)) as CiExprId
@@ -827,7 +682,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         let inner = (exprs.get_d0(id)) as CiExprId
         return "(" ++ ci_print_expr(exprs, types, inner, 0, 0) ++ ")"
 
-    // Postfix / lvalue
     if kind == CiExprKind.CIE_CALL:
         let callee = (exprs.get_d0(id)) as CiExprId
         let args_start = exprs.get_d1(id)
@@ -846,8 +700,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         let field = exprs.get_string(exprs.get_d1(id))
         let base_ty = exprs.get_type(base)
         if exprs.get_d2(id) == 2:
-            // A method on a value (the migrator's bit builtins): plain
-            // `base.method`, the base printed as a value.
             return ci_print_expr(exprs, types, base, 0, 0) ++ "." ++ field
         if exprs.kind(base) == CiExprKind.CIE_INDEX and exprs.get_d2(base) == 0:
             let idx_base = (exprs.get_d0(base)) as CiExprId
@@ -861,18 +713,11 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
             let base_text = ci_print_wrapped_operand(exprs, types, base, 0, 0)
             return ci_wrap_unsafe("*" ++ base_text) ++ "." ++ field
         if exprs.get_d2(id) == 3:
-            // D147: a bitfield accessor on the record place (the setter is a
-            // `mut fn`: a borrowed read-only view of the place cannot take
-            // it). The place supplies its own `unsafe` (a raw index, a
-            // dereference) and is parenthesized unless it is a name or a field.
             let base_kind = exprs.kind(base)
             let place = ci_print_expr(exprs, types, base, 0, 1)
             if base_kind == CiExprKind.CIE_IDENT or base_kind == CiExprKind.CIE_FIELD:
                 return place ++ "." ++ field
             return "(" ++ place ++ ")." ++ field
-        // The borrow needs a place: a field of a value (a record literal, a
-        // call's result, a cast of one) reads directly — `&raw const` of a
-        // value is no address (#2551).
         if wants_ptr == 0 and ci_field_base_needs_borrow(types, base_ty) and ci_expr_is_place(exprs, base):
             let base_text = ci_print_wrapped_operand(exprs, types, base, 0, 1)
             return ci_wrap_unsafe(f"*(&raw const {base_text} as *const {ci_print_type(types, base_ty)})") ++ "." ++ field
@@ -888,8 +733,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         let idx = (exprs.get_d1(id)) as CiExprId
         let base_ty = exprs.get_type(base)
         let base_is_ptr = (base_ty as i32) != 0 and types.kind(base_ty) == CiTypeKind.CT_POINTER
-        // An extern array of unknown size is declared as a pointer: its
-        // index is a raw pointer index whatever C called the type.
         let base_is_extern_ptr = exprs.kind(base) == CiExprKind.CIE_IDENT and ci_print_is_ptr_extern_var(exprs.get_string(exprs.get_d0(base)))
         if exprs.get_d2(id) != 0 or base_is_ptr or base_is_extern_ptr:
             return ci_wrap_unsafe(ci_print_wrapped_operand(exprs, types, base, 0, wants_ptr) ++ "[" ++ ci_print_wrapped_operand(exprs, types, idx, 0, 0) ++ "]")
@@ -903,28 +746,17 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         let target = (exprs.get_d0(id)) as CiTypeId
         let operand = (exprs.get_d1(id)) as CiExprId
         let target_text = ci_print_type(types, target)
-        // A conversion to the type the operand was just converted to is the
-        // operand: C's implicit conversions materialize (#1803) where a
-        // lowering may convert the same value again.
         if exprs.kind(operand) == CiExprKind.CIE_CAST and ci_print_type(types, (exprs.get_d0(operand)) as CiTypeId) == target_text:
             return ci_print_expr(exprs, types, operand, 0, 0)
-        // A converted `sizeof` or `alignof` converts once, from i64.
         if exprs.kind(operand) == CiExprKind.CIE_SIZEOF_TYPE:
             let sizeof_ty = (exprs.get_d0(operand)) as CiTypeId
             let op_name = if exprs.get_d1(operand) == 1: "alignof" else: "sizeof"
             return "(" ++ op_name ++ "[" ++ ci_print_sizeof_type_text(ci_print_type(types, sizeof_ty)) ++ "]() as " ++ target_text ++ ")"
         let to_fn = target_text.starts_with("extern \"C\" fn(") or target_text.starts_with("fn(") or target_text.starts_with("unsafe extern \"C\" fn(") or target_text.starts_with("unsafe fn(")
-        // #3365 (D102): a nullable function pointer cast to a function type
-        // is its unwrapped value, cast: an `Option` has no cast to one, and
-        // a NULL where C would call it panics.
         let operand_ty = exprs.get_type(operand)
         let operand_text = if operand_ty != 0: ci_print_type(types, operand_ty) else: ""
         let unwrapped = if to_fn and operand_text.starts_with("Option[") and operand_text.contains("fn("): ".unwrap()" else: ""
         let converted = "(" ++ ci_print_expr(exprs, types, operand, 0, 0) ++ unwrapped ++ " as " ++ target_text ++ ")"
-        // D198 (§19.2): a function value is called without `unsafe`, so the
-        // cast that makes one is where its address is trusted: C's
-        // `(nullary)run_it` in a table of tests. Printed bare, in a body or a
-        // global's initializer, the output did not check.
         if not g_ci_print_in_unsafe_fn and (target_text.starts_with("extern \"C\" fn(") or target_text.starts_with("fn(")): return "unsafe { " ++ converted ++ " }"
         return converted
     if kind == CiExprKind.CIE_DEREF:
@@ -939,10 +771,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
             if (base_ty as i32) != 0 and types.kind(base_ty) == CiTypeKind.CT_ARRAY:
                 let elem_ty = (types.get_d0(base_ty)) as CiTypeId
                 if (elem_ty as i32) != 0 and types.kind(elem_ty) == CiTypeKind.CT_POINTER:
-                    // C `*slots[i]` first loads the pointer stored in the
-                    // array, then dereferences it. D27 With gives safe array
-                    // indexing exact type &*T, so the cast is the owned
-                    // pointer demand before the raw memory access.
                     return ci_wrap_unsafe("*(" ++ operand_text ++ " as " ++ ci_print_type(types, elem_ty) ++ ")")
         if exprs.kind(operand) == CiExprKind.CIE_FIELD or exprs.kind(operand) == CiExprKind.CIE_INDEX or exprs.kind(operand) == CiExprKind.CIE_CALL:
             return ci_wrap_unsafe("*(" ++ operand_text ++ ")")
@@ -980,7 +808,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         let elem_ty = (exprs.get_d1(id)) as CiTypeId
         return "(&" ++ indexed ++ " as *mut " ++ ci_print_type(types, elem_ty) ++ ")"
 
-    // Side-effecting
     if kind == CiExprKind.CIE_PRE_INC:
         return "<ci:unimpl:PRE_INC>"
     if kind == CiExprKind.CIE_PRE_DEC:
@@ -989,8 +816,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         return "<ci:unimpl:POST_INC>"
     if kind == CiExprKind.CIE_POST_DEC:
         return "<ci:unimpl:POST_DEC>"
-    // #3344: a write of a raw extern global is the whole assignment inside
-    // `unsafe`, its operands printed bare within it.
     if (kind == CiExprKind.CIE_COMPOUND_ASSIGN or kind == CiExprKind.CIE_ASSIGN) and not g_ci_print_in_unsafe_fn:
         let target = (if kind == CiExprKind.CIE_ASSIGN: exprs.get_d0(id) else: exprs.get_d1(id)) as CiExprId
         if ci_expr_root_is_raw_extern_var(exprs, target):
@@ -1010,7 +835,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         let rhs = (exprs.get_d1(id)) as CiExprId
         return f"{ci_print_expr(exprs, types, lhs, 0, 1)} = {ci_print_expr(exprs, types, rhs, 0, 0)}"
 
-    // Control-expr-shaped
     if kind == CiExprKind.CIE_TERNARY:
         let cond = (exprs.get_d0(id)) as CiExprId
         let then_e = (exprs.get_d1(id)) as CiExprId
@@ -1023,10 +847,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
     if kind == CiExprKind.CIE_COMMA:
         return "<ci:unimpl:COMMA>"
 
-    // Compile-time. With generic-call syntax `sizeof[T]()`;
-    // the C-style `sizeof(T)` would be a plain call.
-    // C's `sizeof` is a size_t, c_import's usize; With's `sizeof` is i64
-    // (§16.12), so the value states its C type (#1803).
     if kind == CiExprKind.CIE_SIZEOF_TYPE:
         let t = (exprs.get_d0(id)) as CiTypeId
         let op_name = if exprs.get_d1(id) == 1: "alignof" else: "sizeof"
@@ -1034,18 +854,13 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
     if kind == CiExprKind.CIE_SIZEOF_EXPR:
         return "<ci:unimpl:SIZEOF_EXPR>"
 
-    // D119: the zero fill that gives a C array its length as a `List`
-    // (`[0; 256]`), spelled by the lowering.
     if kind == CiExprKind.CIE_FILL:
         return with_str_clone_ref(exprs.get_string(exprs.get_d0(id)))
 
-    // Initializers
     if kind == CiExprKind.CIE_INIT_LIST:
         let start = exprs.get_d0(id)
         let count = exprs.get_d1(id)
         let ty_id = exprs.get_type(id)
-        // D119: an array's elements are typed by the array; a literal that
-        // C converted to the element type is the literal.
         let array_elem_text = if (ty_id as i32) != 0 and types.kind(ty_id) == CiTypeKind.CT_ARRAY: ci_print_type(types, (types.get_d0(ty_id)) as CiTypeId) else: ""
         var items = ""
         var i: i32 = 0
@@ -1057,9 +872,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
             items = items ++ (if literal.len() > 0: literal else: ci_print_expr(exprs, types, item, 0, 0))
             i = i + 1
         if (ty_id as i32) != 0 and types.kind(ty_id) == CiTypeKind.CT_ARRAY:
-            // C zero-fills the elements an initializer leaves out. A lone
-            // `{ 0 }` is the repeat form; anything shorter than the array is
-            // padded with the element's zero.
             let size = types.get_d1(ty_id)
             if size > 0 and count < size:
                 let elem_text = ci_print_type(types, (types.get_d0(ty_id)) as CiTypeId)
@@ -1075,9 +887,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
                 return "[" ++ padded ++ "]"
             return "[" ++ items ++ "]"
         let ty_text = ci_print_type_unnoted(types, ty_id)
-        // #1653: a typedef'd array (`typedef unsigned char uuid_t[16]`)
-        // arrives as a named type whose text is `[16]u8`; it is an array all
-        // the same, padded from the size in the text.
         if ci_starts_with_str(ty_text, "["):
             let size = ci_print_array_len_from_text(ty_text)
             let elem_text = ci_print_array_elem_from_text(ty_text)
@@ -1117,9 +926,6 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
             i = i + 1
         let ty_text = ci_print_type_unnoted(types, ty_id)
         if ty_text.len() > 0 and ty_text != "i32" and not ci_starts_with_str(ty_text, "__UNSUPPORTED"):
-            // D101 (#2214): a whole-record zero (C's `{0}`) is `T.zeroed()`;
-            // the lowering refused any record that is not zero-valid.
-            // D147: the bitfield members' setters run on the built record.
             if setters.len() > 0:
                 let built = if fields.len() > 0: ty_text ++ " { " ++ fields ++ " }" else: ty_text ++ ".zeroed()"
                 return "with 0 as __ci_bits_seq_" ++ i32_to_string(id as i32) ++ " { var __ci_bits: " ++ ty_text ++ " = " ++ built ++ setters ++ "; __ci_bits }"
@@ -1129,19 +935,11 @@ fn ci_print_expr(exprs: CiExprPool, types: CiTypePool, id: CiExprId, parent_prec
         return "{ " ++ fields ++ " }"
     if kind == CiExprKind.CIE_UNSAFE:
         let inner = (exprs.get_d0(id)) as CiExprId
-        // #1704: the block supplies the unsafe; a raw operation inside it
-        // prints without its own prefix ("redundant unsafe prefix" on every
-        // by-value record parameter).
         return "unsafe { " ++ ci_print_wrapped_operand(exprs, types, inner, 0, wants_ptr) ++ " }"
 
     ci_print_note_unknown(f"expression kind {kind as i32}")
     "<ci:expr:unknown>"
 
-// The printer never fails quietly: a kind it has no rendering for is recorded
-// here, and whoever asked for the text (the migrator, the static-inline
-// translator) takes the record and refuses the declaration loudly. The
-// placeholder text is what a reader sees only if that refusal is missing;
-// it once reached a generated corpus with exit status 0.
 var g_ci_print_unknowns: List[str] = []
 
 fn ci_print_note_unknown(detail: &str):
@@ -1163,8 +961,6 @@ fn ci_print_take_unknowns():
         taken.push(g_ci_print_unknown)
     g_ci_print_unknowns.clear()
     taken
-
-// ── CiStmt printing ──────────────────────────────────────────
 
 fn ci_print_stmt(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: CiStmtId, depth: i32) -> str:
     if (id as i32) == 0:
@@ -1217,13 +1013,6 @@ fn ci_print_stmt(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: Ci
                         out = out ++ ci_make_indent(depth + 4) ++ ci_print_expr(exprs, types, rhs, 0, 0) ++ "\n"
                         out = out ++ indent ++ "}\n"
                         return out
-        // Block composition convention matches the legacy
-        // compound_stmt arm: each child is rendered at depth 0
-        // (so the child produces level-0-relative text), then
-        // re-indented by this block's depth, then followed by a
-        // bare "\n" separator. Blank lines between children stay
-        // bare; blank lines *within* a child get re-indented by
-        // ci_reindent_spaces, matching ci_indent_block's behavior.
         var out = ""
         var i: i32 = 0
         while i < count:
@@ -1235,10 +1024,6 @@ fn ci_print_stmt(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: Ci
         return out
 
     if kind == CiStmtKind.CIS_IF:
-        // Print body at depth=0 so it produces level-0-relative
-        // text, then re-indent by 4 spaces. The per-level
-        // re-indent is what lets inner CIS_BLOCK bare separators
-        // accumulate spaces correctly at each enclosing container.
         let cond = (stmts.get_d0(id)) as CiExprId
         let then_b = (stmts.get_d1(id)) as CiStmtId
         let else_b = (stmts.get_d2(id)) as CiStmtId
@@ -1265,8 +1050,6 @@ fn ci_print_stmt(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: Ci
         return out
 
     if kind == CiStmtKind.CIS_WHILE:
-        // Same convention as CIS_IF: body printed at depth=0,
-        // then re-indented by 4 at the while's container level.
         let cond = (stmts.get_d0(id)) as CiExprId
         let body = (stmts.get_d1(id)) as CiStmtId
         let label_sym = stmts.get_d2(id)
@@ -1298,10 +1081,6 @@ fn ci_print_stmt(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: Ci
         return indent ++ "<ci:unimpl:FOR>\n"
 
     if kind == CiStmtKind.CIS_MATCH:
-        // Arm layout in stmts.extra (from CiIR.with comment):
-        //     [value_count, value0_expr, value1_expr, ...,
-        //      body_stmt_id]
-        // Default arms have value_count == 0.
         let subject = (stmts.get_d0(id)) as CiExprId
         let arms_start = stmts.get_d1(id)
         let arm_count = stmts.get_d2(id)
@@ -1410,8 +1189,6 @@ fn ci_print_stmt(stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: Ci
     ci_print_note_unknown(f"statement kind {kind as i32}")
     indent ++ "<ci:stmt:unknown>\n"
 
-// ── CiDecl printing ──────────────────────────────────────────
-
 fn ci_print_decl(decls: CiDeclPool, stmts: CiStmtPool, exprs: CiExprPool, types: CiTypePool, id: CiDeclId) -> str:
     if (id as i32) == 0:
         return "<ci:decl:0>\n"
@@ -1467,14 +1244,6 @@ fn ci_print_decl(decls: CiDeclPool, stmts: CiStmtPool, exprs: CiExprPool, types:
 
     "<ci:decl:unknown>\n"
 
-// ── Roundtrip harness ────────────────────────────────────────
-//
-// Hand-constructs known IR, calls ci_print_*, and asserts the
-// output matches a golden string. Invoked by `with migrate
-// --ir-roundtrip` for the cli-selfhost-ir-roundtrip test. Grows as
-// Phase-B lowering lands new kinds — each new kind picks up a
-// case here that exercises its printer arm in isolation.
-
 fn ci_expect_eq(label: &str, actual: &str, expected: &str) -> i32:
     if actual == expected:
         return 0
@@ -1517,9 +1286,6 @@ fn ci_roundtrip_exprs:
     let add = exprs.binary(CiBinOp.CIBO_ADD, a, b, i32_ty)
     let neg = exprs.unary(CiUnaryOp.CIUO_NEG, lit, i32_ty)
     let cast_u8 = exprs.cast(u8_ty, a)
-    // CIE_FLOAT_LIT, CIE_CHAR_LIT, CIE_STRING_LIT all use string-table
-    // indirect storage; the lowering pass owns formatting and the
-    // printer is verbatim.
     let float_idx = exprs.add_string("3.14")
     let float_lit = exprs.add(CiExprKind.CIE_FLOAT_LIT, float_idx, 0, 0, f32_ty)
     let char_idx = exprs.add_string("65")
@@ -1541,8 +1307,6 @@ fn ci_roundtrip_exprs:
     fails = fails + ci_expect_eq("expr_float_lit", ci_print_expr(exprs, types, float_lit, 0, 0), "3.14")
     fails = fails + ci_expect_eq("expr_char_lit", ci_print_expr(exprs, types, char_lit, 0, 0), "65")
     fails = fails + ci_expect_eq("expr_string_lit", ci_print_expr(exprs, types, str_lit, 0, 0), "\"hello\"")
-    // A kind the printer cannot render is recorded for the caller to refuse
-    // loudly; the placeholder alone once reached a generated corpus.
     let _fresh = ci_print_take_unknowns()
     let bogus = exprs.add(9999, 0, 0, 0, i32_ty)
     fails = fails + ci_expect_eq("expr_unknown_placeholder", ci_print_expr(exprs, types, bogus, 0, 0), "<ci:expr:unknown>")
@@ -1550,9 +1314,6 @@ fn ci_roundtrip_exprs:
     let recorded_text = if recorded.len() == 1: recorded[0] else: f"{recorded.len()} records"
     fails = fails + ci_expect_eq("expr_unknown_recorded", recorded_text, "expression kind 9999")
     fails = fails + ci_expect_eq("expr_unknown_taken", f"{ci_print_take_unknowns().len()}", "0")
-    // #3371: a type With has none for is recorded when its text is asked
-    // for, so the function that holds a value of it is refused; a caller
-    // that prints no type for it (an initializer list) records nothing.
     let wide_ty = types.ty_named(types.add_string("__UNSUPPORTED:long double is wider than a double on this target"))
     let wide_cast = exprs.cast(wide_ty, a)
     let _wide_text = ci_print_expr(exprs, types, wide_cast, 0, 0)
@@ -1565,8 +1326,6 @@ fn ci_roundtrip_exprs:
     fails
 
 fn ci_roundtrip_fn_decl -> i32:
-    // Construct:  fn foo() -> i32:
-    //                 return 42
     let types = CiTypePool.new()
     let exprs = CiExprPool.new()
     let stmts = CiStmtPool.new()
@@ -1580,9 +1339,6 @@ fn ci_roundtrip_fn_decl -> i32:
     let name_idx = decls.add_string("foo")
     let fn_d = decls.fn_decl(name_idx, i32_ty, body, 0)
     let actual = ci_print_decl(decls, stmts, exprs, types, fn_d)
-    // CIS_BLOCK now appends a bare `\n` separator after each
-    // child to match the legacy compound_stmt's blank-line
-    // convention.
     let expected = "fn foo() -> i32 {\n    return 42\n\n}\n"
     ci_expect_eq("fn_decl_return_literal", actual, expected)
 
@@ -1599,9 +1355,6 @@ fn ci_ir_roundtrip_test -> i32:
 
 const _ci_print_eof_guard = 0
 
-// D119: the bare text of an array initializer item that is a decimal integer
-// literal C converted to the element type, when the element type holds it
-// on every target; "" otherwise (the item keeps its cast).
 fn ci_print_array_item_literal(exprs: CiExprPool, types: CiTypePool, item: CiExprId, elem_text: &str) -> str:
     if elem_text.len() == 0 or exprs.kind(item) != CiExprKind.CIE_CAST:
         return ""
@@ -1620,9 +1373,6 @@ fn ci_print_array_item_literal(exprs: CiExprPool, types: CiTypePool, item: CiExp
     let fits = text.len() < max.len() or (text.len() == max.len() and text <= max)
     if fits: with_str_clone_ref(text) else: ""
 
-// The largest value an integer type holds on every target, as decimal text;
-// "" for anything else. The target-width types (c_long, c_ulong, usize,
-// isize) answer their 32-bit range.
 fn ci_print_int_type_max(ty: &str) -> str:
     if ty == "u8" or ty == "c_uchar": "255"
     else if ty == "i8" or ty == "c_schar" or ty == "c_char": "127"
@@ -1634,8 +1384,6 @@ fn ci_print_int_type_max(ty: &str) -> str:
     else if ty == "i64" or ty == "c_longlong": "9223372036854775807"
     else: ""
 
-// `[u8; 16]` → 16 (0 when the text is not an array with a literal positive
-// count).
 fn ci_print_array_len_from_text(ty: &str) -> isize:
     let count = ci_array_text_count(ty)
     if count.len() == 0:
@@ -1647,5 +1395,4 @@ fn ci_print_array_len_from_text(ty: &str) -> isize:
         n = n * 10 + (count[i] - '0') as i32
     n
 
-// `[u8; 16]` → `u8` ("" when the text is not an array).
 fn ci_print_array_elem_from_text(ty: &str): ci_array_text_elem(ty)

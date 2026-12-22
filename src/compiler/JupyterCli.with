@@ -1,9 +1,3 @@
-// compiler/JupyterCli.with — Production Python-free Jupyter kernel CLI
-// (OPS-001, OPS-002, OPS-003, GATE-F-1, GATE-F-4):
-//   with kernel -f CONNECTION_FILE [--limit NAME=VALUE]...
-//   with kernel install [--check] [--prefix DIR | --sys-prefix]
-//   with kernel status
-
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
@@ -33,7 +27,6 @@ fn jup_cli_user_jupyter_dir() -> str:
     let home = runtime_getenv("HOME")
     if home.len() == 0:
         return runtime_temp_dir().replace("\\", "/") ++ "/jupyter"
-    // macOS uses ~/Library/Jupyter; Linux uses $XDG_DATA_HOME/jupyter or ~/.local/share/jupyter
     if os == "Macos":
         return home ++ "/Library/Jupyter"
     let xdg = runtime_getenv("XDG_DATA_HOME")
@@ -78,9 +71,6 @@ fn jup_cli_kernel_json(self_exe: &str) -> str:
     "  }\n" ++
     "}\n"
 
-// Seed-bound until the pinned compiler carries D284. Its JsonDocument
-// parser panics on invalid data. Only that bootstrap generation needs
-// the checked string-array reader. The tree imports the typed codec.
 fn jup_cli_argv[T](read: fn(str) -> T, text: &str) -> List[str]:
     comptime if T.name() == "JsonDocument":
         let result = List[str].new()
@@ -199,8 +189,6 @@ fn jup_cli_cmd_install(args: &List[str]) -> i32:
     print("installed With Jupyter kernelspec at " ++ kdir)
     0
 
-// LLJIT construction alone does not prove executable memory, unwind
-// registration, cleanup or cross-submission dispatch on this target.
 fn jup_cli_probe_session(mut k: JupyterKernel) -> str:
     let source = "fn status_probe(x: i64) -> i64:\n    defer: print(\"probe cleanup\")\n    if x == 0: panic(\"probe\")\n    x + 1\nstatus_probe(0)"
     let (probed, raised) = session_engine_submit(k.engine, source, false)
@@ -248,8 +236,6 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     if not ck_ok:
         print("  note: run `with kernel install` to install the With kernelspec")
 
-    // Isolate executable-memory and unwind probes so a fault returns a
-    // failed status to the invoking shell.
     let dir = runtime_temp_dir() ++ f"/with_status_{runtime_getpid()}_{rt_clock_ns()}"
     if runtime_mkdir_p(dir) != 0:
         with_eprint("cannot create kernel status directory " ++ dir)
@@ -271,7 +257,6 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
 fn jup_cli_kernel_probe() -> bool:
     let self_exe = with_self_exe()
     print(f"  kernel_probe_pid: {runtime_getpid()}")
-    // 1. Transport bind capability (loopback ephemeral port)
     let probe_fd = jzmtp_listen_loopback(0)
     if probe_fd < 0:
         with_eprint("  transport_bind: FAIL (unable to bind loopback TCP socket)")
@@ -280,7 +265,6 @@ fn jup_cli_kernel_probe() -> bool:
     let _cl = socket_close(probe_fd)
     print(f"  transport_bind: ok (loopback ephemeral port {probe_port})")
 
-    // 2. Live authenticated localhost kernel handshake probe (NEVER prints secrets, OPS-003!)
     let probe_key = f"probe-ephemeral-{runtime_getpid()}-{rt_clock_ns()}"
     let conn_json = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(probe_key) ++ "}"
     let (cok, cfg, cerr) = jupyter_parse_connection_json(conn_json, true)
@@ -339,7 +323,6 @@ fn jup_cli_kernel_probe() -> bool:
     print("  debugger_source_maps: ok")
     true
 
-// Launch and installation checks must agree on the entire command line.
 fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
     var conn_file = ""
     let limit_specs = List[str].new()
@@ -372,8 +355,6 @@ fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
 fn jup_connection_file_issue(mode: i32, windows: bool) -> str:
     if mode < 0: return "cannot inspect connection file"
     if (mode & 0o170000) != 0o100000: return "connection file must be a regular file"
-    // Windows exposes the entry kind, not ACLs, through file_mode.
-    // The read below checks the effective access of this process.
     if windows: return ""
     if (mode & 0o444) == 0: return "connection file is not readable"
     if (mode & 0o022) != 0: return "connection file is writable by others, use mode 0600"
@@ -472,12 +453,8 @@ fn jupyter_kernel_cli_main(argc: i32) -> i32:
     for r in &rest: all_args.push(with_str_clone_ref(r))
     jup_cli_cmd_serve(all_args)
 
-// ENG-007: `with notebook <file.with>` executes `// %%`-delimited cells sequentially
-// through the shared persistent SessionEngine (no prior-cell replay), supporting `%` commands.
 fn jupyter_notebook_split_cells(text: &str) -> List[str]:
     let cells = List[str].new()
-    // Only standalone comment tokens delimit cells. Slice the original
-    // source so embedded markers and leading blank lines survive intact.
     let lexer = Lexer.init(text, 0)
     let tokens = lexer.tokenize_with_comments()
     var start: isize = 0

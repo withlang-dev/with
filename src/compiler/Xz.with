@@ -1,10 +1,3 @@
-// .xz decompression in With (#1915): a `with get` source archive that is a
-// .tar.xz is unpacked by this compiler, not the host's tar. The .xz container
-// (stream header, blocks, index) around LZMA2 chunks, around LZMA, as the
-// .xz file format 1.1.0 and the LZMA specification describe them. Blocks
-// with any filter chain other than a lone LZMA2 are refused by name; each
-// block's check (CRC32, CRC64 or SHA-256) is verified.
-
 use std.crypto.sha256
 use rt.rt_core
 
@@ -27,8 +20,6 @@ fn xz_crc32(data: &str, start: i64, end: i64):
         crc = table[((crc ^ data[i] as i64) & 255) as i32] ^ (crc >> 8)
     crc ^ XZ_MASK32
 
-// CRC-64/XZ (ECMA-182, reflected). u64 arithmetic in i64: shifts are logical
-// only through the u64 view.
 fn xz_crc64(data: &List[u8]) -> u64:
     let poly: u64 = 0xC96C5795D7870F42
     let table: List[u64] = []
@@ -48,8 +39,6 @@ fn xz_u32_le(data: &str, at: i64) -> i64:
 fn xz_u64_le(data: &str, at: i64) -> u64:
     xz_u32_le(data, at) as u64 | (xz_u32_le(data, at + 4) as u64 << 32)
 
-// The LZMA decoder state: the range coder over `data`, the probability model,
-// and the output, which is also the dictionary.
 type XzLzma {
     data: str,
     at: i64,
@@ -70,7 +59,6 @@ type XzLzma {
     problem: str,
 }
 
-// Probability array layout (offsets into probs).
 const P_IS_MATCH = 0
 const P_IS_REP = 192
 const P_IS_REP_G0 = 204
@@ -83,7 +71,6 @@ const P_ALIGN = 802
 const P_LEN = 818
 const P_REP_LEN = 1332
 const P_LITERAL = 1846
-// A length coder: choice, choice2, low[16][8], mid[16][8], high[256].
 const LEN_CHOICE = 0
 const LEN_CHOICE2 = 1
 const LEN_LOW = 2
@@ -217,7 +204,6 @@ impl XzLzma:
             let b: u8 = out[out.len() - dist]
             out.push(b)
 
-    // One LZMA chunk: `unpacked` bytes out, reading the chunk's packed bytes.
     mut fn decode_chunk(unpacked: i64):
         let goal = out.len() + unpacked
         let pb_mask: i32 = (1 << pb) - 1
@@ -263,8 +249,6 @@ impl XzLzma:
             copy_match(if count < left: count else: left)
         if out.len() != goal: fail("an LZMA chunk decodes past its size")
 
-    // LZMA2 chunks from data[start..], until the end chunk. Returns the offset
-    // after it, or -1 (the reason in self.problem).
     mut fn lzma2(start: i64) -> i64:
         var byte_at_pos = start
         var have_props = false
@@ -348,15 +332,12 @@ fn xz_bytes_to_str(v: &List[u8]) -> str:
     if v.len() == 0: return ""
     with_str_from_bytes(&v[0] as *const u8, v.len())
 
-// The decompressed contents of the .xz file `data`; "" and the reason in
-// the second element on failure. Concatenated streams are read in turn.
 fn xz_decompress(data: &str) -> List[str]:
     let dec = XzLzma { data: data.to_owned(), at: 0, end: 0, range: 0, code: 0, probs: [], lc: 0, lp: 0, pb: 0, state: 0, rep0: 0, rep1: 0, rep2: 0, rep3: 0, out: [], dict_start: 0, problem: "" }
     let result: List[str] = []
     var at: i64 = 0
     var streams = 0
     while at < data.len():
-        // Stream padding between streams is zero bytes in fours.
         if streams > 0 and data[at] == 0:
             at = at + 1
             continue
@@ -423,7 +404,6 @@ fn xz_decompress(data: &str) -> List[str]:
                 result.push(f"an .xz block fails its check (type {check})")
                 return result
             at = at + check_size
-        // The index: its size is in the stream footer; skip index + footer.
         let index_start = at
         let records = xz_vli(data, at + 1)
         var q: i64 = records[1]
