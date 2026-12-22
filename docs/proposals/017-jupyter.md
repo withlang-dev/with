@@ -468,3 +468,4 @@ Each step names what proves it.
 | clang-repl | `.reference/llvm-project/clang/lib/Interpreter/` | Materializing one unit per input through ORC; the cost of rollback in a mutable compiler |
 | Julia | `.reference/julia/doc/src/manual/worldage.md`, `src/gf.c` | Replacement with direct calls and invalidation |
 | evcxr | `.reference/evcxr/` | A source rewriter and its costs; a minimal kernel |
+| Mojo | `.reference/mojo/mojo/lib/REPLSupport/`, `lib/MojoLLDB/`, `docs/compiler/overviews/MojoREPL.md` | A persistent parser context with a module per cell and earlier cells' declarations imported, as here. Statements are wrapped in a function by rewriting the text, and persistent variables are pointers in a generated struct; its own documentation lists the ownership gaps that causes. Runs inside LLDB, which gives it a debugger and a separate process for user code |
