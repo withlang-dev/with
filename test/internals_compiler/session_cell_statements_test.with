@@ -47,4 +47,15 @@ fn main:
     cell(session, comp, code, dir, 2, CELL_BAD)
     cell(session, comp, code, dir, 3, CELL_3)
     cell(session, comp, code, dir, 4, CELL_4)
+    // Close: the frame's bindings are released, so the session leaves nothing behind.
+    let (closing, report) = session.check_release()
+    assert(report.ok)
+    assert(session.emit(closing, report.first_decl, comp, dir ++ "/close.o"))
+    let entry = comp.zcu.session_entry_symbol ++ ""
+    let (unit, failure) = code.load(dir ++ "/close.o", [entry ++ ""])
+    assert(unit != 0, failure)
+    session.commit(closing, comp)
+    let address = code.address(unit, entry)
+    let release: extern "C" fn() -> Unit = unsafe *(&address as *const u64 as *const extern "C" fn() -> Unit)
+    release()
     assert(runtime_remove_tree(dir) == 0)

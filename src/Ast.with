@@ -700,12 +700,12 @@ impl AstPool:
         AstPool { state: state }
 
     fn fork() -> AstPool:
-        let forked = AstPool.new()
+        let ptr = with_alloc(sizeof[AstPoolState]()) as *mut AstPoolState
         unsafe:
-            *forked.state = *state
-            (*forked.state).holders = 1
-            (*forked.state).frozen = 0
-        forked
+            *ptr = *state
+            (*ptr).holders = 1
+            (*ptr).frozen = 0
+        AstPool { state: ptr }
 
     fn holders() -> i64:
         state.holders
