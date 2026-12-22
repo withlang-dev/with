@@ -163,6 +163,8 @@ type MirBuilder ephemeral {
     bind_scope_starts: List[isize],
     global_proxy_syms: List[i32],
     global_proxy_locals: List[i32],
+    session_frame_owner: bool,
+    session_frame_locals: List[i32],
     alias_syms: List[i32],
     alias_places: List[i32],
     alias_types: List[i32],
@@ -286,6 +288,8 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         bind_syms: [],
         global_proxy_syms: [],
         global_proxy_locals: [],
+        session_frame_owner: false,
+        session_frame_locals: [],
         bind_local_ids: [],
         bind_prev_sym_local: [],
         bind_prev_text_local: [],
@@ -3846,6 +3850,9 @@ impl MirBuilder:
             return false
         sema.sym_is_none_variant(sema_symbol_for_ast_symbol(ast.get_data0(node as NodeId)))
 
+    fn local_never_moves_out(local: i32) -> bool:
+        body.local_is_global[local] != 0 and not (session_frame_owner and session_frame_locals.contains(local))
+
     mut fn schedule_session_release():
         for sym in sema.session_live_bindings():
             let tid: i32 = sema.script_slot_types.get(sym) ?? 0
@@ -3913,6 +3920,9 @@ impl MirBuilder:
             let slot_mut: i32 = sema.script_slot_muts.get(sym) ?? 0
             let slot_local = body.new_local(slot_ty, slot_mut, sym, 1)
             body.mark_global_local(slot_local)
+            if sema.session_frame_node > 0:
+                body.mark_local_ever_moved(slot_local)
+                session_frame_locals.push(slot_local)
             bind_global_proxy(sym, slot_local)
             return slot_local
         -1
@@ -3949,7 +3959,7 @@ impl MirBuilder:
         let local = if qualified: -1 else: lookup_local(sym)
         if local >= 0:
             let place = body.new_place(local)
-            if sema.is_copy_frozen(type_id as TypeId) != 0 or body.local_is_global[local] != 0:
+            if sema.is_copy_frozen(type_id as TypeId) != 0 or local_never_moves_out(local):
                 return body.new_operand(OperandKind.OK_COPY, place)
             return body.new_operand(OperandKind.OK_MOVE, place)
         let alias_place = if qualified: -1 else: lookup_alias_place(sym)
@@ -4030,7 +4040,9 @@ impl MirBuilder:
         let gv_local = ensure_global_local(sym)
         if gv_local >= 0:
             let gv_place = body.new_place(gv_local)
-            return body.new_operand(OperandKind.OK_COPY, gv_place)
+            if sema.is_copy_frozen(local_type(gv_local) as TypeId) != 0 or local_never_moves_out(gv_local):
+                return body.new_operand(OperandKind.OK_COPY, gv_place)
+            return body.new_operand(OperandKind.OK_MOVE, gv_place)
 
         if with_getenv_str("WITH_MIR_AUDIT").len() > 0:
             let var_name = pool.resolve(sym as Symbol)
@@ -6286,7 +6298,7 @@ impl MirBuilder:
         while target != 0 and (ast.kind(target as NodeId) == NodeKind.NK_GROUPED or ast.kind(target as NodeId) == NodeKind.NK_NO_SUSPEND):
             target = ast.get_data0(target as NodeId)
         let local = mir_place_plain_local(body, place)
-        let whole_local = local >= 0 and ast.kind(target as NodeId) == NodeKind.NK_IDENT and body.local_is_global[local] == 0
+        let whole_local = local >= 0 and ast.kind(target as NodeId) == NodeKind.NK_IDENT and not local_never_moves_out(local)
         let is_copy = sema.is_copy_frozen(ty as TypeId) != 0
         if whole_local:
             if is_copy:
@@ -6493,6 +6505,8 @@ impl MirBuilder:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
         if sema.session_frame_node > 0 and sema.session_frame_live.contains(name_sym):
+            body.mark_local_ever_moved(local_id)
+            session_frame_locals.push(local_id)
             bind_local(name_sym, local_id)
             return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
@@ -12860,7 +12874,7 @@ impl MirBuilder:
             return op
         let local = lookup_local(ast.get_data0(expr as NodeId))
         let place: i32 = body.operand_d0[op]
-        if local < 0 or mir_place_plain_local(body, place) != local or copy_is_bits(local_type(local)) or body.local_is_global[local] != 0:
+        if local < 0 or mir_place_plain_local(body, place) != local or copy_is_bits(local_type(local)) or local_never_moves_out(local):
             return op
         body.new_operand(OperandKind.OK_MOVE, place)
 
@@ -17654,7 +17668,8 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
                         let param_place = builder.place_for_local(param_locals[i])
                         builder.lower_pattern(ppat, param_place)
 
-    if builder.sema.session_release and shape.pattern_node != 0 and builder.sema.fn_decl_is_main(shape.pattern_node): builder.schedule_session_release()
+    builder.session_frame_owner = shape.pattern_node != 0 and builder.sema.session_cell_main(shape.pattern_node)
+    if builder.sema.session_release and builder.session_frame_owner: builder.schedule_session_release()
 
     let ret_ty: i32 = builder.body.local_type_ids[0]
     builder.expected_type = ret_ty

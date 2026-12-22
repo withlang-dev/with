@@ -17,6 +17,7 @@ decision supersedes an earlier one, say so in both.
 
 - [D288 — A comment is `//` to the end of its line; there is no block comment; a plain comment is prose (ruled, v7.111, §29.16)](2026-12-22-D288-comments.md)
 
+- [D287 — A frame binding is moved on one check of the whole cell: a cell may declare a function again and move the binding it used (delegated under D237; applies D286)](2026-12-22-D287-a-frame-binding-moves-on-one-whole-cell-check.md)
 - [D286 — Interactive session semantics: persistent locals, rebinding, and versioned calls (ruled, v7.110, §9.1, §9.1c, §9.3a, §29.8, §29.15)](2026-12-14-D286-interactive-session-semantics.md)
 
 - [D285 — Native session unwinding, ORC materialization and four-tier bundle admission (ruled, v7.109, §10.10 and §18.5c)](2026-12-13-D285-session-unwinding.md)

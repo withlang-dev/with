@@ -5647,7 +5647,7 @@ impl Sema:
 
     mut fn inject_script_captures(helper_decl: i32) -> i32:
         if helper_decl <= 0 or ast.script_binding_count() == 0: return 0
-        let cell_main = session_frame_node > 0 and helper_decl >= session_frame_node and fn_decl_is_main(helper_decl)
+        let cell_main = session_cell_main(helper_decl)
         if not cell_main and not ast.is_script_helper(helper_decl as NodeId): return 0
         var count: i32 = 0
         for bi in 0..ast.script_binding_count():
@@ -5671,18 +5671,25 @@ impl Sema:
                     tid = ty_isize as i32
             if tid == 0: continue
             let is_mut = ast.get_data2(binding as NodeId) % 2
-            script_capture_indices.insert(scope_insert_at(sym, tid, is_mut), 1)
+            let entered = scope_insert_at(sym, tid, is_mut)
+            script_capture_indices.insert(entered, 1)
+            if session_frame_moved.contains(sym): bind_states[entered] = VarState.MOVED
             count = count + 1
         count
+
+    fn session_cell_main(decl: i32) -> bool:
+        session_frame_node > 0 and decl >= session_frame_node and fn_decl_is_main(decl)
 
     fn script_binding_is_int_literal(binding: i32) -> bool:
         var literal = ast.get_data1(binding as NodeId)
         while literal != 0 and ast.kind(literal as NodeId) == NodeKind.NK_GROUPED: literal = ast.get_data0(literal as NodeId)
         literal != 0 and ast.kind(literal as NodeId) == NodeKind.NK_INT_LIT and ast.get_data2(binding as NodeId) / 2 == 0
 
-    mut fn remove_script_captures(count: i32):
+    mut fn remove_script_captures(count: i32, frame_owner: bool):
         for _ in 0..count:
             let removed_sym = bind_names[bind_names.len() - 1]
+            if frame_owner:
+                if bind_states[bind_states.len() - 1] == VarState.MOVED: session_cell_moves.push(removed_sym) else: session_cell_revives.push(removed_sym)
             script_capture_indices.remove(scope_name_map.get(removed_sym) ?? -1)
             scope_name_map.remove(removed_sym)
             bind_names.pop()
@@ -6153,7 +6160,7 @@ impl Sema:
             implicit_binding_types.pop()
             implicit_binding_syms.pop()
         pop_scope()
-        remove_script_captures(injected_captures)
+        remove_script_captures(injected_captures, session_cell_main(node))
         in_unsafe = saved_body_unsafe
         in_defer = saved_body_defer
         unsafe_scope_used = saved_unsafe_scope_used
@@ -12644,7 +12651,9 @@ impl Sema:
                     with_eprint(
                         f"[moved-use] sym={name} tid={tid} node_kind={ast.kind(node as NodeId)}"
                     )
-                if discard_lets.contains(sym):
+                if session_frame_moved.contains(sym):
+                    emit_error_with_help("use of moved value", node, f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
+                else if discard_lets.contains(sym):
                     let name = pool_resolve(sym)
                     let line = node_line(discard_lets.get(sym) ?? 0)
                     emit_error_with_help("use of moved value", node, f"`let _ = {name}` dropped `{name}` at line {line}; remove it to keep `{name}`")
@@ -42513,6 +42522,7 @@ impl Sema:
         let sym: i32 = global_opt.unwrap()
         if type_needs_drop(tid) == 0:
             return false
+        if session_frame_live.contains(sym) and session_cell_main(current_fn_decl_node): return false
         if get_type_kind(resolve_alias(tid as TypeId)) == TypeKind.TY_STR:
             return false
         emit_error("cannot move out of global `" ++ pool_resolve(sym) ++ "`: a global always holds a value; clone it (`.clone()`) instead", node)

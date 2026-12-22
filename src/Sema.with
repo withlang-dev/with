@@ -725,6 +725,9 @@ type Sema {
     session_frame_node: i32,
     superseded_decls: HashMap[i32, i32, Minted],
     session_frame_live: HashMap[i32, i32, Minted],
+    session_frame_moved: HashMap[i32, i32, Minted],
+    session_cell_moves: List[i32],
+    session_cell_revives: List[i32],
     session_release: bool,
     script_capture_records: List[i32],
     script_capture_writes: List[(i32, i32)],
@@ -2792,6 +2795,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_frame_node: 0,
         superseded_decls: sema_new_map_i32_i32(),
         session_frame_live: sema_new_map_i32_i32(),
+        session_frame_moved: sema_new_map_i32_i32(),
+        session_cell_moves: [],
+        session_cell_revives: [],
         session_release: false,
         script_capture_records: [],
         script_capture_writes: [],
@@ -7993,7 +7999,7 @@ impl Sema:
             with_eprint(f"[state] sym=" ++ dbg_name ++ f" -> {state}")
         let opt = scope_name_map.get(sym)
         if opt.is_some():
-            if state == VarState.MOVED and script_capture_indices.contains(opt.unwrap()):
+            if state == VarState.MOVED and script_capture_indices.contains(opt.unwrap()) and not session_cell_main(current_fn_decl_node):
                 let site = if move_site_node > 0: move_site_node else: current_fn_decl_node
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
@@ -10368,6 +10374,42 @@ impl Sema:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di): continue
             if declared.contains(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)): superseded_decls.insert(di, 1)
+        session_settle_moves()
+
+    mut fn session_settle_moves():
+        let moves = []
+        for sym in &session_cell_moves: moves.push(sym)
+        let revives = []
+        for sym in &session_cell_revives: revives.push(sym)
+        session_cell_moves = []
+        session_cell_revives = []
+        for sym in &revives: session_frame_moved.remove(sym)
+        for sym in &moves:
+            session_frame_moved.insert(sym, session_frame_node)
+            let blocker = session_capture_blocker(sym)
+            if blocker == 0: continue
+            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", diagnostic_node_span(blocker))
+            diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
+            diags.emit(diag)
+
+    fn session_capture_blocker(sym: i32) -> i32:
+        let main_sym = pool_lookup_symbol("main")
+        for ri in 0..script_capture_records.len() / 4:
+            if script_capture_records[ri * 4 + 1] != sym: continue
+            let body = script_capture_records[ri * 4]
+            if body < 0 or body >= sig_names.len() or sig_names[body] == main_sym: continue
+            let use_node = script_capture_records[ri * 4 + 2]
+            var holder = -1
+            var holder_node = 0
+            for di in 0..ast.decl_count():
+                let decl = ast.get_decl(di) as i32
+                if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL or decl <= use_node: continue
+                if fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di) != sig_names[body]: continue
+                if holder < 0 or decl < holder_node:
+                    holder = di
+                    holder_node = decl
+            if holder >= 0 and not superseded_decls.contains(holder): return holder_node
+        0
 
     mut fn session_note_released():
         for sym in session_live_bindings(): session_frame_live.remove(sym)
