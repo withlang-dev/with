@@ -335,7 +335,7 @@ impl Sema:
         var line_tables: HashMap[i32, List[i32], Minted] = [:]
         var out = StringBuilder.new()
         for (node, pattern) in ceremony_sites:
-            let name = if pattern == 1: "str-clone" else if pattern == 2: "ref-at-ref-param" else if pattern == 4: "plain-bits-field-copy-annotation" else if pattern == 5: "str-view-copy-annotation" else if pattern == 6: "self-member" else if pattern == 7: "value-clone" else: "some-at-option-demand"
+            let name = if pattern == 1: "str-clone" else if pattern == 2: "ref-at-ref-param" else if pattern == 4: "plain-bits-field-copy-annotation" else if pattern == 5: "str-view-copy-annotation" else if pattern == 6: "self-member" else if pattern == 7: "value-clone" else if pattern == 8: "raw-store-of-owned" else: "some-at-option-demand"
             let file_id = ast.file(node as NodeId)
             let path = paths.get(file_id as i32) ?? &""
             let start = ast.get_start(node as NodeId)

@@ -38,6 +38,12 @@
 //                          `move` vacates it, D82, and is not counted)
 //   str-view-copy-annotation  `let s: str = <a view of str>` (D179: the
 //                          unannotated binding takes the str)
+//   raw-store-of-owned     `*p = value` through a raw pointer whose pointee
+//                          has something to drop: the store overwrites without
+//                          dropping, which initializes fresh memory and leaks
+//                          a live value, and the spelling does not say which.
+//                          Not ceremony: counted here so the sites are known
+//                          and a new one is seen
 //   self-member            `self.field` / `self.method()` where the bare name
 //                          resolves to the same receiver member (§9.5, D260)
 //

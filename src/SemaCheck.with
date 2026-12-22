@@ -19388,6 +19388,17 @@ impl Sema:
         exact_type as TypeId
 
     mut fn check_assign(node: i32) -> i32:
+        let result = check_assign_body(node)
+        var target = ast.get_data0(node as NodeId)
+        while ast.kind(target as NodeId) == NodeKind.NK_GROUPED or (ast.kind(target as NodeId) == NodeKind.NK_UNSAFE_BLOCK and ast.get_data1(target as NodeId) == UNSAFE_KIND_PREFIX): target = ast.get_data0(target as NodeId)
+        if ast.kind(target as NodeId) == NodeKind.NK_UNARY and ast.get_data0(target as NodeId) == UnaryOp.UOP_DEREF:
+            let pointer = recorded_expr_type_or_zero(ast.get_data1(target as NodeId))
+            if pointer != 0:
+                let resolved = resolve_alias(pointer as TypeId)
+                if get_type_kind(resolved) == TypeKind.TY_PTR and type_needs_drop(get_type_d0(resolved)) != 0: ceremony_sites.insert(node, 8)
+        result
+
+    mut fn check_assign_body(node: i32) -> i32:
         let target = ast.get_data0(node as NodeId)
         narrowing_assign_target = target
         narrowing_assign_value = ast.get_data1(node as NodeId)

@@ -31,11 +31,27 @@ move-arg	lib	56
 move-arg	src	211
 numbered-kind-const	lib	12
 numbered-kind-const	src	201
+raw-store-of-owned	lib	3
+raw-store-of-owned	src	12
 value-clone	src	23
+site	raw-store-of-owned	lib	lib/std/collections.with	unsafe { *vp = value }
+site	raw-store-of-owned	src	src/InternPool.with	unsafe *ptr = InternPoolState {
+site	raw-store-of-owned	src	src/Ast.with	*ptr = *state
+site	raw-store-of-owned	src	src/Ast.with	*ptr = AstPoolState {
 site	value-clone	src	src/compiler/BundleInterfaces.with	return g_bundle_init_symbols.clone()
+site	raw-store-of-owned	src	src/BorrowCfg.with	unsafe *ptr = CfgGraphState {
+site	raw-store-of-owned	src	src/ComptimeEval.with	*plan_out = out
+site	raw-store-of-owned	lib	lib/std/collections.with	unsafe { *slot = value }
 site	value-clone	src	src/compiler/ContractRender.with	let names = prefixes.clone()
 site	value-clone	src	src/Sema.with	let subst_syms = generic_subst_param_syms.clone()
 site	value-clone	src	src/Sema.with	let subst_tids = generic_subst_type_ids.clone()
+site	raw-store-of-owned	src	src/CiIR.with	unsafe *ptr = CiTypePoolState {
+site	raw-store-of-owned	src	src/CiIR.with	unsafe *ptr = CiExprPoolState {
+site	raw-store-of-owned	src	src/CiIR.with	*ptr = CiStmtPoolState {
+site	raw-store-of-owned	src	src/CiIR.with	*ptr = CiDeclPoolState {
+site	raw-store-of-owned	src	src/CImport.with	*ptr = CiScopeState {
+site	raw-store-of-owned	src	src/CImport.with	*ptr = CiGotoCfgContextState {
+site	raw-store-of-owned	src	src/CImport.with	*ptr = CiGotoSwitchCaseState {
 site	value-clone	src	src/MirCore.with	MirDropStateMap { refs: scratch.refs.clone(), own: [] }
 site	value-clone	src	src/MirCore.with	let scratch = MirDropStateMap { refs: entry.clone(), own: [] }
 site	value-clone	src	src/MirCore.with	let fill = pred_start.clone()
@@ -55,6 +71,7 @@ site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLin
 site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
 site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
 site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
+site	raw-store-of-owned	lib	lib/std/collections/stc_slot.with	unsafe { *slot = StcSlot { prefix: stc_slot_prefix(compare, hash), value: value } }
 site	i32-predicate	src	src/Ast.with	fn decode_with_binding_is_mut(encoded: i32) -> i32:
 site	i32-predicate	src	src/Parser.with	mut fn expect(expected: i32) -> i32:
 site	i32-predicate	src	src/Parser.with	mut fn parse_one_param() -> i32:
