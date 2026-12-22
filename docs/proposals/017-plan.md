@@ -10,7 +10,7 @@ The language track is complete. Product loops and enum iteration landed under D2
 
 Test foundations are complete (#3941): object-pair determinism and ratcheted compile-time vs. native evaluator agreement are in place.
 
-**Next: build the session engine and time-travel debugger together.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners.
+**Next: build the session engine.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners. Its architecture is in [017-jupyter.md](017-jupyter.md). The debugger, time-travel debugging and kernel operations follow it as separate initiatives.
 
 ## Implementation order
 
@@ -19,7 +19,10 @@ Use this priority order when choosing the next piece of work. Independent work c
 | Priority | Initiative | What ships |
 |---|---|---|
 | 1 | Test foundations (**Complete**, #3941) | Compare compile-time and native results. Verify reproducible builds of a sample of user programs. |
-| 2 | Jupyter engine and time-travel debugging | Build recording into the session engine from the first JIT compilation. Support stepping backward, inspecting earlier values and resuming from an earlier stop. |
+| 2 | Jupyter engine | Run With cells in one persistent native session through a Jupyter kernel, on a compiler kept alive for the session. |
+| 2a | Debugger | Breakpoints, stepping and variables in a running session ([017-debugger.md](017-debugger.md)). |
+| 2b | Time-travel debugging | Step backward, inspect earlier values and resume from an earlier stop ([017-time-travel.md](017-time-travel.md)). |
+| 2c | Kernel operations | Resource ceilings, metrics, endurance and several kernels under one manager ([017-kernel-operations.md](017-kernel-operations.md)). |
 | 3 | Executable cache | Share one build operation and one set of freshness rules between `with build` and `with run`. |
 | 4 | Portable project archives | Distribute, build, run and test complete projects as `.with.zip` files. |
 | 5 | REPL | Run `with repl` on the persistent session engine. |

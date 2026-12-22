@@ -199,6 +199,12 @@ A `.wnb` or `.with` program that passes **Restart and Run All** produces the sam
 
 Clearing output removes the displayed results and counts from the document. The live bindings remain available. In a notebook file, new or cleared output marks the document unsaved. Running a `.with` file changes only its interactive view.
 
+### Record tables
+
+Moved unchanged from the earlier Jupyter engine proposal.
+
+**DSP-004 — Tables.** A list of records, including structural shapes (§4.3e), can present a table using visible fields in reflection order. Shape columns follow byte-wise name order. A custom `Present` implementation takes priority. Escape HTML, retain plain text and show the first 100 rows within the output budget with a truncation notice and total count.
+
 ## Time-travel debugging
 
 **Debug Cell** in the cell menu starts recording before the first statement. Selecting a line in the gutter toggles a breakpoint. While paused, a compact strip below the header shows the branch, event, **Step Back**, **Reverse Continue**, forward stepping and **Continue**. An expandable panel shows the stack, local values, moves and drops for the selected stop.

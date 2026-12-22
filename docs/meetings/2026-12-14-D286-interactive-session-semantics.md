@@ -1,7 +1,7 @@
 # D286 — Interactive session semantics (persistent locals, rebinding, versioned calls)
 
 **Blessed by Eric, 2026-12-14.** Normative wording for the remaining interactive
-language clauses in [017-jupyter.md §2.1](../proposals/017-jupyter.md#21-specification-placement)
+language clauses in [017-jupyter.md §2.1](../proposals/017-jupyter.md#4-language-semantics)
 landed in specification v7.110:
 
 - **Persistent locals ([§29.15](../spec/029_lexical-and-binding-rules.md#2915-scripts-top-level-statements), [§9.1c](../spec/009_functions.md#91c-global-declarations)):**
