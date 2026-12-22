@@ -204,8 +204,9 @@ executable.
 `fn_abi_argument_pass`, `fn_abi_return_pass`, `fn_abi_owned_place`,
 `fn_abi_platform_aggregate_indirect`, the symbol-naming rules), with
 one-line adapters left on `Codegen`; §2 lives in `src/TypeLayout.with`.
-`docs/with-abi.sha256` records both files' sha256 (`shasum -a 256`
-format), and the `abi-hash-check` action in `build.with` (`build/abi.with`,
+`docs/with-abi.sha256` records the sha256 of each file's code (the file
+without the comments nothing reads, `with fmt --strip-comments`; a comment
+edit changes no hash, D288), and the `abi-hash-check` action in `build.with` (`build/abi.with`,
 part of `:test`) fails when a recorded hash no longer matches. To change
 the convention: edit the rule, bump `WITH_ABI_VERSION`, add a
 version-history entry, re-record the hashes. A comment-only or refactor

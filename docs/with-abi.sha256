@@ -1,2 +1,3 @@
-bbaf9a090611207f7fe2fd8facb93488aeea924cd3d0b83a4294a353a8f79ee8  src/FnAbi.with
-91b500915007d0e0a17a58ddf7d80aa56ba86b663e831b26a1ea3df672cc7188  src/TypeLayout.with
+# sha256 of each file's code: the file without the comments nothing reads (`with fmt --strip-comments`, D288)
+88e7c13a13c1a3dc315f11a53a13ee6cc0f37b4566985f10026296753f794ca8  src/FnAbi.with
+ab8bb1a9c428464111d89dc37e6534933a232321d8c74685fca8d3fa386e6beb  src/TypeLayout.with

@@ -2076,11 +2076,12 @@ fn invariance_fail(ctx: &ActionCtx, message: &str) -> i32:
     ctx.diagnostics().error("invariance-check: " ++ message)
 
 fn invariance_run_check(ctx: &ActionCtx, compiler_path: &str, repo_copy: &str, label: &str) -> i32:
-    invariance_run(ctx, compiler_path, repo_copy, label, "check src/main.with", "ok")
+    invariance_run(ctx, compiler_path, repo_copy, label, "check src/main.with", "ok", "")
 
 // Runs the compiler with `words` in the repo copy. It must succeed, and say
-// `says` when that is not empty.
-fn invariance_run(ctx: &ActionCtx, compiler_path: &str, repo_copy: &str, label: &str, words: &str, says: &str) -> i32:
+// `says` when that is not empty. `refusal`, when not empty, is what a
+// failure means.
+fn invariance_run(ctx: &ActionCtx, compiler_path: &str, repo_copy: &str, label: &str, words: &str, says: &str, refusal: &str) -> i32:
     let root = ctx.project_info().project_root()
     let stdout_path = build_project_abs(root, build_project_join(ctx.output(), label ++ ".stdout"))
     let stderr_path = build_project_abs(root, build_project_join(ctx.output(), label ++ ".stderr"))
@@ -2089,6 +2090,8 @@ fn invariance_run(ctx: &ActionCtx, compiler_path: &str, repo_copy: &str, label: 
     for word in words.split(" "): check_args |> push(build_owned_text(word))
     // A hang guard (#2371), as issue61-regression's.
     let check = ctx.process_runner().run_capture_cwd(check_args, stdout_path, stderr_path, 600000, build_project_abs(root, repo_copy))
+    if check.rc != 0 and refusal.len() > 0:
+        ctx.diagnostics().error(refusal ++ "; stdout=" ++ stdout_path ++ " stderr=" ++ stderr_path)
     if check.rc != 0:
         return invariance_fail(ctx, f"variant '{label}' changed the verdict (exit {check.rc}); the perturbed tree is left at " ++ repo_copy ++ " — stderr=" ++ stderr_path)
     if says.len() > 0 and build_trim_trailing_line_endings(check.stdout) != says:
@@ -2174,7 +2177,7 @@ fn invariance_variant_action(ctx: ActionCtx) -> i32:
         return invariance_fail(ctx, copy_err)
 
     if no_comments:
-        let stripped = invariance_run(ctx, compiler_path, repo_copy, "strip", "fmt --strip-comments --recursive -w src lib", "")
+        let stripped = invariance_run(ctx, compiler_path, repo_copy, "strip", "fmt --strip-comments --recursive -w src lib", "", "")
         if stripped != 0: return stripped
         return invariance_run_check(ctx, compiler_path, repo_copy, label)
 
@@ -2185,6 +2188,17 @@ fn invariance_variant_action(ctx: ActionCtx) -> i32:
     if fs.write_text(edit_copy, pristine ++ payload) != 0:
         return invariance_fail(ctx, "could not write variant " ++ label)
     invariance_run_check(ctx, compiler_path, repo_copy, label)
+
+// No comments in src (AGENTS.md; Eric, 2026-12-22): the compiler's source
+// says what it means in its names. `///` above a declaration, `//!` and a
+// contract's citations are read by tools and stay (§29.16); the stripper
+// finding anything else to remove fails this lane.
+fn src_no_comments_action(ctx: ActionCtx) -> i32:
+    let inputs = ctx.inputs()
+    if inputs.len() == 0 or ctx.fs().mkdir_all(ctx.output()) != 0:
+        ctx.diagnostics().error("src-no-comments: missing compiler input or output directory")
+    let compiler_path = build_project_abs(ctx.project_info().project_root(), inputs[0])
+    invariance_run(ctx, compiler_path, ".", "src-no-comments", "fmt --strip-comments --recursive --check -l src", "", "src-no-comments: src holds a comment nothing reads, and code in src is self-documenting (AGENTS.md); the files are listed in stdout, and `with fmt --strip-comments --recursive -w src` removes them")
 
 // Debug-allocator fixture lane: build tools/debug_drop.with, then run it in `check`
 // mode over test/debug_alloc/*.with. Gives the floor eyes for the over/under-drop
@@ -5302,8 +5316,16 @@ pub fn build(ctx: BuildCtx) -> Build:
     abi_hash_check = abi_hash_check.input("src/FnAbi.with")
     abi_hash_check = abi_hash_check.input("src/TypeLayout.with")
     abi_hash_check = abi_hash_check.input("docs/with-abi.sha256")
+    // Stage 1 removes the comments: the hash is of the code (D288).
+    abi_hash_check = abi_hash_check.input(bootstrap_compiler_bin("with-stage1")).arg(bootstrap_compiler_bin("with-stage1")).dep("stage1")
     abi_hash_check = abi_hash_check.write_scope("out/abi-hash-check")
     out = out.add_target(abi_hash_check)
+
+    var src_no_comments = test_lane(.Action, "src-no-comments", "").output("out/test-graph/src-no-comments")
+    src_no_comments = src_no_comments.allow_parallel()
+    src_no_comments.action = src_no_comments_action
+    src_no_comments = src_no_comments.input(bootstrap_compiler_bin("with-stage1")).dep("stage1")
+    out = out.add_target(src_no_comments)
 
     var native_compile_error_tests = test_lane(.Test, "native-compile-error-tests", "test/compile_errors/*.with")
     native_compile_error_tests = native_compile_error_tests.arg("compiler=" ++ release_compiler_bin("with"))
@@ -5816,6 +5838,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("contract-view-tests")
     tests = tests.dep("uat-tests")
     tests = tests.dep("abi-hash-check")
+    tests = tests.dep("src-no-comments")
     tests = tests.dep("cli-selfhost-smoke-tests")
     tests = tests.dep("jupyter-gates")
     tests = tests.dep("cli-selfhost-one-liner-tests")
