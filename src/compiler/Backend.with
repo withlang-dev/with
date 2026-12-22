@@ -221,6 +221,15 @@ impl Zcu:
             if symbol == name or symbol.ends_with("$" ++ name): return symbol ++ ""
         ""
 
+    mut fn session_forget():
+        session_cell = -1
+        session_bodies = [:]
+        session_symbols = [:]
+        session_new_bodies = []
+        session_new_body_indices = []
+        session_new_symbols = []
+        session_entry_symbol = ""
+
     mut fn session_commit_cell():
         session_record(session_bodies, session_new_bodies, session_new_body_indices)
         session_record(session_symbols, session_new_symbols, [])

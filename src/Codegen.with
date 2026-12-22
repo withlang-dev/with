@@ -6880,7 +6880,8 @@ impl Codegen:
             if slot_tid == 0: continue
             let slot_llvm = sema_type_to_llvm(sema.resolve_alias(slot_tid as TypeId))
             if slot_llvm == 0: continue
-            record_module_binding_global(slot_sym, slot_llvm, build_default_value(slot_llvm), 1)
+            let slot = record_module_binding_global(slot_sym, slot_llvm, build_default_value(slot_llvm), 1)
+            if sema.session_frame_node > 0: wl_set_value_name(slot, wl_get_value_name(slot) ++ f"$binding{sema.ast.script_binding_node(slot_sym)}")
 
 
         for i in 0..pool.decl_count():

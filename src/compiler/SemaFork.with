@@ -14,6 +14,8 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         script_slot_syms: s.script_slot_syms,
         session_frame_node: s.session_frame_node,
         superseded_decls: s.superseded_decls,
+        session_frame_live: s.session_frame_live,
+        session_release: s.session_release,
         script_capture_records: s.script_capture_records,
         script_capture_writes: s.script_capture_writes,
         script_nonescaping_helpers: s.script_nonescaping_helpers,

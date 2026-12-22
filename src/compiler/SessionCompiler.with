@@ -18,6 +18,7 @@ const SESSION_FIRST_FILE: i32 = 1048576
 
 type SessionCompiler {
     committed: Sema,
+    opened: Sema,
     path: str,
     cells: i32,
 }
@@ -31,7 +32,9 @@ type SessionCellReport {
 fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler, bool):
     let pool = comp.compile_entry_source_text(path, "fn main:\n    return\n")
     let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
-    (SessionCompiler { committed: comp.zcu.take_last_sema(), path: path ++ "", cells: 0 }, opened)
+    let committed = comp.zcu.take_last_sema()
+    let pristine = sema_fork(committed, committed.ast.fork())
+    (SessionCompiler { committed, opened: pristine, path: path ++ "", cells: 0 }, opened)
 
 fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPool) -> (AstPool, DiagnosticList):
     var lexer = Lexer.init(text, file)
@@ -41,7 +44,15 @@ fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPoo
     (grown, parser.take_diags())
 
 impl SessionCompiler:
-    mut fn check(text: &str) -> (Sema, SessionCellReport):
+    mut fn check(text: &str) -> (Sema, SessionCellReport): check_unit(text, false)
+
+    mut fn check_release() -> (Sema, SessionCellReport): check_unit("assert(true)\n", true)
+
+    mut fn reset(mut comp: Compilation):
+        committed = sema_fork(opened, opened.ast.fork())
+        comp.zcu.session_forget()
+
+    mut fn check_unit(text: &str, release: bool) -> (Sema, SessionCellReport):
         let first = committed.ast.decl_count()
         let frame_node = committed.ast.node_count() as i32
         let file = FileId(SESSION_FIRST_FILE + cells)
@@ -59,7 +70,7 @@ impl SessionCompiler:
         sema.source_texts.push(text ++ "")
         sema.ast.inherit_trait_impl_receivers(sema.pool)
         sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
-        sema.session_begin_cell(first, frame_node)
+        sema.session_begin_cell(first, frame_node, release)
         let reported = sema.diags.items.len()
         sema.check_appended(first)
         if not sema.diags.has_errors(): sema.session_settle_cell(first)
@@ -73,6 +84,7 @@ impl SessionCompiler:
 
     mut fn commit(checked: Sema, mut comp: Compilation):
         committed = checked
+        if committed.session_release: committed.session_note_released()
         if comp.zcu.session_cell >= 0: comp.zcu.session_commit_cell()
 
 type SessionCode {
@@ -105,3 +117,11 @@ impl SessionCode:
         (added.2, added.3)
 
     fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
+
+    mut fn reset() -> str:
+        let unloaded = orc_candidate_abort(orc, library)
+        orc = unloaded.0
+        let (reopened, fresh, refused) = orc_candidate_begin(orc, 0)
+        orc = reopened
+        library = fresh
+        if unloaded.2.len() > 0: unloaded.2 else: refused

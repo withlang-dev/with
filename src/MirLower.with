@@ -3846,6 +3846,12 @@ impl MirBuilder:
             return false
         sema.sym_is_none_variant(sema_symbol_for_ast_symbol(ast.get_data0(node as NodeId)))
 
+    mut fn schedule_session_release():
+        for sym in sema.session_live_bindings():
+            let tid: i32 = sema.script_slot_types.get(sym) ?? 0
+            if tid == 0 or copy_is_bits(tid): continue
+            schedule_drop(ensure_global_local(sym), DropKind.DK_VALUE)
+
     mut fn ensure_global_local(sym: i32) -> i32:
         let existing = lookup_local(sym)
         if existing >= 0:
@@ -17647,6 +17653,8 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
                     if ppat != 0:
                         let param_place = builder.place_for_local(param_locals[i])
                         builder.lower_pattern(ppat, param_place)
+
+    if builder.sema.session_release and shape.pattern_node != 0 and builder.sema.fn_decl_is_main(shape.pattern_node): builder.schedule_session_release()
 
     let ret_ty: i32 = builder.body.local_type_ids[0]
     builder.expected_type = ret_ty
