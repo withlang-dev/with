@@ -68,6 +68,7 @@ of it in compilation:
 | Cell after 200 earlier function definitions | compile 494 ms, materialize 1 ms |
 | `with check` of the same two-line program from scratch | 170 ms |
 | `with run` of the same program from scratch, including link | 260 ms |
+| The same kind of cell on the session compiler of §3.1 (step 1 of §6) | 110 to 125 ms: check 18 ms, compile 92 to 106 ms, load 0.3 ms |
 
 Two facts follow. The cost is a fixed floor, not growth with session size
 (at least for small functions; large type definitions were not measured).
@@ -412,7 +413,9 @@ mostly hardens the rewriter and is not merged.
 
 Each step names what proves it.
 
-1. **Carry one cell end to end on the session compiler.** The Sema half is
+1. **Carry one cell end to end on the session compiler. Done.** `src/compiler/SessionCompiler.with`, `SemaFork.with`, and the session-cell path in `Backend.with`; `test/internals_compiler/session_compiler_test.with` and `session_cell_run_test.with`. A cell's object defines only what no earlier cell defined and joins one JIT library. Not covered yet and carried into the steps below: top-level statements, imports added by a cell, engines that live in bundles, session unwind lowering for these objects, and lowering only the new range (today every body is lowered again and the unneeded ones dropped, which is most of the 92 ms). The step as planned was:
+
+   **Carry one cell end to end on the session compiler.** The Sema half is
    shown in §3.1: fork, append, check, discard or commit. This step adds the
    rest for one appended cell: import resolution for a `use`, MIR lowering
    of the new range only, code generation as one unit with earlier bodies
