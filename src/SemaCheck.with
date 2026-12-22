@@ -5646,12 +5646,14 @@ impl Sema:
         false
 
     mut fn inject_script_captures(helper_decl: i32) -> i32:
-        if helper_decl <= 0 or not ast.is_script_helper(helper_decl as NodeId) or ast.script_binding_count() == 0:
-            return 0
+        if helper_decl <= 0 or ast.script_binding_count() == 0: return 0
+        let cell_main = session_frame_node > 0 and helper_decl >= session_frame_node and fn_decl_is_main(helper_decl)
+        if not cell_main and not ast.is_script_helper(helper_decl as NodeId): return 0
         var count: i32 = 0
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
-            let binding = ast.state.script_binding_nodes[bi]
+            let binding = ast.script_binding_node(sym)
+            if cell_main and binding >= session_frame_node: continue
             if scope_name_map.contains(sym): continue
             var tid: i32 = typed_binding_types.get(binding) ?? 0
             var literal = ast.get_data1(binding as NodeId)

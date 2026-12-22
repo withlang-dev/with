@@ -1,0 +1,50 @@
+//! expect-stdout: one: total 10, names 2
+//! expect-stdout: cell 2 rejected: undefined variable
+//! expect-stdout: three: total 16, more 3
+//! expect-stdout: four: report 32, more 3, second b
+
+// docs/proposals/017-jupyter.md §3.2: a cell's top-level statements run
+// once, and its top-level bindings are the session frame's. They outlive the
+// cell, later cells read and assign them, and a function declared in any
+// cell reaches them (D286, on D184's script bindings).
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+let PATH = "session_cell_statements_test_cell.with"
+let CELL_1 = "var total = 10\nlet names = [\"a\", \"b\"]\nfn bump(by: i64): total = total + by\nprint(f\"one: total \{total}, names \{names.len()}\")\n"
+let CELL_BAD = "print(missing)\n"
+let CELL_3 = "bump(5)\ntotal = total + 1\nlet more = names.len() + 1\nprint(f\"three: total \{total}, more \{more}\")\n"
+let CELL_4 = "fn report() -> i64: total * 2\nprint(f\"four: report \{report()}, more \{more}, second \{names[1]}\")\n"
+
+fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
+    let (checked, report) = session.check(text)
+    if not report.ok:
+        print(f"cell {number} rejected: {report.diagnostics[0].message}")
+        return
+    let object = f"{dir}/cell{number}.o"
+    assert(session.emit(checked, report.first_decl, comp, object), "the cell did not compile to an object")
+    let entry = comp.zcu.session_entry_symbol ++ ""
+    assert(entry.len() > 0, "the cell has statements and no entry")
+    let (unit, problem) = code.load(object, [entry ++ ""])
+    assert(unit != 0, problem)
+    session.commit(checked, comp)
+    let address = code.address(unit, entry)
+    let run: extern "C" fn() -> Unit = unsafe *(&address as *const u64 as *const extern "C" fn() -> Unit)
+    run()
+
+fn main:
+    let dir = runtime_temp_dir() ++ f"/with-session-cell-statements-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var comp = Compilation.init()
+    comp.configure(1, false, false, true)
+    var (session, opened) = session_compiler_open(comp, PATH)
+    assert(opened)
+    var (code, problem) = session_code_open(1)
+    assert(problem.len() == 0, problem)
+    cell(session, comp, code, dir, 1, CELL_1)
+    cell(session, comp, code, dir, 2, CELL_BAD)
+    cell(session, comp, code, dir, 3, CELL_3)
+    cell(session, comp, code, dir, 4, CELL_4)
+    assert(runtime_remove_tree(dir) == 0)

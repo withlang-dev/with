@@ -6486,6 +6486,9 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
+        if sema.session_frame_node > 0 and sema.script_slot_types.contains(name_sym):
+            bind_local(name_sym, local_id)
+            return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
             schedule_drop(local_id, scheduled_drop_kind)
         else if sema.facade_pair_ops.len() > 0:
@@ -19878,7 +19881,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
         let decl = ast_pool.get_decl(di)
         if ast_pool.kind(decl) != NodeKind.NK_FN_DECL:
             continue
-        if ast_pool.fn_decl_body_is_interface(decl) or sema.unused_json_decls.contains(di):
+        if ast_pool.fn_decl_body_is_interface(decl) or sema.unused_json_decls.contains(di) or sema.superseded_decls.contains(di):
             continue
 
         let fn_sym = sema.fn_decl_semantic_symbol_at(decl as i32, ast_pool.get_data0(decl), di)

@@ -36,12 +36,14 @@ fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler,
 fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPool) -> (AstPool, DiagnosticList):
     var lexer = Lexer.init(text, file)
     var parser = Parser.init_with_pool(lexer.tokenize(), text, file, names, DiagnosticList.init(), tree)
+    parser.enable_statement_main_mode()
     let grown = parser.parse_module()
     (grown, parser.take_diags())
 
 impl SessionCompiler:
     mut fn check(text: &str) -> (Sema, SessionCellReport):
         let first = committed.ast.decl_count()
+        let frame_node = committed.ast.node_count() as i32
         let file = FileId(SESSION_FIRST_FILE + cells)
         cells += 1
         let (grown, parsed) = session_parse_cell(text, file, committed.pool, committed.ast.fork())
@@ -57,8 +59,10 @@ impl SessionCompiler:
         sema.source_texts.push(text ++ "")
         sema.ast.inherit_trait_impl_receivers(sema.pool)
         sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
+        sema.session_begin_cell(first, frame_node)
         let reported = sema.diags.items.len()
         sema.check_appended(first)
+        if not sema.diags.has_errors(): sema.session_settle_cell(first)
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])
         let ok = not sema.diags.has_errors()

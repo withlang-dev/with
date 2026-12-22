@@ -722,6 +722,8 @@ type Sema {
     script_slot_types: HashMap[i32, i32, Minted],
     script_slot_muts: HashMap[i32, i32, Minted],
     script_slot_syms: List[i32],
+    session_frame_node: i32,
+    superseded_decls: HashMap[i32, i32, Minted],
     script_capture_records: List[i32],
     script_capture_writes: List[(i32, i32)],
     script_nonescaping_helpers: HashMap[i32, i32, Minted],
@@ -2785,6 +2787,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         script_slot_types: sema_new_map_i32_i32(),
         script_slot_muts: sema_new_map_i32_i32(),
         script_slot_syms: [],
+        session_frame_node: 0,
+        superseded_decls: sema_new_map_i32_i32(),
         script_capture_records: [],
         script_capture_writes: [],
         script_nonescaping_helpers: sema_new_map_i32_i32(),
@@ -10332,6 +10336,31 @@ impl Sema:
         collect_declarations_finalize()
         validate_collected()
         check_prepared()
+
+    mut fn session_begin_cell(first: i32, frame_node: i32):
+        session_frame_node = frame_node
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) == NodeKind.NK_FN_DECL and not fn_decl_is_main(decl as i32): ast.mark_script_helper(decl)
+
+    mut fn session_settle_cell(first: i32):
+        for bi in 0..ast.script_binding_count():
+            let sym = ast.state.script_binding_syms[bi]
+            let binding = ast.state.script_binding_nodes[bi]
+            if binding < session_frame_node or script_slot_types.contains(sym): continue
+            let tid: i32 = typed_binding_types.get(binding) ?? 0
+            if tid == 0: continue
+            script_slot_types.insert(sym, tid)
+            script_slot_muts.insert(sym, ast.get_data2(binding as NodeId) % 2)
+            script_slot_syms.push(sym)
+        let declared = sema_new_map_i32_i32()
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) == NodeKind.NK_FN_DECL: declared.insert(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di), di)
+        for di in 0..first:
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di): continue
+            if declared.contains(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)): superseded_decls.insert(di, 1)
 
     mut fn check_prepared():
         let profile = sema_profile_enabled()

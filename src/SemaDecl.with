@@ -431,6 +431,7 @@ impl Sema:
 
     fn decl_is_lazy_skipped(di: i32) -> bool:
         if unused_json_decls.len() != 0 and unused_json_decls.contains(di): return true
+        if superseded_decls.len() != 0 and superseded_decls.contains(di): return true
         di >= 0 and di < decl_is_iface.len() and decl_is_iface[di] != 0 and decl_iface_demanded[di] == 0
 
     fn decl_is_interface(di: i32) -> bool:

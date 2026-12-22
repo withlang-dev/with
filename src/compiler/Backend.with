@@ -40,13 +40,13 @@ impl Zcu:
         let sema_decls = last_sema.ast.decl_count()
         let sema_symbols = last_sema.pool.symbol_count()
         verify_backend_pools(pool)
-        let (cell_plan, cell_fresh) = session_plan_cell()
         let cell_roots = session_cell_roots(pool)
+        let (cell_plan, cell_fresh) = session_plan_cell(cell_roots)
         let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
         if session_cell >= 0:
             cg.session_cell = true
             cg.unit_total = 2
-            cg.unit_index = session_cell
+            cg.unit_index = 1
             for planned in &cell_plan: cg.unit_assign_insert(planned.0, planned.1, planned.2)
         cg.source_file = with_str_clone_ref(current_source_path)
         cg.source_text = with_str_clone_ref(current_source_text)
@@ -121,7 +121,7 @@ impl Zcu:
             runtime_eprint(f"[profile] llvm.emit_object  {emit_ns / 1000000}.{(emit_ns % 1000000) / 1000} ms")
         0
 
-    mut fn session_plan_cell() -> (List[(i32, i32, i32)], List[i32]):
+    mut fn session_plan_cell(roots: &List[i32]) -> (List[(i32, i32, i32)], List[i32]):
         let plan = []
         let fresh = []
         if session_cell < 0: return (plan, fresh)
@@ -130,12 +130,12 @@ impl Zcu:
         session_planned_bodies = 0
         for sym in &last_mir_module.body_fn_syms:
             let name = last_sema.pool_resolve(sym)
-            let known = session_bodies.get(name)
-            if known.is_some():
+            if not roots.contains(sym) and session_bodies.contains(name):
                 let first_unit: i32 = 0
-                plan.push((sym, first_unit, known.unwrap()))
+                plan.push((sym, first_unit, session_bodies.get(name) ?? 0))
             else:
-                plan.push((sym, session_cell, session_next_body + session_planned_bodies))
+                let cell_unit: i32 = 1
+                plan.push((sym, cell_unit, session_next_body + session_planned_bodies))
                 fresh.push(sym)
                 session_planned_bodies += 1
         (plan, fresh)
@@ -151,9 +151,14 @@ impl Zcu:
     mut fn session_keep_new_definitions(cg: &Codegen, fresh: &List[i32], roots: &List[i32]) -> bool:
         let module = cg.llmod
         let rooted: HashMap[str, i32] = [:]
+        session_entry_symbol = ""
         for sym in roots:
             let function = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
-            if function != 0: rooted.insert(wl_get_value_name(function), 1)
+            if function == 0: continue
+            if wl_get_value_name(function) == "main":
+                session_entry_symbol = f"__with_cell_main${session_next_body}"
+                wl_set_value_name(function, session_entry_symbol)
+            rooted.insert(wl_get_value_name(function), 1)
         let links = []
         for sym in fresh:
             let function = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
@@ -174,7 +179,7 @@ impl Zcu:
             if wl_global_has_initializer(global):
                 let linkage = wl_get_linkage(global)
                 if linkage == wl_appending_linkage():
-                    if session_cell != 0: wl_delete_global(global)
+                    wl_delete_global(global)
                 else if linkage != wl_private_linkage():
                     let name = wl_get_value_name(global)
                     if session_symbols.contains(name):
@@ -206,7 +211,7 @@ impl Zcu:
                     session_new_symbols.push(name ++ "")
             global = wl_get_next_global(global)
         for (i, sym) in fresh.enumerate():
-            if links[i].len() == 0 or not defined.contains(links[i]): continue
+            if links[i].len() == 0 or not defined.contains(links[i]) or links[i] == session_entry_symbol: continue
             session_new_bodies.push(cg.sema_symbol_text(sym))
             session_new_body_indices.push(session_next_body + i as i32)
         true
@@ -223,9 +228,8 @@ impl Zcu:
         session_planned_bodies = 0
         session_new_bodies = []
         session_new_body_indices = []
-        session_planned_bodies = 0
         session_new_symbols = []
-        session_cell = 1
+        session_cell += 1
 
     mut fn compile_units_generated(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, unit_count: i32, module_object_mode: bool) -> i32:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
