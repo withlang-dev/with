@@ -3384,7 +3384,7 @@ fn conan_write_binary_contract(name: &str, version: &str, dep_dir: &str, source_
     var placed = false
     for line in drafted.split("\n"):
         if line.starts_with("use c_import("): continue
-        if not placed and line.starts_with("// Facade draft for "):
+        if not placed:
             text = text ++ imports ++ "\n"
             placed = true
         text = text ++ line.replace(", proven from the package's own source (§16.2b.15, D121).", " from its headers and the registry; the library is linked as a prebuilt binary, so nothing here is proven from its source (§31.6.3).").replace("// Every clause records its proof; a project may override any single fact.", "// Every clause records where it comes from; a project may override any single fact.") ++ "\n"

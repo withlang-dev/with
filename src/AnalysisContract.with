@@ -196,10 +196,10 @@ fn contract_drafted_word(sema: &Sema, site: &ContractSite, node: i32) -> str:
     ""
 
 // What the drafter analyzed for a contract whose lines are evidence: the
-// `// analyzed:` line at the head of its file, or "".
+// `//! analyzed:` line at the head of its file, or "".
 fn contract_site_analyzed(site: &ContractSite) -> str:
     for line in site.source.split("\n"):
-        if line.starts_with("// analyzed: "): return line.slice(13, line.len()).to_owned()
+        if line.starts_with("//! analyzed: "): return line.slice(14, line.len()).to_owned()
         if not line.starts_with("//"): break
     ""
 

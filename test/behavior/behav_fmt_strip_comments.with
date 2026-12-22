@@ -82,7 +82,7 @@ fn main:
 "#
 
 fn contract_written -> str:
-    r#"// analyzed: the header alone
+    r#"//! analyzed: the header alone
 // What this file is for.
 use c_import("typedef struct db db;\ndb* db_new(int id);\nvoid db_close(db* d);\n")
 
@@ -99,7 +99,7 @@ fn main:
 "#
 
 fn contract_stripped -> str:
-    r#"// analyzed: the header alone
+    r#"//! analyzed: the header alone
 use c_import("typedef struct db db;\ndb* db_new(int id);\nvoid db_close(db* d);\n")
 
 contract dbl:
@@ -174,14 +174,19 @@ fn main:
     p7_write(case_dir, "tree/notes.txt", "// not With source\n")
     p7_write(case_dir, "tree/.hidden/h.with", "// hidden\n")
     p7_write(case_dir, "tree/out/o.with", "// an artifact\n")
-    let listed = p7_run(case_dir, "strip_tree_list", "fmt\0--strip-comments\0-l\0tree\0")
+    let shallow = p7_run(case_dir, "strip_tree_shallow", "fmt\0--strip-comments\0-l\0tree\0")
+    p7_assert_success(shallow, "-l on a directory without --recursive")
+    assert_eq_str(shallow.stdout, "tree/a.with\n", "without --recursive, only the directory's own files")
+    let listed = p7_run(case_dir, "strip_tree_list", "fmt\0--strip-comments\0--recursive\0-l\0tree\0")
     p7_assert_success(listed, "list a directory")
     assert_eq_str(listed.stdout, "tree/a.with\ntree/sub/deep/b.with\n", "the files that would change, in order")
     assert_eq_str(read_back(case_dir, "tree/a.with"), "// a\nfn a: 1 // one\n", "-l alone writes nothing")
-    let unchecked = p7_run(case_dir, "strip_tree_check", "fmt\0--strip-comments\0--check\0tree\0")
+    let unchecked = p7_run(case_dir, "strip_tree_check", "fmt\0--strip-comments\0--recursive\0--check\0tree\0")
     assert(unchecked.rc == 1)
     p7_assert_failure_contains(p7_run(case_dir, "strip_tree_stdout", "fmt\0--strip-comments\0tree\0"), "-w", "a directory to stdout")
-    p7_assert_success(p7_run(case_dir, "strip_tree", "fmt\0--strip-comments\0-w\0tree\0"), "strip a directory")
+    let done = p7_run(case_dir, "strip_tree", "fmt\0--strip-comments\0--recursive\0-w\0tree\0")
+    p7_assert_success(done, "strip a directory")
+    assert(done.stderr.contains("removed 3 comments and 2 lines in 2 of 3 files; 0 comments something reads stay"))
     assert_eq_str(read_back(case_dir, "tree/a.with"), "fn a: 1\n", "a file at the top of the directory")
     assert_eq_str(read_back(case_dir, "tree/sub/deep/b.with"), "fn b: 2\n", "a nested file")
     assert_eq_str(read_back(case_dir, "tree/sub/clean.with"), "fn c: 3\n", "a file with no comment")

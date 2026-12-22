@@ -839,7 +839,7 @@ fn ci_omitted_manifest_comments() -> str:
     let count = g_cimport_omitted_symbol_names.len()
     for i in 0..count:
         // Format: |name|location|category|reason
-        out.push_str("// @with-cimport-omitted|")
+        out.push_str("//! @with-cimport-omitted|")
         out.push_str(g_cimport_omitted_symbol_names[i])
         out.push_str("|")
         out.push_str(g_cimport_omitted_symbol_locations[i])
@@ -850,7 +850,7 @@ fn ci_omitted_manifest_comments() -> str:
         out.push_str("\n")
     out.to_str()
 
-// #1831: one `// @with-cimport-unprototyped|name` line per declaration
+// #1831: one `//! @with-cimport-unprototyped|name` line per declaration
 // without a prototype. The generated text states the fact, the Frontend
 // sets it on the parsed NK_EXTERN_FN (flag bit 1), and Sema reads it there:
 // no source a person writes can spell it.
@@ -858,13 +858,13 @@ fn ci_unprototyped_manifest_comments():
     let out = StringBuilder.new()
     for name in g_cimport_unprototyped_names.split("|"):
         if name.len() > 0:
-            out.push_str("// @with-cimport-unprototyped|" ++ name ++ "\n")
+            out.push_str("//! @with-cimport-unprototyped|" ++ name ++ "\n")
     out.to_str()
 
 // `|name|` for each unprototyped-declaration manifest line of c_import's
 // generated `text` (fresh or cached).
 fn c_import_unprototyped_names(text: &str):
-    let prefix = "// @with-cimport-unprototyped|"
+    let prefix = "//! @with-cimport-unprototyped|"
     var out = ""
     for line in text.split("\n"):
         if line.starts_with(prefix):

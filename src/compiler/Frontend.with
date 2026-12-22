@@ -1118,7 +1118,7 @@ fn c_import_fs_cache_store(cache_key: &str, value: &str, warnings: &str):
 // name and a call reaches nothing.
 fn c_import_declared_and_omitted(synthetic: &str) -> List[str]:
     let out = []
-    let prefix = "// @with-cimport-omitted|"
+    let prefix = "//! @with-cimport-omitted|"
     if not synthetic.contains(prefix): return out
     let omitted = []
     let omitted_seen: HashMap[str, bool] = [:]
@@ -1156,7 +1156,7 @@ impl Zcu:
             None => "untranslated C construct"
 
     mut fn c_import_record_omissions_frontend(synthetic: &str):
-        let prefix = "// @with-cimport-omitted|"
+        let prefix = "//! @with-cimport-omitted|"
         var pos = 0
         let total = synthetic.len()
         while pos <= total:
@@ -1313,7 +1313,7 @@ impl Zcu:
     // strict: every omission recorded in `synthetic` that is not acknowledged via
     // allow_untranslated becomes a non-zero import failure.
     mut fn c_import_emit_strict_omissions_frontend(pool: &AstPool, decl: i32, synthetic: &str):
-        let prefix = "// @with-cimport-omitted|"
+        let prefix = "//! @with-cimport-omitted|"
         var pos = 0
         let total = synthetic.len()
         while pos <= total:

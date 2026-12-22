@@ -4,8 +4,7 @@
 // no other byte. The lexer says what a comment is, so a `//` in a string, an
 // f-string, a raw string, a multi-line string or a char literal stays. The
 // comments something reads stay: `//!` directives, `///` documentation,
-// `// %%` cell boundaries, `// fmt:` formatter directives, `// analyzed:`,
-// the migrator's `// Bail:` and `[MIGRATOR_UNTRANSLATED]` marks, and every
+// `// %%` cell boundaries, `// fmt:` formatter directives, and every
 // comment in a `contract` or `convention` declaration and in a facts file,
 // where a comment is a clause's citation (§31.3, §31.9).
 use Fmt
@@ -99,7 +98,7 @@ fn main:
 "#
 
 fn contract_written -> str:
-    r#"// analyzed: the header alone
+    r#"//! analyzed: the header alone
 // What this file is for.
 use c_import("typedef struct db db;\ndb* db_new(int id);\nvoid db_close(db* d);\n")
 
@@ -116,7 +115,7 @@ fn main:
 "#
 
 fn contract_stripped -> str:
-    r#"// analyzed: the header alone
+    r#"//! analyzed: the header alone
 use c_import("typedef struct db db;\ndb* db_new(int id);\nvoid db_close(db* d);\n")
 
 contract dbl:
@@ -152,6 +151,11 @@ fn main:
     assert_eq_str(code_of(formatted), code_of(format_source(program_written())), "the stripped program formats to the same code")
     assert_eq_str(stripped(formatted, "the formatted program"), formatted, "a formatted stripped program has nothing left to remove")
 
+    // The count: the comments that went, the ones that stayed, and the lines
+    // that went with them.
+    let counted = fmt_strip_counted(program_written()).unwrap()
+    assert(counted.removed == 11 and counted.kept == 4 and counted.lines == 7)
+
     // Each place a comment stands.
     assert_strips_to("// only a comment", "", "a file that is one comment")
     assert_strips_to("fn f: 1 // after code", "fn f: 1", "a trailing comment on a last line with no newline")
@@ -164,8 +168,17 @@ fn main:
     assert_strips_to("let c = c\"// a C string\" // gone\n", "let c = c\"// a C string\"\n", "a C string literal")
 
     // What something reads stays where it stands.
-    for kept in ["/// documentation\nfn f: 1\n", "fn f: 1 /// documentation after code\n", directive("skip-on: windows") ++ "fn f: 1\n", "// %%\nlet a = 1\n// %% second\na\n", "// fmt:off\nlet t = [1,  2]\n// fmt:on\n", "// analyzed: lib.h\nfn f: 1\n", "fn f: 1\n// Bail: goto into a loop\n", "fn f: 1 // [MIGRATOR_UNTRANSLATED] setjmp\n"]:
+    for kept in ["/// documentation\n\n/// in two blocks\nfn f: 1\n", directive("skip-on: windows") ++ "fn f: 1\n", "// %%\nlet a = 1\n// %% second\na\n", "// fmt:off\nlet t = [1,  2]\n// fmt:on\n"]:
         assert_strips_to(kept, kept, "a comment something reads")
+
+    // Documentation is the `///` lines above a declaration. After code
+    // nothing reads a `///`, so it is prose.
+    assert_strips_to("fn f: 1 /// after code\n", "fn f: 1\n", "a `///` after code")
+    let method = "type T { n: i32 }\nimpl T:\n    /// Documentation, indented.\n    fn get() -> i32: n /// after code\n"
+    assert_strips_to(method, "type T { n: i32 }\nimpl T:\n    /// Documentation, indented.\n    fn get() -> i32: n\n", "a `///` stays where only spaces stand before it on its line")
+
+    // A plain comment is prose whatever it says: no tool may read one.
+    assert_strips_to("// analyzed: lib.h\nfn f: 1 // [MIGRATOR_UNTRANSLATED] setjmp\n// Bail: goto into a loop\n", "fn f: 1\n", "a plain comment that reads like a mark")
 
     // A file with no comment is the same bytes: no final newline added, no
     // blank line collapsed, no trailing space trimmed.
@@ -194,36 +207,39 @@ fn main:
     write(tree ++ "/notes.txt", "// not With source\n")
     write(tree ++ "/.hidden/h.with", "// hidden\n")
     write(tree ++ "/out/o.with", "// an artifact\n")
-    let sources = fmt_sources(tree)
+    let top = fmt_sources(tree, false)
+    assert(top.len() == 1)
+    assert_eq_str(top[0], tree ++ "/a.with", "without recursive, only the directory's own sources")
+    let sources = fmt_sources(tree, true)
     assert(sources.len() == 3)
     assert_eq_str(sources[0], tree ++ "/a.with", "the first source")
     assert_eq_str(sources[1], tree ++ "/sub/clean.with", "the second source")
     assert_eq_str(sources[2], tree ++ "/sub/deep/b.with", "the third source")
-    assert_eq_str(fmt_sources(tree ++ "/.hidden/h.with")[0], tree ++ "/.hidden/h.with", "a file named outright is itself")
+    assert_eq_str(fmt_sources(tree ++ "/.hidden/h.with", false)[0], tree ++ "/.hidden/h.with", "a file named outright is itself")
 
     // `--check` and `-l` write nothing and say whether a file would change.
     let paths = [tree]
-    assert(fmt_strip_run(paths, false, false, true) == 1)
+    assert(fmt_strip_run(paths, true, false, false, true) == 1)
     assert_eq_str(read_file(tree ++ "/a.with").unwrap(), "// a\nfn a: 1 // one\n", "--check writes nothing")
     // A directory has no single output to print.
-    assert(fmt_strip_run(paths, false, false, false) == 1)
+    assert(fmt_strip_run(paths, true, false, false, false) == 1)
     // `-w` rewrites in place, and then nothing is left to change.
-    assert(fmt_strip_run(paths, true, false, false) == 0)
+    assert(fmt_strip_run(paths, true, true, false, false) == 0)
     assert_eq_str(read_file(tree ++ "/a.with").unwrap(), "fn a: 1\n", "a file at the top of the directory")
     assert_eq_str(read_file(tree ++ "/sub/deep/b.with").unwrap(), "fn b: 2\n", "a nested file")
     assert_eq_str(read_file(tree ++ "/sub/clean.with").unwrap(), "fn c: 3\n", "a file with no comment")
     assert_eq_str(read_file(tree ++ "/notes.txt").unwrap(), "// not With source\n", "a file that is not With source")
     assert_eq_str(read_file(tree ++ "/.hidden/h.with").unwrap(), "// hidden\n", "a hidden directory is not entered")
     assert_eq_str(read_file(tree ++ "/out/o.with").unwrap(), "// an artifact\n", "out/ is not entered")
-    assert(fmt_strip_run(paths, false, false, true) == 0)
+    assert(fmt_strip_run(paths, true, false, false, true) == 0)
 
     // A refused file fails the run and is left as written; the files beside
     // it are still done.
     let broken = "// gone?\ncontract dbl:\n    resource 5 wraps *mut db    // db.h\n"
     write(tree ++ "/broken.with", broken)
     write(tree ++ "/z.with", "fn z: 26 // last\n")
-    assert(fmt_strip_run(paths, true, false, false) == 1)
+    assert(fmt_strip_run(paths, true, true, false, false) == 1)
     assert_eq_str(read_file(tree ++ "/broken.with").unwrap(), broken, "a refused file is not written")
     assert_eq_str(read_file(tree ++ "/z.with").unwrap(), "fn z: 26\n", "the file after a refused one")
-    assert(fmt_strip_run(["out/tmp/fmt_strip_comments_test/missing.with"], true, false, false) == 1)
+    assert(fmt_strip_run(["out/tmp/fmt_strip_comments_test/missing.with"], false, true, false, false) == 1)
     print("ok")

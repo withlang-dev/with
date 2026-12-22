@@ -519,3 +519,9 @@ print(count)            // 1
 **One-way script guarantee.** For a With script that passes Restart and Run All, ordinary `with run` on the same program with the same project, inputs, and environment produces the same explicit output and effects. Automatic presentation of a final expression belongs to the interactive client and must preserve the script's observable effects, including evaluation count, writes, and resource lifetimes. The converse is false: a script may hold a view across a marker while an interactive submission ends views at the submission boundary. Both contexts support top-level `.await`.
 
 *Status (D286): normative (v7.110); interactive session engine implementation open (#3994, #3995).*
+
+### 29.16 Comments
+
+A comment begins with `//` and ends at the end of its line. There is no block comment. `//` inside a string, character or regular-expression literal does not begin a comment. A comment that begins `///` is documentation: the `///` lines above a declaration, with only blank lines among them and between them and it, are together that declaration's documentation. A comment that begins `//!` is a directive read by a tool. Three other comments have a role: a comment in a `contract` or `convention` declaration is a citation (§31.3), `// %%` begins a notebook cell, and `// fmt:` directs the formatter. Every other comment is prose: no tool reads it, and removing it does not change the program.
+
+*Status (D288): normative (v7.111); implemented. `with fmt --strip-comments` removes the comments that are prose.*

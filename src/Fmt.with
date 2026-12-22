@@ -829,17 +829,16 @@ fn needs_space_before(cur: i32, prev: i32) -> bool:
 // The comments something reads, by how they begin. Each stays wherever it
 // stands:
 //   `//!`            a directive: `with test`'s expectations, the build's lanes
-//   `///`            documentation: `with doc`, the language server's hover
+//   `///`            documentation: `with doc`, the language server's hover.
+//                    Only on a line of its own: after code nothing reads it
 //   `// %%`          a cell boundary: `with notebook`
 //   `// fmt:`        the formatter's own `fmt:skip`, `fmt:off` and `fmt:on`
-//   `// analyzed: `  what a drafted contract was proven from: `with contract report`
-//   `// Bail:`       what a migration gave up on, as is a comment that holds
-//                    `[MIGRATOR_UNTRANSLATED]`: the corpus build refuses both
+// Any other `//` comment is prose: no tool may read one, and each goes.
 // A citation stays by where it stands: fmt_is_facts_file, fmt_citation_spans.
 fn fmt_comment_is_read(text: &str) -> bool:
-    for begins in ["//!", "///", "// %%", "// fmt:", "// analyzed: ", "// Bail:"]:
+    for begins in ["//!", "///", "// %%", "// fmt:"]:
         if text.starts_with(begins): return true
-    text.contains("[MIGRATOR_UNTRANSLATED]")
+    false
 
 // A facts file opens `facts NAME`. Every comment in it is the citation its
 // line is refused without (§31.9 rule 2).
@@ -888,7 +887,9 @@ fn fmt_citation_spans(source: &str, tokens: &TokenList) -> Result[List[FmtSpan],
 
 // Whether the comment token on the line starting at `line_start` stays.
 fn fmt_comment_stays(source: &str, tokens: &TokenList, comment: i32, line_start: isize, cited: &List[FmtSpan]) -> bool:
-    if fmt_comment_is_read(token_span(source, tokens, comment, comment)): return true
+    let text = token_span(source, tokens, comment, comment)
+    let after_code = comment > 0 and tokens.get_tag(comment - 1) != TokenKind.TK_NEWLINE
+    if fmt_comment_is_read(text) and not (after_code and text.starts_with("///")): return true
     let at = tokens.get_start(comment)
     for span in cited:
         if span.start <= at and line_start <= span.end: return true
@@ -921,9 +922,21 @@ fn fmt_same_code(before: &str, after: &str) -> bool:
 
 /// `source` without the comments nothing reads, or why it was left alone.
 fn fmt_strip_comments(source: &str) -> Result[str, str]:
+    let stripped = fmt_strip_counted(source)?
+    Ok(stripped.text)
+
+/// What removing a source's comments came to: the text left, and how many
+/// comments went, how many stayed, and how many lines went with them.
+type FmtStripped { text: str, removed: isize, kept: isize, lines: isize }
+
+fn fmt_strip_counted(source: &str) -> Result[FmtStripped, str]:
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize_with_comments()
-    if fmt_is_facts_file(source, tokens): return Ok(source.to_owned())
+    var comments = 0
+    for tag in tokens.tags:
+        if tag == TokenKind.TK_COMMENT: comments += 1
+    if fmt_is_facts_file(source, tokens): return Ok(FmtStripped { text: source.to_owned(), removed: 0, kept: comments, lines: 0 })
+    var gone = 0
     let cited = fmt_citation_spans(source, tokens)?
     let out = StringBuilder.new()
     var wrote = false
@@ -941,6 +954,7 @@ fn fmt_strip_comments(source: &str) -> Result[str, str]:
         let last = line.end_tok - 1
         let goes = line.end_tok > line.start_tok and tokens.get_tag(last) == TokenKind.TK_COMMENT and not fmt_comment_stays(source, tokens, last, line.byte_start, cited)
         let alone = goes and (last == 0 or tokens.get_tag(last - 1) == TokenKind.TK_NEWLINE)
+        if goes: gone += 1
         if alone or line.text.trim().len() == 0:
             if run_start < 0:
                 run_start = line.byte_start
@@ -970,13 +984,15 @@ fn fmt_strip_comments(source: &str) -> Result[str, str]:
     if run_start >= 0 and not removed: out.push_str(source.slice(run_start, source.len()))
     let text = out.to_str()
     if not fmt_same_code(source, text): return Err("removing its comments would change its tokens: a bug in `with fmt --strip-comments`")
-    Ok(text)
+    let lines = source.split("\n").len() - text.split("\n").len()
+    Ok(FmtStripped { text, removed: gone, kept: comments - gone, lines })
 
 /// The With sources `path` names: itself when it is a file, whatever it is
-/// called, or every source file beneath a directory, in path order. A
+/// called, or the source files in a directory, in path order: the ones in
+/// the directory itself, and with `recursive` every one beneath it. A
 /// directory whose name begins with `.` (`.git`, `.with`) and `out`, the
 /// build's artifacts, are not entered.
-fn fmt_sources(path: &str) -> List[str]:
+fn fmt_sources(path: &str, recursive: bool) -> List[str]:
     let files = []
     if with_fs_is_dir(path) == 0:
         files.push(path.to_owned())
@@ -986,7 +1002,7 @@ fn fmt_sources(path: &str) -> List[str]:
         let inside = entry.slice(path.len(), entry.len()).replace("\\", "/").split("/")
         var entered = true
         for (depth, name) in inside.enumerate():
-            if depth + 1 < inside.len() and (name.starts_with(".") or name == "out"): entered = false
+            if depth + 1 < inside.len() and (name.starts_with(".") or name == "out" or (name.len() > 0 and not recursive)): entered = false
         if entered: files.push(entry.to_owned())
     files.sort()
     files
@@ -995,30 +1011,42 @@ fn fmt_sources(path: &str) -> List[str]:
 /// is printed unless `write` (rewrite it in place), `list` (name it when it
 /// would change) or `check` says otherwise. 1 when a file could not be
 /// done, or when `check` found one that would change.
-fn fmt_strip_run(paths: &List[str], write: bool, list: bool, check: bool) -> i32:
+fn fmt_strip_run(paths: &List[str], recursive: bool, write: bool, list: bool, check: bool) -> i32:
     var failed = false
-    var changed = false
+    var changed = 0
+    var files = 0
+    var removed = 0
+    var kept = 0
+    var lines = 0
     for path in paths:
         if with_fs_is_dir(path) != 0 and not (write or list or check):
             eprint(f"error: {path} is a directory: -w rewrites its files, -l or --check says which would change")
             failed = true
             continue
-        for file in fmt_sources(path):
+        for file in fmt_sources(path, recursive):
             if with_fs_file_exists(file) == 0:
                 eprint(f"error: cannot read {file}")
                 failed = true
                 continue
             let source = with_fs_read_file(file)
-            match fmt_strip_comments(source):
+            files += 1
+            match fmt_strip_counted(source):
                 Err(why) =>
                     eprint(f"error: {file}: {why}; left as written")
                     failed = true
-                Ok(text) =>
-                    if text != source:
-                        changed = true
+                Ok(stripped) =>
+                    removed += stripped.removed
+                    kept += stripped.kept
+                    lines += stripped.lines
+                    if stripped.text != source:
+                        changed += 1
                         if list: print(file)
-                        if write and with_fs_write_file(file, text) != 0:
+                        if write and with_fs_write_file(file, stripped.text) != 0:
                             eprint(f"error: could not write {file}")
                             failed = true
-                    if not (write or list or check): with_write(text)
-    (failed or (check and changed)) as i32
+                    if not (write or list or check): with_write(stripped.text)
+    // The count goes to stderr: stdout is the stripped file, or `-l`'s list.
+    if write or list or check:
+        let did = if write: "removed" else: "would remove"
+        eprint(f"{did} {removed} comments and {lines} lines in {changed} of {files} files; {kept} comments something reads stay")
+    (failed or (check and changed > 0)) as i32

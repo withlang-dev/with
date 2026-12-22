@@ -1182,7 +1182,9 @@ impl LspState:
 
 // ── Hover ────────────────────────────────────────────────────
 
-// Extract /// doc comment lines above a declaration at the given byte offset.
+// A declaration's documentation (§29.16): the `///` lines above the
+// declaration that starts at `decl_start`, with only blank lines among them
+// and between them and it. `with doc` and the hover both read it here.
 fn lsp_extract_doc_comment(text: &str, decl_start: i32):
     // Walk backward from decl_start to find preceding /// comment lines.
     var pos = decl_start - 1

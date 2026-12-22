@@ -2027,16 +2027,18 @@ fn issue61_regression_action(ctx: ActionCtx) -> i32:
     // local: a fixed-indent splice rots when the surrounding code nests
     // deeper (the 4-space injection dedented out of the enclosing block and
     // the canary spent months red on a parse error instead of its real job).
-    let marker_comment = "// Check all arguments (with expected-type propagation for Atomic ordering params)"
-    let marker_at = sema_text.find(marker_comment)
+    // The marker is a statement, never a comment: a comment means nothing to
+    // the build, and `with fmt --strip-comments` may remove any of them.
+    let marker_stmt = "let mc_order_type = resolve_atomic_order_type(obj_type as i32)"
+    let marker_at = sema_text.find(marker_stmt)
     if marker_at < 0:
         return issue61_fail(ctx, "missing insertion point in " ++ sema_path)
     var indent_start = marker_at
     while indent_start > 0 and sema_text[(indent_start - 1)] != 10:
         indent_start = indent_start - 1
     let indent = sema_text.slice(indent_start as i64, marker_at as i64)
-    let marker = indent ++ marker_comment
-    let replacement = marker ++ "\n" ++ indent ++ "var mc_issue61_padding_local: i32 = 0"
+    let marker = indent ++ marker_stmt
+    let replacement = indent ++ "var mc_issue61_padding_local: i32 = 0\n" ++ marker
     let patched = build_replace_once(sema_text, marker, replacement)
     if patched.len() == 0:
         return issue61_fail(ctx, "missing insertion point in " ++ sema_path)
@@ -2074,18 +2076,22 @@ fn invariance_fail(ctx: &ActionCtx, message: &str) -> i32:
     ctx.diagnostics().error("invariance-check: " ++ message)
 
 fn invariance_run_check(ctx: &ActionCtx, compiler_path: &str, repo_copy: &str, label: &str) -> i32:
+    invariance_run(ctx, compiler_path, repo_copy, label, "check src/main.with", "ok")
+
+// Runs the compiler with `words` in the repo copy. It must succeed, and say
+// `says` when that is not empty.
+fn invariance_run(ctx: &ActionCtx, compiler_path: &str, repo_copy: &str, label: &str, words: &str, says: &str) -> i32:
     let root = ctx.project_info().project_root()
     let stdout_path = build_project_abs(root, build_project_join(ctx.output(), label ++ ".stdout"))
     let stderr_path = build_project_abs(root, build_project_join(ctx.output(), label ++ ".stderr"))
     var check_args: List[str] = List.new()
     check_args |> push(build_owned_text(compiler_path))
-    check_args |> push("check")
-    check_args |> push("src/main.with")
+    for word in words.split(" "): check_args |> push(build_owned_text(word))
     // A hang guard (#2371), as issue61-regression's.
     let check = ctx.process_runner().run_capture_cwd(check_args, stdout_path, stderr_path, 600000, build_project_abs(root, repo_copy))
     if check.rc != 0:
         return invariance_fail(ctx, f"variant '{label}' changed the verdict (exit {check.rc}); the perturbed tree is left at " ++ repo_copy ++ " — stderr=" ++ stderr_path)
-    if build_trim_trailing_line_endings(check.stdout) != "ok":
+    if says.len() > 0 and build_trim_trailing_line_endings(check.stdout) != says:
         return invariance_fail(ctx, "variant '" ++ label ++ "' produced unexpected output; stdout=" ++ stdout_path)
     0
 
@@ -2120,7 +2126,12 @@ fn invariance_variant_action(ctx: ActionCtx) -> i32:
         // Fresh let in the root module (parsed first, ids lowest).
         file = "src/main.with"
         payload = "\nlet __INVARIANCE_PAD_E: i32 = 0\n"
-    if file.len() == 0:
+    // Every comment nothing reads removed from the compiler and the library
+    // (`with fmt --strip-comments`): a plain comment means nothing to any
+    // tool, so the tree without them is the same program. The issue61 lane
+    // once found its splice point by a comment's words.
+    let no_comments = label == "no-comments"
+    if file.len() == 0 and not no_comments:
         return invariance_fail(ctx, "unknown variant label: " ++ label)
     let inputs = ctx.inputs()
     if inputs.len() == 0:
@@ -2161,6 +2172,11 @@ fn invariance_variant_action(ctx: ActionCtx) -> i32:
     let copy_err = build_copy_generated_compiler_modules(fs, repo_copy)
     if copy_err.len() > 0:
         return invariance_fail(ctx, copy_err)
+
+    if no_comments:
+        let stripped = invariance_run(ctx, compiler_path, repo_copy, "strip", "fmt --strip-comments --recursive -w src lib", "")
+        if stripped != 0: return stripped
+        return invariance_run_check(ctx, compiler_path, repo_copy, label)
 
     let edit_copy = build_project_join(repo_copy, file)
     let pristine = if fs.exists(edit_copy): fs.read_text(edit_copy) else: ""
@@ -5674,6 +5690,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     invariance_labels.push("two-lets-sema")
     invariance_labels.push("let-parser")
     invariance_labels.push("let-main")
+    invariance_labels.push("no-comments")
     var invariance_check = target_new(.Group, "invariance-check", "")
     for ii in 0..invariance_labels.len():
         let inv_label = invariance_labels[ii]

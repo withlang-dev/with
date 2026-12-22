@@ -178,12 +178,14 @@ directory recursively (respecting `.withignore` if present).
 code is left byte for byte as written, and is not formatted. `--prefer-colon`,
 `--prefer-brace` and `--max-width` are refused beside it.
 
-A path is a file or a directory. A directory means every With source
-beneath it, in path order; a directory whose name begins with `.` and a
-directory named `out` are not entered. `-w` rewrites each file in place,
+A path is a file or a directory. A directory means the With sources in
+it, in path order; `--recursive` adds every one beneath it, except that a
+directory whose name begins with `.` and a directory named `out` are not
+entered. `-w` rewrites each file in place,
 `-l` lists the files that would change, and `--check` exits 1 if any would.
-With none of the three, a file's result is printed and a directory is
-refused. With no path, stdin is read and the result printed.
+With any of the three, the last line on stderr counts the comments and
+lines removed, the files changed and the comments that stay. With none of
+the three, a file's result is printed and a directory is refused. With no path, stdin is read and the result printed.
 
 The lexer says what a comment is, so a `//` in a string, an f-string, a raw
 or multi-line string, a regex or a char literal is not one.
@@ -200,16 +202,15 @@ A comment something reads stays:
 | Comment | Read by |
 |---|---|
 | `//!` | `with test` (a test's directives) and the build's test lanes |
-| `///` | `with doc` and the language server's hover |
+| `///` on a line of its own | `with doc` and the language server's hover |
 | `// %%` | `with notebook` (a cell boundary) |
 | `// fmt:` | `with fmt` (§2: `fmt:skip`, `fmt:off`, `fmt:on`) |
-| `// analyzed: ` | `with contract report` (what a drafted contract was proven from) |
-| `// Bail:`, and a comment holding `[MIGRATOR_UNTRANSLATED]` | the corpus build (it refuses a migration that gave up) |
 | every comment in a `contract` or `convention` declaration | the compiler: a clause's citation (§31.3, §31.9 of the specification) |
 | every comment in a facts file (`facts NAME:` first) | the registry reader: a line without its citation is refused |
 
-The first six are told by the comment's own text and stay wherever they
-stand. The parser says where a `contract` or `convention` declaration is; a
+The first four are told by how the comment begins and stay wherever they
+stand. Every other `//` comment is prose and is removed: no tool reads a
+plain comment, so what a tool must read is spelled `//!` (Eric, 2026-12-22). The parser says where a `contract` or `convention` declaration is; a
 source that declares one and does not parse is refused and left as written.
 A `#!` first line is not a comment and stays.
 
