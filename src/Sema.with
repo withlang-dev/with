@@ -10353,10 +10353,10 @@ impl Sema:
             let sym = ast.state.script_binding_syms[bi]
             let binding = ast.state.script_binding_nodes[bi]
             if binding < session_frame_node: continue
+            let tid: i32 = typed_binding_types.get(binding) ?? 0
+            if tid == 0 or type_can_carry_view(tid): continue
             session_frame_live.insert(sym, 1)
             if script_slot_types.contains(sym): continue
-            let tid: i32 = typed_binding_types.get(binding) ?? 0
-            if tid == 0: continue
             script_slot_types.insert(sym, tid)
             script_slot_muts.insert(sym, ast.get_data2(binding as NodeId) % 2)
             script_slot_syms.push(sym)

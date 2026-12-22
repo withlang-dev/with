@@ -6492,7 +6492,7 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
-        if sema.session_frame_node > 0 and sema.script_slot_types.contains(name_sym):
+        if sema.session_frame_node > 0 and sema.session_frame_live.contains(name_sym):
             bind_local(name_sym, local_id)
             return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:

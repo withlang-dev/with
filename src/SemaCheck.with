@@ -5654,6 +5654,7 @@ impl Sema:
             let sym = ast.state.script_binding_syms[bi]
             let binding = ast.script_binding_node(sym)
             if cell_main and binding >= session_frame_node: continue
+            if session_frame_node > 0 and binding < session_frame_node and not session_frame_live.contains(sym): continue
             if scope_name_map.contains(sym): continue
             var tid: i32 = typed_binding_types.get(binding) ?? 0
             var literal = ast.get_data1(binding as NodeId)
@@ -12804,6 +12805,10 @@ impl Sema:
         if field_help.len() > 0:
             emit_error_with_help("undefined variable", node, field_help)
             return 0
+        let cell_view = session_ended_view(sym)
+        if cell_view > 0:
+            emit_session_view_ended(sym, node, cell_view)
+            return 0
         let ended = ended_binding_decl(sym, node)
         if ended > 0:
             emit_ended_binding_error(sym, node, ended)
@@ -12825,6 +12830,19 @@ impl Sema:
         var i = ast.get_start(decl as NodeId) - 1
         while i >= 0 and (text[i] == ' ' or text[i] == '\t'): i -= 1
         i >= 0 and text[i] == ':'
+
+    mut fn session_ended_view(sym: i32) -> i32:
+        let binding = ast.script_binding_node(sym)
+        if session_frame_node <= 0 or binding <= 0 or binding >= session_frame_node or session_frame_live.contains(sym): return 0
+        if type_can_carry_view(typed_binding_types.get(binding) ?? 0): binding else: 0
+
+    mut fn emit_session_view_ended(sym: i32, use_node: i32, decl: i32):
+        if suppress_errors != 0: return
+        let name = pool_resolve(sym)
+        let diag = Diagnostic.err(f"`{name}` is a view, and a view ends with the cell that made it (§29.15, D286)", diagnostic_node_span(use_node))
+        diag.add_label(diagnostic_node_span(decl), f"`{name}` is bound here, in an earlier cell")
+        diag.add_help("bind the value itself in that cell, or take the view again in this one")
+        diags.emit(diag)
 
     mut fn emit_ended_binding_error(sym: i32, use_node: i32, decl: i32):
         if suppress_errors != 0:
