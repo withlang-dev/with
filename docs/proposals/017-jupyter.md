@@ -220,6 +220,25 @@ a storage class that Sema and MIR know about.
   from one frame pointer.
 - Imported module globals keep D52.
 
+*Status on the session compiler (`test/internals_compiler/session_*_test.with`,
+each run under the debug allocator with no leak and no double free):*
+
+- *Done: a binding outlives its cell; release at reset and close, latest
+  first; a view ends with the cell that made it; a later cell may move a
+  binding, and a function that still uses it blocks the move (D287); a later
+  cell may bind the name again.*
+- *Rebinding: the initializer reads the earlier value, which is dropped once
+  after the new one is made unless the initializer moved it. The same type
+  keeps the storage, so a function that uses the binding reads the new
+  value. Another type takes new storage and is refused while a function of
+  an earlier cell uses the binding; a `var` that becomes a `let` is refused
+  while such a function assigns to it. An unsuffixed number takes the type
+  the name already has.*
+- *Not done: two top-level `let`s of one name in one cell (refused with a
+  diagnostic: storage is keyed by name within a cell); the frame's record
+  after a cell fails partway; stored function values and suspended tasks as
+  blockers; tasks kept in the frame.*
+
 ### 3.3 Materialization
 
 MIR is lowered to an in-memory LLVM module and handed to ORC with one

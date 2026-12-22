@@ -5652,8 +5652,9 @@ impl Sema:
         var count: i32 = 0
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
-            let binding = ast.script_binding_node(sym)
-            if cell_main and binding >= session_frame_node: continue
+            let latest = ast.script_binding_node(sym)
+            let binding = if cell_main: session_frame_live.get(sym) ?? 0 else: latest
+            if binding == 0 or (cell_main and binding >= session_frame_node): continue
             if session_frame_node > 0 and binding < session_frame_node and not session_frame_live.contains(sym): continue
             if scope_name_map.contains(sym): continue
             var tid: i32 = typed_binding_types.get(binding) ?? 0
@@ -5688,7 +5689,7 @@ impl Sema:
     mut fn remove_script_captures(count: i32, frame_owner: bool):
         for _ in 0..count:
             let removed_sym = bind_names[bind_names.len() - 1]
-            if frame_owner:
+            if frame_owner and ast.script_binding_node(removed_sym) < session_frame_node:
                 if bind_states[bind_states.len() - 1] == VarState.MOVED: session_cell_moves.push(removed_sym) else: session_cell_revives.push(removed_sym)
             script_capture_indices.remove(scope_name_map.get(removed_sym) ?? -1)
             scope_name_map.remove(removed_sym)

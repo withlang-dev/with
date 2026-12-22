@@ -61,6 +61,11 @@ enum VarState: i32:
     LIVE = 0
     MOVED = 1
 
+enum SessionRebind: i32:
+    KEEPS_STORAGE = 1
+    NEW_STORAGE = 2
+    VIEW = 3
+
 type BindingProvenance {
     view_origin_mask: i32,
     view_storage_mask: i32,
@@ -725,6 +730,10 @@ type Sema {
     session_frame_node: i32,
     superseded_decls: HashMap[i32, i32, Minted],
     session_frame_live: HashMap[i32, i32, Minted],
+    session_frame_storage: HashMap[i32, i32, Minted],
+    session_rebinds: HashMap[i32, i32, Minted],
+    session_rebound: HashMap[i32, i32, Minted],
+    session_retired: List[i32],
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
     session_cell_revives: List[i32],
@@ -2795,6 +2804,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_frame_node: 0,
         superseded_decls: sema_new_map_i32_i32(),
         session_frame_live: sema_new_map_i32_i32(),
+        session_frame_storage: sema_new_map_i32_i32(),
+        session_rebinds: sema_new_map_i32_i32(),
+        session_rebound: sema_new_map_i32_i32(),
+        session_retired: [],
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
         session_cell_revives: [],
@@ -7465,6 +7478,8 @@ impl Sema:
             let removed_sym: i32 = bind_names[bind_names.len() - 1]
             let removed_node = binding_decl_node(removed_sym)
             if removed_node > 0: ended_bindings.insert(removed_sym, removed_node)
+            if session_frame_node > 0 and removed_node >= session_frame_node and ast.script_binding_node(removed_sym) == removed_node and session_cell_main(current_fn_decl_node):
+                if bind_states[bind_states.len() - 1] == VarState.MOVED: session_cell_moves.push(removed_sym) else: session_cell_revives.push(removed_sym)
             check_live_views_for_origin(removed_sym, removed_node)
             poison_live_views_for_origin(removed_sym, removed_node)
             if pending_generic_binding_base.contains(removed_sym):
@@ -10350,22 +10365,44 @@ impl Sema:
     mut fn session_begin_cell(first: i32, frame_node: i32, release: bool):
         session_frame_node = frame_node
         session_release = release
+        if session_retired.len() > 0:
+            let kept = []
+            for sym in &script_slot_syms:
+                if not session_retired.contains(sym): kept.push(sym)
+            script_slot_syms = kept
+            for sym in &session_retired:
+                script_slot_types.remove(sym)
+                script_slot_muts.remove(sym)
+                session_frame_storage.remove(sym)
+            session_retired = []
+        session_rebinds = sema_new_map_i32_i32()
+        session_rebound = sema_new_map_i32_i32()
+        for bi in 0..ast.script_binding_count():
+            let binding = ast.state.script_binding_nodes[bi]
+            if binding < frame_node: continue
+            let sym = ast.state.script_binding_syms[bi]
+            let held = session_frame_live.get(sym) ?? 0
+            let held_tid = script_slot_types.get(sym) ?? 0
+            if held == 0 or held >= frame_node or ast.kind(binding as NodeId) != NodeKind.NK_LET_BINDING or int_local_decisions.contains(binding): continue
+            if local_let_type_ann_extra(ast.get_data2(binding as NodeId)) >= 0: continue
+            let held_kind = get_type_kind(resolve_alias(held_tid as TypeId))
+            let value = ast.get_data1(binding as NodeId)
+            let takes = if held_kind == TypeKind.TY_INT: session_literal_is_whole(value, 0) else: held_kind == TypeKind.TY_FLOAT and expr_is_untyped_literal_arith(value)
+            if takes: int_local_decisions.insert(binding, (held_tid as i64) * 4294967296 + held as i64)
         for di in first..ast.decl_count():
             let decl = ast.get_decl(di)
             if ast.kind(decl) == NodeKind.NK_FN_DECL and not fn_decl_is_main(decl as i32): ast.mark_script_helper(decl)
 
+    fn session_literal_is_whole(node: i32, depth: i32) -> bool:
+        if node == 0 or depth > 32: return false
+        let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_INT_LIT: return expr_is_untyped_literal_arith(node)
+        if kind == NodeKind.NK_GROUPED: return session_literal_is_whole(ast.get_data0(node as NodeId), depth + 1)
+        if kind == NodeKind.NK_UNARY: return session_literal_is_whole(ast.get_data1(node as NodeId), depth + 1)
+        if kind == NodeKind.NK_BINARY: return session_literal_is_whole(ast.get_data1(node as NodeId), depth + 1) and session_literal_is_whole(ast.get_data2(node as NodeId), depth + 1)
+        false
+
     mut fn session_settle_cell(first: i32):
-        for bi in 0..ast.script_binding_count():
-            let sym = ast.state.script_binding_syms[bi]
-            let binding = ast.state.script_binding_nodes[bi]
-            if binding < session_frame_node: continue
-            let tid: i32 = typed_binding_types.get(binding) ?? 0
-            if tid == 0 or type_can_carry_view(tid): continue
-            session_frame_live.insert(sym, 1)
-            if script_slot_types.contains(sym): continue
-            script_slot_types.insert(sym, tid)
-            script_slot_muts.insert(sym, ast.get_data2(binding as NodeId) % 2)
-            script_slot_syms.push(sym)
         let declared = sema_new_map_i32_i32()
         for di in first..ast.decl_count():
             let decl = ast.get_decl(di)
@@ -10374,7 +10411,61 @@ impl Sema:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di): continue
             if declared.contains(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)): superseded_decls.insert(di, 1)
+        for bi in 0..ast.script_binding_count():
+            let sym = ast.state.script_binding_syms[bi]
+            let binding = ast.state.script_binding_nodes[bi]
+            if binding < session_frame_node: continue
+            let tid: i32 = typed_binding_types.get(binding) ?? 0
+            let view = tid == 0 or type_can_carry_view(tid)
+            let held = session_frame_live.get(sym) ?? 0
+            if ast.script_binding_node(sym) != binding:
+                emit_error(f"`{pool_resolve(sym)}` is bound twice at the top level of this cell, which a session does not support yet; bind it once, or give the first value another name", binding)
+                continue
+            if held != 0 and held < session_frame_node and session_settle_rebind(sym, binding, tid, view): continue
+            if view: continue
+            session_frame_live.insert(sym, binding)
+            if not script_slot_types.contains(sym): script_slot_syms.push(sym)
+            script_slot_types.insert(sym, tid)
+            script_slot_muts.insert(sym, ast.get_data2(binding as NodeId) % 2)
+            session_frame_storage.insert(sym, binding)
         session_settle_moves()
+
+    mut fn session_settle_rebind(sym: i32, binding: i32, tid: i32, view: bool) -> bool:
+        let old_tid = script_slot_types.get(sym) ?? 0
+        let old_mut = script_slot_muts.get(sym) ?? 0
+        let new_mut = ast.get_data2(binding as NodeId) % 2
+        if not view and resolve_alias(old_tid as TypeId) == resolve_alias(tid as TypeId):
+            let writer = if old_mut != 0 and new_mut == 0: session_capture_blocker(sym, true, true) else: 0
+            if writer != 0: session_refuse_rebind(sym, writer, "become immutable", "assigns to")
+            session_rebinds.insert(binding, SessionRebind.KEEPS_STORAGE as i32)
+            session_frame_live.insert(sym, binding)
+            script_slot_muts.insert(sym, new_mut)
+            return true
+        let user = session_capture_blocker(sym, true, false)
+        if user != 0: session_refuse_rebind(sym, user, if view: "become a view" else: "change type", "uses")
+        let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{session_frame_live.get(sym) ?? 0}")
+        script_slot_syms.push(earlier)
+        script_slot_types.insert(earlier, old_tid)
+        script_slot_muts.insert(earlier, old_mut)
+        session_frame_storage.insert(earlier, session_frame_storage.get(sym) ?? 0)
+        session_rebound.insert(sym, earlier)
+        session_retired.push(earlier)
+        session_rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
+        if view:
+            session_frame_live.remove(sym)
+            script_slot_types.remove(sym)
+            script_slot_muts.remove(sym)
+            session_frame_storage.remove(sym)
+            let kept = []
+            for slot in &script_slot_syms:
+                if slot != sym: kept.push(slot)
+            script_slot_syms = kept
+        false
+
+    mut fn session_refuse_rebind(sym: i32, blocker: i32, change: &str, does: &str):
+        let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot {change}: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` {does} it and can still be called (§29.15, D286)", diagnostic_node_span(blocker))
+        diag.add_help("declare the function again in this cell, or bind the value under another name")
+        diags.emit(diag)
 
     mut fn session_settle_moves():
         let moves = []
@@ -10386,18 +10477,19 @@ impl Sema:
         for sym in &revives: session_frame_moved.remove(sym)
         for sym in &moves:
             session_frame_moved.insert(sym, session_frame_node)
-            let blocker = session_capture_blocker(sym)
+            let blocker = session_capture_blocker(sym, false, false)
             if blocker == 0: continue
             let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", diagnostic_node_span(blocker))
             diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
             diags.emit(diag)
 
-    fn session_capture_blocker(sym: i32) -> i32:
+    fn session_capture_blocker(sym: i32, earlier_only: bool, writers_only: bool) -> i32:
         let main_sym = pool_lookup_symbol("main")
         for ri in 0..script_capture_records.len() / 4:
             if script_capture_records[ri * 4 + 1] != sym: continue
             let body = script_capture_records[ri * 4]
             if body < 0 or body >= sig_names.len() or sig_names[body] == main_sym: continue
+            if writers_only and not script_helper_writes(body, sym): continue
             let use_node = script_capture_records[ri * 4 + 2]
             var holder = -1
             var holder_node = 0
@@ -10408,7 +10500,9 @@ impl Sema:
                 if holder < 0 or decl < holder_node:
                     holder = di
                     holder_node = decl
-            if holder >= 0 and not superseded_decls.contains(holder): return holder_node
+            if holder < 0 or superseded_decls.contains(holder): continue
+            if earlier_only and holder_node >= session_frame_node: continue
+            return holder_node
         0
 
     mut fn session_note_released():

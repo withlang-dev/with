@@ -3915,10 +3915,11 @@ impl MirBuilder:
             body.mark_global_local(local_id)
             bind_global_proxy(sym, local_id)
             return local_id
-        if sema.script_slot_types.contains(sym):
-            let slot_ty: i32 = sema.script_slot_types.get(sym) ?? 0
-            let slot_mut: i32 = sema.script_slot_muts.get(sym) ?? 0
-            let slot_local = body.new_local(slot_ty, slot_mut, sym, 1)
+        let slot_sym = if session_frame_owner: sema.session_rebound.get(sym) ?? sym else: sym
+        if sema.script_slot_types.contains(slot_sym):
+            let slot_ty = sema.script_slot_types.get(slot_sym) ?? 0
+            let slot_mut = sema.script_slot_muts.get(slot_sym) ?? 0
+            let slot_local = body.new_local(slot_ty, slot_mut, slot_sym, 1)
             body.mark_global_local(slot_local)
             if sema.session_frame_node > 0:
                 body.mark_local_ever_moved(slot_local)
@@ -6441,6 +6442,34 @@ impl MirBuilder:
         p
 
     mut fn lower_let_binding(node: i32):
+        let rebind = if session_frame_owner: sema.session_rebinds.get(node) ?? 0 else: 0
+        if rebind == 0:
+            lower_plain_let_binding(node)
+            return
+        let name_sym = ast.get_data0(node as NodeId)
+        let rhs_expr = ast.get_data1(node as NodeId)
+        let earlier = ensure_global_local(name_sym)
+        if earlier < 0: sema_phase_bug(f"BUG: a session rebinding has no earlier storage: node={node}")
+        let earlier_ty = local_type(earlier)
+        if rebind == SessionRebind.KEEPS_STORAGE as i32 and rhs_expr != 0:
+            let place = place_for_local(earlier)
+            let saved_expected = expected_type
+            let mark = reset_mark()
+            expected_type = earlier_ty
+            let rhs = lower_expr(rhs_expr)
+            expected_type = saved_expected
+            finish_assignment_to_place(node, place, earlier_ty, rhs, mark)
+            body.note_let_binding(node, -1)
+            return
+        if rebind == SessionRebind.KEEPS_STORAGE as i32:
+            emit_drop_place_respecting_moved_fields(place_for_local(earlier), earlier_ty)
+            lower_plain_let_binding(node)
+            return
+        lower_plain_let_binding(node)
+        if copy_is_bits(earlier_ty): return
+        if rebind == SessionRebind.VIEW as i32: schedule_drop(earlier, DropKind.DK_VALUE) else: emit_drop_entry(earlier, DropKind.DK_VALUE)
+
+    mut fn lower_plain_let_binding(node: i32):
         let name_sym = ast.get_data0(node as NodeId)
         let rhs_expr = ast.get_data1(node as NodeId)
         let flags = ast.get_data2(node as NodeId)
