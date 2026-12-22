@@ -7,7 +7,7 @@ provider verification, and interrupt-checkpoint resource-safety invariant. Laws 
 The approved words are in [§10.10](../spec/010_errors.md#1010-structured-session-unwinding)
 and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission). The
 [implementation specification](../completed/017-orc-session-unwind.md) defines the
-evidence for [GATE-A-4](../proposals/017-jupyter.md#gate-a--persistent-native-session-vertical-slice-battery).
+evidence for [GATE-A-4](../completed/017-orc-session-unwind.md#7-gate-a-4-executable-proof).
 Implementation and native verification remain open.
 
 **A.** One MIR cleanup plan serves every exit. Native EH preserves the ordinary

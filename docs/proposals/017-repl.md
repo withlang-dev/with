@@ -10,6 +10,31 @@
 - The REPL shares `%get`, `%remove`, `%deps`, `%reset`, `%time`, `%who`, `%type` and `%help` with the kernel. `%type` inspects an expression without evaluating it.
 - During debugging, `%timeline` shows recorded stops. `%back` and `%forward` browse history. The prompt shows **History** with the selected event. `%live` returns to the original stop. `%resume` runs from the selected stop on a new branch, including any file or network operations the program reaches again.
 
+## Kernel commands
+
+The engine dispatches `%get`, `%reset`, `%who` and `%help`. The remaining commands are specified here. The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](017-jupyter.md). They keep their original rule IDs.
+
+**SEM-002 — Command grammar.** After leading whitespace, a submission beginning with `%` is one command. Names are case-sensitive. A command consumes its whole submission. Here `ws` is one or more spaces or tabs. The source operand is the remaining With source, including newlines.
+
+```text
+command = "%get" ws arguments | "%remove" ws package
+        | "%deps" | "%reset" | "%who" | "%help"
+        | "%time" ws source | "%type" ws expression
+        | "%timeline" | "%back" [ws event] | "%forward" [ws event]
+        | "%live" | "%resume"
+event   = one or more decimal digits
+```
+
+Package arguments use whitespace-separated words, with single or double quotes for literal spans and a backslash to quote the next character outside single quotes. The dispatcher passes the resulting argument vector directly to the package command. `package` is one word. Trailing whitespace is ignored. Bad quoting, missing operands, surplus operands and unknown names produce a usage diagnostic before effects. `%type` parses exactly one expression. `%time` runs one ordinary submission once. A command occupies a submission of its own.
+
+**SEM-003 — Command execution.** The kernel accepts SEM-002 commands directly in Jupyter submissions, including those sent by JupyterLab. The REPL and frontends with a command input use the same dispatcher. Ordinary With parsing and script checking retain their existing grammar.
+
+`%get` passes the argument vector unchanged to `with get` in the RUN-004 project. It preserves pins, offline behaviour and header-versus-package handling. Changes apply to future import resolution. `%remove` checks dependencies and leaves pinned native code loaded. `%deps` lists project dependencies. With no project, a package edit reports the missing `with.toml` and suggests `with init` before any write or fetch.
+
+`%who` shows name, static type, live/moved/uninitialized state, generation and provenance. `%type` checks its expression without evaluating it. `%time SOURCE` executes exactly once, showing compilation and execution time separately. `%reset` follows OWN-006. The command table generates `%help`.
+
+`%timeline` lists retained events and their branches. `%back` and `%forward` select the preceding or following retained submission boundary for inspection, or the specified event in that direction. An ambiguous branch requires an event number. `%live` selects the original live stop. `%resume` is **Resume Here**. It executes forward from the selected stop on a new branch. These commands are also available to the REPL.
+
 ## Between a script and a session
 
 `with repl tool.with` runs the script once and continues interactively with its surviving bindings. The script is one submission. A view local to that submission has ended when the prompt appears.
