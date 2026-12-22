@@ -44,6 +44,12 @@
 //                          a live value, and the spelling does not say which.
 //                          Not ceremony: counted here so the sites are known
 //                          and a new one is seen
+//   int-annotation         `let n: i32 = value`: an integer type written on a
+//                          binding that has a value. The value's type or the
+//                          binding's uses decide the width; where the width is
+//                          the meaning (wrapping arithmetic, a shift), the
+//                          literal's suffix says it. A field, a parameter and
+//                          a return type are declarations and are not counted
 //   self-member            `self.field` / `self.method()` where the bare name
 //                          resolves to the same receiver member (§9.5, D260)
 //

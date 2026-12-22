@@ -17089,6 +17089,8 @@ impl Sema:
             ceremony_sites.insert(ann_type_node, 4)
         else if ann_type != 0 and ann_type_node != 0 and resolve_alias(ann_type) == ty_str and has_contextual_copy_adjustment(value_core) != 0 and not ((ast.kind(value_core as NodeId) == NodeKind.NK_UNARY and ast.get_data0(value_core as NodeId) == UnaryOp.UOP_REF) or ast.kind(value_core as NodeId) == NodeKind.NK_CAST):
             ceremony_sites.insert(ann_type_node, 5)
+        else if ann_type != 0 and ann_type_node != 0 and value != 0 and get_type_kind(resolve_alias(ann_type)) == TypeKind.TY_INT:
+            ceremony_sites.insert(ann_type_node, 9)
         if not view_projection_exprs.contains(value) and not view_projection_exprs.contains(value_core):
             if drop_body_field_observation(value, is_mut, ann_type):
                 drop_consumed_binding_values.insert(value, 1)
