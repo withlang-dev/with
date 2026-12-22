@@ -23,12 +23,15 @@ fn backend_debug_pool_flow_enabled() -> bool:
         return false
     true
 
+fn session_record(mut table: HashMap[str, i32], names: &List[str], indices: &List[i32]):
+    for (i, name) in names.enumerate(): table.insert(name ++ "", if i < indices.len(): indices[i] else: 1)
+
 impl Zcu:
     mut fn compile_to_object_backend(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, module_object_mode: bool, orc_guest: bool = false, session_entry: bool = false) -> i32:
         if last_mir_module.body_count() == 0:
             runtime_eprint("error: missing MIR input for LLVM backend")
             return 1
-        if not session_entry and not orc_guest and (not module_object_mode or not target_spec_is_wasm()):
+        if session_cell < 0 and not session_entry and not orc_guest and (not module_object_mode or not target_spec_is_wasm()):
             let env_units0 = codegen_units_env_count()
             let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(last_mir_module.body_count())
             if unit_count0 > 1:
@@ -37,7 +40,14 @@ impl Zcu:
         let sema_decls = last_sema.ast.decl_count()
         let sema_symbols = last_sema.pool.symbol_count()
         verify_backend_pools(pool)
+        let (cell_plan, cell_fresh) = session_plan_cell()
+        let cell_roots = session_cell_roots(pool)
         let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
+        if session_cell >= 0:
+            cg.session_cell = true
+            cg.unit_total = 2
+            cg.unit_index = session_cell
+            for planned in &cell_plan: cg.unit_assign_insert(planned.0, planned.1, planned.2)
         cg.source_file = with_str_clone_ref(current_source_path)
         cg.source_text = with_str_clone_ref(current_source_text)
         cg.decl_source_paths = sema_clone_str_list(decl_source_paths)
@@ -75,6 +85,11 @@ impl Zcu:
             runtime_eprint(codegen_failure_message("error: code generation failed", cg.codegen_error_detail))
             cg.deinit()
             return 1
+        if session_cell >= 0 and not session_keep_new_definitions(cg, cell_fresh, cell_roots):
+            last_sema = cg.take_sema()
+            cg.deinit()
+            runtime_eprint("error: could not determine what a session cell defines")
+            return 1
         if do_profile:
             let codegen_ns = runtime_clock_nanos() - t_codegen
             runtime_eprint(f"[profile] llvm.gen_module  {codegen_ns / 1000000}.{(codegen_ns % 1000000) / 1000} ms")
@@ -105,6 +120,112 @@ impl Zcu:
             let emit_ns = runtime_clock_nanos() - t_emit
             runtime_eprint(f"[profile] llvm.emit_object  {emit_ns / 1000000}.{(emit_ns % 1000000) / 1000} ms")
         0
+
+    mut fn session_plan_cell() -> (List[(i32, i32, i32)], List[i32]):
+        let plan = []
+        let fresh = []
+        if session_cell < 0: return (plan, fresh)
+        session_new_bodies = []
+        session_new_body_indices = []
+        session_planned_bodies = 0
+        for sym in &last_mir_module.body_fn_syms:
+            let name = last_sema.pool_resolve(sym)
+            let known = session_bodies.get(name)
+            if known.is_some():
+                let first_unit: i32 = 0
+                plan.push((sym, first_unit, known.unwrap()))
+            else:
+                plan.push((sym, session_cell, session_next_body + session_planned_bodies))
+                fresh.push(sym)
+                session_planned_bodies += 1
+        (plan, fresh)
+
+    fn session_cell_roots(pool: &AstPool) -> List[i32]:
+        let roots = []
+        if session_cell < 0: return roots
+        for di in session_first_decl..pool.decl_count():
+            let decl = pool.get_decl(di)
+            if pool.kind(decl) == NodeKind.NK_FN_DECL: roots.push(last_sema.fn_decl_semantic_symbol_at(decl as i32, pool.get_data0(decl), di))
+        roots
+
+    mut fn session_keep_new_definitions(cg: &Codegen, fresh: &List[i32], roots: &List[i32]) -> bool:
+        let module = cg.llmod
+        let rooted: HashMap[str, i32] = [:]
+        for sym in roots:
+            let function = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
+            if function != 0: rooted.insert(wl_get_value_name(function), 1)
+        let links = []
+        for sym in fresh:
+            let function = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
+            links.push(if function != 0: wl_get_value_name(function) else: "")
+        let judged: HashMap[str, i32] = [:]
+        var function = wl_get_first_function(module)
+        while function != 0:
+            if wl_fn_is_declaration(function) == 0 and wl_get_linkage(function) == wl_external_linkage():
+                let name = wl_get_value_name(function)
+                if session_symbols.contains(name): wl_delete_function_body(function)
+                else if not rooted.contains(name):
+                    wl_set_linkage(function, wl_internal_linkage())
+                    judged.insert(name, 1)
+            function = wl_get_next_function(function)
+        var global = wl_get_first_global(module)
+        while global != 0:
+            let following = wl_get_next_global(global)
+            if wl_global_has_initializer(global):
+                let linkage = wl_get_linkage(global)
+                if linkage == wl_appending_linkage():
+                    if session_cell != 0: wl_delete_global(global)
+                else if linkage != wl_private_linkage():
+                    let name = wl_get_value_name(global)
+                    if session_symbols.contains(name):
+                        wl_set_linkage(global, wl_external_linkage())
+                        wl_clear_initializer(global)
+                    else:
+                        wl_set_linkage(global, wl_internal_linkage())
+                        judged.insert(name, 1)
+            global = following
+        if wl_run_module_passes(module, cg.target_machine, "globaldce") != 0: return false
+        session_new_symbols = []
+        let defined: HashMap[str, i32] = [:]
+        function = wl_get_first_function(module)
+        while function != 0:
+            if wl_fn_is_declaration(function) == 0:
+                let name = wl_get_value_name(function)
+                let linkage = wl_get_linkage(function)
+                if linkage == wl_internal_linkage() and judged.contains(name): wl_set_linkage(function, wl_external_linkage())
+                if linkage == wl_external_linkage() or judged.contains(name):
+                    session_new_symbols.push(name ++ "")
+                    defined.insert(name, 1)
+            function = wl_get_next_function(function)
+        global = wl_get_first_global(module)
+        while global != 0:
+            if wl_global_has_initializer(global) and wl_get_linkage(global) == wl_internal_linkage():
+                let name = wl_get_value_name(global)
+                if judged.contains(name):
+                    wl_set_linkage(global, wl_external_linkage())
+                    session_new_symbols.push(name ++ "")
+            global = wl_get_next_global(global)
+        for (i, sym) in fresh.enumerate():
+            if links[i].len() == 0 or not defined.contains(links[i]): continue
+            session_new_bodies.push(cg.sema_symbol_text(sym))
+            session_new_body_indices.push(session_next_body + i as i32)
+        true
+
+    fn session_cell_export(name: &str) -> str:
+        for symbol in &session_new_symbols:
+            if symbol == name or symbol.ends_with("$" ++ name): return symbol ++ ""
+        ""
+
+    mut fn session_commit_cell():
+        session_record(session_bodies, session_new_bodies, session_new_body_indices)
+        session_record(session_symbols, session_new_symbols, [])
+        session_next_body += session_planned_bodies
+        session_planned_bodies = 0
+        session_new_bodies = []
+        session_new_body_indices = []
+        session_planned_bodies = 0
+        session_new_symbols = []
+        session_cell = 1
 
     mut fn compile_units_generated(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, unit_count: i32, module_object_mode: bool) -> i32:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0

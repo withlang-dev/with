@@ -273,6 +273,7 @@ type Codegen ephemeral {
     module_object_mode: i32,
     orc_guest: bool,
     session_entry: bool,
+    session_cell: bool,
     session_guarded_functions: List[str],
     session_imported_data: List[str],
     bundle_prefixes: List[str],
@@ -1016,6 +1017,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         module_object_mode: 0,
         orc_guest: false,
         session_entry: false,
+        session_cell: false,
         session_guarded_functions: [],
         session_imported_data: [],
         bundle_prefixes: embedded_bundle_prefixes(),
@@ -1571,7 +1573,7 @@ impl Codegen:
             f = wl_get_next_function(f)
 
     fn unit_demote_foreign_definitions():
-        if unit_total <= 1 or unit_index == 0:
+        if unit_total <= 1 or unit_index == 0 or session_cell:
             return
         var f = wl_get_first_function(llmod)
         while f != 0:

@@ -8,6 +8,11 @@ use compiler.SemaFork
 use compiler.Compilation
 use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
+use compiler.OrcSession.*
+use compiler.SessionUnwind.session_register_approved_rt_symbols
+use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
+use compiler.Runtime
+use std.internal.str_abi
 
 const SESSION_FIRST_FILE: i32 = 1048576
 
@@ -59,5 +64,40 @@ impl SessionCompiler:
         let ok = not sema.diags.has_errors()
         (sema, SessionCellReport { first_decl: first, ok, diagnostics })
 
-    mut fn commit(checked: Sema):
+    fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation, object: &str) -> bool:
+        comp.emit_session_cell(sema_fork(checked, checked.ast.fork()), first_decl, object)
+
+    mut fn commit(checked: Sema, mut comp: Compilation):
         committed = checked
+        if comp.zcu.session_cell >= 0: comp.zcu.session_commit_cell()
+
+type SessionCode {
+    orc: OrcSession,
+    library: OrcCandidate,
+}
+
+fn session_code_open(opt_level: i32) -> (SessionCode, str):
+    var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library() }, problem)
+    orc = session_register_approved_rt_symbols(orc)
+    let (opened, library, refused) = orc_candidate_begin(orc, 0)
+    (SessionCode { orc: opened, library }, refused)
+
+fn session_code_no_library() -> OrcCandidate:
+    OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
+
+impl SessionCode:
+    mut fn load(object: &str, exports: &List[str]) -> (i64, str):
+        let bytes = runtime_read_file(object)
+        if bytes.len() == 0: return (0, "no object at " ++ object)
+        var buffer: i64 = 0
+        unsafe:
+            let raw = str_copy_bytes(bytes)
+            buffer = wl_mem_buf_copy_from_bytes(raw as i64, bytes.len(), object)
+            str_free_bytes(raw)
+        let added = orc_candidate_add_object_group(orc, library, buffer, exports, [])
+        orc = added.0
+        library = added.1
+        (added.2, added.3)
+
+    fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
