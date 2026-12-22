@@ -2,9 +2,18 @@
 //
 // Token-level formatter: preserves comments and normalizes whitespace,
 // indentation, blank lines, and operator spacing. Does NOT modify the AST.
+// `--strip-comments` is the other thing it does, and does alone: it removes
+// the comments nothing reads and leaves the code as written.
 
+use compiler.foundation.Ids.NodeId
+use compiler.SourceExt
+use Ast
+use Diagnostic
+use InternPool
 use Lexer
+use Parser
 use Token
+use std.string.StringBuilder
 use rt.rt_core
 
 
@@ -806,3 +815,207 @@ fn needs_space_before(cur: i32, prev: i32) -> bool:
     if cur == TokenKind.TK_L_BRACKET and prev == TokenKind.TK_AT: return false
     // Default: space between tokens
     true
+
+// ── Comment removal: `with fmt --strip-comments` ────────────────
+//
+// Removes the comments nothing reads and changes no other byte. The lexer
+// says what a comment is, so a `//` in a string, an f-string, a regex or a
+// char literal is never one. A line that held only a comment goes with its
+// newline; a comment after code goes with the spaces before it.
+
+// The comments something reads, by how they begin. Each stays wherever it
+// stands:
+//   `//!`            a directive: `with test`'s expectations, the build's lanes
+//   `///`            documentation: `with doc`, the language server's hover
+//   `// %%`          a cell boundary: `with notebook`
+//   `// fmt:`        the formatter's own `fmt:skip`, `fmt:off` and `fmt:on`
+//   `// analyzed: `  what a drafted contract was proven from: `with contract report`
+//   `// Bail:`       what a migration gave up on, as is a comment that holds
+//                    `[MIGRATOR_UNTRANSLATED]`: the corpus build refuses both
+// A citation stays by where it stands: fmt_is_facts_file, fmt_citation_spans.
+fn fmt_comment_is_read(text: &str) -> bool:
+    for begins in ["//!", "///", "// %%", "// fmt:", "// analyzed: ", "// Bail:"]:
+        if text.starts_with(begins): return true
+    text.contains("[MIGRATOR_UNTRANSLATED]")
+
+// A facts file opens `facts NAME`. Every comment in it is the citation its
+// line is refused without (§31.9 rule 2).
+fn fmt_is_facts_file(source: &str, tokens: &TokenList) -> bool:
+    for (i, tag) in tokens.tags.enumerate():
+        if tag == TokenKind.TK_NEWLINE or tag == TokenKind.TK_COMMENT: continue
+        return tag == TokenKind.TK_IDENT and tokens.get_tag(i + 1) == TokenKind.TK_IDENT and token_span(source, tokens, i, i) == "facts"
+    false
+
+type FmtSpan { start: i32, end: i32 }
+
+// Where the source's `contract` and `convention` declarations stand, from
+// the parser: a comment in one is a clause's citation (§31.3). A source that
+// never says either word declares none and is not parsed, so its comments
+// go whether or not the rest of it parses.
+fn fmt_citation_spans(source: &str, tokens: &TokenList) -> Result[List[FmtSpan], str]:
+    let spans = []
+    var declares = false
+    for (i, tag) in tokens.tags.enumerate():
+        if tag != TokenKind.TK_IDENT: continue
+        let word = token_span(source, tokens, i, i)
+        if word == "contract" or word == "convention" or word == "facade": declares = true
+    if not declares: return Ok(spans)
+    let lexer = Lexer.init(source, 0)
+    let intern = InternPool.init()
+    var parser = Parser.init(lexer.tokenize(), source, 0, intern, DiagnosticList.init())
+    parser.enable_implicit_main_mode()
+    let pool = parser.parse_module()
+    for diag in parser.diags.items:
+        if diag.severity == DiagSeverity.Error:
+            let line = source.slice(0, diag.primary.start).split("\n").len()
+            return Err(f"line {line}: {diag.message}: a comment in a contract is a citation, and this source's contracts cannot be read")
+    for node in 0..pool.node_count():
+        let kind = pool.kind(node as NodeId)
+        if kind != NodeKind.NK_CONTRACT and kind != NodeKind.NK_CONVENTION: continue
+        // The parser ends a declaration where the next one begins. It ends
+        // here with its own last token, so a comment below it is not in it.
+        let start = pool.get_start(node as NodeId)
+        let next = pool.get_end(node as NodeId)
+        var end = start
+        for (i, tag) in tokens.tags.enumerate():
+            if tag == TokenKind.TK_NEWLINE or tag == TokenKind.TK_COMMENT or tag == TokenKind.TK_EOF: continue
+            if tokens.get_start(i) >= start and tokens.get_start(i) < next: end = tokens.get_end(i)
+        spans.push(FmtSpan { start, end })
+    Ok(spans)
+
+// Whether the comment token on the line starting at `line_start` stays.
+fn fmt_comment_stays(source: &str, tokens: &TokenList, comment: i32, line_start: isize, cited: &List[FmtSpan]) -> bool:
+    if fmt_comment_is_read(token_span(source, tokens, comment, comment)): return true
+    let at = tokens.get_start(comment)
+    for span in cited:
+        if span.start <= at and line_start <= span.end: return true
+    false
+
+// The token after `at` that is not a newline.
+fn fmt_next_code_token(tokens: &TokenList, at: isize) -> isize:
+    var next = at + 1
+    while tokens.get_tag(next) == TokenKind.TK_NEWLINE: next += 1
+    next
+
+// Whether two sources are the same code: the same tokens, with a line
+// ending wherever one ended. Comments and blank lines are not code.
+fn fmt_same_code(before: &str, after: &str) -> bool:
+    let before_lexer = Lexer.init(before, 0)
+    let a = before_lexer.tokenize()
+    let after_lexer = Lexer.init(after, 0)
+    let b = after_lexer.tokenize()
+    var i = fmt_next_code_token(a, -1)
+    var j = fmt_next_code_token(b, -1)
+    loop:
+        let tag = a.get_tag(i)
+        if tag != b.get_tag(j) or token_span(before, a, i, i) != token_span(after, b, j, j): return false
+        if tag == TokenKind.TK_EOF: return true
+        let next_i = fmt_next_code_token(a, i)
+        let next_j = fmt_next_code_token(b, j)
+        if (next_i > i + 1) != (next_j > j + 1): return false
+        i = next_i
+        j = next_j
+
+/// `source` without the comments nothing reads, or why it was left alone.
+fn fmt_strip_comments(source: &str) -> Result[str, str]:
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize_with_comments()
+    if fmt_is_facts_file(source, tokens): return Ok(source.to_owned())
+    let cited = fmt_citation_spans(source, tokens)?
+    let out = StringBuilder.new()
+    var wrote = false
+    // The blank and removed lines since the last line written start at
+    // `run_start` (-1: there are none). Once a comment line among them is
+    // removed, the blank lines before it end at `lead_end` and the ones
+    // after the last removed line start at `tail_start`.
+    var run_start = -1
+    var lead_end = 0
+    var tail_start = 0
+    var removed = false
+    for line in fmt_split_lines(source, tokens):
+        let line_end = line.byte_start + line.text.len()
+        let next_line = if line_end < source.len(): line_end + 1 else: line_end
+        let last = line.end_tok - 1
+        let goes = line.end_tok > line.start_tok and tokens.get_tag(last) == TokenKind.TK_COMMENT and not fmt_comment_stays(source, tokens, last, line.byte_start, cited)
+        let alone = goes and (last == 0 or tokens.get_tag(last - 1) == TokenKind.TK_NEWLINE)
+        if alone or line.text.trim().len() == 0:
+            if run_start < 0:
+                run_start = line.byte_start
+                removed = false
+            if alone:
+                if not removed: lead_end = line.byte_start
+                removed = true
+                tail_start = next_line
+            continue
+        // The blank lines owed before a written line: as written when no
+        // comment went from among them; else the ones before the first
+        // removed line, or with none there the ones after the last, so a
+        // removed comment never leaves a longer run of blank lines than
+        // stood on one side of it. None at the start of the file.
+        if run_start >= 0:
+            if not removed: out.push_str(source.slice(run_start, line.byte_start))
+            else if wrote: out.push_str(if lead_end > run_start: source.slice(run_start, lead_end) else: source.slice(tail_start, line.byte_start))
+            run_start = -1
+        wrote = true
+        if not goes:
+            out.push_str(source.slice(line.byte_start, next_line))
+            continue
+        out.push_str(source.slice(line.byte_start, tokens.get_end(last - 1)))
+        if line.text.ends_with("\r"): out.push_str("\r")
+        if next_line > line_end: out.push_str("\n")
+    // Blank lines at the end stay unless a comment went from among them.
+    if run_start >= 0 and not removed: out.push_str(source.slice(run_start, source.len()))
+    let text = out.to_str()
+    if not fmt_same_code(source, text): return Err("removing its comments would change its tokens: a bug in `with fmt --strip-comments`")
+    Ok(text)
+
+/// The With sources `path` names: itself when it is a file, whatever it is
+/// called, or every source file beneath a directory, in path order. A
+/// directory whose name begins with `.` (`.git`, `.with`) and `out`, the
+/// build's artifacts, are not entered.
+fn fmt_sources(path: &str) -> List[str]:
+    let files = []
+    if with_fs_is_dir(path) == 0:
+        files.push(path.to_owned())
+        return files
+    for entry in with_fs_list_files(path).split("\n"):
+        if not source_ext_is_source(entry): continue
+        let inside = entry.slice(path.len(), entry.len()).replace("\\", "/").split("/")
+        var entered = true
+        for (depth, name) in inside.enumerate():
+            if depth + 1 < inside.len() and (name.starts_with(".") or name == "out"): entered = false
+        if entered: files.push(entry.to_owned())
+    files.sort()
+    files
+
+/// `with fmt --strip-comments` over files and directories. A file's result
+/// is printed unless `write` (rewrite it in place), `list` (name it when it
+/// would change) or `check` says otherwise. 1 when a file could not be
+/// done, or when `check` found one that would change.
+fn fmt_strip_run(paths: &List[str], write: bool, list: bool, check: bool) -> i32:
+    var failed = false
+    var changed = false
+    for path in paths:
+        if with_fs_is_dir(path) != 0 and not (write or list or check):
+            eprint(f"error: {path} is a directory: -w rewrites its files, -l or --check says which would change")
+            failed = true
+            continue
+        for file in fmt_sources(path):
+            if with_fs_file_exists(file) == 0:
+                eprint(f"error: cannot read {file}")
+                failed = true
+                continue
+            let source = with_fs_read_file(file)
+            match fmt_strip_comments(source):
+                Err(why) =>
+                    eprint(f"error: {file}: {why}; left as written")
+                    failed = true
+                Ok(text) =>
+                    if text != source:
+                        changed = true
+                        if list: print(file)
+                        if write and with_fs_write_file(file, text) != 0:
+                            eprint(f"error: could not write {file}")
+                            failed = true
+                    if not (write or list or check): with_write(text)
+    (failed or (check and changed)) as i32

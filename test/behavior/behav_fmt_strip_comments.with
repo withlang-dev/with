@@ -1,0 +1,194 @@
+//! expect-stdout: ok
+
+// `with fmt --strip-comments` at the command line: one file to stdout, `-w`,
+// `-l` and `--check`, a directory, a refused file, and a layout flag beside
+// it. What goes and what stays, case by case, is
+// test/internals/fmt_strip_comments_test.with.
+use pre_d_build_runner
+use std.fs
+
+fn assert_eq_str(actual: &str, expected: &str, label: &str):
+    if actual != expected:
+        eprint(f"FAIL {label}:\n--- actual ---\n{actual}--- expected ---\n{expected}")
+        assert(false)
+
+fn read_back(case_dir: &str, rel_path: &str): read_file(p7_join(case_dir, rel_path)).unwrap()
+
+// A directive line is spelled in two pieces: a `//!` at the start of a line
+// of this file is a directive of this test.
+fn directive(words: &str): "//" ++ "! " ++ words ++ "\n"
+
+fn program_written -> str:
+    "#!/usr/bin/env with\n" ++ directive("expect-stdout: 7") ++ r#"// A header comment the program does not need.
+// Its second line.
+
+/// Adds two numbers.
+fn add(a: i32, b: i32) -> i32:   // after a header
+    // a full line in a body
+    a + b
+
+// fmt:skip
+fn text -> str:
+    let url = "http://example.com // in a string"
+    let shown = f"{url} // in an f-string {url.len()}"
+    let raw = r"// in a raw string"
+    let block = """
+// in a multi-line string
+
+"""  // after a multi-line string
+    url ++ shown ++ raw ++ block
+
+// %% a notebook cell boundary
+
+// A comment with a blank line on both sides.
+
+fn main:
+    let slash = '/'   // a char literal
+    let total = add(
+        3,  // the first argument
+        // a line between the arguments
+        4,
+    )
+    if slash == '/' and text().len() > 0: print(total) // the end
+    // the last line of the file
+"#
+
+fn program_stripped -> str:
+    "#!/usr/bin/env with\n" ++ directive("expect-stdout: 7") ++ r#"
+/// Adds two numbers.
+fn add(a: i32, b: i32) -> i32:
+    a + b
+
+// fmt:skip
+fn text -> str:
+    let url = "http://example.com // in a string"
+    let shown = f"{url} // in an f-string {url.len()}"
+    let raw = r"// in a raw string"
+    let block = """
+// in a multi-line string
+
+"""
+    url ++ shown ++ raw ++ block
+
+// %% a notebook cell boundary
+
+fn main:
+    let slash = '/'
+    let total = add(
+        3,
+        4,
+    )
+    if slash == '/' and text().len() > 0: print(total)
+"#
+
+fn contract_written -> str:
+    r#"// analyzed: the header alone
+// What this file is for.
+use c_import("typedef struct db db;\ndb* db_new(int id);\nvoid db_close(db* d);\n")
+
+// A comment above the contract.
+contract dbl:
+    // db.h line 2: db_new returns a fresh db
+    resource Database wraps *mut db
+        from db_new
+        drop db_close    // db.h line 3: db_close frees it
+
+// A comment below the contract.
+fn main:
+    print("ok") // done
+"#
+
+fn contract_stripped -> str:
+    r#"// analyzed: the header alone
+use c_import("typedef struct db db;\ndb* db_new(int id);\nvoid db_close(db* d);\n")
+
+contract dbl:
+    // db.h line 2: db_new returns a fresh db
+    resource Database wraps *mut db
+        from db_new
+        drop db_close    // db.h line 3: db_close frees it
+
+fn main:
+    print("ok")
+"#
+
+fn main:
+    let case_dir = p7_prepare_case("fmt_strip_comments", "fmtstrip")
+
+    // One file to stdout: what goes and what stays.
+    p7_write(case_dir, "program.with", program_written())
+    let first = p7_run(case_dir, "strip_program", "fmt\0--strip-comments\0program.with\0")
+    p7_assert_success(first, "strip")
+    assert_eq_str(first.stdout, program_stripped(), "comments removed, code as written")
+    assert_eq_str(read_back(case_dir, "program.with"), program_written(), "without -w the file is not written")
+
+    // The result is the same program: it checks, a second run changes
+    // nothing, and it formats, to a program with nothing left to remove.
+    p7_write(case_dir, "stripped.with", first.stdout)
+    p7_assert_success(p7_run(case_dir, "check_stripped", "check\0stripped.with\0"), "the stripped program checks")
+    let second = p7_run(case_dir, "strip_again", "fmt\0--strip-comments\0stripped.with\0")
+    p7_assert_success(second, "strip again")
+    assert_eq_str(second.stdout, program_stripped(), "a second run changes nothing")
+    let quiet = p7_run(case_dir, "strip_check_clean", "fmt\0--strip-comments\0--check\0-l\0stripped.with\0")
+    p7_assert_success(quiet, "--check on a file with nothing to remove")
+    assert_eq_str(quiet.stdout, "", "-l lists nothing for a file with nothing to remove")
+    let formatted = p7_run(case_dir, "format_stripped", "fmt\0stripped.with\0")
+    p7_assert_success(formatted, "fmt of the stripped program")
+    p7_write(case_dir, "formatted.with", formatted.stdout)
+    p7_assert_success(p7_run(case_dir, "strip_formatted", "fmt\0--strip-comments\0--check\0formatted.with\0"), "the formatted program has nothing left to remove")
+
+    // A file with no comment is the same bytes: no final newline added, no
+    // blank line collapsed, CRLF kept, and a trailing comment's CR stays.
+    let plain = "fn main:\n\n\n    print(\"a // b\")\r\n\n    print(1)"
+    p7_write(case_dir, "plain.with", plain)
+    let untouched = p7_run(case_dir, "strip_plain", "fmt\0--strip-comments\0-w\0-l\0plain.with\0")
+    p7_assert_success(untouched, "strip a file with no comment")
+    assert_eq_str(untouched.stdout, "", "a file with no comment is not listed")
+    assert_eq_str(read_back(case_dir, "plain.with"), plain, "a file with no comment is unchanged byte for byte")
+    p7_write(case_dir, "crlf.with", "fn main:\r\n    // gone\r\n    print(1) // gone\r\n")
+    p7_assert_success(p7_run(case_dir, "strip_crlf", "fmt\0--strip-comments\0-w\0crlf.with\0"), "strip a CRLF file")
+    assert_eq_str(read_back(case_dir, "crlf.with"), "fn main:\r\n    print(1)\r\n", "CRLF line endings stay")
+
+    // A citation is not removed: every comment in a contract declaration
+    // stays, and a facts file is all citations.
+    p7_write(case_dir, "contract.with", contract_written())
+    let cited = p7_run(case_dir, "strip_contract", "fmt\0--strip-comments\0contract.with\0")
+    p7_assert_success(cited, "strip a file with a contract")
+    assert_eq_str(cited.stdout, contract_stripped(), "a contract keeps its citations")
+    let facts = "// mini 1.0: what the header does not say.\nfacts mini:\n    text utf8    // mini.h: every string is UTF-8\n    fn mini_size\n        lend    // mini.c: counts, stores nothing\n"
+    p7_write(case_dir, "facts.with", facts)
+    let registry = p7_run(case_dir, "strip_facts", "fmt\0--strip-comments\0--check\0facts.with\0")
+    p7_assert_success(registry, "a facts file has nothing to remove")
+
+    // A contract the parser cannot read is refused, not guessed at.
+    let broken = "// gone?\ncontract dbl:\n    resource 5 wraps *mut db    // db.h\n"
+    p7_write(case_dir, "broken.with", broken)
+    let refused = p7_run(case_dir, "strip_broken", "fmt\0--strip-comments\0-w\0broken.with\0")
+    p7_assert_failure_contains(refused, "broken.with", "a contract that does not parse")
+    assert_eq_str(read_back(case_dir, "broken.with"), broken, "a refused file is not written")
+
+    // A directory: every With source under it, in place.
+    p7_write(case_dir, "tree/a.with", "// a\nfn a: 1 // one\n")
+    p7_write(case_dir, "tree/sub/deep/b.with", "fn b: 2\n// b\n")
+    p7_write(case_dir, "tree/sub/clean.with", "fn c: 3\n")
+    p7_write(case_dir, "tree/notes.txt", "// not With source\n")
+    p7_write(case_dir, "tree/.hidden/h.with", "// hidden\n")
+    p7_write(case_dir, "tree/out/o.with", "// an artifact\n")
+    let listed = p7_run(case_dir, "strip_tree_list", "fmt\0--strip-comments\0-l\0tree\0")
+    p7_assert_success(listed, "list a directory")
+    assert_eq_str(listed.stdout, "tree/a.with\ntree/sub/deep/b.with\n", "the files that would change, in order")
+    assert_eq_str(read_back(case_dir, "tree/a.with"), "// a\nfn a: 1 // one\n", "-l alone writes nothing")
+    let unchecked = p7_run(case_dir, "strip_tree_check", "fmt\0--strip-comments\0--check\0tree\0")
+    assert(unchecked.rc == 1)
+    p7_assert_failure_contains(p7_run(case_dir, "strip_tree_stdout", "fmt\0--strip-comments\0tree\0"), "-w", "a directory to stdout")
+    p7_assert_success(p7_run(case_dir, "strip_tree", "fmt\0--strip-comments\0-w\0tree\0"), "strip a directory")
+    assert_eq_str(read_back(case_dir, "tree/a.with"), "fn a: 1\n", "a file at the top of the directory")
+    assert_eq_str(read_back(case_dir, "tree/sub/deep/b.with"), "fn b: 2\n", "a nested file")
+    assert_eq_str(read_back(case_dir, "tree/sub/clean.with"), "fn c: 3\n", "a file with no comment")
+    assert_eq_str(read_back(case_dir, "tree/notes.txt"), "// not With source\n", "a file that is not With source")
+    assert_eq_str(read_back(case_dir, "tree/.hidden/h.with"), "// hidden\n", "a hidden directory is not entered")
+    assert_eq_str(read_back(case_dir, "tree/out/o.with"), "// an artifact\n", "out/ is not entered")
+
+    // Removal is the whole of it: a layout flag beside it is refused.
+    p7_assert_failure_contains(p7_run(case_dir, "strip_and_layout", "fmt\0--strip-comments\0--prefer-brace\0program.with\0"), "--strip-comments", "a layout flag beside --strip-comments")
+    print("ok")

@@ -163,10 +163,58 @@ with fmt -l [files...]               # list files that would change
 with fmt --max-width N [files...]    # override configured line width (default 100, or [fmt] max_width in with.toml)
 with fmt --prefer-colon [files...]   # convert braced bodies to colon form
 with fmt --prefer-brace [files...]   # convert colon bodies to brace form
+with fmt --strip-comments [paths...] # remove the comments nothing reads (§4.1)
 ```
 
 When invoked with no arguments, formats all `.with` files in the current
 directory recursively (respecting `.withignore` if present).
+
+### 4.1 `--strip-comments`
+
+> **Status:** implemented (Eric's request of 2026-12-22). The words of this
+> section are drafted from the implementation and are his to amend.
+
+`with fmt --strip-comments` removes comments and does nothing else: the
+code is left byte for byte as written, and is not formatted. `--prefer-colon`,
+`--prefer-brace` and `--max-width` are refused beside it.
+
+A path is a file or a directory. A directory means every With source
+beneath it, in path order; a directory whose name begins with `.` and a
+directory named `out` are not entered. `-w` rewrites each file in place,
+`-l` lists the files that would change, and `--check` exits 1 if any would.
+With none of the three, a file's result is printed and a directory is
+refused. With no path, stdin is read and the result printed.
+
+The lexer says what a comment is, so a `//` in a string, an f-string, a raw
+or multi-line string, a regex or a char literal is not one.
+
+- A line that holds only a comment is removed with its newline.
+- A comment after code is removed with the spaces before it.
+- Blank lines that a removed comment stood between do not add up: the ones
+  before the first removed line stay, or, with none there, the ones after
+  the last. None are left at the start or the end of the file.
+- Nothing else changes: a file with no comment to remove is the same bytes.
+
+A comment something reads stays:
+
+| Comment | Read by |
+|---|---|
+| `//!` | `with test` (a test's directives) and the build's test lanes |
+| `///` | `with doc` and the language server's hover |
+| `// %%` | `with notebook` (a cell boundary) |
+| `// fmt:` | `with fmt` (§2: `fmt:skip`, `fmt:off`, `fmt:on`) |
+| `// analyzed: ` | `with contract report` (what a drafted contract was proven from) |
+| `// Bail:`, and a comment holding `[MIGRATOR_UNTRANSLATED]` | the corpus build (it refuses a migration that gave up) |
+| every comment in a `contract` or `convention` declaration | the compiler: a clause's citation (§31.3, §31.9 of the specification) |
+| every comment in a facts file (`facts NAME:` first) | the registry reader: a line without its citation is refused |
+
+The first six are told by the comment's own text and stay wherever they
+stand. The parser says where a `contract` or `convention` declaration is; a
+source that declares one and does not parse is refused and left as written.
+A `#!` first line is not a comment and stays.
+
+After removal the tool lexes its result and compares it with the source's
+tokens; a difference is reported as a bug and the file is left as written.
 
 ---
 
