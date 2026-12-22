@@ -8305,7 +8305,7 @@ impl ComptimeEvaluator:
                 if s.kind != ComptimeControlKind.CTL_VALUE: return s
                 if comptime_value_is_intlike(s.value) == false: return fail(node, "comptime slice start must be an integer")
                 from = comptime_value_intlike(s.value)
-            var to: i64 = base.extra_count
+            var to = base.extra_count
             if ast.get_data2(node as NodeId) != 0:
                 let e = eval_expr(ast.get_data2(node as NodeId))
                 if e.kind != ComptimeControlKind.CTL_VALUE: return e

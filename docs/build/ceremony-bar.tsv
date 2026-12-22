@@ -2,14 +2,9 @@ bool-as-if-1-0	lib	21
 bool-as-if-1-0	rt	45
 bool-as-if-1-0	src	4
 bool-as-if-1-0	tools	6
-clone-call	build	153
-clone-call	examples	6
-clone-call	lib	32
-clone-call	src	38
-clone-call	tools	142
 copy-arg	src	2
 i32-predicate	lib	1
-i32-predicate	src	87
+i32-predicate	src	88
 index-loop	build	430
 index-loop	examples	7
 index-loop	lib	55
@@ -21,7 +16,7 @@ len-cast	tools	1
 list-annotation	build	715
 list-annotation	examples	2
 list-annotation	lib	82
-list-annotation	src	2426
+list-annotation	src	2427
 list-annotation	tools	180
 list-new	build	780
 list-new	examples	15
@@ -36,6 +31,30 @@ move-arg	lib	56
 move-arg	src	211
 numbered-kind-const	lib	12
 numbered-kind-const	src	201
+value-clone	src	23
+site	value-clone	src	src/compiler/BundleInterfaces.with	return g_bundle_init_symbols.clone()
+site	value-clone	src	src/compiler/ContractRender.with	let names = prefixes.clone()
+site	value-clone	src	src/Sema.with	let subst_syms = generic_subst_param_syms.clone()
+site	value-clone	src	src/Sema.with	let subst_tids = generic_subst_type_ids.clone()
+site	value-clone	src	src/MirCore.with	MirDropStateMap { refs: scratch.refs.clone(), own: [] }
+site	value-clone	src	src/MirCore.with	let scratch = MirDropStateMap { refs: entry.clone(), own: [] }
+site	value-clone	src	src/MirCore.with	let fill = pred_start.clone()
+site	value-clone	src	src/CCodegen.with	let fill = starts.clone()
+site	value-clone	src	src/compiler/ConanClient.with	let all_lib_paths = lib_paths.clone()
+site	value-clone	src	src/compiler/ConanClient.with	let paths = c.lib_paths.clone()
+site	value-clone	src	src/compiler/ConanClient.with	let out = ConanComponentLink { name: name.to_owned(), libs: [], lib_paths: [], link_args: [], defines: c.defines.clone(), include_paths: [], requires: [] }
+site	value-clone	src	src/compiler/ConanClient.with	var merged = ConanComponentLink { name: c.name, libs: c.libs.clone(), lib_paths: c.lib_paths.clone(), link_args: c.link_args.clone(), defines: c.defines.clone(), include_paths: c.include_paths.clone(), requires: c.requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var merged = ConanComponentLink { name: c.name, libs: c.libs.clone(), lib_paths: c.lib_paths.clone(), link_args: c.link_args.clone(), defines: c.defines.clone(), include_paths: c.include_paths.clone(), requires: c.requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var merged = ConanComponentLink { name: c.name, libs: c.libs.clone(), lib_paths: c.lib_paths.clone(), link_args: c.link_args.clone(), defines: c.defines.clone(), include_paths: c.include_paths.clone(), requires: c.requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var merged = ConanComponentLink { name: c.name, libs: c.libs.clone(), lib_paths: c.lib_paths.clone(), link_args: c.link_args.clone(), defines: c.defines.clone(), include_paths: c.include_paths.clone(), requires: c.requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var merged = ConanComponentLink { name: c.name, libs: c.libs.clone(), lib_paths: c.lib_paths.clone(), link_args: c.link_args.clone(), defines: c.defines.clone(), include_paths: c.include_paths.clone(), requires: c.requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var merged = ConanComponentLink { name: c.name, libs: c.libs.clone(), lib_paths: c.lib_paths.clone(), link_args: c.link_args.clone(), defines: c.defines.clone(), include_paths: c.include_paths.clone(), requires: c.requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
+site	value-clone	src	src/compiler/ConanClient.with	var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
 site	i32-predicate	src	src/Ast.with	fn decode_with_binding_is_mut(encoded: i32) -> i32:
 site	i32-predicate	src	src/Parser.with	mut fn expect(expected: i32) -> i32:
 site	i32-predicate	src	src/Parser.with	mut fn parse_one_param() -> i32:
@@ -117,6 +136,7 @@ site	i32-predicate	src	src/main.with	fn dump_async_mir_artifact(source_file: &st
 site	i32-predicate	src	src/main.with	fn run_test_validate_all(target: &str, directives: &TestDirectives) -> i32:
 site	i32-predicate	src	src/main.with	fn migrate_apply_std_use_fixits(output_path: &str) -> i32:
 site	i32-predicate	src	src/main.with	fn run_doc_command(argc: i32, source: &str, output: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
+site	i32-predicate	src	src/main.with	fn run_fmt_command(argc: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn run_help_command(argc: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn cli_configure_build_memory_limit() -> i32:
 site	i32-predicate	src	src/main.with	fn cli_init_write_new_file(path: &str, contents: &str) -> i32:

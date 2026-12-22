@@ -38089,9 +38089,13 @@ impl Sema:
         let result = check_method_call_parts_body(expr, field, extra_start, arg_count, node, known_recv_ty)
         if arg_count == 0 and pool_resolve(field) == "clone":
             let recv = recorded_expr_type_or_zero(expr)
-            if recv != 0 and get_type_kind(auto_deref_ref_ptr_type(resolve_alias(recv as TypeId))) == TypeKind.TY_STR:
-                ceremony_sites.insert(node, 1)
-                ceremony_let_paths.insert(node, ceremony_node_path(node))
+            if recv != 0:
+                let value = auto_deref_ref_ptr_type(resolve_alias(recv as TypeId))
+                if get_type_kind(value) == TypeKind.TY_STR:
+                    ceremony_sites.insert(node, 1)
+                    ceremony_let_paths.insert(node, ceremony_node_path(node))
+                else if is_copy(value) != 0:
+                    ceremony_sites.insert(node, 7)
         result
 
     mut fn check_method_call_parts_body(expr0: i32, field0: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty0: i32) -> i32:
