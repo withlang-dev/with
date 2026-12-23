@@ -1873,7 +1873,7 @@ fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandid
     orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
 
 fn session_native_members(session: &OrcSession, jd: i64, shared: &OrcNativePaths, archives: &OrcNativePaths, obj_path: &str, target: &str, fixed: &List[str], providers: &List[i32], manifest: &str) -> (List[LinkArchiveMember], bool, str):
-    let (members, issue) = session_select_archive_members(archives, obj_path, target, fixed, session, jd, shared)
+    let (members, issue) = session_select_archive_members(archives, obj_path, link_stage_undefined_symbols_for_object(obj_path), target, fixed, session, jd, shared)
     if issue.len() > 0: return ([], false, issue)
     let escapes = session_archive_may_escape(members, manifest, target)
     for owner in providers:

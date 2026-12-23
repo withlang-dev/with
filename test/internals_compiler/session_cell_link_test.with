@@ -44,10 +44,10 @@ fn main:
     assert(unbuilt.len() == 0, unbuilt)
     assert(create_static_archive(archive, [object]) == 0)
     assert(runtime_write_file(header, "long long c_lib_add(long long a, long long b);\n") == 0)
-    let missing = session.submit(f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\nunsafe \{ c_lib_add(12, 30) }\n")
+    let missing = session.submit(f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\nc_lib_add(12, 30)\n")
     print(f"cell 1 refused: {not missing.ok and missing.message.contains(\"missing.a\")}")
     if missing.ok or not missing.message.contains("missing.a"): print(missing.message)
-    for (index, text) in [f"use c_import(\"{header}\", link: \"{archive}\")\nunsafe \{ c_lib_add(12, 30) }\n", "unsafe { c_lib_add(13, 30) }\n", "2 + 3\n"].enumerate():
+    for (index, text) in [f"use c_import(\"{header}\", link: \"{archive}\")\nc_lib_add(12, 30)\n", "c_lib_add(13, 30)\n", "2 + 3\n"].enumerate():
         let ran = session.submit(text)
         if ran.ok: print(f"cell {index + 2} shows {ran.shown.value}")
         else: print(f"cell {index + 2} stopped in {ran.phase}: {ran.message}")

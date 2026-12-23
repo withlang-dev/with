@@ -107,13 +107,20 @@ impl Zcu:
                 runtime_eprint("error: could not determine reachable ORC guest definitions")
                 return 1
         let t_emit = runtime_clock_nanos()
-        let emit_result = cg.emit_object_file(output_path)
+        var emit_result = 0
+        if output_path.len() == 0:
+            let (held, unheld) = wl_emit_object_to_memory(cg.target_machine, cg.llmod)
+            session_object = held
+            if held == 0:
+                runtime_eprint("error: " ++ unheld)
+                emit_result = 1
+        else: emit_result = cg.emit_object_file(output_path)
         last_sema = cg.take_sema()
         cg.deinit()
         if emit_result != 0:
             runtime_eprint("error: failed to emit object file")
             return 1
-        if runtime_file_exists(output_path) == 0:
+        if output_path.len() > 0 and runtime_file_exists(output_path) == 0:
             runtime_eprint(f"error: backend reported emit success but no object file exists at {output_path}")
             return 1
         if do_profile:

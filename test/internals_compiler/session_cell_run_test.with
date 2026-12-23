@@ -29,12 +29,12 @@ fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCo
     if not report.ok:
         print(f"cell {number} rejected: {report.diagnostics[0].message}")
         return
-    let object = f"{dir}/cell{number}.o"
-    assert(session.emit(checked, report.first_decl, comp, object), "the cell did not compile to an object")
+    let object = session.emit(checked, report.first_decl, comp)
+    assert(object != 0, "the cell did not compile to an object")
     // A later cell defines its own function and what it newly instantiates,
     // never the standard library again.
     let export = comp.zcu.session_cell_export(entry)
-    let (unit, problem) = code.load(object, [export ++ ""])
+    let (unit, problem) = code.load(object, [export ++ ""], [])
     assert(unit != 0, problem)
     print(f"cell {number} loaded, later cells' bodies={number > 1 and comp.zcu.session_new_bodies.len() < 8}")
     session.commit(checked, comp)

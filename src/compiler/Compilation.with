@@ -1423,7 +1423,8 @@ impl Compilation:
         let pool = compile_entry_file(source_path)
         finish_entry_object(pool, source_path, obj_path, false)
 
-    mut fn emit_session_cell(checked: Sema, first_decl: i32, obj_path: &str) -> bool:
+    mut fn emit_session_cell(checked: Sema, first_decl: i32) -> i64:
+        zcu.session_object = 0
         if zcu.session_cell < 0: zcu.session_cell = 0
         zcu.session_first_decl = first_decl
         zcu.decl_source_paths = checked.decl_source_paths
@@ -1440,8 +1441,9 @@ impl Compilation:
         zcu.sync_from_sema(lowered)
         zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
         run_mir_lower(tree)
-        if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0: return false
-        zcu.compile_to_object_backend(tree, config.opt_level, obj_path, config.debug_info, config.release, false, false, false) == 0
+        if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0: return 0
+        if zcu.compile_to_object_backend(tree, config.opt_level, "", config.debug_info, config.release, false, false, false) != 0: return 0
+        zcu.session_object
 
     mut fn finish_entry_object(pool: &AstPool, source_path: &str, obj_path: &str, orc_guest: bool) -> str:
         if pool.decl_count() == 0:

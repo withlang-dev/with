@@ -3,7 +3,6 @@ use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.Link.link_stage_lib_args
 use compiler.Link.LinkArchiveMember
 use compiler.Link.link_stage_scan_archive
-use compiler.Link.link_stage_undefined_symbols_for_object
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use TargetSpec.*
 use compiler.Runtime
@@ -30,7 +29,7 @@ fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str)
     if runtime_rename(output, path) != 0: return "cannot retain native library: " ++ path
     ""
 
-fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: &str, runtime_names: &List[str], session: &OrcSession, jd: i64, shared: &OrcNativePaths) -> (List[LinkArchiveMember], str):
+fn session_select_archive_members(paths: &OrcNativePaths, object: &str, imports: &str, target: &str, runtime_names: &List[str], session: &OrcSession, jd: i64, shared: &OrcNativePaths) -> (List[LinkArchiveMember], str):
     if paths.paths.len() == 0: return ([], "")
     let all = List[LinkArchiveMember].new()
     let selected = List[bool].new()
@@ -44,7 +43,6 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
             all.push(LinkArchiveMember { name: path ++ "(" ++ member.name ++ ")", data: member.data, definitions: member.definitions, imports: member.imports })
             selected.push(false)
             packages.push(paths.packages.contains(path))
-    let imports = link_stage_undefined_symbols_for_object(object)
     if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
     let needed = List[str].new()
     let requirers = List[str].new()

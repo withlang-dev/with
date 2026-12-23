@@ -13,9 +13,9 @@ use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
 use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, SessionExecContext, SessionPresentation}
-use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
+use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes, wl_mem_buf_start, wl_mem_buf_size, wl_mem_buf_dispose}
 use compiler.Runtime
-use compiler.Link.link_stage_undefined_symbols_for_object
+use compiler.Link.link_stage_undefined_symbols_of
 use compiler.SessionNative.{session_is_library_path, session_named_archive, session_link_named, session_select_archive_members}
 use TargetSpec.target_spec_resolved_name
 use std.internal.str_abi
@@ -294,10 +294,10 @@ impl SessionCompiler:
         let ok = not sema.diags.has_errors()
         (sema, SessionCellReport { first_decl: first, ok, diagnostics })
 
-    fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation, object: &str) -> bool:
+    fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation) -> i64:
         let earlier = runtime_getenv("WITH_SESSION_UNWIND")
         runtime_setenv("WITH_SESSION_UNWIND", "1")
-        let emitted = comp.emit_session_cell(sema_fork(checked, checked.ast.fork()), first_decl, object)
+        let emitted = comp.emit_session_cell(sema_fork(checked, checked.ast.fork()), first_decl)
         runtime_setenv("WITH_SESSION_UNWIND", earlier)
         emitted
 
@@ -345,17 +345,13 @@ fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
 
 impl SessionCode:
-    mut fn load(object: &str, exports: &List[str], members: &List[i64]) -> (i64, str):
-        let bytes = runtime_read_file(object)
-        if bytes.len() == 0: return (0, "no object at " ++ object)
-        let over = orc_check_jit_space(orc, orc_page_round(bytes.len()))
-        if over.len() > 0: return (0, over)
-        var buffer: i64 = 0
-        unsafe:
-            let raw = str_copy_bytes(bytes)
-            buffer = wl_mem_buf_copy_from_bytes(raw as i64, bytes.len(), object)
-            str_free_bytes(raw)
-        let added = orc_candidate_add_object_group(orc, library, buffer, exports, members)
+    mut fn load(object: i64, exports: &List[str], members: &List[i64]) -> (i64, str):
+        let over = orc_check_jit_space(orc, orc_page_round(wl_mem_buf_size(object)))
+        if over.len() > 0:
+            wl_mem_buf_dispose(object)
+            for member in members: wl_mem_buf_dispose(member)
+            return (0, over)
+        let added = orc_candidate_add_object_group(orc, library, object, exports, members)
         orc = added.0
         library = added.1
         (added.2, added.3)
@@ -368,10 +364,10 @@ impl SessionCode:
     fn unbound(name: &str) -> bool:
         name.len() > 0 and not name.starts_with("__with_") and not orc.approved_names.contains(name) and not natives.contains(name)
 
-    mut fn bind_foreign(object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str]) -> (List[i64], str):
-        let undefined = link_stage_undefined_symbols_for_object(object)
-        if undefined == "<probe-failed>": return ([], "cannot read the undefined symbols of " ++ object)
+    mut fn bind_foreign(held: i64, object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str]) -> (List[i64], str):
         let target = target_spec_resolved_name()
+        let undefined = link_stage_undefined_symbols_of(with_str_from_bytes(wl_mem_buf_start(held) as *const u8, wl_mem_buf_size(held)), target)
+        if undefined == "<probe-failed>": return ([], "cannot read the undefined symbols of " ++ object)
         let declared = checked.session_foreign_names()
         let foreign = []
         for raw in undefined.split("\n"):
@@ -394,7 +390,7 @@ impl SessionCode:
         let opened = orc_open_native_libraries(orc, library, shared.paths, foreign, object)
         orc = opened.0
         if opened.1.len() > 0: return ([], opened.1)
-        let (members, unselected) = session_select_archive_members(archives, object, target, orc.approved_names, orc, library.dylib_handle, shared)
+        let (members, unselected) = session_select_archive_members(archives, object, undefined, target, orc.approved_names, orc, library.dylib_handle, shared)
         if unselected.len() > 0: return ([], unselected)
         let defined = []
         for member in &members:
@@ -629,12 +625,16 @@ impl Session:
         if not report.ok:
             let message = if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the cell was refused"
             return session_run_stopped("check", message, report.into_diagnostics())
-        let object = f"{dir}/cell{submitted}.o"
-        if not compiler.emit(checked, report.first_decl, comp, object): return session_run_stopped("compile", "the cell did not compile to an object", [])
-        if session_meter_refused(): return session_run_stopped("limit", session_meter_issue(), [])
+        let object = compiler.emit(checked, report.first_decl, comp)
+        if object == 0: return session_run_stopped("compile", "the cell did not compile to an object", [])
+        if session_meter_refused():
+            wl_mem_buf_dispose(object)
+            return session_run_stopped("limit", session_meter_issue(), [])
         let entry = comp.zcu.session_entry_symbol ++ ""
-        let (members, unbound) = code.bind_foreign(object, checked, exe, dir, comp.zcu.project_config.link_search_paths)
-        if unbound.len() > 0: return session_run_stopped("link", unbound, [])
+        let (members, unbound) = code.bind_foreign(object, if compiler.label.len() > 0: compiler.label else: "the cell", checked, exe, dir, comp.zcu.project_config.link_search_paths)
+        if unbound.len() > 0:
+            wl_mem_buf_dispose(object)
+            return session_run_stopped("link", unbound, [])
         let exported = code.exports(entry, checked)
         for (_, stub) in &comp.zcu.session_cell_stubs: exported.push(stub ++ "$slot")
         let (unit, unloaded) = code.load(object, exported, members)

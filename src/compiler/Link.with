@@ -1727,6 +1727,11 @@ fn link_stage_scan_archive(data: &str, retain: bool) -> (str, List[LinkArchiveMe
     if retain and at != data.len(): return ("<probe-failed>", [])
     (out.to_str(), members)
 
+fn link_stage_undefined_symbols_of(bytes: &str, target: &str) -> str:
+    if target.starts_with("darwin_"): return link_stage_macho_undefined_symbols_bytes(bytes)
+    if target.starts_with("windows_"): return link_stage_coff_undefined_symbols_bytes(bytes)
+    link_stage_elf_undefined_symbols_bytes(bytes)
+
 fn link_stage_undefined_symbols_for_object(obj_path: &str) -> str:
     let raw = runtime_read_file(obj_path)
     if raw.starts_with("!<arch>\n"):

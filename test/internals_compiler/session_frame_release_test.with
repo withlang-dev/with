@@ -29,10 +29,10 @@ fn run(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCod
     if not report.ok:
         print(f"{name} rejected: {report.diagnostics[0].message}")
         return
-    let object = f"{dir}/{name.replace(" ", "_")}.o"
-    assert(session.emit(checked, report.first_decl, comp, object), "the unit did not compile to an object")
+    let object = session.emit(checked, report.first_decl, comp)
+    assert(object != 0, "the unit did not compile to an object")
     let entry = comp.zcu.session_entry_symbol ++ ""
-    let (unit, problem) = code.load(object, [entry ++ ""])
+    let (unit, problem) = code.load(object, [entry ++ ""], [])
     assert(unit != 0, problem)
     session.commit(checked, comp)
     let address = code.address(unit, entry)

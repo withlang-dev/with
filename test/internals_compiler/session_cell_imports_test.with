@@ -37,11 +37,11 @@ fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCo
     if not report.ok:
         print(f"cell {number} rejected: {report.diagnostics[0].message}")
         return
-    let object = f"{dir}/cell{number}.o"
-    assert(session.emit(checked, report.first_decl, comp, object), "the cell did not compile to an object")
+    let object = session.emit(checked, report.first_decl, comp)
+    assert(object != 0, "the cell did not compile to an object")
     let entry = comp.zcu.session_entry_symbol ++ ""
     assert(entry.len() > 0, "the cell has statements and no entry")
-    let (unit, problem) = code.load(object, [entry ++ ""])
+    let (unit, problem) = code.load(object, [entry ++ ""], [])
     assert(unit != 0, problem)
     session.commit(checked, comp)
     let address = code.address(unit, entry)
