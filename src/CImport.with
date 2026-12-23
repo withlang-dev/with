@@ -1071,6 +1071,9 @@ fn ci_mark_cached_names(text: &str):
                 let name = ci_extract_ident(line.slice(prefix.len(), line.len()))
                 if name.len() > 0:
                     with_cimport_mark_name_emitted(name)
+                    if prefix == "type ":
+                        ci_mark_type_name_emitted(name)
+                        if not line.trim().ends_with("= opaque"): ci_mark_type_name_concrete_emitted(name)
                 break
 
 fn ci_extract_ident(s: &str):
