@@ -1434,7 +1434,10 @@ impl Compilation:
         zcu.source_texts = checked.source_texts
         let tree = checked.ast.clone()
         zcu.set_typed_snapshot("", tree)
-        zcu.sync_from_sema(checked)
+        var lowered = checked
+        lowered.session_first_decl = first_decl
+        for (name, index) in &zcu.session_bodies: lowered.session_emitted.insert(name ++ "", index)
+        zcu.sync_from_sema(lowered)
         zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
         run_mir_lower(tree)
         if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0: return false

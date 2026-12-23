@@ -203,6 +203,8 @@ extern fn LLVMCreateStringAttribute(c: *mut u8, key: *const u8, key_len: u32, va
 extern fn LLVMCreateTypeAttribute(c: *mut u8, kind: u32, ty: *mut u8) -> *mut u8
 extern fn LLVMAddAttributeAtIndex(v: *mut u8, idx: u32, attr: *mut u8)
 extern fn LLVMAddCallSiteAttribute(call: *mut u8, idx: u32, attr: *mut u8)
+extern fn LLVMGetAttributeCountAtIndex(f: *mut u8, idx: u32) -> u32
+extern fn LLVMGetAttributesAtIndex(f: *mut u8, idx: u32, attrs: *mut *mut u8)
 extern fn LLVMGetEnumAttributeAtIndex(v: *mut u8, idx: u32, kind: u32) -> *mut u8
 extern fn LLVMGetCallSiteEnumAttribute(v: *mut u8, idx: u32, kind: u32) -> *mut u8
 extern fn LLVMGetTypeAttributeValue(attr: *mut u8) -> *mut u8
@@ -725,6 +727,22 @@ fn wl_add_call_attr(ctx: i64, call_val: i64, attr_name: &str):
         if kind != 0:
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
             LLVMAddCallSiteAttribute(call_val as *mut u8, 4294967295 as u32, attr)
+
+fn wl_copy_abi_attributes(from: i64, to: i64, call: i64, params: i32):
+    unsafe:
+        for position in 0..params + 1:
+            let count = LLVMGetAttributeCountAtIndex(from as *mut u8, position as u32)
+            if count == 0: continue
+            let held = with_alloc(count as i64 * 8) as *mut *mut u8
+            LLVMGetAttributesAtIndex(from as *mut u8, position as u32, held)
+            for at in 0..count as i32:
+                let attribute = *((held as i64 + at as i64 * 8) as *const *mut u8)
+                LLVMAddAttributeAtIndex(to as *mut u8, position as u32, attribute)
+                LLVMAddCallSiteAttribute(call as *mut u8, position as u32, attribute)
+            with_free(held as *mut c_void)
+        let convention = LLVMGetFunctionCallConv(from as *mut u8)
+        LLVMSetFunctionCallConv(to as *mut u8, convention)
+        LLVMSetInstructionCallConv(call as *mut u8, convention)
 
 fn wl_add_param_attr(ctx: i64, fn_val: i64, param_idx: i32, attr_name: &str):
     unsafe:

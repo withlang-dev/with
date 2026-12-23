@@ -35,6 +35,7 @@ var g_vis_explain_log: List[str] = []
 fn sema_profile_enabled() -> bool: with_getenv_str("WITH_PROFILE").len() > 0
 
 const FOOTPRINT_PATH_LIMIT: i32 = 64
+const SESSION_CELL_FILES: i32 = 1048576
 
 fn sema_profile_report(name: &str, t0: i64):
     let ns = with_clock_nanos() - t0
@@ -742,6 +743,10 @@ type Sema {
     session_interface_rest_paths: List[str],
     session_c_import_keys: List[str],
     session_view_bindings: HashMap[i32, i32, Minted],
+    session_file_labels: HashMap[i32, str, Minted],
+    session_fn_abis: HashMap[i32, str, Minted],
+    session_first_decl: i32,
+    session_emitted: HashMap[str, i32],
     session_interface_rest_texts: List[str],
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
@@ -2825,6 +2830,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_interface_rest_paths: [],
         session_c_import_keys: [],
         session_view_bindings: sema_new_map_i32_i32(),
+        session_file_labels: sema_new_map_i32_str(),
+        session_fn_abis: sema_new_map_i32_str(),
+        session_first_decl: 0,
+        session_emitted: [:],
         session_interface_rest_texts: [],
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
@@ -10438,11 +10447,29 @@ impl Sema:
         if kind == NodeKind.NK_BINARY: return session_literal_is_whole(ast.get_data1(node as NodeId), depth + 1) and session_literal_is_whole(ast.get_data2(node as NodeId), depth + 1)
         false
 
+    fn session_skips_body(di: i32, fn_sym: i32) -> bool:
+        if session_frame_node <= 0 or session_first_decl <= 0 or di >= session_first_decl: return false
+        if di < decl_source_file_ids.len() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: return true
+        session_emitted.contains(pool_resolve(fn_sym))
+
+    fn session_fn_abi(sym: i32, decl: i32) -> str:
+        let sig: i32 = sig_lookup.get(sym) ?? -1
+        if sig < 0: return ""
+        let meta = ast.find_fn_meta(decl as NodeId)
+        var shape = f"{if meta >= 0: ast.fn_meta_flags(meta) else: 0}|{resolve_alias(sig_return_type(sig) as TypeId) as i32}|"
+        for at in 0..sig_get_param_count(sig):
+            let flags = if meta >= 0 and at < ast.fn_meta_param_count(meta): ast.fn_param_flags(ast.fn_meta_param_start(meta), at) else: 0
+            shape ++= f"{resolve_alias(sig_param_type(sig, at) as TypeId) as i32}:{flags},"
+        shape
+
     mut fn session_settle_cell(first: i32):
         let declared = sema_new_map_i32_i32()
         for di in first..ast.decl_count():
             let decl = ast.get_decl(di)
-            if ast.kind(decl) == NodeKind.NK_FN_DECL: declared.insert(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di), di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL: continue
+            let named = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            declared.insert(named, di)
+            session_fn_abis.insert(named, session_fn_abi(named, decl as i32))
         for di in 0..first:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di): continue

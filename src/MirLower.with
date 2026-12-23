@@ -2980,13 +2980,17 @@ impl MirBuilder:
     mut fn lower_synthesized_str_lit(text: &str) -> i32:
         lower_str_lit(pool.intern("\x01raw\x01" ++ text))
 
+    fn source_shown_path() -> str:
+        let label = sema.session_file_labels.get(sema.local_file_id as i32) ?? ""
+        if label.len() > 0: label ++ "" else: sema.source_path_text()
+
     mut fn source_location_operand(node: i32) -> i32:
-        let path = sema.source_path_text()
+        let path = source_shown_path()
         let loc = sema.source_location_for_file_id(sema.local_file_id, ast.get_start(node as NodeId))
         lower_synthesized_str_lit(f"{path}:{loc.line + 1}:{loc.col + 1}")
 
     mut fn source_file_operand(node: i32) -> i32:
-        lower_synthesized_str_lit(sema.source_path_text())
+        lower_synthesized_str_lit(source_shown_path())
 
     mut fn source_line_operand(node: i32) -> i32:
         let loc = sema.source_location_for_file_id(sema.local_file_id, ast.get_start(node as NodeId))
@@ -18558,6 +18562,7 @@ fn mir_temp_reuse_key(fn_sym: i32, param_idx: i32) -> i64:
 fn mir_clone_body(src: &MirBody, new_fn_sym: i32) -> MirBody:
     MirBody {
         fn_sym: new_fn_sym,
+        source_file: src.source_file,
         lowering_failed: src.lowering_failed,
         anonymous_type: src.anonymous_type,
         anonymous_capture_count: src.anonymous_capture_count,
@@ -19964,7 +19969,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
 
         let fn_sym = sema.fn_decl_semantic_symbol_at(decl as i32, ast_pool.get_data0(decl), di)
         let mir_fn_sym = mir_symbol_for_pool(sema, pool, fn_sym)
-        if mir_fn_is_generic_template_at(sema, ast_pool, pool, decl as i32, di):
+        if mir_fn_is_generic_template_at(sema, ast_pool, pool, decl as i32, di) or sema.session_skips_body(di, fn_sym):
             continue
 
         sema.update_decl_source_context(di)

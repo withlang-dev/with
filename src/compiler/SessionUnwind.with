@@ -215,6 +215,7 @@ type SessionEngineBoundary {
 }
 
 type SessionExecContext {
+    fault_where: str,
     fault_caller: i32,
     fault_site: SessionFrameSite,
     interactive: bool,
@@ -260,7 +261,7 @@ fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
 
 fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> SessionExecContext:
     SessionExecContext {
-        fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 },
+        fault_where: "", fault_caller: 0, fault_site: SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 },
         interactive: false, task_ids: [], parked_debug: [],
         guest_argv0: "",
         panic_payload: "",
@@ -1102,6 +1103,7 @@ fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
             session_select_debug_stack()
             (*ctx).fault_caller = g_sess_dbg_caller_line
             (*ctx).last_msg = with_str_clone_ref(msg)
+            (*ctx).fault_where = with_str_clone_ref(file)
             let depth = g_sess_dbg_sites.len()
             if depth > 0: (*ctx).fault_site = g_sess_dbg_sites[depth - 1]
         (*ctx).panic_payload = if interactive and file.starts_with("/tree/cell/"): session_panic_text(msg, "", 0) else: session_panic_text(msg, file, line)

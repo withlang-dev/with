@@ -1,0 +1,53 @@
+//! expect-stdout: cell 2 shows 11
+//! expect-stdout: cell 4 shows 12
+//! expect-stdout: cell 5 shows 2
+//! expect-stdout: cell 6 shows 2
+//! expect-stdout: cell 8 shows 12
+//! expect-stdout: cell 9 shows 300
+//! expect-stdout: cell 10 shows 2
+//! expect-stdout: cell 13 shows 6
+//! expect-stdout: cell 16 shows 7
+//! expect-stdout: cell 17 shows 8
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.SessionUnwind.session_exec_context_new
+use compiler.Runtime
+
+fn cell(mut session: Session, number: i32, text: &str):
+    let ran = session.submit(text)
+    if not ran.ok: print(f"cell {number} stopped in {ran.phase}: {ran.message}")
+    else if ran.shown.kind != 0: print(f"cell {number} shows {ran.shown.value}")
+
+fn main:
+    let dir = runtime_temp_dir() ++ f"/with-session-fn-replace-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let go = dir ++ "/go"
+    cell(session, 1, "fn f() -> i32: 1\nfn g() -> i32: f() + 10\nlet saved = f\n")
+    cell(session, 2, "g()\n")
+    cell(session, 3, "fn f() -> i32: 2\n")
+    cell(session, 4, "g()\n")
+    cell(session, 5, "saved()\n")
+    cell(session, 6, "f()\n")
+    cell(session, 7, "fn f(n: i32) -> i32: n * 100\n")
+    cell(session, 8, "g()\n")
+    cell(session, 9, "f(3)\n")
+    cell(session, 10, "saved()\n")
+    cell(session, 11, "use std.fs\nasync fn nap() -> i32: 1\nfn h() -> i32: 5\nasync fn slow(path: str) -> i32:\n    while not fs.file_exists(path): nap().await\n    h()\nlet resumed = slow(\"" ++ go ++ "1\")\n")
+    cell(session, 12, "fn h() -> i32: 6\n")
+    assert(runtime_write_file(go ++ "1", "x") == 0)
+    cell(session, 13, "resumed.await\n")
+    cell(session, 14, "async fn inside(path: str) -> i32:\n    fs.write_file(path ++ \".in\", \"x\").unwrap()\n    while not fs.file_exists(path): nap().await\n    7\nlet entered = inside(\"" ++ go ++ "2\")\n")
+    var held = session_exec_context_new(runtime_getpid() as i64, 1, 1)
+    for _ in 0..2000:
+        if runtime_file_exists(go ++ "2.in") != 0: break
+        assert(session.drive(2000000, false, held).ok)
+    assert(runtime_file_exists(go ++ "2.in") != 0, "the task never entered its function")
+    cell(session, 15, "async fn inside(path: str) -> i32: 8\n")
+    assert(runtime_write_file(go ++ "2", "x") == 0)
+    cell(session, 16, "entered.await\n")
+    cell(session, 17, "inside(\"anywhere\").await\n")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)

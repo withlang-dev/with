@@ -128,9 +128,11 @@ impl Zcu:
         session_new_bodies = []
         session_new_body_indices = []
         session_planned_bodies = 0
-        for sym in &last_mir_module.body_fn_syms:
+        let cell_file = if session_first_decl < decl_source_file_ids.len(): decl_source_file_ids[session_first_decl] as i32 else: 0
+        for (at, sym) in last_mir_module.body_fn_syms.enumerate():
             let name = last_sema.pool_resolve(sym)
-            if not roots.contains(sym) and session_bodies.contains(name):
+            let written = cell_file >= SESSION_CELL_FILES and last_mir_module.bodies[at].source_file >= cell_file
+            if not roots.contains(sym) and not written and session_bodies.contains(name):
                 let first_unit: i32 = 0
                 plan.push((sym, first_unit, session_bodies.get(name) ?? 0))
             else:
@@ -138,6 +140,13 @@ impl Zcu:
                 plan.push((sym, cell_unit, session_next_body + session_planned_bodies))
                 fresh.push(sym)
                 session_planned_bodies += 1
+        let lowered: HashMap[i32, i32] = [:]
+        for sym in &last_mir_module.body_fn_syms: lowered.insert(sym, 1)
+        for (name, index) in &session_bodies:
+            let sym = last_sema.pool_lookup_symbol(name)
+            if sym == 0 or lowered.contains(sym): continue
+            let first_unit: i32 = 0
+            plan.push((sym, first_unit, index))
         (plan, fresh)
 
     fn session_cell_wrote(di: i32) -> bool: di < decl_source_paths.len() and decl_source_paths[di] == current_source_path and (di >= decl_is_c_import.len() or decl_is_c_import[di] == 0)
@@ -161,6 +170,30 @@ impl Zcu:
                 session_entry_symbol = f"__with_cell_main${session_next_body}"
                 wl_set_value_name(function, session_entry_symbol)
             rooted.insert(wl_get_value_name(function), 1)
+        session_cell_stubs = []
+        for sym in roots:
+            let body = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
+            if body == 0 or wl_fn_is_declaration(body) != 0: continue
+            let stub = wl_get_value_name(body)
+            if stub.contains("__with_cell_"): continue
+            let shape = wl_global_get_value_type(body)
+            wl_set_value_name(body, stub ++ "$impl")
+            let thunk = wl_add_function(module, stub, shape)
+            wl_replace_all_uses_with(body, thunk)
+            let slot = wl_add_global(module, wl_ptr_type(cg.context), stub ++ "$slot")
+            wl_set_initializer(slot, body)
+            let builder = wl_builder_create(cg.context)
+            wl_position_at_end(builder, wl_append_bb(cg.context, thunk, "entry"))
+            let target = wl_build_load(builder, wl_ptr_type(cg.context), slot)
+            let count = wl_count_param_types(shape)
+            let passed = []
+            for at in 0..count: passed.push(wl_get_param(thunk, at))
+            let call = wl_build_call(builder, shape, target, list_data_i64(passed), count)
+            wl_copy_abi_attributes(body, thunk, call, count)
+            wl_set_musttail_call(call)
+            if wl_get_type_kind(wl_get_return_type(shape)) == wl_void_type_kind(): wl_build_ret_void(builder) else: wl_build_ret(builder, call)
+            wl_builder_dispose(builder)
+            session_cell_stubs.push((sym, stub ++ ""))
         let links = []
         for sym in fresh:
             let function = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
