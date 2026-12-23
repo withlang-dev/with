@@ -881,7 +881,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         jupyter_kernel_close(k)
         with_eprint("FAIL #4009 GATE-C-4: queue drain lost or reordered a Shell request")
         return false
-    if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "abort" or g_orc_cell_trace != 0:
+    if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "aborted" or g_orc_cell_trace != 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4009 GATE-C-4: stop_on_error abort mismatch (sf={sf_st}, sq={sq_st}, trace={g_orc_cell_trace})")
         return false

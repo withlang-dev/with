@@ -913,7 +913,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
             else if queued and msg.header.msg_type == "execute_request":
                 let seq = k.msg_seq
                 k.msg_seq += 1
-                let reply = f"{{\"status\":\"abort\",\"execution_count\":{k.engine.execution_count}}}"
+                let reply = f"{{\"status\":\"aborted\",\"execution_count\":{k.engine.execution_count}}}"
                 k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
             else if msg.header.msg_type == "execute_request":
                 let code = msg.request.code
