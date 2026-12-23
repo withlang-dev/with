@@ -12652,7 +12652,9 @@ impl Sema:
                     with_eprint(
                         f"[moved-use] sym={name} tid={tid} node_kind={ast.kind(node as NodeId)}"
                     )
-                if session_frame_moved.contains(sym):
+                if session_frame_unset.contains(sym):
+                    emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell stopped before `{pool_resolve(sym)}` had a value, or after giving it away; bind it again with `let`, or assign to it")
+                else if session_frame_moved.contains(sym):
                     emit_error_with_help("use of moved value", node, f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
                 else if discard_lets.contains(sym):
                     let name = pool_resolve(sym)

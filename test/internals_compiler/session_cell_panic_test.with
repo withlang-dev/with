@@ -5,6 +5,20 @@
 //! expect-stdout: still here: keep
 //! expect-stdout: b is b
 //! expect-stdout: cell 5 rejected: use of moved value
+//! expect-stdout: cell 6 rejected: `c` has no value
+//! expect-stdout: cell 7 rejected: `missing` has no value
+//! expect-stdout: now c2 7
+//! expect-stdout: drop b
+//! expect-stdout: cell 9 unwound: 1
+//! expect-stdout: cell 10 rejected: `b` has no value
+//! expect-stdout: b again: b2
+//! expect-stdout: cell 12 unwound: 1
+//! expect-stdout: keep is still keep
+//! expect-stdout: cell 15 rejected: `late` has no value
+//! expect-stdout: close
+//! expect-stdout: drop c2
+//! expect-stdout: drop b2
+//! expect-stdout: drop keep
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -14,6 +28,16 @@ let CELL_1 = "type Guard \{ name: str }\nimpl Drop for Guard:\n    move fn drop(
 let CELL_2 = "let b = Guard \{ name: \"b\" }\nlet local = [1, 2]\nconsume(a)\nprint(\"before\")\nlet missing = local[9]\nlet c = Guard \{ name: \"c\" }\nprint(\"after\")\n"
 let CELL_3 = "print(\"still here: \" ++ keep.name)\n"
 let CELL_4 = "print(\"b is \" ++ b.name)\n"
+let CELL_6 = "print(\"c is \" ++ c.name)\n"
+let CELL_7 = "print(f\"missing is \{missing}\")\n"
+let CELL_8 = "let c = Guard \{ name: \"c2\" }\nlet missing = 7\nprint(f\"now \{c.name} \{missing}\")\n"
+let CELL_9 = "fn wrap(g: Guard) -> Guard:\n    let short = [1]\n    let n = short[g.name.len()]\n    Guard \{ name: g.name ++ \"!\" }\nlet b = wrap(b)\n"
+let CELL_10 = "print(\"b after: \" ++ b.name)\n"
+let CELL_11 = "let b = Guard \{ name: \"b2\" }\nprint(\"b again: \" ++ b.name)\n"
+let CELL_12 = "let short = [1]\nlet keep = short[5]\n"
+let CELL_13 = "print(\"keep is still \" ++ keep.name)\n"
+let CELL_14 = "if keep.name.len() > 0: return\nlet late = 5\n"
+let CELL_15 = "print(f\"late is \{late}\")\n"
 let CELL_5 = "print(\"a is \" ++ a.name)\n"
 
 fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
@@ -25,12 +49,13 @@ fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCo
     assert(session.emit(checked, report.first_decl, comp, object), "the cell did not compile to an object")
     let entry = comp.zcu.session_entry_symbol ++ ""
     assert(entry.len() > 0, "the cell has statements and no entry")
-    let (unit, problem) = code.load(object, [entry ++ ""])
+    let (unit, problem) = code.load(object, code.exports(entry, checked))
     assert(unit != 0, problem)
-    session.commit(checked, comp)
+    code.note_flags(unit, checked)
     let (caught, unable) = code.run(entry)
     assert(unable.len() == 0, unable)
     if caught != 0: print(f"cell {number} unwound: {caught}")
+    session.commit_ran(checked, comp, code.set_storages())
 
 fn main:
     let dir = runtime_temp_dir() ++ f"/with-session-cell-panic-{runtime_getpid()}"
@@ -46,4 +71,24 @@ fn main:
     cell(session, comp, code, dir, 3, CELL_3)
     cell(session, comp, code, dir, 4, CELL_4)
     cell(session, comp, code, dir, 5, CELL_5)
+    cell(session, comp, code, dir, 6, CELL_6)
+    cell(session, comp, code, dir, 7, CELL_7)
+    cell(session, comp, code, dir, 8, CELL_8)
+    cell(session, comp, code, dir, 9, CELL_9)
+    cell(session, comp, code, dir, 10, CELL_10)
+    cell(session, comp, code, dir, 11, CELL_11)
+    cell(session, comp, code, dir, 12, CELL_12)
+    cell(session, comp, code, dir, 13, CELL_13)
+    cell(session, comp, code, dir, 14, CELL_14)
+    cell(session, comp, code, dir, 15, CELL_15)
+    let (closing, report) = session.check_release(comp)
+    assert(report.ok)
+    let object = dir ++ "/close.o"
+    assert(session.emit(closing, report.first_decl, comp, object))
+    let entry = comp.zcu.session_entry_symbol ++ ""
+    let (unit, unloaded) = code.load(object, [entry ++ ""])
+    assert(unit != 0, unloaded)
+    print("close")
+    let (caught, unable) = code.run(entry)
+    assert(caught == 0 and unable.len() == 0, unable)
     assert(runtime_remove_tree(dir) == 0)

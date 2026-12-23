@@ -240,8 +240,23 @@ each run under the debug allocator with no leak and no double free):*
   The last one is what later cells see. The language's own rule still
   holds inside a cell: a second binding must consume the first, or it is
   refused as shadowing (`session_frame_twice_test.with`).*
-- *Not done: the frame's record after a cell fails partway; stored function
-  values and suspended tasks as blockers; tasks kept in the frame.*
+- *A cell that stops partway (`session_cell_panic_test.with`): a cell runs
+  under the session's unwind root, so a panic is caught and the session goes
+  on. Each binding's storage has a one-byte record that the cell's code sets
+  when the binding gets a value and clears when the value is given away.
+  After every run the session reads those records: a binding the frame
+  holds as live whose record is clear has no value, and a later use is
+  refused until it is bound or assigned again. This covers a binding the
+  cell never reached, a top-level `return` before a binding, and an
+  initializer that gave the earlier value away and then panicked. A binding
+  that took new storage and was never set goes back to the value and type it
+  had before the cell when that value is still there.*
+- *Not done after a failed cell: a binding the cell would have moved and did
+  not reach stays refused, since a partial move cannot be told from none
+  (when its value is released is not tested); a name bound twice in the
+  failed cell with a change of type loses the first value's name. Not done
+  at all: stored function values and suspended tasks as blockers; tasks kept
+  in the frame.*
 
 ### 3.3 Materialization
 

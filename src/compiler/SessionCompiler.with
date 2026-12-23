@@ -91,6 +91,11 @@ impl SessionCompiler:
         runtime_setenv("WITH_SESSION_UNWIND", earlier)
         emitted
 
+    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32]):
+        var settled = checked
+        settled.session_settle_run(committed, set)
+        commit(settled, comp)
+
     mut fn commit(checked: Sema, mut comp: Compilation):
         committed = checked
         if committed.session_release: committed.session_note_released()
@@ -102,17 +107,18 @@ type SessionCode {
     context: SessionExecContext,
     opt_level: i32,
     roots: i64,
+    flags: List[(i32, u64)],
 }
 
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0 }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [] }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0 }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [] }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0 }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [] }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -132,6 +138,29 @@ impl SessionCode:
         (added.2, added.3)
 
     fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
+
+    fn knows_flag(storage: i32) -> bool:
+        for (known, _) in &flags:
+            if known == storage: return true
+        false
+
+    fn exports(entry: &str, checked: &Sema) -> List[str]:
+        let names = [entry ++ ""]
+        for storage in checked.session_flag_storages():
+            if not knows_flag(storage): names.push(f"__with_frame_set$binding{storage}")
+        names
+
+    mut fn note_flags(unit: i64, checked: &Sema):
+        for storage in checked.session_flag_storages():
+            if knows_flag(storage): continue
+            let address = orc_unit_lookup_export(orc, unit, f"__with_frame_set$binding{storage}")
+            if address != 0: flags.push((storage, address))
+
+    fn set_storages() -> List[i32]:
+        let set = []
+        for (storage, address) in &flags:
+            if unsafe { *(address as *const u8) } != 0: set.push(storage)
+        set
 
     mut fn run(entry: &str) -> (i32, str):
         roots += 1

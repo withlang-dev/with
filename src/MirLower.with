@@ -1052,6 +1052,7 @@ impl MirBuilder:
             let needs_reset = sema.type_needs_drop_frozen(local_type(local_id)) != 0
             if needs_reset:
                 body.mark_local_ever_moved(local_id)
+                session_note_set(local_id, 0)
             mark_local_value_moved(local_id)
             let temp_cancelled = cancel_stmt_temp_for_local(local_id)
             if needs_reset:
@@ -3853,6 +3854,27 @@ impl MirBuilder:
     fn local_never_moves_out(local: i32) -> bool:
         body.local_is_global[local] != 0 and not (session_frame_owner and session_frame_locals.contains(local))
 
+    mut fn session_note_set(local: i32, set: i64):
+        if not session_frame_owner or not session_frame_locals.contains(local): return
+        let flag_sym = sema.session_flag_of(body.local_names[local])
+        if flag_sym == 0: return
+        var flag = lookup_local(flag_sym)
+        if flag < 0:
+            flag = body.new_local(sema.ty_u8 as i32, 1, flag_sym, 1)
+            body.mark_global_local(flag)
+            bind_global_proxy(flag_sym, flag)
+        let stored = body.new_rvalue(RvalueKind.RK_USE, int_const_operand(set, sema.ty_u8 as i32), 0, 0)
+        body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(flag), stored, 0)
+
+    mut fn reset_stale_session_slots():
+        for sym in &sema.session_frame_stale:
+            let tid: i32 = sema.script_slot_types.get(sym) ?? 0
+            if tid == 0 or copy_is_bits(tid): continue
+            let slot = ensure_global_local(sym)
+            if slot < 0: continue
+            let emptied = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(tid), 0, 0)
+            body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(slot), emptied, 0)
+
     mut fn schedule_session_release():
         for sym in sema.session_live_bindings():
             let tid: i32 = sema.script_slot_types.get(sym) ?? 0
@@ -6148,6 +6170,8 @@ impl MirBuilder:
 
     mut fn finish_assignment_to_place(place_expr: i32, place: i32, dest_ty: i32, rhs: i32, rhs_reset_mark: ResetMark) -> i32:
         flush_pending_resets_from(rhs_reset_mark)
+        let assigned = mir_place_plain_local(body, place)
+        if assigned >= 0: session_note_set(assigned, 1)
         if rhs >= 0 and rhs < body.operand_kinds.len():
             let rhs_kind = body.operand_kinds[rhs]
             if rhs_kind == OperandKind.OK_MOVE or rhs_kind == OperandKind.OK_COPY:
@@ -6537,6 +6561,7 @@ impl MirBuilder:
         if sema.session_frame_node > 0 and (sema.session_frame_live.contains(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
+            session_note_set(local_id, (rhs_expr != 0) as i64)
             bind_local(name_sym, local_id)
             return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
@@ -17699,6 +17724,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
                         builder.lower_pattern(ppat, param_place)
 
     builder.session_frame_owner = shape.pattern_node != 0 and builder.sema.session_cell_main(shape.pattern_node)
+    if builder.session_frame_owner: builder.reset_stale_session_slots()
     if builder.sema.session_release and builder.session_frame_owner: builder.schedule_session_release()
 
     let ret_ty: i32 = builder.body.local_type_ids[0]
