@@ -38,12 +38,12 @@ fn main:
     let object = dir ++ "/adder.o"
     let archive = dir ++ "/libadder.a"
     let header = dir ++ "/adder.h"
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
     let unbuilt = emit_adder(object)
     assert(unbuilt.len() == 0, unbuilt)
     assert(create_static_archive(archive, [object]) == 0)
     assert(runtime_write_file(header, "long long c_lib_add(long long a, long long b);\n") == 0)
-    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
-    assert(problem.len() == 0, problem)
     let missing = session.submit(f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\nunsafe \{ c_lib_add(12, 30) }\n")
     print(f"cell 1 refused: {not missing.ok and missing.message.contains(\"missing.a\")}")
     if missing.ok or not missing.message.contains("missing.a"): print(missing.message)

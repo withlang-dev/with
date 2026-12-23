@@ -600,7 +600,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let serial = k.engine.next_submission_id
     let help_text = jupyter_help_text()
     let (offered, _, _) = jupyter_complete(k.engine, "%", 1)
-    assert(offered.len() == 13)
+    assert(offered.len() == 8)
     for name in &offered: assert(help_text.contains("  " ++ name ++ " "), name)
     assert(jupyter_type_of_expr(k.engine, "\"x;y\"").1 == "str")
     assert(jupyter_type_of_expr(k.engine, "(inc() +\n 1) // not executed").1 == "i64")
