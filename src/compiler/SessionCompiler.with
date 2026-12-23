@@ -328,6 +328,8 @@ impl SessionCode:
     mut fn load(object: &str, exports: &List[str]) -> (i64, str):
         let bytes = runtime_read_file(object)
         if bytes.len() == 0: return (0, "no object at " ++ object)
+        let over = orc_check_jit_space(orc, orc_page_round(bytes.len()))
+        if over.len() > 0: return (0, over)
         var buffer: i64 = 0
         unsafe:
             let raw = str_copy_bytes(bytes)
@@ -339,6 +341,8 @@ impl SessionCode:
         (added.2, added.3)
 
     fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
+
+    fn jit() -> OrcSession: orc
 
     fn knows_flag(storage: i32) -> bool:
         for (known, _) in &flags:
@@ -479,7 +483,7 @@ impl Session:
         if not compiler.emit(checked, report.first_decl, comp, object): return session_run_stopped("compile", "the cell did not compile to an object", [])
         let entry = comp.zcu.session_entry_symbol ++ ""
         let (unit, unloaded) = code.load(object, code.exports(entry, checked))
-        if unit == 0: return session_run_stopped("link", unloaded, [])
+        if unit == 0: return session_run_stopped(if unloaded.starts_with("ResourceLimit("): "limit" else: "link", unloaded, [])
         code.note_flags(unit, checked)
         var shown = session_presentation(shown_limit)
         var caught = 0

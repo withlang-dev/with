@@ -1121,33 +1121,25 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
     g_sess_engine_seq = g_sess_engine_seq + 1
     if g_sess_engine_seq == 1:
         session_rt_reset_tables()
-    let created = orc_session_create(opt, ORC_DEFAULT_JIT_BYTES_LIMIT)
-    var orc = created.0
-    if created.1.len() > 0:
-        return (session_engine_closed(opt), created.1)
-    orc = session_register_approved_rt_symbols(orc)
     let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
     let root = session_project_root(project_root, embedded)
     let wdir = if root.len() > 0:
         root ++ f"/.with/sess_{sid}_O{opt}"
     else:
         runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
-    if runtime_mkdir_p(wdir) != 0:
-        let close_err = orc_session_dispose(orc)
-        return (session_engine_closed(opt), "cannot create session work directory " ++ wdir ++ " " ++ close_err)
+    if runtime_mkdir_p(wdir) != 0: return (session_engine_closed(opt), "cannot create session work directory " ++ wdir)
     let (meter, problem) = session_meter_start(sid)
     if problem.len() > 0:
-        let closed = orc_session_dispose(orc)
         let _rm = runtime_remove_tree(wdir)
-        return (session_engine_closed(opt), problem ++ closed)
+        return (session_engine_closed(opt), problem)
     let notebook_root = if project_root.len() == 0: wdir ++ "" else: project_config_absolutize_path(project_root)
     var (session, unopened) = session_open(notebook_root ++ "/notebook.with", wdir, opt)
     if unopened.len() > 0:
-        let closed = orc_session_dispose(orc)
         let ended = session.dispose()
         let _rm = runtime_remove_tree(wdir)
-        return (session_engine_closed(opt), unopened ++ closed ++ ended)
+        return (session_engine_closed(opt), unopened ++ ended)
     session.capture = wdir ++ "/cell"
+    let orc = session.code.jit()
     g_session_states.push(SessionHeld { session, out: false })
     let eng = SessionEngine {
         session_slot: g_session_states.len() - 1,
@@ -1717,6 +1709,7 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     if not session_out(eng.session_slot):
         var session = g_session_states[eng.session_slot].take()
         uncleared = session.reset()
+        eng.orc = session.code.jit()
         g_session_states[eng.session_slot].put(session)
     eng.slots = []
     eng.functions = []
@@ -1795,7 +1788,7 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
         var session = g_session_states[eng.session_slot].take()
         ended = session.dispose()
         g_session_states[eng.session_slot].put(session)
-    let derr = orc_session_dispose(eng.orc) ++ ended
+    let derr = ended
     let _rm = runtime_remove_tree(eng.work_dir)
     let accounting = session_meter_close(eng.meter)
     derr ++ accounting
@@ -1987,7 +1980,9 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, f"cell [{exec_cnt}]: the session is running another cell")
     var session = g_session_states[eng.session_slot].take()
     session.shown_limit = eng.presentation_limit
+    session.code.orc.jit_bytes_limit = eng.orc.jit_bytes_limit
     var ran = session.submit_under(source, eng.exec_ctx)
+    eng.orc = session.code.jit()
     g_session_states[eng.session_slot].put(session)
     eng.state = SESSION_STATE_READY
     var diagnostic = sess_diagnostic(if ran.phase.len() > 0: ran.phase else: "session")
@@ -2010,6 +2005,9 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         ran.ok = false
         kind = "DisplayError"
         message = f"cell [{exec_cnt}]: " ++ ran.shown.issue
+    else if ran.phase == "limit":
+        kind = SESS_ERR_RESOURCE_LIMIT
+        message = f"cell [{exec_cnt}]: " ++ ran.message
     else if not ran.ok:
         kind = SESS_ERR_LINK
         message = f"cell [{exec_cnt}]: " ++ ran.message
