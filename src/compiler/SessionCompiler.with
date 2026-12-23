@@ -131,7 +131,7 @@ fn session_result_node(tree: &AstPool, main_sym: i32, first: i32) -> i32:
 
 fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler, bool):
     comp.zcu.interface_rest_kept = true
-    let pool = comp.compile_entry_source_text(path, "use std.notebook as __with_nb_result\nextern fn __with_sess_result(kind: i32, value: &str)\nfn main:\n    return\n")
+    let pool = comp.compile_entry_source_text(path, "use std.notebook as __with_nb_result\nextern fn __with_sess_result(kind: i32, value: &str)\nextern fn __with_cell_trace(d: i64)\nfn main:\n    return\n")
     let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
     var committed = comp.zcu.take_last_sema()
     let (unread_paths, unread_texts) = comp.zcu.take_interface_rest()
@@ -158,7 +158,7 @@ impl SessionCompiler:
 
     mut fn check_unit(text: &str, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
         var (sema, report) = check_cell(text, "", "", comp, release)
-        if not report.ok or release: return (sema, report)
+        if not report.ok or release or text.trim().ends_with(";"): return (sema, report)
         let main_sym = sema.pool.intern("main") as i32
         let body = session_result_node(sema.ast, main_sym, report.first_decl)
         if body == 0: return (sema, report)
@@ -342,6 +342,9 @@ type SessionRun {
     output: str,
     error_output: str,
 }
+
+impl SessionRun:
+    move fn into_shown() -> SessionPresentation: shown
 
 fn session_run_stopped(phase: &str, message: &str, diagnostics: List[Diagnostic]) -> SessionRun:
     SessionRun { ok: false, phase: phase ++ "", message: message ++ "", diagnostics, caught: 0, shown: session_presentation(0), output: "", error_output: "" }

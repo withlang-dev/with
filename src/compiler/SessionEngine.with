@@ -8,6 +8,7 @@ use compiler.foundation.Ids.Symbol
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
+use compiler.SessionCompiler.{Session, SessionRun, session_open, session_unopened}
 use compiler.AbiStamp.compiler_abi_sha
 use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.LldDriver.*
@@ -439,7 +440,10 @@ type SessionRecordingPin {
     active_functions: List[i64],
 }
 
+var g_session_states = List[Session].with_capacity(0)
+
 type SessionEngine {
+    session_slot: i64,
     session_id: i64,
     meter: i64,
     self_exe: str,
@@ -1072,6 +1076,7 @@ fn session_compiler(eng: &SessionEngine) -> Compilation:
 
 fn session_engine_closed(opt: i32) -> SessionEngine:
     SessionEngine {
+        session_slot: -1,
         session_id: 0, meter: 0, self_exe: "", import_root: "", project_root: "", work_dir: "",
         header: session_header_empty(false),
         opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
@@ -1119,7 +1124,16 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         let closed = orc_session_dispose(orc)
         let _rm = runtime_remove_tree(wdir)
         return (session_engine_closed(opt), problem ++ closed)
+    var (session, unopened) = session_open(wdir ++ "/notebook.with", wdir, opt)
+    if unopened.len() > 0:
+        let closed = orc_session_dispose(orc)
+        let ended = session.dispose()
+        let _rm = runtime_remove_tree(wdir)
+        return (session_engine_closed(opt), unopened ++ closed ++ ended)
+    session.capture = wdir ++ "/cell"
+    g_session_states.push(session)
     let eng = SessionEngine {
+        session_slot: g_session_states.len() - 1,
         session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
         import_root: if project_root.len() == 0: wdir ++ "" else: project_config_absolutize_path(project_root),
@@ -1682,6 +1696,10 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     let blocked = session_reset_blocker(eng)
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     eng.state = SESSION_STATE_EXECUTING
+    let uncleared = if eng.session_slot >= 0: g_session_states[eng.session_slot].reset() else: ""
+    if uncleared.len() > 0:
+        eng.state = SESSION_STATE_POISONED
+        return (eng, "cannot reset: " ++ uncleared)
     var pending = eng.slots.len()
     while pending > 0:
         pending -= 1
@@ -1748,7 +1766,8 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
     if reset.1.len() > 0:
         return reset.1 ++ ", kernel process exit required"
     eng.state = SESSION_STATE_CLOSED
-    let derr = orc_session_dispose(eng.orc)
+    let ended = if eng.session_slot >= 0: g_session_states[eng.session_slot].dispose() else: ""
+    let derr = orc_session_dispose(eng.orc) ++ ended
     let _rm = runtime_remove_tree(eng.work_dir)
     let accounting = session_meter_close(eng.meter)
     derr ++ accounting
@@ -1872,717 +1891,54 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    var parsed = sess_parse_submission(source)
-    if not parsed.ok:
-        diagnostic = sess_diagnostic("parse", parsed.parse_position.0, parsed.parse_position.1)
-        let msg = f"cell [{exec_cnt}], " ++ parsed.parse_error
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
-            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-        })
-        let res = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, res)
+    session_submit_on_compiler(eng, source, sub_id, exec_cnt)
 
-    var candidate_header = session_header_clone(eng.header)
-    candidate_header.probe = false
-    candidate_header.loaded_this_cell = false
+fn session_line_column(source: &str, offset: i32) -> (i32, i32):
+    var line = 1
+    var column = 1
+    for (at, byte) in source.bytes().enumerate():
+        if at as i32 >= offset: break
+        if byte == '\n':
+            line += 1
+            column = 1
+        else: column += 1
+    (line, column)
 
-    diagnostic = sess_diagnostic("ownership")
-    let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt, diagnostic, candidate_header)
-    if provenance.len() > 0:
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
-            error_message: with_str_clone_ref(provenance), unit_id: 0, stale_callers: [],
-        })
-        let res = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-            error_message: provenance, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, res)
-
-    let (facts, issue) = sess_resolve_bindings_with_header(eng, parsed, diagnostic, candidate_header)
-    if issue.len() > 0:
-        let msg = f"cell [{exec_cnt}]: " ++ issue
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
-            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-        })
-        let failure = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, failure)
-
-    for (index, pl) in parsed.lets.enumerate():
-        let existing_i = sess_find_active_slot(eng.slots, pl.name)
-        if existing_i >= 0:
-            let old_s = &eng.slots[existing_i]
-            let new_ty = facts[index].spelling
-            if new_ty != old_s.type_str:
-                let blk = sess_check_capture_blockers(eng, pl.name, "retype", new_ty, pl.is_mut)
-                if blk.len() > 0:
-                    diagnostic = sess_statement_diagnostic("ownership", source, pl.line)
-                    diagnostic.related_submission = old_s.origin_submission_id
-                    diagnostic.related_line = old_s.origin_line
-                    let msg = f"cell [{exec_cnt}], line {pl.line}: " ++ blk
-                    session_note_submission(eng, SessionSubmission {
-                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-                    })
-                    let res = SessionSubmitResult {
-                        diagnostic,
-                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
-                        published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-                    }
-                    return (eng, res)
-            if old_s.is_mut and not pl.is_mut:
-                let blk = sess_check_capture_blockers(eng, pl.name, "downgrade_mut", new_ty, false)
-                if blk.len() > 0:
-                    diagnostic = sess_statement_diagnostic("ownership", source, pl.line)
-                    diagnostic.related_submission = old_s.origin_submission_id
-                    diagnostic.related_line = old_s.origin_line
-                    let msg = f"cell [{exec_cnt}], line {pl.line}: " ++ blk
-                    session_note_submission(eng, SessionSubmission {
-                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-                    })
-                    let res = SessionSubmitResult {
-                        diagnostic,
-                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
-                        published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-                    }
-                    return (eng, res)
-    for pt in &parsed.types:
-        if pt.kind == "type" or pt.kind == "enum" or pt.kind == "trait" or pt.kind == "impl":
-            let existing_t = sess_find_active_type(eng.types, pt.name, pt.kind)
-            if existing_t >= 0:
-                let tblk = sess_check_type_redef_blockers(eng, eng.types[existing_t])
-                if tblk.len() > 0:
-                    diagnostic = sess_statement_diagnostic("ownership", source, pt.line)
-                    diagnostic.related_submission = eng.types[existing_t].submission_id
-                    let msg = f"cell [{exec_cnt}], line {pt.line}: " ++ tblk
-                    session_note_submission(eng, SessionSubmission {
-                        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-                        published_revision: eng.revision, ok: false, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-                    })
-                    let res = SessionSubmitResult {
-                        diagnostic,
-                        ok: false, submission_id: sub_id, exec_count: exec_cnt,
-                        published_revision: eng.revision, error_kind: SESS_ERR_OWNERSHIP,
-                        error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-                    }
-                    return (eng, res)
-
-    let cand_slot_ids = List[i64].new()
-    let cand_slot_types = List[str].new()
-    var next_sid: i64 = 1
-    let reserved = List[i64].new()
-    for f in &eng.functions:
-        for cap in &f.captures:
-            if g_sess_slot_states[cap.slot_id] == SESS_SLOT_UNINIT:
-                reserved.push(cap.slot_id)
-    for pl in &parsed.lets:
-        let old_si = sess_find_active_slot(eng.slots, pl.name)
-        let inferred_ty = facts[cand_slot_types.len()].spelling
-        var pending: i64 = 0
-        if reserved.len() > 0:
-            for f in &eng.functions:
-                for cap in &f.captures:
-                    if cap.slot_name == pl.name and reserved.contains(cap.slot_id): pending = cap.slot_id
-        if pending > 0:
-            cand_slot_ids.push(pending)
-        else if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
-            cand_slot_ids.push(eng.slots[old_si].slot_id)
-        else:
-            while next_sid < SESS_MAX_SLOTS and (g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT or reserved.contains(next_sid)): next_sid += 1
-            if next_sid >= SESS_MAX_SLOTS: return sess_reject_capacity(eng, sub_id, source, "session slots", SESS_MAX_SLOTS - 1)
-            let sid = next_sid
-            next_sid = next_sid + 1
-            cand_slot_ids.push(sid)
-        cand_slot_types.push(inferred_ty)
-
-    let fn_slots = List[SessionSlot].new()
-    var lidx: isize = 0
-    for pl in &parsed.lets:
-        let sid = cand_slot_ids[lidx]
-        let sty = cand_slot_types[lidx]
-        if not pl.is_view:
-            fn_slots.push(SessionSlot {
-                slot_id: sid, name: with_str_clone_ref(pl.name), generation: 1,
-                type_str: with_str_clone_ref(sty), type_deps: [], storage: [], preview: [],
-                is_mut: pl.is_mut, is_copy: facts[lidx].copy, callable: facts[lidx].callable, retains_code: facts[lidx].retains_code, needs_drop: facts[lidx].needs_drop, is_view: false, is_task: facts[lidx].task,
-                state: SESS_SLOT_LIVE, origin_submission_id: sub_id,
-                origin_exec_count: exec_cnt, origin_line: pl.line,
-                moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
-                storage_addr: 0, byte_size: 0, active: true,
-            })
-        lidx = lidx + 1
-    for s in &eng.slots:
-        if s.active and s.state == SESS_SLOT_LIVE:
-            fn_slots.push(SessionSlot {
-                slot_id: s.slot_id, name: with_str_clone_ref(s.name), generation: s.generation,
-                type_str: with_str_clone_ref(s.type_str), type_deps: [], storage: [], preview: [],
-                is_mut: s.is_mut, is_copy: s.is_copy, callable: s.callable, retains_code: s.retains_code, needs_drop: s.needs_drop, is_view: s.is_view, is_task: s.is_task,
-                state: s.state, origin_submission_id: s.origin_submission_id,
-                origin_exec_count: s.origin_exec_count, origin_line: s.origin_line,
-                moved_submission_id: s.moved_submission_id, moved_exec_count: s.moved_exec_count,
-                moved_line: s.moved_line, storage_addr: s.storage_addr, byte_size: s.byte_size, active: true,
-            })
-
-    var helper_uses = List[SessionHelperUses].new()
-    let helper_error = sess_helper_uses(eng, parsed, sub_id, fn_slots, helper_uses, diagnostic, candidate_header)
-    if helper_error.len() > 0:
-        let msg = f"cell [{exec_cnt}]: " ++ helper_error
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
-            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-        })
-        let rejected = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, rejected)
-
-    for (i, checked) in helper_uses.enumerate():
-        parsed.fns[i].abi_sig = checked.abi ++ ""
-        parsed.fns[i].ret_type = checked.return_type ++ ""
-    let cand_fn_dispatch_ids = List[i64].new()
-    let cand_fn_impl_syms = List[str].new()
-    let cand_fn_old_idx = List[i64].new()
-    let stale_callers = List[str].new()
-    for name in &parsed.retiring:
-        let old = sess_find_active_fn(eng.functions, name)
-        if old < 0: continue
-        let version = &eng.functions[old]
-        let owner = sess_callback_owner(eng, version.fn_id)
-        if owner.len() > 0:
-            return sess_reject_change(eng, sub_id, source, SESS_ERR_OWNERSHIP, f"cannot replace {name}: pinned by native callback {owner}")
-        var visible = name ++ ""
-        for family in &eng.templates:
-            for c in &family.cases:
-                if c.name == name: visible = family.name ++ ""
-        for caller in &eng.functions:
-            if caller.active and caller.called_dispatch_ids.contains(version.dispatch_id):
-                stale_callers.push(f"{caller.name} (cell [{caller.exec_count}]) still calls {visible}{version.abi_sig}")
-    var next_did: i64 = 1
-    var next_fid = eng.next_fn_id
-
-    for (index, pf) in parsed.fns.enumerate():
-        let old_i = sess_find_active_fn(eng.functions, pf.name)
-        if old_i >= 0:
-            let owner = sess_callback_owner(eng, eng.functions[old_i].fn_id)
-            if owner.len() > 0:
-                return sess_reject_change(eng, sub_id, source, SESS_ERR_OWNERSHIP, f"cannot replace {pf.name}: pinned by native callback {owner}")
-        cand_fn_old_idx.push(old_i)
-        if old_i >= 0 and eng.functions[old_i].abi_key == helper_uses[index].abi_key:
-            cand_fn_dispatch_ids.push(eng.functions[old_i].dispatch_id)
-        else:
-            while next_did < SESS_MAX_DISPATCH and g_sess_dispatch_units[next_did] != 0: next_did += 1
-            if next_did >= SESS_MAX_DISPATCH: return sess_reject_capacity(eng, sub_id, source, "dispatch entries", SESS_MAX_DISPATCH - 1)
-            let did = next_did
-            next_did = next_did + 1
-            cand_fn_dispatch_ids.push(did)
-            if old_i >= 0:
-                let old_did = eng.functions[old_i].dispatch_id
-                for ef in &eng.functions:
-                    if ef.active:
-                        for cd in &ef.called_dispatch_ids:
-                            if cd == old_did:
-                                stale_callers.push(f"{ef.name} (cell [{ef.exec_count}]) still calls {pf.name}{eng.functions[old_i].abi_sig}")
-        let ver = next_fid
-        next_fid = next_fid + 1
-        cand_fn_impl_syms.push(f"__with_sess_fn_impl_{pf.name}_v{ver}")
-
-    for (i, helper) in parsed.fns.enumerate():
-        let dispatch = List[i64].new()
-        let values = List[i64].new()
-        for dep in &helper_uses[i].names:
-            let prior = sess_find_active_fn(eng.functions, dep)
-            var target = if prior < 0: -1 else: eng.functions[prior].dispatch_id
-            for (j, candidate) in parsed.fns.enumerate():
-                if candidate.name == dep: target = cand_fn_dispatch_ids[j]
-            if target < 0: panic("missing checked dispatch for " ++ helper.name ++ " -> " ++ dep)
-            if dispatch.len() < helper_uses[i].value_count: values.push(target)
-            dispatch.push(target)
-        helper_uses[i].dispatch_ids = dispatch
-        helper_uses[i].values = values
-
-    var referenced = List[i64].new()
-    var access_plan = SessionAccess {
-        writes: [], handles: [], replacements: [], originals: [],
-        result_ready: false, result_info: session_result_info_empty(),
-        result_error: "", result_diag: sess_diagnostic("sema"),
-    }
-    let access_error = sess_lower_frame_uses(eng, parsed, facts, cand_slot_ids, cand_fn_dispatch_ids, helper_uses, referenced, access_plan, diagnostic, candidate_header)
-    for slot in &eng.slots:
-        if slot.active and slot.is_mut and slot.callable and slot.state == SESS_SLOT_LIVE:
-            access_plan.originals.push((slot.slot_id, sess_callable_bytes(slot.slot_id)))
-    if access_error.len() > 0:
-        let msg = f"cell [{exec_cnt}]: " ++ access_error
-        let kind = if diagnostic.phase == "sema": SESS_ERR_COMPILE else: SESS_ERR_OWNERSHIP
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: kind ++ "",
-            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-        })
-        let res = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: kind,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, res)
-
-    var unit_src = ""
-    unit_src = unit_src ++ "extern fn __with_cell_trace(d: i64)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_slot_addr(slot_id: i64) -> i64\n"
-    unit_src = unit_src ++ "extern fn __with_sess_slot_storage(id: i64, size: i64, alignment: i64, destructor: i64) -> i64\n"
-    unit_src = unit_src ++ "extern fn __with_sess_store_text(id: i64, value: &str)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_slot_set_state(slot_id: i64, state: i32, line: i32)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_slot_get_state(slot_id: i64) -> i32\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dispatch_load(dispatch_id: i64) -> u64\n"
-    unit_src = unit_src ++ "extern fn __with_sess_unit_pin_enter(dispatch_id: i64) -> i64\n"
-    unit_src = unit_src ++ "extern fn __with_sess_unit_pin_exit(unit_id: i64)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_stale_trap(dispatch_id: i64)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_c_sym_addr(sym_id: i64) -> u64\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dispatch_bind(dispatch_id: i64, addr: u64)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dbg_line(line: i32)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dbg_enter(fn_id: i32, line: i32)\n"
-    unit_src = unit_src ++ SESS_RESUME_DECL
-    unit_src ++= "extern fn __with_sess_result(kind: i32, value: &str)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dbg_leave()\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
-    unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
-
-    var declarations = List[SessionSourcePiece].new()
-    for imp in &eng.imports:
-        if imp.source.len() > 0:
-            unit_src = unit_src ++ imp.source ++ "\n"
-    for pi in &parsed.imports:
-        declarations.push(SessionSourcePiece { start: unit_src.len(), end: unit_src.len() + pi.raw_text.len(), line: pi.line, indent: 0 })
-        unit_src = unit_src ++ pi.raw_text ++ "\n"
-
-    for t in &eng.types:
-        if not t.active: continue
-        var shadowed = false
-        for pt in &parsed.types:
-            if pt.name == t.name and pt.kind == t.kind:
-                shadowed = true
-        if not shadowed:
-            unit_src = unit_src ++ t.source ++ "\n"
-    for pt in &parsed.types:
-        declarations.push(SessionSourcePiece { start: unit_src.len(), end: unit_src.len() + pt.raw_text.len(), line: pt.line, indent: 0 })
-        unit_src = unit_src ++ pt.raw_text ++ "\n"
-
-    let emitted_slot_helpers = List[i64].new()
-    for s in &fn_slots:
-        if s.active and s.state == SESS_SLOT_LIVE and not s.is_view:
-            var already = false
-            for en in &emitted_slot_helpers:
-                if en == s.slot_id: already = true
-            if not already:
-                emitted_slot_helpers.push(s.slot_id)
-                unit_src = unit_src ++ f"fn __sess_take_{s.slot_id}() -> {s.type_str}:\n    unsafe:\n        if __with_sess_slot_get_state({s.slot_id}) != 1: panic(\"slot already moved\")\n        __with_sess_slot_set_state({s.slot_id}, 2, 0)\n        let p = __with_sess_slot_addr({s.slot_id}) as *const {s.type_str}\n        *p\n"
-                let sid = s.slot_id
-                let ty = s.type_str
-                for (bi, binding) in parsed.lets.enumerate():
-                    if binding.pattern and cand_slot_ids[bi] == sid:
-                        unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
-                        break
-                var before = ""
-                let previous = sess_find_active_slot(eng.slots, s.name)
-                if previous >= 0 and s.origin_submission_id == sub_id:
-                    let old = &eng.slots[previous]
-                    if old.slot_id != sid and old.state == SESS_SLOT_LIVE and old.type_str != "str" and (old.needs_drop or old.is_task):
-                        before = sess_emit_retire(old.slot_id)
-                if ty == "str":
-                    unit_src = unit_src ++ f"fn __sess_set_{sid}(v: str):\n    unsafe:\n{before}        __with_sess_store_text({sid}, &v)\n"
-                    continue
-                if s.needs_drop or s.is_task:
-                    unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
-                    if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
-                    let cleanup = if s.is_task: "retired.join_cleanup()" else: "()"
-                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    var displaced: Option[{ty}] = None\n    unsafe:\n{before}        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            displaced = Some(*(__with_sess_slot_addr({sid}) as *const {ty}))\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), destroy as i64) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n    match move displaced:\n        Some(retired) => {cleanup}\n        None => ()\n"
-                else:
-                    unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), 0) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
-
-    for f in &eng.functions:
-        if not f.active: continue
-        var being_replaced = parsed.retiring.contains(f.name)
-        for pf in &parsed.fns:
-            if pf.name == f.name: being_replaced = true
-        if not being_replaced:
-            unit_src = unit_src ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
-
-    var places = SessionPlaces { offsets: [], takes: [] }
-    for family in &parsed.templates:
-        unit_src ++= sess_emit_template(family, parsed, helper_uses, fn_slots, unit_src.len32(), places)
-    let plans = List[List[SessionResumePoint]].new()
-    var fidx: isize = 0
-    for pf in &parsed.fns:
-        let did = cand_fn_dispatch_ids[fidx]
-        let impl_sym = cand_fn_impl_syms[fidx]
-        unit_src = unit_src ++ sess_emit_dispatch_trampoline(pf.name, pf.params_sig, pf.param_names, pf.param_types, pf.ret_type, did)
-        let captured = List[SessionSlot].new()
-        for dep in &helper_uses[fidx].captures:
-            for s in &fn_slots:
-                if s.slot_id == dep.slot_id:
-                    captured.push(s)
-                    break
-        var plan = sess_resume_points(pf, helper_uses[fidx].locals)
-        sess_resume_calls(eng, parsed, helper_uses[fidx], plan)
-        unit_src = unit_src ++ sess_emit_fn_impl(pf, impl_sym, captured, did as i32, plan, helper_uses[fidx].locals, unit_src.len32(), places, helper_uses[fidx].async_result)
-        plans.push(plan)
-        fidx = fidx + 1
-
-    if parsed.has_top_await:
-        unit_src = unit_src ++ "async fn main():\n"
-    else:
-        unit_src = unit_src ++ "fn main():\n"
-    var bfi: isize = 0
-    for pf in &parsed.fns:
-        let did = cand_fn_dispatch_ids[bfi]
-        let impl_sym = cand_fn_impl_syms[bfi]
-        let rt = if pf.ret_type.trim().len() == 0: "Unit" else: pf.ret_type.trim()
-        var ptypes = ""
-        var first_pt = true
-        for pt in &pf.param_types:
-            if not first_pt: ptypes = ptypes ++ ", "
-            first_pt = false
-            ptypes = ptypes ++ pt
-        unit_src = unit_src ++ f"    let __bind_{bfi}: extern \"C\" fn({ptypes}) -> {rt} = {impl_sym}\n"
-        unit_src = unit_src ++ f"    unsafe {{ __with_sess_dispatch_bind({did}, __bind_{bfi} as u64) }}\n"
-        bfi = bfi + 1
-    for old in &eng.slots:
-        if old.active and old.state == SESS_SLOT_LIVE and not old.is_view and referenced.contains(old.slot_id):
-            let alias = sess_place_decl(old, unit_src.len32(), places)
-            unit_src = unit_src ++ alias
-    let prior_end = unit_src.len32()
-    var result_error = ""
-    var uses_presenter = false
-    if parsed.stmts.len() == 0:
-        unit_src = unit_src ++ "    let _ = 0\n"
-    else:
-        var sti: isize = 0
-        for st_raw in &parsed.stmts:
-            if sti == 0 and resumed_loop.len() > 0:
-                unit_src ++= resumed_loop
-                sti += 1
-                continue
-            let ln = parsed.stmt_lines[sti]
-            let st = sess_poll_nested(st_raw.trim(), ln, parsed.nested_lines)
-            let is_last_stmt = sti + 1 == parsed.stmts.len()
-            unit_src = unit_src ++ f"    unsafe {{ __with_sess_dbg_line({ln}) }}\n"
-            if is_last_stmt and parsed.result_candidate:
-                var ty = session_result_info_empty()
-                if resumed_loop.len() == 0 and access_plan.result_ready:
-                    ty = session_result_info_clone(access_plan.result_info)
-                    if access_plan.result_error.len() > 0:
-                        result_error = access_plan.result_error.to_owned()
-                        diagnostic = access_plan.result_diag
-                else:
-                    ty = sess_result_type(eng, unit_src, st, prior_end, places, result_error, ln, declarations, diagnostic, candidate_header)
-                uses_presenter = ty.present or ty.columns.len() > 0
-                unit_src = unit_src ++ sess_emit_implicit_exec_result(ty, st)
-            else:
-                unit_src = unit_src ++ sess_emit_cell_stmt(st, parsed.lets, cand_slot_ids, cand_slot_types, sti, unit_src.len32(), places, parsed.nested_lines, ln, declarations)
-                for (pli, pl) in parsed.lets.enumerate():
-                    if pl.stmt_index != sti or pl.pattern or pl.is_view: continue
-                    let id = cand_slot_ids[pli]
-                    if not referenced.contains(id): continue
-                    for slot in &fn_slots:
-                        if slot.slot_id == id and slot.origin_submission_id == sub_id:
-                            let alias = sess_place_decl(slot, unit_src.len32(), places)
-                            unit_src = unit_src ++ alias
-                            break
-            sti = sti + 1
-
-    if uses_presenter: unit_src ++= "\nuse std.notebook as __with_nb_result\n"
-    if result_error.len() > 0:
-        let msg = f"cell [{exec_cnt}]: " ++ result_error
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: SESS_ERR_COMPILE,
-            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-        })
-        let failure = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: SESS_ERR_COMPILE,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, failure)
-    let products = session_product_dir(eng)
-    if (runtime_is_dir(products) != 0 and runtime_remove_tree(products) != 0) or runtime_mkdir_p(products) != 0:
-        return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, "cannot prepare compiler output directory: " ++ products)
+fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64) -> (SessionEngine, SessionSubmitResult):
     eng.state = SESSION_STATE_EXECUTING
-    let cell_name = f"cell_s{sub_id}_r{eng.revision}"
-    let ctx_addr = (&raw mut eng.exec_ctx) as i64
-    let cookie = eng.exec_ctx.root_cookie
-    eng.exec_ctx.interactive = true
-    eng.exec_ctx.submission_id = sub_id
-    eng.exec_ctx.fault_caller = 0
-    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 }
-    eng.exec_ctx.last_msg = ""
-    eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
-
-    var comp = session_compiler_with_header(eng, candidate_header, false)
-    comp.zcu.session_prior_end = prior_end
-    comp.zcu.session_storage_sites = places.offsets
-    comp.zcu.session_take_sites = places.takes
-    comp.zcu.bind_session_places = true
-    let previous_engine = g_session_debug_engine
-    let previous_line = g_sess_dbg_caller_line
-    g_sess_dbg_caller_line = 0
-    g_sess_access_clock = 0
-    for slot in &eng.slots:
-        if slot.active: g_sess_slot_accessed[slot.slot_id] = 0
-    for id in &cand_slot_ids: g_sess_slot_accessed[id] = 0
-    for f in &eng.functions: g_sess_dispatch_called[f.dispatch_id] = 0
-    for did in &cand_fn_dispatch_ids: g_sess_dispatch_called[did] = 0
-    g_session_debug_engine = (&raw mut eng) as i64
-    var presentation = session_presentation(eng.presentation_limit)
-    let previous_output = g_session_presentation
-    g_session_presentation = (&raw mut presentation) as i64
-    eng.orc.jit_bytes_denied = 0
-    let mat = session_compile_materialize_and_run_keep_with_dispatch(
-        eng.orc, eng.self_exe, products, eng.work_dir, cell_name, unit_src,
-        eng.opt_level, ctx_addr, cookie,
-        cand_fn_impl_syms, cand_fn_dispatch_ids,
-        comp, "", [], [], [], 0, 0
-    )
-    let execution_line = if eng.exec_ctx.fault_caller > 0: eng.exec_ctx.fault_caller else: g_sess_dbg_caller_line
-    if previous_engine != 0: g_sess_dbg_caller_line = previous_line
-    g_session_debug_engine = previous_engine
-    g_session_presentation = previous_output
-    eng.orc = mat.session
-    if mat.ok:
-        eng.header = session_header_clone(comp.zcu.session_header)
-        eng.header.probe = false
-        eng.header.loaded_this_cell = false
+    var ran = g_session_states[eng.session_slot].submit(source)
     eng.state = SESSION_STATE_READY
-
-    if not mat.ok:
-        diagnostic = sess_diagnostic(if mat.compile_error: "compile" else: "link")
-        let ek = if eng.orc.jit_bytes_denied > 0 or g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
-        let explanation = if mat.compile_error and declarations.len() > 0 and comp.zcu.diagnostics.has_errors():
-            let detail = sess_probe_failure(diagnostic, unit_src, declarations, comp.zcu.diagnostics, products ++ "/" ++ cell_name ++ ".err")
-            diagnostic.phase = "compile"
-            detail
-        else: mat.err ++ ""
-        let msg = f"cell [{exec_cnt}]: " ++ explanation
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: with_str_clone_ref(ek),
-            error_message: with_str_clone_ref(msg), unit_id: 0, stale_callers: [],
-        })
-        let res = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: ek,
-            error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        }
-        return (eng, res)
-
-    eng.revision = eng.revision + 1
-    eng.next_fn_id = next_fid
-    eng.templates = parsed.templates
-    for name in &parsed.retiring:
-        let old = sess_find_active_fn(eng.functions, name)
-        if old >= 0: eng.functions[old].active = false
-
-    for (i, pi) in parsed.imports.enumerate():
-        session_publish_import(eng, comp.zcu.last_resolved, declarations[i], pi, sub_id)
-
-    for pt in &parsed.types:
-        let old_t = sess_find_active_type(eng.types, pt.name, pt.kind)
-        var ver: i64 = 1
-        if old_t >= 0:
-            eng.types[old_t].active = false
-            ver = eng.types[old_t].version + 1
-            var sfi: isize = 0
-            while sfi < eng.functions.len():
-                for td in &eng.functions[sfi].type_deps:
-                    if td.type_id == eng.types[old_t].type_id:
-                        eng.functions[sfi].stale = true
-                        let d = eng.functions[sfi].dispatch_id
-                        if d >= 0 and d < SESS_MAX_DISPATCH and g_sess_dispatch_units[d] == eng.functions[sfi].unit_id:
-                            g_sess_dispatch_stale[d] = 1
-                sfi = sfi + 1
-        let tid = eng.next_type_id
-        eng.next_type_id = eng.next_type_id + 1
-        eng.types.push(SessionTypeDecl {
-            type_id: tid, name: with_str_clone_ref(pt.name), version: ver,
-            kind: with_str_clone_ref(pt.kind), source: with_str_clone_ref(pt.raw_text),
-            submission_id: sub_id, active: true,
-        })
-
-    var pfi: isize = 0
-    for pf in &parsed.fns:
-        let old_i = cand_fn_old_idx[pfi]
-        let did = cand_fn_dispatch_ids[pfi]
-        g_sess_dispatch_units[did] = mat.cell_unit_id
-        let impl_sym = cand_fn_impl_syms[pfi]
-        let impl_addr = if pfi < mat.export_addrs.len(): mat.export_addrs[pfi] else: 0
-        var ver: i64 = 1
-        if old_i >= 0:
-            eng.functions[old_i].active = false
-            ver = eng.functions[old_i].version + 1
-        let usage = helper_uses.remove(0)
-        var source_name = pf.name ++ ""
-        var source_count = exec_cnt
-        for family in &eng.templates:
-            for c in &family.cases:
-                if c.name == pf.name:
-                    source_name = family.name ++ ""
-                    source_count = family.exec_count
-        eng.functions.push(SessionFnDecl {
-            source_name, source_count,
-            resume_points: plans.remove(0),
-            fn_id: next_fid - parsed.fns.len() + pfi, dispatch_id: did, name: with_str_clone_ref(pf.name), version: ver,
-            abi_sig: with_str_clone_ref(pf.abi_sig), abi_key: usage.abi_key, params_sig: with_str_clone_ref(pf.params_sig),
-            param_names: sess_copy_str_list(pf.param_names), param_types: sess_copy_str_list(pf.param_types),
-            ret_type: with_str_clone_ref(pf.ret_type), is_async: pf.is_async, body_source: with_str_clone_ref(pf.body_source),
-            raw_text: with_str_clone_ref(pf.raw_text),
-            impl_symbol: with_str_clone_ref(impl_sym), impl_addr, unit_id: mat.cell_unit_id,
-            submission_id: sub_id, exec_count: exec_cnt, decl_line: pf.line,
-            active: true, stale: false,
-            captures: usage.captures, called_dispatch_ids: usage.dispatch_ids, value_dispatch_ids: usage.values, called_names: usage.names, type_deps: usage.type_deps,
-        })
-        pfi = pfi + 1
-
-    var psli: isize = 0
-    for pl in &parsed.lets:
-        let sid = cand_slot_ids[psli]
-        let sty = cand_slot_types[psli]
-        psli = psli + 1
-        if not pl.is_view and g_sess_slot_written[sid] != mat.cell_unit_id:
-            continue
-        let old_si = sess_find_active_slot(eng.slots, pl.name)
-        var gen: i64 = 1
-        if old_si >= 0:
-            if eng.slots[old_si].slot_id != sid: session_rt_release_slot(eng.slots[old_si].slot_id)
-            eng.slots[old_si].active = false
-            gen = eng.slots[old_si].generation + 1
-        let final_state = if pl.is_view: SESS_SLOT_VIEW_ENDED else: SESS_SLOT_LIVE
-        let is_cp = facts[psli - 1].copy
-        let is_tsk = facts[psli - 1].task
-        eng.slots.push(SessionSlot {
-            slot_id: sid, name: with_str_clone_ref(pl.name), generation: gen,
-            type_str: with_str_clone_ref(sty), type_deps: facts[psli - 1].type_deps,
-            preview: facts[psli - 1].preview, storage: facts[psli - 1].storage,
-            is_mut: pl.is_mut, is_copy: is_cp, callable: facts[psli - 1].callable, retains_code: facts[psli - 1].retains_code, needs_drop: facts[psli - 1].needs_drop, is_view: pl.is_view, is_task: is_tsk,
-            state: final_state, origin_submission_id: sub_id, origin_exec_count: exec_cnt,
-            origin_line: pl.line, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
-            storage_addr: session_rt_slot_addr_cb(sid), byte_size: g_sess_slot_sizes[sid], active: true,
-        })
-        if pl.is_view: session_rt_slot_set_state_cb(sid, final_state, pl.line)
-
-    var rtsi: isize = 0
-    while rtsi < eng.slots.len():
-        if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE:
-            let state = session_rt_slot_get_state_cb(eng.slots[rtsi].slot_id)
-            if state == SESS_SLOT_MOVED or state == SESS_SLOT_DROPPED:
-                eng.slots[rtsi].state = state
-                eng.slots[rtsi].moved_submission_id = sub_id
-                eng.slots[rtsi].moved_exec_count = exec_cnt
-                let moved = g_sess_slot_lines[eng.slots[rtsi].slot_id]
-                eng.slots[rtsi].moved_line = if moved > 0: moved else: 1
-        rtsi = rtsi + 1
-
-    eng = sess_publish_slot_pins(eng, mat.cell_unit_id, access_plan)
-    if record: session_pin_recording(eng, sub_id, mat.cell_unit_id)
-    if mat.native_may_escape:
-        eng.orc = orc_unit_pin(eng.orc, mat.cell_unit_id, "native dependency")
-        eng.native_units.push(mat.cell_unit_id)
-    sess_refresh_dispatches(eng)
-    let rec = orc_reclaim_quiescent(eng.orc)
-    eng.orc = rec.0
-    if rec.2.len() != 0:
-        eng.state = SESSION_STATE_POISONED
-        return (eng, SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt, published_revision: eng.revision,
-            error_kind: SESS_ERR_POISONED, error_message: "JIT reclamation failed: " ++ rec.2,
-            stale_callers, caught_unwind: mat.caught != 0, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
-        })
-
-    let raw_cap_out = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stdout.cap")
-    let raw_cap_err = if presentation.piped: "" else: runtime_read_file(products ++ "/" ++ cell_name ++ ".stderr.cap")
-    let displayed = presentation.value
-    presentation.value = ""
-
-    if mat.caught != 0 or presentation.issue.len() > 0:
-        diagnostic = sess_statement_diagnostic("execute", source, execution_line)
-        let fault = eng.exec_ctx.fault_site
-        var location = f"cell [{exec_cnt}]"
-        if diagnostic.line > 0: location ++= f", line {diagnostic.line}, column {diagnostic.column}"
-        if fault.dispatch > 0:
-            for f in &eng.functions:
-                if f.dispatch_id != fault.dispatch or f.unit_id != fault.unit: continue
-                diagnostic.related_submission = f.submission_id
-                diagnostic.related_line = fault.line
-                location ++= f" in {f.source_name} (cell [{f.source_count}], line {fault.line})"
-                break
-        session_compact_catalog(eng)
-        let ek = if presentation.issue.len() > 0: "DisplayError"
-                 else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
-                 else if g_sess_stale_triggered != 0: SESS_ERR_STALE_VERSION
-                 else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED
-                 else: SESS_ERR_PANIC
-        let msg = if ek == "DisplayError": f"cell [{exec_cnt}]: " ++ presentation.issue
-                  else if ek == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue()
-                  else if ek == SESS_ERR_STALE_VERSION: f"cell [{exec_cnt}]: stale compiled function invoked after type redefinition (DEF-006)"
-                  else if ek == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint"
-                  else if eng.exec_ctx.last_msg.len() > 0: location ++ ": " ++ eng.exec_ctx.last_msg
-                  else: location ++ ": runtime panic unwound cleanly; session ready"
-        session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-            published_revision: eng.revision, ok: false, error_kind: with_str_clone_ref(ek),
-            error_message: with_str_clone_ref(msg), unit_id: mat.cell_unit_id, stale_callers: sess_copy_str_list(stale_callers),
-        })
-        let res = SessionSubmitResult {
-            diagnostic,
-            ok: false, submission_id: sub_id, exec_count: exec_cnt,
-            published_revision: eng.revision, error_kind: ek,
-            error_message: msg, stale_callers, caught_unwind: mat.caught != 0, output: raw_cap_out, stderr_output: raw_cap_err, exec_result: "", presentation,
-        }
-        return (eng, res)
-
-    session_compact_catalog(eng)
+    var diagnostic = sess_diagnostic(if ran.phase.len() > 0: ran.phase else: "session")
+    var kind = SESS_ERR_NONE
+    var message = ""
+    if ran.phase == "check":
+        kind = SESS_ERR_COMPILE
+        message = f"cell [{exec_cnt}]: " ++ ran.message
+        if ran.diagnostics.len() > 0:
+            let (line, column) = session_line_column(source, ran.diagnostics[0].primary.start)
+            diagnostic = sess_diagnostic("sema", line, column)
+            message = f"cell [{exec_cnt}], line {line}: " ++ ran.message
+    else if ran.phase == "execute":
+        kind = SESS_ERR_PANIC
+        message = f"cell [{exec_cnt}]: panic: " ++ g_session_states[eng.session_slot].code.context.panic_payload
+    else if not ran.ok:
+        kind = SESS_ERR_LINK
+        message = f"cell [{exec_cnt}]: " ++ ran.message
+    if ran.ok or ran.caught != 0: eng.revision += 1
     session_note_submission(eng, SessionSubmission {
-        submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
-        published_revision: eng.revision, ok: true, error_kind: SESS_ERR_NONE,
-        error_message: "", unit_id: mat.cell_unit_id, stale_callers: sess_copy_str_list(stale_callers),
+        submission_id: sub_id, exec_count: exec_cnt, source: source ++ "", published_revision: eng.revision,
+        ok: ran.ok, error_kind: kind ++ "", error_message: message ++ "", unit_id: 0, stale_callers: [],
     })
-    diagnostic = sess_diagnostic("")
-    let res = SessionSubmitResult {
+    let displayed = ran.shown.value ++ ""
+    ran.shown.value = ""
+    let output = ran.output ++ ""
+    let stderr_output = ran.error_output ++ ""
+    (eng, SessionSubmitResult {
         diagnostic,
-        ok: true, submission_id: sub_id, exec_count: exec_cnt,
-        published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-        error_message: "", stale_callers, caught_unwind: false, output: raw_cap_out, stderr_output: raw_cap_err, exec_result: displayed, presentation,
-    }
-    (eng, res)
+        ok: ran.ok, submission_id: sub_id, exec_count: exec_cnt, published_revision: eng.revision,
+        error_kind: kind, error_message: message, stale_callers: [], caught_unwind: ran.caught != 0,
+        output, stderr_output, exec_result: displayed, presentation: ran.into_shown(),
+    })
 
 fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &List[str], param_types: &List[str], ret_type: &str, dispatch_id: i64) -> str:
     let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
