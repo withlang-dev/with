@@ -32,6 +32,17 @@ type SessionCellReport {
     diagnostics: List[Diagnostic],
 }
 
+type SessionNamed {
+    kind: str,
+    name: str,
+    spelling: str,
+    source: str,
+    mutable: bool,
+    moved: bool,
+    unset: bool,
+    file: i32,
+}
+
 impl SessionCellReport:
     move fn into_diagnostics() -> List[Diagnostic]: diagnostics
 
@@ -151,6 +162,33 @@ impl SessionCompiler:
     mut fn check(text: &str, mut comp: Compilation) -> (Sema, SessionCellReport): check_unit(text, comp, false)
 
     mut fn check_release(mut comp: Compilation) -> (Sema, SessionCellReport): check_unit("assert(true)\n", comp, true)
+
+    fn text_of(file: i32) -> str:
+        for (at, known) in committed.source_text_file_ids.enumerate():
+            if known as i32 == file: return committed.source_texts[at] ++ ""
+        ""
+
+    fn catalog() -> List[SessionNamed]:
+        let named = []
+        for sym in &committed.script_slot_syms:
+            let binding = committed.session_frame_live.get(sym) ?? 0
+            let spelled = committed.pool_resolve(sym)
+            if binding == 0 or spelled.contains("$"): continue
+            named.push(SessionNamed { kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_frame_moved.contains(sym), unset: committed.session_frame_unset.contains(sym), file: committed.ast.file(binding as NodeId) as i32 })
+        for di in opened.ast.decl_count()..committed.ast.decl_count():
+            let file = committed.decl_source_file_ids[di] as i32
+            if file < SESSION_FIRST_FILE or committed.superseded_decls.contains(di): continue
+            let decl = committed.ast.get_decl(di)
+            let kind = committed.ast.kind(decl)
+            if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_TYPE_DECL: continue
+            let spelled = committed.pool_resolve(committed.ast.get_data0(decl))
+            if spelled == "main" or spelled.starts_with("__with_") or spelled.contains(".") or spelled.contains("$"): continue
+            let text = text_of(file)
+            let from = committed.ast.get_start(decl)
+            let to = committed.ast.get_end(decl)
+            let source = if from >= 0 and to <= text.len32() and from < to: text.slice(from, to) else: ""
+            named.push(SessionNamed { kind: if kind == NodeKind.NK_FN_DECL: "fn" else: "type", name: spelled ++ "", spelling: "", source, mutable: false, moved: false, unset: false, file })
+        named
 
     mut fn reset(mut comp: Compilation):
         committed = sema_fork(opened, opened.ast.fork())
@@ -367,6 +405,7 @@ type Session {
     submitted: i64,
     shown_limit: i64,
     capture: str,
+    files: List[(i32, i64)],
 }
 
 fn session_unopened(opt_level: i32) -> Session:
@@ -374,7 +413,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "" }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [] }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -382,7 +421,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "" }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [] }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
@@ -397,6 +436,7 @@ impl Session:
 
     mut fn run_cell(text: &str, release: bool, mut held: SessionExecContext) -> SessionRun:
         submitted += 1
+        files.push((SESSION_FIRST_FILE + compiler.cells, submitted))
         let (checked, report) = if release: compiler.check_release(comp) else: compiler.check(text, comp)
         if not report.ok:
             let message = if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the cell was refused"
@@ -423,9 +463,18 @@ impl Session:
         let error_output = if captured: runtime_read_file(complained) else: ""
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }
 
+    fn catalog() -> List[SessionNamed]: compiler.catalog()
+
+    fn submission_of(file: i32) -> i64:
+        var found: i64 = 0
+        for (first, submission) in &files:
+            if first <= file: found = submission
+        found
+
     mut fn reset() -> str:
         let released = close()
         compiler.reset(comp)
+        files = []
         let unloaded = code.reset()
         if released.ok: unloaded else: released.message ++ ""
 

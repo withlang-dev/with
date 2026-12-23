@@ -8,7 +8,7 @@ use compiler.foundation.Ids.Symbol
 use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
-use compiler.SessionCompiler.{Session, SessionRun, session_open, session_unopened}
+use compiler.SessionCompiler.{Session, SessionRun, SessionNamed, session_open, session_unopened}
 use compiler.AbiStamp.compiler_abi_sha
 use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.LldDriver.*
@@ -1697,6 +1697,9 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     eng.state = SESSION_STATE_EXECUTING
     let uncleared = if eng.session_slot >= 0: g_session_states[eng.session_slot].reset() else: ""
+    eng.slots = []
+    eng.functions = []
+    eng.types = []
     if uncleared.len() > 0:
         eng.state = SESSION_STATE_POISONED
         return (eng, "cannot reset: " ++ uncleared)
@@ -1904,6 +1907,39 @@ fn session_line_column(source: &str, offset: i32) -> (i32, i32):
         else: column += 1
     (line, column)
 
+fn session_refresh_catalog(mut eng: SessionEngine):
+    eng.slots = []
+    eng.functions = []
+    eng.types = []
+    if eng.session_slot < 0: return
+    for entry in g_session_states[eng.session_slot].catalog():
+        let submission = g_session_states[eng.session_slot].submission_of(entry.file)
+        if entry.kind == "binding":
+            let state = if entry.unset: SESS_SLOT_UNINIT else if entry.moved: SESS_SLOT_MOVED else: SESS_SLOT_LIVE
+            eng.slots.push(SessionSlot {
+                storage: [], preview: [], slot_id: eng.slots.len(), name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "", type_deps: [],
+                is_mut: entry.mutable, is_copy: false, callable: false, retains_code: false, needs_drop: false, is_view: false, is_task: false, state,
+                origin_submission_id: submission, origin_exec_count: 0, origin_line: 0, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
+                storage_addr: 0, byte_size: 0, active: true,
+            })
+        else if entry.kind == "fn":
+            let header = entry.source.split("\n")[0] ++ ""
+            let open = header.find("(")
+            let arrow = header.find(") ->")
+            let close = if arrow >= 0: arrow else: header.find(")")
+            let params_sig = if open >= 0 and close > open: header.slice(open + 1, close) ++ "" else: ""
+            let after = if arrow >= 0: header.slice(arrow + 4, header.len()).trim() ++ "" else: ""
+            let ends = after.find(":")
+            let ret_type = if arrow < 0: "Unit" else if ends >= 0: after.slice(0, ends).trim() ++ "" else: after
+            eng.functions.push(SessionFnDecl {
+                source_name: entry.name ++ "", source_count: 0, resume_points: [], fn_id: eng.functions.len(), dispatch_id: -1, name: entry.name ++ "", version: 1,
+                abi_sig: "", abi_key: "", params_sig, param_names: [], param_types: [], ret_type, is_async: false, body_source: "", raw_text: entry.source ++ "",
+                impl_symbol: "", impl_addr: 0, unit_id: 0, submission_id: submission, exec_count: 0, decl_line: 0, active: true, stale: false,
+                captures: [], called_dispatch_ids: [], value_dispatch_ids: [], called_names: [], type_deps: [],
+            })
+        else:
+            eng.types.push(SessionTypeDecl { type_id: eng.types.len(), name: entry.name ++ "", version: 1, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
+
 fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64) -> (SessionEngine, SessionSubmitResult):
     eng.state = SESSION_STATE_EXECUTING
     eng.exec_ctx.interactive = true
@@ -1942,6 +1978,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         submission_id: sub_id, exec_count: exec_cnt, source: source ++ "", published_revision: eng.revision,
         ok: ran.ok, error_kind: kind ++ "", error_message: message ++ "", unit_id: 0, stale_callers: [],
     })
+    session_refresh_catalog(eng)
     let displayed = ran.shown.value ++ ""
     ran.shown.value = ""
     let output = ran.output ++ ""
