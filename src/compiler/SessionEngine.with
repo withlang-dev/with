@@ -26,7 +26,7 @@ use compiler.EmbeddedBundles.*
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use compiler.Compilation.*
 use compiler.Zcu.{SessionHeader, session_header_empty, session_header_clone}
-use compiler.ProjectConfig.{project_config_link_matched, project_config_find_root, project_config_absolutize_path}
+use compiler.ProjectConfig.{project_config_link_matched, project_config_find_root, project_config_absolutize_path, project_config_load_for_source}
 use FnAbi.{fn_abi_module_link_prefix, fn_abi_definition_convention}
 use TargetSpec.*
 use compiler.Runtime
@@ -1919,6 +1919,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
+    if eng.project_root.len() > 0:
+        let unusable = project_config_load_for_source(eng.project_root ++ "/with.toml").manifest_error
+        if unusable.len() > 0: return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, f"cell [{exec_cnt}]: " ++ unusable)
     session_submit_on_compiler(eng, source, sub_id, exec_cnt)
 
 fn session_line_column(source: &str, offset: i32) -> (i32, i32):
