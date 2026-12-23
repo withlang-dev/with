@@ -202,12 +202,22 @@ impl SessionCompiler:
         let main_sym = sema.pool.intern("main") as i32
         let body = session_result_node(sema.ast, main_sym, report.first_decl)
         if body == 0: return (sema, report)
-        let value = sema.ast.get_data2(body as NodeId)
+        var value = sema.ast.get_data2(body as NodeId)
         for di in report.first_decl..sema.ast.decl_count():
             let later = sema.ast.get_decl(di)
             if sema.ast.file(later) as i32 == sema.ast.file(value as NodeId) as i32 and sema.ast.get_data0(later) != main_sym and sema.ast.get_start(later) > sema.ast.get_start(value as NodeId): return (sema, report)
-        let tid: i32 = sema.typed_expr_types.get(value) ?? 0
-        if tid == 0: return (sema, report)
+        var tid: i32 = sema.typed_expr_types.get(value) ?? 0
+        let branches = sema.ast.kind(value as NodeId) == NodeKind.NK_IF_EXPR or sema.ast.kind(value as NodeId) == NodeKind.NK_MATCH
+        if tid == 0 or branches:
+            let probe = f"__with_cell_probe_{cells}"
+            let (probed, answered) = check_cell(text, "fn " ++ probe ++ "[T](__with_cell_val: &T): return\n", probe, comp, release)
+            if not answered.ok: return (sema, report)
+            let call = probed.ast.get_data2(session_result_node(probed.ast, main_sym, answered.first_decl) as NodeId)
+            value = probed.ast.get_extra(probed.ast.get_data1(call as NodeId))
+            tid = probed.typed_expr_types.get(value) ?? 0
+            if tid == 0: return (sema, report)
+            sema = probed
+            report = answered
         let plan = session_result_plan(sema, tid, path, value)
         if plan.refusal.len() > 0:
             let refused = Diagnostic.err(plan.refusal, sema.diagnostic_node_span(value))

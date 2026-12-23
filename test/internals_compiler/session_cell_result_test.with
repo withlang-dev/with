@@ -10,6 +10,9 @@
 //! expect-stdout: cell 9 shows kind 0: 
 //! expect-stdout: cell 10 shows kind 2: {"text/plain":"42"}
 //! expect-stdout: cell 11 shows kind 0: 
+//! expect-stdout: cell 12 shows kind 2: {"text/plain":"42"}
+//! expect-stdout: no value
+//! expect-stdout: cell 13 shows kind 0: 
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -26,6 +29,8 @@ let CELL_8 = "missing + 1\n"
 let CELL_9 = "21 + 21\nfn unused() -> i64:\n    99\n"
 let CELL_10 = "20 + 22\n// trailing comment\n"
 let CELL_11 = "20 + 22;\n"
+let CELL_12 = "if true:\n    40 + 2\nelse:\n    0\n"
+let CELL_13 = "if later > 0:\n    print(\"no value\")\n"
 
 fn cell(mut session: Session, number: i32, text: &str):
     let ran = session.submit(text)
@@ -39,5 +44,5 @@ fn main:
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11].enumerate(): cell(session, index as i32 + 1, text)
+    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13].enumerate(): cell(session, index as i32 + 1, text)
     assert(runtime_remove_tree(dir) == 0)
