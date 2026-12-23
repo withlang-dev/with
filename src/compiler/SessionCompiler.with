@@ -9,7 +9,7 @@ use compiler.Compilation
 use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
-use compiler.SessionUnwind.session_register_approved_rt_symbols
+use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, SessionExecContext}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
 use compiler.Runtime
 use std.internal.str_abi
@@ -85,7 +85,11 @@ impl SessionCompiler:
         (sema, SessionCellReport { first_decl: first, ok, diagnostics })
 
     fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation, object: &str) -> bool:
-        comp.emit_session_cell(sema_fork(checked, checked.ast.fork()), first_decl, object)
+        let earlier = runtime_getenv("WITH_SESSION_UNWIND")
+        runtime_setenv("WITH_SESSION_UNWIND", "1")
+        let emitted = comp.emit_session_cell(sema_fork(checked, checked.ast.fork()), first_decl, object)
+        runtime_setenv("WITH_SESSION_UNWIND", earlier)
+        emitted
 
     mut fn commit(checked: Sema, mut comp: Compilation):
         committed = checked
@@ -95,14 +99,20 @@ impl SessionCompiler:
 type SessionCode {
     orc: OrcSession,
     library: OrcCandidate,
+    context: SessionExecContext,
+    opt_level: i32,
+    roots: i64,
 }
 
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library() }, problem)
+    let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0 }, problem)
+    let unable = session_unwind_capability()
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0 }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0 }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -122,6 +132,19 @@ impl SessionCode:
         (added.2, added.3)
 
     fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
+
+    mut fn run(entry: &str) -> (i32, str):
+        roots += 1
+        let name = f"__with_orc_cell_root${roots}"
+        let (root, unbuilt) = session_build_cell_root_obj(opt_level, entry, 0, 0, name)
+        if unbuilt.len() > 0 or root == 0: return (-1, "cell root: " ++ unbuilt)
+        let added = orc_candidate_add_object_buf(orc, library, root, [name ++ ""])
+        orc = added.0
+        library = added.1
+        if added.3.len() > 0: return (-1, added.3)
+        let address = orc_unit_lookup_export(orc, added.2, name)
+        if address == 0: return (-1, "the cell root did not load")
+        (session_run_cell_root(address, context), "")
 
     mut fn reset() -> str:
         let unloaded = orc_candidate_abort(orc, library)
