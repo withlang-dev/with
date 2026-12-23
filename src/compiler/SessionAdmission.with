@@ -342,7 +342,7 @@ fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, o
     if not m.valid: return m.error ++ ""
     if m.target != target or abi_identity_refuses_bundle(abi, m.abi_sha) or m.object_name != object:
         return "cell manifest target, ABI or object identity mismatch"
-    if m.interface_sha != interface_sha or m.fingerprint != fingerprint or not session_verify_proof_sha(m, target, abi, object, interface_sha, fingerprint):
+    if m.interface_sha != interface_sha or m.fingerprint != fingerprint or not session_verify_proof_sha(m, target, m.abi_sha, object, interface_sha, fingerprint):
         return "cell session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
     let binding_error = session_check_entry_bindings(m, manifest_text, object_sha)

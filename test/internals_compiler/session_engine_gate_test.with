@@ -1,4 +1,5 @@
 use compiler.SessionEngine.*
+use compiler.SessionNative.*
 use compiler.Compilation
 use compiler.EmbeddedBundles.*
 use SemaCheck
