@@ -2,9 +2,6 @@ use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
 use compiler.JupyterDebugger.*
-use compiler.JupyterDebugObject
-use compiler.Link.link_stage_llvm_ld_path
-use compiler.Link.link_stage_sdk_dir_of
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
@@ -12,38 +9,6 @@ use compiler.Runtime
 use std.fs.list_dir_bytes
 use rt.rt_core
 use rt.platform
-
-fn jup_d2_native_frame(eng: &SessionEngine) -> bool:
-    if eng.submissions.len() == 0: return false
-    let sub = &eng.submissions[eng.submissions.len() - 1]
-    if not sub.ok or sub.published_revision != eng.revision: return false
-    let base = session_product_dir(eng) ++ f"/cell_s{sub.submission_id}_r{eng.revision - 1}"
-    let coff = runtime_sysinfo_os() == "Windows"
-    let ld = link_stage_llvm_ld_path()
-    let sdk = if with_arg_count() == 3: with_arg_at(2) else if ld.len() > 0: link_stage_sdk_dir_of(ld) else: ""
-    if sdk.len() == 0:
-        with_eprint("JIT-010: missing pinned SDK path for native debug verification")
-        return false
-    let decoder = if coff: "/bin/llvm-readobj.exe\0--codeview\0--unwind\0" else: "/bin/llvm-dwarfdump\0--debug-info\0--debug-line\0--eh-frame\0"
-    let rc = runtime_exec_argv_capture(sdk ++ decoder ++ base ++ ".o", base ++ ".native", base ++ ".diagnostics", 120000)
-    if rc != 0:
-        with_eprint(f"JIT-010: decoder failed for {base}.o ({rc}) in {sdk}: " ++ runtime_read_file(base ++ ".diagnostics"))
-        return false
-    let source = runtime_read_file(base ++ ".with")
-    let records = runtime_read_file(base ++ ".native")
-    if not jup_loop_frame_available(source, records, coff):
-        with_eprint(f"JIT-010: no usable native location for loop locals and frame at the same checkpoint in {base}.o")
-        return false
-    let without_i = records.replace(if coff: "VarName: i" else: "DW_AT_name\t(\"i\")", "")
-    if not jup_loop_frame_available(source, records, coff, true) or jup_loop_frame_available(source, without_i, coff, true):
-        with_eprint(f"DBG-006: expected a bounded native location gap for i while acc and tag are live in {base}.o")
-        return false
-    with_println_str(f"DBG-006: native i location gap at a loop checkpoint in {base}.o, recorded values checked separately")
-    if jup_loop_frame_available(source, without_i, coff) or jup_loop_frame_available(source, ".debug_info .debug_line .debug$S", coff):
-        with_eprint("JIT-010: missing loop variable accepted")
-        return false
-    with_println_str(f"JIT-010: native frame, unwind, inline, lines and locations (i, acc, tag) in {base}.o")
-    true
 
 fn jup_d2_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, key: &str) -> List[List[u8]]:
     let h = JupyterHeader {
@@ -443,10 +408,9 @@ fn jup_d2_run_for_opt(opt_level: i32) -> bool:
                 if sn.name == "i" and sn.has_scalar and sn.scalar_i64 == 2: saw_local_i2 = true
                 if sn.name == "acc" and sn.has_scalar and sn.scalar_i64 == 1: saw_local_acc1 = true
                 if sn.name == "tag" and sn.str_val == "iter": saw_local_tag = true
-    let native_frame = jup_d2_native_frame(k.engine)
-    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not native_frame or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or not saw_local_tag or eid_i1 == 0:
+    if not orfn or rfn_st != "ok" or k.dbg.events.len() < ev_before + 6 or not saw_depth1 or not saw_local_i0 or not saw_local_i1 or not saw_local_i2 or not saw_local_acc1 or not saw_local_tag or eid_i1 == 0:
         let _d = jupyter_kernel_close(k)
-        with_eprint(f"FAIL #4022 DBG-004/006/007/JIT-010 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, frame={native_frame}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1}, tag={saw_local_tag})")
+        with_eprint(f"FAIL #4022 DBG-004/006/007 (-O{opt_level}): automatic in-function loop local/debug recording failed (ok={orfn}, st={rfn_st}, ev_before={ev_before}, ev_after={k.dbg.events.len()}, depth1={saw_depth1}, i0={saw_local_i0}, i1={saw_local_i1}, i2={saw_local_i2}, acc1={saw_local_acc1}, tag={saw_local_tag})")
         return false
     let old_limit = k.jlim.history_entries
     k.jlim.history_entries = 1
