@@ -1,4 +1,5 @@
 use std.fs
+use std.process
 
 fn contains_line(text: &str, line: &str) -> bool:
     if text == line:
@@ -6,8 +7,8 @@ fn contains_line(text: &str, line: &str) -> bool:
     text.contains(line ++ "\n") or text.contains("\n" ++ line)
 
 fn main:
-    let root = "out/tmp/behav_fs_remove_tree"
-    let copied = "out/tmp/behav_fs_remove_tree_copy"
+    let root = f"out/tmp/behav_fs_remove_tree_{pid()}"
+    let copied = f"out/tmp/behav_fs_remove_tree_copy_{pid()}"
     let link = root ++ "/link.txt"
     let nested = root ++ "/a/b"
     let file1 = root ++ "/root.txt"

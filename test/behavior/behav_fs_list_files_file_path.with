@@ -8,9 +8,10 @@
 // (out/lib is absent during the .wo bundle build); latent on unix for any
 // file path. An owned str owns its bytes -- the runtime now copies.
 use std.fs
+use std.process
 
 fn main:
-    let dir = "out/tmp/behav_fs_list_files_file_path"
+    let dir = f"out/tmp/behav_fs_list_files_file_path_{pid()}"
     let file = dir ++ "/leaf.txt"
     let _clean = remove_tree(dir)
     assert(mkdir_p(dir).is_ok())
