@@ -10,6 +10,7 @@ use rt.compat_runtime
 use rt.platform
 use std.internal.str_abi
 use std.collections.{Order, Atomic}
+use std.libc.{EAGAIN, F_SETFD, F_SETFL, FD_CLOEXEC, O_NONBLOCK}
 
 let SESSION_FAIL_NONE: i32 = 0
 let SESSION_FAIL_PANIC: i32 = 1
@@ -1961,7 +1962,7 @@ fn session_lock_drain():
 fn session_pipe_read(fd: i32, mut streams: SessionStreams, stderr: bool, diagnostic: bool) -> i64:
     var data: [8192]u8 = [0; 8192]
     let n = rt_read(fd, (&raw mut data) as *mut u8, 8192)
-    if n == -11: return 0
+    if n == -(EAGAIN as i64): return 0
     if n <= 0: return -1
     let size = if stderr: streams.err.len() else: streams.out.len()
     let room = if diagnostic: 16777217 - (size as i64) else if streams.refused > 0: 0 else: streams.remaining
@@ -2002,16 +2003,16 @@ fn session_flush_pipes() -> bool:
         return flush(0) == 0
 
 fn session_install_pipe(fd: i32) -> i32:
-    let pipe_addr = wl_search_symbol("pipe2")
+    let pipe_addr = wl_search_symbol("pipe")
     let dup_addr = wl_search_symbol("dup2")
     if pipe_addr == 0 or dup_addr == 0: return -1
     unsafe:
-        let create: extern "C" fn(*mut i32, i32) -> i32 = *(&pipe_addr as *const u64 as *const extern "C" fn(*mut i32, i32) -> i32)
+        let create: extern "C" fn(*mut i32) -> i32 = *(&pipe_addr as *const u64 as *const extern "C" fn(*mut i32) -> i32)
         let redirect: extern "C" fn(i32, i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
         var fds: [2]i32 = [-1, -1]
-        if create((&raw mut fds) as *mut i32, 0x80000) != 0: return -1
+        if create((&raw mut fds) as *mut i32) != 0: return -1
         defer: let _write = with_libc_close(fds[1])
-        if with_libc_fcntl(fds[0], 4, 0x2000) < 0 or redirect(fds[1], fd) != fd:
+        if with_libc_fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 or with_libc_fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0 or redirect(fds[1], fd) != fd:
             let _read = with_libc_close(fds[0])
             return -1
         return fds[0]
@@ -2028,10 +2029,19 @@ fn session_pipes_stop(mut pipes: SessionPipes) -> bool:
     if pipes.err_fd >= 0: let _err = with_libc_close(pipes.err_fd)
     rc == 0 and not pipes.failed
 
+const FCNTL_DUPLICATE_AT_OR_ABOVE: i32 = 0
+
+fn session_private_copy(fd: i32) -> i32:
+    let kept = with_libc_fcntl(fd, FCNTL_DUPLICATE_AT_OR_ABOVE, 3)
+    if kept >= 0 and with_libc_fcntl(kept, F_SETFD, FD_CLOEXEC) < 0:
+        let _closed = with_libc_close(kept)
+        return -1
+    kept
+
 fn session_pipes_start(mut pipes: SessionPipes) -> bool:
     if g_su_cap_active != 0 or g_session_pipes != 0 or not session_flush_pipes(): return false
-    g_su_cap_saved_out = with_libc_fcntl(1, 1030, 3) as i64
-    let saved = with_libc_fcntl(2, 1030, 3)
+    g_su_cap_saved_out = session_private_copy(1) as i64
+    let saved = session_private_copy(2)
     g_session_saved_stderr.store(saved as i64 + 1)
     if g_su_cap_saved_out >= 0 and saved >= 0:
         pipes.out_fd = session_install_pipe(1)
