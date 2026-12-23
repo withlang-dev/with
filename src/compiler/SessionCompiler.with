@@ -32,6 +32,9 @@ type SessionCellReport {
     diagnostics: List[Diagnostic],
 }
 
+impl SessionCellReport:
+    move fn into_diagnostics() -> List[Diagnostic]: diagnostics
+
 type SessionResultPlan {
     shown: bool,
     present: bool,
@@ -281,7 +284,8 @@ impl SessionCode:
         false
 
     fn exports(entry: &str, checked: &Sema) -> List[str]:
-        let names = [entry ++ ""]
+        let names = []
+        if entry.len() > 0: names.push(entry ++ "")
         for storage in checked.session_flag_storages():
             if not knows_flag(storage): names.push(f"__with_frame_set$binding{storage}")
         names
@@ -316,9 +320,65 @@ impl SessionCode:
         (session_run_cell_root(address, context, shown), "")
 
     mut fn reset() -> str:
+        flags = []
         let unloaded = orc_candidate_abort(orc, library)
         orc = unloaded.0
         let (reopened, fresh, refused) = orc_candidate_begin(orc, 0)
         orc = reopened
         library = fresh
         if unloaded.2.len() > 0: unloaded.2 else: refused
+
+type SessionRun {
+    ok: bool,
+    phase: str,
+    message: str,
+    diagnostics: List[Diagnostic],
+    caught: i32,
+    shown: SessionPresentation,
+}
+
+fn session_run_stopped(phase: &str, message: &str, diagnostics: List[Diagnostic]) -> SessionRun:
+    SessionRun { ok: false, phase: phase ++ "", message: message ++ "", diagnostics, caught: 0, shown: session_presentation(0) }
+
+type Session {
+    compiler: SessionCompiler,
+    comp: Compilation,
+    code: SessionCode,
+    dir: str,
+    submitted: i64,
+    shown_limit: i64,
+}
+
+fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
+    var comp = Compilation.init()
+    comp.configure(opt_level, false, false, true)
+    let (compiler, opened) = session_compiler_open(comp, path)
+    let (code, problem) = session_code_open(opt_level)
+    let issue = if opened: problem else: "the session's opening program did not compile"
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608 }, issue)
+
+impl Session:
+    mut fn submit(text: &str) -> SessionRun: run_cell(text, false)
+
+    mut fn close() -> SessionRun: run_cell("", true)
+
+    mut fn run_cell(text: &str, release: bool) -> SessionRun:
+        submitted += 1
+        let (checked, report) = if release: compiler.check_release(comp) else: compiler.check(text, comp)
+        if not report.ok:
+            let message = if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the cell was refused"
+            return session_run_stopped("check", message, report.into_diagnostics())
+        let object = f"{dir}/cell{submitted}.o"
+        if not compiler.emit(checked, report.first_decl, comp, object): return session_run_stopped("compile", "the cell did not compile to an object", [])
+        let entry = comp.zcu.session_entry_symbol ++ ""
+        let (unit, unloaded) = code.load(object, code.exports(entry, checked))
+        if unit == 0: return session_run_stopped("link", unloaded, [])
+        code.note_flags(unit, checked)
+        var shown = session_presentation(shown_limit)
+        var caught = 0
+        if entry.len() > 0:
+            let (unwound, unable) = code.run_shown(entry, shown)
+            if unable.len() > 0: return session_run_stopped("link", unable, [])
+            caught = unwound
+        compiler.commit_ran(checked, comp, code.set_storages())
+        SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown }
