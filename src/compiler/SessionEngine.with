@@ -1916,11 +1916,15 @@ fn session_refresh_catalog(mut eng: SessionEngine):
         let submission = g_session_states[eng.session_slot].submission_of(entry.file)
         if entry.kind == "binding":
             let state = if entry.unset: SESS_SLOT_UNINIT else if entry.moved: SESS_SLOT_MOVED else: SESS_SLOT_LIVE
+            var preview = List[SessionPreviewPart].new()
+            sess_preview_layout(g_session_states[eng.session_slot].compiler.committed, eng.work_dir ++ "/notebook.with", entry.tid, preview)
+            let byte_size = if preview.len() > 0: preview[0].size else: 0
+            let storage_addr = g_session_states[eng.session_slot].code.slot_address(entry.storage) as i64
             eng.slots.push(SessionSlot {
-                storage: [], preview: [], slot_id: eng.slots.len(), name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "", type_deps: [],
+                storage: [], preview, slot_id: eng.slots.len(), name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "", type_deps: [],
                 is_mut: entry.mutable, is_copy: false, callable: false, retains_code: false, needs_drop: false, is_view: false, is_task: false, state,
                 origin_submission_id: submission, origin_exec_count: 0, origin_line: 0, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
-                storage_addr: 0, byte_size: 0, active: true,
+                storage_addr, byte_size, active: true,
             })
         else if entry.kind == "fn":
             let header = entry.source.split("\n")[0] ++ ""

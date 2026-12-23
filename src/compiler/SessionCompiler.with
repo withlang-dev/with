@@ -41,6 +41,8 @@ type SessionNamed {
     moved: bool,
     unset: bool,
     file: i32,
+    tid: i32,
+    storage: i32,
 }
 
 impl SessionCellReport:
@@ -174,7 +176,7 @@ impl SessionCompiler:
             let binding = committed.session_frame_live.get(sym) ?? 0
             let spelled = committed.pool_resolve(sym)
             if binding == 0 or spelled.contains("$"): continue
-            named.push(SessionNamed { kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_frame_moved.contains(sym), unset: committed.session_frame_unset.contains(sym), file: committed.ast.file(binding as NodeId) as i32 })
+            named.push(SessionNamed { kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_frame_moved.contains(sym), unset: committed.session_frame_unset.contains(sym), file: committed.ast.file(binding as NodeId) as i32, tid: committed.script_slot_types.get(sym) ?? 0, storage: committed.session_frame_storage.get(sym) ?? 0 })
         for di in opened.ast.decl_count()..committed.ast.decl_count():
             let file = committed.decl_source_file_ids[di] as i32
             if file < SESSION_FIRST_FILE or committed.superseded_decls.contains(di): continue
@@ -187,7 +189,7 @@ impl SessionCompiler:
             let from = committed.ast.get_start(decl)
             let to = committed.ast.get_end(decl)
             let source = if from >= 0 and to <= text.len32() and from < to: text.slice(from, to) else: ""
-            named.push(SessionNamed { kind: if kind == NodeKind.NK_FN_DECL: "fn" else: "type", name: spelled ++ "", spelling: "", source, mutable: false, moved: false, unset: false, file })
+            named.push(SessionNamed { kind: if kind == NodeKind.NK_FN_DECL: "fn" else: "type", name: spelled ++ "", spelling: "", source, mutable: false, moved: false, unset: false, file, tid: 0, storage: 0 })
         named
 
     mut fn reset(mut comp: Compilation):
@@ -285,17 +287,18 @@ type SessionCode {
     opt_level: i32,
     roots: i64,
     flags: List[(i32, u64)],
+    slots: List[(i32, u64)],
 }
 
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [] }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [] }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [] }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [] }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [] }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [] }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -325,7 +328,9 @@ impl SessionCode:
         let names = []
         if entry.len() > 0: names.push(entry ++ "")
         for storage in checked.session_flag_storages():
-            if not knows_flag(storage): names.push(f"__with_frame_set$binding{storage}")
+            if knows_flag(storage): continue
+            names.push(f"__with_frame_set$binding{storage}")
+            names.push(f"__with_frame$binding{storage}")
         names
 
     mut fn note_flags(unit: i64, checked: &Sema):
@@ -333,6 +338,13 @@ impl SessionCode:
             if knows_flag(storage): continue
             let address = orc_unit_lookup_export(orc, unit, f"__with_frame_set$binding{storage}")
             if address != 0: flags.push((storage, address))
+            let held = orc_unit_lookup_export(orc, unit, f"__with_frame$binding{storage}")
+            if held != 0: slots.push((storage, held))
+
+    fn slot_address(storage: i32) -> u64:
+        for (known, address) in &slots:
+            if known == storage: return address
+        0
 
     fn set_storages() -> List[i32]:
         let set = []
@@ -373,6 +385,7 @@ impl SessionCode:
 
     mut fn reset() -> str:
         flags = []
+        slots = []
         let unloaded = orc_candidate_abort(orc, library)
         orc = unloaded.0
         let (reopened, fresh, refused) = orc_candidate_begin(orc, 0)
@@ -412,7 +425,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let names = InternPool.init()
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
-    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [] }
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [] }
     Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [] }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
