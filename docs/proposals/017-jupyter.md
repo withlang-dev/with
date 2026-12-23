@@ -234,10 +234,14 @@ each run under the debug allocator with no leak and no double free):*
   an earlier cell uses the binding; a `var` that becomes a `let` is refused
   while such a function assigns to it. An unsuffixed number takes the type
   the name already has.*
-- *Not done: two top-level `let`s of one name in one cell (refused with a
-  diagnostic: storage is keyed by name within a cell); the frame's record
-  after a cell fails partway; stored function values and suspended tasks as
-  blockers; tasks kept in the frame.*
+- *A name bound more than once in one cell: each binding is settled in
+  order, and a later one rebinds the one before it by the same three
+  outcomes as a rebinding across cells (same storage, new storage, a view).
+  The last one is what later cells see. The language's own rule still
+  holds inside a cell: a second binding must consume the first, or it is
+  refused as shadowing (`session_frame_twice_test.with`).*
+- *Not done: the frame's record after a cell fails partway; stored function
+  values and suspended tasks as blockers; tasks kept in the frame.*
 
 ### 3.3 Materialization
 

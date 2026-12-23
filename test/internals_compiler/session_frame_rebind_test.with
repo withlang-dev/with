@@ -21,7 +21,6 @@
 //! expect-stdout: total is 7
 //! expect-stdout: drop s
 //! expect-stdout: cell 17 rejected: use of moved value
-//! expect-stdout: cell 18 rejected: `twice` is bound twice at the top level of this cell, which a session does not support yet; bind it once, or give the first value another name
 //! expect-stdout: close
 //! expect-stdout: drop k
 
@@ -60,7 +59,6 @@ let CELL_14 = "let total = 5\n"
 let CELL_15 = "var total = 6\nbump()\nprint(f\"total is \{total_now()}\")\n"
 let CELL_16 = "let spare = Guard \{ name: \"s\" }\nconsume(spare)\n"
 let CELL_17 = "print(spare.name)\n"
-let CELL_18 = "let twice = Guard \{ name: \"t\" }\nlet twice = wrap(twice)\n"
 
 fn run(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, name: &str, checked: Sema, report: &SessionCellReport):
     if not report.ok:
@@ -89,7 +87,7 @@ fn main:
     assert(opened)
     var (code, problem) = session_code_open(1)
     assert(problem.len() == 0, problem)
-    let cells = [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15, CELL_16, CELL_17, CELL_18]
+    let cells = [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15, CELL_16, CELL_17]
     var number = 0
     for text in &cells:
         number += 1

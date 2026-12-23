@@ -19,6 +19,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_rebinds: s.session_rebinds,
         session_rebound: s.session_rebound,
         session_retired: s.session_retired,
+        session_binding_slots: s.session_binding_slots,
         session_frame_moved: s.session_frame_moved,
         session_cell_moves: s.session_cell_moves,
         session_cell_revives: s.session_cell_revives,

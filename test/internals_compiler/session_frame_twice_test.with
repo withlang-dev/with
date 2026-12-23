@@ -1,0 +1,75 @@
+//! expect-stdout: drop t
+//! expect-stdout: twice: t!
+//! expect-stdout: later: t!
+//! expect-stdout: drop z
+//! expect-stdout: tail is z
+//! expect-stdout: tail later: z
+//! expect-stdout: drop a
+//! expect-stdout: drop a!
+//! expect-stdout: thrice: a!!
+//! expect-stdout: drop t!
+//! expect-stdout: drop t!!
+//! expect-stdout: twice again: t!!!
+//! expect-stdout: cell 7 rejected: shadowing is not allowed for 'keep' (bound earlier in this scope)
+//! expect-stdout: cell 8 rejected: undefined variable
+//! expect-stdout: cell 9 rejected: shadowing is not allowed for 'fresh' (bound earlier in this scope)
+//! expect-stdout: drop b
+//! expect-stdout: peek: b!
+//! expect-stdout: close
+//! expect-stdout: drop b!
+//! expect-stdout: drop a!!
+//! expect-stdout: drop t!!!
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+use Sema
+
+let PATH = "session_frame_twice_test_cell.with"
+let CELL_1 = "type Guard \{ name: str }\nimpl Drop for Guard:\n    move fn drop(): print(\"drop \" ++ name)\nfn wrap(g: Guard) -> Guard: Guard \{ name: g.name ++ \"!\" }\nfn name_of(g: Guard) -> str: g.name ++ \"\"\nlet twice = Guard \{ name: \"t\" }\nlet twice = wrap(twice)\nprint(\"twice: \" ++ twice.name)\n"
+let CELL_2 = "print(\"later: \" ++ twice.name)\n"
+let CELL_3 = "let tail = Guard \{ name: \"z\" }\nlet tail = name_of(tail)\nprint(\"tail is \" ++ tail)\n"
+let CELL_4 = "print(\"tail later: \" ++ tail)\n"
+let CELL_5 = "let thrice = Guard \{ name: \"a\" }\nlet thrice = wrap(thrice)\nlet thrice = wrap(thrice)\nprint(\"thrice: \" ++ thrice.name)\n"
+let CELL_6 = "let twice = wrap(twice)\nlet twice = wrap(twice)\nprint(\"twice again: \" ++ twice.name)\n"
+let CELL_7 = "let keep = Guard \{ name: \"k\" }\nlet keep = &keep.name\nprint(\"view: \" ++ keep)\n"
+let CELL_8 = "print(keep)\n"
+let CELL_9 = "let fresh = Guard \{ name: \"f\" }\nlet fresh = Guard \{ name: \"g\" }\nprint(\"fresh: \" ++ fresh.name)\n"
+let CELL_10 = "let both = Guard \{ name: \"b\" }\nfn peek() -> str: both.name\nlet both = wrap(both)\nprint(\"peek: \" ++ peek())\n"
+
+fn run(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, name: &str, checked: Sema, report: &SessionCellReport):
+    if not report.ok:
+        print(f"{name} rejected: {report.diagnostics[0].message}")
+        return
+    let object = f"{dir}/{name.replace(" ", "_")}.o"
+    assert(session.emit(checked, report.first_decl, comp, object), "the unit did not compile to an object")
+    let entry = comp.zcu.session_entry_symbol ++ ""
+    let (unit, problem) = code.load(object, [entry ++ ""])
+    assert(unit != 0, problem)
+    session.commit(checked, comp)
+    let address = code.address(unit, entry)
+    let enter: extern "C" fn() -> Unit = unsafe *(&address as *const u64 as *const extern "C" fn() -> Unit)
+    enter()
+
+fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
+    let (checked, report) = session.check(text)
+    run(session, comp, code, dir, f"cell {number}", checked, report)
+
+fn main:
+    let dir = runtime_temp_dir() ++ f"/with-session-frame-twice-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var comp = Compilation.init()
+    comp.configure(1, false, false, true)
+    var (session, opened) = session_compiler_open(comp, PATH)
+    assert(opened)
+    var (code, problem) = session_code_open(1)
+    assert(problem.len() == 0, problem)
+    let cells = [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10]
+    var number = 0
+    for text in &cells:
+        number += 1
+        cell(session, comp, code, dir, number, text)
+    print("close")
+    let (closing, report) = session.check_release()
+    run(session, comp, code, dir, "close", closing, report)
+    assert(runtime_remove_tree(dir) == 0)

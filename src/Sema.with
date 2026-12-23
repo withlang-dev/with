@@ -734,6 +734,7 @@ type Sema {
     session_rebinds: HashMap[i32, i32, Minted],
     session_rebound: HashMap[i32, i32, Minted],
     session_retired: List[i32],
+    session_binding_slots: HashMap[i32, i32, Minted],
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
     session_cell_revives: List[i32],
@@ -2808,6 +2809,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_rebinds: sema_new_map_i32_i32(),
         session_rebound: sema_new_map_i32_i32(),
         session_retired: [],
+        session_binding_slots: sema_new_map_i32_i32(),
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
         session_cell_revives: [],
@@ -10377,6 +10379,7 @@ impl Sema:
             session_retired = []
         session_rebinds = sema_new_map_i32_i32()
         session_rebound = sema_new_map_i32_i32()
+        session_binding_slots = sema_new_map_i32_i32()
         for bi in 0..ast.script_binding_count():
             let binding = ast.state.script_binding_nodes[bi]
             if binding < frame_node: continue
@@ -10418,10 +10421,7 @@ impl Sema:
             let tid: i32 = typed_binding_types.get(binding) ?? 0
             let view = tid == 0 or type_can_carry_view(tid)
             let held = session_frame_live.get(sym) ?? 0
-            if ast.script_binding_node(sym) != binding:
-                emit_error(f"`{pool_resolve(sym)}` is bound twice at the top level of this cell, which a session does not support yet; bind it once, or give the first value another name", binding)
-                continue
-            if held != 0 and held < session_frame_node and session_settle_rebind(sym, binding, tid, view): continue
+            if held != 0 and session_settle_rebind(sym, binding, tid, view): continue
             if view: continue
             session_frame_live.insert(sym, binding)
             if not script_slot_types.contains(sym): script_slot_syms.push(sym)
@@ -10443,12 +10443,13 @@ impl Sema:
             return true
         let user = session_capture_blocker(sym, true, false)
         if user != 0: session_refuse_rebind(sym, user, if view: "become a view" else: "change type", "uses")
-        let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{session_frame_live.get(sym) ?? 0}")
+        let held = session_frame_live.get(sym) ?? 0
+        let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{held}")
         script_slot_syms.push(earlier)
         script_slot_types.insert(earlier, old_tid)
         script_slot_muts.insert(earlier, old_mut)
         session_frame_storage.insert(earlier, session_frame_storage.get(sym) ?? 0)
-        session_rebound.insert(sym, earlier)
+        if held >= session_frame_node: session_binding_slots.insert(held, earlier) else: session_rebound.insert(sym, earlier)
         session_retired.push(earlier)
         session_rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
         if view:

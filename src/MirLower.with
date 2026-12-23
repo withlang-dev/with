@@ -6494,8 +6494,9 @@ impl MirBuilder:
                     body.note_let_binding(node, alias_place)
                     return
         body.note_let_binding(node, -1)
-        let local_id = body.new_local(bind_ty, mutable, name_sym, 1)
-        if sema.script_slot_types.contains(name_sym): body.mark_global_local(local_id)
+        let slot_sym = if session_frame_owner: sema.session_binding_slots.get(node) ?? name_sym else: name_sym
+        let local_id = body.new_local(bind_ty, mutable, slot_sym, 1)
+        if sema.script_slot_types.contains(slot_sym): body.mark_global_local(local_id)
 
         let storage_d1 = if rhs_expr == 0: bind_ty else: 0
         body.push_stmt(cur_bb, StmtKind.StorageLive, local_id, storage_d1, ast.get_start(node as NodeId))
@@ -6533,7 +6534,7 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
-        if sema.session_frame_node > 0 and sema.session_frame_live.contains(name_sym):
+        if sema.session_frame_node > 0 and (sema.session_frame_live.contains(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
             bind_local(name_sym, local_id)
