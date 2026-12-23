@@ -7,9 +7,10 @@
 // link, so the target's files were gone. Windows strips the separator before
 // its reparse-point query (#1863); the POSIX entry now strips it too.
 use std.fs
+use std.process
 
 fn main:
-    let base = "out/tmp/behav_1951"
+    let base = f"out/tmp/behav_1951_{pid()}"
     let _clean = remove_tree(base)
     let keep = base ++ "/keep"
     assert(mkdir_p(keep).is_ok())

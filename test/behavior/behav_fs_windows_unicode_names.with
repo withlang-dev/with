@@ -10,9 +10,10 @@
 // (2 UTF-8 bytes), an en dash (3) and U+1F600 (4; a surrogate pair in
 // UTF-16), inside a directory whose own name is not ASCII either.
 use std.fs
+use std.process
 
 fn main:
-    let root = "out/tmp/behav_fs_windows_unicode_names"
+    let root = f"out/tmp/behav_fs_windows_unicode_names_{pid()}"
     let _clean = remove_tree(root)
     let dir = root ++ "/dir é–😀"
     let name = "café – 😀.txt"
