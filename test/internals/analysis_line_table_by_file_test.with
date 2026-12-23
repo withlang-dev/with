@@ -1,0 +1,28 @@
+//! expect-stdout: ok
+
+// The audit's line table is built once per file and kept while facts of
+// that file are located. It is told apart by the file's name and length,
+// never by comparing the text: that compared a whole source file for every
+// fact, and the self-audit of the compiler ran for eight minutes.
+use ComptimeEval
+use ComptimeTransform
+use Analysis
+
+fn main:
+    let first = "ab\ncd\nef"
+    let second = "a\nbcd\nef"
+    assert(first.len() == second.len())
+    // Two files of one length, asked in turn: each answer is its own file's.
+    for _ in 0..3:
+        assert(analysis_line_slot_of("first.with", first, 3) == 1)
+        assert(analysis_line_slot_of("second.with", second, 3) == 1)
+        assert(analysis_line_slot_of("first.with", first, 2) == 0)
+        assert(analysis_line_slot_of("second.with", second, 2) == 1)
+        assert(analysis_line_slot_of("first.with", first, 6) == 2)
+    // An offset past the end sits on the last line; a negative one on the first.
+    assert(analysis_line_slot_of("first.with", first, 99) == 2)
+    assert(analysis_line_slot_of("first.with", first, -1) == 0)
+    // Asked by text alone, the text is its own name.
+    assert(analysis_line_for_offset(first, 3) == 2 and analysis_column_for_offset(first, 4) == 2)
+    assert(analysis_line_for_offset(second, 3) == 2 and analysis_column_for_offset(second, 4) == 3)
+    print("ok")

@@ -27,12 +27,16 @@ type CompilerAnalysisResult {
     report: AnalysisReport,
 }
 
-var g_analysis_line_text: str = ""
+var g_analysis_line_key: str = ""
+var g_analysis_line_len: isize = -1
 var g_analysis_line_starts: List[isize] = [0]
 
-fn analysis_line_slot(source: &str, offset: i32) -> isize:
-    if source != g_analysis_line_text:
-        g_analysis_line_text = source
+fn analysis_line_slot(source: &str, offset: i32) -> isize: analysis_line_slot_of(source, source, offset)
+
+fn analysis_line_slot_of(name: &str, source: &str, offset: i32) -> isize:
+    if source.len() != g_analysis_line_len or name != g_analysis_line_key:
+        g_analysis_line_key = name
+        g_analysis_line_len = source.len()
         let starts: List[isize] = [0]
         for i in 0..source.len():
             if source[i] == '\n': starts.push(i + 1)
@@ -58,8 +62,9 @@ fn analysis_with_node_location(fact: AnalysisFact, sema: &Sema, node: i32, sourc
     let start = sema.ast.get_start(node as NodeId)
     located.start = start
     located.end = sema.ast.get_end(node as NodeId)
-    located.line = analysis_line_for_offset(source_text, start)
-    located.column = analysis_column_for_offset(source_text, start)
+    let slot = analysis_line_slot_of(source_path, source_text, start)
+    located.line = (slot + 1) as i32
+    located.column = (start - g_analysis_line_starts[slot] + 1) as i32
     located
 
 fn analysis_sig_path(sema: &Sema, sym: i32, fallback: &str) -> str:
