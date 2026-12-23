@@ -5678,6 +5678,9 @@ impl Sema:
             count = count + 1
         count
 
+    fn session_frame_binding(binding: i32) -> bool:
+        session_frame_node > 0 and binding >= session_frame_node and ast.state.script_binding_nodes.contains(binding)
+
     fn session_cell_main(decl: i32) -> bool:
         session_frame_node > 0 and decl >= session_frame_node and fn_decl_is_main(decl)
 
@@ -12846,7 +12849,8 @@ impl Sema:
     mut fn session_ended_view(sym: i32) -> i32:
         let binding = ast.script_binding_node(sym)
         if session_frame_node <= 0 or binding <= 0 or binding >= session_frame_node or session_frame_live.contains(sym): return 0
-        if type_can_carry_view(typed_binding_types.get(binding) ?? 0): binding else: 0
+        let tid = typed_binding_types.get(binding) ?? 0
+        if tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding): binding else: 0
 
     mut fn emit_session_view_ended(sym: i32, use_node: i32, decl: i32):
         if suppress_errors != 0: return
@@ -15935,7 +15939,7 @@ impl Sema:
         while i < bind_names.len():
             let sym = bind_names[i]
             let decl = binding_decl_node(sym)
-            if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_BINDING and bind_is_task[i] != 0 and bind_is_scoped_task[i] == 0 and bind_task_used[i] == 0:
+            if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_BINDING and bind_is_task[i] != 0 and bind_is_scoped_task[i] == 0 and bind_task_used[i] == 0 and not (session_frame_binding(decl) and not session_view_bindings.contains(decl)):
                 let name = pool_resolve(sym)
                 let diag = Diagnostic.err("unused Task handle `" ++ name ++ "`", Span { file: local_file_id, start: ast.get_start(decl as NodeId), end: ast.get_end(decl as NodeId) })
                 diag.add_label(Span { file: local_file_id, start: ast.get_start(decl as NodeId), end: ast.get_end(decl as NodeId) }, "binding a task declares intent to observe it")
@@ -17179,6 +17183,7 @@ impl Sema:
         scope_set_is_ephemeral_value(name, is_ephemeral_value)
         if is_ephemeral_value and not is_task_val and session_storage_binding(node):
             session_lexical_bindings.push(node)
+        if session_frame_binding(node) and (is_ephemeral_value or is_ephemeral_task or is_scoped_task_val != 0): session_view_bindings.insert(node, 1)
         scope_set_effect_dep_sym(name, expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
             ephemeral_task_binding_nodes.insert(node, 1)

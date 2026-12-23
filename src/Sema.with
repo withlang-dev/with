@@ -741,6 +741,7 @@ type Sema {
     session_imported_paths: List[str],
     session_interface_rest_paths: List[str],
     session_c_import_keys: List[str],
+    session_view_bindings: HashMap[i32, i32, Minted],
     session_interface_rest_texts: List[str],
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
@@ -2823,6 +2824,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_imported_paths: [],
         session_interface_rest_paths: [],
         session_c_import_keys: [],
+        session_view_bindings: sema_new_map_i32_i32(),
         session_interface_rest_texts: [],
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
@@ -10450,7 +10452,7 @@ impl Sema:
             let binding = ast.state.script_binding_nodes[bi]
             if binding < session_frame_node: continue
             let tid: i32 = typed_binding_types.get(binding) ?? 0
-            let view = tid == 0 or type_can_carry_view(tid)
+            let view = tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding)
             let held = session_frame_live.get(sym) ?? 0
             if held != 0 and session_settle_rebind(sym, binding, tid, view): continue
             if view: continue
