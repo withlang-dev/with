@@ -42,14 +42,10 @@ use compiler.OrcSession
 use compiler.SessionAdmission
 use compiler.SessionUnwind
 use compiler.SessionEngine
-use compiler.SessionEngineGate
 use compiler.JupyterProtocol
 use compiler.JupyterSemantic
 use compiler.JupyterKernel
 use compiler.JupyterCli
-use compiler.JupyterProtocolGate
-use compiler.JupyterGateD1
-use compiler.JupyterGateF
 use compiler.FrameworkStubs
 use compiler.WindowsImportLibs
 use compiler.DlltoolDriver
@@ -1070,22 +1066,8 @@ fn run_cli(full_argc: i32) -> i32:
             with_eprint(f"error: orc-eh-probe failed: {res.detail}")
             return 1
         return 0
-    if cli_command(argc) == "__d285-gate-a4":
-        return (not d285_gate_a4_cli_main()) as i32
     if cli_command(argc) == "kernel" or cli_command(argc).starts_with("__jupyter-"):
         jup_set_compiler_version(compiler_version_text())
-    if cli_command(argc) == "__jupyter-session-gate":
-        return (not session_engine_gate_cli_main()) as i32
-    if cli_command(argc) == "__jupyter-callback-probe":
-        if argc != 3: return 2
-        let level: i32 = with_arg_at(2).parse() ?? 0
-        if level != 1 and level != 2: return 2
-        sess_gate_external_callback(with_self_exe(), level)
-        return 0
-    if cli_command(argc) == "__jupyter-protocol-gate":
-        return (not jupyter_protocol_gate_cli_main()) as i32
-    if cli_command(argc) == "__jupyter-gate-d1":
-        return (not jupyter_gate_d1_cli_main()) as i32
     if cli_command(argc) == "__jupyter-kernel-probe":
         if argc != 2: return 2
         return (not jup_cli_kernel_probe()) as i32
@@ -1093,21 +1075,6 @@ fn run_cli(full_argc: i32) -> i32:
         return jupyter_kernel_cli_main(argc)
     if cli_command(argc) == "notebook":
         return jupyter_notebook_cli_main(argc)
-    if cli_command(argc) == "__jupyter-gate-c6":
-        return (not jupyter_gate_c6_cli_main()) as i32
-    if cli_command(argc) == "__jupyter-poison-probe":
-        return jup_gate_poison_probe()
-    if cli_command(argc) == "__jupyter-gate-f":
-        return (not jupyter_gate_f_cli_main()) as i32
-    if cli_command(argc) == "__jupyter-watch-f":
-        let guard: i32 = if argc == 3: with_arg_at(2).parse() ?? 0 else: 0
-        if guard <= 0: return 2
-        return jupyter_watch_gate_f(guard)
-    if cli_command(argc) == "__d285-cleanup" and argc == 5:
-        return sess_gate_cleanup_child(with_arg_at(2), with_arg_at(3).parse() ?? 0, with_arg_at(4))
-    if cli_command(argc) == "__d285-subproc":
-        let mode = if argc >= 3: with_arg_at(2) else: ""
-        return (not session_subproc_poison_test(mode)) as i32
     let cli_cmd = cli_command(argc)
     if cli_cmd == "check" or cli_cmd == "ir" or cli_cmd == "run" or cli_cmd == "build" or cli_cmd == "test" or cli_cmd == "analyze":
         let unknown = cli_unknown_flag(argc)
@@ -1454,9 +1421,6 @@ fn main -> Unit:
     with_install_interrupt_handlers()
     comptime_workspace_native_register()
     let argc = with_arg_count()
-    if argc == 2 and cli_command(argc) == "__jupyter-alloc-probe":
-        session_engine_allocation_probe()
-        return
     if argc < 2:
         with_eprint("error: REPL not yet available")
         print_usage()
@@ -7782,203 +7746,3 @@ fn run_update_command(argc: i32) -> i32:
         return 1
     lock_write(root, next_lock)
 
-
-fn d285_gate_a4_cli_main() -> bool:
-    let p1 = orc_probe_platform_capabilities(1)
-    let p2 = orc_probe_platform_capabilities(2)
-    if not p1.probe_ok:
-        with_eprint(f"FAIL A4-01 (-O1): {p1.failing_stage}: {p1.detail}")
-        return false
-    if not p2.probe_ok:
-        with_eprint(f"FAIL A4-01 (-O2): {p2.failing_stage}: {p2.detail}")
-        return false
-    print(f"PASS A4-01: target={p1.target_name} provider={p1.provider} eh={p1.eh_convention} (-O1,-O2)")
-
-    let a2 = session_eh_candidate_abort_probe()
-    if not a2.0:
-        with_eprint(f"FAIL A4-02: {a2.1}")
-        return false
-    print("PASS A4-02: candidate abort reclaims tracker and leaves zero resident state")
-
-    let eh1 = session_eh_cross_unit_probe(1)
-    let eh2 = session_eh_cross_unit_probe(2)
-    if not eh1.ok:
-        with_eprint(f"FAIL A4-03 (-O1): {eh1.detail}")
-        return false
-    if not eh2.ok:
-        with_eprint(f"FAIL A4-03 (-O2): {eh2.detail}")
-        return false
-    print(f"PASS A4-03: cross-unit EH trace={eh1.trace_code}/{eh2.trace_code} raises={eh1.native_raises}/{eh2.native_raises} reclaimed={eh1.reclaimed_units}/{eh2.reclaimed_units}")
-    if not session_eh_foreign_rejection_ok():
-        with_eprint("FAIL A4-03-foreign: personality/SEH filter failed to reject foreign exception")
-        return false
-    print("PASS A4-03-foreign: Itanium WITHSESS personality and Windows SEH filter reject foreign exceptions")
-
-    var ctx = session_exec_context_new(1, 1, 7)
-    ctx.interrupt_requested_epoch = 7
-    if not session_interrupt_should_deliver(ctx):
-        with_eprint("FAIL A4-05: interrupt should deliver at clean checkpoint")
-        return false
-    ctx.cleanup_depth = 1
-    if session_interrupt_should_deliver(ctx):
-        with_eprint("FAIL A4-05: interrupt must be masked while cleanup_depth > 0")
-        return false
-    if session_panic_classify(ctx) != SESSION_FAIL_PANIC:
-        with_eprint("FAIL A4-04: first panic during normal-exit Drop/defer (cleanup_depth>0, unwind_active=0) must be recoverable")
-        return false
-    ctx.unwind_active = 1
-    if session_panic_classify(ctx) != SESSION_FAIL_DOUBLE_PANIC:
-        with_eprint("FAIL A4-07: panic while unwind_active=1 must classify as double panic")
-        return false
-    ctx.unwind_active = 0
-    ctx.cleanup_depth = 0
-    ctx.containment_depth = 1
-    if session_interrupt_should_deliver(ctx):
-        with_eprint("FAIL A4-05: interrupt must be masked while containment_depth > 0")
-        return false
-    if session_panic_classify(ctx) != SESSION_FAIL_CONTAINED_PANIC:
-        with_eprint("FAIL A4-09: panic while containment_depth > 0 must classify as contained panic")
-        return false
-    print("PASS A4-04/05/07/09: cleanup_depth, unwind_active, containment_depth guards verified")
-
-    let good_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    let sym_a_hex = session_hex_encode_bytes("with_fn_a")
-    let sym_b_hex = session_hex_encode_bytes("with_fn_b")
-    let sym_u_hex = session_hex_encode_bytes("with_fn_u")
-    let manifest_ok = "abi-sha " ++ good_sha ++ "\ntarget darwin_aarch64\nobject bundle.o\nsession-proof-version 1\nsession-proof\t" ++ sym_a_hex ++ "\tcleanup\titanium-v1\t" ++ good_sha ++ "\t" ++ good_sha ++ "\nsession-proof\t" ++ sym_b_hex ++ "\tnounwind\tnone\t" ++ good_sha ++ "\t" ++ good_sha ++ "\nsession-proof\t" ++ sym_u_hex ++ "\tunproved\tnone\t" ++ good_sha ++ "\t-\nsession-proof-sha " ++ good_sha ++ "\n"
-    let parsed = session_parse_proof_manifest(manifest_ok)
-    if not parsed.valid or not parsed.present:
-        with_eprint("FAIL A4-08: valid manifest rejected: " ++ parsed.error)
-        return false
-    let va = session_admit_bundle_entry("test.wo", parsed, "with_fn_a", "itanium-v1", false, false)
-    let va_wrong = session_admit_bundle_entry("test.wo", parsed, "with_fn_a", "seh-v1", false, false)
-    let vb = session_admit_bundle_entry("test.wo", parsed, "with_fn_b", "itanium-v1", false, false)
-    let vc = session_admit_bundle_entry("test.wo", parsed, "with_fn_u", "itanium-v1", true, true)
-    let vd = session_admit_bundle_entry("test.wo", parsed, "with_fn_u", "itanium-v1", false, false)
-    if va.tier != SESSION_TIER_A or not va.admitted or va_wrong.tier != SESSION_TIER_D or vb.tier != SESSION_TIER_B or vc.tier != SESSION_TIER_C or not vc.requires_containment or vd.tier != SESSION_TIER_D:
-        with_eprint("FAIL A4-08/A4-11: tier admission mismatch")
-        return false
-    let legacy = session_parse_proof_manifest("abi-sha " ++ good_sha ++ "\ntarget darwin_aarch64\nobject pcre2.o\n")
-    let vl_d = session_admit_bundle_entry("pcre2.wo", legacy, "pcre2_match_8", "itanium-v1", false, false)
-    let vl_c = session_admit_bundle_entry("pcre2.wo", legacy, "pcre2_match_8", "itanium-v1", true, true)
-    if not legacy.valid or legacy.present or vl_d.tier != SESSION_TIER_D or vl_c.tier != SESSION_TIER_C:
-        with_eprint("FAIL A4-11: legacy bundle admission mismatch")
-        return false
-    let bad_dup = session_parse_proof_manifest("session-proof-version 1\nsession-proof-version 1\nsession-proof-sha " ++ good_sha ++ "\n")
-    if bad_dup.valid:
-        with_eprint("FAIL A4-11: duplicate session-proof-version was not rejected")
-        return false
-    print("PASS A4-08/A4-11: four-tier bundle admission and capability manifest validation verified")
-
-    let bad_pe = List[u8].new()
-    bad_pe.push(0x4D)
-    bad_pe.push(0x5A)
-    let pe_res = orc_audit_pe_bytes(bad_pe)
-    if pe_res.ok:
-        with_eprint("FAIL PE-audit: truncated PE accepted")
-        return false
-    print("PASS PE-audit: entryless PE32+ verifier active")
-
-    let a6_1 = session_eh_suspending_cleanup_probe(1)
-    let a6_2 = session_eh_suspending_cleanup_probe(2)
-    if not a6_1.0:
-        with_eprint(f"FAIL A4-06 (-O1): {a6_1.1}")
-        return false
-    if not a6_2.0:
-        with_eprint(f"FAIL A4-06 (-O2): {a6_2.1}")
-        return false
-    print("PASS A4-06: ASY-005 suspending cleanup ends/reenters native EH while unwind_active=1 (-O1,-O2)")
-
-    let self_bin = with_self_exe()
-    let sub_dir = runtime_temp_dir() ++ f"/d285_sub_{runtime_getpid()}"
-    let _smk = with_fs_mkdir_p(sub_dir)
-    var dp_argv = build_graph_argv_append("", self_bin)
-    dp_argv = build_graph_argv_append(dp_argv, "__d285-subproc")
-    dp_argv = build_graph_argv_append(dp_argv, "double-panic")
-    let dp_rc = with_exec_argv_capture(dp_argv, sub_dir ++ "/dp.out", sub_dir ++ "/dp.err", 30000)
-    var cp_argv = build_graph_argv_append("", self_bin)
-    cp_argv = build_graph_argv_append(cp_argv, "__d285-subproc")
-    cp_argv = build_graph_argv_append(cp_argv, "contained-panic")
-    let cp_rc = with_exec_argv_capture(cp_argv, sub_dir ++ "/cp.out", sub_dir ++ "/cp.err", 30000)
-    for mode in ["engine-callback", "engine-out-of-order"]:
-        var argv = build_graph_argv_append("", self_bin)
-        argv = build_graph_argv_append(argv, "__d285-subproc")
-        argv = build_graph_argv_append(argv, mode)
-        let rc = with_exec_argv_capture(argv, sub_dir ++ "/" ++ mode ++ ".out", sub_dir ++ "/" ++ mode ++ ".err", 30000)
-        if rc != 134:
-            with_eprint(f"FAIL A4-09-live: expected {mode} exit 134, got {rc}")
-            return false
-        print(f"PASS A4-09-live: {mode} poisoned before propagation (rc=134)")
-    let _srm = runtime_remove_tree(sub_dir)
-    if dp_rc != 134:
-        with_eprint(f"FAIL A4-07-live: expected double-panic exit 134, got {dp_rc}")
-        return false
-    if cp_rc != 134:
-        with_eprint(f"FAIL A4-09-live: expected contained-panic exit 134, got {cp_rc}")
-        return false
-    print("PASS A4-07/A4-09-live: double-panic and Tier C contained-panic terminate immediately (rc=134)")
-    let terminal = sess_gate_terminal_cleanup(self_bin, sub_dir)
-    runtime_remove_tree(sub_dir)
-    if not terminal: return false
-    print("PASS A4-07-cleanup: Drop and defer during panic, interrupt, cancellation and suspended join (-O1,-O2)")
-
-    let a12 = session_eh_pin_and_budget_probe()
-    if not a12.0:
-        with_eprint(f"FAIL A4-12: {a12.1}")
-        return false
-    print("PASS A4-12: pin-counted retirement and ResourceLimit(jit-bytes) enforced")
-
-    let cells_o1 = session_run_real_with_cells_probe(self_bin, 1)
-    if not cells_o1.0:
-        with_eprint(f"FAIL A4-real-cells (-O1): {cells_o1.1}")
-        return false
-    let cells_o2 = session_run_real_with_cells_probe(self_bin, 2)
-    if not cells_o2.0:
-        with_eprint(f"FAIL A4-real-cells (-O2): {cells_o2.1}")
-        return false
-    print("PASS A4-real-cells: real compiled With A4-03..A4-12 cells verified at -O1 and -O2")
-
-    var tc_ctx = session_exec_context_new(77, 1, 1)
-    let tc_rc = session_tier_c_call_contained((&raw mut tc_ctx) as i64, 0)
-    if tc_rc != 0 or tc_ctx.containment_depth != 0 or tc_ctx.tt_event_count != 2:
-        with_eprint("FAIL A4-08-tier-c: Tier C containment wrapper state/event mismatch")
-        return false
-    let sha_in = session_len_prefix("1") ++ session_len_prefix("darwin_aarch64") ++ session_len_prefix(good_sha) ++ session_len_prefix("bundle.o") ++ session_len_prefix(good_sha) ++ session_len_prefix(good_sha) ++ session_len_prefix("session-proof\t" ++ sym_a_hex ++ "\tcleanup\titanium-v1\t" ++ good_sha ++ "\t" ++ good_sha)
-    var real_digest: [u8; 32] = [0 as u8; 32]
-    sha256_hash_str(sha_in, &raw mut real_digest[0])
-    let real_sha = sha256_hex(&real_digest[0] as *const u8)
-    let signed_m = session_parse_proof_manifest("session-proof-version 1\nsession-proof\t" ++ sym_a_hex ++ "\tcleanup\titanium-v1\t" ++ good_sha ++ "\t" ++ good_sha ++ "\nsession-proof-sha " ++ real_sha ++ "\n")
-    if not session_verify_proof_sha(signed_m, "darwin_aarch64", good_sha, "bundle.o", good_sha, good_sha):
-        with_eprint("FAIL A4-08-sha: valid canonical session-proof-sha rejected")
-        return false
-    if session_verify_proof_sha(signed_m, "linux_x86_64", good_sha, "bundle.o", good_sha, good_sha):
-        with_eprint("FAIL A4-11-sha: tampered target accepted by session-proof-sha")
-        return false
-    print("PASS A4-08/11-sha: canonical session-proof-sha verification, tamper rejection, and Tier C containment wrapper verified")
-
-    let signing_prof = if p1.target_name == "darwin_aarch64": "ad-hoc" else: "unsigned"
-    let pe_note = if p1.provider == "win-pe": "entryless-pe-ok" else: "n/a"
-    let inv = List[SessionVerdictRecord].new()
-    inv.push(SessionVerdictRecord { case_id: "A4-01", variant: "materialize", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "ready", observed: "ready", failure_id: 0, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "ok", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-02", variant: "abort", target: with_str_clone_ref(p1.target_name), opt_level: "-O1", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "0-bytes", observed: "0-bytes", failure_id: 0, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "ok", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-03", variant: "cross-unit+real-cell", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "2139", observed: "2139", failure_id: 1, native_raises: 1, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "caught", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-04", variant: "normal-exit-drop+edges", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "213,56874", observed: "213,56874", failure_id: 2, native_raises: 2, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "caught", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-05", variant: "loop-interrupt+stale", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "7,9", observed: "7,9", failure_id: 3, native_raises: 1, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "interrupt", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-06", variant: "asy-005-suspending", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "eh0-unwind1", observed: "eh0-unwind1", failure_id: 4, native_raises: 2, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "caught", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-07", variant: "double-panic", target: with_str_clone_ref(p1.target_name), opt_level: "-O1", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "rc=134", observed: "rc=134", failure_id: 5, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "poisoned", next_cell_ok: false })
-    inv.push(SessionVerdictRecord { case_id: "A4-08", variant: "mixed-nounwind+cleanup+sha", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "tier-a+b", observed: "tier-a+b", failure_id: 0, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "ok", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-09", variant: "tier-c-contained-panic", target: with_str_clone_ref(p1.target_name), opt_level: "-O1", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "rc=134", observed: "rc=134", failure_id: 6, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "poisoned", next_cell_ok: false })
-    inv.push(SessionVerdictRecord { case_id: "A4-10", variant: "tier-c-status-defers", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "219", observed: "219", failure_id: 7, native_raises: 1, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "caught", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-11", variant: "reject-tampered-and-legacy", target: with_str_clone_ref(p1.target_name), opt_level: "-O1", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "tier-d", observed: "tier-d", failure_id: 0, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "rejected", next_cell_ok: true })
-    inv.push(SessionVerdictRecord { case_id: "A4-12", variant: "pins+budget+c-callback", target: with_str_clone_ref(p1.target_name), opt_level: "-O1,-O2", signing_profile: with_str_clone_ref(signing_prof), provider: with_str_clone_ref(p1.provider), expected: "rc=77", observed: "rc=77", failure_id: 0, native_raises: 0, pin_balance: 0, pe_audit: with_str_clone_ref(pe_note), exit_reason: "ok", next_cell_ok: true })
-    let inv_text = session_inventory_format(inv)
-    var inv_digest: [u8; 32] = [0 as u8; 32]
-    sha256_hash_str(inv_text, &raw mut inv_digest[0])
-    let inv_sha = sha256_hex(&inv_digest[0] as *const u8)
-    let inv_out = with_getenv_str("WITH_D285_INVENTORY")
-    if inv_out.len() > 0:
-        if runtime_write_file(inv_out, inv_text) != 0:
-            with_eprint("FAIL A4-inventory: could not write " ++ inv_out)
-            return false
-    print(f"PASS A4-inventory: {inv.len()} versioned records sha={inv_sha}")
-    true

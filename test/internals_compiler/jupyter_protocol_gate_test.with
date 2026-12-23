@@ -8,7 +8,7 @@ use compiler.SessionUnwind.*
 use compiler.SessionEngine.{SESS_ERR_INTERRUPTED, SESS_ERR_PANIC, SESS_ERR_RESOURCE_LIMIT}
 use std.net
 use std.time.DateTime
-use rt.rt_core
+use compiler.Runtime
 
 fn jup_gate_help_links(info: &JupJsonObj) -> bool:
     for entry in &info.entries:
@@ -513,7 +513,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     print("PASS GATE-C-7: split UTF-8 scalars, 41 FF 42 diagnostic, truncated EOF, and separate stdout/stderr decoders verified")
 
-    let self_exe = with_self_exe()
+    let self_exe = runtime_getenv("WITH_TEST_COMPILER")
     let tight_limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
     let (kok, k0, kerr) = jupyter_kernel_start(good_conn.1, self_exe, "", 1, tight_limits)
     if not kok:
@@ -1102,3 +1102,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     print("PASS GATE-A-3 & GATE-C-1..C-7: pure-With ZMTP 3.0 5-channel Jupyter Protocol 5.5 kernel verified")
     true
+
+fn main:
+    jup_set_compiler_version("test")
+    assert(jupyter_protocol_gate_cli_main(), "the protocol gate failed")

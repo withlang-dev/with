@@ -11,8 +11,8 @@ use compiler.Runtime
 use compiler.ProjectConfig.project_config_load_for_source
 use compiler.LlvmBridge.wl_search_symbol
 use TargetSpec.target_spec_os
-use rt.rt_core
-use rt.platform
+
+
 
 fn jup_d1_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, key: &str) -> List[List[u8]]:
     let h = JupyterHeader {
@@ -505,7 +505,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         return false
     print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
 
-    let self_exe = with_self_exe()
+    let self_exe = runtime_getenv("WITH_TEST_COMPILER")
     let base_dir = runtime_temp_dir() ++ f"/with_gate_d1_{runtime_getpid()}"
     let outer_dir = base_dir ++ "/outer"
     let inner_dir = outer_dir ++ "/inner"
@@ -960,3 +960,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     jup_gate_frame_text(self_exe)
     print("PASS GATE-D-2 & GATE-D-7: Present/table escaping, renderer panic unwind, %type/%time, nearest manifest, and no-project diagnostics verified")
     true
+
+fn main:
+    jup_set_compiler_version("test")
+    assert(jupyter_gate_d1_cli_main(), "the D1 gate failed")
