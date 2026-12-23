@@ -270,6 +270,7 @@ impl SessionCompiler:
             grown.add_extra(value)
             grown.set_data2(body as NodeId, grown.add_node(NodeKind.NK_CALL, grown.get_start(value as NodeId), grown.get_end(value as NodeId), callee as i32, arguments, 1) as i32)
         var sema = sema_fork(committed, grown)
+        sema.session_tasks_live = session_tasks_pending()
         if label.len() > 0:
             sema.session_file_labels.insert(file as i32, label ++ "")
             sema.session_file_labels.insert(helper_file as i32, label ++ "")

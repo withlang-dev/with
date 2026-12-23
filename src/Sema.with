@@ -747,6 +747,8 @@ type Sema {
     session_file_labels: HashMap[i32, str, Minted],
     session_fn_abis: HashMap[i32, str, Minted],
     session_cell_retyped: List[i32],
+    session_decl_abis: HashMap[i32, str, Minted],
+    session_tasks_live: bool,
     session_first_decl: i32,
     session_emitted: HashMap[str, i32],
     session_interface_rest_texts: List[str],
@@ -2836,6 +2838,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_file_labels: sema_new_map_i32_str(),
         session_fn_abis: sema_new_map_i32_str(),
         session_cell_retyped: [],
+        session_decl_abis: sema_new_map_i32_str(),
+        session_tasks_live: false,
         session_first_decl: 0,
         session_emitted: [:],
         session_interface_rest_texts: [],
@@ -10466,6 +10470,26 @@ impl Sema:
             shape ++= f"{resolve_alias(sig_param_type(sig, at) as TypeId) as i32}:{flags},"
         shape
 
+    fn session_decl_mentions(di: i32, sym: i32) -> bool:
+        if di <= 0: return false
+        for node in ast.get_decl(di - 1) as i32 + 1..ast.get_decl(di) as i32:
+            if ast.kind(node as NodeId) == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true
+        false
+
+    fn session_still_called(holder: i32) -> bool:
+        if session_tasks_live: return true
+        let held = ast.get_decl(holder)
+        let sym = fn_decl_semantic_symbol_at(held as i32, ast.get_data0(held), holder)
+        var replaced_by = holder
+        for di in holder + 1..ast.decl_count():
+            let later = ast.get_decl(di)
+            if replaced_by == holder and ast.kind(later) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di) == sym: replaced_by = di
+        if replaced_by == holder or (session_decl_abis.get(holder) ?? "") == (session_decl_abis.get(replaced_by) ?? ""): return false
+        for di in holder + 1..replaced_by:
+            if ast.kind(ast.get_decl(di)) != NodeKind.NK_FN_DECL or not session_decl_mentions(di, ast.get_data0(held)): continue
+            if not superseded_decls.contains(di) or session_still_called(di): return true
+        false
+
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
         let stale = []
         for retyped in &session_cell_retyped:
@@ -10473,10 +10497,7 @@ impl Sema:
                 if di >= decl_source_file_ids.len() or decl_source_file_ids[di] as i32 < SESSION_CELL_FILES or superseded_decls.contains(di): continue
                 let decl = ast.get_decl(di)
                 if ast.kind(decl) != NodeKind.NK_FN_DECL or fn_decl_is_main(decl as i32): continue
-                var mentions = false
-                for node in ast.get_decl(di - 1) as i32 + 1..decl as i32:
-                    if ast.kind(node as NodeId) == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == retyped: mentions = true
-                if mentions: stale.push((pool_resolve(ast.get_data0(decl)) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
+                if session_decl_mentions(di, retyped): stale.push((pool_resolve(ast.get_data0(decl)) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
         stale
 
     mut fn session_settle_cell(first: i32):
@@ -10490,6 +10511,7 @@ impl Sema:
             let shape = session_fn_abi(named, decl as i32)
             let earlier = session_fn_abis.get(named) ?? ""
             if earlier.len() > 0 and earlier != shape: session_cell_retyped.push(named)
+            session_decl_abis.insert(di, shape ++ "")
             session_fn_abis.insert(named, shape)
         for di in 0..first:
             let decl = ast.get_decl(di)
@@ -10624,7 +10646,7 @@ impl Sema:
                 if holder < 0 or decl < holder_node:
                     holder = di
                     holder_node = decl
-            if holder < 0 or superseded_decls.contains(holder): continue
+            if holder < 0 or (superseded_decls.contains(holder) and not session_still_called(holder)): continue
             if earlier_only and holder_node >= session_frame_node: continue
             return holder_node
         0
