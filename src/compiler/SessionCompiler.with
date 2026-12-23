@@ -203,6 +203,9 @@ impl SessionCompiler:
         let body = session_result_node(sema.ast, main_sym, report.first_decl)
         if body == 0: return (sema, report)
         let value = sema.ast.get_data2(body as NodeId)
+        for di in report.first_decl..sema.ast.decl_count():
+            let later = sema.ast.get_decl(di)
+            if sema.ast.file(later) as i32 == sema.ast.file(value as NodeId) as i32 and sema.ast.get_data0(later) != main_sym and sema.ast.get_start(later) > sema.ast.get_start(value as NodeId): return (sema, report)
         let tid: i32 = sema.typed_expr_types.get(value) ?? 0
         if tid == 0: return (sema, report)
         let plan = session_result_plan(sema, tid, path, value)

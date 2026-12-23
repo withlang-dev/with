@@ -7,6 +7,9 @@
 //! expect-stdout: cell 6 shows kind 2: {"text/html":"<table><thead><tr><th>x</th><th>y</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>5</td><td>6</td></tr></tbody></table>","text/plain":"x | y\n1 | 2\n5 | 6\n"}
 //! expect-stdout: cell 7 shows kind 2: {"text/plain":"16"}
 //! expect-stdout: cell 8 rejected: undefined variable
+//! expect-stdout: cell 9 shows kind 0: 
+//! expect-stdout: cell 10 shows kind 2: {"text/plain":"42"}
+//! expect-stdout: cell 11 shows kind 0: 
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -20,6 +23,9 @@ let CELL_5 = "let later = origin.x + 1\n"
 let CELL_6 = "[Point \{ x: 1, y: 2 }, Point \{ x: 5, y: 6 }]\n"
 let CELL_7 = "origin.y * later\n"
 let CELL_8 = "missing + 1\n"
+let CELL_9 = "21 + 21\nfn unused() -> i64:\n    99\n"
+let CELL_10 = "20 + 22\n// trailing comment\n"
+let CELL_11 = "20 + 22;\n"
 
 fn cell(mut session: Session, number: i32, text: &str):
     let ran = session.submit(text)
@@ -33,5 +39,5 @@ fn main:
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8].enumerate(): cell(session, index as i32 + 1, text)
+    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11].enumerate(): cell(session, index as i32 + 1, text)
     assert(runtime_remove_tree(dir) == 0)
