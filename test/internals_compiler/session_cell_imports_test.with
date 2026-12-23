@@ -10,6 +10,7 @@
 //! expect-stdout: ten: true
 //! expect-stdout: twelve: 4
 //! expect-stdout: thirteen: true
+//! expect-stdout: fourteen: io
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -28,6 +29,7 @@ let CELL_10 = "let id = Guid.parse(\"00000000-0000-0000-0000-000000000000\").unw
 let CELL_11 = "let count = 2\nfn sum(n: i32) -> i32: n + count\n"
 let CELL_12 = "print(f\"twelve: \{sum(count)}\")\n"
 let CELL_13 = "use std.iter\nprint(f\"thirteen: \{iter.contains([1, 2], 2)}\")\n"
+let CELL_14 = "use std.io\nprint(\"fourteen: io\")\n"
 let HELPER = "pub fn triple(n: i32) -> i32: n * 3\n"
 
 fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
@@ -69,4 +71,5 @@ fn main:
     cell(session, comp, code, dir, 11, CELL_11)
     cell(session, comp, code, dir, 12, CELL_12)
     cell(session, comp, code, dir, 13, CELL_13)
+    cell(session, comp, code, dir, 14, CELL_14)
     assert(runtime_remove_tree(dir) == 0)

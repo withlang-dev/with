@@ -399,6 +399,23 @@ impl Sema:
 impl Zcu:
     mut fn take_interface_rest() -> (List[str], List[str]): (move self.interface_rest_paths, move self.interface_rest_texts)
 
+    fn displace_session_imports(tree: &AstPool, root_path: &str, first: i32):
+        let taken: HashMap[i32, str, Minted] = [:]
+        for di in 0..tree.decl_count():
+            let decl = tree.get_decl(di) as i32
+            let kind = tree.kind(decl as NodeId)
+            if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_EXTERN_FN: continue
+            if frontend_fn_decl_is_method(tree, self.pool, decl): continue
+            let name = tree.get_data0(decl as NodeId)
+            let path = decl_source_path_frontend(di)
+            let holder = taken.get(name) ?? ""
+            if holder.len() == 0:
+                taken.insert(name, frontend_owned_text(path))
+                continue
+            if di < first or holder == path or path == root_path: continue
+            if frontend_fn_decl_is_c_export(tree, self.pool, decl) or codegen_is_runtime_abi_symbol(self.pool.resolve(name as Symbol)): continue
+            frontend_displace_fn_decl(tree, self.pool, decl, path)
+
     mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, opened_decls: i32, first: i32, frame_node: i32) -> Sema:
         var sema = checked
         let artifacts = resolve_appended_decls(root_path, text, file, sema.ast, self.pool, first, sema.session_names(opened_decls, first), next_file_id, import_root_dir, prelude_mode == PRELUDE_FULL() and not project_config.no_std)
@@ -448,6 +465,7 @@ impl Zcu:
             let (unread_paths, unread_texts) = take_interface_rest()
             sema.session_interface_rest_paths = unread_paths
             sema.session_interface_rest_texts = unread_texts
+        displace_session_imports(tree, root_path, first)
 
         sema.decl_source_paths = move self.decl_source_paths
         sema.decl_source_file_ids = move self.decl_source_file_ids

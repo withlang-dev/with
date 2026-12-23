@@ -440,7 +440,23 @@ type SessionRecordingPin {
     active_functions: List[i64],
 }
 
-var g_session_states = List[Session].with_capacity(0)
+type SessionHeld {
+    session: Session,
+    out: bool,
+}
+
+impl SessionHeld:
+    mut fn take() -> Session:
+        out = true
+        move self.session
+
+    mut fn put(returned: Session):
+        session = returned
+        out = false
+
+var g_session_states = List[SessionHeld].with_capacity(0)
+
+fn session_out(slot: i64) -> bool: slot < 0 or g_session_states[slot].out
 
 type SessionEngine {
     session_slot: i64,
@@ -1124,14 +1140,15 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         let closed = orc_session_dispose(orc)
         let _rm = runtime_remove_tree(wdir)
         return (session_engine_closed(opt), problem ++ closed)
-    var (session, unopened) = session_open(wdir ++ "/notebook.with", wdir, opt)
+    let notebook_root = if project_root.len() == 0: wdir ++ "" else: project_config_absolutize_path(project_root)
+    var (session, unopened) = session_open(notebook_root ++ "/notebook.with", wdir, opt)
     if unopened.len() > 0:
         let closed = orc_session_dispose(orc)
         let ended = session.dispose()
         let _rm = runtime_remove_tree(wdir)
         return (session_engine_closed(opt), unopened ++ closed ++ ended)
     session.capture = wdir ++ "/cell"
-    g_session_states.push(session)
+    g_session_states.push(SessionHeld { session, out: false })
     let eng = SessionEngine {
         session_slot: g_session_states.len() - 1,
         session_id: sid, meter,
@@ -1696,7 +1713,11 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     let blocked = session_reset_blocker(eng)
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
     eng.state = SESSION_STATE_EXECUTING
-    let uncleared = if eng.session_slot >= 0: g_session_states[eng.session_slot].reset() else: ""
+    var uncleared = ""
+    if not session_out(eng.session_slot):
+        var session = g_session_states[eng.session_slot].take()
+        uncleared = session.reset()
+        g_session_states[eng.session_slot].put(session)
     eng.slots = []
     eng.functions = []
     eng.types = []
@@ -1769,7 +1790,11 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
     if reset.1.len() > 0:
         return reset.1 ++ ", kernel process exit required"
     eng.state = SESSION_STATE_CLOSED
-    let ended = if eng.session_slot >= 0: g_session_states[eng.session_slot].dispose() else: ""
+    var ended = ""
+    if not session_out(eng.session_slot):
+        var session = g_session_states[eng.session_slot].take()
+        ended = session.dispose()
+        g_session_states[eng.session_slot].put(session)
     let derr = orc_session_dispose(eng.orc) ++ ended
     let _rm = runtime_remove_tree(eng.work_dir)
     let accounting = session_meter_close(eng.meter)
@@ -1911,15 +1936,16 @@ fn session_refresh_catalog(mut eng: SessionEngine):
     eng.slots = []
     eng.functions = []
     eng.types = []
-    if eng.session_slot < 0: return
-    for entry in g_session_states[eng.session_slot].catalog():
-        let submission = g_session_states[eng.session_slot].submission_of(entry.file)
+    if session_out(eng.session_slot): return
+    var session = g_session_states[eng.session_slot].take()
+    for entry in session.catalog():
+        let submission = session.submission_of(entry.file)
         if entry.kind == "binding":
             let state = if entry.unset: SESS_SLOT_UNINIT else if entry.moved: SESS_SLOT_MOVED else: SESS_SLOT_LIVE
             var preview = List[SessionPreviewPart].new()
-            sess_preview_layout(g_session_states[eng.session_slot].compiler.committed, eng.work_dir ++ "/notebook.with", entry.tid, preview)
+            sess_preview_layout(session.compiler.committed, eng.work_dir ++ "/notebook.with", entry.tid, preview)
             let byte_size = if preview.len() > 0: preview[0].size else: 0
-            let storage_addr = g_session_states[eng.session_slot].code.slot_address(entry.storage) as i64
+            let storage_addr = session.code.slot_address(entry.storage) as i64
             eng.slots.push(SessionSlot {
                 storage: [], preview, slot_id: eng.slots.len(), name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "", type_deps: [],
                 is_mut: entry.mutable, is_copy: false, callable: false, retains_code: false, needs_drop: false, is_view: false, is_task: false, state,
@@ -1943,6 +1969,7 @@ fn session_refresh_catalog(mut eng: SessionEngine):
             })
         else:
             eng.types.push(SessionTypeDecl { type_id: eng.types.len(), name: entry.name ++ "", version: 1, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
+    g_session_states[eng.session_slot].put(session)
 
 fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64) -> (SessionEngine, SessionSubmitResult):
     eng.state = SESSION_STATE_EXECUTING
@@ -1952,7 +1979,12 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 }
     eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
-    var ran = g_session_states[eng.session_slot].submit_under(source, eng.exec_ctx)
+    if session_out(eng.session_slot):
+        eng.state = SESSION_STATE_READY
+        return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, f"cell [{exec_cnt}]: the session is running another cell")
+    var session = g_session_states[eng.session_slot].take()
+    var ran = session.submit_under(source, eng.exec_ctx)
+    g_session_states[eng.session_slot].put(session)
     eng.state = SESSION_STATE_READY
     var diagnostic = sess_diagnostic(if ran.phase.len() > 0: ran.phase else: "session")
     var kind = SESS_ERR_NONE
