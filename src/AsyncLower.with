@@ -7,6 +7,7 @@ use AsyncMir
 use Diagnostic
 use Span
 use MirCore
+use std.collections.HashMap
 
 type AsyncSnapshot {
     live_locals: i32,
@@ -40,6 +41,7 @@ type AsyncLower ephemeral {
     out_mod: AsyncMirModule,
     cur_mir_body_index: i32,
     cur_body: AsyncMirBody,
+    fn_decls: HashMap[i32, i32],
 }
 
 fn async_ast_get_data0(ast: &AstPool, node: i32):
@@ -73,6 +75,7 @@ fn lower_async_module(mir_mod: &MirModule, ast: &AstPool, pool: &InternPool, sem
         out_mod: AsyncMirModule.init(),
         cur_mir_body_index: -1,
         cur_body: AsyncMirBody.init(0, AsyncBodyKind.Sync),
+        fn_decls: [:],
     }
     lower.run()
     AsyncLowerResult {
@@ -82,12 +85,17 @@ fn lower_async_module(mir_mod: &MirModule, ast: &AstPool, pool: &InternPool, sem
 
 impl AsyncLower:
     mut fn run():
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL: continue
+            let named = ast.get_data0(decl)
+            if not fn_decls.contains(named): fn_decls.insert(named, decl as i32)
         for bi in 0..mir_mod.bodies.len():
             lower_body(bi as i32)
 
     mut fn lower_body(body_index: i32):
         let body_fn_sym = (&mir_mod.bodies[body_index]).fn_sym
-        let fn_decl = async_find_fn_decl(ast, body_fn_sym)
+        let fn_decl = (fn_decls.get(body_fn_sym) ?? 0) as NodeId
         let flavor = async_fn_flavor(ast, fn_decl)
         cur_mir_body_index = body_index
         cur_body = AsyncMirBody.init(body_fn_sym, flavor)
@@ -354,13 +362,6 @@ fn async_extra_or_zero(ast: &AstPool, idx: i32) -> i32:
     if idx < 0 or idx >= ast.extra_len():
         return 0
     ast.get_extra(idx)
-
-fn async_find_fn_decl(ast: &AstPool, fn_sym: i32) -> NodeId:
-    for di in 0..ast.decl_count():
-        let decl = ast.get_decl(di)
-        if ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == fn_sym:
-            return decl
-    0 as NodeId
 
 fn async_fn_flavor(ast: &AstPool, fn_decl: NodeId) -> i32:
     if (fn_decl as i32) == 0:
