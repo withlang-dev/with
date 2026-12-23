@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D289 — An engine's session contract is keyed on its bundle's fingerprint, not its manifest's digest (delegated under D237; implementation of D285's Tier C)](2026-12-22-D289-engine-contract-keyed-on-fingerprint.md)
+
 - [D288 — A comment is `//` to the end of its line; there is no block comment; a plain comment is prose (ruled, v7.111, §29.16)](2026-12-22-D288-comments.md)
 
 - [D286 — Interactive session semantics: persistent locals, rebinding, and versioned calls (ruled, v7.110, §9.1, §9.1c, §9.3a, §29.8, §29.15)](2026-12-14-D286-interactive-session-semantics.md)

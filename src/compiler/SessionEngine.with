@@ -3225,10 +3225,9 @@ fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[
     if m.present and not session_verify_proof_sha(m, target, m.abi_sha, m.object_name, m.interface_sha, m.fingerprint):
         return path ++ "session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
-    let key = bundle_text_sha256(mf)
     for (index, symbol) in symbols.enumerate():
         let edge = base ++ symbol ++ ": "
-        let contracted = session_engine_contract(name, key, symbol)
+        let contracted = session_engine_contract(name, m.fingerprint, symbol)
         let data_only = globals.contains(symbol) and session_record_table(symbol) == 0
         let covered = guarded.contains(symbol) or data_only
         let verdict = session_admit_bundle_entry(name, m, entries[index], convention, contracted, covered)
