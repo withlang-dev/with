@@ -111,6 +111,7 @@ impl Zcu:
         let base_count = out.decl_count()
         var has_c_import = 0
         var c_import_count = 0
+        var c_void_declared = false
         for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) == NodeKind.NK_C_IMPORT:
@@ -280,6 +281,10 @@ impl Zcu:
             for contradiction in c_import_declared_and_omitted(synthetic):
                 let span = Span { file: 0, start: out.get_start(decl), end: out.get_end(decl) }
                 diagnostics.emit(Diagnostic.err("c_import: '" ++ contradiction ++ "' is declared by the translation and recorded as omitted (" ++ c_import_omitted_reason_frontend(contradiction) ++ "); a translation that gave up on a body produces no declaration for it", span))
+
+            if prelude_mode == PRELUDE_NONE() and not c_void_declared:
+                synthetic = "type c_void = opaque\n" ++ synthetic
+                c_void_declared = true
 
             let before = out.decl_count()
             let ci_file_id = FileId(next_file_id)
