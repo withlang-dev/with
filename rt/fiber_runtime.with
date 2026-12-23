@@ -152,8 +152,12 @@ fn fiber_drain_detached_ready():
     while i < detached_fiber_count:
         let fid = detached_fiber_ids[i]
         let rbuf = detached_result_bufs[i] as *mut u8
-        if fiber_take_detached_completed(fid, rbuf) != 0:
+        // The entry leaves the list before its outcome is taken: a session
+        // unwinds out of the take when the task panicked, and an entry left
+        // behind would have its result buffer freed a second time at shutdown.
+        if with_runtime_fiber_is_completed(fid) != 0:
             fiber_remove_detached_at(i)
+            fiber_take_detached_completed(fid, rbuf)
         else:
             i = i + 1
 
