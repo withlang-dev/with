@@ -73,12 +73,20 @@ fn session_shown_fields(mut sema: Sema, id: i32, path: &str, node: i32, mut effe
         fields.push(sema.pool_resolve(field) ++ "")
     fields
 
+fn session_imports_notebook(sema: &Sema) -> bool:
+    for (at, full) in sema.ns_fulls.enumerate():
+        if sema.ns_modules[at] == 0 and full == "std.notebook" and sema.ns_names[at] != "__with_nb_result": return true
+    let start = sema.module_import_starts[0]
+    for at in start..start + sema.module_import_counts[0]:
+        if sema.module_import_paths[at].starts_with("std.notebook") and sema.module_import_selected[at].len() > 0: return true
+    false
+
 fn session_result_plan(mut sema: Sema, tid: i32, path: &str, node: i32) -> SessionResultPlan:
     let id = sema.resolve_alias(tid as TypeId) as i32
     var plan = SessionResultPlan { shown: false, present: false, display: false, debug: false, fields_only: false, spelling: sema.type_name(tid), fields: [], columns: [], refusal: "" }
     if plan.spelling == "Unit" or plan.spelling == "Never": return plan
     plan.shown = true
-    plan.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
+    plan.present = session_imports_notebook(sema) and sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
     plan.display = sema.type_implements_trait(id, sema.syms.display_trait)
     plan.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
     var effect = if plan.present: sema.implicit_renderer_issue(id, "present") else: ""
@@ -103,7 +111,7 @@ fn session_result_plan(mut sema: Sema, tid: i32, path: &str, node: i32) -> Sessi
 
 fn session_result_helper(plan: &SessionResultPlan, name: &str) -> str:
     let opening = "fn " ++ name ++ "[T](__with_cell_val: &T):\n"
-    if plan.present: return opening ++ "    let __json = __with_nb_result.checked_presentation_json(__with_cell_val)\n    unsafe { __with_sess_result(2, __json) }\n"
+    if plan.present: return "use std.notebook as __with_nb_result\n" ++ opening ++ "    let __json = __with_nb_result.checked_presentation_json(__with_cell_val)\n    unsafe { __with_sess_result(2, __json) }\n"
     if plan.columns.len() > 0:
         var names = ""
         var cells = ""
@@ -113,7 +121,7 @@ fn session_result_helper(plan: &SessionResultPlan, name: &str) -> str:
                 cells ++= ", "
             names ++= "\"" ++ column ++ "\""
             cells ++= "f\"{__tbl_row." ++ column ++ "}\""
-        return opening ++ "    let __tbl_cols = [" ++ names ++ "]\n    let __tbl_rows = List[List[str]].new()\n    let __tbl_total = __with_cell_val.len()\n    let __tbl_limit = __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS\n    let __tbl_shown = if __tbl_total < __tbl_limit: __tbl_total else: __tbl_limit\n    for __tbl_i in 0..__tbl_shown:\n        let __tbl_row = &__with_cell_val[__tbl_i]\n        __tbl_rows.push([" ++ cells ++ "])\n    var __bundle = __with_nb_result.present_table_preview(__tbl_cols, __tbl_rows, __tbl_total)\n    let __json = __with_nb_result.checked_mime_bundle_json(__bundle)\n    unsafe { __with_sess_result(2, __json) }\n"
+        return "use std.notebook as __with_nb_result\n" ++ opening ++ "    let __tbl_cols = [" ++ names ++ "]\n    let __tbl_rows = List[List[str]].new()\n    let __tbl_total = __with_cell_val.len()\n    let __tbl_limit = __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS\n    let __tbl_shown = if __tbl_total < __tbl_limit: __tbl_total else: __tbl_limit\n    for __tbl_i in 0..__tbl_shown:\n        let __tbl_row = &__with_cell_val[__tbl_i]\n        __tbl_rows.push([" ++ cells ++ "])\n    var __bundle = __with_nb_result.present_table_preview(__tbl_cols, __tbl_rows, __tbl_total)\n    let __json = __with_nb_result.checked_mime_bundle_json(__bundle)\n    unsafe { __with_sess_result(2, __json) }\n"
     var body = ""
     if plan.display: body = "    let __text = __with_cell_val.to_str()\n"
     else if plan.debug: body = "    let __text = __with_cell_val.debug_str()\n"
@@ -144,7 +152,7 @@ fn session_result_node(tree: &AstPool, main_sym: i32, first: i32) -> i32:
 
 fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler, bool):
     comp.zcu.interface_rest_kept = true
-    let pool = comp.compile_entry_source_text(path, "use std.notebook as __with_nb_result\nextern fn __with_sess_result(kind: i32, value: &str)\nextern fn __with_cell_trace(d: i64)\nfn main:\n    return\n")
+    let pool = comp.compile_entry_source_text(path, "extern fn __with_sess_result(kind: i32, value: &str)\nextern fn __with_cell_trace(d: i64)\nfn main:\n    return\n")
     let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
     var committed = comp.zcu.take_last_sema()
     let (unread_paths, unread_texts) = comp.zcu.take_interface_rest()

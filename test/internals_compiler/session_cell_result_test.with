@@ -1,18 +1,20 @@
-//! expect-stdout: cell 1 shows kind 2: {"text/plain":"3"}
-//! expect-stdout: cell 2 shows kind 2: {"text/plain":"hello"}
+//! expect-stdout: cell 1 shows kind 1: 3
+//! expect-stdout: cell 2 shows kind 1: hello
 //! expect-stdout: cell 3 shows kind 1: Point { x: 3, y: 4 }
 //! expect-stdout: only output
 //! expect-stdout: cell 4 shows kind 0: 
 //! expect-stdout: cell 5 shows kind 0: 
 //! expect-stdout: cell 6 shows kind 2: {"text/html":"<table><thead><tr><th>x</th><th>y</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>5</td><td>6</td></tr></tbody></table>","text/plain":"x | y\n1 | 2\n5 | 6\n"}
-//! expect-stdout: cell 7 shows kind 2: {"text/plain":"16"}
+//! expect-stdout: cell 7 shows kind 1: 16
 //! expect-stdout: cell 8 rejected: undefined variable
 //! expect-stdout: cell 9 shows kind 0: 
-//! expect-stdout: cell 10 shows kind 2: {"text/plain":"42"}
+//! expect-stdout: cell 10 shows kind 1: 42
 //! expect-stdout: cell 11 shows kind 0: 
-//! expect-stdout: cell 12 shows kind 2: {"text/plain":"42"}
+//! expect-stdout: cell 12 shows kind 1: 42
 //! expect-stdout: no value
 //! expect-stdout: cell 13 shows kind 0: 
+//! expect-stdout: cell 14 shows kind 2: {"text/plain":"42"}
+//! expect-stdout: cell 15 shows kind 2: {"text/plain":"49"}
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -30,6 +32,8 @@ let CELL_9 = "21 + 21\nfn unused() -> i64:\n    99\n"
 let CELL_10 = "20 + 22\n// trailing comment\n"
 let CELL_11 = "20 + 22;\n"
 let CELL_12 = "if true:\n    40 + 2\nelse:\n    0\n"
+let CELL_14 = "use std.notebook\n6 * 7\n"
+let CELL_15 = "7 * 7\n"
 let CELL_13 = "if later > 0:\n    print(\"no value\")\n"
 
 fn cell(mut session: Session, number: i32, text: &str):
@@ -44,5 +48,5 @@ fn main:
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13].enumerate(): cell(session, index as i32 + 1, text)
+    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15].enumerate(): cell(session, index as i32 + 1, text)
     assert(runtime_remove_tree(dir) == 0)
