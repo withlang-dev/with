@@ -539,7 +539,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)
         return false
     var k = k0
-    if target_spec_os() == "Linux": jup_gate_pipe_quota()
+    if target_spec_os() != "Windows": jup_gate_pipe_quota()
     let key = with_str_clone_ref(k.cfg.key)
 
     var (cli, ea) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("d1-cli"), lim, 1000)

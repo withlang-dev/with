@@ -307,10 +307,10 @@ fn jup_cli_kernel_probe() -> bool:
         return false
     print("  authenticated_handshake: ok (Protocol 5.5)")
     print("  native runtime: " ++ k.engine.orc.target_name ++ " " ++ k.engine.orc.provider ++ " " ++ k.engine.orc.eh_convention)
-    if target_spec_os() == "Linux":
-        for name in ["dlopen", "dlsym", "dlclose", "pipe2", "dup2", "fflush"]:
+    if target_spec_os() != "Windows":
+        for name in ["dlopen", "dlsym", "dlclose", "pipe", "dup2", "fflush"]:
             if wl_search_symbol(name) == 0:
-                with_eprint("  missing native dependency " ++ name ++ ". Check the Linux C runtime and dynamic loader.")
+                with_eprint("  missing native dependency " ++ name ++ ". Check the C runtime and dynamic loader.")
                 let _closed = jupyter_kernel_close(k)
                 return false
             print("  native_dependency: " ++ name ++ " available")
@@ -400,7 +400,7 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
         return 1
     defer: jup_shutdown_finished(guard)
     var pipes = session_pipes(jup_output_capacity(jlim))
-    let capture = target_spec_os() == "Linux"
+    let capture = target_spec_os() != "Windows"
     if capture and not session_pipes_start(pipes):
         with_eprint("error: cannot capture kernel output")
         let _closed = jupyter_kernel_close(k)
