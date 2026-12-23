@@ -15,6 +15,8 @@
 //! expect-stdout: cell 12 unwound: 1
 //! expect-stdout: keep is still keep
 //! expect-stdout: cell 15 rejected: `late` has no value
+//! expect-stdout: cell 16 unwound: 1
+//! expect-stdout: cell 17 unwound: 1
 //! expect-stdout: close
 //! expect-stdout: drop c2
 //! expect-stdout: drop b2
@@ -38,6 +40,8 @@ let CELL_12 = "let short = [1]\nlet keep = short[5]\n"
 let CELL_13 = "print(\"keep is still \" ++ keep.name)\n"
 let CELL_14 = "if keep.name.len() > 0: return\nlet late = 5\n"
 let CELL_15 = "print(f\"late is \{late}\")\n"
+let CELL_16 = "fn bad():\n    panic(\"in helper\")\nbad()\n"
+let CELL_17 = "panic(\"at the top\")\n"
 let CELL_5 = "print(\"a is \" ++ a.name)\n"
 
 fn cell(mut session: Session, number: i32, text: &str):
@@ -51,7 +55,7 @@ fn main:
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15].enumerate(): cell(session, index as i32 + 1, text)
+    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15, CELL_16, CELL_17].enumerate(): cell(session, index as i32 + 1, text)
     print("close")
     let closed = session.close()
     assert(closed.ok, closed.message)

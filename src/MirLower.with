@@ -447,7 +447,6 @@ impl MirBuilder:
         if not session_unwind: return
         if body.bb_is_cleanup[call_bb] != 0: return
         if body.bb_unwind_target_at(call_bb) >= 0: return
-        if drop_local_ids.len() == 0 and defer_nodes.len() == 0 and stmt_temp_locals.len() == 0 and pending_reset_locals.len() == 0: return
         let saved_bb = cur_bb
         in_session_eh_cleanup = true
         let lpad = new_block()
