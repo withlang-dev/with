@@ -307,17 +307,27 @@ impl SessionCode:
         run_shown(entry, unshown)
 
     mut fn run_shown(entry: &str, mut shown: SessionPresentation) -> (i32, str):
+        let (address, unable) = root(entry)
+        if address == 0: return (-1, unable)
+        (session_run_cell_root(address, context, shown), "")
+
+    mut fn run_under(entry: &str, mut shown: SessionPresentation, mut held: SessionExecContext) -> (i32, str):
+        let (address, unable) = root(entry)
+        if address == 0: return (-1, unable)
+        (session_run_cell_root(address, held, shown), "")
+
+    mut fn root(entry: &str) -> (u64, str):
         roots += 1
         let name = f"__with_orc_cell_root${roots}"
         let (root, unbuilt) = session_build_cell_root_obj(opt_level, entry, 0, 0, name)
-        if unbuilt.len() > 0 or root == 0: return (-1, "cell root: " ++ unbuilt)
+        if unbuilt.len() > 0 or root == 0: return (0, "cell root: " ++ unbuilt)
         let added = orc_candidate_add_object_buf(orc, library, root, [name ++ ""])
         orc = added.0
         library = added.1
-        if added.3.len() > 0: return (-1, added.3)
+        if added.3.len() > 0: return (0, added.3)
         let address = orc_unit_lookup_export(orc, added.2, name)
-        if address == 0: return (-1, "the cell root did not load")
-        (session_run_cell_root(address, context, shown), "")
+        if address == 0: return (0, "the cell root did not load")
+        (address, "")
 
     mut fn dispose() -> str:
         var ended = move self.orc
@@ -375,11 +385,17 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "" }, issue)
 
 impl Session:
-    mut fn submit(text: &str) -> SessionRun: run_cell(text, false)
+    mut fn submit(text: &str) -> SessionRun:
+        var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
+        run_cell(text, false, own)
 
-    mut fn close() -> SessionRun: run_cell("", true)
+    mut fn submit_under(text: &str, mut held: SessionExecContext) -> SessionRun: run_cell(text, false, held)
 
-    mut fn run_cell(text: &str, release: bool) -> SessionRun:
+    mut fn close() -> SessionRun:
+        var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
+        run_cell("", true, own)
+
+    mut fn run_cell(text: &str, release: bool, mut held: SessionExecContext) -> SessionRun:
         submitted += 1
         let (checked, report) = if release: compiler.check_release(comp) else: compiler.check(text, comp)
         if not report.ok:
@@ -398,7 +414,7 @@ impl Session:
         let complained = f"{capture}{submitted}.stderr"
         if entry.len() > 0:
             if captured and session_stdio_capture_begin(printed, complained, true) != 0: return session_run_stopped("execute", "the cell's output cannot be captured", [])
-            let (unwound, unable) = code.run_shown(entry, shown)
+            let (unwound, unable) = code.run_under(entry, shown, held)
             if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
             if unable.len() > 0: return session_run_stopped("link", unable, [])
             caught = unwound
