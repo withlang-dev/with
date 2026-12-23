@@ -30,9 +30,13 @@ type SessionCellReport {
 }
 
 fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler, bool):
+    comp.zcu.interface_rest_kept = true
     let pool = comp.compile_entry_source_text(path, "fn main:\n    return\n")
     let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
-    let committed = comp.zcu.take_last_sema()
+    var committed = comp.zcu.take_last_sema()
+    let (unread_paths, unread_texts) = comp.zcu.take_interface_rest()
+    committed.session_interface_rest_paths = unread_paths
+    committed.session_interface_rest_texts = unread_texts
     let pristine = sema_fork(committed, committed.ast.fork())
     (SessionCompiler { committed, opened: pristine, path: path ++ "", cells: 0 }, opened)
 
@@ -43,16 +47,21 @@ fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPoo
     let grown = parser.parse_module()
     (grown, parser.take_diags())
 
-impl SessionCompiler:
-    mut fn check(text: &str) -> (Sema, SessionCellReport): check_unit(text, false)
+fn session_cell_imports(tree: &AstPool, first: i32) -> bool:
+    for di in first..tree.decl_count():
+        if tree.kind(tree.get_decl(di)) == NodeKind.NK_USE_DECL: return true
+    false
 
-    mut fn check_release() -> (Sema, SessionCellReport): check_unit("assert(true)\n", true)
+impl SessionCompiler:
+    mut fn check(text: &str, mut comp: Compilation) -> (Sema, SessionCellReport): check_unit(text, comp, false)
+
+    mut fn check_release(mut comp: Compilation) -> (Sema, SessionCellReport): check_unit("assert(true)\n", comp, true)
 
     mut fn reset(mut comp: Compilation):
         committed = sema_fork(opened, opened.ast.fork())
         comp.zcu.session_forget()
 
-    mut fn check_unit(text: &str, release: bool) -> (Sema, SessionCellReport):
+    mut fn check_unit(text: &str, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
         let first = committed.ast.decl_count()
         let frame_node = committed.ast.node_count() as i32
         let file = FileId(SESSION_FIRST_FILE + cells)
@@ -68,11 +77,12 @@ impl SessionCompiler:
         sema.source_text_file_ids.push(file)
         sema.source_text_names.push(path ++ "")
         sema.source_texts.push(text ++ "")
+        let reported = sema.diags.items.len()
+        if session_cell_imports(sema.ast, first): sema = comp.zcu.session_load_imports(sema, path, text, file, first, frame_node)
         sema.ast.inherit_trait_impl_receivers(sema.pool)
         sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
-        sema.session_begin_cell(first, frame_node, release)
-        let reported = sema.diags.items.len()
-        sema.check_appended(first)
+        sema.session_begin_cell(first, frame_node, file, release)
+        if not sema.diags.has_errors(): sema.check_appended(first)
         if not sema.diags.has_errors(): sema.session_settle_cell(first)
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])

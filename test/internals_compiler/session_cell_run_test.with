@@ -25,7 +25,7 @@ let CELL_BAD = "fn cell_two() -> i64: area(missing)\n"
 let CELL_3 = "type Box \{ p: Point, tag: str }\nfn cell_three() -> i64:\n    let boxes = [Box \{ p: Point \{ x: 5, y: 6 }, tag: \"b\" }]\n    counter = counter + 1\n    print(f\"three: area \{area(first(boxes).p)}, counter \{counter}, tag \{first(boxes).tag}\")\n    area(first(boxes).p) + cell_one()\n"
 
 fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str, entry: &str):
-    let (checked, report) = session.check(text)
+    let (checked, report) = session.check(text, comp)
     if not report.ok:
         print(f"cell {number} rejected: {report.diagnostics[0].message}")
         return

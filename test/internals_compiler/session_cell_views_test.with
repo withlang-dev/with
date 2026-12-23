@@ -34,7 +34,7 @@ fn run(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCod
     enter()
 
 fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
-    let (checked, report) = session.check(text)
+    let (checked, report) = session.check(text, comp)
     run(session, comp, code, dir, f"cell {number}", checked, report)
 
 fn main:
@@ -50,6 +50,6 @@ fn main:
     cell(session, comp, code, dir, 2, CELL_2)
     cell(session, comp, code, dir, 3, CELL_3)
     cell(session, comp, code, dir, 4, CELL_4)
-    let (closing, report) = session.check_release()
+    let (closing, report) = session.check_release(comp)
     run(session, comp, code, dir, "close", closing, report)
     assert(runtime_remove_tree(dir) == 0)

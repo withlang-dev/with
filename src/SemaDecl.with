@@ -522,6 +522,11 @@ impl Sema:
                         if nk == NodeKind.NK_TYPE_NAMED or nk == NodeKind.NK_TYPE_GENERIC or nk == NodeKind.NK_IDENT:
                             interface_type_mentions.insert(ast.get_data0(n as NodeId), 1)
 
+    mut fn extend_interface_demand():
+        for di in decl_is_iface.len()..ast.decl_count():
+            decl_is_iface.push((di < decl_source_paths.len() and bundle_interface_text(decl_source_paths[di]).len() > 0) as i32)
+            decl_iface_demanded.push(1)
+
     fn interface_decl_is_named(decl: NodeId) -> bool:
         let kind = ast.kind(decl)
         let name = ast.get_data0(decl)

@@ -19,7 +19,7 @@ let CELL_3 = "bump(5)\ntotal = total + 1\nlet more = names.len() + 1\nprint(f\"t
 let CELL_4 = "fn report() -> i64: total * 2\nprint(f\"four: report \{report()}, more \{more}, second \{names[1]}\")\n"
 
 fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
-    let (checked, report) = session.check(text)
+    let (checked, report) = session.check(text, comp)
     if not report.ok:
         print(f"cell {number} rejected: {report.diagnostics[0].message}")
         return
@@ -48,7 +48,7 @@ fn main:
     cell(session, comp, code, dir, 3, CELL_3)
     cell(session, comp, code, dir, 4, CELL_4)
     // Close: the frame's bindings are released, so the session leaves nothing behind.
-    let (closing, report) = session.check_release()
+    let (closing, report) = session.check_release(comp)
     assert(report.ok)
     assert(session.emit(closing, report.first_decl, comp, dir ++ "/close.o"))
     let entry = comp.zcu.session_entry_symbol ++ ""

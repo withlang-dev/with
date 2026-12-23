@@ -37,7 +37,7 @@ fn shape(s: &Sema) -> (i32, isize, isize, isize):
 
 fn submit(mut session: SessionCompiler, mut comp: Compilation, number: i32, text: &str):
     let before = shape(session.committed)
-    let (checked, report) = session.check(text)
+    let (checked, report) = session.check(text, comp)
     var line = f"cell {number} ok={report.ok} diagnostics={report.diagnostics.len()}"
     if report.ok:
         line ++= f" decls+{checked.ast.decl_count() - before.0}"
