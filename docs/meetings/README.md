@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D290 — The debugger and time travel are not part of the Jupyter engine; their gate leaves the battery and the code goes with the old engine (ruled)](2026-12-22-D290-jupyter-debugger-out-of-the-engine.md)
 - [D289 — An engine's session contract is keyed on its bundle's fingerprint, not its manifest's digest (delegated under D237; implementation of D285's Tier C)](2026-12-22-D289-engine-contract-keyed-on-fingerprint.md)
 
 - [D288 — A comment is `//` to the end of its line; there is no block comment; a plain comment is prose (ruled, v7.111, §29.16)](2026-12-22-D288-comments.md)

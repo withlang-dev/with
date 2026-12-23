@@ -11757,10 +11757,18 @@ fn bs_check_lsp_memory_flat(ctx: &ActionCtx, compiler_path: &str) -> i32:
         return bs_fail(ctx, "lsp-memory-flat: the server's committed bytes grew " ++ f"{after - before}" ++ " over 50 edits (" ++ f"{before} -> {after}" ++ "); a reparse leaks")
     0
 
-/// Run the session, unwind, protocol, isolation, semantic, debugger,
-/// native agreement and soak gates against the built compiler (#4009).
+/// Run the session, unwind, protocol, isolation, semantic, native
+/// agreement and soak gates against the built compiler (#4009).
 /// External clients and native package integrations run in UAT.
 pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
+    jupyter_gates_run(ctx, ["__d285-gate-a4", "__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "orc-agreement", "__jupyter-watch-f"])
+
+/// The debugger and time-travel gate. It is outside the engine's scope
+/// (docs/proposals/017-jupyter.md), so no battery depends on it.
+pub fn run_jupyter_debugger_gate_action(ctx: ActionCtx) -> i32:
+    jupyter_gates_run(ctx, ["__jupyter-gate-d2"])
+
+fn jupyter_gates_run(ctx: ActionCtx, labels: List[str]) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() == 0:
         return bs_fail(ctx, "missing compiler input")
@@ -11780,7 +11788,7 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     // The directory form enumerates every applicable selector, including
     // the native capabilities excluded by the pure evaluator inventory.
     var failures = ""
-    for label in ["__d285-gate-a4", "__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "__jupyter-gate-d2", "orc-agreement", "__jupyter-watch-f"]:
+    for label in labels:
         let soak = label == "__jupyter-watch-f"
         let argv = [selfhost_owned_text(compiler_path)]
         if label == "orc-agreement":
@@ -11790,7 +11798,6 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
         else:
             argv.push(label)
             if soak: argv.push(f"{BS_HANG_GUARD_MS}")
-            if label == "__jupyter-gate-d2": argv.push(comp_llvm_prefix_for_root(ctx.project_info().project_root()))
         let path = bs_abs(ctx.project_info().project_root(), bs_join(output_dir, label))
         let ceiling = if soak: 8 * BS_HANG_GUARD_MS else: BS_HANG_GUARD_MS
         let result = ctx.process_runner().run_capture(argv, path ++ ".stdout", path ++ ".stderr", ceiling)
