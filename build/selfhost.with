@@ -11764,7 +11764,7 @@ pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     jupyter_gates_run(ctx, ["__d285-gate-a4", "__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "orc-agreement", "__jupyter-watch-f"])
 
 /// The debugger and time-travel gate. It is outside the engine's scope
-/// (docs/proposals/017-jupyter.md), so no battery depends on it.
+/// (D290), so no battery depends on it.
 pub fn run_jupyter_debugger_gate_action(ctx: ActionCtx) -> i32:
     jupyter_gates_run(ctx, ["__jupyter-gate-d2"])
 
