@@ -27,7 +27,7 @@ fn main:
             NetOutcome.Closed => closed = true
             _ => panic("unexpected send outcome")
         if closed: break
-        let _wait = poll_sockets([writer], [NET_POLL_WRITE], 50)
+        let _wait = poll_sockets([listener], [NET_POLL_READ], 50)
     assert(closed)
     assert(socket_close(writer) == 0 and socket_close(listener) == 0)
     print("closed")
