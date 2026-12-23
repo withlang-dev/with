@@ -1983,6 +1983,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         eng.state = SESSION_STATE_READY
         return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, f"cell [{exec_cnt}]: the session is running another cell")
     var session = g_session_states[eng.session_slot].take()
+    session.shown_limit = eng.presentation_limit
     var ran = session.submit_under(source, eng.exec_ctx)
     g_session_states[eng.session_slot].put(session)
     eng.state = SESSION_STATE_READY
