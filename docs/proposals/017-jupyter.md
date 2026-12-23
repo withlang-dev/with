@@ -383,10 +383,10 @@ The Jupyter gate lane on clean main, macOS arm64:
 | D285 unwind (`__d285-gate-a4`) | Pass, 38 checks |
 | Session engine (`__jupyter-session-gate`) | Pass, 106 checks |
 | Protocol and transport (`__jupyter-protocol-gate`) | Pass, 35 checks |
-| Display, inspection, commands (`__jupyter-gate-d1`) | Pass, 19 checks |
-| Two kernels (`__jupyter-gate-c6`) | Fail: GATE-C-6, post-idle output missing or misattributed |
-| Debugger and time travel (`__jupyter-gate-d2`) | Fail: no usable native location for loop locals (`JIT-010`); 3 checks pass |
-| Native and ORC agreement over `test/behavior` | 2,553 of 2,554 files; `behav_async_fiber_large_frame.with` fails |
+| Display, inspection, commands (`__jupyter-gate-d1`) | Pass, 20 checks (the pipe-quota check runs on macOS since #4033) |
+| Two kernels (`__jupyter-gate-c6`) | Pass since #4033. The kernel's output pipes were Linux-only; they are portable now |
+| Debugger and time travel (`__jupyter-gate-d2`) | Out of this lane (D290): its own lane `jupyter-debugger-gate`, which no battery depends on. Its check `JIT-010` is deleted. Not run to the end on macOS |
+| Native and ORC agreement over `test/behavior` | `behav_async_fiber_large_frame.with` failed about one run in eight; fixed in #4033 (`Codegen.deinit` freed the context before the target machine), 100 runs clean |
 | Soak (`__jupyter-watch-f`) | Not finished when this was written |
 
 Earlier evidence was Linux x86-64 only. This is the first run on macOS.
@@ -422,7 +422,7 @@ on the rewriter.
 | Session hooks in Sema, MIR and codegen | — | Keep and extend into §3.2. |
 | `SessionEngine.with` | 6,787 | Replace behind the engine API (§3.1, §3.2, §3.4). |
 | `JupyterSemantic.with` | 843 | Rework to read committed compiler state. |
-| `JupyterDebugger.with`, `JupyterDebugObject.with`, `JupyterGateD2.with` | 3,470 | Move with the debugger and time-travel documents. Not part of the engine. |
+| `JupyterDebugger.with`, `JupyterGateD2.with` | 3,113 | Removed when the old engine is deleted (D290). Not repaired, not carried onto the session compiler. |
 | Gate programs compiled into the compiler (`SessionEngineGate`, `JupyterProtocolGate`, `JupyterGateD1`, `JupyterGateF`) | 5,605 | Keep as the acceptance tests for the replacement, then move out of the compiler binary into `test/`. |
 
 The branch `docs/jupyter-implementation-checklist` (64 commits past main)
@@ -444,7 +444,7 @@ Each step names what proves it.
    committed tables before and after the failing cell, and counts body
    checks to show earlier bodies were checked once.* Sema may be changed to
    make this clean.
-2. **Narrow the documents.** Move the topics in §1 to their homes and update
+2. **Narrow the documents.** *The audit is removed (#4033, D290); the document moves are still to do.* Move the topics in §1 to their homes and update
    `017-plan.md`. Remove the `jupyter-conformance` audit's dependence on
    this file: `tools/jupyter/requirements.with` parses it and requires 166
    rule IDs. The audit runs only on Linux, so it does not block work on
@@ -463,9 +463,8 @@ Each step names what proves it.
 7. **Direct calls with invalidation** (§3.4), if the measurement in step 6
    justifies it. *Proof: a call-heavy benchmark across cells before and
    after, and the replacement checks.*
-8. **Fix what fails on macOS today** that stays in scope: the
-   `behav_async_fiber_large_frame` disagreement. GATE-C-6 moves with the
-   kernel-operations document.
+8. **Fix what fails on macOS today. Done (#4033).** The
+   `behav_async_fiber_large_frame` disagreement and GATE-C-6 are both fixed.
 
 ## 7. Decisions needed
 
@@ -475,9 +474,9 @@ Each step names what proves it.
    it started (Julia's rule)? D286 says an active frame finishes the version
    it entered and does not address the frame's later calls.
 2. **The performance target** in §2.
-3. **The existing debugger and time-travel code** stays in the tree until
-   its own documents are written, or is removed now. It fails its gate on
-   macOS.
+3. **The existing debugger and time-travel code.** *Ruled (D290): removed
+   when the old engine is deleted; the old engine is deleted once the
+   session compiler is behind the engine API.*
 
 ## 8. References
 
