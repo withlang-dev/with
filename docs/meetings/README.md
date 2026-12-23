@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D291 — A task started in a cell keeps running between cells; the session is its scope, and a resumed task calls a redefined function's new version (ruled)](2026-12-23-D291-session-tasks-run-between-cells.md)
 - [D290 — The debugger and time travel are not part of the Jupyter engine; their gate leaves the battery and the code goes with the old engine (ruled)](2026-12-22-D290-jupyter-debugger-out-of-the-engine.md)
 - [D289 — An engine's session contract is keyed on its bundle's fingerprint, not its manifest's digest (delegated under D237; implementation of D285's Tier C)](2026-12-22-D289-engine-contract-keyed-on-fingerprint.md)
 

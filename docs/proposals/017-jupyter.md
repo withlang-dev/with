@@ -290,8 +290,8 @@ the version it entered. That states behaviour, not mechanism.
 A changed signature is a new binding for later cells; earlier callers keep
 the version they were compiled against (D286).
 
-One case needs a ruling (§7): a suspended task that survives into a later
-cell.
+A task that resumes after a function was redefined calls the new version
+(D291).
 
 *Reference: Julia, `.reference/julia/doc/src/manual/worldage.md` and
 `invalidate_code_instance` in `src/gf.c`. Calls are direct; redefinition
@@ -310,8 +310,14 @@ library or a package bundle is not interruptible; the kernel reports the
 call as uninterruptible after the grace period and the frontend offers a
 restart.
 
-Fibers advance only while a cell runs. A task left pending makes no progress
-between cells.
+A task started in a cell keeps running after the cell ends (D291). While
+the kernel waits for the next request it drives the scheduler on its own
+thread, so a task never runs during a cell's compilation, a commit or an
+inspection of the frame. §14.7 decides which tasks may outlive a cell. What
+a background task prints, and a panic in it, are reported on the cell that
+started it. An interrupt with no cell running cancels the task running at
+that moment. Reset, restart and shutdown cancel and join every live task
+before the frame is released. *Not built: no cell can start a task yet.*
 
 ### 3.6 Engine API
 
@@ -505,8 +511,8 @@ Each step names what proves it.
 1. **Suspended tasks across a replacement.** A task suspended in cell 2
    resumes in cell 5 after `f` was replaced in cell 4. Does it call the new
    `f` (today's behaviour through indirection) or the one that existed when
-   it started (Julia's rule)? D286 says an active frame finishes the version
-   it entered and does not address the frame's later calls.
+   it started (Julia's rule)? *Ruled (D291): the new `f`. A frame already
+   inside the old version finishes it (D286).*
 2. **The performance target** in §2.
 3. **The existing debugger and time-travel code.** *Ruled (D290): removed
    when the old engine is deleted; the old engine is deleted once the
