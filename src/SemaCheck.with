@@ -27279,7 +27279,7 @@ impl Sema:
 
     mut fn notebook_display_fallback(selected: i32, args: &List[i32]) -> i32:
         if selected == 0 or args.len() != 1 or args[0] <= 0: return 0
-        if pool_resolve(ast.get_data0(selected as NodeId)) != "display": return 0
+        if sema_strip_displaced_suffix(pool_resolve(ast.get_data0(selected as NodeId))) != "display": return 0
         let path = node_module_path(selected)
         if not sema_path_is_std_module_file(path, "notebook.with"): return 0
         var ty = resolve_alias(args[0] as TypeId)

@@ -432,7 +432,7 @@ impl Zcu:
         if missing or not loads: return sema
         sema.session_note_imports(artifacts.result)
         for mod in &artifacts.result.modules:
-            if mod.file_id as i32 >= next_file_id: next_file_id = mod.file_id as i32 + 1
+            if mod.module_id != 0 and mod.file_id as i32 >= next_file_id: next_file_id = mod.file_id as i32 + 1
 
         let held_diagnostics = move self.diagnostics
         diagnostics = DiagnosticList.init()

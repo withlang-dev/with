@@ -10379,6 +10379,7 @@ impl Sema:
     mut fn session_begin_cell(first: i32, frame_node: i32, file: FileId, release: bool):
         session_frame_node = frame_node
         session_release = release
+        module_path_by_file = sema_new_map_i32_str()
         if session_retired.len() > 0:
             let kept = []
             for sym in &script_slot_syms:

@@ -15,6 +15,8 @@
 //! expect-stdout: cell 13 shows kind 0: 
 //! expect-stdout: cell 14 shows kind 2: {"text/plain":"42"}
 //! expect-stdout: cell 15 shows kind 2: {"text/plain":"49"}
+//! expect-stdout: cell 16 shows kind 0: 
+//! expect-stdout:   displayed {"text/plain":"badge gold"}
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -34,6 +36,7 @@ let CELL_11 = "20 + 22;\n"
 let CELL_12 = "if true:\n    40 + 2\nelse:\n    0\n"
 let CELL_14 = "use std.notebook\n6 * 7\n"
 let CELL_15 = "7 * 7\n"
+let CELL_16 = "type Badge \{ name: str }\nimpl Display for Badge:\n    fn to_str() -> str: \"badge \" ++ name\nfn show(b: &Badge):\n    display(b)\nshow(Badge \{ name: \"gold\" })\n"
 let CELL_13 = "if later > 0:\n    print(\"no value\")\n"
 
 fn cell(mut session: Session, number: i32, text: &str):
@@ -42,11 +45,12 @@ fn cell(mut session: Session, number: i32, text: &str):
     else:
         assert(ran.ok, ran.message)
         print(f"cell {number} shows kind {ran.shown.kind}: {ran.shown.value}")
+        for shown in &ran.shown.displays: print("  displayed " ++ shown.data)
 
 fn main:
     let dir = runtime_temp_dir() ++ f"/with-session-cell-result-{runtime_getpid()}"
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15].enumerate(): cell(session, index as i32 + 1, text)
+    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15, CELL_16].enumerate(): cell(session, index as i32 + 1, text)
     assert(runtime_remove_tree(dir) == 0)
