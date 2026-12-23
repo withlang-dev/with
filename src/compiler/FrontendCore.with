@@ -381,6 +381,15 @@ impl Sema:
         module_visibility_cache = Memo.new()
         record_engine_corpora()
 
+    fn session_names(opened_decls: i32, first: i32) -> List[i32]:
+        let names = []
+        for di in opened_decls..first:
+            let decl = ast.get_decl(di)
+            let kind = ast.kind(decl)
+            if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_TRAIT_DECL: names.push(ast.get_data0(decl))
+        for sym in &ast.state.script_binding_syms: names.push(sym)
+        names
+
     mut fn session_take_tree() -> AstPool: move self.ast
 
     mut fn session_take_decl_sources() -> (List[str], List[FileId], List[i32]): (move self.decl_source_paths, move self.decl_source_file_ids, move self.decl_is_c_import)
@@ -390,9 +399,9 @@ impl Sema:
 impl Zcu:
     mut fn take_interface_rest() -> (List[str], List[str]): (move self.interface_rest_paths, move self.interface_rest_texts)
 
-    mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, first: i32, frame_node: i32) -> Sema:
+    mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, opened_decls: i32, first: i32, frame_node: i32) -> Sema:
         var sema = checked
-        let artifacts = resolve_from_root_pool_with_prefix(root_path, text, file, sema.ast, self.pool, DiagnosticList.init(), false, first, next_file_id, import_root_dir, false)
+        let artifacts = resolve_appended_decls(root_path, text, file, sema.ast, self.pool, first, sema.session_names(opened_decls, first), next_file_id, import_root_dir, prelude_mode == PRELUDE_FULL() and not project_config.no_std)
         let root = artifacts.result.modules[0]
         var missing = false
         for ii in 0..root.import_count:
@@ -400,7 +409,7 @@ impl Zcu:
             if imp.kind != ImportKind.IK_USE or imp.target_module >= 0: continue
             sema.diags.emit(Diagnostic.err(import_not_found_message(imp.path_text), Span { file, start: imp.span_start, end: imp.span_end }))
             missing = true
-        if missing: return sema
+        if missing or artifacts.result.modules.len() == 1 and root.import_count == 0: return sema
         sema.session_note_imports(artifacts.result)
         for mod in &artifacts.result.modules:
             if mod.file_id as i32 >= next_file_id: next_file_id = mod.file_id as i32 + 1

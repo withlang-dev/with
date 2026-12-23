@@ -7,6 +7,9 @@
 //! expect-stdout: seven: true
 //! expect-stdout: eight: 12 15
 //! expect-stdout: nine: 18 true false
+//! expect-stdout: ten: true
+//! expect-stdout: twelve: 4
+//! expect-stdout: thirteen: true
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -21,6 +24,10 @@ let CELL_6 = "use std.time\nfn later() -> bool: time.now_ns() > 0\nprint(f\"six:
 let CELL_7 = "use std.hash.{combine}\nprint(f\"seven: \{combine(1, 2) == combine(1, 2)}\")\n"
 let CELL_8 = "use helper\nprint(f\"eight: \{helper.triple(4)} \{triple(5)}\")\n"
 let CELL_9 = "print(f\"nine: \{helper.triple(6)} \{later()} \{fs.file_exists(\"/nowhere/at/all\")}\")\n"
+let CELL_10 = "let id = Guid.parse(\"00000000-0000-0000-0000-000000000000\").unwrap()\nprint(f\"ten: \{id.is_nil()}\")\n"
+let CELL_11 = "let count = 2\nfn sum(n: i32) -> i32: n + count\n"
+let CELL_12 = "print(f\"twelve: \{sum(count)}\")\n"
+let CELL_13 = "use std.iter\nprint(f\"thirteen: \{iter.contains([1, 2], 2)}\")\n"
 let HELPER = "pub fn triple(n: i32) -> i32: n * 3\n"
 
 fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
@@ -58,4 +65,8 @@ fn main:
     cell(session, comp, code, dir, 7, CELL_7)
     cell(session, comp, code, dir, 8, CELL_8)
     cell(session, comp, code, dir, 9, CELL_9)
+    cell(session, comp, code, dir, 10, CELL_10)
+    cell(session, comp, code, dir, 11, CELL_11)
+    cell(session, comp, code, dir, 12, CELL_12)
+    cell(session, comp, code, dir, 13, CELL_13)
     assert(runtime_remove_tree(dir) == 0)

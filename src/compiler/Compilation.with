@@ -2325,7 +2325,7 @@ impl Compilation:
         if zcu.session_cell >= 0:
             for di in zcu.session_first_decl..active_pool.decl_count():
                 let decl = active_pool.get_decl(di)
-                if active_pool.kind(decl) == NodeKind.NK_FN_DECL: roots.push(sema.fn_decl_semantic_symbol_at(decl as i32, active_pool.get_data0(decl), di))
+                if active_pool.kind(decl) == NodeKind.NK_FN_DECL and zcu.session_cell_wrote(di): roots.push(sema.fn_decl_semantic_symbol_at(decl as i32, active_pool.get_data0(decl), di))
         if session_entry and session_dispatch_exports.len() > 0:
             for di in 0..active_pool.decl_count():
                 let decl = active_pool.get_decl(di)

@@ -47,11 +47,6 @@ fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPoo
     let grown = parser.parse_module()
     (grown, parser.take_diags())
 
-fn session_cell_imports(tree: &AstPool, first: i32) -> bool:
-    for di in first..tree.decl_count():
-        if tree.kind(tree.get_decl(di)) == NodeKind.NK_USE_DECL: return true
-    false
-
 impl SessionCompiler:
     mut fn check(text: &str, mut comp: Compilation) -> (Sema, SessionCellReport): check_unit(text, comp, false)
 
@@ -78,7 +73,7 @@ impl SessionCompiler:
         sema.source_text_names.push(path ++ "")
         sema.source_texts.push(text ++ "")
         let reported = sema.diags.items.len()
-        if session_cell_imports(sema.ast, first): sema = comp.zcu.session_load_imports(sema, path, text, file, first, frame_node)
+        sema = comp.zcu.session_load_imports(sema, path, text, file, opened.ast.decl_count(), first, frame_node)
         sema.ast.inherit_trait_impl_receivers(sema.pool)
         sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
         sema.session_begin_cell(first, frame_node, file, release)
