@@ -415,8 +415,9 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
             k.running = false
             jup_shutdown_acknowledged()
             break
-        jupyter_kernel_poll_once(k, 25)
+        jupyter_kernel_poll_once(k, if session_tasks_pending(): 0 else: 25)
         if capture: jup_publish_late(k, session_late_streams(pipes))
+        jupyter_kernel_drive_tasks(k)
     let status = jup_cli_finish_kernel(k)
     if capture and not session_pipes_stop(pipes):
         with_eprint("error: failed to drain kernel output")

@@ -317,7 +317,18 @@ inspection of the frame. §14.7 decides which tasks may outlive a cell. What
 a background task prints, and a panic in it, are reported on the cell that
 started it. An interrupt with no cell running cancels the task running at
 that moment. Reset, restart and shutdown cancel and join every live task
-before the frame is released. *Not built: no cell can start a task yet.*
+before the frame is released.
+
+*Built on macOS: a task carries the id of the cell that started it; the
+kernel drives the scheduler in slices of 20 ms between requests and
+publishes what a slice printed under that cell's header; a detached task's
+panic is reported as an error on that cell; `Session.close` cancels every
+live task and drives until none is left. While a slice runs, the kernel
+answers heartbeat and control requests from the slice's checkpoints, so an
+interrupt reaches a task that does not suspend. Not built: an interrupt is
+not yet tested against a task between cells; a task waiting on something
+that never arrives keeps the kernel's thread busy, as it would keep a
+compiled program's.*
 
 ### 3.6 Engine API
 

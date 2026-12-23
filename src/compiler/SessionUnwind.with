@@ -1361,6 +1361,13 @@ fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
     g_sess_dbg_poll_fn = fn_addr
     g_sess_dbg_poll_ctx = ctx
 
+var g_session_watch_fn: i64 = 0
+var g_session_watch_ctx: i64 = 0
+
+fn session_set_watch_hook(fn_addr: i64, ctx: i64):
+    g_session_watch_fn = fn_addr
+    g_session_watch_ctx = ctx
+
 fn session_request_active_interrupt():
     g_session_pending_interrupt.store(1, .Release)
 
@@ -1599,6 +1606,9 @@ fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
     if ctx_addr == 0: return
     g_orc_cell_poll_ticks = g_orc_cell_poll_ticks + 1
+    if g_session_watch_fn != 0 and g_orc_cell_poll_ticks % 4096 == 0:
+        let watch: extern "C" fn(i64) -> Unit = unsafe *(&g_session_watch_fn as *const i64 as *const extern "C" fn(i64) -> Unit)
+        watch(g_session_watch_ctx)
     if g_sess_dbg_poll_fn != 0:
         session_select_debug_stack()
         let cb: extern "C" fn(i64, i64) -> Unit = unsafe *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
@@ -2292,6 +2302,53 @@ fn session_orc_std_panic_cb(msg: &str, loc: &str):
     session_orc_panic_ref_cb(msg, loc, 0)
 
 extern fn with_runtime_run()
+extern fn with_runtime_has_fibers() -> i32
+extern fn with_runtime_run_one_step()
+
+var g_session_drive_deadline: i64 = 0
+var g_session_drive_steps: i64 = 0
+var g_session_drive_origin: i64 = 0
+var g_session_drive_everyone = false
+
+fn session_tasks_pending() -> bool: with_runtime_has_fibers() != 0
+
+fn session_tasks_capability() -> str:
+    if wl_search_symbol("with_runtime_next_session_ctx") == 0 or wl_search_symbol("with_runtime_request_cancel_all") == 0 or wl_search_symbol("with_fiber_session_ctx_set") == 0:
+        return "this runtime cannot run a session's tasks between cells"
+    ""
+
+fn session_tasks_started_by(origin: i64):
+    let address = wl_search_symbol("with_fiber_session_ctx_set")
+    if address == 0: return
+    let set: extern "C" fn(i64) -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn(i64) -> i64)
+    set(origin)
+
+fn session_tasks_cancel():
+    let address = wl_search_symbol("with_runtime_request_cancel_all")
+    if address == 0: return
+    let cancel: extern "C" fn() -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn() -> i32)
+    cancel()
+
+fn session_tasks_next_origin() -> i64:
+    let address = wl_search_symbol("with_runtime_next_session_ctx")
+    if address == 0: return 0
+    let next: extern "C" fn() -> i64 = unsafe *(&address as *const u64 as *const extern "C" fn() -> i64)
+    next()
+
+fn session_drive_tasks():
+    g_session_drive_origin = session_tasks_next_origin()
+    while with_runtime_has_fibers() != 0 and (g_session_drive_everyone or session_tasks_next_origin() == g_session_drive_origin):
+        with_runtime_run_one_step()
+        g_session_drive_steps += 1
+        if with_clock_nanos() >= g_session_drive_deadline: return
+
+fn session_drive_root(root: u64, budget_ns: i64, everyone: bool, mut context: SessionExecContext, mut shown: SessionPresentation) -> (i32, i64):
+    g_session_drive_deadline = with_clock_nanos() + budget_ns
+    g_session_drive_steps = 0
+    g_session_drive_origin = 0
+    g_session_drive_everyone = everyone
+    let caught = session_run_cell_root(root, context, shown)
+    (caught, g_session_drive_origin)
 extern fn __udivti3(a: u128, b: u128) -> u128
 
 fn session_guest_arg_count() -> i32:
@@ -2821,6 +2878,8 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "__with_tier_c_engine_run", tierc_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_c_trampoline", ctramp_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_session_parked_wait", wait_cb as u64)
+    let drive_cb: extern "C" fn() -> Unit = session_drive_tasks
+    session = orc_session_register_approved_symbol(session, "__with_sess_drive_tasks", drive_cb as u64)
     session = orc_session_register_approved_symbol(session, "rt_value_is_zero", is_zero_cb as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_slot_addr", s_slot_addr as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_slot_set_state", s_slot_set as u64)

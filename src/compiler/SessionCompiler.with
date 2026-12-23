@@ -12,7 +12,7 @@ use compiler.Compilation
 use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
-use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_meter_refused, session_meter_issue, SessionExecContext, SessionPresentation}
+use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
 use compiler.Runtime
 use compiler.Link.link_stage_undefined_symbols_for_object
@@ -86,7 +86,7 @@ fn session_imports_notebook(sema: &Sema) -> bool:
 fn session_result_plan(mut sema: Sema, tid: i32, path: &str, node: i32) -> SessionResultPlan:
     let id = sema.resolve_alias(tid as TypeId) as i32
     var plan = SessionResultPlan { shown: false, present: false, display: false, debug: false, fields_only: false, spelling: sema.type_name(tid), fields: [], columns: [], refusal: "" }
-    if plan.spelling == "Unit" or plan.spelling == "Never": return plan
+    if plan.spelling == "Unit" or plan.spelling == "Never" or sema.type_is_awaitable_task(tid): return plan
     plan.shown = true
     plan.present = session_imports_notebook(sema) and sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
     plan.display = sema.type_implements_trait(id, sema.syms.display_trait)
@@ -310,6 +310,7 @@ type SessionCode {
     opt_level: i32,
     roots: i64,
     natives: List[str],
+    drive_root: u64,
     flags: List[(i32, u64)],
     slots: List[(i32, u64)],
 }
@@ -317,12 +318,12 @@ type SessionCode {
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [] }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0 }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [] }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0 }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [] }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0 }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -435,15 +436,29 @@ impl SessionCode:
         var ended = move self.orc
         orc_session_dispose(ended)
 
+    mut fn drive(budget_ns: i64, everyone: bool, mut shown: SessionPresentation, mut held: SessionExecContext) -> (i32, i64, str):
+        if drive_root == 0:
+            let lacking = session_tasks_capability()
+            if lacking.len() > 0: return (-1, 0, lacking)
+            let (address, unable) = root("__with_sess_drive_tasks")
+            if address == 0: return (-1, 0, unable)
+            drive_root = address
+        let (caught, origin) = session_drive_root(drive_root, budget_ns, everyone, held, shown)
+        (caught, origin, "")
+
     mut fn reset() -> str:
         flags = []
         slots = []
+        natives = []
+        drive_root = 0
         let unloaded = orc_candidate_abort(orc, library)
         orc = unloaded.0
         let (reopened, fresh, refused) = orc_candidate_begin(orc, 0)
         orc = reopened
         library = fresh
         if unloaded.2.len() > 0: unloaded.2 else: refused
+
+let SESSION_TASKS_STOP_NS: i64 = 5000000000
 
 type SessionRun {
     ok: bool,
@@ -471,14 +486,15 @@ type Session {
     shown_limit: i64,
     capture: str,
     files: List[(i32, i64)],
+    drove: i64,
 }
 
 fn session_unopened(opt_level: i32) -> Session:
     let names = InternPool.init()
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
-    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [] }
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0 }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0 }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -486,7 +502,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [] }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0 }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
@@ -497,7 +513,29 @@ impl Session:
 
     mut fn close() -> SessionRun:
         var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-        run_cell("", true, own)
+        let released = run_cell("", true, own)
+        if not released.ok or not session_tasks_pending(): return released
+        session_tasks_cancel()
+        let stopped = drive(SESSION_TASKS_STOP_NS, true, own)
+        if not stopped.ok: return stopped
+        if session_tasks_pending(): return session_run_stopped("execute", "a task did not stop when the session cancelled it", [])
+        released
+
+    mut fn drive(budget_ns: i64, everyone: bool, mut held: SessionExecContext) -> SessionRun:
+        var shown = session_presentation(shown_limit)
+        drove = 0
+        if not session_tasks_pending(): return SessionRun { ok: true, phase: "", message: "", diagnostics: [], caught: 0, shown, output: "", error_output: "" }
+        let captured = capture.len() > 0
+        let printed = f"{capture}-tasks.stdout"
+        let complained = f"{capture}-tasks.stderr"
+        if captured and session_stdio_capture_begin(printed, complained, true) != 0: return session_run_stopped("execute", "a task's output cannot be captured", [])
+        let (caught, origin, unable) = code.drive(budget_ns, everyone, shown, held)
+        drove = origin
+        if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "a task's output cannot be restored", [])
+        if unable.len() > 0: return session_run_stopped("link", unable, [])
+        let output = if captured: runtime_read_file(printed) else: ""
+        let error_output = if captured: runtime_read_file(complained) else: ""
+        SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "a task stopped before its end", diagnostics: [], caught, shown, output, error_output }
 
     mut fn run_cell(text: &str, release: bool, mut held: SessionExecContext) -> SessionRun:
         submitted += 1
@@ -521,6 +559,7 @@ impl Session:
         let printed = f"{capture}{submitted}.stdout"
         let complained = f"{capture}{submitted}.stderr"
         if entry.len() > 0:
+            session_tasks_started_by(held.submission_id)
             if captured and session_stdio_capture_begin(printed, complained, true) != 0: return session_run_stopped("execute", "the cell's output cannot be captured", [])
             let (unwound, unable) = code.run_under(entry, shown, held)
             if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])

@@ -18,7 +18,17 @@ var g_jup_compiler_version: str = ""
 fn jup_set_compiler_version(version: &str): g_jup_compiler_version = version.to_owned()
 fn jup_compiler_version() -> str: with_str_clone_ref(g_jup_compiler_version)
 
+type JupTaskParent {
+    submission: i64,
+    parent: str,
+}
+
+let JUP_TASK_SLICE_NS: i64 = 20000000
+let JUP_TASK_WATCH_NS: i64 = 50000000
+var g_jup_task_watch_ns: i64 = 0
+
 type JupyterKernel {
+    task_parents: List[JupTaskParent],
     cfg: JupyterConnectionConfig,
     limits: JZmtpLimits,
     jlim: JupyterLimits,
@@ -78,7 +88,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
             history: jup_empty_history(), dbg: dbg_state, debugger_enabled: false,
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
             active_stdin_identity: [], stdin_expected: false,
-            rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
+            rejected_invalid_count: 0, rejected_wrong_stdin_count: 0, task_parents: [],
         }
         return (false, k, err ++ close_err)
 
@@ -97,7 +107,7 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
         history: jup_empty_history(), dbg: dbg_state, debugger_enabled: true,
         stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
         active_stdin_identity: [], stdin_expected: false,
-        rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
+        rejected_invalid_count: 0, rejected_wrong_stdin_count: 0, task_parents: [],
     }
     jup_pub_status(k, "{}", "starting")
     (true, k, "")
@@ -789,18 +799,79 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
         with_eprint("PoisonedSession: no control peer received the shutdown notice")
     true
 
+fn jup_note_task_parent(mut k: JupyterKernel, submission: i64, parent: &str):
+    if k.task_parents.len() >= 256: k.task_parents.remove(0)
+    k.task_parents.push(JupTaskParent { submission, parent: parent ++ "" })
+
+fn jup_task_parent(k: &JupyterKernel, submission: i64) -> str:
+    for known in &k.task_parents:
+        if known.submission == submission: return known.parent ++ ""
+    "{}"
+
+fn jup_task_watch_cb(addr: i64):
+    let now = with_clock_nanos()
+    if addr == 0 or now - g_jup_task_watch_ns < JUP_TASK_WATCH_NS: return
+    g_jup_task_watch_ns = now
+    unsafe:
+        let kptr = addr as *mut JupyterKernel
+        let (hb_ok, hb_id, hb_frames, _) = (*kptr).hb.recv_any(0)
+        if hb_ok: (*kptr).hb.send_to(hb_id, hb_frames)
+        let (ct_ok, ct_id, ct_frames, _) = (*kptr).control.recv_any(0)
+        if not ct_ok: return
+        let (valid, msg, _) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
+        if not valid:
+            (*kptr).control.disconnect(ct_id)
+            (*kptr).rejected_invalid_count += 1
+            return
+        let parent = jzmtp_str_from_bytes(msg.header_raw)
+        let asked = msg.header.msg_type ++ ""
+        if asked == "interrupt_request":
+            session_request_active_interrupt()
+            jup_live_reply(addr, ct_id, "interrupt_reply", parent, "{\"status\":\"ok\"}")
+        else if asked == "shutdown_request":
+            (*kptr).restart_requested = msg.request.restart
+            (*kptr).running = false
+            session_request_active_interrupt()
+            jup_live_reply(addr, ct_id, "shutdown_reply", parent, if msg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}")
+            jup_shutdown_acknowledged()
+        else if asked == "kernel_info_request":
+            jup_live_reply(addr, ct_id, "kernel_info_reply", parent, jup_kernel_info_content((*kptr).debugger_enabled))
+        else:
+            jup_live_reply(addr, ct_id, asked.replace("_request", "_reply"), parent, "{\"status\":\"error\",\"ename\":\"Busy\",\"evalue\":\"a background task is running; send the request again\",\"traceback\":[]}")
+
+fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
+    if not k.running or k.engine.state == SESSION_STATE_POISONED or not session_tasks_pending(): return false
+    session_meter_select(k.engine.meter)
+    g_jup_exec_seq.store(k.msg_seq, .Release)
+    g_jup_task_watch_ns = with_clock_nanos()
+    let watch: extern "C" fn(i64) -> Unit = jup_task_watch_cb
+    session_set_watch_hook(watch as i64, (&raw mut k) as i64)
+    let (drove, res) = session_engine_drive(k.engine, JUP_TASK_SLICE_NS)
+    session_set_watch_hook(0, 0)
+    k.msg_seq = g_jup_exec_seq.load(.Acquire)
+    if not drove: return false
+    let parent = jup_task_parent(k, res.submission_id)
+    var batch = jup_output_batch(k.jlim)
+    batch.capture(k, res)
+    jup_publish_batch(k, parent, batch, res.exec_count)
+    if not res.ok:
+        jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".error", "error", parent, "{" ++ jup_error_fields(res) ++ "}")
+        if res.error_kind == SESS_ERR_POISONED: k.engine.state = SESSION_STATE_POISONED
+    true
+
 fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
     session_meter_select(k.engine.meter)
     if jup_poison_exit(k): return true
     var handled = false
     k.iopub.poll_peers()
 
-    let (hb_ok, hb_id, hb_frames, _hb_err) = k.hb.recv_any(5)
+    let side_ms = if timeout_ms == 0: 0 else: 5
+    let (hb_ok, hb_id, hb_frames, _hb_err) = k.hb.recv_any(side_ms)
     if hb_ok:
         let _e = k.hb.send_to(hb_id, hb_frames)
         handled = true
 
-    let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(5)
+    let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(side_ms)
     if ct_ok:
         handled = true
         let (dok, msg, _derr) = jupyter_decode_wire(ct_frames, k.cfg.key)
@@ -848,7 +919,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
 
     if not k.running: return handled
 
-    let (st_ok, st_id, st_frames, _st_err) = k.stdin.recv_any(5)
+    let (st_ok, st_id, st_frames, _st_err) = k.stdin.recv_any(side_ms)
     if st_ok:
         handled = true
         let (dok, _msg, _derr) = jupyter_decode_wire(st_frames, k.cfg.key)
@@ -1027,6 +1098,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, k.dbg.is_started, cmd)
                 session_set_dbg_poll_hook(0, 0)
                 k.engine = eng2
+                jup_note_task_parent(k, res.submission_id, parent_str)
                 var batch = jup_output_batch(k.jlim)
                 if k.engine.state != SESSION_STATE_POISONED:
                     let unit_id = if res.ok or res.caught_unwind: k.engine.last_unit_id else: 0
