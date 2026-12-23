@@ -10476,7 +10476,7 @@ impl Sema:
             if ast.kind(node as NodeId) == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true
         false
 
-    fn session_still_called(holder: i32) -> bool:
+    mut fn session_still_called(holder: i32) -> bool:
         if session_tasks_live: return true
         let held = ast.get_decl(holder)
         let sym = fn_decl_semantic_symbol_at(held as i32, ast.get_data0(held), holder)
@@ -10488,6 +10488,12 @@ impl Sema:
         for di in holder + 1..replaced_by:
             if ast.kind(ast.get_decl(di)) != NodeKind.NK_FN_DECL or not session_decl_mentions(di, ast.get_data0(held)): continue
             if not superseded_decls.contains(di) or session_still_called(di): return true
+        let slots = []
+        for slot in &script_slot_syms: slots.push(slot)
+        for slot in &slots:
+            let binding = session_frame_live.get(slot) ?? 0
+            if binding <= held as i32 or binding >= ast.get_decl(replaced_by) as i32: continue
+            if type_holds_callable(script_slot_types.get(slot) ?? 0, 0): return true
         false
 
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
@@ -10629,7 +10635,7 @@ impl Sema:
             diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
             diags.emit(diag)
 
-    fn session_capture_blocker(sym: i32, earlier_only: bool, writers_only: bool) -> i32:
+    mut fn session_capture_blocker(sym: i32, earlier_only: bool, writers_only: bool) -> i32:
         let main_sym = pool_lookup_symbol("main")
         for ri in 0..script_capture_records.len() / 4:
             if script_capture_records[ri * 4 + 1] != sym: continue
