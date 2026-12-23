@@ -1286,6 +1286,8 @@ fn session_meter_close(index: i64) -> str:
     g_session_meter_owner[index] = 0
     ""
 
+fn session_meter_refused() -> bool: g_session_denied != 0
+
 fn session_meter_issue() -> str:
     if g_session_denied == 0: return ""
     let name = if g_session_denied == SESSION_ALLOC_COMPILER: "compiler-bytes" else if g_session_denied == SESSION_ALLOC_RUNTIME: "runtime-bytes" else if g_session_denied == SESSION_TASK_LIMIT: "tasks" else: "heap-bytes"
