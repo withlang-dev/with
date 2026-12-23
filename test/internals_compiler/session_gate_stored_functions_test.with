@@ -1,9 +1,9 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 a stored function keeps its captures
+//! expect-stdout: -O1 a returned function keeps its captures
+//! expect-stdout: -O1 a carried function
+//! expect-stdout: -O2 a stored function keeps its captures
+//! expect-stdout: -O2 a returned function keeps its captures
+//! expect-stdout: -O2 a carried function
 
 use compiler.SessionEngine.*
 use compiler.Runtime

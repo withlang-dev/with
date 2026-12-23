@@ -1,17 +1,17 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 a task kept across a redefinition
+//! expect-stdout: -O1 a scope that stops
+//! expect-stdout: -O1 an interrupt through three tasks
+//! expect-stdout: -O1 tasks and replacement
+//! expect-stdout: -O1 undefined names
+//! expect-stdout: -O1 rebinding in one cell
+//! expect-stdout: -O1 reset
+//! expect-stdout: -O2 a task kept across a redefinition
+//! expect-stdout: -O2 a scope that stops
+//! expect-stdout: -O2 an interrupt through three tasks
+//! expect-stdout: -O2 tasks and replacement
+//! expect-stdout: -O2 undefined names
+//! expect-stdout: -O2 rebinding in one cell
+//! expect-stdout: -O2 reset
 
 use compiler.SessionEngine.*
 use compiler.Runtime

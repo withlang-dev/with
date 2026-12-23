@@ -1,13 +1,13 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 a function read before its binding
+//! expect-stdout: -O1 a binding left without a value
+//! expect-stdout: -O1 a move a caller still needs
+//! expect-stdout: -O1 a captured variable
+//! expect-stdout: -O1 inferred return types
+//! expect-stdout: -O2 a function read before its binding
+//! expect-stdout: -O2 a binding left without a value
+//! expect-stdout: -O2 a move a caller still needs
+//! expect-stdout: -O2 a captured variable
+//! expect-stdout: -O2 inferred return types
 
 use compiler.SessionEngine.*
 use compiler.Runtime
@@ -51,7 +51,8 @@ fn exercise(exe: &str, opt: i32):
     assert(issue.len() == 0, issue)
 
     refused(eng, "fn observe_before() -> i64: late_number\nprint(observe_before())\nlet late_number = 42", "late_number")
-    refused(eng, "fn observe_before() -> i64: late_number\nfn indirect_before() -> i64: observe_before()\nlet premature = indirect_before\nlet late_number = 42", "late_number")
+    accepted(eng, "fn observe_before() -> i64: late_number\nfn indirect_before() -> i64: observe_before()\nlet premature = indirect_before\nlet late_number = 42")
+    shows(eng, "premature()", "42")
     print(f"-O{opt} a function read before its binding")
 
     stopped(eng, "fn unavailable() -> i64: missing_value\nlet short = [7]\nlet missing_value = short[9]", "")

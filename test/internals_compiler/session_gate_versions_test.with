@@ -95,7 +95,7 @@ fn exercise(exe: &str, opt: i32):
     shows(eng, "let fresh = OldRec { x: 1, y: 2 }\nfresh.x + fresh.y", "3")
     print(f"-O{opt} redefined type")
 
-    stopped(eng, "type OkG { id: i64 }\nimpl Drop for OkG:\n    move fn drop():\n        print(self.id)\ntype BadG { id: i64 }\nimpl Drop for BadG:\n    move fn drop():\n        print(self.id)\n        let xs = [1]\n        xs[99]\nfn run_g():\n    let g = OkG { id: 3 }\n    defer: print(2)\n    let bg = BadG { id: 1 }\nrun_g()", "2\n1\n3")
+    stopped(eng, "type OkG { id: i64 }\nimpl Drop for OkG:\n    move fn drop():\n        print(self.id)\ntype BadG { id: i64 }\nimpl Drop for BadG:\n    move fn drop():\n        print(self.id)\n        let xs = [1]\n        print(xs[99])\nfn run_g():\n    let g = OkG { id: 3 }\n    defer: print(2)\n    let bg = BadG { id: 1 }\nrun_g()", "2\n1\n3")
     shows(eng, "40 + 2", "42")
     print(f"-O{opt} a drop that panics")
 

@@ -1924,10 +1924,13 @@ impl Sema:
     mut fn record_fn_behavior_metadata(fn_name: i32, node: i32, flags: i32):
         if (flags / FnFlags.MUST_USE) % 2 == 1:
             must_use_fns.insert(fn_name, 1)
+        else if session_frame_node > 0: must_use_fns.remove(fn_name)
         if (flags / FnFlags.SUSPENDS) % 2 == 1:
             suspending_fns.insert(fn_name, 1)
+        else if session_frame_node > 0: suspending_fns.remove(fn_name)
         if (flags / FnFlags.ASYNC) % 2 == 1:
             task_fns.insert(fn_name, 1)
+        else if session_frame_node > 0: task_fns.remove(fn_name)
         if ast.state.fn_stack_sizes.contains(node):
             fn_stack_sizes.insert(fn_name, ast.state.fn_stack_sizes.get(node).unwrap())
 

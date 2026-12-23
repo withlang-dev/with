@@ -1,15 +1,15 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 reset frees the frame
+//! expect-stdout: -O1 reset drops in reverse order
+//! expect-stdout: -O1 mutation across cells
+//! expect-stdout: -O1 parsed forms
+//! expect-stdout: -O1 definitions and constants
+//! expect-stdout: -O1 patterns
+//! expect-stdout: -O2 reset frees the frame
+//! expect-stdout: -O2 reset drops in reverse order
+//! expect-stdout: -O2 mutation across cells
+//! expect-stdout: -O2 parsed forms
+//! expect-stdout: -O2 definitions and constants
+//! expect-stdout: -O2 patterns
 
 use compiler.SessionEngine.*
 use compiler.Runtime

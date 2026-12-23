@@ -1,9 +1,9 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 types under one name
+//! expect-stdout: -O1 generic replacement
+//! expect-stdout: -O1 a generic that reads the frame
+//! expect-stdout: -O2 types under one name
+//! expect-stdout: -O2 generic replacement
+//! expect-stdout: -O2 a generic that reads the frame
 
 use compiler.SessionEngine.*
 use compiler.Runtime

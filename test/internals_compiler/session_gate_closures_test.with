@@ -1,13 +1,13 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 a task under one name
+//! expect-stdout: -O1 a module's global stays in its module
+//! expect-stdout: -O1 closures and views
+//! expect-stdout: -O1 a value moved into a closure
+//! expect-stdout: -O1 methods
+//! expect-stdout: -O2 a task under one name
+//! expect-stdout: -O2 a module's global stays in its module
+//! expect-stdout: -O2 closures and views
+//! expect-stdout: -O2 a value moved into a closure
+//! expect-stdout: -O2 methods
 
 use compiler.SessionEngine.*
 use compiler.Runtime
