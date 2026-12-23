@@ -56,7 +56,7 @@ impl Zcu:
         cg.bundle_corpus = with_str_clone_ref(bundle_corpus)
         cg.module_object_mode = (module_object_mode) as i32
         cg.orc_guest = orc_guest
-        cg.session_entry = session_entry
+        cg.session_entry = session_entry or session_cell >= 0
         if not debug_info:
             cg.debug_info = 0
         cg.release = release

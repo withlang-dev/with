@@ -1,13 +1,20 @@
+//! expect-stdout: cell 1: ok=true phase= message= shown=
 //! expect-stdout: cell 2: ok=true phase= message= shown=42
 //! expect-stdout: cell 3: ok=true phase= message= shown=
 //! expect-stdout: cell 4: ok=true phase= message= shown=2
 //! expect-stdout: cell 5: ok=true phase= message= shown=5
+//! expect-stdout: cell 6: ok=true phase= message= shown=
 //! expect-stdout: cell 7: ok=true phase= message= shown=10
 //! expect-stdout: cell 8: ok=true phase= message= shown=21
+//! expect-stdout: cell 9: ok=true phase= message= shown=
 //! expect-stdout: cell 10: ok=false phase=check message=`first` is a view, and a view ends with the cell that made it (§29.15, D286) shown=
 //! expect-stdout: cell 11: ok=true phase= message= shown=13
+//! expect-stdout: cell 12: ok=true phase= message= shown=
 //! expect-stdout: cell 13: ok=true phase= message= shown=8
 //! expect-stdout: cell 14: ok=false phase=check message=use of moved value shown=
+//! expect-stdout: cell 15: ok=true phase= message= shown=
+//! expect-stdout: cell 16: ok=false phase=execute message=the cell stopped before its end shown=
+//! expect-stdout: cell 17: ok=true phase= message= shown=2
 
 use compiler.SessionCompiler
 use compiler.Compilation
@@ -36,4 +43,7 @@ fn main:
     cell(session, 12, "async fn slow(n: i64) -> i64:\n    let a = job(n).await\n    a + job(n).await\nlet later = slow(3)\n")
     cell(session, 13, "later.await\n")
     cell(session, 14, "later.await\n")
+    cell(session, 15, "let _ = 5\n")
+    cell(session, 16, "async fn boom() -> i64:\n    panic(\"in a task\")\nboom().await\n")
+    cell(session, 17, "job(1).await\n")
     assert(runtime_remove_tree(dir) == 0)

@@ -10450,7 +10450,7 @@ impl Sema:
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
             let binding = ast.state.script_binding_nodes[bi]
-            if binding < session_frame_node: continue
+            if binding < session_frame_node or pool_resolve(sym) == "_": continue
             let tid: i32 = typed_binding_types.get(binding) ?? 0
             let view = tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding)
             let held = session_frame_live.get(sym) ?? 0
