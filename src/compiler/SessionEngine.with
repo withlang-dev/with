@@ -1,18 +1,3 @@
-// compiler/SessionEngine.with — Persistent native-code SessionEngine
-// implementing D286 (§9.1, §9.1c, §9.3a, §29.8, §29.15) and Track 1 of
-// 017-jupyter.md (Gates A-1, A-2, B-1..B-12, E-1..E-3).
-//
-// Owns:
-//   - Immutable-snapshot persistent compiler catalog (DEC-06, SES-001..006)
-//   - Session-frame local slots with move/drop/view-end provenance (DEC-02, OWN-001..006)
-//   - Same-ABI versioned dispatch surviving -O1/-O2 (DEC-04, DEF-001..004)
-//   - Changed-signature redefinition + stale-caller reporting (DEF-003)
-//   - Nominal type-redefinition transitive blocker analysis (DEC-03, DEF-005..007)
-//   - Pin-counted ORC JIT retention & automatic reclamation (DEC-08, GATE-E)
-//   - Session-scoped C import + static/archive symbol resolution (GATE-A-2)
-//   - %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006)
-//   - TT-030 immutable submission ledger (GATE-E-1)
-
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
 use Sema
@@ -56,14 +41,12 @@ use rt.platform
 use std.internal.str_abi
 use std.collections
 
-// Session lifecycle states (SES-007)
 let SESSION_STATE_READY: i32 = 0
 let SESSION_STATE_EXECUTING: i32 = 1
 let SESSION_STATE_PAUSED: i32 = 2
 let SESSION_STATE_CLOSED: i32 = 3
 let SESSION_STATE_POISONED: i32 = 4
 
-// Standard AGT-002 error kinds
 let SESS_ERR_NONE: str = ""
 let SESS_RESUME_DECL: str = "extern fn __with_sess_resume_value(dispatch: i32, name: &str, kind: i32) -> i64\n"
 let SESS_ERR_COMPILE: str = "CompileError"
@@ -75,9 +58,6 @@ let SESS_ERR_STALE_VERSION: str = "StaleVersion"
 let SESS_ERR_RESOURCE_LIMIT: str = "ResourceLimit"
 let SESS_ERR_POISONED: str = "PoisonedSession"
 
-// A slot keeps the target layout of the type that was checked when it
-// was declared. No reflection, user calls or current-name lookup during
-// inspection. Child offsets are relative to their enclosing value.
 enum SessionPreviewForm { Scalar, Record, Tuple, Array, Tagged, Opaque }
 
 type SessionVariant { name: str, tag: i64 }
@@ -144,9 +124,6 @@ fn sess_preview_layout(mut sema: Sema, path: &str, tid: i32, mut parts: List[Ses
             let at = sema.type_layout_size_of(element) * i
             sess_preview_layout(sema, path, element, parts, index, "", at, depth + 1)
 
-// TT-011. Display may omit private fields or truncate a container. A
-// checkpoint needs the entire value. Describe only initialized fields
-// and never copy a pointer, an owner's header, or record padding.
 enum SessionStorageKind { Bits, Text, Array, NumericList }
 
 type SessionStoragePart {
@@ -180,8 +157,6 @@ fn sess_storage_layout(mut sema: Sema, tid: i32, offset: i64, mut parts: List[Se
         if sess_plain_bits(sema.get_type_kind(sema.resolve_alias(elem as TypeId))):
             parts.push(SessionStoragePart { kind: .Bits, offset, size, stride: 0, element: "", end: 0 })
             return true
-        // A single element plan represents the whole array, including
-        // nested arrays. Keep the catalog independent of element count.
         let index = parts.len()
         parts.push(SessionStoragePart { kind: .Array, offset, size, stride, element: "", end: 0 })
         if not sess_storage_layout(sema, elem, 0, parts): return false
@@ -193,7 +168,6 @@ fn sess_storage_layout(mut sema: Sema, tid: i32, offset: i64, mut parts: List[Se
             if not sess_plain_bits(sema.get_type_kind(sema.resolve_alias(elem as TypeId))): return false
             let stride = sema.type_layout_size_of(elem)
             if stride <= 0 or size != sizeof[List[u8]]() or offset % alignof[List[u8]]() != 0: return false
-            // A private field's element type never reaches the inspector.
             let element = if root: sema.type_name(elem) else: ""
             parts.push(SessionStoragePart { kind: .NumericList, offset, size, stride, element, end: 0 })
             return true
@@ -323,8 +297,6 @@ type SessionCatalogSnapshot {
     type_names: List[str],
 }
 
-// Coordinates are one-based Unicode scalar positions in the immutable
-// submission. A zero coordinate denotes an error outside user source.
 type SessionDiagnostic {
     phase: str,
     line: i32,
@@ -342,12 +314,8 @@ fn sess_statement_diagnostic(phase: &str, source: &str, line: i32) -> SessionDia
     if line > lines.len(): return sess_diagnostic(phase)
     sess_diagnostic(phase, line, 1 + (sess_leading_ws_len(lines[line - 1]) as i32))
 
-// Each probe splices user text into a synthetic program. Record the
-// offsets at the splice, including indentation added on subsequent lines.
 type SessionSourcePiece { start: isize, end: isize, line: i32, indent: i32 }
 
-// Only a newline token starts a new line of code. A newline inside
-// a literal belongs to the value, including the bytes that follow it.
 fn sess_continuation_offsets(source: &str) -> List[isize]:
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize()
@@ -396,9 +364,6 @@ fn sess_probe_failure(mut site: SessionDiagnostic, probe: &str, pieces: &List[Se
             if text.len() == 0: site = sess_diagnostic("sema", row, col)
             else: text ++= "\n"
             text ++= f"line {row}, column {col}: " ++ d.message
-            // The terminal renderer underlines this source span. A
-            // notebook only gets the mapped message. Keep the offending
-            // token when the span lies wholly inside the submitted text.
             let end = d.primary.end as isize
             if end > offset and end <= piece.end and end - offset <= 128:
                 let token = probe.slice(offset, end)
@@ -511,8 +476,6 @@ type SessionEngine {
     recording_pins: List[SessionRecordingPin],
 }
 
-// ── String / type classification helpers ─────────────────────────────────────
-
 fn sess_is_ident_char(b: i32) -> bool:
     (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
 
@@ -535,8 +498,6 @@ type SessionBindingFact {
     needs_drop: bool,
 }
 
-// A dependent records the declaration identity at publication, never a
-// spelling to look up again after the catalog has changed.
 type SessionTypeUse { type_id: i64, path: str }
 type SessionTypeWalk { visited: List[i32], uses: List[SessionTypeUse] }
 
@@ -555,8 +516,6 @@ fn sess_note_type_use(mut walk: SessionTypeWalk, identity: i64, path: &str):
         if dep.type_id == identity: return
     walk.uses.push(SessionTypeUse { type_id: identity, path: path ++ "" })
 
-// Traverse Sema's settled type graph, including private fields, generic
-// arguments and callback ABIs. The visited set also bounds recursive types.
 fn sess_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, tid: i32, path: &str):
     if tid <= 0 or (eng.types.len() == 0 and parsed.types.len() == 0): return
     let ty = sema.resolve_alias(tid as TypeId)
@@ -584,9 +543,6 @@ fn sess_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema
         for i in 0..sema.get_generic_inst_arg_count(id):
             let argument = sema.get_generic_inst_arg(id, i)
             sess_type_uses(eng, parsed, sema, walk, argument, trail)
-    // An imported template can depend on a session type only through its
-    // arguments. Local templates can also name it in a field or variant.
-    // A check-only frontend has not frozen the layout caches for codegen.
     if identity == 0: return
     for i in 0..sema.type_reflection_field_count(id):
         let field = sema.pool_resolve(sema.type_reflection_field_name(id, i)) ++ ""
@@ -598,8 +554,6 @@ fn sess_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema
         for arg in &args:
             sess_type_uses(eng, parsed, sema, walk, arg, trail ++ "." ++ sema.pool_resolve(variant))
 
-// An implementation is identified by its trait arguments and target.
-// Use the same name for publication and for the checked method origin.
 fn sess_impl_key(pool: &AstPool, intern: &InternPool, decl: NodeId, source: &str) -> str:
     let target = pool.find_impl_target_type_node(decl)
     let owner = if (target as i32) != 0: source.slice(pool.get_start(target), pool.get_end(target)) else: intern.resolve(pool.get_data0(decl) as Symbol)
@@ -630,12 +584,8 @@ fn sess_method_origin(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sem
             if t.kind == kind and t.name == key: id = eng.next_type_id + i
         sess_note_type_use(walk, id, " -> " ++ key)
 
-// Keep closure and task dependencies that do not occur in the declared
-// return type. Ignore text, comments and nodes from imported modules.
 fn sess_body_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, first: isize, end: isize):
     if eng.types.len() == 0 and parsed.types.len() == 0: return
-    // A method can have a scalar result. Neither its return type nor
-    // the receiver identifies the implementation Sema actually chose.
     for ci in 0..sema.global_calls.len() / GLOBAL_CALL_STRIDE:
         let base = ci * GLOBAL_CALL_STRIDE
         let call = sema.global_calls[base + 1] as NodeId
@@ -685,8 +635,6 @@ fn sess_find_ident_line(src: &str, ident: &str) -> i32:
         pos = start + 1
     1
 
-// ── Parsed submission representation ─────────────────────────────────────────
-
 type ParsedTopLet {
     name: str,
     stmt_index: isize,
@@ -730,9 +678,6 @@ type ParsedTopImport {
     line: i32,
 }
 
-// Keep the generic declaration and the set of concrete signatures that
-// have crossed a submission boundary. Only Sema chooses substitutions.
-// Each concrete entry uses the ordinary session dispatch and lifetime rules.
 type SessionSpecialization {
     name: str,
     predicate: str,
@@ -785,8 +730,6 @@ fn sess_template_source(family: &SessionTemplate, include_body: bool = true) -> 
         code ++= f"    {branch} {entry.predicate}: {entry.name}({family.args})\n"
     code ++ "    else: panic(\"session specialization absent from checked program\")\n"
 
-// The specialization runs in a separate scope. Its captures refer
-// directly to session places, just as they do in ordinary helpers.
 fn sess_emit_template(family: &SessionTemplate, parsed: &ParsedSubmission, checked: &List[SessionHelperUses], slots: &List[SessionSlot], offset: i32, mut sites: SessionPlaces) -> str:
     let names = List[str].new()
     for c in &family.cases: names.push(c.name ++ "")
@@ -964,9 +907,6 @@ fn sess_normalize_abi_sig(param_types: &List[str], ret_type: &str) -> str:
     let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
     out ++ ")->" ++ rt
 
-// The parser owns declarator boundaries (including string literals in
-// defaults), modes, flags and binding symbols. Keep original text only
-// for compiling the same header and body in a later submission.
 fn sess_parse_fn_header(source: &str, item: &ModuleItem, pool: &AstPool, intern: &InternPool, line: i32) -> ParsedTopFn:
     let decl = item.node
     let name = intern.resolve(pool.get_data0(decl) as Symbol)
@@ -1022,8 +962,6 @@ fn sess_parse_top_let(source: &str, item: &ModuleItem, pool: &AstPool, intern: &
         is_view: false, line, raw_text: source.slice(item.start, item.end),
     }
 
-// DSP-002. Syntax decides whether to ask Sema for a result type.
-// Only Sema can decide whether the expression actually yields a value.
 fn sess_result_candidate(pool: &AstPool, stmt: NodeId) -> bool:
     let k = pool.kind(stmt)
     if k == NodeKind.NK_LET_BINDING or k == NodeKind.NK_LET_ELSE or k == NodeKind.NK_TUPLE_DESTRUCTURE or k == NodeKind.NK_LET_PATTERN or k == NodeKind.NK_ASSIGN: return false
@@ -1080,8 +1018,6 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
                 let pl = sess_parse_top_let(source, item, pool, intern, ln, stmts.len())
                 if pl.name != "_": lets.push(pl)
             else if kind == NodeKind.NK_LET_ELSE:
-                // Keep one subject until Sema checks the pattern. In
-                // particular, a shorthand field need not spell a binder.
                 lets.push(ParsedTopLet {
                     name: "", stmt_index: stmts.len(), pattern: true,
                     is_mut: pool.let_pattern_is_mut(decl as i32) != 0, type_ann: "",
@@ -1111,8 +1047,6 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
             let label = if kind == NodeKind.NK_TRAIT_DECL: "trait" else if kind == NodeKind.NK_LET_DECL: "const" else if type_decl_is_enum(type_decl_sub_kind(pool.get_data2(decl))): "enum" else: "type"
             types.push(ParsedTopType { name: with_str_clone_ref(name), kind: label, raw_text: ch, line: ln })
         else:
-            // Keep the complete original use, foreign declaration or
-            // contract so it goes through normal checking on publication.
             imports.push(ParsedTopImport { raw_text: ch, is_c_import: kind == NodeKind.NK_C_IMPORT, line: ln })
 
     ParsedSubmission {
@@ -1122,22 +1056,14 @@ fn sess_parse_submission(source: &str) -> ParsedSubmission:
         imports, types, templates, template_source: "", fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
     }
 
-// ── SessionEngine lifecycle ──────────────────────────────────────────────────
-
 var g_sess_engine_seq: i64 = 0
 
-// Semantic queries and materialization see the same committed header.
-// A rejected candidate and a read-only query can change only their copy.
 fn session_compiler_with_header(eng: &SessionEngine, header: &SessionHeader, probe: bool = false) -> Compilation:
     var comp = Compilation.init()
     comp.configure(eng.opt_level, false, false, true)
-    // RUN-004. Candidate artifacts live in a disposable subdirectory.
-    // Resolve imports from the same fixed source root in every probe
-    // and in the compilation that supplies the executable object.
     comp.set_import_root_dir(eng.import_root)
     comp.zcu.session_header = session_header_clone(header)
     comp.zcu.session_header.probe = probe
-    // Only the translation is cached. Import sites describe this object.
     comp.zcu.session_header.origins = ""
     comp
 
@@ -1166,7 +1092,7 @@ fn session_project_root(start: &str, embedded: bool = false) -> str:
     project_config_find_root(directory)
 
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, embedded: bool = false) -> (SessionEngine, str):
-    let opt = if opt_level >= 2: 2 else: 1 // DEC-13: never -O0
+    let opt = if opt_level >= 2: 2 else: 1
     if embedded and (not runtime_path_is_absolute(project_root) or runtime_is_dir(project_root) == 0):
         return (session_engine_closed(opt), "embedded sessions require an absolute private project directory")
     let issue = session_unwind_capability()
@@ -1272,8 +1198,6 @@ fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
                 charged = true
     report
 
-// ── Catalog lookup helpers ───────────────────────────────────────────────────
-
 fn sess_find_active_slot(slots: &List[SessionSlot], name: &str) -> i64:
     var i: i64 = slots.len() - 1
     while i >= 0:
@@ -1298,11 +1222,6 @@ fn sess_find_active_type(types: &List[SessionTypeDecl], name: &str, kind: &str) 
         i = i - 1
     -1
 
-// ── Static dependency & blocker checks (OWN-004, OWN-005, DEF-005..007) ──────
-
-// Roots own implementation identities. Edges name dispatch entries, so
-// a same-ABI replacement follows the new body while an incompatible
-// change keeps the old target. Record the predecessor for diagnostics.
 type SessionPath {
     function: isize,
     parent: isize,
@@ -1372,14 +1291,11 @@ fn sess_check_capture_blockers(eng: &SessionEngine, slot_name: &str, op_kind: &s
 fn sess_check_type_redef_blockers(eng: &SessionEngine, previous: &SessionTypeDecl) -> str:
     let type_name = previous.name
     let blockers = List[str].new()
-    // 1. Live session-frame locals (including containers like List[Old], Task[List[Old]], etc.)
     for s in &eng.slots:
         if not s.active or s.state != SESS_SLOT_LIVE: continue
         for dep in &s.type_deps:
             if dep.type_id == previous.type_id:
                 blockers.push(f"binding '{s.name}: {s.type_str}' (cell [{s.origin_exec_count}], line {s.origin_line}){dep.path}")
-    // 2. Only a retained function's resolved dependencies can block
-    // the type. The description of a callback has no type information.
     for f in &eng.functions:
         let callback = sess_callback_owner(eng, f.fn_id)
         if callback.len() > 0 or session_rt_frame_active(f.dispatch_id, f.unit_id):
@@ -1396,9 +1312,6 @@ fn sess_check_type_redef_blockers(eng: &SessionEngine, previous: &SessionTypeDec
         msg = msg ++ b
     msg
 
-// Attach the lexical name to the frame place selected by the checker.
-// Offsets are private to this generated compilation. No source spelling
-// opts a user binding into non-owning storage.
 type SessionPlaces {
     offsets: List[i32],
     takes: List[(i32, str)],
@@ -1414,11 +1327,6 @@ fn sess_place_decl(slot: &SessionSlot, base: i32, mut sites: SessionPlaces) -> s
     sess_note_place(sites, base + check.len32() + 4, slot.slot_id)
     check ++ f"    {mode} {slot.name}: {slot.type_str} = unsafe *(__with_sess_slot_addr({slot.slot_id}) as *mut {slot.type_str})\n"
 
-// ── Pin-counted unit synchronization (DEC-08, GATE-E-2, GATE-E-3) ────────────
-
-// Recompute from the complete post-publication catalog. Marking just the
-// function replaced in this submission misses chains that lose their
-// last caller later, and makes cycles immortal.
 fn sess_refresh_dispatches(mut eng: SessionEngine):
     for pin in &eng.dispatch_pins:
         eng.orc = orc_unit_unpin(eng.orc, pin.unit, pin.reason)
@@ -1430,9 +1338,6 @@ fn sess_refresh_dispatches(mut eng: SessionEngine):
         if f.active:
             if not published.contains(f.unit_id): published.push(f.unit_id)
         else:
-            // A superseded frame is itself a root. It has neither a
-            // predecessor nor a slot. Hold every reachable old version
-            // until the next quiescent walk no longer reaches it.
             let reason = "dispatch:" ++ sess_path_description(eng, paths, index, f.decl_line)
             eng.orc = orc_unit_pin(eng.orc, f.unit_id, reason)
             eng.dispatch_pins.push(SessionDispatchPin { unit: f.unit_id, reason })
@@ -1442,17 +1347,11 @@ fn sess_refresh_dispatches(mut eng: SessionEngine):
             retiring.push(unit.unit_id)
     for uid in &retiring: eng.orc = orc_unit_retire(eng.orc, uid)
 
-// A cell that reads an older owner can store its data in another slot.
-// Collect those pins before releasing overwritten or moved generations.
-// The slot's own drop glue lives in the cell which installed it.
 fn sess_note_handle(mut edges: List[SessionHandle], slot: i64, dispatch: i64):
     for edge in &edges:
         if edge.slot == slot and edge.dispatch == dispatch: return
     edges.push(SessionHandle { slot, dispatch })
 
-// A direct callable occupies a thin function address or a pair of
-// pointers. Observe its identity, never its environment or an owning
-// copy. A checked assignment can be untaken or unwind before the store.
 fn sess_callable_bytes(id: i64) -> List[u8]:
     let bytes = List[u8].new()
     if g_sess_slot_states[id] != SESS_SLOT_LIVE or g_sess_slot_addrs[id] == 0: return []
@@ -1481,7 +1380,6 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &Sessio
         if g_sess_slot_states[edge.slot] == SESS_SLOT_LIVE and g_sess_slot_written[edge.slot] != uid:
             handles.push(edge)
     for pin in &eng.slot_pins:
-        // Assignment preserves the frame place and its original drop glue.
         let keep = not replaced.contains(pin.slot) or pin.unit == g_sess_slot_written[pin.slot]
         if keep and g_sess_slot_states[pin.slot] == SESS_SLOT_LIVE and g_sess_slot_written[pin.slot] != uid:
             next.push(pin)
@@ -1499,8 +1397,6 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &Sessio
                 for capture in &f.captures:
                     if capture.slot_id == id and capture.requires_mut: modified = true
         if g_sess_slot_written[id] != uid and (not modified or g_sess_slot_accessed[id] == 0): continue
-        // A saved trampoline does not own the implementation invoked by
-        // a subsequent call. Only earlier inputs can enter the value.
         let limit = if modified: g_sess_access_clock + 1 else: g_sess_slot_installed[id]
         for direct in &access_plan.handles:
             if direct.slot == id: sess_note_handle(handles, id, direct.dispatch)
@@ -1521,9 +1417,6 @@ fn sess_publish_slot_pins(mut eng: SessionEngine, uid: i64, access_plan: &Sessio
             let call = g_sess_dispatch_called[did]
             if call <= 0 or call >= limit or g_sess_dispatch_units[did] != f.unit_id: continue
             if not inputs.contains(f.unit_id): inputs.push(f.unit_id)
-            // A factory can return a function without calling it. Its
-            // trampoline still reaches the same dispatch after the
-            // factory itself has been replaced.
             for target in &f.value_dispatch_ids: sess_note_handle(handles, id, target)
         for dependency in &inputs:
             var present = false
@@ -1564,7 +1457,6 @@ fn session_engine_register_callback_pin(mut eng: SessionEngine, desc: &str, fn_n
     eng.pinned_callbacks.push(SessionCallbackPin { id, function_id: eng.functions[fi].fn_id, unit_id, description: desc.to_owned() })
     (eng, id, "")
 
-// Called only after the native owner has confirmed unregistration.
 fn session_engine_release_callback_pin(mut eng: SessionEngine, id: i64) -> (SessionEngine, i32, str):
     for (i, pin) in eng.pinned_callbacks.enumerate():
         if pin.id != id: continue
@@ -1572,11 +1464,6 @@ fn session_engine_release_callback_pin(mut eng: SessionEngine, id: i64) -> (Sess
         return session_engine_unpin_and_reclaim(eng, released.unit_id, f"c-callback:{id}:{released.description}")
     (eng, 0, f"no registered callback #{id}")
 
-// ── %get 1:1 passthrough to `with get` (DEC-10) & %reset (OWN-006) ───────────
-
-// The notebook frontend and direct SessionEngine callers use the same
-// argument grammar. Slice only at ASCII delimiters so quoted UTF-8 spans
-// and an escaped character stay intact, including an empty quoted word.
 fn session_package_words(s: &str) -> (bool, List[str], str):
     if s.contains("\0"): return (false, [], "NUL in package argument")
     let words = List[str].new()
@@ -1611,12 +1498,7 @@ fn session_package_words(s: &str) -> (bool, List[str], str):
         words.push(text ++ s.slice(start, i))
     (true, words, "")
 
-// Bind an import to the fetched package that actually supplied it. A
-// project module or local header may have the very same spelling.
 fn session_publish_import(mut eng: SessionEngine, resolved: &ResolveResult, piece: &SessionSourcePiece, decl: &ParsedTopImport, id: i64):
-    // A package-root group has one resolution edge per module. Keep
-    // them independent so removing one cannot hide its siblings. A
-    // selective import or alias has a single edge and keeps its source.
     if eng.project_root.len() == 0:
         eng.imports.push(SessionImportDecl { source: decl.raw_text ++ "", package: "", is_c_import: decl.is_c_import, submission_id: id })
         return
@@ -1642,8 +1524,6 @@ fn session_publish_import(mut eng: SessionEngine, resolved: &ResolveResult, piec
         let package = if origins.len() == 0: "" else: origins[0] ++ ""
         eng.imports.push(SessionImportDecl { source: decl.raw_text ++ "", package, is_c_import: decl.is_c_import, submission_id: id })
 
-// Only future compilation loses the imports. Existing function versions
-// retain their JIT units, archive members and loader references.
 fn session_remove_imports(mut eng: SessionEngine, package: &str):
     var index = eng.imports.len()
     let before = index
@@ -1679,10 +1559,6 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
     if not ok: return (false, why)
     session_package_exec(eng, eng.project_root, "get", words)
 
-// A branch can call another function after it resumes. Keep the installed
-// versions as well as the cell and any earlier versions actually entered.
-// Record function IDs because one unit can define several functions, only
-// some of which may have been replaced when this checkpoint was taken.
 fn session_pin_recording(mut eng: SessionEngine, submission: i64, unit: i64):
     let required = List[i64].new()
     required.push(unit)
@@ -1730,8 +1606,6 @@ fn session_recorded_dispatch(eng: &SessionEngine, submission: i64, unit: i64, mu
             return "BoundaryError: active frame or native callback still uses " ++ f.name
     ""
 
-// The selected and current sets remain pinned until admission finishes.
-// A failed candidate can switch back without reconstructing native code.
 fn session_install_dispatch(mut eng: SessionEngine, ids: &List[i64]):
     for (i, f) in eng.functions.enumerate():
         let did = f.dispatch_id
@@ -1771,8 +1645,6 @@ fn session_trim_recording(mut eng: SessionEngine, refs: &HashMap[i64, i64]) -> s
     ""
 
 fn session_reset_blocker(eng: &SessionEngine) -> str:
-    // RUN-009. Even a destructor is guest code. Leave the entire frame
-    // and its native dependencies untouched for process termination.
     if eng.state == SESSION_STATE_POISONED: return "PoisonedSession"
     for cb in &eng.pinned_callbacks:
         return f"unit {cb.unit_id} pinned by native callback #{cb.id} ({cb.description})"
@@ -1787,8 +1659,6 @@ fn session_reset_blocker(eng: &SessionEngine) -> str:
             return f"unit {f.unit_id} pinned by active frame {f.name}"
         if not drain_tasks and session_rt_frame_count(-f.dispatch_id, f.unit_id) > 0:
             return f"unit {f.unit_id} pinned by pending task {f.name}"
-    // A slot pin has a specific release in the destructor walk below.
-    // The session cannot release another owner's pin on reset.
     for u in &eng.orc.units:
         for reason in &u.pin_reasons:
             var local = false
@@ -1811,32 +1681,21 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     session_meter_select(eng.meter)
     let blocked = session_reset_blocker(eng)
     if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
-    // OWN-006 / JIT-011: retire all definitions, clear locals and history,
-    // reclaim unpinned JIT units in the same session_id, preserve project_root.
-    // A task can access the frame while its cancellation cleanup runs.
-    // Drain the task owners first, keeping all other storage and code live.
-    // External callback pins have already been checked by reset_blocker.
     eng.state = SESSION_STATE_EXECUTING
     var pending = eng.slots.len()
     while pending > 0:
         pending -= 1
         if eng.slots[pending].active and eng.slots[pending].is_task:
             session_rt_release_slot(eng.slots[pending].slot_id)
-    // A task that escaped the drain still owns executable code.
-    // Refuse further execution without releasing any of its dependencies.
     for f in &eng.functions:
         if session_rt_frame_active(f.dispatch_id, f.unit_id):
             eng.state = SESSION_STATE_POISONED
             return (eng, f"cannot reset: unit {f.unit_id} still pinned after draining tasks for {f.name}")
-    // Typed destructors can call live helpers. Keep dispatch until the
-    // remaining owners have all been released in reverse creation order.
     pending = eng.slots.len()
     while pending > 0:
         pending -= 1
         if eng.slots[pending].active and not eng.slots[pending].is_task:
             session_rt_release_slot(eng.slots[pending].slot_id)
-    // Locals can retain code even in a unit declaring no function.
-    // Teardown has just dropped the last such owner.
     for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
     eng.slot_pins = []
     eng.handles = []
@@ -1887,16 +1746,12 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
     let reset = session_engine_reset(eng)
     eng = reset.0
     if reset.1.len() > 0:
-        // The external owner can still invoke this code. Retain the
-        // runtime handles and their backing files until process exit.
         return reset.1 ++ ", kernel process exit required"
     eng.state = SESSION_STATE_CLOSED
     let derr = orc_session_dispose(eng.orc)
     let _rm = runtime_remove_tree(eng.work_dir)
     let accounting = session_meter_close(eng.meter)
     derr ++ accounting
-
-// ── Main submission entry point (EXE-001..006) ───────────────────────────────
 
 fn sess_reject_capacity(mut eng: SessionEngine, sub: i64, source: &str, what: &str, capacity: i64) -> (SessionEngine, SessionSubmitResult):
     let count = eng.execution_count
@@ -1918,9 +1773,6 @@ fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str
     }
     (eng, res)
 
-// Every client, including the REPL and direct SessionEngine users, owns
-// a bounded ledger. History and a debugger may retain the same immutable
-// source independently. Evict a complete record, never a fragment of it.
 fn session_note_submission(mut eng: SessionEngine, entry: SessionSubmission):
     orc_finish_phase(eng.orc.attempt, with_clock_nanos())
     eng.last_unit_id = entry.unit_id
@@ -1932,9 +1784,6 @@ fn session_note_submission(mut eng: SessionEngine, entry: SessionSubmission):
     eng.submission_bytes += charge
     eng.submissions.push(entry)
 
-// Native libraries and immutable debugger mirrors have their own owners.
-// The compiler needs only the current object, manifest and captures once
-// it has handed a materialization to its ORC resource tracker.
 fn session_product_dir(eng: &SessionEngine) -> str:
     eng.work_dir ++ "/candidate"
 
@@ -1990,7 +1839,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let exec_cnt = eng.execution_count
     let trimmed = source.trim()
 
-    // Handle %get (DEC-10) and %reset (OWN-006)
     if trimmed == "%reset":
         let reset = session_engine_reset(eng)
         eng = reset.0
@@ -2004,8 +1852,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
-    // Rediscovering here would silently select a parent manifest after
-    // removing the original file. Reset remains available for cleanup.
     if eng.project_root.len() > 0 and runtime_file_exists(eng.project_root ++ "/with.toml") == 0:
         return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, "session manifest unavailable: " ++ eng.project_root ++ "/with.toml")
     if trimmed == "%get" or trimmed.starts_with("%get ") or trimmed.starts_with("%get\t"):
@@ -2026,7 +1872,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    // 1. Parse with real With Lexer + Parser (EXE-001)
     var parsed = sess_parse_submission(source)
     if not parsed.ok:
         diagnostic = sess_diagnostic("parse", parsed.parse_position.0, parsed.parse_position.1)
@@ -2044,16 +1889,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    // Thread one candidate header cache across this submission's probes and
-    // materialization so multi-header c_imports parse once instead of per probe.
-    // Rejected submissions discard candidate_header without mutating eng.header.
     var candidate_header = session_header_clone(eng.header)
     candidate_header.probe = false
     candidate_header.loaded_this_cell = false
 
-    // The ordinary checker applies §29.8 to the proposed bindings below,
-    // including the consuming-rebind rule for two names in one cell.
-    // 3. Cross-cell moved / view-ended provenance check (OWN-001, OWN-004, SES-006, GATE-B-1, GATE-B-2)
     diagnostic = sess_diagnostic("ownership")
     let provenance = sess_unavailable_use(eng, parsed, source, exec_cnt, diagnostic, candidate_header)
     if provenance.len() > 0:
@@ -2086,7 +1925,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, failure)
 
-    // 4. Static capture-dependency blocking on rebinds & moves (OWN-005, GATE-B-11)
     for (index, pl) in parsed.lets.enumerate():
         let existing_i = sess_find_active_slot(eng.slots, pl.name)
         if existing_i >= 0:
@@ -2130,7 +1968,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                         error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
                     }
                     return (eng, res)
-    // 5. Type redefinition blocker analysis (DEC-03, DEF-005..007, GATE-B-8)
     for pt in &parsed.types:
         if pt.kind == "type" or pt.kind == "enum" or pt.kind == "trait" or pt.kind == "impl":
             let existing_t = sess_find_active_type(eng.types, pt.name, pt.kind)
@@ -2153,12 +1990,9 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     }
                     return (eng, res)
 
-    // Plan candidate slot allocations (do NOT mutate eng.slots until compile succeeds!)
     let cand_slot_ids = List[i64].new()
     let cand_slot_types = List[str].new()
     var next_sid: i64 = 1
-    // A published helper can survive a failed initializer. Its address
-    // still denotes that binding, even while no value occupies the slot.
     let reserved = List[i64].new()
     for f in &eng.functions:
         for cap in &f.captures:
@@ -2175,7 +2009,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if pending > 0:
             cand_slot_ids.push(pending)
         else if old_si >= 0 and eng.slots[old_si].type_str == inferred_ty:
-            // Compatible rebind preserves logical slot_id (OWN-005, GATE-B-11)
             cand_slot_ids.push(eng.slots[old_si].slot_id)
         else:
             while next_sid < SESS_MAX_SLOTS and (g_sess_slot_states[next_sid] != SESS_SLOT_UNINIT or reserved.contains(next_sid)): next_sid += 1
@@ -2185,9 +2018,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             cand_slot_ids.push(sid)
         cand_slot_types.push(inferred_ty)
 
-    // Build active + candidate slot list for function bodies & slot helpers.
-    // For rebinds (including rebind-after-move or retype after releasing captures),
-    // the new candidate slot's id and type take precedence in helper emission!
     let fn_slots = List[SessionSlot].new()
     var lidx: isize = 0
     for pl in &parsed.lets:
@@ -2233,8 +2063,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, rejected)
 
-    // Plan the dispatch identity only after the checker has resolved
-    // inferred returns, including helpers which close over a frame slot.
     for (i, checked) in helper_uses.enumerate():
         parsed.fns[i].abi_sig = checked.abi ++ ""
         parsed.fns[i].ret_type = checked.return_type ++ ""
@@ -2256,8 +2084,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         for caller in &eng.functions:
             if caller.active and caller.called_dispatch_ids.contains(version.dispatch_id):
                 stale_callers.push(f"{caller.name} (cell [{caller.exec_count}]) still calls {visible}{version.abi_sig}")
-    // Planning is read-only. The serialized publication below claims
-    // entries. Never derive a storage address from a session serial.
     var next_did: i64 = 1
     var next_fid = eng.next_fn_id
 
@@ -2269,17 +2095,14 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 return sess_reject_change(eng, sub_id, source, SESS_ERR_OWNERSHIP, f"cannot replace {pf.name}: pinned by native callback {owner}")
         cand_fn_old_idx.push(old_i)
         if old_i >= 0 and eng.functions[old_i].abi_key == helper_uses[index].abi_key:
-            // Same-ABI replacement (DEC-04, DEF-001): reuse dispatch_id!
             cand_fn_dispatch_ids.push(eng.functions[old_i].dispatch_id)
         else:
-            // New function or changed-signature redefinition (DEF-003): new dispatch_id!
             while next_did < SESS_MAX_DISPATCH and g_sess_dispatch_units[next_did] != 0: next_did += 1
             if next_did >= SESS_MAX_DISPATCH: return sess_reject_capacity(eng, sub_id, source, "dispatch entries", SESS_MAX_DISPATCH - 1)
             let did = next_did
             next_did = next_did + 1
             cand_fn_dispatch_ids.push(did)
             if old_i >= 0:
-                // DEF-003 / GATE-B-7: report earlier functions still calling the old signature
                 let old_did = eng.functions[old_i].dispatch_id
                 for ef in &eng.functions:
                     if ef.active:
@@ -2288,8 +2111,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                                 stale_callers.push(f"{ef.name} (cell [{ef.exec_count}]) still calls {pf.name}{eng.functions[old_i].abi_sig}")
         let ver = next_fid
         next_fid = next_fid + 1
-        // Direct declarations keep their own export. Only dispatch trampolines
-        // introduce a separate versioned implementation for admission.
         cand_fn_impl_syms.push(f"__with_sess_fn_impl_{pf.name}_v{ver}")
 
     for (i, helper) in parsed.fns.enumerate():
@@ -2332,7 +2153,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    // Synthesize the real With cell source unit (NO replay of earlier cells!)
     var unit_src = ""
     unit_src = unit_src ++ "extern fn __with_cell_trace(d: i64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_slot_addr(slot_id: i64) -> i64\n"
@@ -2354,7 +2174,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
     unit_src = unit_src ++ "extern fn __with_sess_dbg_local_str(name: &str, kind: i32, val: &str)\n"
 
-    // Include active imports (published + new)
     var declarations = List[SessionSourcePiece].new()
     for imp in &eng.imports:
         if imp.source.len() > 0:
@@ -2363,7 +2182,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         declarations.push(SessionSourcePiece { start: unit_src.len(), end: unit_src.len() + pi.raw_text.len(), line: pi.line, indent: 0 })
         unit_src = unit_src ++ pi.raw_text ++ "\n"
 
-    // Include active types (published, excluding any being redefined in this submission, + new)
     for t in &eng.types:
         if not t.active: continue
         var shadowed = false
@@ -2376,7 +2194,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         declarations.push(SessionSourcePiece { start: unit_src.len(), end: unit_src.len() + pt.raw_text.len(), line: pt.line, indent: 0 })
         unit_src = unit_src ++ pt.raw_text ++ "\n"
 
-    // Emit typed slot accessor helpers for all live slots (Copy AND non-Copy!)
     let emitted_slot_helpers = List[i64].new()
     for s in &fn_slots:
         if s.active and s.state == SESS_SLOT_LIVE and not s.is_view:
@@ -2392,12 +2209,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     if binding.pattern and cand_slot_ids[bi] == sid:
                         unit_src ++= f"fn __sess_publish_{sid}(v: {ty}) -> i64:\n    __sess_set_{sid}(v)\n    unsafe {{ __with_sess_slot_addr({sid}) }}\n"
                         break
-                // Retype allocates different storage. Retire the old
-                // owner before publishing the new slot so a panicking
-                // retype Drop disarms the old owner without publishing
-                // the new slot (EXE-005). Same-type rebind updates the
-                // live slot first and drops the displaced owner after
-                // publication (OWN-002 / OWN-02).
                 var before = ""
                 let previous = sess_find_active_slot(eng.slots, s.name)
                 if previous >= 0 and s.origin_submission_id == sub_id:
@@ -2409,17 +2220,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                     continue
                 if s.needs_drop or s.is_task:
                     unit_src = unit_src ++ f"fn __sess_destroy_{s.slot_id}(addr: i64):\n    let retired = unsafe {{ *(addr as *mut {ty}) }}\n"
-                    // A normal task drop can detach a cancelled fiber. The
-                    // session is about to release its code, so settle it
-                    // synchronously while the owning unit is still pinned.
                     if s.is_task: unit_src ++= "    retired.join_cleanup()\n"
                     let cleanup = if s.is_task: "retired.join_cleanup()" else: "()"
                     unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    var displaced: Option[{ty}] = None\n    unsafe:\n{before}        let destroy: extern \"C\" fn(i64) -> Unit = __sess_destroy_{sid}\n        if __with_sess_slot_get_state({sid}) == 1:\n            __with_sess_slot_set_state({sid}, 3, 0)\n            displaced = Some(*(__with_sess_slot_addr({sid}) as *const {ty}))\n        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), destroy as i64) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n    match move displaced:\n        Some(retired) => {cleanup}\n        None => ()\n"
                 else:
                     unit_src = unit_src ++ f"fn __sess_set_{s.slot_id}(v: {ty}):\n    unsafe:\n{before}        let p = __with_sess_slot_storage({sid}, sizeof[{ty}](), alignof[{ty}](), 0) as *mut {ty}\n        *p = v\n        __with_sess_slot_set_state({sid}, 1, 0)\n"
 
-    // Emit stable versioned dispatch trampolines for all active functions (DEF-001, DEF-002, DEC-04)
-    // Uses __with_sess_dispatch_load(G) + __with_sess_unit_pin_enter/exit so -O1/-O2 NEVER devirtualizes!
     for f in &eng.functions:
         if not f.active: continue
         var being_replaced = parsed.retiring.contains(f.name)
@@ -2449,13 +2255,10 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         plans.push(plan)
         fidx = fidx + 1
 
-    // Emit cell entry `fn main()` containing ONLY this submission's statements (no replay!)
     if parsed.has_top_await:
         unit_src = unit_src ++ "async fn main():\n"
     else:
         unit_src = unit_src ++ "fn main():\n"
-    // Bind newly declared/redefined function impl addresses into the dispatch table
-    // BEFORE running any top-level statements (keeps impls live at -O1/-O2 on all OSes!)
     var bfi: isize = 0
     for pf in &parsed.fns:
         let did = cand_fn_dispatch_ids[bfi]
@@ -2483,8 +2286,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         var sti: isize = 0
         for st_raw in &parsed.stmts:
             if sti == 0 and resumed_loop.len() > 0:
-                // This entry emits its own polls. In particular, the first
-                // visit must not repeat the enclosing loop's condition.
                 unit_src ++= resumed_loop
                 sti += 1
                 continue
@@ -2516,7 +2317,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                             break
             sti = sti + 1
 
-    // Append imports so the recorded byte offsets of storage places stay valid.
     if uses_presenter: unit_src ++= "\nuse std.notebook as __with_nb_result\n"
     if result_error.len() > 0:
         let msg = f"cell [{exec_cnt}]: " ++ result_error
@@ -2532,7 +2332,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             error_message: msg, stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, failure)
-    // 7. Compile, verify D285 proof manifest, materialize in ORC, and execute under D285 unwind!
     let products = session_product_dir(eng)
     if (runtime_is_dir(products) != 0 and runtime_remove_tree(products) != 0) or runtime_mkdir_p(products) != 0:
         return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, "cannot prepare compiler output directory: " ++ products)
@@ -2547,12 +2346,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
 
-    // Temporarily populate dispatch table for functions declared in THIS submission
-    // after materialization — note: if cell top-level calls a function declared in
-    // the SAME submission, we must resolve its address before running main!
-    // We handle that by emitting a direct call or binding dispatch on publish;
-    // to support calling same-cell functions through the trampoline, we publish
-    // their addresses in a two-step materialize-then-run when parsed.fns.len() > 0!
     var comp = session_compiler_with_header(eng, candidate_header, false)
     comp.zcu.session_prior_end = prior_end
     comp.zcu.session_storage_sites = places.offsets
@@ -2589,7 +2382,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         eng.header.loaded_this_cell = false
     eng.state = SESSION_STATE_READY
 
-    // Compile/link failure -> zero user-visible publication! (EXE-002, GATE-B-3)
     if not mat.ok:
         diagnostic = sess_diagnostic(if mat.compile_error: "compile" else: "link")
         let ek = if eng.orc.jit_bytes_denied > 0 or g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if mat.compile_error: SESS_ERR_COMPILE else: SESS_ERR_LINK
@@ -2612,7 +2404,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         }
         return (eng, res)
 
-    // 8. Commit publication to catalog snapshot (EXE-003: declarations stay published even if a later statement panicked!)
     eng.revision = eng.revision + 1
     eng.next_fn_id = next_fid
     eng.templates = parsed.templates
@@ -2620,18 +2411,15 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let old = sess_find_active_fn(eng.functions, name)
         if old >= 0: eng.functions[old].active = false
 
-    // Publish imports
     for (i, pi) in parsed.imports.enumerate():
         session_publish_import(eng, comp.zcu.last_resolved, declarations[i], pi, sub_id)
 
-    // Publish types & mark older dependent functions stale when type redefined (DEF-006)
     for pt in &parsed.types:
         let old_t = sess_find_active_type(eng.types, pt.name, pt.kind)
         var ver: i64 = 1
         if old_t >= 0:
             eng.types[old_t].active = false
             ver = eng.types[old_t].version + 1
-            // Mark older functions referencing this type as stale (DEF-006)
             var sfi: isize = 0
             while sfi < eng.functions.len():
                 for td in &eng.functions[sfi].type_deps:
@@ -2649,7 +2437,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             submission_id: sub_id, active: true,
         })
 
-    // Publish functions & retire superseded same-ABI OrcUnits (DEC-04, DEC-08, GATE-E-2)
     var pfi: isize = 0
     for pf in &parsed.fns:
         let old_i = cand_fn_old_idx[pfi]
@@ -2684,17 +2471,13 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         })
         pfi = pfi + 1
 
-    // Publish slot transitions (respecting partial execution if a panic occurred — EXE-006, OWN-003!)
     var psli: isize = 0
     for pl in &parsed.lets:
         let sid = cand_slot_ids[psli]
         let sty = cand_slot_types[psli]
         psli = psli + 1
-        // If runtime panicked before this binding initialized, do NOT publish it (EXE-006)!
         if not pl.is_view and g_sess_slot_written[sid] != mat.cell_unit_id:
             continue
-        // A consuming rebind can replace an earlier statement in this
-        // submission. Only successfully initialized bindings participate.
         let old_si = sess_find_active_slot(eng.slots, pl.name)
         var gen: i64 = 1
         if old_si >= 0:
@@ -2715,8 +2498,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         })
         if pl.is_view: session_rt_slot_set_state_cb(sid, final_state, pl.line)
 
-    // A destructor which raised has already discharged that obligation.
-    // Leave the old name unavailable if its replacement never installed.
     var rtsi: isize = 0
     while rtsi < eng.slots.len():
         if eng.slots[rtsi].active and eng.slots[rtsi].state == SESS_SLOT_LIVE:
@@ -2729,10 +2510,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 eng.slots[rtsi].moved_line = if moved > 0: moved else: 1
         rtsi = rtsi + 1
 
-    // At quiescence a cell that left only scalar storage has no entry
-    // point once its root has returned. A panic is also a completed root.
-    // A task, closure, borrowed literal, foreign library or callback may
-    // retain code or read-only data. Keep those units until that edge ends.
     eng = sess_publish_slot_pins(eng, mat.cell_unit_id, access_plan)
     if record: session_pin_recording(eng, sub_id, mat.cell_unit_id)
     if mat.native_may_escape:
@@ -2755,7 +2532,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     let displayed = presentation.value
     presentation.value = ""
 
-    // Classify runtime outcome
     if mat.caught != 0 or presentation.issue.len() > 0:
         diagnostic = sess_statement_diagnostic("execute", source, execution_line)
         let fault = eng.exec_ctx.fault_site
@@ -2768,8 +2544,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
                 diagnostic.related_line = fault.line
                 location ++= f" in {f.source_name} (cell [{f.source_count}], line {fault.line})"
                 break
-        // A failed await may have just released the last reference to
-        // this old body. Copy its origin before compacting the catalog.
         session_compact_catalog(eng)
         let ek = if presentation.issue.len() > 0: "DisplayError"
                  else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT
@@ -2810,8 +2584,6 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     }
     (eng, res)
 
-// ── Code synthesis helpers for versioned dispatch & persistent slots ─────────
-
 fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &List[str], param_types: &List[str], ret_type: &str, dispatch_id: i64) -> str:
     let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
     var fn_ty_params = ""
@@ -2838,10 +2610,6 @@ fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &Lis
         out = out ++ f"        __f({call_args})\n"
     out
 
-// Compile a second entry path into the same function. A stop addresses a
-// statement in the parsed block. On transfer we restore the bindings in
-// scope and take the enclosing loop's body edge once, before testing its
-// condition again. Unsupported control flow has no continuation.
 var g_session_debug_engine: i64 = 0
 
 type SessionResumeField {
@@ -2860,9 +2628,6 @@ type SessionResumeCall {
     replacement: str,
 }
 
-// Retain the source order of eager operands. A completed scalar call
-// contributes a saved value. Only the final operand may short circuit.
-// Otherwise a skipped call and a later call could have the same ordinal.
 fn sess_operand_sites(pool: &AstPool, node: NodeId, mut sites: List[NodeId], last: bool) -> bool:
     if node == 0: return false
     let k = pool.kind(node)
@@ -2884,16 +2649,12 @@ fn sess_resume_call(pool: &AstPool, src: &str, root: NodeId) -> List[SessionResu
         if pool.kind(pool.get_data0(node) as NodeId) != NodeKind.NK_IDENT: return []
         node = pool.get_data1(node) as NodeId
     var sites = List[NodeId].new()
-    // A prefix cannot establish the return position. In particular, a
-    // second invocation may have the very same dispatch as the first.
     if not sess_operand_sites(pool, node, sites, true): return []
     let calls = List[SessionResumeCall].new()
     let base = pool.get_start(root)
     for site in &sites:
         let callee = pool.get_data0(site) as NodeId
         let name = src.slice(pool.get_start(callee), pool.get_end(callee))
-        // Argument calls also return into this statement. Never
-        // attribute them to a different sibling by their name alone.
         if sites.len() > 1:
             for ai in 0..pool.get_data2(site):
                 let arg = pool.get_extra(pool.get_data1(site) + ai) as NodeId
@@ -2911,9 +2672,6 @@ fn sess_resume_args(dispatch: i64, params: &List[str], types: &List[str]) -> str
         args.push(sess_resume_read(dispatch as i32, param, kind, ty, true))
     "(" ++ args.join(", ") ++ ")"
 
-// The checker resolved the name to a session function. Supply the
-// recorded arguments on return to that call, even if the expression
-// that produced one of them has already performed an external effect.
 fn sess_resolve_calls(eng: &SessionEngine, parsed: &ParsedSubmission, uses: &SessionHelperUses, mut calls: List[SessionResumeCall]):
     for (i, call) in calls.enumerate():
         let name = call.name ++ ""
@@ -2978,8 +2736,6 @@ type SessionResumePoint {
 
 fn sess_resume_block(pool: &AstPool, intern: &InternPool, block: NodeId, src: &str, base: i32, nested: bool, allow_for: bool = false) -> List[SessionResumePoint]:
     let out = List[SessionResumePoint].new()
-    // parse_indented_block returns the expression itself for a one-line
-    // body. Visit it as the result of a block with no preceding statements.
     if block == 0: return []
     let grouped = pool.kind(block) == NodeKind.NK_BLOCK
     let count = if grouped: pool.get_data1(block) else: 0
@@ -3064,8 +2820,6 @@ fn sess_resume_points(pf: &ParsedTopFn, locals: &List[SessionLocalFact]) -> List
         result.push(SessionResumePoint { call: point.call, line: point.line, end_line: point.end_line, kind: point.kind, local: point.local, ty, fields, value_start: point.value_start, value_end: point.value_end, terminal: point.terminal })
     result
 
-// The same script check settles capture access, frame types and dispatch.
-// A debugger hook must never give the initializer a new expected type.
 type SessionLocalFact {
     line: i32,
     name: str,
@@ -3135,10 +2889,6 @@ fn sess_resume_append(tail: &str, stmt: &str, line: i32) -> str:
     for i in current..line: gap ++= "\n"
     tail ++ gap ++ stmt ++ "\n"
 
-// Use the same parsed edges as function continuations. A source line in
-// the body of a loop selects an edge, not a request to replay the loop.
-// Once we reach it, subsequent iterations take the ordinary condition
-// and evaluate arguments again. No locals may be guessed on the way in.
 fn sess_resume_cell_loop(stmt: &str, first: i32, line: i32, chain: &List[SessionResumeCall], for_skip: i64 = 0) -> str:
     let lexer = Lexer.init(stmt, 0)
     let tokens = lexer.tokenize()
@@ -3217,8 +2967,6 @@ fn sess_resume_statements(source: &str, line: i32, mut resumed_loop: str, for_sk
         if found: tail = sess_resume_append(tail, stmt, parsed.stmt_lines[i])
     tail
 
-// Match the completed operands and the currently active call against
-// their exact positions before constructing the returning expression.
 fn sess_cell_continuation(sites: &List[SessionResumeCall], text: &str, chain: &List[SessionResumeCall]) -> str:
     if sites.len() == 0 or chain.len() == 0: return ""
     let first = if sites.len() == 1: chain.len() - 1 else: 0
@@ -3274,15 +3022,9 @@ fn sess_resume_caller(source: &str, line: i32, function: &SessionFnDecl, mut res
         if found: tail = sess_resume_append(tail, statement, parsed.stmt_lines[index])
     tail
 
-// The dispatch table stores extern "C" pointers. Use the same ABI for the
-// entry definition so FnAbi agrees on aggregate arguments and results.
 fn sess_dispatch_signature(pf: &ParsedTopFn, impl_sym: &str, result: &str) -> str:
     f"@[callconv(\"c\")]\nfn {impl_sym}({pf.params_sig}) -> {result}"
 
-// The dispatch ABI is the callable's settled type, including Task[T].
-// Select a version when the task is created. Its owning argument keeps
-// the chosen unit alive from enqueue through completion or cancellation,
-// including cancellation before the first statement. No extra fiber.
 fn sess_async_signature(pf: &ParsedTopFn, impl_sym: &str, fn_did: i32, result: &str) -> str:
     let guard = f"__WithSessionTaskPin{fn_did}"
     let params = if pf.param_names.len() == 0: "" else: ", " ++ pf.params_sig
@@ -3297,7 +3039,6 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
     let body_lines = pf.body_source.split("\n")
     let signature = if pf.is_async: sess_async_signature(pf, impl_sym, fn_did, async_result) else: sess_dispatch_signature(pf, impl_sym, rt)
     let base = offset + signature.len32()
-    // Track scalar/bool parameters and local bindings for DBG-006/DBG-007 inspection
     let dbg_loc_names = List[str].new()
     let dbg_loc_kinds = List[i32].new()
     let dbg_loc_indents = List[i64].new()
@@ -3307,8 +3048,6 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
         dbg_loc_names.push(with_str_clone_ref(pname))
         dbg_loc_kinds.push(if pty == "&str": 3 else if kind == 0: 4 else: kind)
         dbg_loc_indents.push(0)
-    // The script checker selected these captures. A parameter, local or
-    // field with the same spelling never needs to be guessed from text.
     var rewritten_body = ""
     var bi: isize = 0
     for bl in &body_lines:
@@ -3318,8 +3057,6 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             rewritten_body = rewritten_body ++ intro ++ "\n"
             for slot in slots:
                 rewritten_body = rewritten_body ++ sess_place_decl(slot, base + rewritten_body.len32(), sites)
-            // Async entry can happen long after replacement. A negative
-            // entry key encodes the task guard's pin (including token 0).
             let entry = if pf.is_async: "-1 - (__with_guard.token as i32)" else: f"{fn_did}"
             rewritten_body = rewritten_body ++ f"    unsafe {{ __with_sess_dbg_enter({entry}, {pf.body_line}) }}\n"
             rewritten_body = rewritten_body ++ "    defer:\n        unsafe { __with_sess_dbg_leave() }\n"
@@ -3334,7 +3071,6 @@ fn sess_emit_fn_impl(pf: &ParsedTopFn, impl_sym: &str, slots: &List[SessionSlot]
             let content = bl.slice(indent_end, bl.len())
             let ctr = content.trim()
             if ctr.len() > 0 and not ctr.starts_with("//"):
-                // Pop any locals whose scope ended (indent strictly greater than current line)
                 while dbg_loc_indents.len() > 0 and dbg_loc_indents[dbg_loc_indents.len() - 1] > indent_end:
                     let _pn = dbg_loc_names.pop()
                     let _pk = dbg_loc_kinds.pop()
@@ -3421,9 +3157,6 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
     for (li, pl) in lets.enumerate():
         if pl.stmt_index != stmt_idx: continue
         if pl.pattern:
-            // Let ordinary pattern lowering evaluate the subject once.
-            // Move each owning component to its slot and bind directly
-            // to that place. A view stays a lexical pattern binding.
             if not matched: sites.offsets.push(base + 4)
             matched = true
             if pl.is_view: continue
@@ -3437,13 +3170,9 @@ fn sess_emit_cell_stmt(st: &str, lets: &List[ParsedTopLet], cand_slot_ids: &List
             return f"    var __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
         let init = sess_indent_continuations(sess_poll_nested(pl.init_expr, pl.init_line, nested))
         return f"    let __tmp_{pl.name}_{stmt_idx}: {cand_slot_types[li]} = {init}\n    __sess_set_{cand_slot_ids[li]}(__tmp_{pl.name}_{stmt_idx})\n"
-    // The result probe checks the whole entry. Its first error can
-    // belong to an earlier statement, including on an empty frame.
     pieces.push(SessionSourcePiece { start: base + 4, end, line, indent: 4 })
     body
 
-// Only a fully scalar direct call lacks a typed route for a caller
-// address to escape. Unknown signatures and indirect edges keep the code.
 fn session_scalar_foreign_contract(contract: &str) -> bool:
     let sig = contract.split(") -> ")
     if sig.len() != 2 or not sig[0].starts_with("(") or not sess_native_scalar(sig[1]): return false
@@ -3462,9 +3191,6 @@ fn session_dynamic_may_escape(manifest: &str, runtime_names: &List[str]) -> bool
         if not session_scalar_foreign_contract(fields[3]): return true
     false
 
-// The cell can release a closed scalar-only archive with no outward
-// edges. An import declaration alone does not retain a code address.
-// Unknown signatures, indirect values and external edges remain pinned.
 fn session_archive_may_escape(members: &List[LinkArchiveMember], manifest: &str, target: &str) -> bool:
     if members.len() == 0: return false
     for member in members:
@@ -3480,9 +3206,6 @@ fn session_archive_may_escape(members: &List[LinkArchiveMember], manifest: &str,
             if not known: return true
     false
 
-// Resolve module-link names before loading a library, adding an object,
-// publishing a dispatch target, or invoking an initializer. Never satisfy
-// a bundle import by accidentally finding the same symbol in the driver.
 fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[str], root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> str:
     let name = embedded_bundle_name(owner)
     let mf = embedded_bundle_manifest_text(owner)
@@ -3502,10 +3225,9 @@ fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[
     if m.present and not session_verify_proof_sha(m, target, m.abi_sha, m.object_name, m.interface_sha, m.fingerprint):
         return path ++ "session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
-    let key = bundle_text_sha256(mf)
     for (index, symbol) in symbols.enumerate():
         let edge = base ++ symbol ++ ": "
-        let contracted = session_engine_contract(name, key, symbol)
+        let contracted = session_engine_contract(name, m.fingerprint, symbol)
         let data_only = globals.contains(symbol) and session_record_table(symbol) == 0
         let covered = guarded.contains(symbol) or data_only
         let verdict = session_admit_bundle_entry(name, m, entries[index], convention, contracted, covered)
@@ -3515,7 +3237,6 @@ fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[
         if verdict.requires_containment: continue
         let binding = session_check_entry_bindings(m, mf, digest)
         if binding.len() > 0: return edge ++ binding
-        // A self-consistent unsigned row alone cannot authenticate a producer.
         return edge ++ "no verified producer provenance for this embedded object and dependency closure"
     ""
 
@@ -3526,10 +3247,6 @@ fn session_check_object_imports(manifest: &str, root: &str, target: &str, guarde
         let fields = session_split_tabs(line)
         if fields.len() != 4: return ([], "malformed object import")
         if fields[2] == "bundle": needed.push(fields[1] ++ "")
-    // A legacy store contract describes its external ABI. Its object
-    // can also reach other With engines (e.g. libspng -> zlib). Inspect
-    // those edges in the authenticated bytes, even for archived bundles.
-    // All such calls inherit their caller's unbroken containment record.
     let closure = List[i32].new()
     var parent = root ++ ""
     while needed.len() > 0:
@@ -3577,8 +3294,6 @@ fn session_verify_engine_edges(needed: &List[str], root: &str, target: &str, gua
         if not resolved.contains(symbol): return ([], f"Tier D {root} -> {symbol} on {target}: no verified bundle provider")
     (providers, "")
 
-// Install only the foreign edges of the admitted manifests, in the
-// candidate's own JITDylib. Do not add a process search generator.
 fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandidate, providers: &List[i32]) -> str:
     let names = List[str].new()
     let addresses = List[u64].new()
@@ -3620,9 +3335,6 @@ fn session_is_library_path(lib: &str) -> bool:
     if lib.starts_with("-") or not lib.contains("/"): return false
     lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
 
-// Re-link into the candidate directory. A successful link with the same
-// ordered inputs can reuse a mapped image only if its bytes still agree.
-// Never let the linker truncate a file while code may still refer to it.
 fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str) -> str:
     let image = runtime_read_file(output)
     if image.len() == 0: return "empty native link output: " ++ output
@@ -3635,8 +3347,6 @@ fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str)
     if runtime_rename(output, path) != 0: return "cannot retain native library: " ++ path
     ""
 
-// Resolve explicit archives to a closed set of demanded members. No input
-// member is loaded until the whole selection has passed the collision checks.
 fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: &str, runtime_names: &List[str], session: &OrcSession, jd: i64, shared: &OrcNativePaths) -> (List[LinkArchiveMember], str):
     if paths.paths.len() == 0: return ([], "")
     let all = List[LinkArchiveMember].new()
@@ -3695,8 +3405,6 @@ fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: 
             let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
             if normalized.starts_with("__with_mod_") or normalized.starts_with("__with_sess_") or runtime_names.contains(normalized):
                 return ([], f"{object} -> {symbol} on {target}: {member.name} conflicts with reserved import {definition}")
-            // Every definition in a selected archive member is published.
-            // Check extra exports too, even when a different one selected it.
             for package in [false, true]:
                 if package and not packages[provider]: break
                 let (addr, origin, issue) = orc_native_provider(session, jd, shared, normalized, package)
@@ -3731,11 +3439,8 @@ fn session_native_members(session: &OrcSession, jd: i64, shared: &OrcNativePaths
             members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
     (members, escapes, "")
 
-// Counter of in-process cell compilations (ENG-001, #4012: zero subprocess spawn)
 var g_sess_inproc_compile_count: i64 = 0
 
-// Helper that compiles IN-PROCESS via Compilation.init(), materializes in ORC,
-// binds new dispatch_ids BEFORE executing main(), and keeps the OrcUnit live!
 fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, library_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64, live_stdio: bool = false) -> SessionMatResult:
     let is_orc_agree = test_path.len() > 0
     if is_orc_agree: session.attempt = orc_attempt(with_clock_nanos())
@@ -3747,8 +3452,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if not is_orc_agree:
         if runtime_write_file(src_path, src) != 0:
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
-    // C declarations do not change which module owns the cell's With
-    // definitions and carried prelude implementations.
     let module_cell = not is_orc_agree
     let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
@@ -3802,8 +3505,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         if prefixes.len() != 1:
             return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": ambiguous entry module" }
         main_sym = prefixes[0] ++ "main"
-    // JIT-005: if the cell imported native project deps (static archives, dynamic libs, frameworks),
-    // resolve matched c_import packages before choosing JITLink or embedded lld.
     var shared = OrcNativePaths { paths: [], packages: [] }
     var archives = OrcNativePaths { paths: [], packages: [] }
     var named = OrcNativePaths { paths: [], packages: [] }
@@ -3818,9 +3519,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         if lib.ends_with(".a"): orc_native_path(archives, lib, package)
         else if posix_loader and session_is_library_path(lib): orc_native_path(shared, lib, package)
         else:
-            // A fetched archive can define its API with hidden ELF visibility.
-            // Wrapping it in a DSO loses those definitions at dlsym. Resolve
-            // the same members and imports as for an explicit archive path.
             let archive = if target.starts_with("linux_") and comp.zcu.project_config.dep_link_libs.contains(lib) and not lib.starts_with("-"):
                 session_named_archive(comp.zcu.project_config.link_search_paths, lib)
             else: ""
@@ -3832,9 +3530,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         else if posix_loader and session_is_library_path(arg): orc_native_path(shared, arg, true)
         else: package_args.push(arg ++ "")
     let has_c_deps = named.paths.len() > 0 or package_args.len() > 0
-    // Keep the producer's foreign edges even when no dynamic library
-    // will be opened. Archive selection can fail before a single member
-    // is available to identify the requested symbol.
     if has_c_deps or shared.paths.len() > 0 or archives.paths.len() > 0:
         let requests = List[str].new()
         for row in mf_text.split("\n"):
@@ -3846,9 +3541,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let deferred = List[str].new()
     let fixed = List[str].new()
     if has_c_deps or shared.paths.len() > 0 or archives.paths.len() > 0:
-        // Only a declared foreign edge can select a different provider.
-        // Implicit runtime imports and edges originating inside an engine
-        // retain the bindings verified for that engine.
         if posix_loader:
             for row in mf_text.split("\n"):
                 if not row.starts_with("import\t"): continue
@@ -3864,8 +3556,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 deferred.push(symbol ++ "")
         for symbol in &session.approved_names:
             if not deferred.contains(symbol): fixed.push(symbol ++ "")
-    // Embedded lld must not erase the priority of a library name. Keep
-    // imports from the cell and its project separate from package flags.
     for package in [false, true]:
         if not posix_loader or not has_c_deps: break
         let all_c_libs = List[str].new()
@@ -3910,8 +3600,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
                 largs.push("-lSystem")
         else:
             largs.push("-shared")
-            // The requesting object is in JITLink. The dependency library
-            // has no reference from which to infer DT_NEEDED.
             largs.push("--no-as-needed")
             let lsys = embedded_linux_sysroot_dir()
             if lsys.len() > 0:
@@ -4052,7 +3740,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
         return SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
 
-    // Mach-O / ELF JITLink path
     var obj_buf: i64 = 0
     unsafe:
         let raw_bytes = str_copy_bytes(obj_str)
@@ -4077,9 +3764,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
             let fields = session_split_tabs(row)
             if fields.len() == 4 and fields[2] == "foreign" and not fixed.contains(fields[1]):
                 imports.push(fields[1] ++ "")
-    // A direct dynamic import can satisfy a symbol also provided by a
-    // package archive. Resolve the member set against the candidate's own
-    // handles before passing any object to JITLink.
     let opened = orc_open_native_libraries(session, cand, shared.paths, imports, artifact)
     session = opened.0
     if opened.1.len() > 0:
@@ -4189,7 +3873,6 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let resolved_addrs = List[u64].new()
     for did in fn_dispatch_ids:
         resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
-    // Retire temporary root wrapper; KEEP uid1 alive!
     session = orc_unit_retire(session, uid2)
     let rec = orc_reclaim_quiescent(session)
     session = rec.0
@@ -4225,16 +3908,10 @@ fn sess_classify_result_type(mut sema: Sema, tid: i32, path: &str, node: i32, li
     result.present = sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
     result.display = sema.type_implements_trait(id, sema.syms.display_trait)
     result.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
-    // checked_presentation_json may need the plain fallback too.
-    // Explicit display and method calls are ordinary user code.
     var effect = if result.present: sema.implicit_renderer_issue(id, "present") else: ""
     if effect.len() == 0:
         if result.display: effect = sema.implicit_renderer_issue(id, "to_str")
         else if result.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
-    // D286 permits the same public-field presentation as a plain
-    // record when its custom formatter would add effects. Prove
-    // each interpolation separately and make the choice visible.
-    // An explicit Present contract cannot be replaced this way.
     if effect.len() > 0 and not result.present and (result.display or result.debug) and sema.std_generic_of(id) == StdGeneric.None:
         var field_issue = ""
         let fields = sess_visible_result_fields(sema, id, path, node, field_issue)
@@ -4258,13 +3935,8 @@ fn sess_classify_result_type(mut sema: Sema, tid: i32, path: &str, node: i32, li
         return result
     result
 
-// Ask Sema in the actual lexical environment of the expression. The
-// declaration identity determines traits and visible fields, including
-// structural shapes and instantiated records, before execution starts.
 fn sess_result_type(eng: &SessionEngine, prefix: &str, expression: &str, prior_end: i32, sites: &SessionPlaces, mut issue: str, line: i32, mut pieces: List[SessionSourcePiece], mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> SessionResultInfo:
     var result = session_result_info_empty()
-    // Both the query and the submitted expression live one block
-    // inside main. Preserve significant newlines and relative indentation.
     let indented = sess_indent_continuations(expression)
     let lead = prefix ++ "    let __with_probe_result = "
     let probe = lead ++ indented ++ "\n"
@@ -4306,15 +3978,10 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
     let indented = sess_indent_continuations(rw)
     let ty = info.spelling
     if ty == "Unit" or ty == "Never": return "    " ++ indented ++ "\n"
-    // Render once. The standard library validates the complete bundle,
-    // including any plain fallback, before the result is published.
     if info.present:
         var out = f"    let __json = __with_nb_result.checked_presentation_json({indented})\n"
         out ++= "    unsafe { __with_sess_result(2, __json) }\n"
         return out
-    // A borrow parameter lets ordinary call lowering distinguish an
-    // existing place from a temporary. Binding a fresh owner here ran
-    // Drop on the contents of a live frame slot just by displaying it.
     var out = f"    __with_sess_render({indented})\n\nfn __with_sess_render[T](__with_cell_val: &T):\n"
     if info.columns.len() > 0:
         var names = ""
@@ -4354,9 +4021,6 @@ fn sess_emit_implicit_exec_result(info: &SessionResultInfo, rw: &str) -> str:
     out ++= "    unsafe { __with_sess_result(1, __text) }\n"
     out
 
-// Query all initializers as one ordinary function body. The bodies of
-// existing typed callees are behind the same dispatch declarations as
-// in the emitted cell. This check never executes a previous initializer.
 fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: bool = false) -> (str, bool):
     var probe = "extern fn __with_cell_trace(d: i64)\nextern fn __with_sess_dispatch_load(id: i64) -> u64\nextern fn __with_sess_unit_pin_enter(id: i64) -> i64\nextern fn __with_sess_unit_pin_exit(id: i64)\nextern fn __with_sess_slot_addr(id: i64) -> i64\nextern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
     if g_sess_resume_frame != 0: probe ++= SESS_RESUME_DECL
@@ -4402,12 +4066,6 @@ type SessionHelperUses {
     names: List[str],
 }
 
-// Submit the proposed bindings and the original helpers to the ordinary
-// script checker. This is the same D184 analysis used by "with run".
-// It is performed before code generation or any user-visible effect.
-// D286. Compare the checked calling contract, including the actual nominal
-// versions in the signature. Body-only dependencies become stale separately.
-// Keep the printable signature free of compiler layout details.
 fn sess_abi_key(mut sema: Sema, sig: i32, spelling: &str, nominal: &List[SessionTypeUse]) -> str:
     let decl = sema.sig_decl_node(sig)
     let meta = sema.ast.find_fn_meta(decl as NodeId)
@@ -4548,9 +4206,6 @@ fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: 
         probe = probe ++ f"{indent}{mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
     probe
 
-// A departed binding supplies provenance only for an unresolved use. The
-// lexical prefilter avoids an extra probe when no such name occurs. Sema
-// decides which uses refer to new declarations and which are field names.
 fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: &str, count: i64, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> str:
     var needed = false
     for s in &eng.slots:
@@ -4603,9 +4258,6 @@ fn sess_unavailable_use(eng: &SessionEngine, parsed: &ParsedSubmission, source: 
                 return f"cell [{count}], line {ln}: value '{s.name}' {action} in cell [{s.moved_exec_count}], line {s.moved_line}"
     ""
 
-// Ask Sema about real local places. Only the binding initializers for the
-// preceding frame are synthetic. This probe is never executed. A move is
-// committed by the generated take at the use, including on a panic path.
 fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sema, signature: i32) -> str:
     if parsed.templates.len() > 0:
         for (i, sig) in sema.concrete_specialization_sigs.enumerate():
@@ -4616,9 +4268,6 @@ fn sess_dispatch_name(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sem
         if live.active and sema.get_sig(sema.pool_lookup_symbol(live.name)) == signature: return live.name ++ ""
     ""
 
-// Follow the checked dispatch graph for this candidate. A replacement
-// overrides the prior body at its dispatch ID, while a signature change
-// leaves edges to the old ID intact. Visit cycles once per use.
 fn sess_require_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], root: i64, statement: isize, mut diagnostic: SessionDiagnostic) -> str:
     let pending = [root]
     let paths = [""]
@@ -4656,9 +4305,6 @@ fn sess_require_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &L
                 paths.push(path ++ " -> ")
     ""
 
-// The entry trampoline installs new bodies before the first statement.
-// A value already held by a caller, a callback or a suspended frame has
-// escaped at that point, even if its name never appears in this cell.
 fn sess_check_retained_captures(eng: &SessionEngine, parsed: &ParsedSubmission, ids: &List[i64], dispatches: &List[i64], helpers: &List[SessionHelperUses], mut diagnostic: SessionDiagnostic) -> str:
     if dispatches.len() == 0: return ""
     for edge in &eng.handles:
@@ -4756,10 +4402,6 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
                 let tid = sema.typed_expr_types.get(last_node) ?? 0
                 if tid > 0:
                     let sp = sema.type_name(tid)
-                    // Statement-context checking in `fn main()` can coerce
-                    // value-producing expressions (if/match/block/grouped/etc.)
-                    // to Unit; only a plain call returning Unit is safe to
-                    // reuse without running a value-position result probe.
                     let unit_safe = sp != "Unit" or kind == NodeKind.NK_CALL
                     if sp.len() > 0 and not sp.starts_with("<") and sp != "Never" and unit_safe:
                         plan.result_info = sess_classify_result_type(sema, tid, path, last_node, parsed.stmt_lines[parsed.stmts.len() - 1], plan.result_error, plan.result_diag)
@@ -4785,8 +4427,6 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         for access in &write_ranges:
             if access.0 == slot: count += 1
         if count == 1: plan.replacements.push(slot)
-    // A closure takes its non-Copy captures at creation, even if its
-    // body only observes them. Nothing in the body is a call-site move.
     for transfer in &sema.session_capture_moves:
         let position = ast.get_start(transfer.0 as NodeId)
         if position < split: continue
@@ -4832,8 +4472,6 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let decl = sema.local_use_decl.get(n) ?? 0
         if decl <= 0: continue
         let node = n as NodeId
-        // Sema also checked imported files. Only offsets in the probe
-        // refer to our source or even name UTF-8 boundaries in it.
         if ast.file(node) as i32 != 0 or ast.file(decl as NodeId) as i32 != 0: continue
         if ast.kind(node) != NodeKind.NK_IDENT or ast.get_start(node) < offsets[0]: continue
         let name = sema.pool_resolve(ast.get_data0(node))
@@ -4843,9 +4481,6 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let moved = sema.local_use_move.get(n) ?? 0
         for local in &locals:
             if local.offset != ast.get_start(decl as NodeId) or local.name != name: continue
-            // An intermediate created and consumed by this submission
-            // never appears in the previous frame. Keep its checked
-            // input edges even if the intermediate has already moved.
             for (i, binding) in parsed.lets.enumerate():
                 let at = binding.stmt_index
                 if not facts[i].retains_code or first < offsets[at] or (at + 1 < offsets.len() and first >= offsets[at + 1]): continue
@@ -4871,8 +4506,6 @@ fn sess_lower_frame_uses(eng: &SessionEngine, mut parsed: ParsedSubmission, fact
         let limit = if index + 1 < offsets.len(): offsets[index + 1] - 5 else: probe.len() - 1
         var cursor = offset
         var text = ""
-        // The parser allocates nested argument nodes in source order.
-        // Reject overlapping edits instead of dropping a use.
         for edit in &edits:
             if edit.start < offset or edit.start >= limit: continue
             if edit.start < cursor or edit.end > limit: return "overlapping frame accesses"
@@ -4900,8 +4533,6 @@ fn sess_resolve_bindings_with_header(eng: &SessionEngine, mut parsed: ParsedSubm
     if issue.len() > 0: return ([], issue)
     if parsed.lets.len() == 0: return ([], "")
     var locals = List[FrameLocal].new()
-    // D184 resolves captures and inferred results together. A separate
-    // explicit main would hide same-cell bindings from the helper bodies.
     var probe = sess_probe_frame(eng, parsed, locals, true)
     let first_binding = probe.len()
     let storage = List[i32].new()
@@ -4937,7 +4568,6 @@ fn sess_resolve_bindings_with_header(eng: &SessionEngine, mut parsed: ParsedSubm
         let d = ast.get_decl(index)
         if ast.kind(d) != NodeKind.NK_FN_DECL or sema.pool_resolve(ast.get_data0(d)) != "main": continue
         let body = ast.get_data1(d) as NodeId
-        // The parser stores a one-statement body directly as its node.
         let block = ast.kind(body) == NodeKind.NK_BLOCK
         let count = if block: ast.get_data1(body) else: 0
         let tail = if block: ast.get_data2(body) else: body as i32
@@ -4991,8 +4621,6 @@ fn sess_resolve_bindings_with_header(eng: &SessionEngine, mut parsed: ParsedSubm
     parsed.lets = expanded
     (facts, "")
 
-// ENG-007, GATE-A-5. Both CLI statements and isolated agreement cases
-// use the whole-program ORC entry. A pipeline retains live streams.
 fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str, work_dir: &str, live_stdio: bool) -> (bool, i32, str, str, str, bool):
     let issue = session_unwind_capability()
     if issue.len() > 0: return (false, -1, "", "", issue, false)

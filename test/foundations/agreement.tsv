@@ -1569,6 +1569,7 @@ test/behavior/behav_float_ops.with	*	evaluator
 test/behavior/behav_float_unsigned_cast.with	*	excluded: c-interop: requires C ABI or FFI lowering
 test/behavior/behav_fmt_comprehension_clauses_by_comma.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_fmt_long_for_header.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_fmt_strip_comments.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_fn.with	*	evaluator
 test/behavior/behav_fn_abi_async.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_fn_abi_callable.with	*	excluded: subprocess: spawns compiler or host process

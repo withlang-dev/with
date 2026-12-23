@@ -5,12 +5,6 @@ use Ast
 use TargetSpec
 use SemaTypes
 
-// #1104, D75: C's va_list has the target's own shape — a pointer into the
-// argument area on Darwin arm64, Windows and WebAssembly (char *), the
-// 24-byte __va_list_tag[1] on every SysV x86_64 (Linux and Darwin), the
-// 32-byte struct __va_list on AAPCS64 Linux. The one layout query codegen
-// and Sema share: llvm.va_start writes exactly this many bytes, and
-// `ap.arg[T]()` reads the argument through this shape.
 pub const C_VA_LIST_POINTER: i32 = 0
 pub const C_VA_LIST_SYSV_X86_64: i32 = 1
 pub const C_VA_LIST_AAPCS64: i32 = 2
@@ -28,8 +22,6 @@ fn type_layout_c_va_list_size() -> i64:
     if kind == C_VA_LIST_AAPCS64: return 32
     target_spec_ptr_bytes()
 
-// #1217: C's jmp_buf has the target's own size and alignment, never the
-// migrating host's. One layout query Sema and Codegen share.
 fn type_layout_c_jmp_buf_align() -> i64:
     let os = target_spec_os()
     if os == "Macos": return 4
@@ -63,13 +55,6 @@ fn type_layout_int_bytes(bits: i32) -> i64:
         return 1
     bytes
 
-// with-abi.md §2, the one enum layout rule (#1438): a tag, then the payload
-// area at the first offset aligned to the largest payload's alignment; the
-// enum is aligned to the larger of the tag's and the payloads' alignment and
-// its size is rounded up to that. Exactly the layout of the C record
-// `struct { tag; union { variants… }; }`. Sema's model and codegen's LLVM
-// body (`{ tag, [n x unit] }`, `enum_body_from_layout`) are both read from
-// this shape; neither derives a second one.
 type SizeAlign { size: i64, align: i64 }
 type EnumShape { payload_offset: i64, size: i64, align: i64 }
 
@@ -78,10 +63,6 @@ fn type_layout_enum_shape(tag_size: i64, tag_align: i64, payload_size: i64, payl
     let payload_offset = type_layout_align_up(tag_size, payload_align)
     EnumShape { payload_offset: payload_offset, size: type_layout_align_up(payload_offset + payload_size, align), align: align }
 
-// §4.3d (D78): a vector or mask of `n` lanes of `lane_bits` each occupies
-// N × size(T) rounded up to a power of two — LLVM's `<N x T>` allocation and
-// clang's `vector_size` / `ext_vector_type(N)` on every supported target
-// (`Vector[f32, 3]` is 16 bytes, 16-aligned).
 fn type_layout_vector_bytes(n: i32, lane_bits: i32):
     let raw = n as i64 * type_layout_int_bytes(lane_bits)
     var size: i64 = 1
@@ -89,14 +70,10 @@ fn type_layout_vector_bytes(n: i32, lane_bits: i32):
         size = size * 2
     size
 
-// Its alignment is the target's for that shape, as clang lays it out: its
-// size on x86_64 and wasm, at most 16 bytes on AArch64 (clang's AArch64
-// MaxVectorAlign is 128 bits: `vector_size(32)` is 16-aligned there).
 fn type_layout_vector_align(size: i64) -> i64:
     if target_spec_arch() == "aarch64" and size > 16: 16 else: size
 
 impl Sema:
-    // A Vector's or Mask's byte size (= its alignment).
     fn type_layout_vector_size_of(resolved: i32) -> i64:
         let n = get_type_d1(resolved as TypeId)
         let d0 = get_type_d0(resolved as TypeId)
@@ -113,8 +90,6 @@ impl Sema:
         let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_GENERIC_INST:
             return 0
-        // The instance's own declaration (#1745, #1647): never the flat
-        // name map's newest declaration, a user's namesake of std's type.
         let decl = generic_inst_decl_node(resolved as i32)
         if decl == 0:
             return 0
@@ -152,8 +127,6 @@ impl Sema:
         generic_subst_type_ids = saved_subst_types
         field_tid
 
-    // §16.4: the alignment every field of a struct is capped at — 1 under
-    // `repr(packed)`, N under `repr(packed(N))` — or 0 when uncapped.
     fn type_layout_pack_cap(tid: i32) -> i64:
         let resolved = resolve_alias(tid as TypeId) as i32
         if packed_types.contains(resolved):
@@ -170,7 +143,6 @@ impl Sema:
             return 1
         type_decl_pack_cap(packed)
 
-    // A field's alignment under its struct's cap (§16.4).
     fn type_layout_capped(tid: i32, align: i64) -> i64:
         let cap = type_layout_pack_cap(tid)
         if cap > 0 and align > cap: cap else: align
@@ -231,22 +203,12 @@ impl Sema:
             return layout_field_offset_cache.get(key).unwrap()
         sema_phase_bug("BUG: type_layout_struct_field_offset_frozen miss — field layout not preregistered")
 
-    // The kind of a generic instance's template declaration — by the
-    // instance's recorded template (generic_inst_template_tid), not by its
-    // base name in the visible scope: `chan[T]` builds `Sender[T]` and
-    // `Receiver[T]` whether or not std.channel is imported, and the D29
-    // import gate hid their template, sizing them 0 (#1964).
     fn type_layout_generic_template_kind(tid: i32) -> i32:
         let template = generic_inst_template_tid(tid)
         if template == 0:
             return 0
         get_type_kind(resolve_alias(template as TypeId))
 
-    // The generic records the compiler builds with no declaration
-    // (Codegen.sema_type_to_llvm): `ListRange[T]` is
-    // `{ data_ptr: i64, offset: i64, len: i64 }`; `chan[T]`'s
-    // `Sender[T]` and `Receiver[T]` are `{ handle: i64 }`. Size -1 for any
-    // other instance.
     fn type_layout_builtin_generic(tid: i32) -> SizeAlign:
         let base_sym = get_generic_inst_base(tid)
         if base_sym == 0:
@@ -263,10 +225,6 @@ impl Sema:
             return SizeAlign { size: 8, align: 8 }
         SizeAlign { size: -1, align: 1 }
 
-    // A tuple places each element at the next offset its own alignment
-    // divides, in order (the C record rule over the elements; #1964). The
-    // one rule: type_layout_size_of's tuple end and codegen's tuple body
-    // both read it.
     mut fn type_layout_tuple_elem_offset(tid: i32, elem_index: i32) -> i64:
         let resolved = resolve_alias(tid as TypeId)
         if get_type_kind(resolved) != TypeKind.TY_TUPLE:
@@ -278,8 +236,6 @@ impl Sema:
             offset = type_layout_align_up(offset, type_layout_align_of(elem_tid)) + type_layout_size_of(elem_tid)
         type_layout_align_up(offset, type_layout_align_of(type_extra[(te_start + elem_index)]))
 
-    // The frozen twin, from the preregistered offsets (the struct field
-    // offset table, keyed the same way).
     fn type_layout_tuple_elem_offset_frozen(tid: i32, elem_index: i32) -> i64:
         let key = sema_pair_key(resolve_alias(tid as TypeId) as i32, elem_index)
         if layout_field_offset_cache.contains(key):
@@ -343,7 +299,6 @@ impl Sema:
                 offset = type_layout_align_up(offset, field_align)
                 let field_ty = type_layout_generic_struct_field_type(resolved as i32, fi)
                 offset = offset + type_layout_size_of(field_ty)
-            // D72 (§2.5.1): the hidden liveness byte follows the fields.
             offset = offset + struct_needs_liveness_byte(base_sym, resolved as i32)
             return type_layout_align_up(offset, max_align)
         if tk != TypeKind.TY_STRUCT:
@@ -369,8 +324,6 @@ impl Sema:
             if max_size == 0:
                 return 1
             return type_layout_align_up(max_size, max_align)
-        // Empty Drop structs still need D72's liveness byte. Run the same
-        // layout/decision path even when there are no source fields.
         var offset: i64 = 0
         let te_start = get_type_d1(resolved)
         for fi in 0..field_count:
@@ -378,14 +331,9 @@ impl Sema:
             offset = type_layout_align_up(offset, field_align)
             let field_tid: i32 = type_extra[(te_start + fi * 3 + 1)]
             offset = offset + type_layout_size_of(field_tid)
-        // D72 (§2.5.1): the hidden liveness byte follows the fields.
         offset = offset + struct_needs_liveness_byte(name_sym, resolved as i32)
         type_layout_align_up(offset, type_layout_struct_align_of(resolved as i32))
 
-    // The payload area of an enum (§2): the largest variant's fields laid
-    // out as a struct, and the largest variant alignment. A generic
-    // instance measures its substituted payloads; (0, 1) for a payload-less
-    // enum or a type that is not an enum.
     mut fn type_layout_enum_payload_area(tid: i32) -> SizeAlign:
         let resolved = resolve_alias(tid as TypeId)
         var base_tid = resolved as i32
@@ -424,7 +372,6 @@ impl Sema:
             pos = pos + 2 + payload_count
         SizeAlign { size: max_payload_size, align: max_payload_align }
 
-    // The tag of an enum: its declared `repr` integer, else 4 bytes (§2).
     mut fn type_layout_enum_tag(tid: i32) -> SizeAlign:
         let resolved = resolve_alias(tid as TypeId)
         var base_tid = resolved as i32
@@ -438,9 +385,6 @@ impl Sema:
             return SizeAlign { size: type_layout_size_of(repr), align: type_layout_align_of(repr) }
         SizeAlign { size: 4, align: 4 }
 
-    // §2's whole enum shape: tag, payload area, size and alignment. The one
-    // place the parts meet; codegen's enum bodies read the same numbers
-    // through the frozen size/align twins.
     mut fn type_layout_enum_layout(tid: i32) -> EnumShape:
         let tag = type_layout_enum_tag(tid)
         let payload = type_layout_enum_payload_area(tid)
@@ -466,10 +410,6 @@ impl Sema:
             return 0
         type_layout_enum_layout(resolved as i32).size
 
-    // with-abi.md §1: a pointer to a trait object — `&dyn T`, `*dyn T`, the
-    // `*mut dyn T` inside `Box[dyn T]` — is the fat `{ data, vtable }` pair,
-    // two pointer words (codegen's get_dyn_fat_ptr_type). The trait object
-    // type itself is only ever reached through one, so it measures the same.
     fn type_layout_is_dyn_fat_ptr(tid: i32) -> bool:
         if tid <= 0:
             return false
@@ -481,10 +421,6 @@ impl Sema:
             return false
         get_type_kind(resolve_alias(get_type_d0(resolved) as TypeId)) == TypeKind.TY_TRAIT_OBJ
 
-    // A value that is exactly one non-null address: a thin raw pointer or
-    // reference (not a `&str` view, not a fat `dyn` pointer), an `extern fn`
-    // value, or a std `Box[T]` (its one field is that pointer). The payload
-    // shapes with-abi.md §3's nullable `Option`.
     fn type_layout_is_single_address(tid: i32) -> bool:
         if tid <= 0:
             return false
@@ -498,11 +434,6 @@ impl Sema:
             return not type_layout_is_dyn_fat_ptr(get_generic_inst_arg(resolved as i32, 0))
         false
 
-    // with-abi.md §3 (D22): `Option[T]` over a single-address payload is the
-    // nullable pointer itself — null is None, a live address is Some. Every
-    // other Option is a §2 tagged enum. The one owner of this fact: codegen's
-    // get_or_create_option_type materializes it and never re-derives it from
-    // the payload's LLVM type.
     fn type_layout_option_is_nullable(tid: i32) -> bool:
         if tid <= 0:
             return false
@@ -513,13 +444,6 @@ impl Sema:
             return false
         type_layout_is_single_address(get_generic_inst_arg(resolved as i32, 0))
 
-    // #1810 (D71 §4.8a): a shared `&str` is a view VALUE with str's own
-    // layout, `{ptr, len}` — never a pointer to some str header. A range
-    // `s[a..b]` has no header of its own; as a value it carries only its
-    // base's origin and can be returned. `&mut str` names the caller's
-    // header (writes land there), so it stays a pointer. The one owner of
-    // this representation fact: layout, codegen, the C backend and FnAbi
-    // (through the LLVM type) all read it here.
     fn type_layout_is_str_view(tid: i32) -> bool:
         if tid <= 0:
             return false
@@ -528,8 +452,6 @@ impl Sema:
             return false
         type_layout_repr_is_str(get_type_d0(resolved))
 
-    // A type laid out as str itself: str, or a distinct type over it (§4.5,
-    // transparent — its layout is its underlying type's).
     fn type_layout_repr_is_str(tid: i32) -> bool:
         if tid <= 0:
             return false
@@ -661,9 +583,6 @@ impl Sema:
             return 0
         0
 
-    // D7 frozen read twins of the layout queries. At codegen the layout tables are filled
-    // (preregister_mir_types, before freeze), so these are pure &Self lookups. A miss is a
-    // phase violation (loud: sema_phase_bug aborts).
     fn type_layout_size_of_frozen(tid: i32) -> i64:
         if layout_size_cache.contains(tid):
             return layout_size_cache.get(tid).unwrap()
@@ -674,24 +593,16 @@ impl Sema:
             return layout_align_cache.get(tid).unwrap()
         sema_phase_bug("BUG: type_layout_align_of_frozen miss — layout not preregistered")
 
-    // D7 frozen read twin of is_copy. The is_copy_cache is filled for every type in
-    // preregister_mir_types (before freeze), so this is a pure &Self lookup — no re-entry
-    // into trait selection / the checker. Complete by construction (the eager loop covers
-    // every tid in 0..type_count); a miss is a phase violation (loud, aborts).
     fn is_copy_frozen(tid: TypeId) -> i32:
         if is_copy_cache.contains(tid as i32):
             return is_copy_cache.get(tid as i32).unwrap()
         sema_phase_bug("BUG: is_copy_frozen miss — type not preregistered: " ++ type_name(tid as i32))
 
-    // D7 frozen read twin of type_needs_drop (filled in preregister_mir_types). Pure &Self
-    // lookup, complete by construction; a miss is a loud phase violation (aborts).
     fn type_needs_drop_frozen(tid: i32) -> i32:
         if needs_drop_result_cache.contains(tid):
             return needs_drop_result_cache.get(tid).unwrap()
         sema_phase_bug("BUG: type_needs_drop_frozen miss — type not preregistered")
 
-    // D7 frozen read twin of try_unwrapped_type (Result/Option payload unwrap), filled in
-    // preregister_mir_types. Pure &Self lookup, complete by construction; miss = loud BUG.
     fn try_unwrapped_type_frozen(tid: i32) -> i32:
         if unwrapped_type_cache.contains(tid):
             return unwrapped_type_cache.get(tid).unwrap()

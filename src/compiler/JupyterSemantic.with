@@ -1,8 +1,3 @@
-// compiler/JupyterSemantic.with — Read-only semantic services, RUN-010 limits,
-// SEM-002/003 interactive command grammar & dispatcher, DSP-002 last-expression
-// classification, and DSP-003 closed read-only inspection for 017-jupyter.md
-// (DEC-11, GATE-D-1, GATE-D-2, GATE-D-6, GATE-D-7).
-
 use compiler.SessionEngine.*
 use compiler.ProjectConfig.project_config_read_manifest
 use compiler.SessionUnwind.{SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS}
@@ -17,8 +12,6 @@ use InternPool
 use Diagnostic
 use rt.rt_core
 use rt.platform
-
-// ── RUN-010: Operational defaults & --limit NAME=VALUE parser ────────────────
 
 type JupyterLimits {
     compiler_bytes: i64,
@@ -134,8 +127,6 @@ type JupHistoryInput {
     unique: Option[bool],
 }
 
-// ── Unicode code-point cursor conversion (JUP-011, GATE-D-1) ─────────────────
-
 fn jup_utf8_seq_len(lead: i32) -> isize:
     if (lead & 0x80) == 0: return 1
     if (lead & 0xE0) == 0xC0: return 2
@@ -164,8 +155,6 @@ fn jup_byte_to_cp(s: &str, byte_off: isize) -> isize:
         cur_cp = cur_cp + 1
     cur_cp
 
-// ── HTML escaping for read-only previews ─────────────────────────────────────
-
 fn jup_html_escape(s: &str) -> str:
     var out = ""
     var i: isize = 0
@@ -181,8 +170,6 @@ fn jup_html_escape(s: &str) -> str:
         else: out = out ++ s.slice(i, end)
         i = end
     out
-
-// ── SEM-002: Interactive command grammar & parser ────────────────────────────
 
 type JupCommand {
     is_command: bool,
@@ -200,7 +187,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
         is_command: false, ok: false, name: "", args: [], source_operand: "",
         has_event: false, event_id: 0, err: "",
     }
-    // Skip leading whitespace (spaces, tabs, newlines)
     var start: isize = 0
     while start < code.len():
         let b = code.byte_at(start)
@@ -209,7 +195,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     if start >= code.len() or code.byte_at(start) != 37:
         return empty
 
-    // Read command name (%[a-zA-Z0-9_-]*)
     var end_name = start + 1
     while end_name < code.len():
         let b = code.byte_at(end_name)
@@ -217,7 +202,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
         end_name = end_name + 1
     let name = code.slice(start, end_name)
 
-    // Rest after command name
     var rest_start = end_name
     var had_ws = false
     while rest_start < code.len() and (code.byte_at(rest_start) == 32 or code.byte_at(rest_start) == 9):
@@ -226,14 +210,12 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
     let rest_raw = if rest_start < code.len(): code.slice(rest_start, code.len()) else: ""
     let rest_trim = rest_raw.trim()
 
-    // Zero-operand commands
     for (command, operand, _) in jup_command_catalog():
         if name != command or operand.len() != 0: continue
         if rest_trim.len() > 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ name ++ " takes no arguments" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "" }
 
-    // %get ws arguments
     if name == "%get":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %get requires at least one package argument" }
@@ -242,7 +224,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: " ++ werr }
         return JupCommand { is_command: true, ok: true, name, args: words, source_operand: rest_trim, has_event: false, event_id: 0, err: "" }
 
-    // %remove ws package (exactly 1 word)
     if name == "%remove":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %remove requires exactly one package name" }
@@ -253,7 +234,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %remove takes exactly one package name" }
         return JupCommand { is_command: true, ok: true, name, args: words, source_operand: rest_trim, has_event: false, event_id: 0, err: "" }
 
-    // %time ws source
     if name == "%time":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %time requires a With source operand" }
@@ -261,7 +241,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %time accepts With source, not another command" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: rest_raw, has_event: false, event_id: 0, err: "" }
 
-    // %type ws expression
     if name == "%type":
         if not had_ws or rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "usage error: %type requires a single expression operand" }
@@ -270,7 +249,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
             return JupCommand { is_command: true, ok: false, name, args: [], source_operand: rest_trim, has_event: false, event_id: 0, err: "usage error: %type accepts exactly one expression" }
         return JupCommand { is_command: true, ok: true, name, args: [], source_operand: operand, has_event: false, event_id: 0, err: "" }
 
-    // %back [ws event] | %forward [ws event]
     if name == "%back" or name == "%forward":
         if rest_trim.len() == 0:
             return JupCommand { is_command: true, ok: true, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "" }
@@ -283,7 +261,6 @@ fn jupyter_parse_command(code: &str) -> JupCommand:
 
     JupCommand { is_command: true, ok: false, name, args: [], source_operand: "", has_event: false, event_id: 0, err: "unknown command '" ++ name ++ "'; run %help for available commands" }
 
-// SEM-003. Usage, zero-operand validation and completion share one table.
 fn jup_command_catalog() -> List[(str, str, str)]:
     [
         ("%get", "<args>", "Install packages using `with get` in the nearest project"),
@@ -309,11 +286,6 @@ fn jupyter_help_text() -> str:
         out ++= "\n  " ++ usage ++ description
     out
 
-// ── Read-only semantic queries (JUP-011, SEM-001, DSP-003, GATE-D-1) ─────────
-
-// Use the parser's item ranges for both completeness and %type. An EOF
-// diagnostic can ask for another line. A bad token before EOF is an
-// error even when parser recovery later asks for a closing delimiter.
 fn jup_source_syntax(code: &str, expression: bool) -> (str, str):
     let intern = InternPool.init()
     let lexer = Lexer.init(code, 0)
@@ -334,8 +306,6 @@ fn jup_source_syntax(code: &str, expression: bool) -> (str, str):
             if d.severity != DiagSeverity.Error: continue
             if d.primary.start == code.len32(): continue
             if d.primary.end == code.len32() and d.message.starts_with("unterminated "): continue
-            // Missing indentation points to the introducer, not EOF.
-            // A following sibling at the wrong indent already decides it.
             if d.primary.end == end and d.message.starts_with("expected an indented block after "): continue
             return ("invalid", "")
         return ("incomplete", "")
@@ -378,12 +348,10 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
                 matches.push(with_str_clone_ref(c))
         return (matches, jup_byte_to_cp(code, byte_start), jup_byte_to_cp(code, byte_end))
 
-    // Active session-frame locals (read-only snapshot; never moves or executes)
     for slot in &eng.slots:
         if slot.active and slot.name.starts_with(prefix):
             matches.push(with_str_clone_ref(slot.name))
 
-    // Active session functions
     for f in &eng.functions:
         if f.active and f.source_name == f.name and f.name.starts_with(prefix):
             var dup = false
@@ -393,7 +361,6 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
     for family in &eng.templates:
         if family.name.starts_with(prefix) and not matches.contains(family.name): matches.push(family.name ++ "")
 
-    // Active session types
     for t in &eng.types:
         if t.active and t.name.starts_with(prefix):
             var dup = false
@@ -401,7 +368,6 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
                 if m == t.name: dup = true
             if not dup: matches.push(with_str_clone_ref(t.name))
 
-    // Core With keywords
     let kws = ["fn", "let", "var", "type", "enum", "trait", "impl", "if", "else", "while", "for", "match", "return", "use", "pub", "true", "false"]
     for kw in &kws:
         if prefix.len() > 0 and kw.starts_with(prefix):
@@ -412,8 +378,6 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
 
     (matches, jup_byte_to_cp(code, byte_start), jup_byte_to_cp(code, byte_end))
 
-// Inspection is bounded separately from frame recording. A continuation
-// must retain all its data, even when only a prefix fits in the UI.
 fn jup_bound_preview(value: &str, budget: isize = 4096) -> str:
     if value.len() <= budget: return with_str_clone_ref(value)
     let mark = "... (truncated)"
@@ -426,8 +390,6 @@ fn jup_preview_text(value: &str) -> str:
     jup_bound_preview(json_quote(jup_bound_preview(value)))
 
 fn jup_inspection_result(value: &str) -> (bool, str, str):
-    // Keep both representations complete. Shorten the raw source before
-    // escaping so the HTML cannot end in the middle of an entity.
     let plain = jup_bound_preview(value)
     let rendered = jup_html_escape(plain)
     let budget: isize = 4096 - "<pre></pre>".len()
@@ -566,7 +528,6 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
     if s >= e: return (false, "", "")
     let ident = code.slice(s, e)
 
-    // 1. Check session-frame locals
     for slot in &eng.slots:
         if slot.active and slot.name == ident:
             let st_label = jup_slot_state_label(slot)
@@ -577,7 +538,6 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
                 plain = plain ++ f" (exec_count={slot.origin_exec_count}, line={slot.origin_line})"
             return jup_inspection_result(plain)
 
-    // 2. Check session functions
     for family in &eng.templates:
         if family.name == ident:
             return jup_inspection_result(f"{family.header}\nsubmission: #{family.submission_id}")
@@ -587,7 +547,6 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
             let plain = f"fn {f.name}({f.params_sig}) -> {f.ret_type}{stale_tag}\nversion: {f.version}\nsubmission: #{f.submission_id}"
             return jup_inspection_result(plain)
 
-    // 3. Check session types
     for t in &eng.types:
         if t.active and t.name == ident:
             let src_preview = jup_bound_preview(t.source)
@@ -596,13 +555,6 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
 
     (false, "", "")
 
-// The debugger tracks every submission, including non-storing evaluations.
-// Protocol history is a separate, bounded projection of execute requests.
-// It owns no code or source pins. With has no transformed input syntax,
-// so both values of 'raw' return the original submitted cell.
-// The public history tuple projects these records to source and text.
-// Keep the classification separately even when a result and an error
-// have identical text. The result holds the error summary on failure.
 type JupHistoryEntry {
     count: i64, submission_id: i64, source: str, result: str,
     result_class: str, metadata: str, charge: i64,
@@ -611,9 +563,6 @@ type JupHistory { entries: List[JupHistoryEntry], bytes: i64 }
 
 fn jup_empty_history() -> JupHistory: JupHistory { entries: [], bytes: 0 }
 
-// Match a history glob one Unicode scalar at a time. Only a star can
-// consume variable amounts of input. Remember its last position instead
-// of recursively branching for each possible match.
 fn jup_history_matches(pattern: &str, text: &str) -> bool:
     var p: isize = 0
     var t: isize = 0
@@ -680,21 +629,15 @@ impl JupHistory:
         while rows.len() > 0: ordered.push(rows.remove(rows.len() - 1))
         "{\"status\":\"ok\",\"history\":[" ++ ordered.join(",") ++ "]}"
 
-// ── DSP-002: Last-expression classification ──────────────────────────────────
-
 fn jupyter_classify_last_expr(source: &str) -> (bool, str):
     let parsed = sess_parse_submission(source)
     if not parsed.ok or not parsed.result_candidate: return (false, "")
-    // Syntax-only preview assumes the standard display unless shadowed.
-    // Execution always uses the checked return type.
     if parsed.last_call == "display":
         var shadowed = false
         for f in &parsed.fns:
             if f.name == parsed.last_call: shadowed = true
         if not shadowed: return (false, "")
     (true, with_str_clone_ref(parsed.stmts[parsed.stmts.len() - 1]))
-
-// ── Read-only static type inference for %type <expr> (GATE-D-7) ──────────────
 
 fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
     var site = sess_diagnostic("sema")
@@ -703,8 +646,6 @@ fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
 fn jup_type_query(eng: &SessionEngine, expr: &str, mut diagnostic: SessionDiagnostic) -> (bool, str, str):
     let (syntax, t) = jup_source_syntax(expr, true)
     if syntax != "complete": return (false, "", "expected one expression")
-    // Use the binding checker on the same catalog as a real submission.
-    // The check produces no object and has no access to live slot storage.
     let prefix = "let __with_query_type = ("
     var query = sess_parse_submission(prefix ++ t ++ ")")
     if not query.ok: return (false, "", query.parse_error)
@@ -717,8 +658,6 @@ fn jup_type_query(eng: &SessionEngine, expr: &str, mut diagnostic: SessionDiagno
     if bindings.len() != 1: return (false, "", "expression has no settled type")
     (true, bindings[0].spelling ++ "", "")
 
-// Remap only the primary site. A synthetic binding prefix affects the
-// first line alone. The command can start after blank lines or tabs.
 fn jup_map_site(mut site: SessionDiagnostic, message: &str, before: &str, synthetic: i32 = 0) -> str:
     if site.line <= 0: return message ++ ""
     let old = f"line {site.line}, column {site.column}"
@@ -737,14 +676,10 @@ fn jup_command_prefix(code: &str, cmd: &JupCommand) -> str:
     assert(offset >= 0, "command source operand lost its original span")
     code.slice(0, start + offset)
 
-// ── SEM-003: Command execution dispatcher ────────────────────────────────────
-
 impl JupCommand:
     fn timed() -> bool:
         is_command and ok and name == "%time"
 
-// A timed cell uses the frontend's ordinary submission and output paths.
-// Snapshot the attempt before evaluating user expressions can replace it.
 fn jupyter_submit_source(mut eng: SessionEngine, code: &str, store_history: bool, record: bool, cmd: &JupCommand) -> (SessionEngine, SessionSubmitResult, str):
     let timed = cmd.timed()
     let source = if timed: cmd.source_operand else: code
@@ -809,8 +744,6 @@ fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: S
                 report ++= dep ++ " = " ++ config.dep_constraints[i] ++ "\n"
             for manual in &config.manual_c_dep_names: report ++= "c." ++ manual ++ " (manual)\n"
             return (eng, true, report, "", "")
-        // Both commands use the ordinary package driver in the saved
-        // project. Removing a dependency cannot unpin published units.
         let operation = if cmd.name == "%get": "get" else: "remove"
         let (ok, message) = session_package_exec(eng, root, operation, cmd.args)
         if not ok: return (eng, false, "", "PackageError", message)

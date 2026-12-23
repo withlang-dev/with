@@ -1,25 +1,5 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
-// D39 bundle interfaces (wo_bundles.md, decisions.md D39): the `.wi`
-// emitter and the exported-declaration model the fingerprint hashes.
-//
-// After full Sema — the Sema codegen hands back, or the one `check` froze —
-// the bundle build prints, per corpus module, the module's `use` lines and
-// every exported declaration from Sema's FINALIZED tables: never source
-// text (span-derived names differ between a `.w` and its `.wi`), never a
-// placeholder (a declaration the emitter cannot state exactly is a loud
-// refusal naming it, and the run fails). Exported: every `pub` type, const,
-// storage global, extern fn, fn and impl block, plus every corpus type a
-// printed declaration names, with its own visibility — a layout needs its
-// field types, and a std-tier consumer sees private std declarations from
-// source through Sema's internal-implementation boundary, so it must see
-// the same ones from the interface. Callable semantics are the declaration
-// (D39): no effect, origin or body fact is written; the fingerprint rows
-// carry declared effects computed by Sema's own rule
-// (SemaCheck.declared_param_effect / declared_view_origin).
-//
-// Definition-side attributes (`@[inline]`, `@[noinline]`, `@[tailrec]`)
-// are not part of a declaration's contract and are not printed.
 use Ast
 use Sema
 use SemaCheck
@@ -40,12 +20,8 @@ pub const BX_GLOBAL: i32 = 2
 pub const BX_EXTERN: i32 = 3
 pub const BX_FN: i32 = 4
 pub const BX_IMPL: i32 = 5
-// a note line in the .wi (no fingerprint row): a declaration the boundary
-// cannot carry at Level 0, named so a reader sees why it is absent
 pub const BX_NOTE: i32 = 6
 
-// One exported declaration: its `.wi` text (newline-terminated, attribute
-// lines included) and its fingerprint row(s).
 type BundleExport {
     kind: i32,
     mod_path: str,
@@ -57,117 +33,53 @@ type BundleExport {
 type BundleInterfaceModel {
     ok: bool,
     corpus: str,
-    // canonical corpus module paths, sorted bytewise, and the resolver's
-    // spelling of each (the module-graph key)
     modules: List[str],
     module_sources: List[str],
     exports: List[BundleExport],
     errors: List[str],
-    // source pass only: a declaration whose body-inferred effects disagree
-    // with what it declares (D39: the boundary exposes the mistaken
-    // declaration)
     warnings: List[str],
-    // D39 Level 0: generic functions stay corpus-internal — omitted from the
-    // interface, named here ("<module>\t<name>\tgeneric-fn") for the
-    // manifest's `omitted` lines
     omitted: List[str],
-    // "<module>\t<canonical path>" per module OUTSIDE the corpus whose type a
-    // declaration of <module> names: the only non-corpus `use` lines a
-    // section carries (a body's imports are implementation, never interface)
     needed_imports: List[str],
-    // #3401: manifest-only diagnostic hints (never written into `.wi` or
-    // `interface-sha`): `"<canonical module>\t<name>"` for private symbols and
-    // `"<canonical module>\t<Type.method>"` for private methods of a package.
     private_symbols: List[str],
     private_methods: List[str],
-    // #3401 §7: manifest-only inferred-fact rows for `pub` functions/methods
-    // of a package bundle (never written into `.wi`, so `interface-sha` is
-    // unaffected). Each row is tab-separated:
-    //   written_key \t display_sig \t inferred_ret \t inferred_origin \t inferred_suspends \t inferred_param_effects
     inferred_facts: List[str],
-    // #3401 Step 6: canonical module paths in this bundle that emitted at least
-    // one carried source body (generic, comptime, or async); modules with no
-    // carried bodies in a `stdpkg:` bundle prune implementation-only `use` lines.
     carried_body_modules: List[str],
 }
 
 type BundleEmitter {
     corpus: str,
-    // "<canonical module>\t<name>" per owned global codegen could not fold
-    // to data (Codegen.bundle_unlowered_globals); empty on the .wi pass
     unlowered_globals: List[str],
-    // #3351: a tree bundle is a build artifact of one checkout, read by
-    // the same compiler that wrote it: its interface prints what a stored
-    // corpus's may not (defaults as written, ephemeral and Drop types).
     tree: bool,
-    // #3401: a tree bundle whose root directory is a package (`with.toml`)
-    // emits `pub` declarations plus only the private helpers carried
-    // generics, `comptime fn`s, types or view origins reach.
     is_package: bool,
-    // #3401 Step 6: a standard-library package bundle (`stdpkg:<unit>`).
     is_stdpkg: bool,
     errors: List[str],
     warnings: List[str],
-    // An extern's contract is its symbol's, however many corpus modules
-    // declare it (the runtime's modules each declare rt_libc_exit): one
-    // fingerprint row per name, every duplicate held to the same row. The
-    // interface text still carries each module's own declaration.
     extern_rows: HashMap[str, str],
-    // canonical module path per decl index ("" outside the corpus)
     decl_modules: List[str],
     modules: List[str],
     module_sources: List[str],
-    // corpus type declarations: name symbol → decl index
     type_decl_index: HashMap[i32, i32, Minted],
-    // #3351: a tree may declare one type name in two modules (`Span`,
-    // `compiler.foundation.Span`): the later declarations, by declaration
-    // index and by name.
     type_decl_twins: List[i32],
     type_twin_syms: List[i32],
-    // impl blocks in the corpus: target type symbol and decl index, parallel
     impl_type_syms: List[i32],
     impl_decl_indices: List[i32],
-    // the type closure worklist: name symbols a printed declaration named
     named_type_syms: List[i32],
     named_type_seen: HashMap[i32, i32, Minted],
-    // every type declaration in the compilation: name symbol → canonical
-    // module path, so a named non-corpus type finds the `use` it needs
     type_decl_paths: HashMap[i32, str, Minted],
-    // the module whose declaration is being printed, and per module the
-    // type symbols its declarations named ("<module>\t<sym>" deduped)
     current_module: str,
     named_in_module_paths: List[str],
     named_in_module_syms: List[i32],
     named_in_module_seen: HashMap[str, i32],
     exports: List[BundleExport],
-    // "<module>: <declaration>" for messages
     context: str,
-    // a refusal fired inside the current declaration
     failed: bool,
-    // the fingerprint row of the method fn_text last printed for an impl
     last_fn_row: str,
-    // D39 as amended (D227): the functions a `pub comptime fn` of the
-    // package reaches in its own package. The interface carries their
-    // bodies, because the importer's evaluator runs them.
     comptime_reached: List[i32],
-    // #3401: for a package bundle (`is_package`), the symbols and method
-    // names referenced inside carried generic or `comptime fn` declarations.
-    // Private callees of generics cross as bodyless declarations so the
-    // importer can check the generic body and link the callee from the object.
     carried_needed_syms: HashMap[i32, i32, Minted],
     carried_needed_methods: HashMap[i32, i32, Minted],
     omitted: List[str],
-    // Sema's call graph by caller, for each function's global effects
-    // (fn_global_effects; D39 / §21.1 rule 1)
     call_index: SemaGlobalCallIndex,
-    // every global the corpus declares, exported or private, by name
-    // (check_declared_global_writes)
     corpus_global_names: HashMap[str, i32],
-    // §21.1 rule 6 (#1903, Eric 2026-10-03): every global a corpus
-    // function's `from` clause names, by name — part of the interface even
-    // when private: the `.wi` declares it without `pub` (an identity a
-    // consumer cannot name), and every exported function that writes it
-    // declares the write (check_declared_global_writes).
     origin_global_names: HashMap[str, i32],
     private_symbols: List[str],
     private_methods: List[str],
@@ -180,7 +92,6 @@ type BundleInterfaceText {
     errors: List[str],
 }
 
-// Whether the source declares `Copy` for this type: a derive, or an impl.
 fn bx_type_declares_copy(sema: &Sema, node: i32, name_sym: i32) -> bool:
     let ast = sema.ast
     let type_meta = ast.find_type_meta(node as NodeId)
@@ -239,7 +150,6 @@ fn bx_clean_field(s: &str):
 
 fn bx_str_less(a: &str, b: &str) -> bool: with_str_cmp_ref(a, b) < 0
 
-// `text` with the indentation of its first line removed from every line.
 fn bx_dedent(text: &str):
     var indent = 0
     while indent < text.len() and (text[indent] == ' ' or text[indent] == '\t'): indent += 1
@@ -250,8 +160,6 @@ fn bx_dedent(text: &str):
         out = out ++ (if out.len() > 0: "\n" else: "") ++ line.slice(cut, line.len())
     out
 
-// The declared bits of the `@[effect]` pin naming parameter `name_sym`, or
-// -1 when no pin names it.
 fn bx_effect_pin_bits_of(ast: &AstPool, node: i32, name_sym: i32) -> i32:
     let count = ast.fn_effect_pin_count(node as NodeId)
     for i in 0..count:
@@ -259,12 +167,6 @@ fn bx_effect_pin_bits_of(ast: &AstPool, node: i32, name_sym: i32) -> i32:
             return ast.fn_effect_pin_bits(node as NodeId, i) & EFF_DECLARED_MASK
     -1
 
-// `@[effect(p: write, q: [read, escape_value])]`: a declaration's pins,
-// spelled as the parser reads them (Parser.parse_effect_bits). A pin is a
-// declared contract, never a body inference (D39), and the one spelling of
-// what a raw-pointer parameter retains (D30 step 2: the runtime keeps
-// with_thread_spawn's fn_ptr and ctx); the interface prints it, and its
-// twin applies it as an extern's pin.
 fn bx_effect_pins_text(sema: &Sema, node: i32) -> str:
     let ast = sema.ast
     let count = ast.fn_effect_pin_count(node as NodeId)
@@ -276,7 +178,6 @@ fn bx_effect_pins_text(sema: &Sema, node: i32) -> str:
         out = out ++ (if i > 0: ", " else: "") ++ sema.pool_resolve(ast.fn_effect_pin_param(node as NodeId, i)) ++ ": " ++ (if names.contains(","): "[" ++ names ++ "]" else: names)
     out ++ ")]\n"
 
-// Insertion-sorted copy (bytewise); the model is small.
 fn bx_sorted_strings(items: &List[str]):
     var sorted: List[str] = []
     for i in 0..items.len():
@@ -306,16 +207,12 @@ fn bx_string_escape_byte(b: i32) -> str:
 fn bx_node_kind_name(kind: i32): f"node kind {kind}"
 
 impl BundleEmitter:
-    // The text of a declaration as its source wrote it, from the first
-    // column of its first line (a `pub` before it is part of it).
     fn source_slice(sema: &Sema, node: i32) -> str:
         let text = sema.source_text_for_decl_node(node)
         var start = sema.ast.get_start(node as NodeId) as i64
         let end = sema.ast.get_end(node as NodeId) as i64
         if start < 0 or end > text.len() or start >= end: return ""
         while start > 0 and text[start - 1] != '\n': start -= 1
-        // A block's span runs to the next declaration; the blank lines
-        // between are not part of it.
         var stop = end
         while stop > start and (text[stop - 1] == '\n' or text[stop - 1] == ' ' or text[stop - 1] == '\t' or text[stop - 1] == '\r'): stop -= 1
         text.slice(start, stop).to_owned()
@@ -328,11 +225,6 @@ impl BundleEmitter:
         errors.push(with_str_clone_ref(message))
         failed = true
 
-    // D39 Level 0: a generic function cannot cross the boundary (its body
-    // instantiates at each use site, and an interface carries no bodies).
-    // It stays corpus-internal: omitted from the interface, named in the
-    // section as a note and in the manifest's `omitted` lines. Not a
-    // refusal — migrated C corpora export their macro helpers this way.
     mut fn omit_generic_fn(mod_path: &str, name: &str):
         omitted.push(mod_path ++ "\t" ++ name ++ "\tgeneric-fn")
         push_export(BX_NOTE, mod_path, name, "// not exported at Level 0 (generic): fn " ++ name ++ "\n", "")
@@ -360,9 +252,6 @@ impl BundleEmitter:
         named_type_seen.insert(sym, 1)
         named_type_syms.push(sym)
 
-    // The non-corpus `use` lines each section needs: a module outside the
-    // corpus is imported by a section only when one of that section's
-    // declarations names a type it declares.
     fn needed_imports() -> List[str]:
         let out: List[str] = []
         for ni in 0..named_in_module_syms.len():
@@ -386,10 +275,6 @@ impl BundleEmitter:
             row: with_str_clone_ref(row),
         })
 
-    // ── Type spelling ─────────────────────────────────────────────────
-    // The canonical, re-readable spelling of a type: aliases resolved,
-    // every named type bare (visibility in the .wi section follows the same
-    // `use` lines the source had), never a placeholder.
     mut fn spell(sema: &Sema, tid: i32) -> str:
         let resolved = sema.resolve_alias(tid as TypeId)
         let tk = sema.get_type_kind(resolved)
@@ -418,7 +303,6 @@ impl BundleEmitter:
             return "c_va_list"
         if tk == TypeKind.TY_JMP_BUF:
             return "c_jmp_buf"
-        // §4.3d: the parameterized spelling, which every shape has.
         if tk == TypeKind.TY_VECTOR:
             return "Vector[" ++ spell(sema, sema.get_type_d0(resolved)) ++ f", {sema.get_type_d1(resolved)}]"
         if tk == TypeKind.TY_MASK:
@@ -439,7 +323,6 @@ impl BundleEmitter:
             note_named_type(name_sym)
             return name
         if tk == TypeKind.TY_ARRAY:
-            // D119: `[T; 2, 3]`, the dimensions in index order.
             var dims = f"{sema.get_type_d1(resolved)}"
             var elem = sema.get_type_d0(resolved)
             while sema.get_type_kind(sema.resolve_alias(elem as TypeId)) == TypeKind.TY_ARRAY:
@@ -470,7 +353,6 @@ impl BundleEmitter:
                 if pi > 0:
                     out = out ++ ", "
                 out = out ++ spell(sema, sema.type_extra[(te_start + pi)])
-            // #1832: a C variadic function pointer.
             if sema.variadic_fn_type_set.contains(resolved as i32):
                 out = out ++ (if param_count > 0: ", ..." else: "...")
             return out ++ ") -> " ++ spell(sema, sema.get_type_d2(resolved))
@@ -504,10 +386,6 @@ impl BundleEmitter:
         refuse(f"type kind {tk} has no interface spelling")
         ""
 
-    // ── Literals ──────────────────────────────────────────────────────
-    // `decoded`: the text of a comptime-folded string is the decoded value
-    // (re-escaped here); a parsed literal's text is its raw source content
-    // between the quotes, printed as is.
     mut fn string_literal_text(sema: &Sema, sym: i32, decoded: bool) -> str:
         var text = with_str_clone_ref(sema.pool_resolve(sym))
         let raw_marker = "\x01raw\x01"
@@ -563,8 +441,6 @@ impl BundleEmitter:
             let inner = literal_text(sema, ast.get_data1(node as NodeId), decoded)
             return if inner.len() > 0: "-" ++ inner else: ""
         if kind == NodeKind.NK_CAST:
-            // `0 as c_ulong`: the target is the declared type node — a
-            // declaration-level fact, printed as declared.
             let inner = literal_text(sema, ast.get_data0(node as NodeId), decoded)
             if failed:
                 return ""
@@ -573,7 +449,6 @@ impl BundleEmitter:
         if kind == NodeKind.NK_ARRAY_LIT or kind == NodeKind.NK_TUPLE:
             let extra_start = ast.get_data0(node as NodeId)
             let count = ast.get_data1(node as NodeId)
-            // `[value; N]` parses to N references to one node; print it back.
             var repeated = kind == NodeKind.NK_ARRAY_LIT and count > 1
             for ri in 1..count:
                 if ast.get_extra(extra_start + ri) != ast.get_extra(extra_start):
@@ -620,8 +495,6 @@ impl BundleEmitter:
         refuse("constant does not fold to a literal (" ++ bx_node_kind_name(kind) ++ ")")
         ""
 
-    // A declared type expression inside a literal (a cast target), printed as
-    // declared; only the shapes a field default can carry.
     mut fn type_node_text(sema: &Sema, node: i32) -> str:
         let ast = sema.ast
         if node == 0:
@@ -636,7 +509,6 @@ impl BundleEmitter:
         refuse("cast target (" ++ bx_node_kind_name(kind) ++ ") has no literal spelling")
         ""
 
-    // ── Declarations ──────────────────────────────────────────────────
     fn decl_is_pub_type(sema: &Sema, node: i32) -> bool:
         let ast = sema.ast
         let extra_start = ast.get_data1(node as NodeId)
@@ -651,13 +523,7 @@ impl BundleEmitter:
         let displaced_at = resolved_name.index_of("$in$")
         let name = if displaced_at >= 0: resolved_name.slice(0, displaced_at) else: resolved_name
         let is_const = ast.is_const_decl_node(node as NodeId)
-        // A private global is printed only as a returned view's origin (or when
-        // referenced by a carried generic/comptime body).
         let is_pub = (flags / 2) % 2 != 0
-        // An internal tree bundle (not a package or stdpkg) prints every
-        // constant and global binding so sibling layers/tests of its own
-        // package can name them (D100). A package or stdpkg bundle prints
-        // `pub` bindings plus any private origin or carried binding.
         let intra_tree = tree and not is_package and not is_stdpkg
         if is_const:
             if not is_pub and not (tree and not is_package) and not carried_needed_syms.contains(name_sym):
@@ -687,20 +553,11 @@ impl BundleEmitter:
             push_export(BX_CONST, mod_path, name, const_vis ++ "const " ++ name ++ ": " ++ spelling ++ " = " ++ value ++ "\n", "const\t" ++ mod_path ++ "\t" ++ name ++ "\t" ++ spelling ++ "\t" ++ value ++ const_vis_row ++ "\n")
             return
         let is_mut = flags % 2 != 0
-        // A tree bundle's storage lives as long as the program that links
-        // it, as a program's own globals do (#3351).
         if is_mut and sema.type_needs_drop_frozen(tid) != 0 and not bundle_corpus_is_tree(corpus):
-            // #2369: `let` is the fix when no body rebinds it, and only the
-            // author may make it: `var` to `let` changes the declaration's
-            // meaning, which the emitter never does.
             let rebound_at = sema.global_rebind_sites.get(ast.get_data0(node as NodeId))
             let fix = if rebound_at.is_some(): "; it is rebound at " ++ rebound_at.unwrap() ++ ", so it cannot be a `let`" else: "; no body rebinds it, so spell it `let` (`pub let " ++ name ++ ": " ++ spelling ++ "`): writes into a `let` global stay legal (§9.1c)"
             refuse("is a mutable global of a droppable type (" ++ spelling ++ "); nobody drops bundle storage (Level 0)" ++ fix)
             return
-        // D38 Level 0: codegen could not fold this global's initializer to
-        // data, so the object does not define it — corpus-internal, omitted
-        // like a generic function (a migrated C corpus's `INTMAX_C(…)` macro
-        // values), named here and in the manifest's `omitted` lines.
         if unlowered_globals.contains(mod_path ++ "\t" ++ name):
             omitted.push(mod_path ++ "\t" ++ name ++ "\truntime-init-global")
             push_export(BX_NOTE, mod_path, name, "// not exported at Level 0 (no compile-time initializer): " ++ (if is_mut: "var " else: "let ") ++ name ++ "\n", "")
@@ -710,20 +567,12 @@ impl BundleEmitter:
         let vis_text = if is_pub: "" else: "\tpriv"
         push_export(BX_GLOBAL, mod_path, name, keyword ++ name ++ ": " ++ spelling ++ "\n", "global\t" ++ mod_path ++ "\t" ++ name ++ "\t" ++ spelling ++ "\t" ++ mut_text ++ vis_text ++ "\n")
 
-    // The `.wi` line(s) of one function declaration ("" when refused or
-    // skipped); pushes the export itself unless `in_impl` (the impl block
-    // collects its methods and reads the row from last_fn_row).
-    // `all_visibilities` prints a non-pub method too (a trait impl's methods
-    // are the trait's contract).
     mut fn fn_text(sema: &Sema, di: i32, node: i32, in_impl: bool, all_visibilities: bool) -> str:
         last_fn_row = ""
         let ast = sema.ast
         let mod_path = with_str_clone_ref(decl_modules[di])
         let parsed = ast.get_data0(node as NodeId)
         let fn_sym = sema.fn_decl_semantic_symbol_at(node, parsed, di)
-        // A fn the merge displaced (`name$in$<module>`, #1350) is printed by
-        // its own name: the identity is the merge's, the interface is the
-        // module's (two runtime modules each define str_data).
         let resolved_name = with_str_clone_ref(sema.pool_resolve(fn_sym))
         let displaced_at = resolved_name.index_of("$in$")
         let full = if displaced_at >= 0: resolved_name.slice(0, displaced_at) else: resolved_name
@@ -732,10 +581,6 @@ impl BundleEmitter:
         context = mod_path ++ ": fn " ++ full
         failed = false
         let carried = (flags / FnFlags.COMPTIME) % 2 != 0 or comptime_reached.contains(fn_sym)
-        // #3351: an internal tree bundle's importers are of its package (its
-        // tests): every declaration is theirs to name, `pub` or not (D100).
-        // #3401: a package bundle exports `pub` declarations plus only the
-        // private functions carried `comptime fn`s or generics reach.
         if not is_pub and not all_visibilities:
             if not tree:
                 return ""
@@ -750,11 +595,6 @@ impl BundleEmitter:
         if (full.contains("$ext$") or sema.method_decl_is_extension(node) != 0) and not (tree and in_impl):
             refuse("is an extension method; extensions do not cross a bundle boundary")
             return ""
-        // #3401: a `comptime` function is evaluated by whoever calls it, so
-        // a package's interface carries it as the source wrote it, as it
-        // carries a generic function.
-        // A carried method: its source, set at the first column, for the
-        // impl block to indent (as a generic method is carried).
         if tree and in_impl and carried and (flags / FnFlags.ASYNC) % 2 == 0 and (flags / FnFlags.GEN) % 2 == 0:
             note_carried_body_module(mod_path)
             let text = bx_dedent(source_slice(sema, node)) ++ "\n"
@@ -765,8 +605,6 @@ impl BundleEmitter:
             let text = source_slice(sema, node) ++ "\n"
             push_export(BX_FN, mod_path, full, text, "comptime\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
             return ""
-        // #3401 Step 6: an `async fn` lowers into a state machine in the
-        // importer's unit, so a package/std bundle carries it as source.
         if tree and (flags / FnFlags.ASYNC) % 2 != 0 and (flags / FnFlags.GEN) % 2 == 0:
             note_carried_body_module(mod_path)
             if in_impl:
@@ -776,18 +614,10 @@ impl BundleEmitter:
             let text = source_slice(sema, node) ++ "\n"
             push_export(BX_FN, mod_path, full, text, "async\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
             return ""
-        // A `comptime fn` whose compile-time answer the compiler supplies
-        // has no body an importer evaluates: its interface line states
-        // `comptime fn`, and the object holds what runs at run time.
         let answered = (flags / FnFlags.COMPTIME) % 2 != 0 and sema.fn_comptime_answer_is_compilers(fn_sym)
         if (flags / FnFlags.ASYNC) % 2 != 0 or (flags / FnFlags.GEN) % 2 != 0 or ((flags / FnFlags.COMPTIME) % 2 != 0 and not answered):
             refuse("is async, gen or comptime; a bundle boundary is Level 0 (abi_roadmap.md)")
             return ""
-        // A variadic function crosses the boundary spelled as in source
-        // (`..., ...`): §18.5c makes a .wi ordinary declaration syntax, and
-        // Sema gives the declaration a variadic signature exactly as it gives
-        // one to the source (a migrated C corpus keeps its C-shaped entries,
-        // zlib's gzprintf). The fingerprint row carries the marker.
         let is_variadic = (flags / FnFlags.VARIADIC) % 2 != 0
         if (flags / FnFlags.ENTRY) % 2 != 0 or (flags / FnFlags.PANIC_HANDLER) % 2 != 0 or (flags / FnFlags.NO_MAIN) % 2 != 0 or (flags / FnFlags.TEST) % 2 != 0 or (flags / FnFlags.BEFORE) % 2 != 0 or (flags / FnFlags.AFTER) % 2 != 0 or (flags / FnFlags.BENCH) % 2 != 0:
             refuse("carries an entry/test/panic-handler attribute; not interface material")
@@ -797,9 +627,6 @@ impl BundleEmitter:
             refuse("has no function metadata")
             return ""
         if ast.fn_meta_tp_count(meta) > 0 or sema.fn_node_is_generic_template(node, fn_sym):
-            // #3401: a generic function is the importer's to instantiate,
-            // so a package's interface carries its declaration as source.
-            // Its row is the text: any edit to it is an interface change.
             if tree and not in_impl and ast.fn_meta_tp_count(meta) > 0:
                 note_carried_body_module(mod_path)
                 let sliced = source_slice(sema, node)
@@ -807,8 +634,6 @@ impl BundleEmitter:
                 let text = if source.ends_with("\n"): source else: source ++ "\n"
                 push_export(BX_FN, mod_path, full, text, "generic\t" ++ mod_path ++ "\t" ++ full ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
                 return ""
-            // A generic method of a type that is not generic: its source,
-            // set at the first column, for the impl block to indent.
             if tree and in_impl and ast.fn_meta_tp_count(meta) > 0:
                 note_carried_body_module(mod_path)
                 let text = bx_dedent(source_slice(sema, node)) ++ "\n"
@@ -855,8 +680,6 @@ impl BundleEmitter:
         var inferred_param_effects = ""
         var printed = 0
         let origin = sema.declared_view_origin(sig)
-        // §21.1 rule 6 (#1903): a `from` clause states the origins, in place
-        // of elision; its parameters are the ones that escape as views.
         let from_entries = sema.declared_view_origin_entries(node)
         let has_from = ast.fn_view_origin_count(node as NodeId) > 0
         for pi in 0..param_count:
@@ -871,17 +694,8 @@ impl BundleEmitter:
                 refuse("parameter '" ++ pname ++ "' is an implicit capability parameter; not interface material")
                 return ""
             let ptid = sema.sig_param_type(sig, pi)
-            // A declared `@[effect]` pin is the parameter's contract (D30
-            // step 2): the interface prints it and the row carries it.
             let pinned = bx_effect_pin_bits_of(ast, node, name_sym)
             let declared_eff = if pinned >= 0: pinned else: sema.declared_param_effect(pi, ptid, receiver_mode, sema.is_copy_frozen(ptid as TypeId))
-            // #3401: a package's interface records what was inferred. A body
-            // that stores or returns its parameter gives it an effect the
-            // declaration does not state, and a caller reads it (§12.4: a
-            // closure holding a local by place may not reach such a callee);
-            // it is printed as the pin a person would write.
-            // Only a callable parameter has a reader of it: a value handed
-            // over by value is the callee's whatever it does with it.
             let escapes_unstated = tree and pinned < 0 and sema.get_type_kind(sema.resolve_alias(ptid as TypeId)) == TypeKind.TY_FN and (declared_eff & EFF_ESCAPE_VALUE) == 0 and (sema.sig_param_effect(sig, pi) & (EFF_ESCAPE_VALUE | EFF_STORE_IN_RECEIVER)) != 0 and not ast.fn_decl_body_is_interface(node as NodeId)
             let eff = if escapes_unstated: declared_eff | EFF_ESCAPE_VALUE else: declared_eff
             if escapes_unstated:
@@ -907,19 +721,11 @@ impl BundleEmitter:
                 params = params ++ ", "
                 written_params = written_params ++ ", "
             let noalias = fn_param_is_noalias(pflags) != 0
-            // §12.4 (D75): the bundle interface records `once` — a consumer
-            // may pass a consuming closure only to such a parameter.
-            // #3401: a package's interface records what was inferred: a
-            // callable parameter its body invokes at most once is printed
-            // `once`, as a person would declare it.
             let written_once = fn_param_is_once(pflags)
             let resolved_ptid = sema.resolve_alias(ptid as TypeId)
             let ptk = sema.get_type_kind(resolved_ptid)
             let once = written_once or (tree and not ast.fn_decl_body_is_interface(node as NodeId) and ptk == TypeKind.TY_FN and sema.sig_param_invoke_many_at(sig, pi) == 0)
-            // A tree bundle prints a default as the source wrote it.
             let default_text = if pdefault != 0: " = " ++ render_expr(sema.ast, sema.pool, pdefault as NodeId, 0) else: ""
-            // A `mut` parameter (D172, §3.8a) is the caller's place: its
-            // mode is its calling convention, so the interface states it.
             let mut_text = if fn_param_is_mut_self(pflags) != 0: "mut " else: ""
             params = params ++ (if noalias: "@[noalias] " else: "") ++ mut_text ++ pname ++ ": " ++ (if once: "once " else: "") ++ spelling ++ default_text
             written_params = written_params ++ (if noalias: "@[noalias] " else: "") ++ mut_text ++ pname ++ ": " ++ (if written_once: "once " else: "") ++ spelling ++ default_text
@@ -937,24 +743,12 @@ impl BundleEmitter:
                     inferred_param_effects = inferred_param_effects ++ (if inferred_param_effects.len() > 0: ";" else: "") ++ pname ++ ":escape_view=" ++ (if escapes_view_rec: "1" else: "0")
             params_row = params_row ++ pname ++ ":" ++ spelling ++ f":{vra}:{eff}" ++ (if noalias: ":noalias" else: "") ++ (if once: ":once" else: "") ++ default_text ++ ";"
             printed = printed + 1
-            // A `once` callable is consumed by its one invocation: the
-            // declared consume is the contract, not a mistaken `&T`; a pin
-            // is the contract by declaration.
             if not once and pinned < 0:
                 note_effect_disagreement(sema, node, sig, pi, full, pname, eff, if has_from: (if from_entries.contains(-1 - pi): pi else: DECLARED_ORIGIN_NONE) else: origin)
         if is_variadic:
             params = params ++ (if printed > 0: ", ..." else: "...")
             written_params = written_params ++ (if printed > 0: ", ..." else: "...")
             params_row = params_row ++ "...;"
-        // §21.1 rule 1 (D39, Eric 2026-09-29): an exported function's writes
-        // of exported globals are a declared, checked contract — never an
-        // inferred fact in the interface. The declared set is the function's
-        // `writes` clause (declared_global_writes); no clause declares none.
-        // From a source body the bundle build checks it against Sema's
-        // transitive write set (check_declared_global_writes). The `.wi`
-        // prints the clause exactly as written; its twin reprints the parsed
-        // clause, and the fingerprint carries the resolved set, so the two
-        // agree only when the printed contract is the declared one.
         let declared = declared_global_writes(sema, node)
         if failed:
             return ""
@@ -969,13 +763,6 @@ impl BundleEmitter:
         let ret = spell(sema, sema.sig_return_type(sig))
         if failed:
             return ""
-        // A returned view of a global crosses the boundary only as a stated
-        // origin: the interface carries no body-inferred fact (D39), and
-        // elision names a parameter, never a global (§21.1 rule 6).
-        // #3401: a package's interface records what was inferred. A result
-        // whose origins are not the elided one, and no `from` clause, is
-        // printed with the origins its body gave it, as the clause a person
-        // would write.
         var inferred_from = ""
         var inferred_from_row = ""
         if not has_from and not ast.fn_decl_body_is_interface(node as NodeId):
@@ -1004,10 +791,6 @@ impl BundleEmitter:
                 else:
                     refuse("returns a view of the global `" ++ sema.pool_resolve(derived_globals[0]) ++ "`, an origin its declaration does not state: a bundle interface states every origin of a returned view (§21.1 rule 6, D39); write `" ++ clause ++ "` after the return type")
                     return ""
-            // "An absent clause means the §21.1 elision (the receiver, else
-            // the single borrowed parameter)": a body that returns a view of
-            // another parameter states it, or a consumer would tie the result
-            // to the wrong argument.
             if inferred_from.len() == 0 and origin != DECLARED_ORIGIN_AMBIGUOUS:
                 var clause = ""
                 var clause_row = ""
@@ -1034,8 +817,6 @@ impl BundleEmitter:
                 inferred_from = inferred_from ++ (if inferred_from.len() == 0: " from " else: ", ") ++ pname
                 inferred_from_row = inferred_from_row ++ "param:" ++ pname ++ ";"
         if origin == DECLARED_ORIGIN_AMBIGUOUS and not has_from and tree and inferred_from.len() == 0:
-            // Left to the bundle: its callers are the bundle's own modules,
-            // which read its body. An importer that names it is told so.
             omitted.push(mod_path ++ "\t" ++ full ++ "\tambiguous-origin")
             push_export(BX_NOTE, mod_path, full, "// not exported (its returned view names no one origin): fn " ++ full ++ "\n", "")
             return ""
@@ -1061,21 +842,14 @@ impl BundleEmitter:
                         from_row = from_row ++ "global:" ++ entrie ++ ";"
         let is_unsafe = sema.fn_symbol_is_unsafe(fn_sym)
         let must_use = (flags / FnFlags.MUST_USE) % 2 != 0
-        // #3401: whether a function may suspend is printed as `@[suspends]`,
-        // declared or (for a package/tree bundle) inferred from the body.
         let is_suspends = (flags / FnFlags.SUSPENDS) % 2 != 0 or (tree and sema.suspend_fact_nodes.contains(node))
-        // An owner two modules both declare is `Owner$m$<path hash>` in Sema;
-        // the section it is printed in is the module.
         var printed_name = bundle_name_without_module_identity(full)
         if in_impl:
-            // A trait method's semantic name is `Type.Trait.method`, and an
-            // extension method's is `Type.method$ext$<hash>`.
             let ext_at = full.index_of("$ext$")
             let base_full = if ext_at >= 0: full.slice(0, ext_at) else: full
             let dot = base_full.rfind(".")
             if dot >= 0:
                 printed_name = base_full.slice(dot + 1, base_full.len())
-        // The `writes` clause is the declaration's last clause (§21.1 rule 1).
         let writes_text = if written_clause.len() > 0: " " ++ written_clause else: ""
         let written_pins = bx_effect_pins_text(sema, node)
         let pins_text = if inferred_pins.len() == 0: written_pins else if written_pins.len() == 0: "@[effect(" ++ inferred_pins ++ ")]\n" else: written_pins.slice(0, written_pins.len() - 3) ++ ", " ++ inferred_pins ++ ")]\n"
@@ -1108,30 +882,17 @@ impl BundleEmitter:
             push_export(BX_FN, mod_path, full, head, row)
         head
 
-    // Source pass: a body whose inferred effects disagree with the
-    // declaration is the D39 signal ("the boundary exposing that mistake is a
-    // feature"). The fingerprint carries the declared effects either way.
     mut fn note_effect_disagreement(sema: &Sema, node: i32, sig: i32, pi: i32, full: &str, pname: &str, declared: i32, origin: i32):
         if tree or sema.ast.fn_decl_body_is_interface(node as NodeId):
             return
-        // A raw pointer carries no With ownership by declaration (D39);
-        // whatever the body does through it is not a declaration mistake.
         if sema.get_type_kind(sema.resolve_alias(sema.sig_param_type(sig, pi) as TypeId)) == TypeKind.TY_PTR:
             return
-        // The D39 case: a plain `T` declares a consume, but the body only
-        // reads it — it should have said `&T`. An unused parameter or a body
-        // that stores what it consumes is not a mistaken declaration.
         let declared_full = if origin == pi: declared | EFF_ESCAPE_VIEW else: declared
         let inferred = sema.sig_param_effect(sig, pi) & EFF_DECLARED_MASK
         if (declared_full & EFF_CONSUME) == 0 or (inferred & (EFF_CONSUME | EFF_ESCAPE_VALUE)) != 0:
             return
         warnings.push(context ++ ": parameter '" ++ pname ++ "' declares [" ++ sema_effect_bits_text(declared_full) ++ "] but its body only [" ++ sema_effect_bits_text(inferred) ++ "]; declare it `&T` — the declaration is the contract (D39)")
 
-    // §21.1 rule 1 (Eric 2026-09-29): the exported globals a function's
-    // `writes` clause declares (Sema.resolve_declared_global_writes), as
-    // sorted "<module>#<name>" entries — empty for no clause. A clause
-    // naming a global that is no bundle export is refused: only exported
-    // globals are part of the interface, and a consumer could not resolve it.
     mut fn declared_global_writes(sema: &Sema, node: i32) -> List[str]:
         let out: List[str] = []
         let syms = sema.declared_global_write_syms(node)
@@ -1144,8 +905,6 @@ impl BundleEmitter:
                     out.push(with_str_clone_ref(entrie))
         bx_sorted_strings(out)
 
-    // The clause as its author wrote it (`writes COUNTER, other.TOTAL`), in
-    // source order, "" for none: the `.wi` prints exactly that spelling.
     fn written_writes_clause(sema: &Sema, node: i32) -> str:
         let ast = sema.ast
         var out = ""
@@ -1156,8 +915,6 @@ impl BundleEmitter:
             out = out ++ (if wi == 0: "writes " else: ", ") ++ entry
         out
 
-    // The `from` clause as its author wrote it (`from p, other.G`), in source
-    // order; the `.wi` prints exactly that spelling (§21.1 rule 6).
     fn written_from_clause(sema: &Sema, node: i32) -> str:
         let ast = sema.ast
         var out = ""
@@ -1168,12 +925,6 @@ impl BundleEmitter:
             out = out ++ (if oi == 0: "from " else: ", ") ++ entry
         out
 
-    // The exported globals `sym` names, as "<module>#<name>": this corpus's
-    // exports of that name (a write record names a global by its symbol,
-    // so every export of the name is listed — over-requiring a declaration
-    // only fails the build loudly, never lets a view dangle), else another
-    // bundle's interface global a `use` brought in (§21.1 rule 1, D39: a
-    // call of that bundle's function wrote it through its declared set).
     fn exported_global_entries(sema: &Sema, sym: i32) -> List[str]:
         let name = with_str_clone_ref(sema.pool_resolve(sym))
         let out: List[str] = []
@@ -1185,24 +936,12 @@ impl BundleEmitter:
             out.push(sema.interface_global_paths.get(sym).unwrap() ++ "#" ++ name)
         out
 
-    // Whether this corpus exports a global named `name` with `pub` (an
-    // origin global is printed without it, emit_let).
     fn global_is_pub_export(name: &str) -> bool:
         for xi in 0..exports.len():
             if exports[xi].kind == BX_GLOBAL and exports[xi].name == name and exports[xi].wi.starts_with("pub "):
                 return true
         false
 
-    // §21.1 rule 1 (D39, Eric 2026-09-29): an exported function's
-    // transitive writes of exported globals — this bundle's, and another
-    // bundle's through its functions' declared sets — must be a subset of
-    // its declared set, and no clause declares none: a write outside it
-    // fails the bundle build, naming the function, the global and the call
-    // path that writes it. A declared global the body does not write is a
-    // lint (a conservative contract reserving a future write). A private
-    // global is not part of the interface.
-    // The refusal offers the literal fix: "add 'writes COUNTER' to bump's
-    // declaration", or the name to append to an existing clause.
     mut fn check_declared_global_writes(sema: &Sema, sig: i32, declared: &List[str], fn_name: &str, has_clause: bool):
         let written = sema.fn_global_effects(sig, call_index)
         let actual: List[str] = []
@@ -1211,9 +950,6 @@ impl BundleEmitter:
             let name = with_str_clone_ref(sema.pool_resolve(sym))
             let entries = exported_global_entries(sema, sym)
             if entries.len() == 0:
-                // Neither an export of this bundle nor of another: a private
-                // corpus global, or a global of a module compiled from source
-                // beside the bundle — named, since a consumer can view it.
                 if not corpus_global_names.contains(name):
                     warnings.push(context ++ ": writes `" ++ name ++ "` (" ++ sema.fn_global_write_chain(sig, sym, call_index) ++ "), a global outside this bundle that is no bundle export: the write contract covers only exported globals (§21.1 rule 1)")
                 continue
@@ -1221,11 +957,6 @@ impl BundleEmitter:
                 if actual.contains(entrie):
                     continue
                 actual.push(with_str_clone_ref(entrie))
-                // #3351: a tree bundle states its writes of its own exported
-                // globals. A write of another bundle's global, reached through
-                // that bundle's functions, is not carried: its importers are
-                // the tree's own tests, which reach such a global only by
-                // importing that engine raw.
                 if tree and not corpus_global_names.contains(name): continue
                 if tree and not is_package and not is_stdpkg and not global_is_pub_export(name) and not origin_global_names.contains(name): continue
                 if not declared.contains(entrie):
@@ -1261,8 +992,6 @@ impl BundleEmitter:
             else:
                 attrs = attrs ++ "@[callconv(\"" ++ cc ++ "\")]\n"
             cc_row = cc
-        // The declaration's own signature: get_sig answers with the module's
-        // view of the symbol, which may be another module's declaration.
         let sig = sema.extern_decl_sigs.get(node) ?? sema.get_sig(name_sym)
         if sig < 0:
             refuse("has no finalized signature")
@@ -1285,8 +1014,6 @@ impl BundleEmitter:
             if pi > 0:
                 params = params ++ ", "
             params = params ++ pname ++ ": " ++ spelling
-            // The row carries the declared pin (0 without one): the
-            // interface twin's row is computed from the same pins.
             let pinned = bx_effect_pin_bits_of(ast, node, ast.fn_param_name(param_start, pi))
             let eff = if pinned >= 0: pinned else: 0
             params_row = params_row ++ pname ++ ":" ++ spelling ++ f":{eff};"
@@ -1297,10 +1024,6 @@ impl BundleEmitter:
         if failed:
             return
         let variadic_text = if variadic: "1" else: "0"
-        // The row names no module: which of several same-named declarations
-        // the merge keeps depends on who imports what (a module the standard
-        // library imports sits in the prelude tier, whose externs yield to a
-        // higher tier's), and the contract is the symbol's either way.
         let row = "extern\t" ++ name ++ "\t" ++ variadic_text ++ "\t" ++ cc_row ++ "\tparams:" ++ params_row ++ "\tret:" ++ ret ++ "\n"
         let text = attrs ++ "pub extern fn " ++ name ++ "(" ++ params ++ ") -> " ++ ret ++ "\n"
         if extern_rows.contains(name):
@@ -1329,9 +1052,6 @@ impl BundleEmitter:
     mut fn emit_one_impl(sema: &Sema, idi: i32, type_sym: i32, type_name: &str):
         let ast = sema.ast
         let impl_node = ast.get_decl(idi) as i32
-        // §15.9. Importers generate codecs from the declaration. Printing
-        // one as a user-written impl changes its visibility requirements
-        // and, for a generic, would copy the wrong source span.
         if ast.state.generated_json_nodes.contains(impl_node): return
         let mod_path = with_str_clone_ref(decl_modules[idi])
         let trait_sym = ast.get_data2(impl_node as NodeId)
@@ -1340,7 +1060,6 @@ impl BundleEmitter:
         context = mod_path ++ ": " ++ (if is_extend: "extend " else: "impl ") ++ (if trait_sym != 0: trait_name ++ " for " else: "") ++ type_name
         failed = false
         if trait_sym == sema.syms.copy_trait or trait_name == "Copy":
-            // Copy-ness is printed with the type (from is_copy_frozen).
             return
         if is_extend and not tree:
             refuse("is an extension block; extensions do not cross a bundle boundary")
@@ -1353,7 +1072,6 @@ impl BundleEmitter:
         note_named_type(type_sym)
         let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
         if tp_meta >= 0 and ast.state.impl_type_params[(tp_meta + 2)] > 0 and tree:
-            // #3401: a generic type's methods travel with it, as source.
             note_carried_body_module(mod_path)
             let text = source_slice(sema, impl_node) ++ "\n"
             push_export(BX_IMPL, mod_path, type_name ++ "#generic-impl", text, "generic-impl\t" ++ mod_path ++ "\t" ++ type_name ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
@@ -1377,7 +1095,6 @@ impl BundleEmitter:
                     note_type_expr_named_types(ast, arg_node)
                     trait_args_text = trait_args_text ++ render_type_expr(ast, sema.pool, arg_node as NodeId)
                 trait_args_text = trait_args_text ++ "]"
-        // methods: every fn decl Sema associated with this impl, by name
         let method_names: List[str] = []
         let method_decls: List[i32] = []
         for mdi in 0..ast.decl_count():
@@ -1402,7 +1119,6 @@ impl BundleEmitter:
                 if text.len() == 0:
                     continue
                 let row = with_str_clone_ref(last_fn_row)
-                // indent every line of the method (attribute lines too)
                 var start: i64 = 0
                 while start < text.len():
                     var end = start
@@ -1426,15 +1142,12 @@ impl BundleEmitter:
         let row_kind = if is_extend: "extend" else: "impl"
         push_export(BX_IMPL, mod_path, export_name, head ++ body, row_kind ++ "\t" ++ mod_path ++ "\t" ++ type_name ++ "\t" ++ (if trait_sym != 0: trait_full else: "-") ++ "\n" ++ rows)
 
-    // The impl blocks of an exported type, printed with their methods nested
-    // (impl→method association is span-based in Sema; nesting reproduces it).
     mut fn emit_impls_of(sema: &Sema, type_sym: i32, type_name: &str):
         for ii in 0..impl_type_syms.len():
             if impl_type_syms[ii] != type_sym:
                 continue
             let idi = impl_decl_indices[ii]
             let mod_path = with_str_clone_ref(decl_modules[idi])
-            // A name two modules declare: each type's impls are its module's.
             if type_twin_syms.contains(type_sym) and mod_path != current_module: continue
             emit_one_impl(sema, idi, type_sym, type_name)
 
@@ -1453,9 +1166,6 @@ impl BundleEmitter:
             refuse("is ephemeral; not a bundle interface surface")
             return
         if sema.type_decl_tp_count(node) > 0 and tree:
-            // #3401: a generic type is the importer's to instantiate, so a
-            // package's interface carries its declaration as the source
-            // wrote it. Its row is that text.
             let in_module = current_module
             note_carried_body_module(in_module)
             let text = source_slice(sema, node) ++ "\n"
@@ -1553,8 +1263,6 @@ impl BundleEmitter:
                     fields_row = fields_row ++ "json:" ++ bundle_text_sha256(text) ++ ":"
                 if f_align > 0:
                     fields = fields ++ f"@[align({f_align})] "
-                // D100 (§18.3): an exported field stays exported to the
-                // bundle's consumers.
                 if sema.pub_field_keys.contains(sema_field_key(node, sema.type_extra[(te_start + fi * 3)])):
                     fields = fields ++ "pub "
                 fields = fields ++ f_name ++ ": " ++ f_spelling
@@ -1563,8 +1271,6 @@ impl BundleEmitter:
                 let offset = sema.type_layout_struct_field_offset_frozen(resolved as i32, fi)
                 fields_row = fields_row ++ f_name ++ ":" ++ f_spelling ++ f":{offset}:{f_align}:" ++ f_default_text ++ ";"
             let body = if field_count == 0: "{}" else: "{ " ++ fields ++ " }"
-            // D120 (§4.3): a resource crosses as one — spelled plain, a
-            // struct of values would be a value to the consumer's compiler.
             let resource_text = if sub_kind != TypeDeclKind.Union and type_decl_is_resource(packed) != 0: "resource " else: ""
             let ephemeral_text = if type_decl_is_ephemeral(packed) != 0: "ephemeral " else: ""
             decl = if sub_kind == TypeDeclKind.Union: pub_text ++ "type " ++ name ++ " = union " ++ body else: pub_text ++ resource_text ++ "type " ++ name ++ " " ++ ephemeral_text ++ body
@@ -1635,8 +1341,6 @@ impl BundleEmitter:
                     line = line ++ "(" ++ payloads ++ ")"
                 var disc_row = "-"
                 if is_disc:
-                    // An unsigned repr's value is its bits read unsigned: a
-                    // u64 value above i64::MAX spells as itself (#1452).
                     let disc = sema.type_reflection_variant_discriminant(resolved as i32, vi)
                     let repr_ty: i32 = sema.disc_repr_types.get(resolved as i32).unwrap()
                     let disc_spelling = if disc < 0 and sema.is_unsigned_int_type(repr_ty): f"{disc as u64}" else: f"{disc}"
@@ -1645,8 +1349,6 @@ impl BundleEmitter:
                 body = body ++ line ++ "\n"
                 variants_row = variants_row ++ v_name ++ ":" ++ disc_row ++ ":" ++ payloads_row ++ ";"
             if not is_disc and not is_err_decl and not any_payload:
-                // A fieldless non-discriminant enum (`enum Foo { A, B }`) stays braced
-                // so the parser does not infer an i32 discriminant backing on roundtrip.
                 decl = pub_text ++ "enum " ++ name ++ " { " ++ braced_names ++ " }\n"
             else:
                 decl = head ++ "\n" ++ body
@@ -1657,9 +1359,6 @@ impl BundleEmitter:
             decl = decl ++ "\n"
         var copy_line = ""
         var copy_row = "0"
-        // A tree bundle prints `impl Copy` where the source declares it: a
-        // record that is a value by its fields (D120) is one to the importer
-        // by the same fields, and an `impl Copy` over a List field is refused.
         if sub_kind != TypeDeclKind.Alias and sub_kind != TypeDeclKind.Distinct and sema.is_copy_frozen(tid as TypeId) != 0 and (not tree or bx_type_declares_copy(sema, node, name_sym)):
             copy_line = "impl Copy for " ++ name ++ "\n"
             copy_row = "1"
@@ -1674,10 +1373,6 @@ impl BundleEmitter:
         push_export(BX_TYPE, mod_path, name, attrs ++ decl ++ copy_line, row)
         emit_impls_of(sema, name_sym, name)
 
-    // #3401 (D227): compute `comptime_reached` for tree/package bundles, and
-    // for a package bundle (`is_package`) collect the symbols and method names
-    // referenced inside carried generic or `comptime fn` declarations so their
-    // private callees, types and constants cross the interface as needed.
     mut fn collect_carried_needed(sema: &Sema):
         if not tree: return
         let ast = sema.ast
@@ -1709,9 +1404,6 @@ impl BundleEmitter:
                 if (is_comptime_carried or carried_generic) and not work_nodes.contains(decl):
                     work_nodes.push(decl)
             else if kind == NodeKind.NK_IMPL_DECL:
-                // emit_one_impl carries the whole generic impl as source,
-                // including impls on types declared in another module. Its
-                // private dependencies must cross the interface with it.
                 let meta = ast.find_impl_type_params(decl as NodeId)
                 if meta >= 0 and ast.state.impl_type_params[meta + 2] > 0 and not work_nodes.contains(decl):
                     work_nodes.push(decl)
@@ -1760,7 +1452,6 @@ impl BundleEmitter:
                     let fsym = ast.get_data1(n as NodeId)
                     if fsym != 0: carried_needed_methods.insert(fsym, 1)
 
-    // ── The walk ──────────────────────────────────────────────────────
     mut fn walk(sema: &Sema):
         let ast = sema.ast
         let dc = ast.decl_count()
@@ -1787,10 +1478,6 @@ impl BundleEmitter:
                     impl_decl_indices.push(di)
             else:
                 decl_modules.push("")
-        // Every corpus module in the module graph, declarations or not: a
-        // module holding only `use` lines (pcre2's migrated table modules)
-        // still needs a section, or a consumer's `use` of it resolves to
-        // nothing once the source is not embedded.
         for mi in 0..sema.module_paths.len():
             let path = sema.module_paths[mi]
             let canonical = bundle_canonical_module_path(path)
@@ -1799,14 +1486,8 @@ impl BundleEmitter:
         if modules.len() == 0:
             refuse_global("bundle interface: no module under corpus '" ++ corpus ++ "' in this compilation (--bundle-corpus names a path under the embedded std tree, e.g. std/engines/pcre2)")
             return
-        // The storage first: a function's write contract is checked against
-        // the exported globals (check_declared_global_writes), so every
-        // global export is known before the first function prints.
         call_index = sema.global_call_index()
         collect_carried_needed(sema)
-        // §21.1 rule 6 (#1903): the globals a corpus function's `from`
-        // clause names (or, in a package/tree bundle, the globals its body
-        // returns a view of) are interface material before any storage prints.
         for di in 0..dc:
             let decl = ast.get_decl(di) as i32
             if decl_modules[di].len() == 0 or ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL:
@@ -1862,11 +1543,6 @@ impl BundleEmitter:
                 if not type_decl_index.contains(type_sym):
                     let trait_sym = ast.get_data2(decl as NodeId)
                     let is_extend = ast.is_extend_impl_node(decl as NodeId)
-                    // #3401 Step 6 / #684: trait impls, `extend` blocks, and
-                    // intra-package tree/`stdpkg:` inherent impls on upstream
-                    // types of the same package live in their own module's
-                    // `.wi` section (`not is_package` keeps user `pkg:` orphan
-                    // rules untouched).
                     if tree and (trait_sym != 0 or is_extend or not is_package):
                         emit_one_impl(sema, di, type_sym, with_str_clone_ref(sema.pool_resolve(type_sym)))
                         continue
@@ -1888,16 +1564,10 @@ impl BundleEmitter:
                 context = mod_path ++ ": c_import"
                 refuse("a bundle module cannot c_import (compiler-owned code uses extern)")
                 continue
-            // A module's own foreign seam is the object's, never a surface a
-            // consumer names: its extern storage (the runtime's libc stdio
-            // pointers) and its `c facade` blocks (the contracts of its own
-            // foreign calls) stay in the object and out of the interface.
             if kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_CONTRACT:
                 continue
             context = mod_path ++ ": declaration"
             refuse(bx_node_kind_name(kind) ++ " has no interface spelling")
-        // the type closure: pub types, then every corpus type a printed
-        // declaration named (field, payload, parameter and return types)
         var ti = 0
         while ti < named_type_syms.len():
             let sym = named_type_syms[ti]
@@ -1911,9 +1581,6 @@ impl BundleEmitter:
             let di = type_decl_twins[twin]
             current_module = with_str_clone_ref(decl_modules[di])
             emit_type(sema, di, ast.get_decl(di) as i32)
-        // #3401: record private declaration names for the manifest (never
-        // written to `.wi`, so `interface-sha` ignores private items) so an
-        // importer's compile error still names package privacy (§18.3).
         if is_package:
             for di in 0..dc:
                 let mod_path = with_str_clone_ref(decl_modules[di])
@@ -1950,7 +1617,6 @@ impl BundleEmitter:
                             if not private_symbols.contains(entry): private_symbols.push(entry)
         current_module = ""
 
-// Build the exported-declaration model of the corpus modules in `sema`.
 fn bundle_interface_build(sema: &Sema, corpus: &str, unlowered_globals: &List[str]) -> BundleInterfaceModel:
     var em = bx_new_emitter(corpus, unlowered_globals)
     em.walk(sema)
@@ -1977,7 +1643,6 @@ fn bundle_interface_build(sema: &Sema, corpus: &str, unlowered_globals: &List[st
         carried_body_modules: bx_sorted_strings(em.carried_body_modules),
     }
 
-// The export indices of one module in canonical order: kind, then name.
 fn bx_module_export_order(model: &BundleInterfaceModel, mod_path: &str):
     let order: List[isize] = []
     for kind in 0..7:
@@ -1995,8 +1660,6 @@ fn bx_module_export_order(model: &BundleInterfaceModel, mod_path: &str):
                     break
     order
 
-// The `.wi` text: one `module <path>` section per corpus module (sorted),
-// the module's `use` lines in import order, then its exports.
 fn bundle_interface_render(sema: &Sema, model: &BundleInterfaceModel) -> BundleInterfaceText:
     let out = StringBuilder.new()
     let errors: List[str] = []
@@ -2011,25 +1674,13 @@ fn bundle_interface_render(sema: &Sema, model: &BundleInterfaceModel) -> BundleI
         let module_index: i32 = sema.module_index_by_path.get(with_str_clone_ref(source_path)).unwrap()
         let edge_start = sema.module_import_starts[module_index]
         let edge_count = sema.module_import_counts[module_index]
-        // The section imports its corpus siblings, and a module outside the
-        // corpus only when a declaration names one of its types (D39: a
-        // body's `use` is implementation — pcre2_maketables' std.libc would
-        // otherwise reach every program through the prelude's std.regex).
         for ei in 0..edge_count:
             let import_path = sema.module_import_paths[(edge_start + ei)]
             if import_path == "std.prelude" or import_path == "std.prelude_core" or import_path == "std.prelude_alloc":
                 continue
             let target_index = sema.module_import_targets[(edge_start + ei) as i64]
             let target = bundle_canonical_module_path(sema.module_paths[target_index])
-            // A tree section keeps every import of its module: its signatures
-            // or carried generic/comptime bodies name what the module's own
-            // source names. A `stdpkg:` module with NO carried bodies prunes
-            // implementation-only imports just like Level 0 (e.g. `std.http`
-            // does not drag `std.tls` or `bearssl` into importers' frontend).
             let keep_all_uses = bundle_corpus_is_tree(model.corpus) and (not bundle_corpus_is_stdpkg(model.corpus) or model.carried_body_modules.contains(mod_path))
-            // Keep bundled engine-corpus imports (e.g. `std.zlib` -> `std.engines.zlib.defs`):
-            // their `.wi` sections merge on-demand at zero cost when unused, while
-            // preserving §18.1 `requires an explicit import` diagnostics (#1362).
             let is_bundled_engine_use = bundle_corpus_is_stdpkg(model.corpus) and target.starts_with("<embedded-std>/std/engines/") and bundle_interface_registered(target)
             if not keep_all_uses and not is_bundled_engine_use and not bundle_corpus_contains(model.corpus, target) and not model.needed_imports.contains(mod_path ++ "\t" ++ target):
                 continue
@@ -2040,20 +1691,9 @@ fn bundle_interface_render(sema: &Sema, model: &BundleInterfaceModel) -> BundleI
             out.push_str(model.exports[order_item].wi)
             line_count = line_count + 1
         if line_count == 0:
-            // a section must be non-empty to count as bundle-provided
             out.push_str("// no exported declarations\n")
     BundleInterfaceText { text: out.to_str(), errors }
 
-// ── Symbol contracts at the bundle boundary (durable .wo, D138) ─────────
-// The contract of one symbol: every parameter's canonical type spelling and
-// finalized effect, variadicity, and the return type — what a bundle object
-// compiled its calls to the symbol against (its manifest's `import` rows)
-// and what a runtime bundle declares it provides (its `provides` rows). A
-// bundle links against any runtime whose contract for each imported symbol
-// is this text; the link stage compares the two rows bytewise and refuses
-// the bundle otherwise, so the text carries nothing that varies between
-// two Semas of one declaration (no ids, no spans). "" when this unit
-// declares no such symbol.
 fn bundle_symbol_contract(sema: &Sema, name: &str) -> str:
     let name_sym = sema.pool_lookup_symbol(name)
     if name_sym == 0:
@@ -2063,10 +1703,6 @@ fn bundle_symbol_contract(sema: &Sema, name: &str) -> str:
         return ""
     let no_globals: List[str] = []
     let emitter = bx_new_emitter("", no_globals)
-    // The DECLARED effect of each parameter — its `@[effect]` pin, else the
-    // effect its type declares (emit_fn's rule) — never the body-inferred
-    // one: a definition's body reads its parameter and its extern twin
-    // declares nothing, and the two must spell one contract.
     let ast = sema.ast
     let node = if sema.fn_decl_nodes.contains(name_sym): sema.fn_decl_nodes.get(name_sym).unwrap() else: -1
     let meta = if node >= 0: ast.find_fn_meta(node as NodeId) else: -1

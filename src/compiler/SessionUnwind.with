@@ -1,18 +1,3 @@
-// compiler/SessionUnwind.with — D285 native session unwinding runtime,
-// unified panic-entry guard, cooperative interrupt delivery, and
-// suspending async-scope cleanup coordination.
-//
-// Implements §5.2 and §6.1 of 017-orc-session-unwind.md and §10.10:
-//   - Three independent state fields: cleanup_depth, unwind_active,
-//     containment_depth.
-//   - First panic during normal execution or normal-exit Drop/defer/replacement
-//     drop begins structured native EH unwinding.
-//   - Panic while unwind_active != 0 (double panic) or containment_depth > 0
-//     (contained panic) poisons and terminates immediately before any native
-//     raise.
-//   - ASY-005 suspending cleanup ends native EH (native_eh_depth = 0) while
-//     keeping unwind_active = 1 across child joins.
-
 use compiler.LlvmBridge.*
 use compiler.OrcSession.*
 use compiler.SessionAdmission.*
@@ -33,7 +18,6 @@ let SESSION_FAIL_DOUBLE_PANIC: i32 = 3
 let SESSION_FAIL_CONTAINED_PANIC: i32 = 4
 let SESSION_FAIL_MAIN_ERROR: i32 = 5
 
-// TT-030 non-allocating event kinds (D285 §6.5)
 let TT_EV_SUBMIT: i32 = 1
 let TT_EV_PANIC_ENTER: i32 = 2
 let TT_EV_INTERRUPT_REQ: i32 = 3
@@ -46,29 +30,15 @@ let TT_EV_CATCH: i32 = 9
 let TT_EV_POISON: i32 = 10
 let TT_EV_RETIRE: i32 = 11
 
-// Private 8-byte Itanium exception class: "WITHSESS" (0x5749544853455353)
 let WITH_ITANIUM_EXN_CLASS: u64 = 0x5749544853455353
-// Private noncontinuable Windows SEH exception code: 0xE0 + "WIT"
 let WITH_WIN_SEH_CODE: u32 = 0xE0574954
 let WITH_WIN_EXCEPTION_NONCONTINUABLE: u32 = 1
 
-// Itanium ABI unwind header (32 bytes, 16-byte aligned on arm64/x86_64):
-//   +0:  exception_class: u64
-//   +8:  exception_cleanup: *const u8
-//   +16: private_1: u64
-//   +24: private_2: u64
-// Followed by With payload:
-//   +32: root_cookie: u64
-//   +40: logical_failure_id: i64
-//   +48: failure_kind: i32
-//   +52: pad: i32
 let WITH_EXN_ALLOC_SIZE: i64 = 64
 
 @[link_name("_exit")]
 extern fn session_os_exit(code: i32) -> Never
 
-// Cached runtime addresses resolved via libLLVMSupport's LLVMSearchForAddressOfSymbol
-// so stage1 links cleanly on Darwin, Linux, and Windows against the pinned seed's rt.o.
 var g_unwind_raise_addr: u64 = 0
 var g_unwind_delete_addr: u64 = 0
 var g_unwind_resume_addr: u64 = 0
@@ -94,11 +64,7 @@ fn session_resolve_unwind_syms():
         g_unwind_set_gr_addr = wl_search_symbol("_Unwind_SetGR")
         g_unwind_set_ip_addr = wl_search_symbol("_Unwind_SetIP")
 
-// A bootstrap linker can keep libunwind in the compiler without exporting
-// it to the JIT. Validate the complete boundary before opening a session.
 fn session_unwind_capability() -> str:
-    // Standalone sessions arrive before either the transport or LLJIT
-    // has initialized LLVM's handle for this executable.
     if not wl_open_process_symbols(): return "cannot open compiler exports for native session"
     session_resolve_unwind_syms()
     let missing = List[str].new()
@@ -180,9 +146,6 @@ unsafe fn sess_lsda_read_encoded(start: i64, enc: u8) -> (u64, i64):
         val = *(val as *const u64)
     (val, p)
 
-// D285 (§5.2): With-owned Itanium personality function for ORC JIT sessions.
-// Filters strictly on WITH_ITANIUM_EXN_CLASS ("WITHSESS") and active root
-// cookie; never catches foreign C++ exceptions.
 fn session_jit_personality_v0(version: i32, actions: i32, exn_class: u64, ue_header: *mut u8, ctx: *mut u8) -> i32:
     if version != 1: return 3
     if exn_class != WITH_ITANIUM_EXN_CLASS: return 8
@@ -338,8 +301,6 @@ unsafe fn session_raise_native_itanium(ctx_ptr: *mut SessionExecContext, kind: i
     *((exn as i64 + 48) as *mut i32) = kind
     (*ctx_ptr).native_raise_count = (*ctx_ptr).native_raise_count + 1
     (*ctx_ptr).native_eh_depth = (*ctx_ptr).native_eh_depth + 1
-    // On Darwin/Linux, _Unwind_RaiseException never returns on success.
-    // An unexpected return means no matching handler -> terminal poison.
     session_resolve_unwind_syms()
     if g_unwind_raise_addr != 0:
         let raise_fn: extern "C" fn(*mut u8) -> i32 = *(&g_unwind_raise_addr as *const u64 as *const extern "C" fn(*mut u8) -> i32)
@@ -358,10 +319,6 @@ unsafe fn session_raise_native_windows(ctx_ptr: *mut SessionExecContext, kind: i
     (*ctx_ptr).poisoned = 1
     session_os_exit(134)
 
-// D285 (§5.2): Windows Phase 1 SEH filter. Accepts ONLY With's private
-// noncontinuable exception code with matching root cookie and epoch; foreign
-// Win32 SEH exceptions (AV, C++ EH, foreign RaiseException) return 0
-// (EXCEPTION_CONTINUE_SEARCH).
 unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, params_ptr: *const u64, expected_cookie: u64, expected_epoch: u64) -> bool:
     if code != WITH_WIN_SEH_CODE: return false
     if (flags & WITH_WIN_EXCEPTION_NONCONTINUABLE) == 0: return false
@@ -371,9 +328,6 @@ unsafe fn session_win_seh_filter(code: u32, flags: u32, num_params: u32, params_
     if cookie != expected_cookie or epoch != expected_epoch: return false
     true
 
-// D285 (§5.2): verify that the With-owned Itanium personality rejects foreign
-// C++ exception classes (e.g. "GNUCC++\0") and Windows SEH filter rejects
-// foreign codes/cookies while accepting With's own exception record.
 fn session_eh_foreign_rejection_ok() -> bool:
     let foreign_res = session_jit_personality_v0(1, 1, 0x474E5543432B2B00, null, null)
     if foreign_res != 8: return false
@@ -384,16 +338,9 @@ fn session_eh_foreign_rejection_ok() -> bool:
     let bad_epoch = unsafe { session_win_seh_filter(WITH_WIN_SEH_CODE, WITH_WIN_EXCEPTION_NONCONTINUABLE, 3, &raw const win_args[0], 0x5749544800000001, 99) }
     ok_win and not bad_code and not bad_cookie and not bad_epoch
 
-// Priority-ordered D285 §6.1 panic-entry guard.
-// §14.7 marks the cancelling fiber before its first defer or drop. The
-// scheduler owns this part of the logical unwind state. A mere request is
-// insufficient and a sibling running during the join must not inherit it.
 fn session_unwinding(ctx: &SessionExecContext) -> bool:
     ctx.unwind_active != 0 or (with_fiber_in_fiber() != 0 and with_fiber_wait_cancelled() != 0)
 
-// Returns the classified transition without terminating only in dry-run unit
-// tests; in live mode (live != 0), double panic and contained panic terminate
-// immediately before any native raise.
 fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if ctx.poisoned != 0: return SESSION_FAIL_DOUBLE_PANIC
     if session_unwinding(ctx): return SESSION_FAIL_DOUBLE_PANIC
@@ -412,8 +359,6 @@ fn session_cleanup_exit(ctx_addr: i64):
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).cleanup_depth > 0: (*ctx).cleanup_depth = (*ctx).cleanup_depth - 1
 
-// Synchronous callback nesting is local to the calling thread. Only
-// protect the records. A call can block waiting for another worker.
 var g_engine_lock: Atomic[i32]
 
 fn session_engine_lock():
@@ -457,8 +402,6 @@ fn session_engine_boundary_exit(token: i64):
             (*ctx).poisoned = 1
             session_os_exit(134)
         let _closed = (*ctx).engine_stack.remove(i)
-        // The caller must own its result before the next MIR checkpoint
-        // can deliver an interrupt. Never raise from the return adapter.
 
 fn session_containment_enter(ctx_addr: i64):
     if ctx_addr == 0: return
@@ -471,14 +414,10 @@ fn session_containment_exit(ctx_addr: i64):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).containment_depth <= 0:
-            // Out-of-order pop poisons immediately (D285 §6.4).
             (*ctx).poisoned = 1
             session_os_exit(134)
         (*ctx).containment_depth = (*ctx).containment_depth - 1
 
-// ASY-005: end native EH on this stack before suspending to cancel/join
-// tracked children, while keeping unwind_active = 1 so any panic during the
-// join or resumed cleanup triggers double-panic termination.
 fn session_delete_itanium_exn(exn_addr: i64):
     if exn_addr == 0: return
     session_resolve_unwind_syms()
@@ -494,9 +433,6 @@ fn session_suspending_end_native_eh(ctx_addr: i64, exn_addr: i64):
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).native_eh_depth > 0: (*ctx).native_eh_depth = (*ctx).native_eh_depth - 1
 
-// ASY-005 phase 2: after child tasks have been cancelled and joined while
-// native_eh_depth == 0 and unwind_active == 1, re-enter native EH to continue
-// unwinding outer frames on this stack.
 fn session_suspending_reenter_native_eh(ctx_addr: i64):
     if ctx_addr == 0: session_os_exit(134)
     unsafe:
@@ -507,8 +443,6 @@ fn session_suspending_reenter_native_eh(ctx_addr: i64):
         else:
             session_raise_native_itanium(ctx, (*ctx).failure_kind)
 
-// Cooperative interrupt checkpoint poll (RUN-005, D285 §6.1).
-// Masked during cleanup_depth > 0, unwind_active != 0, or containment_depth > 0.
 fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if ctx.poisoned != 0: return false
     if ctx.cleanup_depth > 0: return false
@@ -516,8 +450,6 @@ fn session_interrupt_should_deliver(ctx: &SessionExecContext) -> bool:
     if session_is_contained(ctx): return false
     ctx.interrupt_requested_epoch != 0 and ctx.interrupt_requested_epoch == ctx.epoch
 
-// Runtime C-ABI entry invoked from JIT-compiled code to raise a session panic
-// through the unified D285 §6.1 guard.
 fn session_jit_raise_panic(ctx_addr: i64):
     session_claim_panic(ctx_addr)
     session_raise_claimed_panic(ctx_addr)
@@ -528,12 +460,10 @@ fn session_claim_panic(ctx_addr: i64, transferred: i64 = 0):
         let ctx = ctx_addr as *mut SessionExecContext
         if (*ctx).poisoned != 0: session_os_exit(134)
         if session_unwinding(*ctx):
-            // Double panic: poison immediately with ZERO additional native raises.
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_DOUBLE_PANIC
             session_os_exit(134)
         if session_is_contained(*ctx):
-            // Contained panic (RUN-011): poison immediately with ZERO native raises.
             (*ctx).poisoned = 1
             (*ctx).failure_kind = SESSION_FAIL_CONTAINED_PANIC
             session_os_exit(134)
@@ -558,12 +488,6 @@ fn session_jit_delete_exn(ctx_addr: i64, exn_addr: i64):
             let ctx = ctx_addr as *mut SessionExecContext
             if (*ctx).native_eh_depth > 0: (*ctx).native_eh_depth = (*ctx).native_eh_depth - 1
             (*ctx).unwind_active = 0
-
-// ── Cross-unit native EH proof probe (GATE-A-4 foundation) ──────
-// Compiles TWO separate LLVM modules at `opt_level` (-O1 or -O2), materializes
-// them under two separate ORC ResourceTrackers in bare JITDylibs, invokes
-// inner from outer, raises through session_jit_raise_panic, observes ordered
-// inner-cleanup -> outer-catch execution, and reclaims both trackers cleanly.
 
 type OrcEhProbeResult {
     ok: bool,
@@ -602,13 +526,6 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     session = orc_session_register_approved_symbol(session, "_Unwind_Resume", resume_addr)
 
     if target_spec_resolved_name().starts_with("windows_"):
-        // Live Windows table-based SEH proof (D285 §4.2, §5.2 & #3984):
-        //   inner: invokes host raise_fn(ctx) -> RaiseException(WITH_WIN_SEH_CODE, 1, 3, args),
-        //          runs cleanuppad (*trace = *trace * 10 + 1), cleanupret to caller.
-        //   outer: invokes inner, catches via catchswitch -> catchpad -> catchret,
-        //          runs *trace = *trace * 10 + 2 and resets session unwind state.
-        // Linked via embedded lld-link into an entryless PE32+ DLL against pinned SDK
-        // kernel32.lib (__C_specific_handler), audited via orc_audit_pe_bytes + RtlLookupFunctionEntry.
         let wctx = wl_context_create()
         let wm = wl_module_create("d285_win_seh_probe", wctx)
         let wtm = wl_init_jit_target_machine(wm, opt_level)
@@ -712,7 +629,6 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         out.detail = "ok"
         return out
 
-    // Module 1 (inner): invokes __with_session_raise(ctx), writes trace = trace * 10 + 1 in cleanup landingpad, resumes.
     let ctx1 = wl_context_create()
     let m1 = wl_module_create("d285_eh_inner", ctx1)
     let tm1 = wl_init_jit_target_machine(m1, opt_level)
@@ -760,7 +676,6 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         out.detail = "inner emit: " ++ em1.1
         return out
 
-    // Module 2 (outer): invokes __with_d285_inner(ctx, trace_p), catches exception, writes trace = trace * 10 + 2, deletes exn, returns.
     let ctx2 = wl_context_create()
     let m2 = wl_module_create("d285_eh_outer", ctx2)
     let tm2 = wl_init_jit_target_machine(m2, opt_level)
@@ -814,7 +729,6 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
         out.detail = "outer emit: " ++ em2.1
         return out
 
-    // Materialize both objects under distinct ResourceTrackers in one candidate
     let begun = orc_candidate_begin(session, wl_mem_buf_size(em1.0) + wl_mem_buf_size(em2.0))
     session = begun.0
     var cand0 = begun.1
@@ -890,7 +804,6 @@ fn session_eh_cross_unit_probe(opt_level: i32) -> OrcEhProbeResult:
     out.detail = "ok"
     out
 
-// ── A4-02: Candidate abort leaves zero resident units/bytes and unchanged revision ──
 fn session_eh_candidate_abort_probe() -> (bool, str):
     let created = orc_session_create(1, ORC_DEFAULT_JIT_BYTES_LIMIT)
     var session = created.0
@@ -941,15 +854,11 @@ fn session_eh_candidate_abort_probe() -> (bool, str):
     if resident_after != 0 or m_after.live_units != 0: return (false, f"leaked resident state after abort: bytes={resident_after} live={m_after.live_units}")
     (true, "ok")
 
-// ── A4-06 (ASY-005): Suspending cleanup ends native EH while unwind_active == 1 ──
 fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64):
-    // Phase 1: end native EH before parking to cancel/join child tasks.
     session_suspending_end_native_eh(ctx_addr, exn_addr)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         let trace_ptr = trace_addr as *mut i64
-        // Verify ASY-005 invariants while suspended: native_eh_depth == 0,
-        // unwind_active == 1, interrupts masked, panic classifies as double-panic.
         if (*ctx).native_eh_depth == 0 and (*ctx).unwind_active == 1:
             let prev_ep = (*ctx).interrupt_requested_epoch
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
@@ -958,7 +867,6 @@ fn session_jit_suspending_join_cb(ctx_addr: i64, exn_addr: i64, trace_addr: i64)
             (*ctx).interrupt_requested_epoch = prev_ep
             if int_masked and dp_class:
                 *trace_ptr = (*trace_ptr) * 10 + 5
-    // Phase 2: after child join completes, re-enter native EH for outer frames.
     session_suspending_reenter_native_eh(ctx_addr)
 
 fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
@@ -978,10 +886,7 @@ fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
     session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_cb as u64)
     session = orc_session_register_approved_symbol(session, "_Unwind_Resume", g_unwind_resume_addr)
 
-    // Module with inner (catches to end native EH, parks/joins, re-enters native EH) and outer (catches resumed unwind)
     if target_spec_resolved_name().starts_with("windows_"):
-        // On Windows, verify ASY-005 state transitions directly (native SEH
-        // end/reenter invariants checked identically across platforms).
         var wctx = session_exec_context_new(2, 1, 1)
         wctx.unwind_active = 1
         wctx.native_eh_depth = 1
@@ -1089,9 +994,7 @@ fn session_eh_suspending_cleanup_probe(opt_level: i32) -> (bool, str):
     if exec_ctx.unwind_active != 0 or exec_ctx.native_eh_depth != 0: return (false, "session state not clean after ASY-005 catch")
     (true, "ok")
 
-// ── A4-12: Pin-counted retirement and ResourceLimit(jit-bytes) enforcement ──
 fn session_eh_pin_and_budget_probe() -> (bool, str):
-    // 32 KiB limit: fits one 16 KiB page-rounded unit, rejects a second over-budget candidate.
     let created = orc_session_create(1, 32768)
     var session = created.0
     if created.1.len() > 0: return (false, "create: " ++ created.1)
@@ -1122,7 +1025,6 @@ fn session_eh_pin_and_budget_probe() -> (bool, str):
     let uid = added.2
     let pub_r = orc_candidate_publish(session, cand1)
     session = pub_r.0
-    // Pin then retire: must NOT reclaim while pinned
     session = orc_unit_pin(session, uid, "active-frame")
     session = orc_unit_retire(session, uid)
     let rec1 = orc_reclaim_quiescent(session)
@@ -1130,13 +1032,11 @@ fn session_eh_pin_and_budget_probe() -> (bool, str):
     if rec1.1 != 0:
         orc_session_dispose(session)
         return (false, "reclaimed a pinned unit!")
-    // Over-budget candidate must fail loudly with ResourceLimit(jit-bytes)
     let over = orc_candidate_begin(session, 65536)
     session = over.0
     if not over.2.contains("ResourceLimit(jit-bytes)"):
         orc_session_dispose(session)
         return (false, "expected ResourceLimit(jit-bytes), got: " ++ over.2)
-    // Unpin: now must reclaim cleanly
     session = orc_unit_unpin(session, uid, "active-frame")
     let rec2 = orc_reclaim_quiescent(session)
     session = rec2.0
@@ -1145,7 +1045,6 @@ fn session_eh_pin_and_budget_probe() -> (bool, str):
         return (false, f"failed to reclaim after unpin: reclaimed={rec2.1} err={derr}")
     (true, "ok")
 
-// ── A4-07 / A4-09: Live terminal-poison subprocess entries ──────
 fn session_subproc_poison_test(mode: &str) -> bool:
     var ctx = session_exec_context_new(9, 1, 1)
     if mode == "double-panic":
@@ -1168,7 +1067,6 @@ fn session_subproc_poison_test(mode: &str) -> bool:
         return false
     false
 
-// ── Tier C mechanical containment wrapper (D285 §6.4, #3987) ────
 fn session_tier_c_call_contained(ctx_addr: i64, fn_addr: u64) -> i32:
     session_containment_enter(ctx_addr)
     session_record_event(ctx_addr, TT_EV_CONTAIN_ENTER, 1)
@@ -1181,7 +1079,6 @@ fn session_tier_c_call_contained(ctx_addr: i64, fn_addr: u64) -> i32:
     session_record_event(ctx_addr, TT_EV_CONTAIN_EXIT, rc)
     rc
 
-// ── Real compiled With cells in ORC JIT (D285 §7.2, #3983, #3985, #3988) ──
 var g_orc_cell_trace: i64 = 0
 var g_orc_cell_trace_observer: i64 = 0
 var g_orc_cell_poll_ticks: i32 = 0
@@ -1199,8 +1096,6 @@ fn session_panic_text(msg: &str, file: &str, line: i32) -> str:
 fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
-        // Record the fault before defers pop the helper stack or run
-        // another statement. The cell reports its own source coordinates.
         let interactive = (*ctx).interactive
         if interactive:
             session_select_debug_stack()
@@ -1211,9 +1106,6 @@ fn session_store_panic(ctx_addr: i64, msg: &str, file: &str, line: i32):
         (*ctx).panic_payload = if interactive and file.starts_with("/tree/cell/"): session_panic_text(msg, "", 0) else: session_panic_text(msg, file, line)
     session_record_event(ctx_addr, TT_EV_PANIC_ENTER, line)
 
-// Like a native executable, a standalone guest terminates on an uncaught
-// panic on an OS thread. Never raise into a different thread's root or
-// mutate its exception state. Fibers have their own join protocol.
 var g_guest_fault_fd: i32 = -1
 var g_guest_main_thread: i64 = 0
 
@@ -1232,8 +1124,6 @@ fn session_orc_panic_ref_cb(msg: &str, file: &str, line: i32):
     session_store_panic(ctx_addr, msg, file, line)
     session_raise_claimed_panic(ctx_addr)
 
-// The runtime owns the byte ranges until this hook runs. A join transfers
-// the buffer with a one-byte failure kind and eight-byte big-endian ID.
 let SESSION_FIBER_HEADER = 9
 
 unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, file_size: i64, line: i32, joined: i32):
@@ -1241,8 +1131,6 @@ unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, f
         session_guest_thread_panic(with_str_from_bytes(msg, size), with_str_from_bytes(file, file_size), line)
     let ctx_addr = g_active_session_ctx
     if joined != 0:
-        // A child has already finished unwinding. Recover its typed
-        // outcome before releasing the buffer detached by the join.
         if size < SESSION_FIBER_HEADER or msg == null: session_os_exit(134)
         let kind = (*msg) as i32
         var id: i64 = 0
@@ -1261,8 +1149,6 @@ unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, f
 
 extern fn with_fiber_panic_capture(msg: *const u8, size: i32)
 
-// Called from the *child* root only after the native catch has completed.
-// No native exception is live when the scheduler switches back to the parent.
 fn session_fiber_caught(exn_addr: i64):
     let ctx_addr = g_active_session_ctx
     if ctx_addr == 0 or with_fiber_in_fiber() == 0: session_os_exit(134)
@@ -1271,10 +1157,6 @@ fn session_fiber_caught(exn_addr: i64):
         let ctx = ctx_addr as *mut SessionExecContext
         (*ctx).unwind_active = 0
         (*ctx).native_eh_depth = 0
-        // The runtime copies these bytes into the completed fiber. Keep
-        // scratch storage on the execution context because the switch
-        // never returns here to drop a local buffer. Interrupts have no
-        // diagnostic. Their epoch must not fire a second time on a parent.
         let kind = (*ctx).failure_kind
         if kind == SESSION_FAIL_INTERRUPT: (*ctx).interrupt_requested_epoch = 0
         let size = if kind == SESSION_FAIL_INTERRUPT: 0 else: (*ctx).panic_payload.len()
@@ -1287,9 +1169,6 @@ fn session_fiber_caught(exn_addr: i64):
         with_fiber_panic_capture((*ctx).fiber_outcome.as_ptr(), (size + SESSION_FIBER_HEADER) as i32)
     session_os_exit(134)
 
-// A switched FFI stack has its own native unwind chain. Finish that
-// exception before returning through the switch, then propagate the same
-// logical failure on the caller's stack before reading the result slot.
 fn session_ffi_caught(exn: i64):
     if g_active_session_ctx == 0: session_os_exit(134)
     if exn != 0: session_delete_itanium_exn(exn)
@@ -1306,18 +1185,10 @@ fn session_ffi_return():
         (*ctx).ffi_pending = false
     session_raise_claimed_panic(g_active_session_ctx)
 
-// One kernel owns the execution thread. The transport thread is outside
-// guest accounting. Charges follow the allocation across cell boundaries.
-// Allocation callbacks run inside the allocator lock: never format a
-// diagnostic, allocate, or initiate unwinding in this callback.
 let SESSION_ALLOC_COMPILER: i64 = 1
 let SESSION_ALLOC_RUNTIME: i64 = 2
 let SESSION_ALLOC_HEAP: i64 = 3
 let SESSION_TASK_LIMIT: i64 = 4
-// Account zero is unmetered. The four header bits in rt_core hold
-// three origins per meter. ENG-003 needs one in production. Tests also
-// interleave engines, and their allocations may outlive their engine.
-// A tag cannot be reused until the last original owner has freed it.
 let SESSION_DEFAULT_COMPILER_BYTES: i64 = 2147483648
 let SESSION_DEFAULT_RUNTIME_BYTES: i64 = 2147483648
 let SESSION_DEFAULT_HEAP_BYTES: i64 = 1073741824
@@ -1354,8 +1225,6 @@ fn session_check_task_limit():
         session_orc_panic_ref_cb("session task limit", "", 0)
 
 fn session_adjust_allocation(delta: i64, original: i64, origin: i64) -> i64:
-    // rt_alloc_failure_fd runs under the allocator lock, possibly on
-    // a reader thread. Take ownership before teardown can close the fd.
     if origin == -1: return g_session_saved_stderr.swap(0)
     if original == 0 and (g_session_current_meter == 0 or rt_thread_id() != g_session_meter_thread): return 0
     let owner = if original == 0: g_session_current_meter else: (original + 2) / 3
@@ -1367,7 +1236,6 @@ fn session_adjust_allocation(delta: i64, original: i64, origin: i64) -> i64:
             session_budget_denied(account, g_session_compiler_size[owner], delta, g_session_compiler_limit[owner])
         g_session_compiler_size[owner] += delta
         return tag
-    // Guest data counts against the enclosing runtime budget as well.
     if delta > 0 and g_session_denied == 0 and g_session_meter_execution:
         if account == SESSION_ALLOC_HEAP and delta > g_session_heap_limit[owner] - g_session_heap_size[owner]:
             session_budget_denied(account, g_session_heap_size[owner], delta, g_session_heap_limit[owner])
@@ -1451,9 +1319,6 @@ fn session_invoke_root(root_addr: u64) -> i32:
         if hook != 0: set_hook(prev_hook)
         if cookie != 0: set_cookie(prev_cookie)
         let ctx = g_active_session_ctx as *mut SessionExecContext
-        // A rejected bundle travels through the normal cleanup path,
-        // including the fiber join diagnostic. The adapter reports it
-        // once as DisplayError. Leave all preceding guest stderr intact.
         let rejected = g_session_presentation != 0 and (*(g_session_presentation as *const SessionPresentation)).rejected
         if caught != 0 and not rejected and (*ctx).panic_payload.len() > 0:
             with_eprint((*ctx).panic_payload)
@@ -1461,15 +1326,10 @@ fn session_invoke_root(root_addr: u64) -> i32:
         (*ctx).fiber_outcome = []
         return caught
 
-// Compiler-emitted loop checkpoint debug hook & async interrupt bridge (RUN-005, RUN-006, DBG-004, DBG-005)
 var g_sess_dbg_poll_fn: i64 = 0
 var g_sess_dbg_poll_ctx: i64 = 0
 var g_session_pending_interrupt: Atomic[i32]
 
-// RUN-010 counts the intervals in guest code, including subsequent
-// expressions in this request. The executor is the sole clock writer.
-// Publishing an adjusted start allows Control to check one atomic value,
-// even while the executor is inside an outstanding native call.
 var g_session_execution_ms: i64 = 0
 var g_session_elapsed_ns: i64 = 0
 var g_session_running_since: Atomic[i64]
@@ -1499,8 +1359,6 @@ fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
     g_sess_dbg_poll_ctx = ctx
 
 fn session_request_active_interrupt():
-    // The Control thread has no borrow of the executor's current
-    // context. Its epoch and event log belong to the executor.
     g_session_pending_interrupt.store(1, .Release)
 
 fn session_clear_pending_interrupt():
@@ -1515,9 +1373,6 @@ fn session_is_interrupt_pending() -> bool:
             return (*ctx).interrupt_requested_epoch == (*ctx).epoch and (*ctx).epoch > 0
     false
 
-// Live call-stack tracker for in-function statement checkpoints & stepIn/next/stepOut (DBG-004..006)
-// A frame image is owned by the debugger for a single synchronous transfer.
-// Generated functions read it only on the way to their recorded instruction.
 type SessionCallResult {
     depth: i32,
     dispatch: i32,
@@ -1541,9 +1396,6 @@ type SessionResumeStack {
 
 var g_sess_resume_frame: i64 = 0
 
-// A positive kind reads a local of the function whose entry just ran.
-// Negative kinds read the *next* frame's parameters before entering it.
-// Use depth as well as dispatch so recursion cannot alias two activations.
 fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
     if g_sess_resume_frame == 0: return 0
     unsafe:
@@ -1551,8 +1403,6 @@ fn session_rt_resume_value(dispatch: i32, name: &str, kind: i32) -> i64:
         let depth = if kind < 0: g_sess_dbg_depth else: g_sess_dbg_depth - 1
         if depth < 0 or depth >= (*stack).frames.len(): return 0
         let frame = &raw mut (*stack).frames[depth]
-        // The caller already evaluated these operands. On a new
-        // branch they remain available at subsequent inner stops.
         if kind == -11 or kind == -12:
             if (*frame).entered or dispatch < 0 or dispatch >= (*frame).operands.len(): return 0
             if kind == -11: return 1
@@ -1596,10 +1446,6 @@ var g_sess_dbg_locals = List[SessionDebugLocal].with_capacity(0)
 var g_sess_dbg_collecting = false
 var g_sess_dbg_task: i32 = 0
 
-// A scheduler handoff is not a function call. Each task owns the sites,
-// inspected locals and continuation operands on its stack. The current
-// stack stays in the hooks' working lists. Park others by generation-
-// checked task id, including tasks suspended across submissions.
 type SessionParkedDebug {
     task: i32,
     sites: List[SessionFrameSite],
@@ -1644,10 +1490,6 @@ fn session_clear_debug_frames():
     g_sess_dbg_results = []
     g_sess_dbg_locals = []
 
-// The generated hooks enumerate the live bindings before each statement.
-// Replace the entire current scope, including an empty one. Parent frames
-// stay intact until the corresponding return. Clone text while it is
-// valid and charge its actual bytes when it enters the recording.
 fn session_rt_dbg_clear_scope():
     while g_sess_dbg_locals.len() > 0:
         if g_sess_dbg_locals[g_sess_dbg_locals.len() - 1].depth < g_sess_dbg_depth: break
@@ -1665,8 +1507,6 @@ fn session_rt_dbg_local(name: &str, kind: i32, number: i64, text: &str):
     })
 
 fn session_rt_dbg_local_i64_cb(name: &str, kind: i32, val: i64):
-    // An empty name belongs to the dispatch trampoline. Its result
-    // is an operand on the caller's stack, never an inspectable local.
     if name.len() == 0:
         if g_sess_dbg_poll_fn != 0:
             session_select_debug_stack()
@@ -1679,7 +1519,6 @@ fn session_rt_dbg_local_str_cb(name: &str, kind: i32, val: &str):
 
 fn session_rt_dbg_enter_cb(key: i32, line: i32):
     session_select_debug_stack()
-    // The call site also supplies SES-006 when no debugger is attached.
     var fn_id = key
     var unit: i64 = 0
     if key < 0:
@@ -1730,9 +1569,6 @@ fn session_rt_dbg_line_cb(line: i32):
     if g_session_pending_interrupt.load(.Acquire) != 0:
         session_orc_checkpoint_poll_cb()
 
-// Session task handles carry the scheduler's generation as well as its
-// slot. Retain only live handles, including tasks started before attach.
-// A scheduler slot reused by a new task must never alias an older stop.
 fn session_spawn_task(entry: *const u8, arg: *mut u8, result: *mut u8, size: i32, stack: i32) -> i32:
     let id = with_fiber_spawn(entry, arg, result, size, stack)
     if id <= 0 or g_active_session_ctx == 0: return id
@@ -1746,8 +1582,6 @@ fn session_spawn_task(entry: *const u8, arg: *mut u8, result: *mut u8, size: i32
         (*ctx).task_ids.push(id)
     id
 
-// Zero denotes execution on the root stack. A fiber started by a
-// foreign adapter may have no session handle. Keep that distinction.
 fn session_current_task() -> i32:
     if with_fiber_in_fiber() == 0: return 0
     if g_active_session_ctx == 0: return -1
@@ -1792,7 +1626,6 @@ fn session_orc_suspending_end_cb(exn_addr: i64):
 fn session_orc_suspending_reenter_cb():
     session_suspending_reenter_native_eh(g_active_session_ctx)
 
-// D285 A4-10: contracted Tier C status-returning engine (returns -42 on fail != 0)
 fn session_orc_tier_c_engine_cb(fail: i32) -> i32:
     if g_active_session_ctx != 0:
         session_record_event(g_active_session_ctx, TT_EV_CLEANUP_ENTER, 10)
@@ -1803,7 +1636,6 @@ fn session_orc_tier_c_engine_cb(fail: i32) -> i32:
         session_record_event(g_active_session_ctx, TT_EV_CLEANUP_EXIT, 10)
     if fail != 0: -42 else: 0
 
-// D285 A4-12: non-contained C callback status handoff trampoline
 fn session_orc_c_trampoline_cb(cb_addr: i64) -> i32:
     if cb_addr == 0: return -1
     var rc: i32 = 0
@@ -1812,8 +1644,6 @@ fn session_orc_c_trampoline_cb(cb_addr: i64) -> i32:
         rc = cb()
     rc
 
-// D285 A4-05: parked-wait wakeup — simulates an interrupt waking a parked wait
-// so delivery occurs cleanly at the caller's next MIR-verified resume checkpoint.
 fn session_orc_parked_wait_cb():
     let ctx_addr = g_active_session_ctx
     if ctx_addr == 0: return
@@ -1822,18 +1652,15 @@ fn session_orc_parked_wait_cb():
         (*ctx).interrupt_requested_epoch = (*ctx).epoch
         session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, 1)
 
-// D285: pure-With rt_value_is_zero helper for guarded Drop checks in ORC cells
 fn session_orc_value_is_zero(ptr: *const u8, size: i64) -> bool:
     if ptr == null: return true
     for i in 0..size:
         if unsafe { *(ptr + i as u64) } != 0: return false
     true
 
-// The exported runtime predicate returns a C integer.
 fn session_orc_value_is_zero_cb(ptr: *const u8, size: i64) -> i32:
     session_orc_value_is_zero(ptr, size) as i32
 
-// Interactive stdin hook for Jupyter kernels (JUP-013, GATE-C-5)
 var g_sess_stdin_hook_fn: i64 = 0
 var g_sess_stdin_hook_ctx: i64 = 0
 
@@ -1862,8 +1689,6 @@ fn session_orc_read_line_bytes_stdin_out_cb(out_vec: *mut u8) -> i32:
         return status
     with_read_line_bytes_stdin_out(out_vec)
 
-// A kernel's standard input belongs to the transport. Only whole
-// programs may consume raw bytes from the inherited descriptor.
 fn session_orc_read_bytes(count: i32, out_vec: *mut u8) -> i32:
     if g_sess_stdin_hook_fn != 0: return -13
     with_read_bytes_stdin_out(count, out_vec)
@@ -1872,9 +1697,6 @@ fn session_orc_read_all_bytes(out_vec: *mut u8) -> i32:
     if g_sess_stdin_hook_fn != 0: return -13
     with_read_all_bytes_stdin_out(out_vec)
 
-// Seed-compatible cross-platform stdio capture (RUN-008, GATE-C-5)
-// Standard streams are arbitrary bytes. A presentation records both
-// stream positions, so a display never consumes a line of user output.
 type SessionDisplay {
     stdout_bytes: i64,
     stderr_bytes: i64,
@@ -2020,9 +1842,6 @@ fn session_rt_thread_join(handle: i64) -> i32:
         if prev <= 1: g_session_prior_os_threads.store(0, .Release)
     rc
 
-// The consumer drains stdout then stderr up to each pair of offsets.
-// Close a run at every stderr write so a subsequent stdout write cannot
-// overtake it. Consecutive writes on the same descriptor need one pair.
 fn session_stderr(text: &str, newline: bool):
     let bg = g_session_pipes != 0 and rt_thread_id() != g_session_pipe_exec_thread.load(.Acquire)
     if bg and session_pipe_write_str(true, text, newline):
@@ -2061,8 +1880,6 @@ fn session_rt_display(json: &str, valid: i32):
         session_orc_panic_ref_cb(json, "", 0)
         return
     if g_session_presentation == 0:
-        // Match rt_core.with's terminal display ABI even when the host
-        // compiler was linked with a runtime predating that entry point.
         with_print_str("\x1eWITH_DISPLAY_DATA:")
         with_println_str(json)
         return
@@ -2104,15 +1921,8 @@ fn session_rt_result(kind: i32, value: &str):
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
-// POSIX descriptor plus one. Zero means no capture, or ownership has
-// passed to the terminal allocator diagnostic.
 var g_session_saved_stderr: Atomic[i64]
 
-// A standalone Linux kernel owns the two descriptors from startup to
-// shutdown. The reader keeps both pipes flowing even during compilation,
-// a full native write, or a stop in the debugger. A scope change drains
-// both pipes under the same lock as the reader. Outside a scope bytes
-// belong to the kernel and must never acquire the next request's parent.
 type SessionStreams {
     out: List[u8], err: List[u8],
     remaining: i64, refused: i64,
@@ -2150,13 +1960,9 @@ fn session_lock_drain():
 
 fn session_pipe_read(fd: i32, mut streams: SessionStreams, stderr: bool, diagnostic: bool) -> i64:
     var data: [8192]u8 = [0; 8192]
-    // rt_read retries EINTR and preserves -errno, unlike libc read.
     let n = rt_read(fd, (&raw mut data) as *mut u8, 8192)
-    if n == -11: return 0 // Linux EAGAIN
+    if n == -11: return 0
     if n <= 0: return -1
-    // Drain even after overflow. The two descriptors share one allowance
-    // with the presentation callbacks. Compiler diagnostics have their
-    // own file limits and never consume a user's pending output budget.
     let size = if stderr: streams.err.len() else: streams.out.len()
     let room = if diagnostic: 16777217 - (size as i64) else if streams.refused > 0: 0 else: streams.remaining
     let keep = if n < room: n else: room
@@ -2170,10 +1976,6 @@ fn session_pipe_read(fd: i32, mut streams: SessionStreams, stderr: bool, diagnos
     n
 
 fn session_drain(mut pipes: SessionPipes):
-    // Bound each pass even when a native producer never yields. Alternate
-    // the two reads so a saturated stdout cannot starve stderr.
-    // When an unjoined OS thread from an earlier cell is still alive, raw
-    // fd 1/2 bytes have no provable parent and route to unparented late output.
     let scoped = pipes.out_path.len() != 0 and (not pipes.user or g_session_prior_os_threads.load(.Acquire) == 0)
     for _ in 0..128:
         let a = if scoped: session_pipe_read(pipes.out_fd, pipes.current, false, not pipes.user) else: session_pipe_read(pipes.out_fd, pipes.late, false, false)
@@ -2207,9 +2009,8 @@ fn session_install_pipe(fd: i32) -> i32:
         let create: extern "C" fn(*mut i32, i32) -> i32 = *(&pipe_addr as *const u64 as *const extern "C" fn(*mut i32, i32) -> i32)
         let redirect: extern "C" fn(i32, i32) -> i32 = *(&dup_addr as *const u64 as *const extern "C" fn(i32, i32) -> i32)
         var fds: [2]i32 = [-1, -1]
-        if create((&raw mut fds) as *mut i32, 0x80000) != 0: return -1 // Linux O_CLOEXEC
+        if create((&raw mut fds) as *mut i32, 0x80000) != 0: return -1
         defer: let _write = with_libc_close(fds[1])
-        // F_SETFL takes the portable std.libc O_NONBLOCK value.
         if with_libc_fcntl(fds[0], 4, 0x2000) < 0 or redirect(fds[1], fd) != fd:
             let _read = with_libc_close(fds[0])
             return -1
@@ -2229,7 +2030,6 @@ fn session_pipes_stop(mut pipes: SessionPipes) -> bool:
 
 fn session_pipes_start(mut pipes: SessionPipes) -> bool:
     if g_su_cap_active != 0 or g_session_pipes != 0 or not session_flush_pipes(): return false
-    // F_DUPFD_CLOEXEC keeps the original terminal out of spawned tools.
     g_su_cap_saved_out = with_libc_fcntl(1, 1030, 3) as i64
     let saved = with_libc_fcntl(2, 1030, 3)
     g_session_saved_stderr.store(saved as i64 + 1)
@@ -2297,8 +2097,6 @@ fn session_late_streams(mut pipes: SessionPipes) -> SessionStreams:
     session_drain(pipes)
     pipes.take_late()
 
-// Reserve each MIME bundle or expression atomically with its stream
-// offsets. A reader thread may drain native writes between callbacks.
 fn session_stream_position(reserve: i64 = 0) -> (i64, i64, bool):
     if g_session_pipes == 0: return (with_libc_lseek(1, 0, 1), with_libc_lseek(2, 0, 1), true)
     session_lock_drain()
@@ -2311,8 +2109,6 @@ fn session_stream_position(reserve: i64 = 0) -> (i64, i64, bool):
         if fits: (*p).current.remaining -= reserve
         else if (*p).current.refused == 0: (*p).current.refused = reserve
         return ((*p).current.out.len(), (*p).current.err.len(), fits)
-// The PE image and the host share the SDK's UCRT. Resolve its descriptors
-// explicitly, since a different CRT loaded by a dependency has its own table.
 fn session_ucrt_symbol(name: &str) -> u64:
     let mod_addr = wl_search_symbol("GetModuleHandleA")
     let proc_addr = wl_search_symbol("GetProcAddress")
@@ -2329,8 +2125,6 @@ fn session_ucrt_symbol(name: &str) -> u64:
         str_free_bytes(symbol)
         addr
 
-// _dup2 replaces the CRT descriptor and closes its previous OS handle.
-// Always publish the new handle to Win32, including during rollback.
 fn session_win_swap_fd(src: i32, dest: i32) -> bool:
     let dup_addr = session_ucrt_symbol("_dup2")
     let handle_addr = session_ucrt_symbol("_get_osfhandle")
@@ -2368,8 +2162,6 @@ fn session_win_redirect(path: &str, dest: i32) -> i32:
         let h = create(bytes, 0x40000000 as u32, 7 as u32, 0, 2 as u32, 0x80 as u32, 0)
         str_free_bytes(bytes)
         if h == 0 or h == -1: return -1
-        // _O_TEXT matches native printf's newline handling. Direct With
-        // writes still use the shared Win32 file handle byte for byte.
         let fd = adopt(h, 0x4001)
         if fd < 0:
             let _release = release(h)
@@ -2490,8 +2282,6 @@ fn session_orc_std_panic_cb(msg: &str, loc: &str):
 extern fn with_runtime_run()
 extern fn __udivti3(a: u128, b: u128) -> u128
 
-// Never change the compiler process's argv. It resolves its own SDK and
-// runtime from argv[0], and Windows takes argv from the OS command line.
 fn session_guest_arg_count() -> i32:
     if g_active_session_ctx == 0: return 0
     let ctx = g_active_session_ctx as *const SessionExecContext
@@ -2502,8 +2292,6 @@ fn session_guest_arg_at(idx: isize) -> str:
     let ctx = g_active_session_ctx as *const SessionExecContext
     unsafe { with_str_clone_ref((*ctx).guest_argv0) }
 
-// D190. MIR has already run main's error defers. Return to the host
-// through the session root with an exit outcome and the guest diagnostic.
 fn session_guest_main_error(msg: str):
     let ctx_addr = g_active_session_ctx
     session_claim_panic(ctx_addr)
@@ -2520,9 +2308,6 @@ fn session_guest_arg_bytes_out(idx: isize, out: *mut u8) -> i32:
         unsafe { with_vec_append_bytes(out, (*ctx).guest_argv0) }
     present as i32
 
-// Keep a direct reference to each implementation. Symbols reached only by
-// JIT code can be dead-stripped or absent from the process export table.
-// The PE thunks and the bare JITDylib consume the same address list.
 type SessionRuntimeBinding {
     name: str,
     addr: i64,
@@ -2969,8 +2754,6 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_exec_argv", addr: import_with_exec_argv as i64, ret: i, params: [p] },
         SessionRuntimeBinding { name: "with_exec_argv_capture", addr: import_with_exec_argv_capture as i64, ret: i, params: [p, p, p, i] },
     ]
-    // Seed-bound until the pinned runtime includes the network extensions.
-    // An older runtime must leave this relocation unresolved, never bind null.
     let loopback = wl_search_symbol("with_net_tcp_listen_loopback")
     if loopback != 0:
         bindings.push(SessionRuntimeBinding { name: "with_net_tcp_listen_loopback", addr: loopback as i64, ret: i, params: [i, i] })
@@ -2990,8 +2773,6 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
         session = orc_session_register_approved_symbol(session, binding.name, binding.addr as u64)
     let drain: extern "C" fn() -> Unit = with_runtime_run
     session = orc_session_register_approved_symbol(session, "with_runtime_run", drain as u64)
-    // The compiler-rt archive marks its division helper hidden on ELF.
-    // Take the actual SDK address, independent of dynamic symbol visibility.
     let div128: extern "C" fn(u128, u128) -> u128 = __udivti3
     session = orc_session_register_approved_symbol(session, "__udivti3", div128 as u64)
     session_resolve_unwind_syms()
@@ -3042,8 +2823,6 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_session_personality_v0", pers_cb as u64)
     if g_unwind_resume_addr != 0:
         session = orc_session_register_approved_symbol(session, "_Unwind_Resume", g_unwind_resume_addr)
-    // Register core rt symbols by direct function address so Linux ELF (where
-    // dlsym(RTLD_DEFAULT) only sees .dynsym) resolves them identically to Mach-O.
     let f_alloc: extern "C" fn(i64) -> *mut u8 = with_alloc
     let f_free: extern "C" fn(*mut c_void) -> Unit = with_free
     let f_vec_new: extern "C" fn(*mut u8, i64) -> Unit = with_vec_new_out
@@ -3184,8 +2963,6 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
     session = orc_session_register_approved_symbol(session, "with_hashmap_len", f_hm_len as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_i64", f_dbg_loc as u64)
     session = orc_session_register_approved_symbol(session, "__with_sess_dbg_local_str", f_dbg_locs as u64)
-    // These names can also be emitted implicitly by the compiler. No
-    // library selected for a source declaration may replace them.
     let required = [
         "memcpy", "memmove", "memset", "memcmp", "bzero",
         "_setjmp", "_longjmp", "__isPlatformVersionAtLeast", "_availability_version_check",
@@ -3220,9 +2997,6 @@ fn session_register_approved_rt_symbols(mut session: OrcSession) -> OrcSession:
             session = orc_session_register_approved_symbol(session, s, addr)
     session
 
-// A cell has a void entry. A standalone program instead uses the compiler's
-// argc/argv wrapper and returns its exit status independently of a caught
-// exception. The worker keeps both addresses live until the session closes.
 fn session_emit_root_invoke(ctx: i64, m: i64, b: i64, cell_entry: &str, ok: i64, unwind: i64, argv_addr: i64, status_addr: i64):
     if argv_addr == 0:
         let ty = wl_function_type(wl_void_type(ctx), 0, 0, 0)
@@ -3312,8 +3086,6 @@ fn session_win_emit_thunk(ctx: i64, m: i64, tbl: i64, tbl_ty: i64, idx: i32, nam
         wl_build_ret(b, call_val)
     wl_builder_dispose(b)
 
-// D285 §4.2 step 3: Windows entryless-PE typed local thunks + non-executable
-// import table populated from the checked link plan + SEH __C_specific_handler root.
 fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, argv_addr: i64 = 0, status_addr: i64 = 0) -> (i64, str):
     let ctx = wl_context_create()
     let m = wl_module_create("d285_win_cell_root", ctx)
@@ -3328,7 +3100,6 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, 
     let tbl = wl_add_global(m, tbl_ty, "__with_orc_imp_table")
     wl_set_initializer(tbl, wl_const_null(tbl_ty))
 
-    // Exported import-table setter: __with_orc_set_import(idx: i32, addr: i64)
     var set_p: [2]i64 = [i32_ty, i64_ty]
     let set_ty = wl_function_type(void_ty, (&raw mut set_p) as i64, 2, 0)
     let set_fn = wl_add_function(m, "__with_orc_set_import", set_ty)
@@ -3341,7 +3112,6 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, 
     wl_build_ret_void(sb)
     wl_builder_dispose(sb)
 
-    // Typed local thunks matching the exact approved link plan (indices 0..23)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 0, "with_panic_ref", void_ty, [i64_ty, i64_ty, i64_ty, i64_ty, i32_ty], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 1, "with_session_checkpoint_poll", void_ty, [], true)
     session_win_emit_thunk(ctx, m, tbl, tbl_ty, 2, "with_session_suspending_end_eh", void_ty, [i64_ty], true)
@@ -3438,7 +3208,6 @@ fn session_build_win_cell_root_and_thunks_obj(opt_level: i32, cell_entry: &str, 
         session_win_emit_thunk(ctx, m, tbl, tbl_ty, next, binding.name, binding.ret, binding.params, binding.ret == void_ty)
         next += 1
 
-    // SEH cell root: __with_orc_cell_root(ctx: i64) -> i32
     let pers_ty = wl_function_type(i32_ty, 0, 0, 1)
     let pers = wl_add_function(m, "__C_specific_handler", pers_ty)
     var root_p: [1]i64 = [i64_ty]
@@ -3656,7 +3425,6 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
         let reject = session_check_fresh_cell(m, target, compiler_abi_sha(), name ++ ".o", ["identity"], "main", mf_text, object_sha, interface_sha, fingerprint)
         if not reject.contains("identity"): return (session, -1, "unproved dispatch was not rejected")
 
-    // Windows entryless-PE path (§4.2 step 3): link cell + typed local thunks + SEH root
     if session.provider == "win-pe":
         let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, main_sym)
         if wroot_em.1.len() > 0 or wroot_em.0 == 0:
@@ -3760,8 +3528,6 @@ fn session_compile_and_run_cell(mut session: OrcSession, self_exe: &str, work_di
     session_record_event(ctx_addr, TT_EV_RETIRE, rec.1)
     (session, caught, "")
 
-// Real compiled With cell proofs for A4-03..A4-12 at opt_level (-O1 / -O2)
-// on macOS/Linux (JITLink) and Windows (entryless PE with typed local thunks).
 fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, str):
     let issue = session_unwind_capability()
     if issue.len() > 0: return (false, issue)
@@ -3777,7 +3543,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
     let ctx_addr = (&raw mut exec_ctx) as i64
     let cookie = exec_ctx.root_cookie
 
-    // 1. Real A4-03: impl Drop + two defers + xs[99] bounds panic -> trace 213, then next cell -> 2139
     let src_a4_03 = "extern fn __with_cell_trace(d: i64)\ntype Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\nfn boom():\n    let g = Guard { id: 3 }\n    defer: unsafe { __with_cell_trace(1) }\n    defer: unsafe { __with_cell_trace(2) }\n    let xs = [10, 20]\n    let v = xs[99]\n    unsafe { __with_cell_trace(v) }\nfn main():\n    boom()\n"
     let src_next = "extern fn __with_cell_trace(d: i64)\nfn main():\n    unsafe { __with_cell_trace(9) }\n"
     g_orc_cell_trace = 0
@@ -3796,7 +3561,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-03 (-O{opt_level}) trace/next-cell mismatch: trace={g_orc_cell_trace} (want 2139) caught={r1_next.1} err={r1_next.2}")
 
-    // 2. Real A4-04a: normal-exit BadGuard.drop() panics; must NOT repeat BadGuard, must run GoodGuard -> trace 213
     let src_a4_04a = "extern fn __with_cell_trace(d: i64)\ntype GoodGuard { id: i64 }\nimpl Drop for GoodGuard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\ntype BadGuard { id: i64 }\nimpl Drop for BadGuard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\n        let xs = [1, 2]\n        let v = xs[99]\n        unsafe { __with_cell_trace(v) }\nfn run_exit():\n    let g = GoodGuard { id: 3 }\n    defer: unsafe { __with_cell_trace(2) }\n    let b = BadGuard { id: 1 }\nfn main():\n    run_exit()\n"
     g_orc_cell_trace = 0
     let r2 = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_04a", src_a4_04a, opt_level, ctx_addr, cookie)
@@ -3806,7 +3570,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-04a (-O{opt_level}) normal-exit Drop panic mismatch: trace={g_orc_cell_trace} (want 213) caught={r2.1} err={r2.2}")
 
-    // 3. Real A4-04b: ownership edges (conditional move D72/D82, replacement drop, later-arg failure) -> trace 56874
     let src_a4_04b = "extern fn __with_cell_trace(d: i64)\ntype Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\nfn consume_g(g: Guard):\n    let _ = g.id\nfn panic_arg() -> i64:\n    let xs = [1, 2]\n    xs[99]\nfn take_two(g: Guard, x: i64):\n    unsafe { __with_cell_trace(x) }\n    let _ = g.id\nfn run_edges():\n    let g1 = Guard { id: 4 }\n    let g2 = Guard { id: 5 }\n    consume_g(g2)\n    var r = Guard { id: 6 }\n    r = Guard { id: 7 }\n    take_two(Guard { id: 8 }, panic_arg())\n    let _ = g1.id\n    let _ = r.id\nfn main():\n    run_edges()\n"
     g_orc_cell_trace = 0
     let r2b = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_04b", src_a4_04b, opt_level, ctx_addr, cookie)
@@ -3816,7 +3579,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-04b (-O{opt_level}) ownership edges mismatch: trace={g_orc_cell_trace} (want 56874) caught={r2b.1} err={r2b.2}")
 
-    // 4. Real A4-05a: tight while loop interrupted at MIR-emitted loop checkpoint -> Guard.drop(7) + TT-030
     let src_a4_05 = "extern fn __with_cell_trace(d: i64)\ntype LoopGuard { id: i64 }\nimpl Drop for LoopGuard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\nfn spin():\n    let g = LoopGuard { id: 7 }\n    var i: i64 = 0\n    while i < 1000000:\n        i = i + 1\n    unsafe { __with_cell_trace(8) }\nfn main():\n    spin()\n"
     g_orc_cell_trace = 0
     g_orc_cell_poll_ticks = 0
@@ -3829,7 +3591,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-05a (-O{opt_level}) loop interrupt mismatch: trace={g_orc_cell_trace} (want 7) caught={r3.1} events={exec_ctx.tt_event_count} err={r3.2}")
 
-    // 5. Real A4-05b: stale post-completion interrupt does not fire in next cell (new epoch)
     exec_ctx.epoch = exec_ctx.epoch + 1
     exec_ctx.interrupt_requested_epoch = exec_ctx.epoch - 1
     g_orc_cell_trace = 0
@@ -3840,9 +3601,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-05b (-O{opt_level}) stale interrupt fired: trace={g_orc_cell_trace} (want 9) caught={r3b.1} err={r3b.2}")
 
-    // 6. Real A4-10: Tier C status-returning engine with two immediately armed lexical defers
-    //    releasing native handles (2, 1) before status translation into recoverable With panic,
-    //    followed by healthy next cell (9) -> trace 219.
     let src_a4_10 = "extern fn __with_cell_trace(d: i64)\nextern fn __with_tier_c_engine_run(fail: i32) -> i32\nfn run_engine() -> i32:\n    defer: unsafe { __with_cell_trace(1) }\n    defer: unsafe { __with_cell_trace(2) }\n    unsafe { __with_tier_c_engine_run(1) }\nfn main():\n    let rc = run_engine()\n    if rc < 0:\n        let xs = [1]\n        let _ = xs[99]\n"
     g_orc_cell_trace = 0
     let r4 = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_10", src_a4_10, opt_level, ctx_addr, cookie)
@@ -3867,7 +3625,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         return (false, f"A4-08 (-O{opt_level}): mixed producer trace={g_orc_cell_trace} caught={mixed.1} {mixed.2}")
     print(f"PASS A4-08 (-O{opt_level}): checked object, interface and dependency identities, cleanup and nounwind returned 42, generic unproved")
 
-    // 7. Real A4-12 + A4-08 mixed bundle: pure leaf nounwind fn + non-contained C callback status handoff
     let src_a4_12 = "extern fn __with_cell_trace(d: i64)\nextern fn __with_c_trampoline(cb: i64) -> i32\nfn leaf_add(a: i64, b: i64) -> i64:\n    a + b\nfn cb_status() -> i32:\n    77\nfn main():\n    let s = leaf_add(3, 4)\n    let cb: extern \"C\" fn() -> i32 = cb_status\n    let rc = unsafe { __with_c_trampoline(cb as i64) }\n    if s == 7 and rc == 77:\n        unsafe { __with_cell_trace(5) }\n"
     g_orc_cell_trace = 0
     let r5 = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_12", src_a4_12, opt_level, ctx_addr, cookie)
@@ -3879,8 +3636,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-12/A4-08 (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 5) mixed_nounwind={has_mixed_nounwind} caught={r5.1} err={r5.2}")
 
-    // 8. Real A4-04c: indirect sret failure (callee drops local Guard(3); caller unwritten sret never drops)
-    //    + partial aggregate init (first Guard(4) drops; Pair.drop(9) never runs on uninit aggregate).
     let src_a4_04c_sret = "extern fn __with_cell_trace(d: i64)\ntype Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\ntype BigSret { g1: Guard, g2: Guard, a: i64, b: i64, c: i64, d: i64 }\nfn make_big() -> BigSret:\n    let x = Guard { id: 3 }\n    let xs = [1, 2]\n    let _ = xs[99]\n    BigSret { g1: x, g2: Guard { id: 9 }, a: 1, b: 2, c: 3, d: 4 }\nfn caller():\n    let _b = make_big()\nfn main():\n    caller()\n"
     g_orc_cell_trace = 0
     let r6a = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_04c_sret", src_a4_04c_sret, opt_level, ctx_addr, cookie)
@@ -3899,8 +3654,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-04c partial-init (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 4) caught={r6b.1} err={r6b.2}")
 
-    // 9. Real A4-05c: mid-span-copy loop interrupt (regex_match_spans_at two immediately armed lexical defers -> 21)
-    //    + parked-wait wakeup delivering interrupt at resume checkpoint (WaitGuard(6) -> 6).
     let src_a4_05c_span = "extern fn __with_cell_trace(d: i64)\nfn copy_spans():\n    if true:\n        defer: unsafe { __with_cell_trace(1) }\n        defer: unsafe { __with_cell_trace(2) }\n        var spans: List[i64] = []\n        var i: i64 = 0\n        while i < 100000:\n            spans.push(i)\n            i = i + 1\n    unsafe { __with_cell_trace(9) }\nfn main():\n    copy_spans()\n"
     g_orc_cell_trace = 0
     g_orc_cell_poll_ticks = 0
@@ -3924,8 +3677,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         orc_session_dispose(session)
         return (false, f"real A4-05c parked-wait (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 6) caught={r7b.1} err={r7b.2}")
 
-    // 10. Real A4-06: compiled With scope-cleanup cell (with_scope_create + defer with_scope_await_all
-    //     + Guard(3) + panic -> trace 23) verifying live scope teardown + cleanup order in ORC JIT.
     let src_a4_06_cell = "extern fn __with_cell_trace(d: i64)\nextern fn with_scope_create() -> i64\nextern fn with_scope_await_all(h: i64)\nextern fn with_scope_destroy(h: i64)\ntype ScopeGuard { id: i64 }\nimpl Drop for ScopeGuard:\n    move fn drop():\n        unsafe { __with_cell_trace(self.id) }\nfn run_scoped():\n    let g = ScopeGuard { id: 3 }\n    let sc = unsafe { with_scope_create() }\n    defer:\n        unsafe:\n            with_scope_await_all(sc)\n            with_scope_destroy(sc)\n            __with_cell_trace(2)\n    let xs = [1, 2]\n    let _ = xs[99]\n    let _ = g.id\nfn main():\n    run_scoped()\n"
     g_orc_cell_trace = 0
     let r8 = session_compile_and_run_cell(session, self_exe, work_dir, "cell_a4_06_scope", src_a4_06_cell, opt_level, ctx_addr, cookie)
@@ -3936,7 +3687,6 @@ fn session_run_real_with_cells_probe(self_exe: &str, opt_level: i32) -> (bool, s
         return (false, f"real A4-06 scope cell (-O{opt_level}) mismatch: trace={g_orc_cell_trace} (want 23) caught={r8.1} err={r8.2} {derr}")
     (true, "ok")
 
-// ── §7.3 Versioned case inventory ────────────────────────────────────────────
 type SessionVerdictRecord {
     case_id: str,
     variant: str,
@@ -3962,8 +3712,6 @@ fn session_inventory_format(records: &List[SessionVerdictRecord]) -> str:
         out = out ++ r.case_id ++ "\t" ++ r.variant ++ "\t" ++ r.target ++ "\t" ++ r.opt_level ++ "\t" ++ r.signing_profile ++ "\t" ++ r.provider ++ "\t" ++ r.expected ++ "\t" ++ r.observed ++ "\t" ++ f"{r.failure_id}\t{r.native_raises}\t{r.pin_balance}\t" ++ r.pe_audit ++ "\t" ++ r.exit_reason ++ "\t" ++ next_s ++ "\n"
     out
 
-// ── Persistent Session Runtime Bridge (D286 / 017-jupyter.md) ────────────────
-// Single-writer process-wide tables owned by the active SessionEngine (SES-008).
 let SESS_MAX_SLOTS: i64 = 256
 let SESS_MAX_DISPATCH: i64 = 256
 let SESS_MAX_UNITS: i64 = 512
@@ -4021,8 +3769,6 @@ fn session_rt_reset_tables():
     g_sess_stale_triggered = 0
     g_sess_stale_dispatch_id = -1
 
-// A literal can refer to the defining object's read-only section.
-// Own its bytes in the frame and keep its drop entry in the runtime.
 fn session_rt_drop_text(address: i64):
     with_str_free(address as *mut u8)
 
@@ -4059,8 +3805,6 @@ fn session_rt_release_slot(id: i64):
     g_sess_slot_states[id] = SESS_SLOT_UNINIT
     g_sess_slot_lines[id] = 0
 
-// Size and alignment are target expressions in the generated setter.
-// The returned address may be interior. Only the allocation base is freed.
 fn session_rt_alloc_slot_storage(id: i64, size: i64, alignment: i64, destructor: i64) -> i64:
     if id < 0 or id >= SESS_MAX_SLOTS or size < 0 or alignment <= 0: session_os_exit(134)
     if (alignment & (alignment - 1)) != 0 or size > 9223372036854775807 - alignment: session_os_exit(134)
@@ -4103,8 +3847,6 @@ fn session_rt_dispatch_load_cb(dispatch_id: i64) -> u64:
         return 0
     g_sess_dispatch_addrs[dispatch_id]
 
-// A unit ID is monotonic within an engine, never an array index.
-// A frame retains the version it entered even after dispatch changes.
 fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
     session_rt_frame_count(dispatch_id, uid) > 0 or session_rt_frame_count(-dispatch_id, uid) > 0
 
@@ -4113,8 +3855,6 @@ fn session_rt_frame_count(dispatch_id: i64, uid: i64) -> i32:
         if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return g_sess_unit_active_pins[i]
     0
 
-// Dispatch ids start at one. A negative key is an owned Task guard.
-// It keeps the same version resident but can be drained by a slot drop.
 fn session_rt_unit_pin_enter_cb(key: i64) -> i64:
     if key <= -SESS_MAX_DISPATCH or key >= SESS_MAX_DISPATCH: session_os_exit(134)
     let dispatch_id = if key < 0: -key else: key
@@ -4160,8 +3900,6 @@ fn session_rt_dispatch_bind_cb(dispatch_id: i64, addr: u64):
     g_sess_dispatch_units[dispatch_id] = g_sess_current_unit_id
     g_sess_dispatch_stale[dispatch_id] = 0
 
-// Materialization and admission belong to SessionEngine. Successful
-// units stay live until the last dependent binding or frame is gone.
 type SessionMatResult {
     session: OrcSession,
     native_may_escape: bool = false,

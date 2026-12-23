@@ -39,9 +39,6 @@ fn astpool_clone_deep(src: &AstPool):
 
     for ni in 1..src.node_count():
         let src_node = ni as NodeId
-        // A node keeps its file: the lazy interface collection tells a .wi
-        // section's nodes from the source's by it, in every Sema after the
-        // transform too.
         out.set_current_file_id(src.file(src_node))
         let node = out.add_node(
             src.kind(src_node),
@@ -127,9 +124,6 @@ fn astpool_clone_deep(src: &AstPool):
         out.add_for_carrier_alt((*src.state.for_carrier_alts[carrier_alt]) as NodeId, (*(src.state.for_carrier_alts[carrier_alt + 1])) as NodeId)
         carrier_alt = carrier_alt + 2
 
-    // §4.4b: the variant lists prepared for clause iterables that name an
-    // enum (AstPool.prepare_enum_iterables); node and extra indices are the
-    // source tree's.
     for alt in src.state.enum_iter_alts: out.state.enum_iter_alts.push(alt)
     for clause in src.state.product_clauses: out.state.product_clauses.push(clause)
 
@@ -169,7 +163,6 @@ fn astpool_clone_deep(src: &AstPool):
         out.mark_const_decl((src.state.const_decl_nodes[ki]) as NodeId)
     for gi in 0..src.state.global_allocator_decl_nodes.len():
         out.mark_global_allocator_decl((src.state.global_allocator_decl_nodes[gi]) as NodeId)
-    // D184: a script's bindings and helpers travel with the nodes they name.
     for si in 0..src.state.script_binding_syms.len():
         out.mark_script_binding(src.state.script_binding_syms[si], (src.state.script_binding_nodes[si]) as NodeId)
     for hi in 0..src.state.script_helper_decls.len():
@@ -224,8 +217,6 @@ fn astpool_clone_deep(src: &AstPool):
         )
         impl_trait_args = impl_trait_args + 3
 
-    // A type-parameter bound's arguments (`G: Gen[T]`, #1732), keyed by
-    // the extra index copied above.
     var bound_args: i32 = 0
     while bound_args < src.state.type_bound_args.len():
         out.add_type_bound_args(src.state.type_bound_args[bound_args], src.type_bound_arg_nodes(bound_args))
@@ -235,8 +226,6 @@ fn astpool_clone_deep(src: &AstPool):
         let node = ni as NodeId
         if src.has_call_named_args(node):
             out.set_call_named_args(node, src.state.call_named_args.get(ni).unwrap())
-        // §9.3.1 (#2326): node ids and extra slots are kept, so the `it`
-        // argument links copy as they are.
         let it_slot = src.implicit_it_slot(ni)
         if it_slot >= 0: out.set_implicit_it_slot(ni, it_slot)
         let it_parent = src.implicit_it_parent(ni)
@@ -256,14 +245,10 @@ fn astpool_clone_deep(src: &AstPool):
         let effect_pin_count = src.fn_effect_pin_count(node)
         for pi in 0..effect_pin_count:
             out.add_fn_effect_pin(node, src.fn_effect_pin_param(node, pi), src.fn_effect_pin_bits(node, pi))
-        // §21.1 rule 1: a function's declared global write set.
         for wi in 0..src.fn_global_write_count(node):
             out.add_fn_global_write(node, src.fn_global_write_path(node, wi), src.fn_global_write_name(node, wi))
-        // §21.1 rule 6: its declared returned-view origins.
         for oi in 0..src.fn_view_origin_count(node):
             out.add_fn_view_origin(node, src.fn_view_origin_path(node, oi), src.fn_view_origin_name(node, oi))
-        // `in`/`not in` argument slots (#234). The extra array is copied verbatim
-        // above, so the slot index remains valid in the cloned pool.
         let membership_slot = src.find_membership_arg(node)
         if membership_slot >= 0:
             out.set_membership_arg(node, membership_slot)
@@ -293,13 +278,6 @@ fn astpool_clone_deep(src: &AstPool):
     out
 
 impl AstPool:
-    // A default method is a method of every impl that does not define it,
-    // and everything Sema decides about a body it records by the body's
-    // nodes. One shared body gave every impl the call targets and generic
-    // instances of the impl checked last (`A.shout()` ran B's `name`), so
-    // each impl of a trait has its own copy of each default body. The trait
-    // is found by its name, as Sema finds it; the copies keep the trait's
-    // file, since a default body is the trait's code.
     mut fn clone_default_method_bodies(intern: &InternPool):
         let st = state
         let traits: List[i32] = []
@@ -328,8 +306,6 @@ impl AstPool:
                     if mt_tp_count > 0:
                         let mt_name = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_NAME)
                         let mt_flags = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_FLAGS)
-                        // Trait methods set FnFlags.GEN as a genericness bit (Parser.with);
-                        // strip it so NK_FN_DECL is not treated as a `gen fn`.
                         let synth_flags = if (mt_flags / FnFlags.GEN) % 2 == 1: mt_flags - FnFlags.GEN else: mt_flags
                         let mt_param_start = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_PARAM_START)
                         let mt_param_count = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_PARAM_COUNT)
@@ -376,12 +352,6 @@ impl AstPool:
     mut fn ct_empty_block(node: i32) -> i32:
         add_node(NodeKind.NK_BLOCK, get_start(node as NodeId), get_end(node as NodeId), extra_len(), 0, 0) as i32
 
-// A string literal the transform emits holds ALREADY-DECODED bytes; the
-// parser's raw marker (Parser.parse_string_literal) tells every decoder to
-// take them as written (#1246: a `const r#"a\"b"#` was decoded twice).
-// The type parameter names in scope for `decl`'s comptime transform: the
-// enclosing impl's (`impl_node`, 0 for none), then a fn's own. Each list is
-// `[name, bound count, bounds...]` per parameter.
 fn ct_type_params_in_scope(pool: &AstPool, impl_node: i32, decl: i32):
     let out: List[i32] = []
     if impl_node != 0:
@@ -400,7 +370,6 @@ fn ct_type_params_in_scope(pool: &AstPool, impl_node: i32, decl: i32):
                 pos = pos + 2 + pool.get_extra(pos + 1)
     out
 
-// Every impl declaration of the module, in declaration order.
 fn ct_impl_decl_nodes(pool: &AstPool):
     let out: List[i32] = []
     for di in 0..pool.decl_count():
@@ -408,7 +377,6 @@ fn ct_impl_decl_nodes(pool: &AstPool):
         if pool.kind(decl) == NodeKind.NK_IMPL_DECL: out.push(decl as i32)
     out
 
-// The impl whose span holds the method `decl` (same file), or 0.
 fn ct_enclosing_impl(pool: &AstPool, impls: &List[i32], decl: i32) -> i32:
     if pool.kind(decl as NodeId) != NodeKind.NK_FN_DECL: return 0
     let start = pool.get_start(decl as NodeId)
@@ -570,23 +538,10 @@ impl Sema:
 
     mut fn ct_build_value_tree(mut pool: AstPool, intern: &InternPool, value: &ComptimeValue, node: i32, extras: &List[ComptimeValue]) -> i32:
         if value.kind == ComptimeValueKind.CV_INT:
-            // A unit variant of an enum is written back as the variant.
             let variant = enum_variant_sym_for_discriminant(value.type_id, value.data0)
             if variant != 0:
                 return pool.add_node(NodeKind.NK_VARIANT_SHORTHAND, pool.get_start(node as NodeId), pool.get_end(node as NodeId), intern.intern(pool_resolve(variant)), 0, 0) as i32
             let int_lit = pool.ct_build_int_lit(node, value.data0)
-            // #943: data0 is an i64, so for an unsigned type in the upper half
-            // of its range the packed value is a two's-complement *bit pattern*
-            // rather than the number — u64::MAX arrives here as -1, 2^63 as
-            // -9223372036854775808. Emitting that as a bare literal loses the
-            // distinction: int_literal_fits_type then takes its non-exact path,
-            // reaches `if bits >= 64 ... return value >= 0`, and rejects the
-            // value for the very type it came from.
-            //
-            // Record the true magnitude as exact digits instead. That routes
-            // the check through exact_int_fits_unsigned_bits, which reads the
-            // magnitude rather than the sign bit. A genuine negative literal in
-            // source is unaffected: it is never carried by an unsigned type.
             if value.data0 < 0 and is_unsigned_int_type(value.type_id):
                 let digits = f"{value.data0 as u64}"
                 pool.set_int_literal_exact(int_lit as NodeId, pool.add_string(digits), 10)
@@ -594,21 +549,13 @@ impl Sema:
         if value.kind == ComptimeValueKind.CV_BOOL:
             return pool.ct_build_bool_lit(node, value.data0 != 0)
         if value.kind == ComptimeValueKind.CV_FLOAT:
-            // #1668: the literal's own text when it came from source, else
-            // 17 significant digits — either way LLVM rounds it once to the
-            // value the evaluator held.
             let float_idx = pool.add_string(comptime_float_text(value))
             return pool.add_node(NodeKind.NK_FLOAT_LIT, pool.get_start(node as NodeId), pool.get_end(node as NodeId), float_idx, 0, 0) as i32
         if value.kind == ComptimeValueKind.CV_STR:
-            // #1246: the value's bytes are already decoded; the literal must
-            // carry the raw marker or codegen decodes `\"` a second time.
             return pool.ct_build_string_lit(intern, node, value.text)
         if value.kind == ComptimeValueKind.CV_VOID:
             return pool.ct_empty_block(node)
         if value.kind == ComptimeValueKind.CV_ENUM:
-            // §17 (#2950): a variant with its payload is written back as the
-            // shorthand `.Variant(payload...)`; the binding's type names the
-            // enum (a qualified `Shape.Dot` keeps its bare name).
             let full = pool_resolve(value.data0 as i32)
             let dot = full.rfind(".")
             let bare = if dot >= 0: full[(dot + 1)..] else: full
@@ -669,8 +616,6 @@ impl Sema:
             return -1
         res
 
-    // Same evaluation against this Sema's own AST (#2523): avoids passing
-    // `self.ast` as an argument to a `mut` method on `self` (D172 §3.2).
     mut fn ct_eval_truthy_self(node: i32) -> i32:
         comptime_truthy_error = ""
         let evald = unsafe { comptime_try_eval_expr_result(self as *mut Sema, ast, pool, node) }
@@ -720,9 +665,6 @@ impl Sema:
             return ct_transform_expr(pool, intern, else_body)
         pool.ct_empty_block(wrapper)
 
-// An initializer that may be an untyped numeric constant's (D88): unsuffixed
-// numeric literals, grouping, unary and binary operators, and names. Whether
-// the names are such constants too is Sema's to decide.
 fn ct_untyped_numeric_candidate(pool: &AstPool, node: i32) -> bool:
     if node == 0: return false
     let kind = pool.kind(node as NodeId)
@@ -747,9 +689,6 @@ impl Sema:
         0
 
 impl AstPool:
-    // Only the substituted comptime-for item is an evaluated value. A
-    // record in the template is an expression whose other initializers
-    // still require type checking, evaluation and destruction.
     fn ct_item_projection(node: i32, binding: i32, item: i32) -> i32:
         let k = kind(node as NodeId)
         if k == NodeKind.NK_IDENT and get_data0(node as NodeId) == binding: return item
@@ -767,12 +706,6 @@ impl AstPool:
         0
 
 impl Sema:
-    // A binding's comptime value folded to a bare numeric literal keeps the
-    // type it was evaluated at (#1836): bare, it took the default ladder when
-    // the transformed program was checked, so an unannotated
-    // `const B = (0 as u32) -% 1` read as i64. The literal is the binding's
-    // whole value, so no context would type it; a literal inside a folded
-    // aggregate keeps its field's or element's context instead.
     fn ct_keep_folded_literal_type(pool: &AstPool, folded: i32, value_type: i32):
         if folded == 0 or value_type == 0:
             return
@@ -780,8 +713,6 @@ impl Sema:
         if (kind == NodeKind.NK_INT_LIT or kind == NodeKind.NK_FLOAT_LIT) and pool.literal_suffix(folded as NodeId) == LiteralSuffix.None:
             pool.set_literal_suffix(folded as NodeId, literal_suffix_for_type(value_type))
 
-    // Genuine second-holder sync (#2523): comptime transform can rebuild the
-    // AST into a fresh pool and re-point Sema's stored handle at it.
     mut fn ct_sync_sema_ast(pool: &AstPool):
         ast = pool.clone()
 
@@ -793,13 +724,6 @@ impl Sema:
         if callee == 0 or pool.kind(callee as NodeId) != NodeKind.NK_FIELD_ACCESS:
             return node
         let method_name = intern.resolve(pool.get_data1(callee as NodeId) as Symbol)
-        // Only static type reflection calls fold outside `comptime` blocks;
-        // ordinary runtime static constructors/methods must stay calls so
-        // pre-sema folding never evaluates runtime bodies or alters AST shape.
-        // `fields()` and `variants()` are lists of compile-time records with
-        // no run-time form (§17.2): folded here they reached code generation
-        // as a literal of a type it cannot lay out. Left as calls, the
-        // checker refuses them outside compile-time code.
         if method_name != "name" and method_name != "size" and method_name != "align" and method_name != "is_copy" and method_name != "implements":
             return node
         let recv = pool.get_data0(callee as NodeId)
@@ -808,14 +732,6 @@ impl Sema:
         let evald = unsafe { comptime_try_eval_expr_result(self as *mut Sema, pool, self.pool, node) }
         if comptime_value_is_valid(evald.value) == false:
             return node
-        // A variant constructor call is already its value: folding it to the
-        // shorthand only rewrites the spelling, and loses what the spelling
-        // carries — the enum's name where no binding gives one (`let a =
-        // G.V(3)`, behav_1506), and the order: the transform runs before a
-        // later-declared enum's body is typed, so the written tree is the
-        // one Sema types in order (behav_1430). The fold serves a `comptime`
-        // block's result (ct_rewrite_comptime); the evaluator bug that once
-        // made such a fold mismatch (#3016) is fixed where it was.
         if evald.value.kind == ComptimeValueKind.CV_ENUM:
             return node
         let folded = ct_build_value_tree(pool, intern, evald.value, node, evald.extras)
@@ -823,8 +739,6 @@ impl Sema:
             return folded
         node
 
-// Shared 3-bit slot mask (bit 0 = data0, bit 1 = data1, bit 2 = data2) for
-// expression kinds whose comptime clone and transform walk only simple slots.
 fn ct_simple_expr_child_mask(kind: i32) -> i32:
     if kind == NodeKind.NK_FIELD_ACCESS: return 1
     if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_RETURN or kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER or kind == NodeKind.NK_AWAIT or kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_YIELD or kind == NodeKind.NK_LOOP or kind == NodeKind.NK_BREAK or kind == NodeKind.NK_CAST:
@@ -924,8 +838,6 @@ impl AstPool:
                 add_for_meta(cloned as NodeId, for_meta_index_binding(for_meta), for_meta_label(for_meta))
             if for_binding_is_pattern(node as NodeId):
                 mark_pattern_binding(cloned as NodeId, get_data0(node as NodeId))
-            // §13.6a: the one-clause comprehension reading, over the clone's
-            // own iterable and body.
             let src_alt = for_carrier_alt(node)
             if src_alt != 0:
                 add_for_carrier_alt(cloned as NodeId, build_for_carrier_alt(cloned, for_binding_is_pattern(node as NodeId), carrier_alt_payload_sym(src_alt), carrier_alt_fail_sym(src_alt)))
@@ -1079,8 +991,6 @@ impl AstPool:
                 mark_non_escaping_closure(cloned as NodeId)
             if is_by_place_closure(node as NodeId):
                 mark_by_place_closure(cloned as NodeId)
-            // The declared `-> T` (§12, #1508) is a type node, shared like
-            // the parameter types.
             let ret_type = closure_ret_type(node as NodeId)
             if ret_type != 0:
                 set_closure_ret_type(cloned as NodeId, ret_type)
@@ -1146,8 +1056,6 @@ impl Sema:
         if folded == 0:
             ct_emit_error(pool, inner, "comptime value cannot be embedded yet")
             return node
-        // The scalar the fold made has the value's type (#1836); a binding
-        // whose whole value it is keeps it (ct_keep_folded_literal_type).
         if value.type_id != 0 and (pool.kind(folded as NodeId) == NodeKind.NK_INT_LIT or pool.kind(folded as NodeId) == NodeKind.NK_FLOAT_LIT):
             typed_expr_types.insert(folded, value.type_id)
         folded
@@ -1173,9 +1081,6 @@ impl Sema:
                     let inner = pool.get_data0(value as NodeId)
                     if inner != 0:
                         typed_expr_types.insert(inner, ann_type as i32)
-            // D88: an unannotated `const` whose initializer is numeric
-            // literals and names keeps that initializer beside its folded
-            // value: each use is typed from it (Sema: untyped_const_init).
             if pool.is_const_decl_node(node as NodeId) and ann_extra < 0 and ct_untyped_numeric_candidate(pool, pool.get_data0(value as NodeId)):
                 pool.set_untyped_const_init(node as NodeId, (pool.get_data0(value as NodeId)) as NodeId)
         let folded = ct_transform_expr(pool, intern, value)
@@ -1644,17 +1549,10 @@ impl Sema:
         out.add_fn_meta(new_fn, 0, soa_self_type as i32, out.extra_len(), 0, 0, 0)
         generated.push(new_fn as i32)
 
-        // D7: a builder method returning self consumes it — move receiver
-        // with the `var out = self` rebind (owned move-self is immutable;
-        // the pre-D7 mut-self-returning-self form fails receiver-mode
-        // enforcement: "mut receiver is too weak").
         let soa_out_sym = intern.intern("__soa_out")
         let push_stmts: List[i32] = []
         let push_self_ident = out.ct_build_ident(decl, self_sym)
         push_stmts.push(out.add_node(NodeKind.NK_LET_BINDING, start, end, soa_out_sym, push_self_ident as i32, 1) as i32)
-        // D32 (§2.2): the row's fields are vacated explicitly — a bare
-        // `value.field` arg is an implicit field move (error), and an owned
-        // param is a read path, so rebind the row to a `var` first.
         let soa_value_sym = intern.intern("__soa_value")
         let push_value_ident = out.ct_build_ident(decl, value_sym)
         push_stmts.push(out.add_node(NodeKind.NK_LET_BINDING, start, end, soa_value_sym, push_value_ident as i32, 1) as i32)
@@ -1678,18 +1576,7 @@ impl Sema:
         for fi in 0..field_count:
             let self_field = ct_build_self_field(out, decl, self_sym, field_syms[fi])
             let idx_ident = out.ct_build_ident(decl, idx_sym)
-            // D71: a column is read as `self.col[idx]`, the one element spelling.
             var get_call = out.ct_build_index(decl, self_field, idx_ident)
-            // #747/D27: column[i] denotes a VIEW; the rebuilt row's field
-            // demands an owned value. Materialize uniformly with .clone():
-            // str clones, primitives copy (traits.with), and a type-param field
-            // dispatches per instantiation. Copy CONCRETE fields stay bare
-            // (contextual Copy already satisfies the field demand).
-            // #770: a type-param field's tid is 0 at transform time (tp names
-            // resolve to 0 during type collection) and is_copy(0) == 1, so the
-            // tid gate alone silently skips tp fields — check the field's type
-            // NODE against the decl's tp list; the impl's Clone bound (below)
-            // guarantees dispatch at every instantiation.
             let elem_tid: i32 = type_extra[(te_start + fi * 3 + 1)]
             let field_tp_sym = ct_type_param_sym_for_type_node(out, out.get_extra(type_extra_start + 1 + fi * 3 + 1), tp_start, tp_count)
             if field_tp_sym != 0 or is_copy(elem_tid as TypeId) == 0:
@@ -1718,9 +1605,6 @@ impl Sema:
         out.add_fn_meta(len_fn, FN_META_REQUIRED_UNIT, len_ret as i32, len_param_start, 1, 0, 0)
         generated.push(len_fn as i32)
 
-        // get()'s row rebuild clones type-param fields, so the SoA impl
-        // requires Clone on every element param (primitives satisfy it
-        // via traits.with).
         generated.push(ct_build_impl_decl(out, decl, soa_sym, 0, 4, tp_start, tp_count, intern.intern("Clone")))
         generated
 
@@ -1761,8 +1645,6 @@ impl Sema:
         let sub_kind = type_decl_sub_kind(out.get_data2(decl as NodeId))
         if trait_sym == intern.intern("Display"):
             return type_decl_is_enum(sub_kind)
-        // #1289: `derive(all)` on an enum takes Debug (always) and Clone
-        // when every payload can supply it; the other traits stay struct-only.
         if type_decl_is_enum(sub_kind):
             if trait_sym != intern.intern("Debug") and trait_sym != syms.clone_trait:
                 return false
@@ -1883,7 +1765,6 @@ impl Sema:
         for i in 0..derive_count:
             let derive_sym = out.get_extra(derive_start + i)
             if intern.resolve(derive_sym as Symbol) == "Hash":
-                // §11.8 (D96): nothing to derive; a key is hashed by the compiler.
                 ct_emit_error_help(out, decl, "`Hash` is not derived: every key is hashed by the compiler, consistently with its `==` (§11.7, §11.8)", "remove `Hash` from the derive list")
                 continue
             if ct_supported_derive_target(intern, derive_sym):
@@ -1969,11 +1850,6 @@ impl Sema:
                 return false
         true
 
-    // #1289: the enum twin of the struct validator — every variant payload
-    // must supply the trait, or the explicit derive is an error, never an
-    // inert attribute. Payload type nodes follow SemaDecl's enum layout:
-    // extra[0] = variant count, then per variant [name, payload_count,
-    // payload type nodes...] (a disc enum leads with its repr node).
     mut fn ct_check_enum_derive_payloads(out: &AstPool, intern: &InternPool, decl: i32, trait_sym: i32, all_sym: i32) -> bool:
         if type_decl_has_derive(decl, trait_sym) == false:
             return true
@@ -2007,11 +1883,8 @@ impl Sema:
 fn ct_type_decl_is_enum(out: &AstPool, decl: i32):
     type_decl_is_enum(type_decl_sub_kind(out.get_data2(decl as NodeId)))
 
-// Positional payload binding names for a generated enum match arm; the
-// parser keeps no payload names (Parser.with `Variant(name: Type)` skips them).
 fn ct_payload_bind_sym(intern: &InternPool, pi: i32): intern.intern(f"p{pi}")
 
-// `Variant(p0, p1, ...)` pattern binding every payload positionally.
 fn ct_build_variant_bind_pattern(mut out: AstPool, intern: &InternPool, decl: i32, variant_sym: i32, payload_count: i32) -> i32:
     let start = out.get_start(decl as NodeId)
     let end = out.get_end(decl as NodeId)
@@ -2153,7 +2026,6 @@ impl Sema:
         let other_sym = intern.intern("other")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
-        // §11.7: `Eq.eq` and `Ord.cmp` observe both operands.
         let self_type = ct_build_ref_self_type(out, intern, decl)
         let other_type = ct_build_ref_self_type(out, intern, decl)
         let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("bool"), 0, 0)
@@ -2207,7 +2079,6 @@ impl Sema:
         let other_sym = intern.intern("other")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
-        // §11.7: `Eq.eq` and `Ord.cmp` observe both operands.
         let self_type = ct_build_ref_self_type(out, intern, decl)
         let other_type = ct_build_ref_self_type(out, intern, decl)
         let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("i32"), 0, 0)
@@ -2280,8 +2151,6 @@ impl Sema:
         let body = ct_build_fstring_self(out, decl, self_sym, debug_mode, (receiver_flags == FN_PARAM_FLAG_REF_SELF) as i32)
 
         let param_start = out.extra_len()
-        // #727: this receiver is compiler-synthesized — the user never wrote
-        // it, so it must not count against the D7 self-less surface audit.
         out.ct_add_fn_param(self_sym, self_type, receiver_flags | FN_PARAM_FLAG_SYNTH_RECEIVER)
         let fn_sym = intern.intern(type_name ++ "." ++ intern.resolve(method_sym as Symbol))
         let fn_node = out.add_node(NodeKind.NK_FN_DECL, start, end, fn_sym, body, 0)
@@ -2298,8 +2167,6 @@ impl Sema:
             return generated
 
         let debug_impl = ct_generate_error_format_impl(out, intern, decl, intern.intern("Debug"), intern.intern("debug_str"), 1, FN_PARAM_FLAG_MOVE_SELF)
-        // D61: the generated debug_str is `f"{self:?}"`, the generated form;
-        // `:?` must not dispatch back through it.
         if debug_impl.len() > 0:
             out.mark_generated_debug_type(out.get_data0(decl as NodeId))
         for debug_impl_item in debug_impl:
@@ -2331,15 +2198,9 @@ impl Sema:
         let self_sym = intern.intern("self")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
-        // The trait declares `fn debug_str(self: &Self)`: the derive observes.
-        // A consuming receiver moved a non-Copy field out of `self.field.debug_str()`
-        // (D32) and moved the caller's binding (#1289's Wrap { tag: S }).
         let self_type = ct_build_ref_self_type(out, intern, decl)
         let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("str"), 0, 0)
 
-        // §11.8 / D61: the derived debug_str IS the generated form — `f"{self:?}"`
-        // — so `x.debug_str()` and `f"{x:?}"` agree at every depth. `:?`
-        // never dispatches through this impl (AstPool.is_generated_debug_type).
         let body = ct_build_fstring_self(out, decl, self_sym, 1, 0)
         out.mark_generated_debug_type(type_name_sym)
 
@@ -2372,9 +2233,6 @@ impl Sema:
         let self_sym = intern.intern("self")
         let tp_count = ct_type_decl_tp_count(out, decl)
         let tp_start = ct_type_decl_tp_start(out, decl)
-        // The trait observes (`fn to_str(self: &Self)`); the derived method
-        // takes `&self` and matches the pointee, so a `T: Display` view such
-        // as `print[T: Display](v: &T)` reaches it without consuming.
         let self_type = ct_build_ref_self_type(out, intern, decl)
         let ret_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, intern.intern("str"), 0, 0)
 
@@ -2409,8 +2267,6 @@ impl Sema:
         generated.push(ct_build_impl_decl(out, decl, type_name_sym, display_trait_sym, 1, tp_start, tp_count, display_trait_sym))
         generated
 
-    // #1289: an enum's Clone arm rebuilds the variant from its payloads —
-    // a Copy payload is read, any other payload is cloned (§11.8).
     mut fn ct_enum_clone_body(mut out: AstPool, intern: &InternPool, decl: i32, resolved: TypeId, self_sym: i32, clone_method_sym: i32) -> i32:
         let start = out.get_start(decl as NodeId)
         let end = out.get_end(decl as NodeId)
@@ -2471,10 +2327,6 @@ impl Sema:
                 let field_sym: i32 = type_extra[(te_start + fi * 3)]
                 let field_tid: i32 = type_extra[(te_start + fi * 3 + 1)]
                 let field_expr = ct_build_self_field(out, decl, self_sym, field_sym)
-                // D120: a struct of values is Copy without declaring it; one
-                // that also writes its own `clone` means it (Leaf's clone
-                // adds one in spec_ss11_8_derive), so a Copy field copies
-                // only when its type declares no clone of its own.
                 let field_value =
                     if is_copy(field_tid as TypeId) != 0 and type_declares_clone(field_tid) == 0:
                         field_expr
@@ -2572,10 +2424,6 @@ impl Sema:
         let target_type = ct_build_generic_self_type(out, decl, type_name_sym, tp_start, tp_count)
         let err_type = out.add_node(NodeKind.NK_TYPE_NAMED, start, end, builder_error_sym, 0, 0)
         let build_ret_type = ct_build_result_type(out, intern, decl, target_type, err_type as i32)
-        // D32 (§2.2, #1395): each `??` operand is a field of the consumed
-        // builder, and an owned `??` join moves its operand — so vacate it
-        // explicitly through a `var` rebind (an owned move-self is a read
-        // path), exactly as the SoA push does.
         let build_owner_sym = intern.intern("__builder")
         let build_stmts: List[i32] = []
         build_stmts.push(out.add_node(NodeKind.NK_LET_BINDING, start, end, build_owner_sym, out.ct_build_ident(decl, self_sym), 1) as i32)
@@ -2620,9 +2468,6 @@ impl Sema:
         generated.push(ct_build_impl_decl(out, decl, type_name_sym, 0, 1, tp_start, tp_count, 0))
         generated
 
-    // §15. A declaration grants each direction independently. Only
-    // derive when every component supports that direction. An explicit
-    // implementation or derive supplies its own contract.
     fn ct_json_permitted(tid: i32, trait_sym: i32, visiting: &List[i32]) -> bool:
         if tid <= 0: return false
         let resolved = resolve_alias(tid as TypeId)
@@ -2637,9 +2482,6 @@ impl Sema:
         if decl != 0 and type_decl_has_derive(decl, trait_sym): return true
         if select_trait_impl_for_type(t, trait_sym) != 0: return true
         if kind != TypeKind.TY_STRUCT or type_is_resource_tid(t) or type_has_drop_impl(t) or type_is_ephemeral_decl_tid(t): return false
-        // Use the same declaration rule for a field as for the outer
-        // record. A distinct type has a synthetic storage field in Sema,
-        // but does not declare a record or grant an automatic codec.
         if not type_is_shape(t):
             if decl == 0 or ast.kind(decl as NodeId) != NodeKind.NK_TYPE_DECL: return false
             if type_decl_sub_kind(ast.get_data2(decl as NodeId)) != TypeDeclKind.Struct: return false
@@ -2651,9 +2493,6 @@ impl Sema:
         for i in 0..get_type_d2(resolved):
             let at = fields + i * 3
             if visible and not pub_field_keys.contains(sema_field_key(decl, type_extra[at])): return false
-            // A template's field may have no type until instantiation.
-            // Its generated impl carries the bound on the type parameter,
-            // so the concrete argument still has to earn this permission.
             if decl != 0 and ct_type_decl_tp_count(ast, decl) > 0:
                 let hint = ast.get_extra(ast.get_data1(decl as NodeId) + 2 + i * 3)
                 if ct_type_node_mentions_type_param(ast, hint, ct_type_decl_tp_start(ast, decl), ct_type_decl_tp_count(ast, decl)):
@@ -2681,9 +2520,6 @@ impl Sema:
             requests.push(t)
             requests.push(site)
 
-    // An inferred shape has no declaration to derive on. Its first
-    // concrete JSON bound supplies the same type and site as a named
-    // alias would. Collect all such requests before cloning the pool.
     fn json_shape_requests() -> List[i32]:
         var requests = []
         if shape_tids.len() == 0 or pool_lookup_symbol("JsonWriter") == 0: return requests
@@ -2849,8 +2685,6 @@ impl Sema:
             field_syms.push(field_sym)
             var parsed: i32 = 0
             if type_is_shape(field_tid):
-                // A shape has no name on which to call a static method.
-                // Use the result-only argument of the same view's decoder.
                 let method = out.ct_build_field_access(decl, deserialize_args[0], intern.intern("decode"))
                 let callee = out.add_node(NodeKind.NK_INDEX, start, end, method, field_type, 0)
                 parsed = out.ct_build_call(decl, callee as i32, [])
@@ -2911,8 +2745,6 @@ impl Sema:
         let kind = pool.kind(node as NodeId)
         if kind == NodeKind.NK_FN_DECL:
             let body = pool.get_data1(node as NodeId)
-            // D39: an interface body / interface-provided initializer holds
-            // no expression to transform.
             if body != 0 and not pool.fn_decl_body_is_interface(node as NodeId):
                 pool.set_data1(node as NodeId, ct_transform_expr(pool, intern, body))
             ct_transform_fn_param_defaults(pool, intern, node)
@@ -2994,9 +2826,6 @@ impl Sema:
         let json_shapes = []
         var buf = CtDeclOrderBuf { decls: [], paths: [], file_ids: [], is_c_import: [], generated_local_count: 0 }
         let base_decl_count = out.decl_count()
-        // A derive resolves its target and any existing impl in the
-        // declaring module. In an imports-only root the last module
-        // seen by pre-sema need not be able to name that target.
         let saved_file_id = local_file_id
         let saved_path = current_module_path
         let saved_ci = current_module_has_ci
@@ -3006,10 +2835,6 @@ impl Sema:
             let decl_path = ct_decl_source_path(di)
             let decl_file_id = ct_decl_source_file_id(di)
             let decl_ci = ct_decl_is_c_import(di)
-            // A derived impl's nodes carry the declaring type's spans, so
-            // they carry its file too (AstPool.file) — not whichever file the
-            // clone above stamped last. Codegen names a function's DWARF file
-            // and lines from it.
             out.set_current_file_id(out.file(decl))
 
             buf.push_one(decl as i32, decl_path, decl_file_id, decl_ci)
@@ -3040,8 +2865,6 @@ impl Sema:
                 buf.push_generated(ct_generate_builder_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
             if type_decl_has_derive(decl as i32, soa_trait_sym):
                 buf.push_generated(ct_generate_soa_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            // §15.9 permissions depend on the declaration, including
-            // public records reached through a standard-library import.
             var automatic = json and decl_ci == 0
             let tid = if automatic: type_decl_tids.get(decl as i32) ?? 0 else: 0
             if automatic and type_is_shape(tid):
@@ -3070,8 +2893,6 @@ impl Sema:
         var transform_sema = Sema.init(transform_pool, move self.diags, out)
         transform_sema.source_text = move self.source_text
         transform_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
-        // The package of each file: compile-time evaluation here asks
-        // whether a call crosses a package boundary.
         transform_sema.package_keys = sema_clone_str_str_hashmap(package_keys)
         transform_sema.decl_source_file_ids = sema_clone_file_id_list(decl_source_file_ids)
         transform_sema.decl_is_c_import = sema_clone_i32_list(decl_is_c_import)
@@ -3079,10 +2900,6 @@ impl Sema:
         transform_sema.source_text_names = sema_clone_str_list(source_text_names)
         transform_sema.source_texts = sema_clone_str_list(source_texts)
         transform_sema.overflow_mode = overflow_mode
-        // The transform Sema checks what a `comptime if` condition in a
-        // generic body (the prelude's `print[T]`) reaches; its diagnostics
-        // must read the same tier flags as the module's own checker or a
-        // `--no-std` program is judged as std.
         transform_sema.no_std = no_std
         transform_sema.alloc = alloc
         transform_sema.std_fallback_enabled = std_fallback_enabled
@@ -3105,10 +2922,6 @@ impl Sema:
             merge_tracked_inputs(transform_sema.tracked_input_paths)
             return out
 
-        // A method's type parameters (its impl's, then its own) are unbound
-        // during the transform (resolve_type_level_arg_expr). The parser
-        // adds an impl node after its methods, so a method's impl is found
-        // by its span, not by declaration order.
         let impl_decls = ct_impl_decl_nodes(out)
         let transform_start = if prelude_comptime_done and prelude_sema_decls > 0 and prelude_sema_decls <= out.decl_count(): prelude_sema_decls else: 0
         for di in transform_start..out.decl_count():
@@ -3116,7 +2929,6 @@ impl Sema:
                 continue
             transform_sema.update_decl_source_context(di)
             let decl = out.get_decl(di)
-            // Nodes a comptime expansion adds belong to the declaring file.
             out.set_current_file_id(out.file(decl))
             let owner = if out.kind(decl) == NodeKind.NK_IMPL_DECL: decl as i32 else: ct_enclosing_impl(out, impl_decls, decl as i32)
             transform_sema.ct_type_param_syms = ct_type_params_in_scope(out, owner, decl as i32)

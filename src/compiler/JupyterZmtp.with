@@ -1,9 +1,3 @@
-// compiler/JupyterZmtp.with — Seed-compatible (v0.16.1+) pure-With ZMTP 3.0
-// NULL transport, incremental HMAC-SHA256 frame signing, constant-time digest
-// comparison, and strict JSON object parser preserving exact numeric tokens.
-// Mirrors lib/std/internal/zmtp.with and lib/std/crypto/hmac.with so stage1
-// compiles cleanly under the pinned seed while user programs use std.*.
-
 use std.net
 use std.json
 use std.string
@@ -34,8 +28,6 @@ fn jzmtp_default_limits() -> JZmtpLimits:
         max_message_bytes: JZMTP_DEFAULT_MAX_MESSAGE_BYTES,
         max_frames: JZMTP_DEFAULT_MAX_FRAMES,
     }
-
-// ── Byte helpers ─────────────────────────────────────────────────────────────
 
 fn jzmtp_bytes_from_str(s: &str) -> List[u8]:
     let out = List[u8].new()
@@ -70,8 +62,6 @@ fn jzmtp_copy_bytes(b: &List[u8]) -> List[u8]:
     for x in b:
         out.push(x)
     out
-
-// ── Incremental HMAC-SHA256 & constant-time comparison (JUP-004, JUP-005) ────
 
 fn jup_hmac_sha256_frames_hex(key: &List[u8], frames: &List[List[u8]]) -> str:
     var padded: [u8; 64] = [0u8; 64]
@@ -119,14 +109,12 @@ fn jup_constant_time_eq_hex(a: &str, b: &str) -> bool:
         i = i + 1
     diff == 0
 
-// ── Strict JSON parser preserving exact numeric text (JUP-016, GATE-C-7) ─────
-
 fn jup_json_quote(s: &str) -> str: json_quote(s)
 
 type JupJsonEntry {
     key: str,
-    kind: i32, // 1=string, 2=number(exact), 3=bool, 4=null, 5=object, 6=array
-    raw: str, // decoded string or JSON text for other kinds
+    kind: i32,
+    raw: str,
 }
 
 type JupJsonObj {
@@ -143,8 +131,6 @@ fn jup_skip_ws(s: &str, start: isize) -> isize:
         else: break
     p
 
-// Only the pre-D284 bootstrap compiler needs these readers. Its parser
-// aborts on a bad input, so validate before consuming any external data.
 fn jup_hex4(s: &str, at: isize) -> i32:
     if s.len() - at < 4: return -1
     var code: i32 = 0
@@ -292,8 +278,6 @@ fn jup_parse_json_obj(s: &str) -> JupJsonObj:
 fn jup_json_failure(reason: str) -> JupJsonObj:
     JupJsonObj { ok: false, entries: [], err: reason }
 
-// The pinned seed predates D284. Select by the type of the parser at
-// compile time. A rejected document never enters another parser.
 fn jup_decode_object[T](reader: fn(str) -> T, s: &str) -> JupJsonObj:
     comptime if T.name() == "JsonDocument":
         jup_bootstrap_object(s)
@@ -339,7 +323,6 @@ fn jup_obj_get_exact(obj: &JupJsonObj, key: &str) -> (bool, str):
 fn jup_obj_get_i64(obj: &JupJsonObj, key: &str) -> (bool, i64):
     for e in &obj.entries:
         if e.key == key and e.kind == 2:
-            // JUP-016: integer fields reject decimal tokens!
             if e.raw.contains(".") or e.raw.contains("e") or e.raw.contains("E"):
                 return (false, 0)
             let parsed: Option[i64] = e.raw.parse()
@@ -358,8 +341,6 @@ fn jup_obj_get_raw_obj(obj: &JupJsonObj, key: &str) -> (bool, str):
         if e.key == key and e.kind == 5:
             return (true, e.raw)
     (false, "")
-
-// ── ZMTP 3.0 NULL wire protocol (ZMQ-001..003) ──────────────────────────────
 
 type JZmtpFrame {
     is_command: bool,
@@ -467,8 +448,6 @@ fn jzmtp_encode_ready(socket_type: &str, identity: &List[u8]) -> List[u8]:
         body = jzmtp_push_prop(body, "Identity", identity)
     jzmtp_encode_frame(body, false, true)
 
-// ZMTP 3.0, RFC 23, Socket-Type. Validate both directions before
-// publishing a route or allowing either end to exchange application data.
 fn jzmtp_compatible(local: &str, peer: &str) -> bool:
     if local == "ROUTER": return peer == "REQ" or peer == "DEALER" or peer == "ROUTER"
     if local == "DEALER": return peer == "REP" or peer == "DEALER" or peer == "ROUTER"
@@ -531,8 +510,6 @@ impl JZmtpConn:
     fn has_input() -> bool:
         not closed and (available() > 0 or pending.len() > 0 or jzmtp_fd_readable(fd, 0))
 
-    // A read budget covers the complete envelope. A peer must not be
-    // able to extend a Control poll indefinitely with single bytes.
     fn deadline(timeout_ms: i32) -> i64:
         let ms = if timeout_ms <= 0: 1 else: timeout_ms
         with_clock_nanos() + ms as i64 * 1000000
@@ -565,9 +542,6 @@ impl JZmtpConn:
             rx_pos = 0
         (true, out, "")
 
-    // Peek at the entire header. A timeout leaves both the header and
-    // any partial payload in place for the next poll. Check every budget
-    // before waiting for the payload or reserving space for it.
     mut fn read_frame_until(until_ns: i64) -> (bool, JZmtpFrame, str):
         let empty = JZmtpFrame { is_command: false, more: false, payload: [] }
         let (ok, first, err) = read_exact(1, until_ns, true)
@@ -705,8 +679,6 @@ type JZmtpRouter {
     next_auto_id: i32,
 }
 
-// JUP-002 applies to the socket itself, including probes and ephemeral ports.
-// The pinned seed predates this runtime entry. Never bind INADDR_ANY.
 fn jzmtp_listen_loopback(port: i32) -> i32:
     if not wl_open_process_symbols():
         with_eprint("Jupyter could not open the executable to resolve the loopback listener")
@@ -729,8 +701,6 @@ fn JZmtpRouter.bind(port: i32, limits: JZmtpLimits) -> (JZmtpRouter, str):
 
 fn jzmtp_fd_readable(fd: i32, timeout_ms: i32) -> bool:
     if fd < 0: return false
-    // Prefer our runtime's with_net_poll when present (stage2/stage3), falling
-    // back to OS poll / WSAPoll via wl_search_symbol under the v0.16.1 seed (stage1).
     let p_wnp = wl_search_symbol("with_net_poll")
     if p_wnp != 0:
         var fds: [1]i32 = [fd]
@@ -772,9 +742,6 @@ impl JZmtpRouter:
             if not p.closed and jzmtp_bytes_eq(p.peer_identity, identity): return true
         false
 
-    // Mark each connected peer's current burst. A route leaves the burst
-    // at its first empty read boundary. A new connection starts unmarked,
-    // even if its dealer reuses an earlier identity.
     mut fn mark_backlog():
         for (i, peer) in peers.enumerate():
             peers[i].marked_backlog = peer.has_input()
@@ -876,8 +843,6 @@ impl JZmtpRouter:
             pi = pi + 1
         "unknown peer identity"
 
-    // RUN-009: the connection will be closed immediately. Never wait on
-    // a stalled controller or retry a partial envelope during termination.
     mut fn terminal_notice(frames: &List[List[u8]], until_ns: i64) -> i32:
         let addr = wl_search_symbol("with_net_set_nonblocking")
         if addr == 0: return 0
@@ -904,8 +869,6 @@ type JZmtpXpubPeer {
     subs: List[List[u8]],
 }
 
-// Treat each peer's subscriptions as a set. Bound its retained filters by
-// one multipart message's count and payload budgets, even across polls.
 impl JZmtpXpubPeer:
     mut fn subscription(f: &List[u8]):
         if f.len() == 0 or f[0] > 1: return
@@ -953,9 +916,6 @@ impl JZmtpXpub:
         if herr.len() > 0:
             conn.close()
             return false
-        // XPUB never waits for a matching subscriber to drain. Closing
-        // on a partial write prevents a truncated multipart message
-        // from being spliced into the next publication.
         let addr = wl_search_symbol("with_net_set_nonblocking")
         if addr == 0:
             with_eprint("UnsupportedFeature: XPUB requires nonblocking sockets")

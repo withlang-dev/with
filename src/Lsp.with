@@ -1,8 +1,3 @@
-// Lsp — Language Server Protocol handler for `with lsp`.
-//
-// Speaks JSON-RPC 2.0 over stdio using Content-Length framing.
-// Reuses the compiler frontend for diagnostics.
-
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
@@ -26,8 +21,6 @@ use rt.rt_core
 use std.collections.Minted
 
 
-
-// ── JSON-RPC framing ─────────────────────────────────────────
 
 fn lsp_read_message() -> str:
     var content_length: i32 = 0
@@ -58,8 +51,6 @@ fn lsp_parse_int(s: &str):
         else if started:
             break
     result
-
-// ── JSON tokenizer (jsmn port) ──────────────────────────────
 
 let JSON_OBJECT: i32 = 1
 let JSON_ARRAY: i32 = 2
@@ -236,8 +227,6 @@ unsafe fn jsmn_parse(parser: *mut JsonParser, js: &str, len: isize, tokens: *mut
         i = i - 1
     count
 
-// ── JSON token accessors ────────────────────────────────────
-
 fn lsp_json_parse(js: &str, tokens: *mut JsonToken, num_tokens: i32) -> i32:
     let parser = JsonParser { pos: 0, toknext: 0, toksuper: -1 }
     unsafe { jsmn_parse(&raw mut parser as *mut JsonParser, js, js.len(), tokens, num_tokens) }
@@ -371,8 +360,6 @@ fn lsp_find_substr(haystack: &str, needle: &str) -> i32:
             return i as i32
     -1
 
-// ── JSON builders (avoid f-string brace complexity) ──────────
-
 fn jobj_start():
     str_from_byte(123)
 
@@ -419,11 +406,6 @@ fn jrpc_error(id: i32, code: i32, message: &str):
     let err = jobj_start() ++ jkv_int("code", code) ++ "," ++ jkv_str("message", message) ++ jobj_end()
     jobj_start() ++ jkv_str("jsonrpc", "2.0") ++ "," ++ jkv_int("id", id) ++ "," ++ jkv_raw("error", err) ++ jobj_end()
 
-// ── Document state + analysis cache ──────────────────────────
-
-// Local binding entry populated from Sema's typed_binding_types (never from
-// initializer typed_expr_types, so D179 detachment and pattern views match
-// what Sema actually binds).
 type LspLocalBinding {
     name: str,
     type_str: str,
@@ -441,22 +423,16 @@ type LspDocument {
     path: str,
     text: str,
     version: i32,
-    // Fast-tier cache (parse-only, invalidated on text change)
     fast_pool: AstPool,
     fast_intern: InternPool,
     fast_text_len: isize,
     fast_valid: bool,
-    // Slow-tier cache (full compilation, invalidated on text change)
     cached_pool: AstPool,
     cached_intern: InternPool,
     cached_diags: DiagnosticList,
     cached_decl_paths: List[str],
-    // Sema data (built during ensure_analyzed while Compilation is alive)
-    // Maps byte offset of expression → resolved type name
     cached_type_at: HashMap[i32, str, Minted],
-    // Maps type name → list of trait method names
     cached_trait_methods: HashMap[str, List[str]],
-    // Local bindings in this document with Sema-inferred binding types
     cached_local_bindings: List[LspLocalBinding],
     cached_text_len: isize,
     cache_valid: bool,
@@ -826,14 +802,11 @@ fn lsp_format_local_hover(b: &LspLocalBinding) -> str:
     b.name ++ ": " ++ b.type_str
 
 fn lsp_find_local_binding_at(bindings: &List[LspLocalBinding], offset: isize, token_text: &str) -> isize:
-    // 1. Direct hover on the binding's own identifier token.
     var idx: isize = 0
     for b in bindings:
         if offset >= b.name_start and offset < b.name_end:
             return idx
         idx = idx + 1
-    // 2. Hover on a later use of a local binding inside its enclosing scope
-    //    (choose the innermost / latest declared binding with the same name).
     var best: isize = -1
     var best_span: i32 = 2147483647
     var best_start: i32 = -1
@@ -848,7 +821,6 @@ fn lsp_find_local_binding_at(bindings: &List[LspLocalBinding], offset: isize, to
         idx = idx + 1
     best
 
-// Fast-tier: parse-only, no imports, no sema. ~1ms.
 impl LspDocument:
     mut fn ensure_parsed():
         if fast_valid and fast_text_len == text.len():
@@ -859,21 +831,15 @@ impl LspDocument:
         fast_text_len = text.len()
         fast_valid = true
 
-    // Slow-tier: full compilation with PRELUDE_FULL so prelude types
-    // (List, Option, Result, BTreeMap, str methods) resolve through Sema.
     mut fn ensure_analyzed():
         if cache_valid and cached_text_len == text.len():
             return
         var comp = Compilation.init()
         comp.set_prelude_mode(0)
         let pool = comp.compile_entry_source_text(path, text)
-        // Genuine second-holder cache (#2523): LspDocument outlives the
-        // transient Compilation and retains its own handle to the intern pool.
         cached_intern = comp.zcu.pool.clone()
         cached_diags = move comp.zcu.diagnostics
         cached_decl_paths = move comp.zcu.decl_source_paths
-        // Build local-binding and expression type caches from Sema strictly
-        // for declarations belonging to this document (never prelude offsets).
         let sema = move comp.zcu.last_sema
         cached_type_at = [:]
         cached_local_bindings = []
@@ -896,7 +862,6 @@ impl LspDocument:
                 if val_expr > 0:
                     let text_end: i32 = pool.get_end(decl)
                     lsp_collect_node_bindings(pool, cached_intern, sema, text, val_expr, 0, text_end, mut cached_local_bindings, mut cached_type_at)
-        // Build trait-methods-per-type map from sema's impl tables.
         cached_trait_methods = [:]
         for ii in 0..sema.impl_type_syms.len():
             let type_sym = sema.impl_type_syms[ii]
@@ -910,9 +875,6 @@ impl LspDocument:
             if existing.is_some():
                 let prior = existing.unwrap()
                 for prior_item in prior:
-                    // HashMap.get returns a view. The cache being rebuilt needs
-                    // independent strings, and concatenation is the existing
-                    // ownership-producing string operation available here.
                     methods.push("" ++ prior_item)
             var ti = 0
             while ti < count:
@@ -937,7 +899,6 @@ impl LspDocument:
         cached_text_len = text.len()
         cache_valid = true
 
-    // Find the type of an expression at a byte offset using the slow tier.
     fn type_at_offset(offset: isize) -> str:
         if not cache_valid:
             return ""
@@ -946,7 +907,6 @@ impl LspDocument:
             return "" ++ opt.unwrap()
         ""
 
-    // Get trait methods for a type via cached sema data.
     fn trait_methods_for_type(type_name: &str) -> List[str]:
         if not cache_valid:
             return []
@@ -981,11 +941,6 @@ impl LspState:
     mut fn ensure_doc_parsed(idx: i32):
         if idx < 0:
             return
-        // Never get-mutate-set an owning element: the read is a bit-copy that
-        // shares the stored document's pools/maps, and slot.set drops the old
-        // element — freeing buffers the copy just stored (post-#691 this is a
-        // real double free; pre-flip it merely leaked). Decide from a VIEW,
-        // then replace the slot with an independently built document.
         let parsed_view = &documents[idx]
         if parsed_view.fast_valid and parsed_view.fast_text_len == parsed_view.text.len():
             return
@@ -1009,11 +964,6 @@ impl LspState:
             slot.set(reanalyzed)
 
     fn get_parsed(uri: &str, text: &str) -> LspParseResult:
-        // Always a fresh caller-owned parse. Returning the cached fast_pool /
-        // fast_intern handed out handle copies of the document's pools; every
-        // caller dropped its result and freed the cache's buffers, and the
-        // shutdown drop freed them again (post-#691 double free). Fast-tier
-        // parse is ~1ms; share the cache via views if it ever matters.
         lsp_parse_file(text)
 
     mut fn set_doc(uri: &str, text: &str, version: i32):
@@ -1021,9 +971,6 @@ impl LspState:
         if idx < 0:
             documents.push(LspDocument.new(uri, uri_to_path(uri), text, version))
             return
-        // Replace in place (§19.5). Rebuilding the vector copied every other
-        // document element-wise, and `self.documents = new_docs` then freed the
-        // originals' buffers while the copies still pointed at them.
         with documents.slot(idx) as mut slot:
             slot.set(LspDocument.new(uri, uri_to_path(uri), text, version))
 
@@ -1031,8 +978,6 @@ fn uri_to_path(uri: &str) -> str:
     if uri.starts_with("file://"):
         return uri.slice(7, uri.len())
     with_str_clone_ref(uri)
-
-// ── Line/column utilities ────────────────────────────────────
 
 fn lsp_offset_to_line(text: &str, offset: isize):
     var line: i32 = 0
@@ -1067,19 +1012,12 @@ fn lsp_line_col_to_offset(text: &str, line: i32, col: i32) -> isize:
             cur_col = cur_col + 1
     text.len()
 
-// ── Diagnostics ──────────────────────────────────────────────
-
 impl LspState:
     mut fn publish_diagnostics(uri: &str, text: &str):
         let idx = find_doc(uri)
         if idx >= 0:
             ensure_doc_analyzed(idx)
 
-        // Read diagnostics through a view. Copying cached_diags (or comp.zcu's
-        // list) into an owned local bit-copied the List header, and the local's
-        // drop freed the document's buffers while the document kept its pointer
-        // (the lsp-use-std shutdown crash). comp stays at function scope so the
-        // fresh branch's view outlives its use.
         let comp = Compilation.init()
         let use_cache = idx >= 0 and (&documents[idx]).cache_valid
         if not use_cache:
@@ -1109,8 +1047,6 @@ impl LspState:
         let params = jobj_start() ++ jkv_str("uri", uri) ++ "," ++ jkv_raw("diagnostics", diags) ++ jobj_end()
         lsp_write_response(jrpc_notification("textDocument/publishDiagnostics", params))
 
-    // ── Go to definition ─────────────────────────────────────────
-
     mut fn definition(id: i32, uri: &str, text: &str, line: i32, col: i32):
         let offset = lsp_line_col_to_offset(text, line, col)
 
@@ -1127,7 +1063,6 @@ impl LspState:
             lsp_write_response(jrpc_result_null(id))
             return
 
-        // Try slow tier first (cross-file via decl_source_paths)
         let idx = find_doc(uri)
         if idx >= 0:
             ensure_doc_analyzed(idx)
@@ -1163,7 +1098,6 @@ impl LspState:
                         lsp_write_response(jrpc_result(id, loc))
                         return
 
-        // Fall back to fast-tier same-file lookup (parse-only, cached)
         let parsed = get_parsed(uri, text)
         for di in 0..parsed.pool.decl_count():
             let decl = parsed.pool.get_decl(di)
@@ -1180,19 +1114,12 @@ impl LspState:
 
         lsp_write_response(jrpc_result_null(id))
 
-// ── Hover ────────────────────────────────────────────────────
-
-// Extract /// doc comment lines above a declaration at the given byte offset.
 fn lsp_extract_doc_comment(text: &str, decl_start: i32):
-    // Walk backward from decl_start to find preceding /// comment lines.
     var pos = decl_start - 1
-    // Skip whitespace/newlines before the declaration
     while pos >= 0 and (text[pos] == 32 or text[pos] == 9 or text[pos] == 13 or text[pos] == 10):
         pos = pos - 1
-    // Collect doc comment lines (walking backward)
     let doc_lines: List[str] = []
     while pos >= 0:
-        // Find start of this line
         var line_start = pos
         while line_start > 0 and text[(line_start - 1)] != 10:
             line_start = line_start - 1
@@ -1200,13 +1127,11 @@ fn lsp_extract_doc_comment(text: &str, decl_start: i32):
         if line.starts_with("///"):
             let content = line.slice(3, line.len()).trim().to_owned()
             doc_lines.push(content)
-            // Move to previous line
             pos = line_start - 1
             while pos >= 0 and (text[pos] == 32 or text[pos] == 9 or text[pos] == 13 or text[pos] == 10):
                 pos = pos - 1
         else:
             break
-    // Reverse the collected lines (they were collected bottom-up)
     var result = ""
     var i = doc_lines.len() - 1
     while i >= 0:
@@ -1296,7 +1221,6 @@ impl LspState:
             lsp_write_response(jrpc_result_null(id))
             return
 
-        // Extract doc comment above the declaration (only when in this document)
         let doc = if decl_in_doc: lsp_extract_doc_comment(text, decl_start) else: ""
         var value = "`" ++ hover ++ "`"
         if doc.len() > 0:
@@ -1304,8 +1228,6 @@ impl LspState:
 
         let content = jobj_start() ++ jkv_str("kind", "markdown") ++ "," ++ jkv_str("value", value) ++ jobj_end()
         lsp_write_response(jrpc_result(id, jobj_start() ++ jkv_raw("contents", content) ++ jobj_end()))
-
-    // ── Inlay hints ──────────────────────────────────────────────
 
     mut fn inlay_hints(id: i32, uri: &str, text: &str, start_line: i32, start_col: i32, end_line: i32, end_col: i32, has_range: bool):
         let idx = find_doc(uri)
@@ -1334,10 +1256,7 @@ impl LspState:
         out = out ++ jarr_end()
         lsp_write_response(jrpc_result(id, out))
 
-    // ── Dot completion ───────────────────────────────────────────
-
     fn dot_completion(id: i32, uri: &str, text: &str, offset: isize, dot_pos: isize):
-        // Find the receiver identifier before the dot
         let recv_end = dot_pos
         var recv_start = recv_end - 1
         while recv_start >= 0 and lsp_is_ident_char(text[recv_start]):
@@ -1348,22 +1267,18 @@ impl LspState:
             return
         let receiver = text.slice(recv_start, recv_end)
 
-        // Parse file to find receiver's type (cached)
         let parsed = get_parsed(uri, text)
         var type_name = lsp_resolve_receiver_type(parsed.pool, parsed.intern, receiver, offset)
 
-        // Slow-tier fallback: use typed_expr_types for type inference
         if type_name.len() == 0:
             let cidx = find_doc(uri)
             if cidx >= 0 and (&documents[cidx]).cache_valid:
                 type_name = (&documents[cidx]).type_at_offset(recv_start)
 
-        // Build items JSON inline (List is pass-by-value, can't use helpers)
         var items = jarr_start()
         var first = true
 
         if type_name == "str":
-            // str methods
             let str_methods = "len,slice,starts_with,ends_with,contains,find,replace,to_upper,to_lower,upper,lower,trim,split,byte_at,repeat"
             var sm_start = 0
             for smi in 0..str_methods.len():
@@ -1400,7 +1315,6 @@ impl LspState:
                     hm_start = (hmi + 1) as i32
 
         else if type_name.len() > 0:
-            // User struct: find fields from type declaration
             for di in 0..parsed.pool.decl_count():
                 let decl = parsed.pool.get_decl(di)
                 if parsed.pool.kind(decl) != NodeKind.NK_TYPE_DECL:
@@ -1411,7 +1325,6 @@ impl LspState:
                 let sub = type_decl_sub_kind(parsed.pool.get_data2(decl))
                 if sub != TypeDeclKind.Struct:
                     continue
-                // Walk struct fields from extra data
                 let es = parsed.pool.get_data1(decl)
                 let fc = parsed.pool.get_extra(es)
                 for fi in 0..fc:
@@ -1423,8 +1336,6 @@ impl LspState:
                             first = false
                             items = items ++ jobj_start() ++ jkv_str("label", fname) ++ "," ++ jkv_int("kind", 5) ++ jobj_end()
                 break
-            // Find methods from extend/impl blocks.
-            // Methods are NK_FN_DECL with mangled names like "TypeName.method".
             let prefix = type_name ++ "."
             for di in 0..parsed.pool.decl_count():
                 let decl = parsed.pool.get_decl(di)
@@ -1436,7 +1347,6 @@ impl LspState:
                     if not first: items = items ++ ","
                     first = false
                     items = items ++ jobj_start() ++ jkv_str("label", method_name) ++ "," ++ jkv_int("kind", 2) ++ jobj_end()
-            // Trait methods: find impls for this type, then look up trait methods
             for di in 0..parsed.pool.decl_count():
                 let decl = parsed.pool.get_decl(di)
                 if parsed.pool.kind(decl) != NodeKind.NK_IMPL_DECL:
@@ -1447,7 +1357,6 @@ impl LspState:
                 let trait_sym = parsed.pool.get_data2(decl)
                 if trait_sym == 0:
                     continue
-                // Find the trait declaration and extract its method names
                 let trait_name = parsed.intern.resolve(trait_sym as Symbol)
                 for ti in 0..parsed.pool.decl_count():
                     let tdecl = parsed.pool.get_decl(ti)
@@ -1463,7 +1372,6 @@ impl LspState:
                             first = false
                             items = items ++ jobj_start() ++ jkv_str("label", mname) ++ "," ++ jkv_int("kind", 2) ++ jobj_end()
                     break
-            // Sema-based trait methods from slow tier (includes imported traits)
             let cidx = find_doc(uri)
             if cidx >= 0 and (&documents[cidx]).cache_valid:
                 let trait_methods = (&documents[cidx]).trait_methods_for_type(type_name)
@@ -1480,15 +1388,10 @@ fn lsp_is_ident_char(ch: i32) -> bool:
     (ch >= 97 and ch <= 122) or (ch >= 65 and ch <= 90) or (ch >= 48 and ch <= 57) or ch == 95
 
 fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str, offset: isize) -> str:
-    // Find the enclosing function, then look for:
-    // 1. Parameter with type annotation: fn foo(x: MyType) → "MyType"
-    // 2. Let binding with type annotation: let x: MyType = ... → "MyType"
-    // 3. Known builtin names: "str" literal → "str"
     let fn_node = lsp_find_enclosing_fn(pool, offset)
     if fn_node as i32 == 0:
         return ""
 
-    // Check parameters
     let meta = pool.find_fn_meta(fn_node)
     if meta >= 0:
         let param_start = pool.fn_meta_param_start(meta)
@@ -1500,7 +1403,6 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
                 if ptype_node > 0:
                     return lsp_type_node_to_name(pool, intern, ptype_node)
 
-    // Check let/var bindings in the body
     let body = pool.get_data1(fn_node)
     if body != 0 and pool.kind(body as NodeId) == NodeKind.NK_BLOCK:
         let blk = body as NodeId
@@ -1514,9 +1416,6 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
                 continue
             let sym = pool.get_data0(stmt as NodeId)
             if sym != 0 and intern.resolve(sym as Symbol) == receiver:
-                // Check for type annotation — data2 has flags, but the
-                // value expression (data1) might give type info
-                // For now, check if there's a struct literal as value
                 let value = pool.get_data1(stmt as NodeId)
                 if value != 0:
                     let vk = pool.kind(value as NodeId)
@@ -1530,12 +1429,10 @@ fn lsp_resolve_receiver_type(pool: &AstPool, intern: &InternPool, receiver: &str
                         let callee = pool.get_data0(value as NodeId)
                         if callee != 0:
                             let ck = pool.kind(callee as NodeId)
-                            // List.new(), HashMap.new() — Type.method() pattern
                             if ck == NodeKind.NK_FIELD_ACCESS:
                                 let base = pool.get_data0(callee as NodeId)
                                 if base != 0 and pool.kind(base as NodeId) == NodeKind.NK_IDENT:
                                     return with_str_clone_ref(intern.resolve((pool.get_data0(base as NodeId)) as Symbol))
-                            // fn_name() — look up function return type
                             if ck == NodeKind.NK_IDENT:
                                 let call_name = intern.resolve((pool.get_data0(callee as NodeId)) as Symbol)
                                 let ret_type = lsp_fn_return_type(pool, intern, call_name)
@@ -1572,15 +1469,10 @@ fn lsp_type_node_to_name(pool: &AstPool, intern: &InternPool, type_node: i32) ->
             return with_str_clone_ref(intern.resolve((pool.get_data0(base as NodeId)) as Symbol))
     ""
 
-// (helpers removed — items built inline due to pass-by-value)
-
-// ── Completion ───────────────────────────────────────────────
-
 impl LspState:
     mut fn completion(id: i32, uri: &str, text: &str, line: i32, col: i32):
         let offset = lsp_line_col_to_offset(text, line, col)
 
-        // Find the line text up to cursor to detect context
         var line_start = offset
         while line_start > 0 and text[(line_start - 1)] != 10:
             line_start = line_start - 1
@@ -1589,7 +1481,6 @@ impl LspState:
         var items = jarr_start()
         var first = true
 
-        // Context: "use std." / "use test." → module completion (check before dot)
         if lsp_find_substr(line_text, "use std.") >= 0:
             let modules = lsp_list_embedded_modules("std/")
             for each_module in modules:
@@ -1602,7 +1493,6 @@ impl LspState:
             lsp_write_response(jrpc_result(id, jobj_start() ++ jkv_raw("items", items) ++ jobj_end()))
             return
 
-        // Context: "use test." → suggest embedded test modules
         if lsp_find_substr(line_text, "use test.") >= 0:
             let test_mods = lsp_list_embedded_modules("test/")
             for test_mod in test_mods:
@@ -1615,7 +1505,6 @@ impl LspState:
             lsp_write_response(jrpc_result(id, jobj_start() ++ jkv_raw("items", items) ++ jobj_end()))
             return
 
-        // Detect dot context: character before cursor is '.'
         var dot_pos = offset - 1
         while dot_pos >= 0 and text[dot_pos] == 32:
             dot_pos = dot_pos - 1
@@ -1623,7 +1512,6 @@ impl LspState:
             dot_completion(id, uri, text, offset, dot_pos)
             return
 
-        // Get cached analysis
         let cidx = find_doc(uri)
         if cidx >= 0:
             ensure_doc_analyzed(cidx)
@@ -1636,10 +1524,6 @@ impl LspState:
         let pool = if use_cache: &documents[cidx].cached_pool else: &fresh_pool
         let intern = if use_cache: &documents[cidx].cached_intern else: &comp.zcu.pool
 
-        // Phase 2: scope-aware completion via AST walking.
-        // Find the enclosing function, collect its parameters and local bindings
-        // that are visible at the cursor position.
-        // Fast-tier scope-aware completion (cached).
         let parsed = get_parsed(uri, text)
         let enclosing_fn = lsp_find_enclosing_fn(parsed.pool, offset)
         let scope_names: List[str] = []
@@ -1647,7 +1531,6 @@ impl LspState:
             let params = lsp_collect_fn_params(parsed.pool, parsed.intern, enclosing_fn)
             for param in params:
                 scope_names.push(with_str_clone_ref(param))
-            // Walk body recursively to collect bindings visible at cursor.
             let body = parsed.pool.get_data1(enclosing_fn)
             if body != 0:
                 let bindings = lsp_collect_bindings_rec(parsed.pool, parsed.intern, body, offset)
@@ -1660,7 +1543,6 @@ impl LspState:
             first = false
             items = items ++ jobj_start() ++ jkv_str("label", sname) ++ "," ++ jkv_int("kind", 6) ++ jobj_end()
 
-        // Keywords
         let keywords = lsp_keywords()
         for keyword in keywords:
             let kw = keyword
@@ -1669,7 +1551,6 @@ impl LspState:
             first = false
             items = items ++ jobj_start() ++ jkv_str("label", kw) ++ "," ++ jkv_int("kind", 14) ++ jobj_end()
 
-        // Top-level declarations
         for di in 0..pool.decl_count():
             let decl = pool.get_decl(di)
             let kind = pool.kind(decl)
@@ -1693,7 +1574,6 @@ impl LspState:
                 first = false
                 items = items ++ jobj_start() ++ jkv_str("label", label) ++ "," ++ jkv_int("kind", ck) ++ jobj_end()
 
-        // Prelude builtins (always available without explicit import)
         let prelude_fns = "print,eprint,write,ewrite,print_i32,print_i64,print_bool,assert,require,check,int_to_string"
         let prelude_types = "List,HashMap,HashSet,Option,Result,Some,None,Ok,Err"
         items = lsp_append_csv_items(items, prelude_fns, 3, first)
@@ -1719,8 +1599,6 @@ fn lsp_append_csv_items(items: &str, csv: &str, kind: i32, first: bool):
             start = (i + 1) as i32
     result
 
-// ── Fast-tier parse + scope collection ───────────────────────
-
 type LspParseResult {
     pool: AstPool,
     intern: InternPool,
@@ -1731,7 +1609,7 @@ fn lsp_parse_with_intern(text: &str, intern: &InternPool) -> AstPool:
     let tokens = lexer.tokenize()
     let diags = DiagnosticList.init()
     let parser = Parser.init(tokens, text, 0, intern, diags)
-    parser.enable_implicit_main_mode()  // §18.5b (D74): an open root is an entry source
+    parser.enable_implicit_main_mode()
     parser.parse_module()
 
 fn lsp_parse_file(text: &str) -> LspParseResult:
@@ -1740,9 +1618,6 @@ fn lsp_parse_file(text: &str) -> LspParseResult:
     LspParseResult { pool, intern }
 
 fn lsp_find_enclosing_fn(pool: &AstPool, offset: isize):
-    // Find the function whose span contains the cursor. Use the start of
-    // the NEXT declaration as the upper bound, not get_end — the parser's
-    // end span may not cover trailing blank lines inside the function.
     var best = 0 as NodeId
     for di in 0..pool.decl_count():
         let decl = pool.get_decl(di)
@@ -1751,10 +1626,8 @@ fn lsp_find_enclosing_fn(pool: &AstPool, offset: isize):
         let fn_start = pool.get_start(decl)
         if fn_start > offset:
             break
-        // Cursor is after this fn's start. Check if it's before the next decl.
         var fn_upper = pool.get_end(decl)
         var upper_is_next_decl = false
-        // Look for the next declaration to use as upper bound
         for di2 in (di + 1)..pool.decl_count():
             let next = pool.get_decl(di2)
             let ns = pool.get_start(next)
@@ -1884,14 +1757,10 @@ fn lsp_collect_bindings_rec(pool: &AstPool, intern: &InternPool, node: i32, offs
     empty
 
 fn lsp_list_embedded_modules(prefix: &str) -> List[str]:
-    // Query the embedded stdlib listing and filter by prefix.
-    // Returns module names without prefix or .w extension.
-    // e.g. prefix="std/" returns ["collections", "fmt", "fs", ...]
     let listing = embedded_std_list_modules()
     let result: List[str] = []
     if listing.len() == 0:
         return result
-    // Split by newline and filter
     var start = 0
     var i = 0
     while i <= listing.len():
@@ -1900,10 +1769,7 @@ fn lsp_list_embedded_modules(prefix: &str) -> List[str]:
         if ch == 10:
             let entry = listing.slice(start, i)
             if entry.starts_with(prefix) and source_ext_is_source(entry):
-                // The module's name: the entry without the prefix and the
-                // source extension.
                 let name = entry.slice(prefix.len(), entry.len() - source_ext_len(entry))
-                // Skip subdir modules (contain /) for top-level completion
                 if lsp_find_substr(name, "/") < 0:
                     result.push(name)
             start = i + 1
@@ -1942,17 +1808,13 @@ fn lsp_keywords() -> List[str]:
     k.push("error")
     k
 
-// ── Signature help ───────────────────────────────────────────
-
 impl LspState:
     fn signature_help(id: i32, uri: &str, text: &str, line: i32, col: i32):
         let offset = lsp_line_col_to_offset(text, line, col)
 
-        // Walk tokens backward from cursor to find the opening ( and function name.
         let lexer = Lexer.init(text, 0)
         let tokens = lexer.tokenize()
 
-        // Find the token at or just before cursor
         var cursor_tok = -1
         for i in 0..tokens.len():
             if tokens.get_start(i) >= offset:
@@ -1961,7 +1823,6 @@ impl LspState:
         if cursor_tok < 0:
             cursor_tok = tokens.len() - 1
 
-        // Walk backward to find the opening ( and count commas for active param
         var paren_depth = 0
         var comma_count: i32 = 0
         var fn_name_tok: isize = -1
@@ -1974,7 +1835,6 @@ impl LspState:
                 if paren_depth > 0:
                     paren_depth = paren_depth - 1
                 else:
-                    // Found the opening paren. The token before it is the function name.
                     if ti > 0 and tokens.get_tag(ti - 1) == TokenKind.TK_IDENT:
                         fn_name_tok = ti - 1
                     break
@@ -1988,7 +1848,6 @@ impl LspState:
 
         let fn_name = text.slice(tokens.get_start(fn_name_tok), tokens.get_end(fn_name_tok))
 
-        // Look up the function declaration in the parsed AST (cached)
         let parsed = get_parsed(uri, text)
         var sig_label = ""
         let param_labels: List[str] = []
@@ -2000,7 +1859,6 @@ impl LspState:
             let name = parsed.intern.resolve(parsed.pool.get_data0(decl) as Symbol)
             if name != fn_name:
                 continue
-            // Found the function. Build signature label from parameters.
             let meta = parsed.pool.find_fn_meta(decl)
             if meta < 0:
                 continue
@@ -2032,7 +1890,6 @@ impl LspState:
             lsp_write_response(jrpc_result_null(id))
             return
 
-        // Build SignatureHelp response
         var params_json = jarr_start()
         for pi in 0..param_labels.len():
             if pi > 0:
@@ -2044,12 +1901,9 @@ impl LspState:
         let result = jobj_start() ++ jkv_raw("signatures", jarr_start() ++ sig ++ jarr_end()) ++ "," ++ jkv_int("activeSignature", 0) ++ "," ++ jkv_int("activeParameter", comma_count) ++ jobj_end()
         lsp_write_response(jrpc_result(id, result))
 
-    // ── Find references ──────────────────────────────────────────
-
     mut fn find_references(id: i32, uri: &str, text: &str, line: i32, col: i32):
         let offset = lsp_line_col_to_offset(text, line, col)
 
-        // Find the identifier at cursor
         let lex0 = Lexer.init(text, 0)
         let tok0 = lex0.tokenize()
         var target = ""
@@ -2063,8 +1917,6 @@ impl LspState:
             lsp_write_response(jrpc_result(id, "[]"))
             return
 
-        // Determine if target is a top-level declaration or a local variable.
-        // For locals, restrict references to the enclosing function scope.
         let parsed = get_parsed(uri, text)
         var is_top_level = false
         var scope_start = 0
@@ -2077,11 +1929,9 @@ impl LspState:
                     is_top_level = true
                     break
         if not is_top_level:
-            // Local variable: restrict to enclosing function
             let fn_node = lsp_find_enclosing_fn(parsed.pool, offset)
             if fn_node as i32 != 0:
                 scope_start = parsed.pool.get_start(fn_node as NodeId)
-                // Use next declaration start as end bound
                 var found_current = false
                 for di in 0..parsed.pool.decl_count():
                     let decl = parsed.pool.get_decl(di)
@@ -2091,7 +1941,6 @@ impl LspState:
                     if parsed.pool.get_start(decl) == scope_start:
                         found_current = true
 
-        // Scan current file for matching identifiers within scope
         var locs = jarr_start()
         var first = true
         let lex1 = Lexer.init(text, 0)
@@ -2113,7 +1962,6 @@ impl LspState:
             first = false
             locs = locs ++ jobj_start() ++ jkv_str("uri", uri) ++ "," ++ jkv_raw("range", jrange(rl, rc, rl, re)) ++ jobj_end()
 
-        // Cross-file: only scan for top-level declarations (locals can't be cross-file)
         if not is_top_level:
             locs = locs ++ jarr_end()
             lsp_write_response(jrpc_result(id, locs))
@@ -2157,8 +2005,6 @@ impl LspState:
 
         locs = locs ++ jarr_end()
         lsp_write_response(jrpc_result(id, locs))
-
-    // ── Document symbols ─────────────────────────────────────────
 
     mut fn document_symbols(id: i32, uri: &str, text: &str):
         let idx = find_doc(uri)
@@ -2214,8 +2060,6 @@ impl LspState:
         items = items ++ jarr_end()
         lsp_write_response(jrpc_result(id, items))
 
-// ── Rename symbol ───────────────────────────────────────────
-
 fn lsp_is_valid_ident(name: &str) -> bool:
     if name.len() == 0:
         return false
@@ -2232,7 +2076,6 @@ impl LspState:
     mut fn rename(id: i32, uri: &str, text: &str, line: i32, col: i32, new_name: &str):
         let offset = lsp_line_col_to_offset(text, line, col)
 
-        // Find the identifier at cursor
         let lex0 = Lexer.init(text, 0)
         let tok0 = lex0.tokenize()
         var target = ""
@@ -2246,16 +2089,13 @@ impl LspState:
             lsp_write_response(jrpc_result_null(id))
             return
 
-        // Validate new name is a legal identifier
         if not lsp_is_valid_ident(new_name):
             lsp_write_response(jrpc_error(id, -32602, "Invalid identifier: " ++ new_name))
             return
 
-        // Build WorkspaceEdit with changes per file
         var changes = jobj_start()
         var first_file = true
 
-        // Current file edits
         var edits = jarr_start()
         var first = true
         let lex1 = Lexer.init(text, 0)
@@ -2277,7 +2117,6 @@ impl LspState:
         changes = changes ++ jkv_raw(json_escape(uri), edits)
         first_file = false
 
-        // Cross-file edits via cached decl_source_paths
         let cidx = find_doc(uri)
         if cidx >= 0:
             ensure_doc_analyzed(cidx)
@@ -2327,8 +2166,6 @@ impl LspState:
         let result = jobj_start() ++ jkv_raw("changes", changes) ++ jobj_end()
         lsp_write_response(jrpc_result(id, result))
 
-// ── Main loop ────────────────────────────────────────────────
-
 fn lsp_extract_uri(msg: &str, tokens: *mut JsonToken, params_idx: i32):
     let td = json_find(msg, tokens, params_idx, "textDocument")
     json_tok_str(msg, tokens, json_find(msg, tokens, td, "uri"))
@@ -2373,9 +2210,6 @@ fn run_lsp() -> i32:
         else if method == "shutdown":
             lsp_write_response(jrpc_result_null(id))
 
-        // `with/memory`: the runtime's committed byte count, so a test can
-        // pin the server's footprint flat across reparses (#2449: every
-        // reparse once leaked its intern pool's 1 MB arena page).
         else if method == "with/memory":
             lsp_write_response(jrpc_result(id, jobj_start() ++ jkv_raw("committedBytes", f"{with_alloc_committed_bytes()}") ++ jobj_end()))
 
@@ -2389,7 +2223,6 @@ fn run_lsp() -> i32:
             let text = json_tok_str(msg, tokens, json_find(msg, tokens, td, "text"))
             let version = json_tok_int(msg, tokens, json_find(msg, tokens, td, "version"))
             state.set_doc(uri, text, version)
-            // Proactive: parse + analyze so subsequent requests hit cache
             let oi = state.find_doc(uri)
             if oi >= 0:
                 state.ensure_doc_parsed(oi)
@@ -2398,11 +2231,9 @@ fn run_lsp() -> i32:
 
         else if method == "textDocument/didChange":
             let uri = lsp_extract_uri(msg, tokens, params_idx)
-            // contentChanges[0].text (full sync mode)
             let changes_idx = json_find(msg, tokens, params_idx, "contentChanges")
             var text = ""
             if changes_idx >= 0:
-                // First array element is at changes_idx + 1
                 let change_idx = changes_idx + 1
                 text = json_tok_str(msg, tokens, json_find(msg, tokens, change_idx, "text"))
             if text.len() > 0:
@@ -2413,10 +2244,7 @@ fn run_lsp() -> i32:
             let uri = lsp_extract_uri(msg, tokens, params_idx)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // Re-analyze on save (slow tier refreshes cross-file data)
                 state.ensure_doc_analyzed(idx)
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.publish_diagnostics(uri, doc_text)
 
@@ -2427,8 +2255,6 @@ fn run_lsp() -> i32:
             lsp_extract_position(msg, tokens, params_idx, &raw mut line as *mut i32, &raw mut character as *mut i32)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.hover(id, uri, doc_text, line, character)
             else:
@@ -2465,8 +2291,6 @@ fn run_lsp() -> i32:
             lsp_extract_position(msg, tokens, params_idx, &raw mut line as *mut i32, &raw mut character as *mut i32)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.definition(id, uri, doc_text, line, character)
             else:
@@ -2476,8 +2300,6 @@ fn run_lsp() -> i32:
             let uri = lsp_extract_uri(msg, tokens, params_idx)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 let formatted = format_source(doc_text)
                 if formatted != doc_text:
@@ -2496,8 +2318,6 @@ fn run_lsp() -> i32:
             lsp_extract_position(msg, tokens, params_idx, &raw mut line as *mut i32, &raw mut character as *mut i32)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.completion(id, uri, doc_text, line, character)
             else:
@@ -2510,8 +2330,6 @@ fn run_lsp() -> i32:
             lsp_extract_position(msg, tokens, params_idx, &raw mut line as *mut i32, &raw mut character as *mut i32)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.signature_help(id, uri, doc_text, line, character)
             else:
@@ -2524,8 +2342,6 @@ fn run_lsp() -> i32:
             lsp_extract_position(msg, tokens, params_idx, &raw mut line as *mut i32, &raw mut character as *mut i32)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.find_references(id, uri, doc_text, line, character)
             else:
@@ -2535,8 +2351,6 @@ fn run_lsp() -> i32:
             let uri = lsp_extract_uri(msg, tokens, params_idx)
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.document_symbols(id, uri, doc_text)
             else:
@@ -2550,8 +2364,6 @@ fn run_lsp() -> i32:
             let new_name = json_tok_str(msg, tokens, json_find(msg, tokens, params_idx, "newName"))
             let idx = state.find_doc(uri)
             if idx >= 0:
-                // #747: owned snapshot — the handler mutates `state` while it runs,
-                // which would invalidate a live view of the stored document text.
                 let doc_text = with_str_clone_ref((&state.documents[idx]).text)
                 state.rename(id, uri, doc_text, line, character, new_name)
             else:

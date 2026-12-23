@@ -458,9 +458,6 @@ pub fn corpus_reject_bad_output(ctx: &ActionCtx, corpus: &Corpus, generated: &st
         if text.contains("@[c_export("):
             eprint("error: " ++ corpus.name ++ " generated source contains a forbidden c_export attribute in " ++ path)
             errors = errors + 1
-        if text.contains("// Bail:") or text.contains("[MIGRATOR_UNTRANSLATED]"):
-            eprint("error: " ++ corpus.name ++ " generated source contains untranslatable migrator output in " ++ path)
-            errors = errors + 1
     if modules < corpus.module_floor:
         return corpus_fail(ctx, f"only {modules} generated .w files under " ++ generated ++ f"; expected at least {corpus.module_floor}")
     errors

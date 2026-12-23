@@ -1,5 +1,3 @@
-// CapabilityRegistry -- shared identity for compiler-minted tool capabilities.
-
 enum CapabilityKind: i32:
     CK_NONE = 0
     CK_BUILD_CTX = 1

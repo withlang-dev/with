@@ -8,6 +8,7 @@ with run <file>                              # compile and run
 with check <file>                            # typecheck only, no codegen
 with test                                    # run the test suite
 with fmt                                     # format source
+with fmt --strip-comments [--recursive] <paths>  # remove the comments nothing reads; the code stays as written
 with doc [--open]                            # generate documentation
 with repl                                    # interactive session
 with notebook <file>                         # execute a // %% cell notebook in one persistent session

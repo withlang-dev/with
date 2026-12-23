@@ -1,33 +1,16 @@
-// The finite domain for a modeled callback/userdata slot. Sema supplies the
-// slot, types, success condition and operation effects; MIR supplies the CFG.
-// A row describes possible foreign states, never how many setters were seen.
-// Zero is the foreign default on both sides. -1/-1 is a compatible pair
-// supplied by a caller whose concrete userdata type is not known here.
 type ForeignPairAlternative {
-    // Which callback/userdata pair slot this alternative describes (-1 is the
-    // baseline for every slot not yet touched on this resource).
     slot: isize,
     callback_type: i32,
     userdata_type: i32,
     userdata_origin: i32,
-    // The most recent setter's MIR result and which outcome led here.
-    // A later unrelated branch cannot discard an alternative. Forgetting an
-    // older guard loses precision only; it never proves compatibility.
     guard: i32,
     succeeded: bool,
 }
 impl Copy for ForeignPairAlternative
 
-// D194 (§16.2b.5, §16.2b.9): a retained pointer borrow the resource holds —
-// the variadic slot that set it and the key of the storage it borrows. A
-// resource holds several at once; each ends at its own release.
 type ForeignRetention {
     slot: isize,
     origin: i32,
-    // The status key of a release that has not yet been decided (-1: none):
-    // a release by an operation that can fail takes effect on its success
-    // edge only (foreign_pair_on_edge); on the failure edge the storage is
-    // still held.
     pending_guard: i32,
 }
 impl Copy for ForeignRetention
@@ -100,9 +83,6 @@ fn foreign_pair_equal(a: &ForeignPairState, b: &ForeignPairState) -> bool:
         if not found: return false
     foreign_pair_held_equal(a.held, b.held)
 
-// A failed setter preserves the previous pair only when Sema's foreign
-// contract explicitly supplies that guarantee. Otherwise both components
-// become unknown/incompatible and a modeled reset is required.
 fn foreign_pair_set_slot(state: &ForeignPairState, slot: isize, callback: bool, ty: i32, origin: i32, guard: i32, can_fail: bool, preserves_on_failure: bool):
     var result = ForeignPairState { alternatives: [], held: foreign_pair_held_copy(state.held) }
     for existing in state.alternatives:
@@ -134,9 +114,6 @@ fn foreign_pair_set_slot(state: &ForeignPairState, slot: isize, callback: bool, 
 fn foreign_pair_set(state: &ForeignPairState, callback: bool, ty: i32, origin: i32, guard: i32, can_fail: bool, preserves_on_failure: bool):
     foreign_pair_set_slot(state, 0, callback, ty, origin, guard, can_fail, preserves_on_failure)
 
-// Along a branch on a setter's status: the alternatives that outcome
-// leaves, and each release pending on that status decided — released on
-// the success edge, still held on the failure edge (D194).
 fn foreign_pair_on_edge(state: &ForeignPairState, guard: i32, succeeded: bool):
     var result = ForeignPairState { alternatives: [], held: [] }
     for alternative in state.alternatives:
@@ -153,8 +130,6 @@ fn foreign_pair_can_invoke(state: &ForeignPairState) -> bool:
             return false
     true
 
-// Whether the resource may hold `origin`: as its callback userdata, or as a
-// retained pointer case's storage (D194).
 fn foreign_pair_retains_origin(state: &ForeignPairState, origin: i32) -> bool:
     if origin < 0: return false
     for alternative in state.alternatives:
@@ -170,12 +145,7 @@ pub const FOREIGN_PAIR_RESET: i32 = 3
 pub const FOREIGN_PAIR_INVOKE: i32 = 4
 pub const FOREIGN_PAIR_DESTROY: i32 = 5
 pub const FOREIGN_PAIR_CREATE: i32 = 6
-// An operation Sema did not model on the resource (a helper call receiving
-// it): the pair may have changed in any way, so it is incompatible until a
-// modeled reset — the retained origins are still held.
 pub const FOREIGN_PAIR_UNKNOWN: i32 = 7
-// D194: a retained pointer setter — the resource holds the storage its
-// argument borrows, under the setter's slot, until a release.
 pub const FOREIGN_PAIR_RETAIN: i32 = 8
 
 fn foreign_pair_unknown(state: &ForeignPairState):
@@ -184,9 +154,6 @@ fn foreign_pair_unknown(state: &ForeignPairState):
         foreign_pair_add(result, ForeignPairAlternative { slot: alternative.slot, callback_type: -2, userdata_type: -3, userdata_origin: alternative.userdata_origin, guard: -1, succeeded: true })
     result
 
-// Whether any alternative still holds a retained userdata origin, or any
-// retained pointer case is live: a resource in that state is ephemeral
-// (§16.2b.9) and cannot escape.
 fn foreign_pair_retains_any(state: &ForeignPairState) -> bool:
     if state.held.len() > 0: return true
     for alternative in state.alternatives:
@@ -198,12 +165,8 @@ fn foreign_pair_absent():
     foreign_pair_add(state, ForeignPairAlternative { slot: -1, callback_type: -4, userdata_type: -4, userdata_origin: -1, guard: -1, succeeded: true })
     state
 
-// D194: the bit a retained slot occupies in a release mask (a shift count
-// is unsigned, so the index is cast once, here).
 fn foreign_slot_bit(slot: isize) -> i64: 1 << slot
 
-// D194: the retentions an operation releases (`until`, a bit per slot),
-// and a setter's own slot replaced by its new storage.
 fn foreign_pair_release(state: &ForeignPairState, mask: i64, guard: i32):
     let result = foreign_pair_on_edge(state, -1, true)
     result.held = if guard < 0: [r for r in state.held if mask & foreign_slot_bit(r.slot) == 0] else: [if mask & foreign_slot_bit(r.slot) == 0: r else: ForeignRetention { slot: r.slot, origin: r.origin, pending_guard: guard } for r in state.held]
@@ -222,8 +185,8 @@ type ForeignPairBlock {
     can_fail: bool,
     preserves_on_failure: bool,
     invokes: bool,
-    slot: isize,        // D194: the retained slot a FOREIGN_PAIR_RETAIN sets, or -1
-    releases: i64,    // D194: the retained slots the operation releases (a bit per slot)
+    slot: isize,
+    releases: i64,
 }
 impl Copy for ForeignPairBlock
 
@@ -255,9 +218,6 @@ fn foreign_pair_transfer(state: &ForeignPairState, block: &ForeignPairBlock) -> 
         return foreign_pair_unknown(released)
     released
 
-// Every predecessor, including backwards edges, contributes until the finite
-// set stops growing. Report requirements only after convergence: an early
-// sweep's empty row is unreachable, not evidence that cleanup is safe.
 fn foreign_pair_flow(blocks: &List[ForeignPairBlock], edges: &List[ForeignPairEdge], entry: &ForeignPairState) -> ForeignPairFlow:
     let inputs = [foreign_pair_empty() for _ in blocks]
     let outputs = [foreign_pair_empty() for _ in blocks]
@@ -282,11 +242,6 @@ fn foreign_pair_flow(blocks: &List[ForeignPairBlock], edges: &List[ForeignPairEd
             violations.push(bi as i32)
     ForeignPairFlow { inputs, violations }
 
-// A row over canonical owned places. References name possible storage
-// places; binding a reference replaces its targets instead of unifying
-// resources forever. MIR supplies the canonical keys and move/borrow facts.
-// Multiple possible targets require a weak update: either resource may have
-// been left unchanged. This deliberately loses correlation, never safety.
 type ForeignPairPlaces {
     values: List[ForeignPairState],
     references: List[List[i32]],
@@ -309,12 +264,6 @@ fn foreign_pair_places_join(a: &ForeignPairPlaces, b: &ForeignPairPlaces):
 
 impl ForeignPairPlaces:
     mut fn borrow(dest: i32, source: i32):
-        // Snapshot before replacing: assigning a reference to itself is valid.
-        // Seed-bound: the pinned seed mis-lowers a comprehension over an
-        // element of a `List[List[T]]` (MirLower.with lower_comprehension_list,
-        // fixed in the same change); the `&` names the element as a
-        // reference value, which it lowers. `[t for t in self.references[source]]`
-        // once a seed carrying the fix is pinned.
         let targets = &references[source]
         references[dest] = [t for t in targets]
 
@@ -322,8 +271,6 @@ impl ForeignPairPlaces:
         if dest == source: return
         values[dest] = foreign_pair_on_edge(values[source], -1, true)
         values[source] = foreign_pair_absent()
-        // An existing reference to the source still names that storage. Moving
-        // the owner cannot silently retarget it and hide an invalidated borrow.
 
     mut fn apply_at(place: i32, block: &ForeignPairBlock) -> bool:
         let count = references[place].len()
@@ -349,14 +296,10 @@ fn foreign_pair_places_equal(a: &ForeignPairPlaces, b: &ForeignPairPlaces) -> bo
             if not b.references[key].contains(target): return false
     true
 
-// A normalized MIR operation. The adapter supplies owned-place keys and
-// Sema's call contract; this domain does not inspect AST names or C options.
 pub const FOREIGN_STEP_APPLY: i32 = 0
 pub const FOREIGN_STEP_BORROW: i32 = 1
 pub const FOREIGN_STEP_MOVE: i32 = 2
 pub const FOREIGN_STEP_EXPIRE: i32 = 3
-// The resource at `place` leaves the function or its frame (returned, or
-// stored into longer-lived storage): valid only while it retains nothing.
 pub const FOREIGN_STEP_ESCAPE: i32 = 4
 
 fn foreign_pair_place_retains_any(places: &ForeignPairPlaces, place: i32) -> bool:
@@ -375,7 +318,6 @@ impl Copy for ForeignPairStep
 type ForeignPairPlaceFlow {
     inputs: List[ForeignPairPlaces],
     reachable: List[bool],
-    // Global step indices, so the MIR adapter can recover exact spans.
     violations: List[i32],
 }
 

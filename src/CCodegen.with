@@ -1,9 +1,3 @@
-// CCodegen — conservative MIR → C11 emitter used by `with build --emit-c`.
-//
-// This backend intentionally supports the same conservative MIR subset that
-// LLVM MIR codegen currently accepts directly. When MIR contains unsupported
-// constructs, emission fails with a clear error.
-
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Mir
@@ -70,8 +64,6 @@ enum CcPlaceKind: i32:
     HASHMAP
     OPTION
 
-// Copy: these C-backend tag enums are lightweight values passed by value,
-// cached in HashMaps, and compared throughout codegen.
 impl Copy for CcPlaceKind
 
 enum CcBuiltin: i32:
@@ -247,19 +239,11 @@ type CCodegen ephemeral {
     err_msg: str,
     source_path: str,
     source_text: str,
-    // The file the current body's declaration was parsed from (AstPool.file):
-    // its statement spans are byte offsets into that file, not the root.
-    // -1 when the body has no declaration node — no #line is emitted then.
     line_file_id: i32,
     line_file_path: str,
     last_line_directive: i32,
     body_fn_map: HashMap[i32, i32, Minted],
     body_fn_name_map: HashMap[str, i32],
-    // Signatures and bodies by the last segment of their name: the three
-    // call-inference scans match a candidate whose name is the wanted one
-    // or ends with `.` and it, so every candidate shares that segment.
-    // Walking all signatures for every call of every local's inference was
-    // two thirds of emitting the compiler as C (#955).
     fn_decl_by_sym: HashMap[i32, i32],
     fn_decls_indexed: bool,
     sig_base_index: HashMap[str, List[i32]],
@@ -268,9 +252,6 @@ type CCodegen ephemeral {
     body_base_index: HashMap[str, List[i32]],
     body_base_indexed: isize,
     canonical_body_cache: HashMap[i32, i32, Minted],
-    // Receiver ABI decisions happen at every call, declaration, and place
-    // reference. Keep parameter-shape lookups cached; the uncached path
-    // resolves through Sema signatures at every generated call site.
     fn_pointer_param_cache: HashMap[i64, i32, Minted],
     sig_idx_cache: HashMap[i32, i32, Minted],
     infer_local_depth: i32,
@@ -294,10 +275,7 @@ type CCodegen ephemeral {
     local_downcast_option_cache: HashMap[i64, i32, Minted],
     local_effective_cache: HashMap[i64, i32, Minted],
     local_ref_target_cache: HashMap[i64, i32, Minted],
-    // Write every function and global, reached or not (--emit-all).
     emit_all: bool,
-    // Each local's direct assignments, in block and statement order: CSR
-    // over the body `assign_index_sym` (ensure_assign_index).
     assign_index_sym: i32,
     assign_index_len: isize,
     assign_starts: List[i32],
@@ -305,65 +283,36 @@ type CCodegen ephemeral {
     local_value_use_cache: HashMap[i64, i32, Minted],
     place_kind_cache: HashMap[i64, i32, Minted],
     callee_hint_cache: HashMap[i32, i32, Minted],
-    // With fn values are fat pairs {fn_ptr(ctx, ...), ctx} matching native
-    // codegen's closure convention. Materializing a named function into a fn
-    // value registers a static C thunk here; definitions are emitted between
-    // the prototypes and the function bodies, in first-use order so emission
-    // stays deterministic.
     fat_thunk_syms: List[i32],
     fat_thunk_tids: List[i32],
     fat_thunk_keys: HashMap[i64, isize, Minted],
-    // Set by resolve_call_named_callee when the callee resolved to an
-    // observing `_ref` str-builtin runtime fn (unqualified_builtin_method_name):
-    // emit_term then passes each str-ish operand as the `&str` view the
-    // runtime takes, the str's own {ptr, len} (#1810).
     callee_is_str_builtin_ref: i32,
-    // #1484: globals initialized before `main` (prepare_global_init_bodies):
-    // each global's symbol, its declaration index (the order they run in,
-    // §9.1c) and its synthesized initializer body's function symbol.
     global_init_syms: List[i32],
     global_init_decl_indices: List[i32],
     global_init_fn_syms: List[i32],
-    // §16.3c, D47: the C strings a call lends its `const char *` parameters
-    // (call_args_text): each a `with_cstr_lend` of a str or `&str` view,
-    // held in a temp for the call and released after it (emit_term).
     call_lends: List[str],
-    // #1766: every closure of the module (a CK_CLOSURE constant: an
-    // NK_CLOSURE, or the NK_FOR whose body is a Gen[T]'s `each` closure,
-    // D69), registered up front in body order so names are deterministic.
-    // Closure N is the static C function __with_closure_N(void* ctx, ...)
-    // over its retained MIR body (closure_syms[N]); its captures are the
-    // body's locals 1..anonymous_capture_count, taken from the creating
-    // body (closure_parents[N]) by the mode Sema decided on the node
-    // (closure_env_kind): the pair {fn, ctx} is the LLVM backend's, tag
-    // bits included (CodegenDispatch.gen_closure, D63).
     closure_syms: List[i32],
     closure_parents: List[i32],
     closure_nodes: List[i32],
     closure_in_loop: List[i32],
     closure_env_kinds: List[i32],
     closure_index_by_sym: HashMap[i32, isize, Minted],
-    // #983: the per-type drop and copy glue (ensure_glue), prototypes and
-    // definitions in creation order, and the bodies of the types' Drop impls.
     glue_done: HashMap[str, i32],
     glue_protos: List[str],
     glue_defs: List[str],
     drop_body_by_owner: HashMap[i32, i32, Minted],
     drop_receivers_ready: bool,
-    // D111: the holds of the statement being emitted (held_operand_text).
     hold_active: bool,
     hold_pre: str,
     hold_texts: HashMap[i32, str, Minted],
     hold_counter: i32,
-    // @[link_name("sym")] of each extern fn, by its symbol (extern_link_name).
     extern_link_names: HashMap[i32, str, Minted],
 }
 
-// #1766: how a closure holds its environment (CodegenDispatch D63 tags).
-const CC_CLOSURE_ENV_NONE: i32 = 0      // no captures: ctx is null
-const CC_CLOSURE_ENV_BY_PLACE: i32 = 1  // pointers to the creating frame's slots, tag 00
-const CC_CLOSURE_ENV_INLINE: i32 = 2    // `move`, every capture Copy, in the word's upper 62 bits, tag 01
-const CC_CLOSURE_ENV_CELL: i32 = 3      // `move`, an owned heap cell {drop_fn, clone_fn, env}, tag 10
+const CC_CLOSURE_ENV_NONE: i32 = 0
+const CC_CLOSURE_ENV_BY_PLACE: i32 = 1
+const CC_CLOSURE_ENV_INLINE: i32 = 2
+const CC_CLOSURE_ENV_CELL: i32 = 3
 
 impl CCodegen:
     fn intern_intern(s: &str) -> i32:
@@ -474,14 +423,6 @@ impl CCodegen:
         fail("interrupted by signal")
         true
 
-    // C emission observes bodies owned by the frozen MirModule while
-    // mutating unrelated self state (field cache, interrupt flag, emission
-    // buffers). A checked `&self.mir_mod.bodies[i]` view pins all of
-    // `self`; nothing mutates `mir_mod` during emission, so a raw element
-    // handle is sound (same shape as Codegen.mir_body_at). The raw pointer
-    // must be copied into a local first: deriving the reference straight
-    // from the bodies' buffer still reads a self-rooted place and
-    // the view checker pins `self` through it.
     fn mir_body_at(i: i64) -> &MirBody:
         assert(i >= 0 and i < mir_mod.bodies.len())
         unsafe { with_vec_get_ptr_es(&raw const mir_mod.bodies as *mut u8, i, sizeof[MirBody]()) as &MirBody }
@@ -514,10 +455,10 @@ fn cc_escape_c_string(text: &str):
     let out = StringBuilder.with_capacity(text.len())
     for i in 0..text.len():
         let b = text[i]
-        if b == 92: // '\'
+        if b == 92:
             out.push_str("\\\\")
             continue
-        if b == 34: // '"'
+        if b == 34:
             out.push_str("\\\"")
             continue
         if b == 10:
@@ -532,9 +473,6 @@ fn cc_escape_c_string(text: &str):
         if b >= 32 and b <= 126:
             out.push_str(text.slice(i, (i + 1)))
             continue
-        // Octal escapes for non-ASCII bytes: no hex continuation ambiguity.
-        // (`b` is the u8 byte; the old byte_at returned bytes > 127 as a
-        // negative i32 and needed a +256 fixup here.)
         let oct = "01234567"
         let ub = b as i32
         let d2 = ub / 64
@@ -558,10 +496,10 @@ fn cc_hash_name_component(value: i64) -> str:
 fn cc_is_raw_string_token_text(text: &str) -> bool:
     if text.len() < 3:
         return false
-    if text[0] != 114:  // r
+    if text[0] != 114:
         return false
     var i = 1
-    while i < text.len() and text[i] == 35:  // #
+    while i < text.len() and text[i] == 35:
         i = i + 1
     let hash_count = i - 1
     if i >= text.len() or text[i] != 34:
@@ -820,11 +758,6 @@ fn cc_emit_checked_unsigned_helpers(c_type: &str, suffix: &str) -> str:
     out = out ++ "}\n"
     out
 
-// D71 (§4.8a): a str range `s[a..b]` is a `&str` view of its bytes —
-// `{ptr, len}` by value (#1810) — checked in every build as the LLVM
-// backend checks it (CodegenDispatch mir_emit_str_slice_checks): an offset
-// past the end panics, and so does one inside a UTF-8 character (a
-// `10xxxxxx` byte at the offset).
 fn cc_emit_str_range_view_helper -> str:
     var out = "static inline with_str __with_str_range_view(with_str s, int64_t a, int64_t b) {\n"
     out = out ++ "    if (a < 0 || a > b || b > s.len) with_panic(WITH_STR_LIT(\"string slice out of range\"), WITH_STR_LIT(\"\"), 0);\n"
@@ -908,7 +841,6 @@ impl CCodegen:
             return f"__with_main__{fn_sym}"
         f"{id}__{fn_sym}"
 
-    // Whether fn_c_name gives `fn_sym` its mangled, program-internal name.
     fn fn_c_name_is_internal(fn_sym: i32) -> bool:
         if fn_sym == 0 or fn_c_export_name(fn_sym).len() > 0:
             return false
@@ -936,9 +868,6 @@ impl CCodegen:
             return "sym0"
         cc_sanitize_ident(canonical_extern_name(raw))
 
-    // The C symbol an extern fn's `@[link_name("sym")]` names (the parser
-    // keeps it in the fn's calling-convention slot as `link_name:sym`), or
-    // "". The emitted C called `ci_unlink` where the program links unlink.
     fn extern_link_name(fn_sym: i32) -> str:
         extern_link_names.get(fn_sym) ?? ""
 
@@ -952,8 +881,6 @@ impl CCodegen:
                 extern_link_names.insert(ast.get_data0(decl), cc.slice(10, cc.len()))
 
     fn canonical_extern_name(name: &str) -> str:
-        // c_import can suffix C symbols as "name.<n>" to avoid With-side name
-        // collisions. The emitted C must still call the original C symbol.
         var dot_pos = -1
         for i in 0..name.len():
             if name[i] == 46:
@@ -1047,9 +974,6 @@ fn cc_line_directive_path(path: &str) -> str:
     p
 
 impl CCodegen:
-    // The function declaration of each symbol, the first when a symbol has
-    // several: fn_decl_node walked every declaration for every name the
-    // module emits (half of what was left of emitting the compiler, #955).
     mut fn index_fn_decls():
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
@@ -1102,10 +1026,6 @@ impl CCodegen:
             return ""
         cc_name.slice(9, cc_name.len())
 
-    // Does this unit DEFINE the C function `name`? A declaration with an
-    // interface body (the runtime's interface, D30 step 3) defines nothing:
-    // its prototype still comes from the fixed block below or the extern
-    // walk, and the C runtime defines it.
     fn module_exports_c_name(name: &str) -> bool:
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
@@ -1116,11 +1036,6 @@ impl CCodegen:
                 return true
         false
 
-    // A declaration's own type node resolves where it is declared: frozen
-    // resolution judges visibility from sema.current_module_path, and the
-    // globals of an engine corpus compiled in-unit (std.engines.pcre2's
-    // `extern var _pcre2_utf8_table1: *c_int`) name types user code cannot
-    // see (#705, #1362).
     mut fn resolve_decl_type_frozen(decl: NodeId, type_node: i32) -> i32:
         let saved = with_str_clone_ref(sema.current_module_path)
         sema.current_module_path = decl_source_path(decl)
@@ -1128,10 +1043,6 @@ impl CCodegen:
         sema.current_module_path = saved
         tid
 
-    // The type a global is emitted with, or 0 after a loud failure. A global
-    // whose type cannot be recovered is never declared `int`: an extern var
-    // of another C type would read the wrong bytes, and a `let` would store
-    // its value truncated (#1429).
     mut fn global_decl_tid(decl: NodeId) -> i32:
         let dk = ast.kind(decl)
         if dk != NodeKind.NK_EXTERN_VAR and dk != NodeKind.NK_LET_DECL:
@@ -1152,8 +1063,6 @@ impl CCodegen:
                 let declaring = decl_source_path(decl)
                 fail(f"emit-c could not resolve the type '{spelling}' of {what} '{name}' (resolved from module '{declaring}')")
             return tid
-        // D65: an unannotated global's type is Sema's binding type; an
-        // initializer that copies out of a view (D174) has the view's type.
         let bound = sema.typed_binding_types.get(decl as i32) ?? 0
         if bound != 0:
             return bound
@@ -1169,7 +1078,6 @@ impl CCodegen:
         let sym = body.local_names[local_id]
         if sym == 0 or body.local_is_global[local_id] == 0:
             return 0
-        // D184: a captured script binding has storage with no declaration.
         if sema.script_slot_types.contains(sym): return sym
         let decl = global_decl_node(sym)
         if decl == 0 as NodeId:
@@ -1220,20 +1128,15 @@ impl CCodegen:
                 sig_owner_method_index.insert(om_key, om_bucket)
             sig_base_indexed += 1
 
-    // The signature indexes whose name's last segment is `base`, in
-    // signature order (the scans keep the first of equal scores).
     mut fn sig_candidates(base: &str) -> List[i32]:
         ensure_sig_base_index()
         sig_base_index.get(base).cloned() ?? []
 
-    // The signature indexes whose owner's last segment is `cc_base_name(owner_text)`
-    // and whose method's last segment is `method_base`, in signature order.
     mut fn sig_owner_method_candidates(owner_text: &str, method_base: &str) -> List[i32]:
         ensure_sig_base_index()
         let om_key = cc_base_name(owner_text) ++ "." ++ method_base
         sig_owner_method_index.get(om_key).cloned() ?? []
 
-    // The body symbols whose name's last segment is `base`, in body order.
     mut fn body_candidates(base: &str) -> List[i32]:
         while body_base_indexed < mir_mod.body_fn_syms.len():
             let bi = body_base_indexed
@@ -1344,14 +1247,8 @@ impl CCodegen:
         let out = cc_sanitize_ident(raw)
         if check_interrupted():
             return "with_interrupted"
-        // #751: declarations sharing a bare name across modules or tiers get
-        // distinct C record names keyed by their canonical TypeId.
         if name_sym != 0 and sema.method_owner_symbol_for_type(resolved as i32) != name_sym:
             return f"{out}__t{resolved as i32}"
-        // A With record std.libc models under a libc name (`rlimit`) is a
-        // With type: the included C headers declare their own `struct
-        // rlimit`, so the With one is spelled apart from it, as With
-        // functions with libc names are.
         if ci_libc_symbol_allowed_as(raw, CI_LIBC_KIND_TYPE):
             return out ++ "__with"
         out
@@ -1388,28 +1285,17 @@ impl CCodegen:
     fn payload_enum_variant_field(variant_index: i32) -> str:
         f"payload{variant_index}"
 
-    // The member path from an enum value to payload field `field_idx` of
-    // `variant_index`: the variant's member itself when it has one field,
-    // else that field of the variant's payload struct (#2017).
     fn payload_enum_field_path(enum_tid: i32, variant_index: i32, field_idx: i32) -> str:
         let member = enum_payload_member(enum_tid, variant_index)
         if sema.type_reflection_variant_payload_count(enum_tid, variant_index) == 1: member else: member ++ "." ++ cc_payload_struct_field(field_idx)
 
-    // with-abi.md §3 (#2036): an Option whose payload is one non-null
-    // address (`&T`, `*T`, an extern fn, a std Box) is that nullable
-    // pointer: null is None, a live address is Some. TypeLayout owns the
-    // fact; this backend only spells it.
     fn option_is_nullable_pointer(tid: i32) -> bool:
         sema.type_layout_option_is_nullable(sema.resolve_alias(tid as TypeId) as i32)
 
-    // The member naming variant `variant_index`'s payload: none for a
-    // nullable-pointer Option, whose value is its payload.
     fn enum_payload_member(enum_tid: i32, variant_index: i32) -> str:
         if option_is_nullable_pointer(enum_tid): "" else: "." ++ payload_enum_variant_field(variant_index)
 
-    // The discriminant of the enum value `expr`.
     fn enum_tag_text(enum_tid: i32, expr: &str) -> str:
-        // An enum with no payloads is its discriminant, at its declared width.
         if type_is_payload_enum(enum_tid) == false:
             return "(" ++ expr ++ ")"
         if not option_is_nullable_pointer(enum_tid):
@@ -1486,24 +1372,17 @@ impl CCodegen:
             out = out ++ ", ." ++ payload_enum_variant_field(variant_index) ++ " = " ++ payload_text
         out ++ cc_rbrace()
 
-// A With field's C member name: a field spelled as a C keyword or a name
-// the runtime header defines (`signed`, `bool`) takes a trailing `_`.
-// Every site that writes a member (struct definitions, places, literals,
-// layout asserts, the glue) spells it through here.
 fn cc_member(name: str) -> str:
     match name:
         "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do" | "double" | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if" | "inline" | "int" | "long" | "register" | "restrict" | "return" | "short" | "signed" | "sizeof" | "static" | "struct" | "switch" | "typedef" | "union" | "unsigned" | "void" | "volatile" | "while" | "bool" | "true" | "false" | "NULL" => name ++ "_"
         _ => name
 
-// A field of a multi-field variant's payload struct (#2017).
 fn cc_payload_struct_field(field_idx: i32): f"field{field_idx}"
 
 fn cc_str_concat_expr(left: &str, right: &str):
     "with_str_concat_ref(" ++ left ++ ", " ++ right ++ ")"
 
 impl CCodegen:
-    // The kind a formatter dispatches on: a `&str` view formats as the str
-    // it is (#1810, a `{ptr, len}` value); every other type as its own kind.
     fn fmt_value_kind(resolved: i32) -> i32:
         if sema.type_layout_is_str_view(resolved): TypeKind.TY_STR else: sema.get_type_kind(resolved as TypeId)
 
@@ -1516,7 +1395,6 @@ impl CCodegen:
             return "with_fmt_bool((int32_t)(" ++ expr ++ "))"
         if tk == TypeKind.TY_FLOAT:
             return "with_fmt_f64((double)(" ++ expr ++ "))"
-        // A `&str` view formats as the str it is (#1810).
         if sema.type_layout_is_str_view(resolved as i32):
             return "with_fmt_str_ref(" ++ expr ++ ")"
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
@@ -1525,11 +1403,8 @@ impl CCodegen:
             return debug_int_format_expr(resolved as i32, expr)
         if (tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST) and type_is_payload_enum(resolved as i32):
             return payload_enum_format_expr(resolved as i32, expr, context)
-        // A payload with no default display shows its Debug form (D61).
         debug_formatter_call_expr(resolved as i32, expr, context)
 
-    // D61 (§15.4.7): call the `:?` formatter Sema registered for `tid` on the
-    // lvalue `expr` — the formatter borrows it.
     mut fn debug_formatter_call_expr(tid: i32, expr: &str, context: &str) -> str:
         let entry_opt = sema.debug_fmt_index.get(tid)
         if entry_opt.is_none():
@@ -1549,7 +1424,6 @@ impl CCodegen:
         let payload_count = sema.type_reflection_variant_payload_count(enum_tid, variant_index)
         if payload_count <= 0:
             return out
-        // `Name(a, b)`, the LLVM backend's display of a payload variant.
         out = cc_str_concat_expr(out, "WITH_STR_LIT(\"(\")")
         for pi in 0..payload_count:
             if pi > 0:
@@ -1574,14 +1448,10 @@ impl CCodegen:
             vi = vi - 1
         out
 
-    // D61 (§15.4.7): the `:?` text of the lvalue `expr` — the inline rows
-    // here, a view as its pointee, every other type through its registered
-    // formatter (the one the LLVM backend calls: identical text).
     mut fn debug_format_expr(tid: i32, expr: &str, context: &str) -> str:
         let resolved = sema.resolve_alias(tid as TypeId)
         let tk = sema.get_type_kind(resolved)
         if tk == TypeKind.TY_REF:
-            // A `&str` view is the str's own {ptr, len} (#1810).
             if sema.type_layout_is_str_view(resolved as i32):
                 return debug_format_expr(sema.get_type_d0(resolved), expr, context)
             return debug_format_expr(sema.get_type_d0(resolved), "(*(" ++ expr ++ "))", context)
@@ -1594,8 +1464,6 @@ impl CCodegen:
         if tk == TypeKind.TY_FLOAT:
             return "with_fmt_f64((double)(" ++ expr ++ "))"
         if tk == TypeKind.TY_PTR:
-            // Its address in hexadecimal (§15.4.7, #1564): `{:#x}`, the
-            // alternate-form flag bit 19 and mode 'x', as the LLVM backend.
             return f"with_fmt_int_spec((int64_t)(intptr_t)({expr}), 1, (int64_t){1 << 19}, 0, 0, {'x' as i32})"
         if tk == TypeKind.TY_INT:
             return debug_int_format_expr(resolved as i32, expr)
@@ -1607,9 +1475,6 @@ impl CCodegen:
             resolved = sema.resolve_alias((sema.get_type_d0(resolved as TypeId)) as TypeId) as i32
         sema.debug_fmt_is_inline(sema.get_type_kind(resolved as TypeId)) or sema.debug_fmt_index.contains(resolved)
 
-    // An integer's decimal text at its own width and signedness, as the LLVM
-    // backend formats it: a u64 above i64::MAX is positive, and a 128-bit
-    // value keeps both words (#1922).
     fn debug_int_format_expr(resolved: i32, expr: &str) -> str:
         let unsigned_flag = if sema.get_type_d1(resolved as TypeId) == 0: "1" else: "0"
         if sema.get_type_d0(resolved as TypeId) == 128:
@@ -1618,10 +1483,6 @@ impl CCodegen:
             return "with_fmt_u64((uint64_t)(" ++ expr ++ "))"
         "with_fmt_i64((int64_t)(" ++ expr ++ "))"
 
-    // The value and signedness arguments an integer spec formatter takes,
-    // and which one: with_fmt_int_spec / with_fmt_buf_write_i64_spec take the
-    // value extended to 64 bits by its own signedness, the int128 forms its
-    // two words (#1922).
     fn int_spec_value_args(resolved: i32, expr: &str) -> str:
         let unsigned_flag = if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_INT and sema.get_type_d1(resolved as TypeId) == 0: "1" else: "0"
         if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_INT and sema.get_type_d0(resolved as TypeId) == 128:
@@ -1630,8 +1491,6 @@ impl CCodegen:
             return f"(int64_t)(uint64_t)({expr}), 1"
         f"(int64_t)({expr}), 0"
 
-    // The spec's flags with the value's own bit width in bits 24-31 (none
-    // for 64 or 128 bits), as the LLVM backend's mir_int_spec_flags (#1907).
     fn int_spec_flags_text(resolved: i32, flags_text: &str) -> str:
         let own_width = if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_INT: sema.get_type_d0(resolved as TypeId) else: 64
         if own_width > 0 and own_width < 64: f"(({flags_text}) | ((int64_t){own_width} << 24))" else: flags_text.to_owned()
@@ -1639,16 +1498,9 @@ impl CCodegen:
     fn int_spec_is_128(resolved: i32) -> bool:
         sema.get_type_kind(resolved as TypeId) == TypeKind.TY_INT and sema.get_type_d0(resolved as TypeId) == 128
 
-    // The C name of a fn type is structural (#1766): Sema gives a closure
-    // its own fn type, distinct from the structurally equal type of the
-    // parameter it is passed to, and two typedef'd structs with different
-    // names are incompatible in C whatever their members. The LLVM backend
-    // has no such problem — every pair is {ptr, ptr}.
     fn fn_type_c_name(tid: i32) -> str:
         "with_fn_" ++ type_c_key(sema.resolve_alias(tid as TypeId) as i32)
 
-    // A structural key for a type, as a C identifier fragment: nominal types
-    // keep their id, every structural type is spelled out.
     fn type_c_key(tid: i32) -> str:
         let resolved = sema.resolve_alias(tid as TypeId)
         if resolved == 0:
@@ -1689,10 +1541,6 @@ impl CCodegen:
             return out ++ "_r" ++ type_c_key(sema.get_type_d2(resolved))
         f"t{resolved as i32}"
 
-    // With fn VALUES use native codegen's fat-pair convention: a struct
-    // {fn_ptr, ctx} whose fn_ptr always takes ctx first (Codegen.with
-    // gen_fn_to_fat_ptr_thunk). TY_EXTERN_FN stays a bare C function pointer —
-    // it is a foreign ABI surface, not a With fn value.
     fn fn_tid_is_fat(tid: i32) -> bool:
         let resolved = sema.resolve_alias(tid as TypeId)
         if sema.get_type_kind(resolved) == TypeKind.TY_FN: true else: false
@@ -1700,9 +1548,6 @@ impl CCodegen:
     fn fat_thunk_name(fn_sym: i32, canon_tid: i32) -> str:
         f"__with_fn_thunk_{fn_sym}_{canon_tid}"
 
-    // Materialize a named function as a fat fn value: register the static
-    // C thunk (emitted between prototypes and bodies) and return the pair
-    // compound literal.
     mut fn fat_fn_literal(fn_sym: i32, fn_tid: i32) -> str:
         let canon = sema.resolve_alias(fn_tid as TypeId) as i32
         let key = (fn_sym as i64) * 4294967296 + (canon as i64)
@@ -1749,14 +1594,10 @@ impl CCodegen:
             let ret_tid = sema.get_type_d2(tid as TypeId)
             let start = sema.get_type_d0(tid as TypeId)
             let count = sema.get_type_d1(tid as TypeId)
-            // #1817: an array return's out-pointer sits right after the
-            // context and is forwarded first to the named target.
             var params = "void* __with_ctx" ++ array_out_param(ret_tid, true, true)
             var args = if returns_array(ret_tid): "__with_ret" else: ""
             for pi in 0..count:
                 let p_tid: i32 = sema.type_extra[(start + pi)]
-                // c_decl, not c_type-plus-name: pointer-to-array params need
-                // the name inside the declarator (int32_t (*_p0)[2]).
                 params = params ++ ", " ++ c_decl(p_tid, f"_p{pi}")
                 if args.len() > 0:
                     args = args ++ ", "
@@ -1774,8 +1615,6 @@ impl CCodegen:
             out = out ++ "\n"
         out
 
-    // A call whose callee is a fn-typed place (not devirtualized to a known
-    // symbol) invokes the fat pair: callee.fn_ptr(callee.ctx, args...).
     mut fn indirect_callee_place_id(body: &MirBody, callee_operand: i32, args_id: i32) -> i32:
         if body.call_requires_contract(args_id):
             return -1
@@ -1860,10 +1699,6 @@ impl CCodegen:
     mut fn place_tid_no_infer(body: &MirBody, place_id: i32) -> i32:
         walk_place_projections(body, place_id, 2).tid
 
-    // Cathedral (#651): one projection walk shared by place_tid (mode 0),
-    // place_ref_target_tid (mode 1), place_tid_no_infer (mode 2), and
-    // place_text (mode 3), so C text rendering and place typing can never
-    // drift across projection kinds.
     mut fn walk_place_projections(body: &MirBody, place_id: i32, mode: i32) -> CcPlaceWalk:
         let emit_text = mode == 3
         let ref_target = mode == 1
@@ -1886,8 +1721,6 @@ impl CCodegen:
             return CcPlaceWalk { tid: 0, text: "" }
         let start = body.place_proj_starts[place_id]
         let count = body.place_proj_counts[place_id]
-        // A payload enum's downcast names its variant; the field after it is
-        // that variant's payload field `pd` (MirCore's projection typing).
         var downcast_enum_tid: i32 = 0
         var downcast_variant: i32 = -1
         for i in 0..count:
@@ -1940,8 +1773,6 @@ impl CCodegen:
                     return CcPlaceWalk { tid: 0, text: "" }
                 if emit_text:
                     let field_name = cc_member(cc_intern_resolve(intern, pd))
-                    // A distinct type is its inner type in C (`typedef double
-                    // TotalF64`): `.value` is the same object, no member.
                     if tk == TypeKind.TY_STRUCT and field_name == "value" and type_is_distinct(resolved as i32):
                         tid = struct_field_tid(resolved as i32, pd)
                         continue
@@ -1966,8 +1797,6 @@ impl CCodegen:
             if pk == ProjKind.PK_INDEX:
                 if tk == TypeKind.TY_STR:
                     if emit_text:
-                        // #955: `str[i]` yields an unsigned byte (`0..255`),
-                        // never a signed `char` (`with_str.ptr` is `const char*`).
                         out = f"(((const uint8_t*)({out}.ptr))[_{pd}])"
                         tid = sema.ty_i32 as i32
                         continue
@@ -1985,10 +1814,6 @@ impl CCodegen:
                         out = f"({out}).ptr[_{pd}]"
                     tid = sema.get_type_d0(resolved)
                     continue
-                // An element through a raw pointer has the pointee's type
-                // (`names[i]` of a `*mut *const c_char` is a `*const c_char`).
-                // Left untyped, a pointer element passed to a pointer
-                // parameter was taken for a value and passed by address.
                 if tk == TypeKind.TY_PTR:
                     if emit_text:
                         out = f"{out}[_{pd}]"
@@ -2015,8 +1840,6 @@ impl CCodegen:
                 return CcPlaceWalk { tid: 0, text: "" }
             if pk == ProjKind.PK_DEREF:
                 if emit_text:
-                    // A `&str` view is itself the str it names (#1810): its own
-                    // storage is the header, so there is nothing to dereference.
                     let fn_view = tk == TypeKind.TY_REF and sema.get_type_kind(sema.resolve_alias(sema.get_type_d0(resolved) as TypeId)) == TypeKind.TY_FN
                     if not sema.type_layout_is_str_view(resolved as i32) and not fn_view:
                         out = "(*" ++ out ++ ")"
@@ -2042,8 +1865,6 @@ impl CCodegen:
                         downcast_variant = pd
                         continue
                     if emit_text:
-                        // A trailing downcast names the variant's payload member:
-                        // its one field, or its payload struct (#2017).
                         out = out ++ enum_payload_member(tid, pd)
                         tid = if payload_count == 1: sema.type_reflection_variant_payload_type_frozen(tid, pd, 0) else: 0
                         continue
@@ -2070,9 +1891,6 @@ impl CCodegen:
                     tid = tuple_ft
                     continue
                 if emit_text and tid == 0:
-                    // Unknown base type: tuples are emitted as field{N}
-                    // structs, so render the member and let the C compiler
-                    // reject it loudly if the base was not a tuple.
                     out = out ++ f".field{pd}"
                     continue
                 if emit_text:
@@ -2137,8 +1955,6 @@ impl CCodegen:
             return current_tid
         cand
 
-    // A read-only view or `*const` pointer is `const` in C, unless what it
-    // reaches holds the marker type, whose storage is never const (§19.1).
     fn c_view_is_const(view_tid: TypeId) -> bool:
         sema.get_type_d1(view_tid) == 0 and not sema.type_contains_interior(sema.get_type_d0(view_tid))
 
@@ -2163,8 +1979,6 @@ impl CCodegen:
             return "va_list"
         if tk == TypeKind.TY_JMP_BUF:
             return "with_jmp_buf"
-        // §4.3d: the C emitter has no vector lowering yet; say so rather
-        // than emit a type that is not the program's.
         if tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_MASK:
             fail("--emit-c does not support SIMD vector types (§4.3d) yet: " ++ sema.type_name(resolved as i32))
             return "int32_t"
@@ -2195,14 +2009,8 @@ impl CCodegen:
         if tk == TypeKind.TY_ENUM:
             if type_is_payload_enum(resolved as i32):
                 return struct_c_name(resolved)
-            // #990: a fieldless enum is its discriminant at the width its
-            // declaration states (`enum Big: i64`), as the LLVM backend's
-            // is (§13.3). Every one was `int32_t`: a `u8` enum took four
-            // bytes in a struct and a discriminant above i32 was truncated.
             let repr = sema.enum_repr_type(resolved as i32)
             return if repr != 0: c_type(repr, 0) else: "int32_t"
-        // #1810: a shared `&str` is a view, `{ptr, len}` by value — the
-        // with_str itself (TypeLayout.type_layout_is_str_view).
         if sema.type_layout_is_str_view(resolved as i32):
             return "with_str"
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
@@ -2214,10 +2022,6 @@ impl CCodegen:
                 if c_view_is_const(resolved):
                     return "const " ++ array_pointer
                 return array_pointer
-            // An extern C fn type is a C function pointer already; a With fn
-            // value is a {fn_ptr, ctx} pair, so a pointer to one points at
-            // the pair (`compare: *const fn(…)` was laid out as the pair).
-            // A `&fn(…)` view is passed as the pair itself.
             if inner_kind == TypeKind.TY_FN and tk == TypeKind.TY_PTR:
                 let pair = fn_type_c_name(inner_resolved as i32)
                 return if sema.get_type_d1(resolved) == 0: "const " ++ pair ++ "*" else: pair ++ "*"
@@ -2234,34 +2038,27 @@ impl CCodegen:
             var base = c_type(inner_tid, 0)
             if base == "void":
                 base = "uint8_t"
-            // A pointee that is itself a pointer is qualified after its `*`:
-            // `*const *const i8` is `const int8_t* const*`. A leading
-            // `const` qualified the innermost pointee twice and left the
-            // middle pointer mutable (`const const int8_t**`).
             if c_view_is_const(resolved):
                 return if base.ends_with("*"): base ++ " const*" else: "const " ++ base ++ "*"
             return base ++ "*"
         if tk == TypeKind.TY_GENERIC_INST:
-            // Generic instances: List[T] → with_vec, HashMap[K,V] → void* (opaque handle)
             let base_name = generic_inst_base_name(resolved as i32)
             if base_name == "List":
                 return "with_vec"
             if base_name == "HashMap":
-                return "int64_t"  // opaque handle, passed as int64_t to runtime functions
+                return "int64_t"
             if base_name == "HashSet":
-                return "int64_t"  // opaque handle, same runtime representation as HashMap
+                return "int64_t"
             if base_name == "SlotMap":
-                return "int64_t"  // opaque handle, LLVM backend owns SlotMap intrinsics
+                return "int64_t"
             let box_pointee = std_box_pointee_tid(resolved as i32)
             if box_pointee != 0:
                 let pointee = c_type(box_pointee, 0)
                 return if pointee == "void": "uint8_t*" else: pointee ++ "*"
-            // with-abi §3 (#2036): the nullable pointer is its payload's type.
             if option_is_nullable_pointer(resolved as i32):
                 return c_type(sema.get_generic_inst_arg(resolved as i32, 0), 0)
             if type_is_payload_enum(resolved as i32):
                 return struct_c_name(resolved)
-            // Other generic types: treat as opaque struct
             return struct_c_name(resolved)
         if tk == TypeKind.TY_ARRAY:
             let elem_tid = sema.get_type_d0(resolved)
@@ -2272,7 +2069,6 @@ impl CCodegen:
             return struct_c_name(resolved as i32)
         if tk == TypeKind.TY_FN or tk == TypeKind.TY_EXTERN_FN:
             return fn_type_c_name(resolved as i32)
-        // Conservative fallback
         "int64_t"
 
     fn checked_int_helper_suffix(tid: i32) -> str:
@@ -2308,10 +2104,6 @@ impl CCodegen:
             return "0"
         helper ++ suffix ++ "((" ++ c_ty ++ ")(" ++ lhs ++ "), (" ++ c_ty ++ ")(" ++ rhs ++ "))"
 
-    // Signed wrapping arithmetic (+%, -%, *%) and narrow unsigned wrapping
-    // (uint8_t/uint16_t, which C promotes to signed int) compute in an unsigned
-    // C type at least 32 bits wide so C has defined modulo-2^N semantics and
-    // migrates back to With wrapping operators (#955).
     mut fn wrapping_int_bin_op_text(op: i32, lhs: &str, rhs: &str, result_tid: i32) -> str:
         let tok = binop_token(op)
         let resolved = sema.resolve_alias(result_tid as TypeId)
@@ -2354,33 +2146,16 @@ impl CCodegen:
         let inner = sema.resolve_alias(sema.get_type_d0(resolved) as TypeId)
         sema.get_type_kind(inner) == TypeKind.TY_ARRAY
 
-    // C returns no arrays (#1775): a function whose With return type is an
-    // array takes the caller's destination as a leading `void* __with_ret`
-    // and its return copies `_0` into it. The C emitter had declared
-    // `uint16_t* arr()` returning `_0` — a pointer to its own dead frame —
-    // and assigned the result to an array, which no C compiler accepts.
     fn returns_array(ret_tid: i32) -> bool:
         if ret_tid <= 0 or ret_tid == CC_PSEUDO_TID_LIST or ret_tid == CC_PSEUDO_TID_FMT_BUF:
             return false
         sema.get_type_kind(sema.resolve_alias(ret_tid as TypeId)) == TypeKind.TY_ARRAY
 
-    // #1817: the ONE rule every fn shape reads. A function whose With type
-    // returns an array returns void in C and takes the destination as the
-    // leading out-pointer: a named function as `(void* __with_ret, params)`,
-    // and every fat fn value — the TY_FN typedef, a thunk materializing a
-    // named function, a closure — right after the context:
-    // `(void* ctx, void* __with_ret, params)`. The indirect call site passes
-    // (ctx, dest, args...) and the direct one (dest, args...). This renders
-    // the out-pointer's parameter text (with a leading ", " when `after` is
-    // set, i.e. it follows the context) and nothing for every other return.
     fn array_out_param(ret_tid: i32, named: bool, after: bool) -> str:
         if not returns_array(ret_tid):
             return ""
         (if after: ", " else: "") ++ (if named: "void* __with_ret" else: "void*")
 
-    // The C return-type-plus-declarator of a function or fn-pointer shape:
-    // `void` when the array goes through the out-pointer, the declarator
-    // inside the type for a pointer-to-array, the plain type otherwise.
     mut fn return_decl(ret_tid: i32, declarator: &str) -> str:
         if returns_array(ret_tid):
             return "void " ++ declarator
@@ -2451,8 +2226,6 @@ impl CCodegen:
         let base_name = generic_inst_base_name(tid)
         if base_name == "ListSlot":
             return true
-        // (`ListIter` is a struct std declares since #2526: its fields come
-        // from the declaration, as any generic struct's do.)
         if base_name == "ListIterPlace":
             return true
         if base_name == "HashMapEntry":
@@ -2465,11 +2238,6 @@ impl CCodegen:
             return true
         false
 
-    // An instance of a declared generic struct (`Wrap[str]`, std's
-    // `Box[Node]`, `BTreeMap[i32, str]`): Sema's reflection names its fields
-    // and their instantiated types. The containers the C backend models
-    // itself (List, HashMap, HashSet, SlotMap, the synthetic structs above)
-    // and payload enums have their own representations (#1562).
     fn generic_inst_is_declared_struct(tid: i32) -> bool:
         let resolved = sema.resolve_alias(tid as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_GENERIC_INST or std_box_pointee_tid(resolved as i32) != 0:
@@ -2482,16 +2250,12 @@ impl CCodegen:
         let base_tid = sema.generic_inst_template_tid(resolved as i32)
         base_tid != 0 and sema.get_type_kind(sema.resolve_alias(base_tid as TypeId)) == TypeKind.TY_STRUCT
 
-    // std's `Box[T]` is the pointer to its T, as it is for Sema, MIR (a Box
-    // place dereferences; Box.new casts its `*mut T` to the Box) and the
-    // LLVM backend (sema_type_to_llvm): its T, or 0 for any other type.
     fn std_box_pointee_tid(tid: i32) -> i32:
         let resolved = sema.resolve_alias(tid as TypeId)
         if sema.type_is_std_box_inst(resolved as i32) == false:
             return 0
         sema.get_generic_inst_arg(resolved as i32, 0)
 
-    // The instantiated type of a declared generic struct's field, or 0.
     fn generic_struct_field_tid(tid: i32, field_sym: i32) -> i32:
         let resolved = sema.resolve_alias(tid as TypeId) as i32
         for fi in 0..sema.type_reflection_field_count(resolved):
@@ -2499,11 +2263,6 @@ impl CCodegen:
                 return sema.type_reflection_field_type_frozen(resolved, fi)
         0
 
-    // A type the C output holds by value as a struct, so a struct containing
-    // it must follow its definition.
-    // The struct a by-value member needs complete before its record: the
-    // member's own, or a fixed array's element (`tab[265]` of a record); 0
-    // when the member holds no struct by value.
     fn c_value_member_struct_tid(tid: i32) -> i32:
         var cur = sema.resolve_alias(tid as TypeId) as i32
         while sema.get_type_kind(cur as TypeId) == TypeKind.TY_ARRAY:
@@ -2517,8 +2276,6 @@ impl CCodegen:
             return false
         kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_TUPLE or type_is_payload_enum(resolved) or generic_inst_is_declared_struct(resolved) or generic_inst_needs_struct_def(resolved)
 
-    // A field of a generic instance: a declared struct's own field, or a
-    // field the backend synthesizes for a modeled container (List's ptr/len).
     fn generic_inst_field_tid(tid: i32, field_sym: i32) -> i32:
         if generic_inst_is_declared_struct(tid): generic_struct_field_tid(tid, field_sym) else: list_synthetic_field_tid(tid, field_sym)
 
@@ -2548,11 +2305,6 @@ impl CCodegen:
         sema.get_generic_inst_arg(resolved as i32, 0)
 
     mut fn map_call_key_tid(body: &MirBody, args_id: i32, key_operand: i32) -> i32:
-        // The map's storage key size is fixed by the receiver's key type at
-        // with_hashmap_new time; a narrower key operand (i32 literal into a
-        // HashSet[i32] whose new-path sized keys as i64) would make insert
-        // and contains read different garbage bytes. Prefer the receiver's
-        // canonical key type, like the LLVM backend's key coercion.
         var key_tid = hashmap_key_tid(operand_tid(body, call_arg_operand(body, args_id, 0)))
         if key_tid == 0:
             key_tid = operand_tid(body, key_operand)
@@ -2652,8 +2404,6 @@ impl CCodegen:
         let cached = local_effective_cache.get(cache_key)
         if cached.is_some():
             return cached.unwrap()
-        // A closure body's captures and parameters (locals 1..n_params)
-        // have the types its retained MIR declares (#1766).
         if local_id <= body_param_count(body):
             local_effective_cache.insert(cache_key, declared)
             return declared
@@ -2819,15 +2569,6 @@ impl CCodegen:
                 return true
         false
 
-    // MIR declares the local's type: a payload enum other than Option
-    // (`zip_current_entry(h)?`'s Result) is what its downcasts project, never
-    // an Option of the type a payload is copied into. The Option guess typed
-    // such a Result local Option[ZipEntry] and refused its Err downcast as a
-    // unit variant (#2017).
-    // A local MIR declares as an enum with payloads (an Option included) has
-    // that type (D65): a downcast read through it never re-types it. Read
-    // from `copy _7<as v1>.f0.*`, an `Option[&i32]` became `Option[i32]`,
-    // the projection after the downcast ignored.
     mut fn local_declared_non_option_payload_enum(body: &MirBody, local_id: i32) -> bool:
         let declared = sema.resolve_alias(local_declared_tid(body, local_id) as TypeId) as i32
         type_is_payload_enum(declared)
@@ -3168,9 +2909,6 @@ impl CCodegen:
             else if tk == TermKind.TK_DROP_AND_GOTO:
                 local_value_use_mark_place(body, body.term_data0(bb))
             else if tk == TermKind.TK_RETURN:
-                // The return reads `_0`: a body that returns an aggregate
-                // built straight into its result (a gen fn's state, D69)
-                // is not a dead temp (#1766: nums(3) returned zeroes).
                 local_value_use_cache.insert(cc_body_local_cache_key(body.fn_sym, 0), 1)
 
     mut fn local_has_value_use(body: &MirBody, local_id: i32) -> i32:
@@ -3212,10 +2950,6 @@ impl CCodegen:
             return body.const_types[od]
         0
 
-    // #1810: whether `ref(borrow, place)` produces a `&str` view — a shared
-    // borrow of a place laid out as str — rather than a pointer to the place.
-    // A reference to a fn value is the {fn_ptr, ctx} pair itself, as c_type
-    // spells `&fn(…)`: a view by value, like a `&str`.
     mut fn ref_rvalue_is_str_view(body: &MirBody, rval_id: i32) -> bool:
         if rval_id < 0 or rval_id >= body.rval_kinds.len() or body.rval_kinds[rval_id] != RvalueKind.RK_REF:
             return false
@@ -3226,10 +2960,6 @@ impl CCodegen:
             return false
         sema.type_layout_repr_is_str(target)
 
-    // The C lvalue of a bare local: a global's name, or the local's own
-    // name, dereferenced when the local holds a pointer to its value — a
-    // value-ref ABI parameter, or a closure capture by place or in an owned
-    // cell (#1766), as the LLVM backend's indirect locals do.
     mut fn local_base_text(body: &MirBody, local_id: i32) -> str:
         let global_sym = local_global_sym(body, local_id)
         if global_sym != 0:
@@ -3287,8 +3017,6 @@ impl CCodegen:
             return "0"
         "((" ++ cty ++ ")(" ++ cc_exact_uint_expr(words.lo, words.hi) ++ "))"
 
-    // An integer literal (or a negated one) as a C constant of `tid`, or ""
-    // when `node` is not one: the global is then initialized at startup.
     mut fn exact_int_expr_text(node: i32, tid: i32) -> str:
         if tid == 0:
             return ""
@@ -3327,9 +3055,6 @@ impl CCodegen:
             return sema.get_type_d1(resolved) == 0
         false
 
-    // Evaluate a compile-time constant integer expression for static global
-    // initializers (`1 << 21`, `96 * 1024 * 1024`, etc.), matching the LLVM
-    // backend's `try_eval_const_int`.
     mut fn try_eval_const_int_cc(node: i32, depth: i32) -> Option[i64]:
         if node == 0 or depth > 32:
             return None
@@ -3484,8 +3209,6 @@ impl CCodegen:
             return ""
         let cstr_c = c_type(sema.ty_cstr as i32, 0)
         var out = ""
-        // One definition per text: a literal reached twice (a global the
-        // lowering referenced twice) is still one C constant.
         let emitted: List[str] = []
         for i in 0..texts.len():
             let text = texts[i]
@@ -3497,25 +3220,17 @@ impl CCodegen:
             out = out ++ "static const " ++ cstr_c ++ " " ++ view_name ++ " = " ++ cc_lbrace() ++ " .ptr = (const int8_t*)" ++ data_name ++ ", .len = " ++ f"{text.len()}" ++ " " ++ cc_rbrace() ++ ";\n"
         out ++ "\n"
 
-    // A float literal as C source. It differs from the literal's own text twice over:
-    // digit separators are not C (§29.1 permits `3.141_592_653`), and an f32 literal
-    // needs C's `f` suffix, or the C compiler parses it as a double and rounds twice.
     fn float_literal_c_text(text: &str, tid: i32) -> str:
         let value = float_literal_value_text(text)
         if tid != 0 and sema.resolve_alias(tid as TypeId) == sema.ty_f32:
             return value ++ "f"
         value
 
-    // Zeroed storage for a global: its value until a startup initializer
-    // stores one, or its value when it has no initializer.
     mut fn global_zero_text(tid: i32) -> str:
         if sema.get_type_kind(sema.resolve_alias(tid as TypeId)) == TypeKind.TY_ARRAY:
             return cc_lbrace() ++ "0" ++ cc_rbrace()
         zero_value_text(tid)
 
-    // A global's initializer as a C constant, or "" when it is not a literal
-    // C can state — a shift, an array or variant literal, a call (#1484).
-    // Those run at startup: prepare_global_init_bodies lowers them.
     mut fn global_init_text(node: i32, tid: i32, src_text: &str) -> str:
         var expr = node
         while expr != 0:
@@ -3548,13 +3263,7 @@ impl CCodegen:
             NodeKind.NK_NULL_LIT => "NULL"
             NodeKind.NK_ARRAY_LIT => global_array_init_text(expr, tid, src_text)
             NodeKind.NK_STRUCT_LIT => global_struct_init_text(expr, tid, src_text)
-            // #2219, as the LLVM backend folds (ConstLiteral): a cast of a
-            // constant, `XS.len()` of a literal sequence, and a name, element
-            // or field of another constant's literal — read from that
-            // constant's own source, as its string payloads live there.
             NodeKind.NK_CAST =>
-                // The operand's type is recorded on the expression inside
-                // its grouping (`((XS.len() as u64) as i32)`).
                 var inner = ast.get_data0(expr as NodeId)
                 while inner != 0 and (ast.kind(inner as NodeId) == NodeKind.NK_GROUPED or ast.kind(inner as NodeId) == NodeKind.NK_COMPTIME): inner = ast.get_data0(inner as NodeId)
                 let inner_tid: i32 = sema.typed_expr_types.get(inner) ?? 0
@@ -3574,10 +3283,6 @@ impl CCodegen:
                 global_init_text(part, tid, decl_source_text(decl as NodeId))
             _ => ""
 
-    // An array literal whose every element is a C constant is one too, as
-    // the LLVM backend folds it (try_eval_const_llvm). Lowered at startup
-    // instead, pcre2's 1543-record `_pcre2_ucd_records_8` table became a
-    // function of 1543 temporaries that clang -O1 spent 155 s in SROA on.
     mut fn global_array_init_text(node: i32, tid: i32, src_text: &str) -> str:
         let resolved = sema.resolve_alias(tid as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_ARRAY:
@@ -3595,10 +3300,6 @@ impl CCodegen:
             out = out ++ (if i > 0: ", " ++ elem else: elem)
         out ++ cc_rbrace()
 
-    // A struct literal that names every field with a C constant, in
-    // declaration order. An omitted field takes its declared default, whose
-    // text lives with the type's declaration, not this global's: that
-    // literal runs at startup instead.
     mut fn global_struct_init_text(node: i32, tid: i32, src_text: &str) -> str:
         let resolved = sema.resolve_alias(tid as TypeId)
         if sema.get_type_kind(resolved) != TypeKind.TY_STRUCT:
@@ -3748,8 +3449,6 @@ impl CCodegen:
         if op == BinaryOp.OP_SHR: return ">>"
         ""
 
-    // A pointer-valued operand: a raw pointer or a thin reference. A `&str`
-    // view is `{ptr, len}` by value (#1810), never a pointer.
     fn type_is_raw_pointer_tid(tid: i32) -> bool:
         if tid == 0:
             return false
@@ -3757,8 +3456,6 @@ impl CCodegen:
         let kind = sema.get_type_kind(resolved)
         (kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF) and not sema.type_layout_is_str_view(resolved as i32)
 
-    // A str, a `&str` view, or a reference to one (`&&str`, an element view
-    // of `[&str; N]`): the operands a comparison reads as text.
     fn tid_is_str_or_str_view(tid: i32) -> bool:
         let resolved = sema.resolve_alias(tid as TypeId)
         let kind = sema.get_type_kind(resolved)
@@ -3766,12 +3463,6 @@ impl CCodegen:
             return true
         kind == TypeKind.TY_REF and tid_is_str_or_str_view(sema.get_type_d0(resolved))
 
-    // A comparison of two strs, either of them a `&str` view or a reference
-    // to one, compares the text (#293, #785; the LLVM backend's
-    // mir_compare_dispatch_kind 1): a view observes the str it names, and
-    // only raw pointers compare by address. Ahead of raw_pointer_binop_text,
-    // which read two `&str` operands as pointers (#1560). "" when the
-    // operands are not both text.
     mut fn str_compare_text(body: &MirBody, op: i32, lhs_op: i32, rhs_op: i32) -> str:
         let is_cmp = op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ or op == BinaryOp.OP_LT or op == BinaryOp.OP_GT or op == BinaryOp.OP_LTE or op == BinaryOp.OP_GTE
         if not is_cmp or not tid_is_str_or_str_view(operand_tid(body, lhs_op)) or not tid_is_str_or_str_view(operand_tid(body, rhs_op)):
@@ -3830,15 +3521,10 @@ impl CCodegen:
                 return str_cmp
             let lhs_tid = operand_tid(body, d1)
             let rhs_tid = operand_tid(body, d2)
-            // #2137 (§11.7): `==` on an aggregate (an Option, a tuple, a
-            // struct) is structural, through the walk map keys compare by;
-            // C has no `==` on a struct.
             if d0 == BinaryOp.OP_EQ or d0 == BinaryOp.OP_NEQ:
                 let eq_tid = operand_sema_tid(body, d1)
                 let eq_resolved = if eq_tid > 0: sema.resolve_alias(eq_tid as TypeId) as i32 else: 0
                 if eq_tid > 0 and (sema.concrete_key_sigs.contains(eq_resolved) or key_type_has_walk(eq_resolved)):
-                    // The walk reads both sides by address: each is held in
-                    // a temporary (a constant operand is no lvalue).
                     let eq_c = c_type(eq_tid, 0)
                     let equal = key_eq_text("__with_eql", "__with_eqr", eq_tid)
                     let test = if d0 == BinaryOp.OP_EQ: equal else: "!" ++ equal
@@ -3882,8 +3568,6 @@ impl CCodegen:
             fail(f"unsupported unary op {d0}")
             return inner
         if rk == RvalueKind.RK_REF:
-            // A shared reference to a str is the `&str` view: the header's
-            // own {ptr, len}, read out of the place (#1810).
             if ref_rvalue_is_str_view(body, rval_id):
                 return "(" ++ place_text(body, d1) ++ ")"
             return "(&" ++ place_text(body, d1) ++ ")"
@@ -3898,9 +3582,6 @@ impl CCodegen:
             let slice_tid = rvalue_tid(body, rval_id)
             let slice_c = c_type(slice_tid, 0)
             var ptr_expr = ""
-            // D71 (§4.8a): a str range is a `&str` view of its bytes, checked
-            // in every build as the LLVM backend checks it — past the end or
-            // inside a UTF-8 character panics.
             if base_tk == TypeKind.TY_STR:
                 return "__with_str_range_view(" ++ base ++ ", (int64_t)(" ++ start ++ "), (int64_t)(" ++ end_ ++ "))"
             if base_tk == TypeKind.TY_ARRAY:
@@ -3924,10 +3605,6 @@ impl CCodegen:
             let dst_tid = sema.resolve_alias(d1 as TypeId)
             let src_tk = sema.get_type_kind(src_tid)
             let dst_tk = sema.get_type_kind(dst_tid)
-            // #1810: a `&str` view is `{ptr, len}` by value. A raw pointer to
-            // a str header cast to `&str` reads the view out of the header; a
-            // view cast to a raw pointer names a header holding it — its own
-            // storage when it is a place, else a compound literal.
             if sema.type_layout_is_str_view(dst_tid as i32):
                 if type_is_raw_pointer_tid(src_tid as i32):
                     return "(*(const with_str*)(" ++ src ++ "))"
@@ -3936,22 +3613,13 @@ impl CCodegen:
                 return "((" ++ dst_c ++ ")(" ++ call_arg_address_text(body, d0, src) ++ "))"
             if dst_tk == TypeKind.TY_PTR or dst_tk == TypeKind.TY_REF:
                 if src_tk == TypeKind.TY_STR:
-                    // #747: a cast to `*const str`/`*mut str` is address-
-                    // preserving — Sema auto-derefs a `&str` source, so the
-                    // operand place IS the referenced str and its address is
-                    // a header pointer. A byte-pointer target (`*const u8`)
-                    // takes the data pointer.
                     if sema.type_layout_repr_is_str(sema.get_type_d0(dst_tid)):
                         return "((" ++ dst_c ++ ")(" ++ call_arg_address_text(body, d0, src) ++ "))"
                     return "((" ++ dst_c ++ ")(" ++ src ++ ".ptr))"
                 if src_tk == TypeKind.TY_STRUCT:
                     return "((" ++ dst_c ++ ")(&(" ++ src ++ ")))"
-                // A slice cast to a pointer to its element is its data pointer.
                 if src_tk == TypeKind.TY_SLICE and sema.slice_cast_reads_data_pointer(src_tid as i32, dst_tid as i32):
                     return "((" ++ dst_c ++ ")((" ++ src ++ ").ptr))"
-            // `s as []u8` (§16.5): the byte view is the string's bytes and
-            // length — a C cast of the str struct is not a slice (the prelude's
-            // str.as_bytes() failed to compile under emit-c).
             if dst_tk == TypeKind.TY_SLICE and src_tk == TypeKind.TY_STR:
                 return "((" ++ dst_c ++ "){ (uint8_t*)((" ++ src ++ ").ptr), with_len(" ++ src ++ ") })"
             return "((" ++ dst_c ++ ")(" ++ src ++ "))"
@@ -3975,8 +3643,6 @@ impl CCodegen:
             let count = body.agg_field_counts[d1]
             if count <= 0:
                 return "0"
-            // Conservative lowering: record updates and implicit wrappers both
-            // preserve payload/shape in operand 0 for this bootstrap path.
             let first = body.agg_field_operands[start]
             return operand_text(body, first)
         fail(f"unknown MIR rvalue kind {rk}")
@@ -4018,7 +3684,6 @@ impl CCodegen:
                         payload_text = fat_fn_literal(payload_fn_sym, sema.resolve_alias(payload_tid as TypeId) as i32)
                 return payload_enum_literal(dst_tid, variant_index, payload_text)
             else if count > 1:
-                // The variant's payload struct, field by field (#2017).
                 if count != sema.type_reflection_variant_payload_count(dst_tid, variant_index):
                     fail(f"enum variant {variant_index} built from {count} operands for its {sema.type_reflection_variant_payload_count(dst_tid, variant_index)} payload fields")
                     return ""
@@ -4071,9 +3736,6 @@ impl CCodegen:
                     if agg_fn_sym != 0:
                         field_text = fat_fn_literal(agg_fn_sym, sema.resolve_alias(agg_field_tid as TypeId) as i32)
                 out = out ++ field_text
-        // D72 (§2.5.1): a constructed value of a struct with the hidden
-        // liveness byte is live; its zero-filled storage is the reset
-        // sentinel the drop guard skips (mir_store_liveness_byte).
         if (dst_tk == TypeKind.TY_STRUCT or generic_inst_is_declared_struct(dst_resolved as i32)) and sema.struct_liveness_byte_frozen_tid(sema.get_type_d0(dst_resolved), dst_resolved as i32) != 0:
             out = out ++ ", .__with_live = 1"
         out = out ++ cc_rbrace()
@@ -4099,10 +3761,6 @@ impl CCodegen:
                 out = out ++ operand_text(body, body.agg_field_operands[(start + i)])
         out ++ cc_rbrace()
 
-    // An array of arrays built from its rows (pcre2's `[[u8; 21]; 17]`
-    // tables): a row is a C array, which no initializer list takes by name,
-    // so each row is copied into a temporary and the temporary into the
-    // destination. "" when the rvalue is not such an aggregate.
     mut fn aggregate_nested_array_assignment(body: &MirBody, rval_id: i32, dst_tid: i32, dst_place: &str) -> str:
         if rval_id < 0 or rval_id >= body.rval_kinds.len() or body.rval_kinds[rval_id] != RvalueKind.RK_AGGREGATE:
             return ""
@@ -4175,7 +3833,6 @@ impl CCodegen:
                     return ""
             else:
                 out = out ++ " " ++ field_place ++ " = " ++ value_text ++ ";"
-        // D72 (§2.5.1): a constructed value is live (mir_store_liveness_byte).
         if sema.struct_liveness_byte_frozen_tid(sema.get_type_d0(dst_resolved), dst_resolved as i32) != 0:
             out = out ++ " " ++ dst_place ++ ".__with_live = 1;"
         out ++ " " ++ cc_rbrace()
@@ -4202,7 +3859,6 @@ impl CCodegen:
                 return "((with_vec*)(" ++ recv ++ "))"
         "&(" ++ recv ++ ")"
 
-    // The collection a builtin's receiver names, through its reference.
     mut fn recv_value_tid(body: &MirBody, args_id: i32) -> i32:
         let recv_tid = sema.resolve_alias((operand_tid(body, call_arg_operand(body, args_id, 0))) as TypeId)
         let recv_tk = sema.get_type_kind(recv_tid)
@@ -4210,8 +3866,6 @@ impl CCodegen:
             return sema.resolve_alias(sema.get_type_d0(recv_tid) as TypeId) as i32
         recv_tid as i32
 
-    // D115 Amendment 1: the `sizeof(elem)` a sized List helper takes, from
-    // the receiver's element type (never from the header).
     mut fn list_recv_elem_sizeof_text(body: &MirBody, args_id: i32) -> str:
         let recv_operand = call_arg_operand(body, args_id, 0)
         var recv_tid = sema.resolve_alias((operand_tid(body, recv_operand)) as TypeId)
@@ -4226,7 +3880,6 @@ impl CCodegen:
             return "0"
         "sizeof(" ++ c_type(elem_tid, 0) ++ ")"
 
-    // D116 (§15.4.9): `a ++ b` (a new List) and `a ++= b` (in place).
     mut fn emit_list_concat(body: &MirBody, args_id: i32, dest_place: i32, kind: CcBuiltin, has_ret: i32, next_bb: i32) -> str:
         let in_place = kind == CcBuiltin.LIST_EXTEND
         var list_tid: i32 = 0
@@ -4279,8 +3932,6 @@ impl CCodegen:
             if is_str:
                 out = out ++ " with_vec_extend_str((uint8_t*)" ++ target ++ ", " ++ data ++ ", " ++ n ++ ");"
             else if glue_needed(elem_tid):
-                // D111: each appended element with copy glue is one more
-                // holder (mir_emit_list_extend_from).
                 let hold = copy_call_text("((" ++ elem_c ++ "*)__with_dst->ptr)[__with_i]", elem_tid)
                 out = out ++ " " ++ cc_lbrace() ++ " with_vec* __with_dst = (with_vec*)" ++ target ++ "; int64_t __with_from = __with_dst->len; with_vec_extend_bits_es((uint8_t*)__with_dst, " ++ data ++ ", " ++ n ++ ", " ++ es ++ "); for (int64_t __with_i = __with_from; __with_i < __with_dst->len; __with_i++) " ++ cc_lbrace() ++ " " ++ hold ++ " " ++ cc_rbrace() ++ " " ++ cc_rbrace()
             else:
@@ -5035,7 +4686,6 @@ impl CCodegen:
             return
         field_cache_store(struct_tid, field_sym, sema.resolve_alias(tid as TypeId))
 
-// The local statement `stmt_id` assigns as a whole, or -1.
 fn cc_direct_assign_local(body: &MirBody, stmt_id: i32) -> i32:
     if body.stmt_kinds[stmt_id] != StmtKind.Assign: return -1
     let dst = body.stmt_d0[stmt_id]
@@ -5043,15 +4693,12 @@ fn cc_direct_assign_local(body: &MirBody, stmt_id: i32) -> i32:
     let local = body.place_locals[dst]
     if local < 0 or local >= body.local_count(): -1 else: local
 
-// One global's C definition, and the C name that reaches it.
 type CGlobalDef {
     sym: i32,
     name: str,
     text: str,
 }
 
-// Which bodies the emitted C reaches: a body is marked when C text names
-// it (`scan`) or it is a root (`mark`), and emitted once (`take`).
 type CReach {
     by_name: HashMap[str, i32],
     marked: List[bool],
@@ -5075,8 +4722,6 @@ impl CReach:
         marked[body] = true
         waiting += 1
 
-    // Mark every body an identifier of `text` names. Internal names end in
-    // `__<sym>` (fn_c_name), so only such identifiers are looked up.
     mut fn scan(text: &str):
         var i: isize = 0
         let n = text.len()
@@ -5093,7 +4738,6 @@ impl CReach:
             let body: i32 = by_name.get(id) ?? -1
             if body >= 0: mark(body)
 
-    // Whether `body` is marked and not yet emitted; marks it emitted.
     mut fn take(body: i32) -> bool:
         if not marked[body] or done[body]: return false
         done[body] = true
@@ -5134,7 +4778,6 @@ impl CCodegen:
             return cache_hit
         var hint_tid: i32 = 0
 
-        // Prefer concrete typed use-sites where this local flows into a known call parameter.
         for bb in 0..body.block_count():
             if body.term_kind(bb) != TermKind.TK_CALL:
                 continue
@@ -5172,11 +4815,6 @@ impl CCodegen:
                 local_usage_hint_cache_store(body.fn_sym, local_id, hint_tid)
                 return hint_tid
 
-        // Locals that are first initialized independently and then moved into a
-        // typed aggregate field still need the field's semantic type. This is
-        // especially important for erased runtime handles such as HashMap[K, V]:
-        // the C storage is an i64, but HashMap.new() must know K and V to allocate
-        // the runtime map with the right key/value slot sizes.
         for bb in 0..body.block_count():
             let start = body.bb_stmt_starts[bb]
             let count = body.bb_stmt_counts[bb]
@@ -5212,7 +4850,6 @@ impl CCodegen:
                     local_usage_hint_cache_store(body.fn_sym, local_id, hint_tid)
                     return hint_tid
 
-        // Fallback: assignments from this local into a concretely typed local.
         for bb in 0..body.block_count():
             let start = body.bb_stmt_starts[bb]
             let count = body.bb_stmt_counts[bb]
@@ -5548,7 +5185,6 @@ impl CCodegen:
             if direct >= 0:
                 out = direct
         if out < 0 and raw.len() > 0:
-            // Every scan below wants the name itself or a `.name` suffix.
             let candidates = sig_candidates(cc_base_name(raw))
             for si in candidates:
                 let sym = sema.sig_names[si]
@@ -5569,9 +5205,6 @@ impl CCodegen:
                 if match_idx >= 0:
                     out = match_idx
             if out < 0 and cc_str_contains_dot(raw) == false:
-                // #785: a dotless name (plain extern like with_print_str) must
-                // first try the EXACT sig-name match; without it the callee sig
-                // stays unresolved and call args skip pointer marshalling.
                 var exact_idx: i32 = -1
                 for si in candidates:
                     let sym_text = cc_intern_resolve(intern, sema.sig_names[si])
@@ -5830,18 +5463,12 @@ impl CCodegen:
             return 0
         if kind == CcBuiltin.LIST_NEW:
             return CC_PSEUDO_TID_LIST
-        // D116: `a ++ b` is a new List of its destination's type; `++=`
-        // appends in place. With no result type the concatenation was
-        // built and never stored: `a ++ a` read as an empty List.
         if kind == CcBuiltin.LIST_CONCAT:
             return if dest_place >= 0 and dest_place < body.place_locals.len(): place_sema_tid(body, dest_place) else: sema.ty_void as i32
         if kind == CcBuiltin.LIST_EXTEND:
             return sema.ty_void as i32
-        // The slot walk's destinations are MirLower's typed temps (#1434).
         if kind == CcBuiltin.MAP_SLOT_WALK:
             return place_tid_no_infer(body, dest_place)
-        // D75: the list binding, the argument's Sema-chosen type, the
-        // end's i32 status temp — each destination is typed by MirLower.
         if kind == CcBuiltin.VA_START or kind == CcBuiltin.VA_ARG or kind == CcBuiltin.VA_END or kind == CcBuiltin.C_SETJMP or kind == CcBuiltin.C_LONGJMP:
             return place_tid_no_infer(body, dest_place)
         if kind == CcBuiltin.LIST_PUSH:
@@ -5854,7 +5481,6 @@ impl CCodegen:
             if dst != 0 and is_void_tid(dst) == false:
                 return dst
             return operand_tid(body, call_arg_operand(body, args_id, 0))
-        // `remove` transfers the element out (D27).
         if kind == CcBuiltin.LIST_REMOVE:
             return list_element_tid(recv_value_tid(body, args_id))
         if kind == CcBuiltin.LIST_GET:
@@ -5984,12 +5610,6 @@ impl CCodegen:
             return fn_c_name(body_method)
         extern_call_name(fn_sym, body, args_id, dest_place)
 
-    // The C backend has no fiber runtime: an `async fn` is emitted as a
-    // synchronous C function that returns the awaited T (its body type), and a
-    // call of it yields that T. Every signature return type read here goes
-    // through this, so the `Task[T]` a Sema signature declares (§14.4; #1464
-    // made the inferred ones agree with the annotated ones) never names a C
-    // type the backend does not define (`Task_Unit_ task_cancel_point()`).
     fn c_sig_return_type(sig_idx: isize) -> i32:
         sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId) as i32
 
@@ -6088,8 +5708,6 @@ impl CCodegen:
                     fail("invalid function symbol in call constant")
                     return "/*invalid_fn_symbol*/"
                 return resolve_call_named_callee(body, fn_sym, args_id, dest_place)
-            // Current MIR lowering often uses a unit-const placeholder for direct
-            // calls. Recover the callee from semantic signatures.
             let inferred = infer_direct_call_sym(body, args_id, dest_place)
             if inferred == -2:
                 fail("C backend cannot lower ambiguous direct call")
@@ -6111,8 +5729,6 @@ impl CCodegen:
             let sig_idx = body.call_sig_index(args_id)
             if sig_idx >= 0:
                 return c_sig_return_type(sig_idx)
-        // `Atomic.new(v)` is the generic `new` MIR typed by its destination;
-        // by name alone it resolved to another type's `new` (StringBuilder).
         if dest_place >= 0 and cc_base_name(cc_intern_resolve(intern, call_callee_fn_sym(body, callee_operand))) == "new":
             let dest_tid = place_sema_tid(body, dest_place)
             if generic_inst_base_name(dest_tid) == "Atomic":
@@ -6194,7 +5810,6 @@ impl CCodegen:
                 let args_id = body.term_data1(bb)
                 let dest_place = body.term_data2(bb)
                 let recv_place = call_first_arg_place_id(body, args_id)
-                // Don't infer container type if this local is the call destination (it's the result, not the receiver)
                 if allow_container_receiver_infer != 0 and place_is_direct_local(body, recv_place, local_id) and place_is_direct_local(body, dest_place, local_id) == false:
                     let kind = call_builtin_kind(body, callee_operand, args_id, dest_place)
                     if kind == CcBuiltin.LIST_NEW or kind == CcBuiltin.LIST_PUSH or kind == CcBuiltin.LIST_GET or kind == CcBuiltin.LIST_LEN or kind == CcBuiltin.LIST_REMOVE:
@@ -6355,14 +5970,8 @@ impl CCodegen:
         if type_is_raw_pointer_tid(operand_tid(body, operand_id)): true else: false
 
     mut fn call_arg_address_text(body: &MirBody, op_id: i32, arg_text: &str) -> str:
-        // A constant operand has no address; materialize it as a C99
-        // compound literal, an addressable lvalue for the call's duration
-        // (the LLVM backend's entry-alloca-and-store for the same shape).
         if body.operand_kinds[op_id] != OperandKind.OK_CONSTANT:
             return "&(" ++ arg_text ++ ")"
-        // A str constant is already the WITH_STR_LIT compound literal, an
-        // lvalue of its own; wrapping it again initializes `ptr` with a
-        // with_str ("initializing 'const char *' with … 'with_str'").
         if cc_str_starts_with(arg_text, "WITH_STR_LIT(") != 0:
             return "&(" ++ arg_text ++ ")"
         var lit_tid = operand_tid(body, op_id)
@@ -6370,10 +5979,6 @@ impl CCodegen:
             lit_tid = sema.ty_i64 as i32
         "&((" ++ c_type(lit_tid, 0) ++ ")" ++ cc_lbrace() ++ arg_text ++ cc_rbrace() ++ ")"
 
-    // Args for an unqualified str-builtin `_ref` callee
-    // (unqualified_builtin_method_name): each str-ish operand — a str, a
-    // `&str` view, or a reference to one — passes as the view the runtime
-    // takes, the str's own {ptr, len} (#1810); scalar operands pass through.
     mut fn builtin_method_ref_args_text(body: &MirBody, args_id: i32) -> str:
         if args_id < 0 or args_id >= body.call_arg_starts.len():
             return ""
@@ -6395,7 +6000,6 @@ impl CCodegen:
             return ""
         let start = body.call_arg_starts[args_id]
         let count = body.call_arg_counts[args_id]
-        // Resolve callee signature to know which params expect pointers
         let callee_sig = if body.call_requires_contract(args_id): body.call_sig_index(args_id) else: callee_sig_from_operand(body, callee_operand)
         let callee_extern_name = callee_extern_name_from_operand(body, callee_operand)
         let callee_fn_sym = call_callee_fn_sym(body, callee_operand)
@@ -6410,10 +6014,6 @@ impl CCodegen:
                 out = out ++ ", "
             let op_id = body.call_arg_operands[(start + i)]
             let arg_text = operand_text(body, op_id)
-            // #1810: a `&str` parameter takes the view by value — the str's
-            // own {ptr, len} (TypeLayout.type_layout_is_str_view) — from any
-            // str-ish operand: a str, a view, a str constant, or a reference
-            // to one (dereferenced down to the str by str_value_text).
             if i < callee_param_count:
                 let view_p_tid = if callee_sig >= 0: sema.sig_param_type(callee_sig, i) else: sema.fn_type_param_type(callee_fn_tid, i)
                 if callee_is_runtime_extern and tid_is_str_or_str_view(view_p_tid) and tid_is_str_or_str_view(operand_tid(body, op_id)) and runtime_extern_param_splits_str(callee_fn_sym, callee_sig, i):
@@ -6423,10 +6023,6 @@ impl CCodegen:
                 if sema.type_layout_is_str_view(view_p_tid) and tid_is_str_or_str_view(operand_tid(body, op_id)):
                     out = out ++ str_value_text(body, op_id)
                     continue
-            // #2769: a function the included headers declare takes its
-            // `c_char` pointer chains as the header spells them. Only a
-            // bodiless extern: std.libc's own `strtol` is a With function
-            // whose emitted prototype says int8_t**.
             if i < callee_param_count and callee_extern_name.len() > 0 and callee_is_bodiless(body, callee_operand) and extern_declared_by_included_headers(callee_extern_name):
                 let header_p_tid = if callee_sig >= 0: sema.sig_param_type(callee_sig, i) else: sema.fn_type_param_type(callee_fn_tid, i)
                 let char_spelled = header_char_pointer_type(header_p_tid)
@@ -6442,7 +6038,6 @@ impl CCodegen:
                     continue
                 out = out ++ call_arg_address_text(body, op_id, arg_text)
                 continue
-            // If the argument is a struct value but the callee expects a pointer, emit &
             if i < callee_param_count:
                 let p_tid = if callee_sig >= 0: sema.sig_param_type(callee_sig, i) else: sema.fn_type_param_type(callee_fn_tid, i)
                 let p_resolved = sema.resolve_alias(p_tid as TypeId)
@@ -6464,25 +6059,11 @@ impl CCodegen:
                     if (p_inner_tk == TypeKind.TY_FN or p_inner_tk == TypeKind.TY_EXTERN_FN) and (arg_tk_for_ptr == TypeKind.TY_FN or arg_tk_for_ptr == TypeKind.TY_EXTERN_FN):
                         out = out ++ arg_text
                         continue
-                    // A str or a `&str` view (a value, #1810) to a pointer
-                    // parameter.
                     if arg_tk_for_ptr == TypeKind.TY_STR or sema.type_layout_is_str_view(arg_resolved_for_ptr as i32):
                         let str_arg = str_value_text(body, op_id)
                         if p_inner_tk == TypeKind.TY_STR:
-                            // A `*const str` / `&mut str` param takes a HEADER
-                            // pointer (a `&str` one took the view above). An
-                            // array compound literal materializes the value
-                            // and decays to with_str* (block lifetime covers
-                            // the call). The old .ptr cast passed the DATA
-                            // pointer as a header — reads garbage (#785).
                             out = out ++ "((with_str[]){ " ++ str_arg ++ " })"
                             continue
-                        // §16.3c, D47: a `const char *` parameter borrows a C
-                        // string for the call. A literal is its own
-                        // NUL-terminated bytes; any other str or view — a
-                        // range view is not terminated at its end — is lent
-                        // a NUL-terminated copy (with_cstr_lend), released
-                        // after the call, as the LLVM backend lends it.
                         if sema.sema_type_is_c_char_pointer(p_tid) and operand_is_str_const(body, op_id) == false:
                             let lend_name = f"__with_lend{call_lends.len()}"
                             call_lends.push("with_cstr_lend(" ++ str_arg ++ ")")
@@ -6499,14 +6080,9 @@ impl CCodegen:
                     if arg_tk != TypeKind.TY_PTR and arg_tk != TypeKind.TY_REF:
                         out = out ++ call_arg_address_text(body, op_id, arg_text)
                         continue
-                    // #785: a str CONSTANT typed &str by expected-type
-                    // propagation renders as a with_str VALUE; a `*const str`
-                    // param needs a real header pointer. The array compound
-                    // literal materializes it with block lifetime.
                     if p_inner_tk == TypeKind.TY_STR and operand_is_str_const(body, op_id):
                         out = out ++ "((with_str[]){ " ++ arg_text ++ " })"
                         continue
-                // Reverse: callee expects struct by value but arg is a pointer — dereference
                 if p_tk == TypeKind.TY_STRUCT:
                     if operand_ref_target_tid(body, op_id) != 0:
                         out = out ++ "(*(" ++ arg_text ++ "))"
@@ -6530,9 +6106,6 @@ impl CCodegen:
             return false
         if body.const_kinds[cd] == ConstKind.CK_STR: true else: false
 
-    // The with_str VALUE of a str-ish operand. A str and a `&str` view both
-    // render as it — a view is the str's own {ptr, len} (#1810); a thin
-    // reference to one (`&&str`, `&mut str`) is dereferenced down to it.
     mut fn str_value_text(body: &MirBody, op_id: i32) -> str:
         var rendered = operand_text(body, op_id)
         var tid = sema.resolve_alias((operand_tid(body, op_id)) as TypeId) as i32
@@ -6554,7 +6127,6 @@ impl CCodegen:
                     return canonical_extern_name(cc_intern_resolve(intern, fn_sym))
         ""
 
-    // Whether a constant callee has no With body (an `extern fn`).
     mut fn callee_is_bodiless(body: &MirBody, callee_op: i32) -> bool:
         if callee_op < 0 or callee_op >= body.operand_kinds.len() or body.operand_kinds[callee_op] != OperandKind.OK_CONSTANT:
             return false
@@ -6663,8 +6235,6 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.CLZ: return CcBuiltin.CLZ
     if intrinsic == MirIntrinsic.CTZ: return CcBuiltin.CTZ
     if intrinsic == MirIntrinsic.BITREVERSE: return CcBuiltin.BITREVERSE
-    // §14.7: the cancellation checks MIR places after a call that may
-    // suspend (#1985) are calls of the fiber runtime's own functions.
     if intrinsic == MirIntrinsic.FIBER_IS_CANCELLED: return CcBuiltin.FIBER_IS_CANCELLED
     if intrinsic == MirIntrinsic.FIBER_WAIT_CANCELLED: return CcBuiltin.FIBER_WAIT_CANCELLED
     if intrinsic == MirIntrinsic.FIBER_SET_CANCELLED_RETURN: return CcBuiltin.FIBER_SET_CANCELLED_RETURN
@@ -6691,9 +6261,6 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        // See the LLVM-only-by-design note above (#301). SlotMap /
-        // ListRange (and their *_LEN32/64/ULEN32 variants, which route here) are
-        // intentionally unsupported in the C backend.
         if kind == CcBuiltin.SLOTMAP:
             fail("C backend is LLVM-only for SlotMap intrinsics by design (#301); compile this program with the LLVM backend")
             return "    abort();"
@@ -6709,9 +6276,6 @@ impl CCodegen:
             let recv_ptr = list_recv_ptr_text(body, args_id)
             let elem_operand = call_arg_operand(body, args_id, 1)
             let elem_text = operand_text(body, elem_operand)
-            // #955: size and widen the pushed temporary to the List's element
-            // type, never the argument operand's (e.g. `i32` pushed into
-            // `List[isize]` wrote 4-byte elements into an 8-byte list).
             var elem_tid = list_element_tid(recv_value_tid(body, args_id))
             if elem_tid == 0 or is_void_tid(elem_tid):
                 elem_tid = operand_tid(body, elem_operand)
@@ -6731,10 +6295,6 @@ impl CCodegen:
             let dst = place_text(body, dest_place)
             let get_ret_resolved = sema.resolve_alias(ret_tid as TypeId)
             if sema.get_type_kind(get_ret_resolved) == TypeKind.TY_REF:
-                // D27 E2: VEC_GET_REF returns the address of vec-owned storage.
-                // Copying sizeof(&T) bytes from the element fabricated a pointer
-                // from the element's leading bytes (Option.Some's zero tag became
-                // null) and lost the view entirely.
                 let get_es = list_recv_elem_sizeof_text(body, args_id)
                 var ref_out = "    " ++ dst ++ " = " ++ ref_from_slot_ptr_text("with_vec_get_ptr_es(" ++ recv_ptr ++ ", (int64_t)(" ++ idx ++ "), " ++ get_es ++ ")", ret_tid) ++ ";\n"
                 ref_out = ref_out ++ f"    goto bb{next_bb};"
@@ -6760,9 +6320,6 @@ impl CCodegen:
             let recv_ptr = list_recv_ptr_text(body, args_id)
             let idx = operand_text(body, call_arg_operand(body, args_id, 1))
             let es = list_recv_elem_sizeof_text(body, args_id)
-            // #606: the element moves into the result, then the tail closes
-            // over its slot, so it lives only in the result (#983: the
-            // result was never written; `xs.remove(i)` read as zero).
             var out = "    " ++ cc_lbrace() ++ " void* __with_e = with_vec_get_ptr_es(" ++ recv_ptr ++ ", (int64_t)(" ++ idx ++ "), " ++ es ++ ");"
             if has_ret != 0:
                 let dst = place_text(body, dest_place)
@@ -6772,8 +6329,6 @@ impl CCodegen:
             return out
 
         if kind == CcBuiltin.LIST_MAKE_UNIQUE:
-            // D120: copy-on-write before a mutation of a value List; a fresh
-            // buffer's elements with copy glue take their holds.
             if argc < 1:
                 fail("list make-unique expects one argument")
                 return "    abort();"
@@ -6805,8 +6360,6 @@ impl CCodegen:
             return out ++ f"    goto bb{next_bb};"
 
         if kind == CcBuiltin.MAP_MAKE_UNIQUE:
-            // D120 stage 2: the same before a mutation of a value HashMap or
-            // HashSet; the handle slot is rewritten when the table is copied.
             if argc < 1:
                 fail("map make-unique expects one argument")
                 return "    abort();"
@@ -6846,16 +6399,9 @@ impl CCodegen:
         if kind == CcBuiltin.MAP_NEW:
             var out = ""
             if has_ret != 0:
-                // The map's key and value types are its destination's MIR
-                // type, as the LLVM backend reads them
-                // (mir_intrinsic_dest_sema_type). The usage-hinted type
-                // missed a generic instance (`HashMap.new()` inside a
-                // generic constructor) and the key fell back to i64, so a
-                // `HashMap[i32, i64]` hashed 8-byte keys it was given 4 of.
                 let dst_local = place_local_id(body, dest_place)
                 let dst_tid = if dst_local >= 0 and dst_local < body.local_type_ids.len(): body.local_type_ids[dst_local] else: 0
                 let key_tid = hashmap_key_tid(dst_tid)
-                // A set's value is a present marker, i64 as a set literal's is.
                 let is_set = key_tid != 0 and generic_inst_base_name(sema.resolve_alias(dst_tid as TypeId) as i32) == "HashSet"
                 let val_tid = hashmap_value_tid(dst_tid)
                 if key_tid == 0 or is_void_tid(key_tid) or (not is_set and (val_tid == 0 or is_void_tid(val_tid))):
@@ -6877,8 +6423,6 @@ impl CCodegen:
             let key_operand = call_arg_operand(body, args_id, 1)
             let key_text = operand_text(body, key_operand)
             let key_tid = map_call_key_tid(body, args_id, key_operand)
-            // One-arg form is HashSet.insert(key): the value is a present
-            // marker, mirroring the LLVM backend's set branch.
             let map_tid = recv_value_tid(body, args_id)
             var val_text = "1"
             var val_tid = sema.ty_i64 as i32
@@ -6893,9 +6437,6 @@ impl CCodegen:
             let key_ty = c_type(key_tid, 0)
             let val_ty = c_type(val_tid, 0)
             let is_str_key = if sema.get_type_kind(sema.resolve_alias(key_tid as TypeId)) == TypeKind.TY_STR: "1" else: "0"
-            // No lazy creation here: like the LLVM backend, insert loads the
-            // handle MAP_NEW produced. Lazily creating wrote through const
-            // receivers and silently accepted handles LLVM would crash on.
             var out = "    " ++ cc_lbrace() ++ " " ++ key_ty ++ " __with_k = " ++ key_text ++ "; " ++ val_ty ++ " __with_v = " ++ val_text ++ ";"
             out = out ++ owned_map_insert_text("(void*)(intptr_t)(" ++ recv ++ ")", is_str_key, key_tid, hashmap_value_tid(map_tid)) ++ " " ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
@@ -6943,8 +6484,6 @@ impl CCodegen:
                         return "    abort();"
                     let err_payload_count = sema.type_reflection_variant_payload_count(carrier_tid, err_variant)
                     let err_tid = if err_payload_count > 0: sema.type_reflection_variant_payload_type_frozen(carrier_tid, err_variant, 0) else: 0
-                    // D61: the error's `:?` form when it has one — the LLVM
-                    // backend's gen_unwrap_err_message builds the same text.
                     if err_payload_count > 0 and debug_form_available(err_tid):
                         let err_debug = debug_format_expr(err_tid, carrier_text ++ enum_payload_member(carrier_tid, err_variant), "Result.unwrap/expect")
                         let prefix = if is_expect: user_msg else: "WITH_STR_LIT(\"called unwrap on Err\")"
@@ -6976,7 +6515,6 @@ impl CCodegen:
                     out2 = out2 ++ "    (void)" ++ opt_text ++ ";\n"
                 out2 = out2 ++ f"    goto bb{next_bb};"
                 return out2
-            // Option unwrap: value = encoded - 1. Use memcpy to handle with_str/with_vec destinations.
             let panic_msg3 = if is_expect: "with_str_concat_ref(" ++ user_msg ++ ", WITH_STR_LIT(\": None\"))" else: "WITH_STR_LIT(\"called unwrap on None\")"
             var out = "    if ((" ++ opt_text ++ ") == 0) with_panic(" ++ panic_msg3 ++ ", " ++ loc_text ++ ", 0);\n"
             if has_ret != 0:
@@ -7161,19 +6699,11 @@ impl CCodegen:
             return out
         ""
 
-    // #1810: the `&T` of a runtime slot's address. A thin reference is the
-    // address; a `&str` view is `{ptr, len}` read out of the slot.
     mut fn ref_from_slot_ptr_text(slot_ptr: &str, ref_tid: i32) -> str:
         if sema.type_layout_is_str_view(ref_tid):
             return "(*(const with_str*)(" ++ slot_ptr ++ "))"
         "((" ++ c_type(ref_tid, 0) ++ ")" ++ slot_ptr ++ ")"
 
-    // D44 map traversal (`for (k, v) in map`, MirLower.lower_for_hashmap)
-    // walks the table's slots: MAP_CAPACITY bounds the walk, an unoccupied
-    // slot is skipped, and an occupied one is read where it lives — a view
-    // destination gets the slot's address, a Copy value destination is
-    // loaded through it. Nothing non-Copy is duplicated (§2.3). The same
-    // runtime accessors as the LLVM backend (#1434).
     mut fn map_slot_walk_term(body: &MirBody, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, has_ret: i32) -> str:
         let intrinsic = body.call_intrinsic(args_id)
         let map_ptr = "(uint8_t*)(intptr_t)(" ++ map_recv_text(body, args_id) ++ ")"
@@ -7197,15 +6727,11 @@ impl CCodegen:
                     return "    abort();"
                 let dest_is_view = sema.get_type_kind(sema.resolve_alias(dest_tid as TypeId)) == TypeKind.TY_REF
                 value = if dest_is_view: ref_from_slot_ptr_text(at, dest_tid) else: "(*(" ++ c_type(dest_tid, 0) ++ "*)" ++ at ++ ")"
-                // D100: no unchecked helpers; a dead slot has nothing to read.
                 slot_guard = "    if (!with_hashmap_slot_occupied(" ++ map_ptr ++ ", " ++ slot ++ ")) with_panic(WITH_STR_LIT(\"map slot holds no entry: slot_key/slot_value read a removed or out-of-range slot\"), WITH_STR_LIT(\"\"), 0);\n"
-        // The guard leads the read (it was overwritten here, so a dead
-        // slot was read with no panic).
         var out = slot_guard
         if has_ret != 0:
             let dst = place_text(body, dest_place)
             out = out ++ "    " ++ dst ++ " = " ++ value ++ ";\n"
-            // D111: a key or value read out by value is one more holder.
             let read_tid = place_sema_tid(body, dest_place)
             if sema.get_type_kind(sema.resolve_alias(read_tid as TypeId)) != TypeKind.TY_REF and glue_needed(read_tid):
                 out = out ++ "    " ++ copy_call_text(dst, read_tid) ++ "\n"
@@ -7264,10 +6790,6 @@ impl CCodegen:
 
         ""
 
-    // The C expression of a bit intrinsic over `val` at the width W of
-    // `val_tid`. A count of leading or trailing zeros of 0 is W (the
-    // builtins are undefined there); a width under 32 is widened unsigned
-    // and the 32-bit count corrected.
     mut fn bit_intrinsic_text(kind: CcBuiltin, val_tid: i32, val: &str) -> str:
         let resolved = sema.resolve_alias(val_tid as TypeId)
         let width = if sema.get_type_kind(resolved) == TypeKind.TY_INT: sema.get_type_d0(resolved) else: 0
@@ -7287,10 +6809,6 @@ impl CCodegen:
         if wide: f"{u} == 0 ? 64 : __builtin_ctzll({u})" else: f"{u} == 0 ? {width} : __builtin_ctz((unsigned int){u})"
 
     mut fn emit_builtin_numeric_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
-        // #1006: a bit intrinsic works at its operand's own width, as the
-        // LLVM backend's llvm.bswap/ctpop/ctlz/cttz/bitreverse do. Each was
-        // 32-bit text whatever the operand: `256i64.swap_bytes()` swapped the
-        // low word.
         if kind == CcBuiltin.INT_SWAP_BYTES or kind == CcBuiltin.POPCOUNT or kind == CcBuiltin.CLZ or kind == CcBuiltin.CTZ or kind == CcBuiltin.BITREVERSE:
             if argc < 1:
                 fail("a bit intrinsic expects one argument")
@@ -7306,8 +6824,6 @@ impl CCodegen:
             return out
 
         if kind == CcBuiltin.MATH_FN:
-            // math.h is always included; emit the width-correct C call
-            // (`cos` for double, `cosf` for float) from the MathBuiltins row.
             let mf_id = body.call_math_fn_id(args_id)
             let mf_arity = math_fn_arity(mf_id)
             let mf_nm = math_fn_name(mf_id)
@@ -7361,11 +6877,6 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        // D63: `f.clone()` of a callable value. A plain function or an
-        // inline-captured closure is its pair; an owning cell's clone runs
-        // the cell's clone fn, which the C backend does not model, so it
-        // stops there (the LLVM backend panics the same way for a cell with
-        // no clone fn).
         if kind == CcBuiltin.CLOSURE_CLONE:
             if argc < 1:
                 fail("closure_clone expects one argument")
@@ -7441,9 +6952,6 @@ impl CCodegen:
                 val_text = "(*(" ++ val_text ++ "))"
                 resolved = sema.resolve_alias(sema.get_type_d0(resolved) as TypeId)
             let tk = fmt_value_kind(resolved as i32)
-            // A payload enum — a declared one or a generic instance such as
-            // Option[&str] — formats its variant and payload, as
-            // display_format_expr does for an enum payload.
             if (tk == TypeKind.TY_ENUM or tk == TypeKind.TY_GENERIC_INST) and type_is_payload_enum(resolved as i32):
                 let fmt_expr = payload_enum_format_expr(resolved as i32, val_text, "fmt.to_str")
                 var out_enum = ""
@@ -7496,9 +7004,6 @@ impl CCodegen:
             var val_tid = operand_tid(body, val_operand)
             if val_tid == 0 or is_void_tid(val_tid):
                 val_tid = sema.ty_i64 as i32
-            // D61: MirLower sends only the inline rows (numbers, bool, str,
-            // raw pointers) here; debug_format_expr formats them exactly as
-            // the LLVM backend does.
             let fmt_expr = debug_format_expr(val_tid, val_text, "fmt.debug")
             var out = ""
             if has_ret != 0:
@@ -7509,7 +7014,6 @@ impl CCodegen:
             return out
 
         if kind == CcBuiltin.FMT_SPEC:
-            // args: value, flags(i64), width(i32), precision(i32), sema_type_id
             if argc < 5:
                 fail("fmt.spec expects five arguments")
                 return "    abort();"
@@ -7543,7 +7047,6 @@ impl CCodegen:
 
     mut fn emit_builtin_dyn_unsupported_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
         if kind == CcBuiltin.DYN_VTABLE_CMP:
-            // Dynamic trait vtable comparison
             if argc < 2:
                 fail("dyn_vtable_cmp expects two arguments")
                 return "    abort();"
@@ -7563,13 +7066,10 @@ impl CCodegen:
 
         ""
 
-    // The spelling of a `sizeof[T]` type argument, for diagnostics.
     fn type_arg_text(type_node: i32) -> str:
         let kind = ast.kind(type_node as NodeId)
         if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED:
             return cc_intern_resolve(intern, ast.get_data0(type_node as NodeId))
-        // `sizeof[PullCore[G]]` parses as an index expression, which the
-        // type renderer does not spell.
         if kind == NodeKind.NK_INDEX:
             var text = type_arg_text(ast.get_data0(type_node as NodeId)) ++ "[" ++ type_arg_text(ast.get_data1(type_node as NodeId))
             if ast.get_data2(type_node as NodeId) != 0:
@@ -7577,9 +7077,6 @@ impl CCodegen:
             return text ++ "]"
         render_type_expr(ast, intern, type_node as NodeId)
 
-    // The named function whose module and substitution a body runs under:
-    // itself, or for a closure body the function it sits in, through any
-    // enclosing closures (#1766).
     fn body_owner_sym(fn_sym: i32) -> i32:
         var owner = fn_sym
         while closure_index_by_sym.contains(owner):
@@ -7640,8 +7137,6 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        // D109: TypeLayout's offset, which every emitted struct is
-        // static-asserted to match (layout_static_asserts).
         if name == "offsetof" or name == "offset_of":
             let call_node = body.call_ast_node(args_id)
             let type_node = generic_call_type_arg_node(body, args_id)
@@ -7662,8 +7157,6 @@ impl CCodegen:
         if intrinsic == MirIntrinsic.COLLECTION_LITERAL or intrinsic == MirIntrinsic.MAP_LITERAL:
             return emit_collection_literal_term(body, intrinsic, args_id, dest_place, next_bb)
 
-        // `Atomic.new(v)`: the cell `{ val }` emit_struct_type_defs declares
-        // (#985 made std.random's state one, in a global's initializer).
         let new_tid = if name == "new" and dest_place >= 0: place_sema_tid(body, dest_place) else: 0
         if new_tid != 0 and generic_inst_base_name(new_tid) == "Atomic" and call_arg_count(body, args_id) == 1:
             let value = operand_text(body, call_arg_operand(body, args_id, 0))
@@ -7674,11 +7167,6 @@ impl CCodegen:
         fail("emit-c does not support generic intrinsic " ++ if name.len() > 0: name else: "<unknown>")
         "\n"
 
-    // `[a, b]` into a List or HashSet and `[k: v]` into a HashMap (MirLower's
-    // COLLECTION_LITERAL / MAP_LITERAL): the collection built empty and each
-    // element pushed or inserted in order, as the LLVM backend's
-    // mir_emit_collection_literal_intrinsic_call and this backend's own
-    // VEC_PUSH / MAP_NEW / MAP_INSERT do (#2017).
     mut fn emit_collection_literal_term(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> str:
         let dst_tid = place_tid(body, dest_place)
         let resolved = sema.resolve_alias(dst_tid as TypeId) as i32
@@ -7700,7 +7188,6 @@ impl CCodegen:
             fail("emit-c has no collection literal for " ++ sema.type_name(dst_tid))
             return "\n"
         let key_tid = hashmap_key_tid(resolved)
-        // A set's value is a present marker sized as MAP_NEW sizes it.
         let val_tid = if is_set: sema.ty_i64 as i32 else: hashmap_value_tid(resolved)
         let key_ty = c_type(key_tid, 0)
         let val_ty = c_type(val_tid, 0)
@@ -7736,10 +7223,6 @@ impl CCodegen:
             return out
         ""
 
-    // D75 (§16.2b.5): <stdarg.h> is C's own lowering of a variadic
-    // definition. The list is the binding's storage — va_start's
-    // destination, va_arg's and va_end's receiver — and va_start names the
-    // last named parameter, `_N` in emit_fn_decl's prototype.
     mut fn emit_c_variadic_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32) -> str:
         if kind == CcBuiltin.VA_START:
             let sig_idx = body_sig_index(body.fn_sym)
@@ -7757,10 +7240,8 @@ impl CCodegen:
     mut fn emit_builtin_call_term(body: &MirBody, bb: i32, callee_operand: i32, args_id: i32, dest_place: i32, next_bb: i32) -> str:
         if body.call_requires_contract(args_id):
             return ""
-        // Read intrinsic marker from MIR instead of name-heuristic inference.
         let mir_intrinsic = body.call_intrinsic(args_id)
         var kind = cc_builtin_from_mir_intrinsic(mir_intrinsic)
-        // Fall back to legacy heuristic for MIR produced without markers.
         if kind == CcBuiltin.NONE:
             kind = call_builtin_kind(body, callee_operand, args_id, dest_place)
         if kind == CcBuiltin.NONE:
@@ -7778,13 +7259,6 @@ impl CCodegen:
             let val = operand_text(body, call_arg_operand(body, args_id, 1))
             return "    longjmp((" ++ env ++ ")->buf, (int)(" ++ val ++ "));"
 
-        // LLVM-only-by-design intrinsic families (#301). The C backend exists only to
-        // self-bootstrap the compiler (see with-bootstrap-runbook.md, "Scope of the C
-        // backend"); the compiler uses none of these internally, and user programs are
-        // always compiled through LLVM. These loud failures are intentional and
-        // permanent — reaching parity is NOT a goal. If the compiler ever starts using
-        // one of these, `make emit-c-fixpoint` fails loudly and points here. Keep the
-        // loud fail; never add a silent fallback to make --emit-c pass.
         var out = emit_builtin_list_core_call_term(body, kind, args_id, dest_place, next_bb, argc, ret_tid, has_ret)
         if out.len() > 0:
             return out
@@ -8221,8 +7695,6 @@ impl CCodegen:
         false
 
     mut fn zero_value_text(tid: i32) -> str:
-        // MIR can retain the backend's pseudo List type for compiler-created
-        // carrier/reset locals. It has the same C representation as List[T].
         if tid == CC_PSEUDO_TID_LIST:
             return "(with_vec)" ++ cc_lbrace() ++ "0" ++ cc_rbrace()
         let resolved = sema.resolve_alias(tid as TypeId)
@@ -8231,7 +7703,6 @@ impl CCodegen:
             return "false"
         if tk == TypeKind.TY_FLOAT:
             return "0.0"
-        // A `&str` view is a with_str value (#1810).
         if sema.type_layout_is_str_view(resolved as i32):
             return "(with_str)" ++ cc_lbrace() ++ "0" ++ cc_rbrace()
         if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
@@ -8258,8 +7729,6 @@ impl CCodegen:
         last_line_directive = line
         f"#line {line} \"{cc_line_directive_path(line_file_path)}\"\n"
 
-    // Point the #line directives at the file this body's declaration came
-    // from: the root for file 0, else the name Sema recorded for that file.
     mut fn enter_line_file(fn_sym: i32):
         last_line_directive = 0
         let fn_node = sema.fn_symbol_decl_node(fn_sym)
@@ -8289,13 +7758,9 @@ impl CCodegen:
             let dst_tid = place_tid(body, d0)
             let dst_resolved = sema.resolve_alias(dst_tid as TypeId)
             let dst_tk = sema.get_type_kind(dst_resolved)
-            // §2.5.1: the reset-on-move blank is all-zero bytes, padding
-            // included: the drop guard reads every byte (#983).
             if rvalue_is_zero_const(body, d1):
                 let zero_addr = if dst_tk == TypeKind.TY_ARRAY: dst_place else: "&(" ++ dst_place ++ ")"
                 return "    memset(" ++ zero_addr ++ ", 0, sizeof(" ++ dst_place ++ "));"
-            // `&raw const s` of a str is the address of its header: a raw
-            // pointer, never the `&str` view a shared reference is (#1810).
             if dst_tk == TypeKind.TY_PTR and d1 >= 0 and d1 < body.rval_kinds.len() and body.rval_kinds[d1] == RvalueKind.RK_REF:
                 let target = place_text(body, body.rval_d1[d1])
                 return "    " ++ dst_place ++ " = (" ++ c_type(dst_tid, 0) ++ ")(&" ++ target ++ ");"
@@ -8322,7 +7787,6 @@ impl CCodegen:
                     return "    " ++ dst_place ++ " = (int64_t)(intptr_t)" ++ rval ++ ";"
                 if dst_c_type_for_assign == "uint64_t":
                     return "    " ++ dst_place ++ " = (uint64_t)(uintptr_t)" ++ rval ++ ";"
-            // Array assignment: use memcpy/memset (C arrays are not assignable)
             if dst_tk == TypeKind.TY_ARRAY:
                 if rval == "0" or rval == "0LL":
                     return "    memset(" ++ dst_place ++ ", 0, sizeof(" ++ dst_place ++ "));"
@@ -8337,7 +7801,6 @@ impl CCodegen:
                 let rv_tk = if rv_resolved != 0: sema.get_type_kind(rv_resolved as TypeId) else: 0
                 if rv_tk == TypeKind.TY_ARRAY:
                     return "    memcpy(" ++ dst_place ++ ", " ++ rval ++ ", sizeof(" ++ dst_place ++ "));"
-                // Scalar to array: write scalar bytes into array via temp
                 return "    " ++ cc_lbrace() ++ " __typeof__(" ++ rval ++ ") __tmp = " ++ rval ++ "; memcpy(" ++ dst_place ++ ", &__tmp, sizeof(" ++ dst_place ++ ") < sizeof(__tmp) ? sizeof(" ++ dst_place ++ ") : sizeof(__tmp)); " ++ cc_rbrace()
             let array_field_struct_assign = aggregate_struct_assignment_with_array_fields(body, d1, dst_tid, dst_place)
             if array_field_struct_assign.len() > 0:
@@ -8350,29 +7813,23 @@ impl CCodegen:
                 let variant_index = payload_enum_variant_for_payload_tid(dst_tid, rv_tid_for_payload)
                 if variant_index >= 0:
                     return "    " ++ dst_place ++ " = " ++ payload_enum_literal(dst_tid, variant_index, rval) ++ ";"
-            // List zero-init: c_type returns "with_vec" for TY_GENERIC_INST(List)
             if (rval == "0" or rval == "0LL") and c_type(dst_tid, 0) == "with_vec":
                 return "    " ++ dst_place ++ " = (with_vec)" ++ cc_lbrace() ++ "0" ++ cc_rbrace() ++ ";"
-            // If destination is struct/str/vec and rvalue looks like a scalar, wrap it
             let dst_c_type = c_type(dst_tid, 0)
             let dst_is_distinct = type_is_distinct(dst_tid)
             let dst_is_compound = (dst_tk == TypeKind.TY_STRUCT and dst_is_distinct == 0) or dst_tk == TypeKind.TY_TUPLE or dst_tk == TypeKind.TY_STR or dst_tid == CC_PSEUDO_TID_LIST or dst_resolved == CC_PSEUDO_TID_LIST or dst_c_type == "with_str" or dst_c_type == "with_vec"
             if dst_is_compound:
                 if rval == "0" or rval == "0LL":
                     return "    " ++ dst_place ++ " = " ++ zero_value_text(dst_tid) ++ ";"
-                // If the rvalue type doesn't match the struct destination, wrap
                 let rv_tid = rvalue_tid(body, d1)
                 let rv_resolved = if rv_tid != 0: sema.resolve_alias(rv_tid as TypeId) else: 0
                 let rv_tk = if rv_resolved != 0: sema.get_type_kind(rv_resolved as TypeId) else: 0
                 var needs_wrap = rv_tk == TypeKind.TY_INT or rv_tk == TypeKind.TY_BOOL or rv_tk == TypeKind.TY_ENUM
                 if not needs_wrap and rv_resolved != 0 and rv_resolved != dst_resolved:
-                    // Check C type strings before assuming incompatibility — pseudo List and
-                    // real List[T] have different sema type kinds but the same C type.
                     let dst_c = c_type(dst_tid, 0)
                     let rv_c = c_type(rv_tid, 0)
                     if dst_c != rv_c:
                         needs_wrap = true
-                // If rvalue type is unknown but the rvalue text looks like a simple scalar, wrap it
                 if not needs_wrap and rv_tid == 0:
                     let rv_looks_scalar = rval.len() > 0 and rval[0] != 40 and rval[0] != 123
                     if rv_looks_scalar and rval != zero_value_text(dst_tid):
@@ -8398,9 +7855,6 @@ impl CCodegen:
                     if rval.len() >= 2 and rval[0] == 40 and rval[1] == 38:
                         return "    " ++ dst_place ++ " = (" ++ dst_c_for_copy ++ ")" ++ rval ++ ";"
                 if dst_kind_for_copy == TypeKind.TY_REF and not dst_is_str_view_for_copy:
-                    // #785: a str CONSTANT assigned to a &str-typed local (an
-                    // if-join over literals) renders as a with_str VALUE; the
-                    // pointer local takes the array-compound-literal address.
                     let dst_pointee_for_copy = sema.resolve_alias(sema.get_type_d0(dst_resolved_for_copy) as TypeId)
                     if sema.get_type_kind(dst_pointee_for_copy) == TypeKind.TY_STR and rvalue_is_str_const_use(body, d1):
                         return "    " ++ dst_place ++ " = ((with_str[]){ " ++ rval ++ " });"
@@ -8429,9 +7883,6 @@ impl CCodegen:
 
         let start = body.switch_table_starts[d1]
         let count = body.switch_table_counts[d1]
-        // A switch with no arms (D69's exit-code switch after a generator
-        // loop whose body neither breaks nor returns) is its default alone.
-        // The default is a real block (validate_mir_body, #984).
         if count == 0:
             return f"    (void)({cond});\n    goto bb{d2};"
         var out = ""
@@ -8447,8 +7898,6 @@ impl CCodegen:
         out = out ++ "    " ++ cc_rbrace()
         out
 
-    // The Unit constant MirLower gives a call that is all intrinsic
-    // (`unit_operand`): no function is named.
     fn operand_is_unit_placeholder(body: &MirBody, operand_id: i32) -> bool:
         if operand_id < 0 or operand_id >= body.operand_kinds.len() or body.operand_kinds[operand_id] != OperandKind.OK_CONSTANT:
             return false
@@ -8482,11 +7931,6 @@ impl CCodegen:
             let builtin_term = emit_builtin_call_term(body, bb, d0, d1, d2, d3)
             if builtin_term.len() > 0:
                 return builtin_term
-            // #2073: an intrinsic call's callee operand is the Unit
-            // placeholder; the intrinsic tag is the whole call. With no C
-            // lowering for the tag there is nothing to call — resolving the
-            // placeholder named an unrelated function (`StringBuilder.new`
-            // for the #1985 cancelled-return check).
             if operand_is_unit_placeholder(body, d0):
                 let tag = body.call_intrinsic(d1) as i32
                 fail(f"C backend has no lowering for MIR intrinsic #{tag} called in `{sema.pool_resolve(body.fn_sym)}`")
@@ -8497,10 +7941,6 @@ impl CCodegen:
                 return "    abort();"
             call_lends = []
             var args = if callee_is_str_builtin_ref != 0: builtin_method_ref_args_text(body, d1) else: call_args_text(body, d1, d0)
-            // #1817 (array_out_param): the leading arguments in the one
-            // order every signature declares them — the fat pair's context
-            // first, then the destination array (it decays to the callee's
-            // out-pointer), then the With arguments.
             let fat_callee_place = indirect_callee_place_id(body, d0, d1)
             var lead = if fat_callee_place >= 0: place_text(body, fat_callee_place) ++ ".ctx" else: ""
             if returns_array(ret_tid):
@@ -8517,7 +7957,6 @@ impl CCodegen:
             if call_lends.len() == 0:
                 out = "    " ++ call_line ++ "\n"
             else:
-                // D47: the lent C strings live for the call, then go back.
                 out = "    " ++ cc_lbrace()
                 for li in 0..call_lends.len():
                     out = out ++ f" uint8_t* __with_lend{li} = " ++ call_lends[li] ++ ";"
@@ -8532,10 +7971,6 @@ impl CCodegen:
         fail(f"unsupported terminator kind {tk}")
         "    abort();"
 
-// mut.md Rev 8 §5.1 — accumulator state for struct-type collection.
-// Bundling out + seen_names into a single CollectStructTypes value lets the
-// recursive walk be a method with `mut self: Self` instead of taking two
-// separate `&mut` accumulators.
 type CollectStructTypes {
     out: List[i32],
     seen_names: HashMap[i32, i32, Minted],
@@ -8560,8 +7995,6 @@ impl CCodegen:
         if resolved == 0:
             return acc
         let tk = sema.get_type_kind(resolved)
-        // A nullable-pointer Option has no record of its own (#2036): its
-        // payload's types are what it needs.
         if option_is_nullable_pointer(resolved as i32):
             return collect_struct_types_from_tid(acc, sema.get_generic_inst_arg(resolved as i32, 0))
         if tk == TypeKind.TY_STRUCT or type_is_payload_enum(resolved as i32):
@@ -8604,11 +8037,6 @@ impl CCodegen:
                     generic_acc = collect_struct_types_from_tid(generic_acc, field_tid)
                 return generic_acc
             if base_name == "List" or base_name == "HashMap" or base_name == "HashSet":
-                // The container itself is the runtime's with_vec/with_map,
-                // but emitted code names the element (and key) type in
-                // casts and sizeof, so its declaration is owed exactly as
-                // for a fixed array's element (a struct reached only as a
-                // List element was otherwise undeclared in the C).
                 var elem_acc = acc
                 let arg_count = sema.get_generic_inst_arg_count(resolved as i32)
                 for ai in 0..arg_count:
@@ -8736,11 +8164,6 @@ impl CCodegen:
                 let args_id = body.term_data1(bb)
                 let call_intr = body.call_intrinsic(args_id)
                 if call_intr == MirIntrinsic.GENERIC_CALL:
-                    // sizeof[T]()/alignof[T]() may name a type no local ever
-                    // carries; the emitted C sizeof needs its definition.
-                    // Resolved as the body's emission will resolve it: from
-                    // the owning function's module, under the instance's
-                    // substitution (#1766).
                     let ga_type_node = generic_call_type_arg_node(body, args_id)
                     if ga_type_node != 0:
                         let ga_owner = body_owner_sym(body.fn_sym)
@@ -8765,10 +8188,6 @@ impl CCodegen:
                 for pi in 0..param_count:
                     let p_tid = sema.sig_param_type(sig_idx, pi)
                     acc = collect_struct_types_from_tid(acc, p_tid)
-        // A struct a function type names only through a pointer (an engine's
-        // `fn(*mut m_string_s) -> i32` callback field, the pointee opaque)
-        // needs its forward typedef before the fn typedefs: collected as a
-        // signature's parameters are.
         let fn_tids = collect_used_fn_types()
         for fn_tid in fn_tids:
             let ftid = sema.resolve_alias(fn_tid as TypeId)
@@ -8826,7 +8245,6 @@ impl CCodegen:
     mut fn emit_fn_type_defs() -> str:
         let fn_tids = collect_used_fn_types()
         var out = ""
-        // Structurally equal fn types share one C name (#1766): one typedef.
         var seen_names: HashMap[str, i32] = [:]
         for fn_tid in fn_tids:
             if check_interrupted():
@@ -8836,8 +8254,6 @@ impl CCodegen:
             out = out ++ "\n"
         out
 
-    // The fn type a parameter or return type names in C, 0 for none: the
-    // type itself, or the pointer a nullable function pointer holds (D102).
     fn fn_type_named_by(tid: i32) -> i32:
         let resolved = sema.resolve_alias(tid as TypeId)
         let kind = sema.get_type_kind(resolved)
@@ -8846,10 +8262,6 @@ impl CCodegen:
             return fn_type_named_by(sema.get_generic_inst_arg(resolved as i32, 0))
         0
 
-    // One fn type's typedef, after the typedefs of the fn types its own
-    // parameters and return name: a typedef that takes a function pointer
-    // (BearSSL's record classes take the cipher's `run`) spells that
-    // pointer's typedef, which C must have seen.
     mut fn emit_fn_type_def(fn_tid: i32, mut seen_names: HashMap[str, i32]) -> str:
         var out = ""
         let tid = sema.resolve_alias(fn_tid as TypeId)
@@ -8869,17 +8281,12 @@ impl CCodegen:
             let param_fn = fn_type_named_by(sema.type_extra[(start + pi)])
             if param_fn != 0: out = out ++ emit_fn_type_def(param_fn, seen_names)
         if tid_kind == TypeKind.TY_FN:
-            // Fat fn value: {fn_ptr, ctx} matching native's closure
-            // convention — fn_ptr always takes the context first, then
-            // (#1817) an array return's out-pointer.
             var fat_params = "void*" ++ array_out_param(ret_tid, false, true)
             for pi in 0..count:
                 fat_params = fat_params ++ ", " ++ c_type(sema.type_extra[(start + pi)], 0)
             let member = return_decl(ret_tid, "(*fn_ptr)(" ++ fat_params ++ ")")
             return out ++ "typedef struct " ++ cc_lbrace() ++ " " ++ member ++ "; void* ctx; " ++ cc_rbrace() ++ " " ++ fn_type_c_name(tid as i32) ++ ";\n"
         if returns_array(ret_tid):
-            // A C function pointer is a foreign ABI surface: C has no
-            // function returning an array, so no C type spells this.
             fail("emit-c: an extern \"C\" fn pointer type returning an array is impossible in C (a C function cannot return an array, and a foreign pointer type carries no out-pointer convention)")
             return ""
         var params = ""
@@ -8891,7 +8298,6 @@ impl CCodegen:
                 if pi > 0:
                     params = params ++ ", "
                 params = params ++ c_type(sema.type_extra[(start + pi)], 0)
-            // #1832: a C variadic function pointer.
             if variadic:
                 params = params ++ ", ..."
         out ++ "typedef " ++ return_decl(ret_tid, "(*" ++ fn_type_c_name(tid as i32) ++ ")(" ++ params ++ ")") ++ ";\n"
@@ -9005,7 +8411,7 @@ impl CCodegen:
                 continue
             let count = sema.get_type_d2(resolved)
             if sema.get_type_kind(resolved) == TypeKind.TY_STRUCT and count == 1 and sema.type_is_distinct(resolved as i32):
-                continue  // distinct types get their typedef in the definition pass
+                continue
             let name = struct_c_name(tid)
             out = out ++ "typedef " ++ record_keyword(tid) ++ " " ++ name ++ " " ++ name ++ ";\n"
         out = out ++ "\n"
@@ -9067,9 +8473,6 @@ impl CCodegen:
                             let payload_tid = sema.type_reflection_variant_payload_type_frozen(resolved as i32, vi, 0)
                             out = out ++ "        " ++ c_decl(payload_tid, payload_enum_variant_field(vi)) ++ ";\n"
                             continue
-                        // Several payload fields are a struct of them in
-                        // declaration order (with-abi.md §2, TypeLayout's
-                        // TY_ENUM rule), C's own struct placement (#2017).
                         out = out ++ "        struct " ++ cc_lbrace() ++ "\n"
                         for pi in 0..payload_count:
                             let field_tid = sema.type_reflection_variant_payload_type_frozen(resolved as i32, vi, pi)
@@ -9105,7 +8508,6 @@ impl CCodegen:
                     let field_name = cc_member(cc_intern_resolve(intern, sema.type_reflection_field_name(resolved as i32, fi)))
                     out = out ++ "    " ++ c_decl(sema.type_reflection_field_type_frozen(resolved as i32, fi), field_name) ++ ";\n"
                     field_names.push(field_name)
-                // D72 (§2.5.1): the template's hidden liveness byte.
                 if sema.struct_liveness_byte_frozen_tid(sema.get_type_d0(resolved), resolved as i32) != 0:
                     out = out ++ "    uint8_t __with_live;\n"
                 out = out ++ cc_rbrace() ++ ";\n"
@@ -9113,7 +8515,6 @@ impl CCodegen:
                 continue
             let start = sema.get_type_d1(resolved)
             let count = sema.get_type_d2(resolved)
-            // Distinct types (single-field wrapper) → emit as typedef to underlying C type
             let name_sym = sema.get_type_d0(resolved)
             if count == 1 and sema.type_is_distinct(resolved as i32):
                 let raw_field_tid: i32 = sema.type_extra[(start + 1)]
@@ -9130,34 +8531,22 @@ impl CCodegen:
                 let raw_field_tid: i32 = sema.type_extra[(start + fi * 3 + 1)]
                 let field_tid = effective_field_tid(resolved, field_sym, raw_field_tid)
                 let field_name = cc_member(cc_intern_resolve(intern, field_sym))
-                // §16.4 `@[align(N)]`: the field's declared alignment, the
-                // one TypeLayout places it at (#2022).
                 let align_slot = start + count * 3 + fi
                 let declared_align = if align_slot < sema.type_extra.len(): sema.type_extra[align_slot] else: 0
                 let align_text = if declared_align > 0: f"_Alignas({declared_align}) " else: ""
                 out = out ++ "    " ++ align_text ++ c_decl(field_tid, field_name) ++ ";\n"
                 field_names.push(field_name)
-            // D72 (§2.5.1): the hidden liveness byte after the last field.
             if sema.struct_liveness_byte_frozen_tid(name_sym, resolved) != 0:
                 out = out ++ "    uint8_t __with_live;\n"
             out = out ++ cc_rbrace() ++ ";\n"
             out = out ++ layout_static_asserts(resolved, name, field_names) ++ "\n"
         out
 
-    // `union` for a §16.4 union type (all fields at offset 0, TypeLayout's
-    // union rule), else `struct`. A union emitted as a struct laid its
-    // members end to end: pcre2's class_bits_storage was 64 bytes where the
-    // model says 32, moving every later field of compile_block_8 (#2022).
     fn record_keyword(tid: i32) -> str:
         let resolved = sema.resolve_alias(tid as TypeId) as i32
         let tk = sema.get_type_kind(resolved as TypeId)
         if (tk == TypeKind.TY_STRUCT or tk == TypeKind.TY_GENERIC_INST) and sema.type_layout_struct_sub_kind_tid(resolved) == TypeDeclKind.Union: "union" else: "struct"
 
-    // #2022: the C compiler proves an emitted record is TypeLayout's model
-    // (with-abi.md §2): its size, its alignment and each field's offset. A
-    // difference is a C compile error naming the type, never a program that
-    // silently reads its fields elsewhere than the LLVM backend does. A
-    // fact the model never registered is not asserted.
     fn layout_static_asserts(tid: i32, c_type: &str, field_names: &List[str]) -> str:
         let label = cc_escape_c_string(sema.type_name(tid))
         var out = ""
@@ -9181,7 +8570,6 @@ impl CCodegen:
         let name = global_c_name(sym)
         var init = global_init_text(ast.get_data1(decl), tid, decl_source_text(decl))
         if init.len() == 0:
-            // Storage only: the entry wrapper stores the initializer's value.
             var started = false
             for i in 0..global_init_syms.len():
                 if global_init_syms[i] == sym:
@@ -9192,14 +8580,6 @@ impl CCodegen:
             init = global_zero_text(tid)
         "static " ++ c_decl(tid, name) ++ " = " ++ init ++ ";\n"
 
-    // #1484: a global whose initializer has no C constant form (a shift, an
-    // array or variant literal, a call) runs before `main`, in declaration
-    // order (§9.1c), as the LLVM backend's __with_init_const_* helpers do.
-    // MirBuilder lowers the initializer into a body of its own that joins the
-    // module, so its types, callees, globals and literals are collected with
-    // every other body's; the emitter writes it as a static function and the
-    // entry wrapper stores its result. A global reached only from another
-    // global's initializer is found by the next round.
     mut fn prepare_global_init_bodies():
         let prepared: HashMap[i32, i32, Minted] = [:]
         var grew = true
@@ -9222,9 +8602,6 @@ impl CCodegen:
                 let value = ast.get_data1(decl)
                 if tid == 0 or global_init_text(value, tid, decl_source_text(decl)).len() > 0:
                     continue
-                // An initializer that creates closures was lowered with the
-                // module, its closures beside it (MirModule.
-                // global_init_body_syms); any other is lowered here.
                 let module_body_sym = mir_mod.global_init_body_syms.get(value) ?? 0
                 let init_sym = if module_body_sym != 0: module_body_sym else: intern.intern("__with_init_global_" ++ cc_sanitize_ident(cc_intern_resolve(intern, sym)) ++ f"__{sym}")
                 if module_body_sym == 0:
@@ -9246,21 +8623,11 @@ impl CCodegen:
                 global_init_fn_syms.push(init_sym)
                 grew = true
 
-    // The initializer as the body of `fn init_sym() -> tid`, as every backend
-    // lowers it (MirBuilder.lower_global_initializer).
     fn lower_global_init_body(init_sym: i32, value: i32, tid: i32) -> MirBody:
         var b = MirBuilder.init(sema, ast, intern, init_sym)
         b.lower_global_initializer(value, tid)
         move b.body
 
-    // Whether a global's initializer only computes its value: no call (a
-    // panic is a call) but a list literal's construction (MIR's
-    // COLLECTION_LITERAL into a List: it allocates and moves its elements,
-    // which earlier statements made), no drop that runs a user Drop impl
-    // (Sema's type_carries_user_drop; any other drop frees memory), no write
-    // to a global. Skipping such a body when nothing reads its global is
-    // unobservable. A set's or map's literal hashes its keys, which may run
-    // user code.
     mut fn init_body_is_pure(body: &MirBody) -> bool:
         for bb in 0..body.block_count():
             let kind = body.term_kind(bb)
@@ -9278,27 +8645,21 @@ impl CCodegen:
         if body.call_intrinsic(args_id) != MirIntrinsic.COLLECTION_LITERAL: return false
         generic_inst_base_name(sema.resolve_alias(place_tid(body, dest_place) as TypeId) as i32) == "List"
 
-    // Whether dropping `place` runs a user Drop impl.
     fn drop_runs_user_code(body: &MirBody, place: i32) -> bool:
         let local = place_local_id(body, place)
         if local < 0 or local >= body.local_type_ids.len(): return true
         sema.type_carries_user_drop_frozen(body.local_type_ids[local]) != 0
 
-    // The global an initializer body stores into, or 0 for any other body.
     fn global_init_target(fn_sym: i32) -> i32:
         for i in 0..global_init_fn_syms.len():
             if global_init_fn_syms[i] == fn_sym:
                 return global_init_syms[i]
         0
 
-    // An initializer body is `static void f(void)` and its return stores the
-    // value into the global: C returns no arrays, and the value moves into
-    // its storage byte for byte either way.
     fn global_init_return_text(fn_sym: i32) -> str:
         let g = global_c_name(global_init_target(fn_sym))
         "    memcpy(&" ++ g ++ ", &_0, sizeof(" ++ g ++ "));\n    return;"
 
-    // The entry wrapper's calls, in Sema's dependency order (§9.1c, D175).
     fn global_init_calls_text(skipped: &List[i32]) -> str:
         var out = ""
         for di in sema.global_init_order:
@@ -9338,9 +8699,6 @@ impl CCodegen:
                     used.insert(fn_sym, 1)
         used
 
-    // Each global's definition and its C name ("" for an extern
-    // declaration, always written): emit_module writes the ones the emitted
-    // C names.
     mut fn global_var_defs() -> List[CGlobalDef]:
         let out: List[CGlobalDef] = []
         let used_globals = collect_referenced_global_syms()
@@ -9365,14 +8723,9 @@ impl CCodegen:
                 let tid = global_decl_tid(decl)
                 if tid == 0:
                     continue
-                // stdio's globals are <stdio.h>'s (`FILE *__stdoutp`); a
-                // `void*` redeclaration is a conflicting type, and the
-                // emitted reads convert implicitly.
                 if ci_libc_symbol_allowed_as(cc_intern_resolve(intern, sym), CI_LIBC_KIND_VAR):
                     continue
                 out.push(CGlobalDef { sym, name: "", text: "extern " ++ c_decl(tid, global_c_name(sym)) ++ ";\n" })
-        // D184 (§29.15): a script binding a helper captures has storage of its
-        // own, zeroed here and assigned where its statement stands in main.
         for si in 0..sema.script_slot_syms.len():
             let slot_sym = sema.script_slot_syms[si]
             let slot_tid: i32 = sema.script_slot_types.get(slot_sym) ?? 0
@@ -9380,14 +8733,6 @@ impl CCodegen:
             out.push(CGlobalDef { sym: slot_sym, name: global_c_name(slot_sym), text: "static " ++ c_decl(slot_tid, global_c_name(slot_sym)) ++ " = " ++ global_zero_text(slot_tid) ++ ";\n" })
         out
 
-    // #955: With's own runtime (`rt.o`, compiled under `FN_ABI_WITH`) passes
-    // `str` / `&str` as raw LLVM `{ ptr, i64 }` without `[2 x i64]` C-ABI
-    // packing. When a `str` parameter straddles the last integer argument
-    // register (7 used on AArch64, 5 used on SysV x86_64 — e.g. `cwd` in
-    // `with_exec_argv_capture_cwd`), LLVM splits `.ptr` into that register and
-    // `.len` onto the stack, whereas the target C ABI puts the whole struct on
-    // the stack. Passing `(ptr, len)` as two scalar arguments in the emitted C
-    // matches `rt.o`'s `FN_ABI_WITH` under both clang and migrated With.
     mut fn runtime_extern_param_splits_str(fn_sym: i32, sig_idx: i32, param_idx: i32) -> bool:
         if sig_idx < 0:
             return false
@@ -9443,10 +8788,6 @@ impl CCodegen:
                 params = params ++ c_type(p_tid, 0) ++ f"* _{i + 1}"
             else:
                 params = params ++ c_decl(p_tid, f"_{i + 1}")
-        // #1831: an unprototyped declaration stays unprototyped, so the C
-        // compiler passes each call's promoted arguments with the
-        // fixed-argument convention. (A C23 compiler reads `()` as `(void)`
-        // and refuses a call with arguments — loud, never a wrong ABI.)
         if sema.sig_is_unprototyped(sig_idx):
             params = ""
         else if sema.sig_is_variadic(sig_idx) != 0:
@@ -9463,16 +8804,6 @@ impl CCodegen:
             return "extern " ++ c_decl(ret_tid, name) ++ ";\n"
         "extern " ++ c_type(ret_tid, 1) ++ " " ++ name ++ ";\n"
 
-    // The with_* names the fixed block (emit_module_prelude's `extern …`
-    // lines below) declares with their C spellings. The fiber entry points
-    // are named one by one: the block declares five, and a `with_fiber_`
-    // prefix here left every other fiber extern (std.task's coroutine calls
-    // for g.pull()) with no prototype at all.
-    // #2180 (§11.7, D96): how the runtime map hashes and compares a key,
-    // as with_hashmap_new_keyed's last three arguments: 0, by its bytes (an
-    // integer, a bool, a raw pointer); 1, as a `str`; 2, by the functions
-    // generated for its type (key_hash_fn_name, key_eq_fn_name).
-    // D196: a map whose type names `Minted` hashes its IDs unseeded (kind 3).
     mut fn map_key_args_text(key_tid: i32, map_tid: i32) -> str:
         if map_tid_is_minted(map_tid): return "3, 0, 0"
         let resolved = sema.resolve_alias(key_tid as TypeId) as i32
@@ -9513,12 +8844,6 @@ impl CCodegen:
             return false
         let linked = extern_link_name(fn_sym)
         let name = if linked.len() > 0: linked else: canonical_extern_name(cc_intern_resolve(intern, fn_sym))
-        // A with_* runtime function the fixed block below declares (the str,
-        // fmt, memory and fiber entry points) is not redeclared; every other
-        // with_* prototype comes from the With extern declaration itself, so
-        // the emitted C never trusts runtime/with_runtime.h for a signature
-        // the runtime has since changed (#1038: the fs/exec wrappers took
-        // `&str` in 7d8d085e while the header still said `with_str`).
         if prelude_block_declares(name):
             return false
         if cc_str_starts_with(name, "wl_"):
@@ -9527,12 +8852,6 @@ impl CCodegen:
             return false
         true
 
-    // The header's spelling of a `c_char` pointer chain two or more deep,
-    // "" for any other type. `c_char` is the target's i8 or u8 (D155),
-    // which c_type spells int8_t or uint8_t where a header says `char`: C
-    // converts `int8_t *` to `char *` with a warning, but `int8_t **` to
-    // `char **` is an incompatible pointer type, an error under clang 22
-    // on windows-gnu (#2769: strtoll's endptr in migrated mlib code).
     mut fn header_char_pointer_type(p_tid: i32) -> str:
         var depth = 0
         var cur = sema.resolve_alias(p_tid as TypeId)
@@ -9543,16 +8862,11 @@ impl CCodegen:
             return ""
         c_type(p_tid, 0).replace(c_type(sema.ty_c_char as i32, 0), "char")
 
-    // A name the included libc headers declare is theirs: a With
-    // spelling (`*const i8` for `char*`) never redeclares it. The
-    // migrator's libc knowledge is the list.
     fn extern_declared_by_included_headers(name: &str) -> bool:
         if ci_libc_symbol_allowed_as(name, CI_LIBC_KIND_FN) or ci_libc_simple_rename(name).len() > 0 or ci_migrate_preamble_name_is_modeled_libc(name):
             return true
         if name == "malloc" or name == "free":
             return true
-        // Runtime entry points with_runtime.h declares (in the runtime's
-        // own signatures, rt_core.with): a second, emitted extern conflicted.
         if name == "with_arg_at" or name == "with_vec_new" or name == "with_vec_new_out" or name == "with_vec_new_with_capacity_out" or name == "with_vec_append_bytes" or name == "with_vec_push_es" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_extend_bits_es" or name == "with_vec_extend_str" or name == "with_vec_take_into_es" or name == "with_vec_take_front_es" or name == "with_vec_restore_front_es" or name == "with_vec_shrink_to_fit_es" or name == "with_vec_free_buffer_at" or name == "with_vec_len" or name == "with_vec_retain" or name == "with_vec_release_last" or name == "with_vec_is_unique" or name == "with_vec_make_unique_bits" or name == "with_vec_clear" or name == "with_vec_push_i32" or name == "with_vec_get_i32" or name == "with_vec_push_i64" or name == "with_vec_get_i64" or name == "with_vec_push_str" or name == "with_vec_get_str" or name == "with_vec_push_bool" or name == "with_vec_get_bool" or name == "with_vec_set_i32" or name == "with_vec_set_i64" or name == "with_vec_str_join" or name == "with_vec_pop_i32":
             return true
         if name == "with_hashmap_new" or name == "with_hashmap_new_keyed" or name == "with_hashmap_new_out" or name == "with_hashmap_new_at" or name == "with_hashmap_insert" or name == "with_hashmap_get" or name == "with_hashmap_contains" or name == "with_hashmap_remove" or name == "with_hashmap_len" or name == "with_hashmap_clear" or name == "with_hashmap_free" or name == "with_hashmap_retain" or name == "with_hashmap_release_last" or name == "with_hashmap_is_unique" or name == "with_hashmap_make_unique" or name == "with_hashmap_increment" or name == "with_hashmap_decrement":
@@ -9610,10 +8924,6 @@ impl CCodegen:
             if sema.decl_is_lazy_skipped(di):
                 continue
             let decl = ast.get_decl(di)
-            // A runtime function the unit knows through the runtime's
-            // interface (D30 step 3: std imports `rt.*`; the declaration has
-            // an interface body) is a prototype here, as the `extern fn` it
-            // replaced was: the C runtime defines it.
             let interface_fn = ast.kind(decl) == NodeKind.NK_FN_DECL and ast.fn_decl_body_is_interface(decl)
             if ast.kind(decl) != NodeKind.NK_EXTERN_FN and not interface_fn:
                 continue
@@ -9642,30 +8952,19 @@ impl CCodegen:
                 params = params ++ c_type(p_tid, 0) ++ f"* _{i + 1}"
             else:
                 params = params ++ c_decl(p_tid, f"_{i + 1}")
-        // D75 (§16.2b.5): a `...` definition is a C variadic function.
         if sig_idx >= 0 and sema.sig_is_variadic(sig_idx) != 0:
             if param_count == 0:
                 fail(f"emit-c: variadic definition {fn_name} has no named parameter, which C before C23 cannot express")
             params = params ++ ", ..."
-        // #1775/#1817 (array_out_param): a named function's out-pointer
-        // leads; there is no context before it.
         let out_param = array_out_param(ret_tid, true, false)
         if out_param.len() > 0:
             params = if params.len() > 0: out_param ++ ", " ++ params else: out_param
         let decl = return_decl(ret_tid, fn_name ++ "(" ++ params ++ ")")
-        // A function under its mangled name is the program's own: nothing
-        // outside this translation unit can name it, so it is `static`, and
-        // clang neither generates nor optimizes one nothing calls. Every
-        // emitted program carries the whole standard library (pcre2
-        // included, about 24 MB of C), and with external linkage each was
-        // compiled in full at -O1. An export name or a public runtime-ABI
-        // name (cc_is_public_abi_name) keeps external linkage.
         if fn_c_name_is_internal(fn_sym): "static " ++ decl else: decl
 
     mut fn local_receives_ref(body: &MirBody, local_id: i32) -> bool:
         local_ref_target_tid(body, local_id) != 0
 
-    // Index `body`'s direct assignments by destination local, once per body.
     mut fn ensure_assign_index(body: &MirBody):
         if assign_index_sym == body.fn_sym and assign_index_len == body.stmt_kinds.len(): return
         let n = body.local_count()
@@ -9702,9 +9001,6 @@ impl CCodegen:
             return value
         local_ref_target_cache.insert(cache_key, -1)
         var out: i32 = 0
-        // Only this local's own assignments: a scan of every statement per
-        // local was quadratic in the body (2026-10-14: 63% of emitting a
-        // one-line program's C, every program carrying all of std).
         ensure_assign_index(body)
         if local_id >= body.local_count(): return 0
         for ai in assign_starts[local_id]..assign_starts[local_id + 1]:
@@ -9715,8 +9011,6 @@ impl CCodegen:
             let rk = body.rval_kinds[rval_id]
             var src_place: i32 = -1
             if rk == RvalueKind.RK_REF:
-                // A `&str` view is the str's {ptr, len}, not a pointer
-                // to the place it was read from (#1810).
                 if ref_rvalue_is_str_view(body, rval_id):
                     continue
                 src_place = body.rval_d1[rval_id]
@@ -9762,7 +9056,6 @@ impl CCodegen:
 
     mut fn local_receives_arith(body: &MirBody, local_id: i32) -> bool:
         for bb in 0..body.block_count():
-            // Check statements
             let start = body.bb_stmt_starts[bb]
             let count = body.bb_stmt_counts[bb]
             for si in 0..count:
@@ -9924,26 +9217,6 @@ impl CCodegen:
                     return true
         false
 
-    // ── #1766: closures ────────────────────────────────────────────────
-    //
-    // The retained MIR body is the closure's whole contract (D65: Sema
-    // decided the captures, MirLower their sources): locals 1..captures are
-    // its captures, the rest of its parameters follow, `_0` its result. The
-    // C lowering is the LLVM backend's (CodegenDispatch.gen_closure):
-    //   static R __with_closure_N(void* ctx, params...)
-    // and the value is the fat pair {fn, ctx} of the fn type, whose
-    // context word's low two bits say what it holds (D63):
-    //   00  a `struct __with_env_N` of pointers to the creating frame's
-    //       slots (a non-move closure captures by place, §12.4), or null;
-    //   01  a `move` closure's environment inline in the upper 62 bits
-    //       (every capture Copy, at most 7 bytes);
-    //   10  a `struct __with_cell_N` {drop_fn, clone_fn, env} the value
-    //       owns on the heap (a `move` closure otherwise).
-    // A call through the pair is callee.fn_ptr(callee.ctx, args...), as
-    // for a named function's thunk (fat_fn_literal).
-
-    // Locals 1..count are a body's parameters: the signature's for a named
-    // function, the retained MIR's (captures, then parameters) for a closure.
     mut fn body_param_count(body: &MirBody) -> i32:
         if body.anonymous_type != 0:
             return body.n_params
@@ -9962,7 +9235,6 @@ impl CCodegen:
     fn closure_body_at(idx: isize) -> &MirBody:
         mir_body_at(mir_mod.find_body(closure_syms[idx]))
 
-    // "path:line" of an AST node, for a diagnostic that names a construct.
     fn node_site_text(node: i32) -> str:
         let file_id = sema.ast.file(node as NodeId)
         var path = source_path
@@ -9972,9 +9244,6 @@ impl CCodegen:
         let line = sema.source_location_for_file_id(file_id, ast.get_start(node as NodeId)).line + 1
         f"{path}:{line}"
 
-    // Register every CK_CLOSURE constant of the module, in body then
-    // constant order, so closure numbering is deterministic, and decide
-    // each one's environment kind from the facts Sema recorded on its node.
     mut fn register_closures():
         for bi in 0..mir_mod.bodies.len():
             let body = mir_body_at(bi)
@@ -10006,10 +9275,6 @@ impl CCodegen:
                 closure_in_loop.push(body.const_d2[ci])
                 closure_env_kinds.push(env_kind)
 
-    // §12.4 / D62: a non-move closure captures every value by place, Copy
-    // or not; `move ||` owns its environment — inline in the context word
-    // when every capture is Copy and the environment fits, else a heap
-    // cell. The C struct layout is computed the way C lays it out.
     fn closure_env_kind_for(body: &MirBody, node: i32) -> i32:
         let count = body.anonymous_capture_count
         if count == 0:
@@ -10032,8 +9297,6 @@ impl CCodegen:
         let env_size = (offset + max_align - 1) / max_align * max_align
         if env_size <= 7: CC_CLOSURE_ENV_INLINE else: CC_CLOSURE_ENV_CELL
 
-    // A capture by place or in an owned cell is a local holding a pointer
-    // to its value (the LLVM backend's indirect local): it reads as (*_N).
     fn local_is_indirect_capture(body: &MirBody, local_id: i32) -> bool:
         if body.anonymous_type == 0 or local_id < 1 or local_id > body.anonymous_capture_count:
             return false
@@ -10042,8 +9305,6 @@ impl CCodegen:
         let kind: i32 = closure_env_kinds[closure_index_by_sym.get(body.fn_sym).unwrap()]
         kind == CC_CLOSURE_ENV_BY_PLACE or kind == CC_CLOSURE_ENV_CELL
 
-    // The owned cell is clonable when every capture is Copy or a str
-    // (CodegenDispatch.gen_closure_env_clone_fn); otherwise clone_fn is null.
     fn closure_cell_clonable(idx: isize) -> bool:
         let body = closure_body_at(idx)
         for ci in 0..body.anonymous_capture_count:
@@ -10055,16 +9316,12 @@ impl CCodegen:
     mut fn closure_fn_sig(idx: isize) -> str:
         let body = closure_body_at(idx)
         let ret_tid = body.local_type_ids[0]
-        // #1817: the array out-pointer after the context, as the fat
-        // typedef declares it; TK_RETURN copies `_0` into it.
         var params = "void* __with_ctx" ++ array_out_param(ret_tid, true, true)
         for pi in body.anonymous_capture_count..body.n_params:
             let li = pi + 1
             params = params ++ ", " ++ c_decl(body.local_type_ids[li], f"_{li}")
         return_decl(ret_tid, closure_fn_name(idx) ++ "(" ++ params ++ ")")
 
-    // Every closure's environment struct, owned-cell struct and glue, and
-    // prototype: before any body, since a body creates or runs them.
     mut fn emit_closure_decls() -> str:
         var out = ""
         var any_inline = false
@@ -10089,9 +9346,6 @@ impl CCodegen:
             if kind == CC_CLOSURE_ENV_CELL:
                 let cell = closure_cell_struct(idx)
                 out = out ++ cell ++ " " ++ cc_lbrace() ++ " void (*drop_fn)(void*); void* (*clone_fn)(void*); " ++ env ++ " env; " ++ cc_rbrace() ++ ";\n"
-                // The cell's drop drops every capture that needs it (guarded:
-                // a consuming body blanks the slot it moved out of), then
-                // frees the cell (gen_closure_env_drop_fn).
                 var drops = ""
                 for ci in 0..count:
                     let call = drop_call_text(f"c->env.c{ci}", body.local_type_ids[ci + 1], true)
@@ -10100,7 +9354,6 @@ impl CCodegen:
                 out = out ++ "static void " ++ name ++ "_drop(void* cell) " ++ cc_lbrace() ++ " " ++ cell ++ "* c = (" ++ cell ++ "*)cell; (void)c;" ++ drops ++ " with_free(cell); " ++ cc_rbrace() ++ "\n"
                 if closure_cell_clonable(idx):
                     out = out ++ "static void* " ++ name ++ "_clone(void* old) " ++ cc_lbrace() ++ " " ++ cell ++ "* c = (" ++ cell ++ "*)with_alloc_aligned((int64_t)sizeof(" ++ cell ++ "), (int64_t)_Alignof(" ++ cell ++ ")); memcpy(c, old, sizeof(" ++ cell ++ "));"
-                    // D111: the clone is one more holder of every capture.
                     for ci in 0..count:
                         let call = copy_call_text(f"c->env.c{ci}", body.local_type_ids[ci + 1])
                         if call.len() > 0:
@@ -10113,9 +9366,6 @@ impl CCodegen:
             out = out ++ "\n"
         out
 
-    // A creating body's frame storage for each by-place environment it
-    // builds outside a loop; inside a loop the site allocates per creation
-    // (#1471), and an owned environment lives in the word or on the heap.
     fn closure_env_locals_text(body: &MirBody) -> str:
         var out = ""
         for idx in 0..closure_syms.len():
@@ -10126,9 +9376,6 @@ impl CCodegen:
             out = out ++ "    " ++ closure_env_struct(idx as i32) ++ f" __with_env_{idx}_s __attribute__((unused));\n"
         out
 
-    // The pair for a CK_CLOSURE constant of `body`: a GNU statement
-    // expression that builds the environment from the creating body's
-    // locals (the capture sources MirLower resolved) and yields the pair.
     mut fn closure_value_text(body: &MirBody, const_id: i32) -> str:
         let sym = body.const_d1[const_id]
         if not closure_index_by_sym.contains(sym):
@@ -10166,19 +9413,12 @@ impl CCodegen:
         for ci in 0..count:
             let src = local_base_text(body, closure_body.anonymous_capture_sources[ci])
             out = out ++ f" memcpy(&__with_cell->env.c{ci}, &(" ++ src ++ f"), sizeof(__with_cell->env.c{ci}));"
-            // D63 / §2.5: `move ||` transfers ownership — the outer binding
-            // is reset so its own drop frees nothing (MirLower marks it moved).
             if sema.type_needs_drop_frozen(closure_body.local_type_ids[ci + 1]) != 0:
                 out = out ++ " memset(&(" ++ src ++ "), 0, sizeof(" ++ src ++ "));"
         out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", (void*)((uintptr_t)__with_cell | 2u) " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
 
-    // Closure N's static C function: the context decoded into its capture
-    // locals, then the body like any other.
     mut fn emit_closure_body(idx: i32) -> str:
         let body = closure_body_at(idx)
-        // Line directives, frozen name resolution and the instance
-        // substitution follow the named function the closure sits in,
-        // through any enclosing closures.
         let parent = body_owner_sym(closure_parents[idx])
         enter_line_file(parent)
         let decl_path = sema.fn_body_source_path(parent)
@@ -10203,8 +9443,6 @@ impl CCodegen:
                 prologue = prologue ++ "    " ++ c_decl(body.local_type_ids[li], f"_{li}") ++ " __attribute__((unused));\n"
                 prologue = prologue ++ f"    memcpy(&_{li}, &__with_env->c{ci}, sizeof(_{li}));\n"
         else:
-            // The cell's slot IS the local: reads, writes and a consuming
-            // body's reset all land in the cell.
             prologue = "    " ++ env ++ "* __with_env = &((" ++ closure_cell_struct(idx) ++ "*)((uintptr_t)__with_ctx - 2u))->env;\n"
             for ci in 0..count:
                 let li = ci + 1
@@ -10215,8 +9453,6 @@ impl CCodegen:
     mut fn emit_fn_body(body: &MirBody) -> str:
         if check_interrupted():
             return ""
-        // A closure's retained body is emitted by emit_closure_body, after
-        // every named body (#1766).
         if body.anonymous_type != 0:
             return ""
         let fn_sym = body.fn_sym
@@ -10229,32 +9465,17 @@ impl CCodegen:
         if sig_idx < 0 and init_global == 0:
             return ""
         enter_line_file(fn_sym)
-        // Frozen name resolution (a `sizeof[T]` type argument through
-        // resolve_type_level_arg_expr_frozen) judges visibility from
-        // sema.current_module_path. Point it at the DECLARING module, as
-        // Codegen.enter_decl does for the LLVM backend (#705). Left at the
-        // root, std.engines.pcre2.pcre2_study's find_minlength (compiled in-unit under
-        // --emit-c) resolved `sizeof[pcre2_real_code_8]` as if the user had
-        // written it, and an engine corpus type is invisible to user code
-        // (#1362): the emitter failed before any LLVM-only refusal fired.
         let decl_path = if init_global != 0: decl_source_path(global_decl_node(init_global)) else: sema.fn_body_source_path(fn_sym)
         if decl_path.len() > 0:
             sema.current_module_path = decl_path
         let fn_sig = emit_fn_decl(body)
         let param_count = if sig_idx >= 0: sema.sig_get_param_count(sig_idx) else: 0
-        // A specialization's type-level builtin arguments (`sizeof[PullCore[G]]`,
-        // #1766) are Sema's recorded facts (type_level_arg_in_body, #1983).
         let was_ok = had_error == 0
         let text = emit_body_text(body, fn_sig, param_count, "")
-        // A refusal names the function it stopped in (#2017: a bare
-        // "payload downcast for unit enum variant 1" over the whole compiler).
         if was_ok and had_error != 0:
             err_msg = "in " ++ fn_c_name(fn_sym) ++ ": " ++ err_msg
         text
 
-    // The C function over a MIR body: `fn_sig {`, `prologue` (a closure's
-    // capture locals, #1766), the declaration of every local past the
-    // `param_count` parameters, then each basic block under its label.
     mut fn emit_body_text(body: &MirBody, fn_sig: &str, param_count: i32, prologue: &str) -> str:
         let fn_sym = body.fn_sym
         let sig_idx = if body.anonymous_type != 0: -1 else: body_sig_index(fn_sym)
@@ -10359,7 +9580,6 @@ impl CCodegen:
             let use_resolved = sema.resolve_alias(use_tid as TypeId)
             let use_kind = sema.get_type_kind(use_resolved)
             var local_ty = if li == 0 and is_void_tid(use_tid): "int32_t" else: c_type(use_tid, 0)
-            // If this local is assigned from RK_REF/RK_ADDR_OF, declare as pointer
             let ref_target_tid = cc_list_tid_at(ref_target_tids, li)
             if ref_target_tid != 0 and use_kind != TypeKind.TY_PTR and use_kind != TypeKind.TY_REF:
                 local_ty = c_type(ref_target_tid, 0)
@@ -10374,13 +9594,11 @@ impl CCodegen:
                         local_ty = "uint8_t*"
                     else:
                         local_ty = base_ty ++ "*"
-            // If declared as compound type but receives arithmetic result, force int64_t
             let is_compound_local = local_ty == "with_str" or local_ty == "with_vec"
             if is_compound_local and local_receives_arith(body, li):
                 local_ty = "int64_t"
             if is_compound_local and li < encoded_option_locals.len() and encoded_option_locals[li] == 1:
                 local_ty = "int64_t"
-            // Array types need C's declarator syntax, including nested dimensions.
             if use_kind == TypeKind.TY_ARRAY:
                 out.write("    " ++ c_decl(use_tid, f"_{li}") ++ " __attribute__((unused)) = " ++ cc_lbrace() ++ "0" ++ cc_rbrace() ++ ";\n")
             else if type_is_pointer_to_array(use_tid):
@@ -10413,10 +9631,6 @@ impl CCodegen:
             hold_active = false
             out.write(with_holds(term_text))
             out.write("\n")
-        // #982: a successor past the body's blocks is invalid MIR. Empty stub
-        // labels made control fall off the function's end; they were emitted
-        // for "references" that read a call's destination place (its d2) as
-        // a block number.
         for bb in 0..body.block_count():
             for target in mir_term_successors(body, bb):
                 if target >= body.block_count():
@@ -10454,8 +9668,6 @@ impl CCodegen:
     mut fn emit_main_wrapper(skipped_inits: &List[i32]) -> str:
         let main_sym = find_main_sym()
         if main_sym == 0:
-            // A unit without `main` has no entry to run its startup
-            // initializers from; its globals would read zero (#1484).
             if global_init_syms.len() > 0:
                 fail(f"emit-c: global '{cc_intern_resolve(intern, global_init_syms[0])}' is initialized at startup, and this unit has no `main` to run it before")
             return ""
@@ -10502,7 +9714,6 @@ impl CCodegen:
         out.write("#include \"with_runtime.h\"\n\n")
         out.write(cc_emit_checked_arith_helpers())
         out.write(cc_emit_str_range_view_helper())
-        // Extra declarations for functions used by emitted C but not in with_runtime.h
         out.write("/* Extra runtime declarations */\n")
         out.write("#define fmt_buf_new with_fmt_buf_new\n")
         out.write("#define fmt_buf_finish with_fmt_buf_finish\n")
@@ -10529,7 +9740,6 @@ impl CCodegen:
         if module_exports_c_name("with_memcmp") == false:
             out.write("extern int32_t with_memcmp(const void*, const void*, int64_t);\n")
         out.write("extern void* with_hashmap_get_ptr(void*, const void*, int64_t);\n")
-        // D44 map traversal's slot walk (#1434); rt_core's own signatures.
         out.write("extern int64_t with_hashmap_capacity(uint8_t*);\n")
         out.write("extern int32_t with_hashmap_slot_occupied(uint8_t*, int64_t);\n")
         out.write("extern uint8_t* with_hashmap_key_ptr_at(uint8_t*, int64_t);\n")
@@ -10540,10 +9750,8 @@ impl CCodegen:
         out.write("extern with_str with_sysinfo_os(void);\n")
         out.write("extern with_str with_sysinfo_arch(void);\n")
         out.write("extern with_str with_sysinfo_hostname(void);\n")
-        // §16.3c, D47: a str lent to a `const char *` parameter.
         out.write("extern uint8_t* with_cstr_lend(with_str);\n")
         out.write("extern void with_cstr_release(uint8_t*);\n")
-        // #983: the drop and copy glue's runtime (rt_core, channel_runtime).
         out.write("extern void with_str_free(with_str*);\n")
         out.write("extern void with_str_retain(const with_str*);\n")
         out.write("extern with_str with_str_own_view(with_str);\n")
@@ -10558,7 +9766,6 @@ impl CCodegen:
         out.write("extern int64_t with_hasher_finish(uint8_t*);\n")
         out.write("extern void with_channel_release_sender(int64_t);\n")
         out.write("extern void with_channel_release_receiver(int64_t);\n")
-        // §2.5.1: the reset-on-move sentinel is all-zero storage.
         out.write("static inline int __with_is_zero(const void* p, size_t n) " ++ cc_lbrace() ++ " const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) if (b[i] != 0) return 0; return 1; " ++ cc_rbrace() ++ "\n\n")
         out.write("#ifdef WITH_BOOTSTRAP_TYPES_H\n")
         out.write("extern with_str with_str_concat_ref(with_str, with_str);\n")
@@ -10611,8 +9818,6 @@ impl CCodegen:
         if had_error != 0:
             return ""
 
-        // Forward declarations for all lowered functions; only the reached
-        // ones are written (below).
         let decls: List[str] = []
         for i in 0..mir_mod.bodies.len():
             if check_interrupted():
@@ -10620,24 +9825,10 @@ impl CCodegen:
             let body = mir_body_at(i)
             decls.push(if body_sig_index(body.fn_sym) < 0: "" else: emit_fn_decl(body))
 
-        // #1766: every closure's environment struct, owned-cell glue and
-        // prototype, before any body that creates or runs one.
         let closure_decls = emit_closure_decls()
         if had_error != 0:
             return ""
 
-        // A body is emitted only when C text already emitted names it: the
-        // functions with external names (exports, the public runtime ABI),
-        // the startup wrapper, closures, globals and fn-value thunks are the
-        // roots. A program carries the whole standard library (pcre2
-        // included, through the prelude's std.regex) and used to emit all of
-        // it: 24 MB of C for `print("hi")`, about 17 MB of it the regex
-        // engine. Whatever the C names is emitted, so nothing a program
-        // reaches can go missing; reached bodies emit in declaration order.
-        // A global's initializer that only computes its value (no call, no
-        // drop, no write to another global) is reached through the global;
-        // any other runs at startup whatever reads it. pcre2's Unicode tables
-        // are such initializers, 6 MB of C (3.6 MB in one function).
         let main_sym = find_main_sym()
         let init_of_global: HashMap[i32, i32, Minted] = [:]
         let body_count = mir_mod.bodies.len()
@@ -10664,7 +9855,6 @@ impl CCodegen:
         let body_texts: List[str] = []
         for _ in 0..mir_mod.bodies.len(): body_texts.push("")
         var thunk_defs = ""
-        // #983: glue names the Drop impls it calls; bodies make more glue.
         var glue_scanned: isize = 0
         var grew = true
         while grew:
@@ -10683,8 +9873,6 @@ impl CCodegen:
                 let init: i32 = init_of_global.get(global_defs[gi].sym) ?? -1
                 if init >= 0: reach.mark(init)
                 grew = true
-            // Emitting bodies discovers the fat fn-value thunks, which name
-            // their targets.
             thunk_defs = emit_fat_thunk_defs()
             reach.scan(thunk_defs)
             while glue_scanned < glue_defs.len():
@@ -10721,8 +9909,6 @@ impl CCodegen:
             out.write("\n")
         for proto in glue_protos: out.write(proto)
         out.write(closure_decls)
-        // The thunks' static definitions precede the bodies (every reached
-        // function already has its prototype above).
         out.write(thunk_defs)
         for def in glue_defs: out.write(def)
         for i in 0..mir_mod.bodies.len():
@@ -10733,25 +9919,13 @@ impl CCodegen:
             out.write(closure_text)
             out.write("\n")
 
-        // C entrypoint wrapper for With `main`.
         out.write(main_wrapper)
         out.finish()
 
-// ── Ownership: drop glue, copy glue and operand holds (#983) ─────────
-//
-// The C backend runs the destructors and takes the holds the LLVM backend
-// does (CodegenDispatch: mir_emit_drop_ptr_for_sema_type,
-// mir_emit_copy_glue_ptr, mir_eval_operand), shape for shape. Each type's
-// drop and copy is one static C function, `__with_drop_<tid>(T*)` and
-// `__with_copy_<tid>(T*)`, declared before every body so a type recursive
-// through its own collection calls its declaration (#1557's class). A
-// member's drop is guarded by the reset-on-move sentinel (§2.5.1, #697):
-// all-zero storage owns nothing, so it is skipped.
 impl CCodegen:
     fn glue_needed(tid: i32) -> bool:
         tid > 0 and tid != CC_PSEUDO_TID_LIST and sema.type_needs_drop_frozen(tid) != 0
 
-    // The type a place holds: MIR's (Sema's), the one its drop is decided by.
     mut fn place_sema_tid(body: &MirBody, place_id: i32) -> i32:
         let local = body.place_locals[place_id]
         if body.place_proj_counts[place_id] == 0 and local >= 0 and local < body.local_type_ids.len() and body.local_type_ids[local] > 0:
@@ -10760,7 +9934,6 @@ impl CCodegen:
             return body.place_sema_types[place_id]
         place_tid(body, place_id)
 
-    // The type MIR gives an operand: its place's, or its constant's.
     mut fn operand_sema_tid(body: &MirBody, operand_id: i32) -> i32:
         let ok = body.operand_kinds[operand_id]
         if ok == OperandKind.OK_COPY or ok == OperandKind.OK_MOVE:
@@ -10769,9 +9942,6 @@ impl CCodegen:
             return body.const_types[body.operand_d0[operand_id]]
         0
 
-    // `drop(place)`: the place's glue, guarded when the move analysis saw
-    // its local moved (§2.5.2: a local never moved never holds the
-    // sentinel, and a live value that happens to be all zero still drops).
     mut fn drop_place_text(body: &MirBody, place_id: i32) -> str:
         let tid = place_sema_tid(body, place_id)
         if tid == CC_PSEUDO_TID_LIST or (tid == 0 and place_tid(body, place_id) == CC_PSEUDO_TID_LIST):
@@ -10783,7 +9953,6 @@ impl CCodegen:
         let lv = place_text(body, place_id)
         "    " ++ drop_call_text(lv, tid, guarded)
 
-    // A call of `tid`'s drop glue on the lvalue `lv`.
     mut fn drop_call_text(lv: &str, tid: i32, guarded: bool) -> str:
         if not glue_needed(tid):
             return ""
@@ -10793,7 +9962,6 @@ impl CCodegen:
         let call = name ++ "(" ++ glue_arg(lv, tid) ++ ");"
         if guarded: "if (!__with_is_zero(&(" ++ lv ++ "), sizeof(" ++ lv ++ "))) " ++ call else: call
 
-    // The glue's argument: the value's address, or an array's first element.
     fn glue_arg(lv: &str, tid: i32) -> str:
         if sema.get_type_kind(sema.resolve_alias(tid as TypeId)) == TypeKind.TY_ARRAY: "(" ++ lv ++ ")" else: "&(" ++ lv ++ ")"
 
@@ -10802,21 +9970,14 @@ impl CCodegen:
             return c_type(sema.get_type_d0(resolved as TypeId), 0)
         c_type(resolved, 0)
 
-    // Seed-bound: the name observed, so the caller's `name` is not the
-    // insert's last-use take (the tail StorageDead fix in this stack); the
-    // next seed pin inserts it in place.
     mut fn mark_glue_done(name: &str):
         glue_done.insert(name, 1)
 
-    // Declares `name` for `resolved` and builds its body once.
     mut fn ensure_glue(kind: &str, resolved: i32) -> str:
         let name = f"__with_{kind}_{resolved}"
         if glue_done.contains(name):
             return name
         mark_glue_done(name)
-        // A hold reads the record it is taken on (the holder count lives in
-        // the buffer, not the record), so copy glue takes a pointer to const
-        // and a copy out of a view needs no cast. Drop glue writes it.
         let pointee = if kind == "copy": "const " else: ""
         let sig = "static void " ++ name ++ "(" ++ pointee ++ glue_param_c_type(resolved) ++ "* p)"
         glue_protos.push(sig ++ ";\n")
@@ -10828,11 +9989,8 @@ impl CCodegen:
     mut fn ensure_drop_glue(tid: i32) -> str:
         ensure_glue("drop", sema.resolve_alias(tid as TypeId) as i32)
 
-    // The statements dropping the value at `lv` of type `resolved`, in the
-    // order the LLVM backend drops it.
     mut fn drop_glue_body(lv: &str, resolved: i32) -> str:
         let tk = sema.get_type_kind(resolved as TypeId)
-        // §4.5 (D75): a distinct type has its underlying type's destructor.
         if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             return "    " ++ drop_call_text(lv, sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)], false) ++ "\n"
         if tk == TypeKind.TY_TUPLE:
@@ -10848,15 +10006,12 @@ impl CCodegen:
             return f"    for (int64_t __i = {n} - 1; __i >= 0; __i--) " ++ cc_lbrace() ++ " " ++ drop_call_text(lv ++ "[__i]", elem, true) ++ " " ++ cc_rbrace() ++ "\n"
         if tk == TypeKind.TY_STR:
             return "    with_str_free(&(" ++ lv ++ "));\n"
-        // D63: a callable value owns its environment when its context word
-        // is tagged as a heap cell (tag 2); the cell's own drop fn frees it.
         if tk == TypeKind.TY_FN:
             return "    " ++ cc_lbrace() ++ " uintptr_t __b = (uintptr_t)(" ++ lv ++ ").ctx; if ((__b & 3u) == 2u) " ++ cc_lbrace() ++ " void* __cell = (void*)(__b - 2u); (*(void (**)(void*))__cell)(__cell); (" ++ lv ++ ").ctx = 0; " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
         if tk == TypeKind.TY_GENERIC_INST:
             let generic = drop_generic_inst_body(lv, resolved)
             if generic.len() > 0:
                 return generic
-        // with-abi §3: a nullable-pointer Option is its payload; null is None.
         if option_is_nullable_pointer(resolved):
             var payload: i32 = 0
             for vi in 0..sema.type_reflection_variant_count(resolved):
@@ -10873,8 +10028,6 @@ impl CCodegen:
         let variants = if type_is_payload_enum(resolved): sema.type_reflection_variant_count(resolved) else: 0
         if variants == 0:
             return out ++ drop_struct_fields_text(lv, resolved)
-        // #693: an enum's payload cleanup belongs to the variant switch; an
-        // explicit drop owns it entirely.
         if has_drop:
             return out
         out = out ++ "    switch ((" ++ lv ++ ").tag) " ++ cc_lbrace() ++ "\n"
@@ -10887,8 +10040,6 @@ impl CCodegen:
                 out = out ++ f"    case {sema.type_reflection_variant_discriminant(resolved, vi)}:" ++ case_text ++ " break;\n"
         out ++ "    default: break;\n    " ++ cc_rbrace() ++ "\n"
 
-    // A struct's fields in reverse, each guarded, minus those the type's
-    // Drop body consumed (drop_consumed_field).
     mut fn drop_struct_fields_text(lv: &str, resolved: i32) -> str:
         let names = glue_field_names(resolved)
         let tids = glue_field_tids(resolved)
@@ -10905,7 +10056,6 @@ impl CCodegen:
                     out = out ++ "    " ++ call ++ "\n"
         out
 
-    // A struct's C members, as emit_struct_type_defs declares them.
     fn glue_field_syms(resolved: i32) -> List[i32]:
         let out: List[i32] = []
         if sema.get_type_kind(resolved as TypeId) == TypeKind.TY_STRUCT:
@@ -10936,8 +10086,6 @@ impl CCodegen:
                 out.push(sema.type_reflection_field_type_frozen(resolved, fi))
         out
 
-    // The compiler-backed generic instances: Box, Rc/Arc, List, HashMap,
-    // HashSet, SlotMap and the channel endpoints. "" for any other.
     mut fn drop_generic_inst_body(lv: &str, resolved: i32) -> str:
         let base = sema.get_generic_inst_base(resolved)
         let box_pointee = std_box_pointee_tid(resolved)
@@ -10945,11 +10093,8 @@ impl CCodegen:
             if sema.get_type_kind(sema.resolve_alias(box_pointee as TypeId)) == TypeKind.TY_TRAIT_OBJ:
                 fail("emit-c: dropping a Box[dyn " ++ sema.type_name(box_pointee) ++ "] needs the trait's vtable drop slot, which the C backend does not lower (#1847)")
                 return "    abort();\n"
-            // #697/§2.5.1: a reset-on-move Box is null.
             return "    if ((" ++ lv ++ ") != NULL) " ++ cc_lbrace() ++ " " ++ drop_call_text("(*(" ++ lv ++ "))", box_pointee, true) ++ " with_free((void*)(" ++ lv ++ ")); " ++ cc_rbrace() ++ "\n"
         if sema.type_is_std_rc_inst(resolved):
-            // RcControl {strong, value}: the last holder drops the payload
-            // and frees both cells; Arc counts atomically.
             let payload = sema.get_generic_inst_arg(resolved, 0)
             let payload_c = c_type(payload, 0)
             let dec = if cc_intern_resolve(intern, base) == "Arc": "__atomic_sub_fetch((int64_t*)__c, 1, __ATOMIC_ACQ_REL) == 0" else: "--(*(int64_t*)__c) == 0"
@@ -10962,7 +10107,6 @@ impl CCodegen:
             var elems = ""
             if glue_needed(elem):
                 elems = "for (int64_t __i = 0; __i < (" ++ lv ++ ").len; __i++) " ++ cc_lbrace() ++ " " ++ drop_call_text("((" ++ elem_c ++ "*)(" ++ lv ++ ").ptr)[__i]", elem, true) ++ " " ++ cc_rbrace() ++ " "
-            // D120: only the buffer's last holder drops the elements and frees it.
             return "    if (with_vec_release_last(&(" ++ lv ++ "), " ++ es ++ ")) " ++ cc_lbrace() ++ " " ++ elems ++ "with_vec_free_buffer_at((" ++ lv ++ ").ptr, (" ++ lv ++ ").cap, " ++ es ++ ", (" ++ lv ++ ").start); (" ++ lv ++ ") = (with_vec)" ++ cc_lbrace() ++ "0" ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ "\n"
         if sg == StdGeneric.HashMap or sg == StdGeneric.HashSet:
             let entries = map_entries_glue_text(resolved, false)
@@ -10980,9 +10124,6 @@ impl CCodegen:
             return "    with_channel_release_receiver((" ++ lv ++ ").handle);\n"
         ""
 
-    // The glue over a map's live entries, in a block holding its table as
-    // `__h`: each key's and value's drop, or (copy) each one's copy glue
-    // after make-unique copied the table.
     mut fn map_entries_glue_text(resolved: i32, copying: bool) -> str:
         let key = hashmap_key_tid(resolved)
         let value = hashmap_value_tid(resolved)
@@ -10999,9 +10140,6 @@ impl CCodegen:
             each = each ++ " " ++ (if copying: copy_call_text(value_lv, value) else: drop_call_text(value_lv, value, true))
         "int64_t __cap = with_hashmap_capacity(__h); for (int64_t __i = 0; __i < __cap; __i++) " ++ cc_lbrace() ++ " if (!with_hashmap_slot_occupied(__h, __i)) continue;" ++ each ++ " " ++ cc_rbrace() ++ " "
 
-    // The C function a type's `impl Drop` lowered to: a generic instance's
-    // specialization (Sema's concrete_drop_mono_syms), else the body Sema
-    // registers as the owner's `drop` (drop_owner_for_fn_symbol).
     mut fn user_drop_fn_name(resolved: i32) -> str:
         var sym: i32 = sema.concrete_drop_mono_syms.get(resolved) ?? 0
         if sym == 0:
@@ -11022,9 +10160,6 @@ impl CCodegen:
             return ""
         fn_c_name(body_sym)
 
-    // A `Drop.drop` receiver is the value in its owner's storage (FnAbi
-    // owned_place): the body and the glue's field cleanup after it read one
-    // place, so a field the body moves out is blanked where the glue looks.
     mut fn param_is_drop_receiver(fn_sym: i32, param_idx: i32) -> bool:
         if param_idx != 0:
             return false
@@ -11034,8 +10169,6 @@ impl CCodegen:
             if entry.1 == fn_sym:
                 return true
         false
-
-    // ── copy glue (D111, D120) ──
 
     mut fn copy_call_text(lv: &str, tid: i32) -> str:
         if not glue_needed(tid):
@@ -11061,10 +10194,8 @@ impl CCodegen:
             return f"    for (int64_t __i = 0; __i < {sema.get_type_d1(resolved as TypeId)}; __i++) " ++ cc_lbrace() ++ " " ++ copy_call_text(lv ++ "[__i]", elem) ++ " " ++ cc_rbrace() ++ "\n"
         if tk == TypeKind.TY_GENERIC_INST:
             let sg = sema.std_generic_of(resolved)
-            // D120 stage 2: a HashMap or HashSet of values shares its table.
             if sg == StdGeneric.HashMap or sg == StdGeneric.HashSet:
                 return "    if ((" ++ lv ++ ") != 0) with_hashmap_retain((uint8_t*)(intptr_t)(" ++ lv ++ "));\n"
-            // D120: a List of values shares its buffer.
             if sg == StdGeneric.List:
                 return "    with_vec_retain(&(" ++ lv ++ "), (int64_t)sizeof(" ++ c_type(sema.get_generic_inst_arg(resolved, 0), 0) ++ "));\n"
         if type_is_payload_enum(resolved) and not option_is_nullable_pointer(resolved):
@@ -11089,8 +10220,6 @@ impl CCodegen:
         fail("emit-c: no copy glue for Copy type " ++ sema.type_name(resolved) ++ " (D111)")
         "    abort();\n"
 
-    // D120: after make-unique copied a shared buffer, each element with copy
-    // glue is one more holder of what it shares.
     mut fn list_make_unique_text(recv_ptr: &str, elem: i32) -> str:
         let elem_c = c_type(elem, 0)
         let es = "(int64_t)sizeof(" ++ elem_c ++ ")"
@@ -11104,10 +10233,6 @@ impl CCodegen:
             return "    (void)with_hashmap_make_unique((void**)&(" ++ recv ++ "));\n"
         "    if (with_hashmap_make_unique((void**)&(" ++ recv ++ "))) " ++ cc_lbrace() ++ " uint8_t* __h = (uint8_t*)(intptr_t)(" ++ recv ++ "); " ++ entries ++ cc_rbrace() ++ "\n"
 
-    // An insert of `__with_k`/`__with_v` into `handle`: ordinary insert and
-    // literals transfer the same owners; a duplicate keeps the stored key,
-    // drops the unused incoming one and replaces the value, dropping the old
-    // (mir_emit_owned_map_insert). `value_tid` is 0 for a set.
     mut fn owned_map_insert_text(handle: &str, is_str_key: &str, key_tid: i32, value_tid: i32) -> str:
         let insert = " with_hashmap_insert(" ++ handle ++ ", &__with_k, &__with_v, " ++ is_str_key ++ ");"
         let key_glue = glue_needed(key_tid)
@@ -11124,13 +10249,6 @@ impl CCodegen:
             replace = replace ++ " " ++ drop_call_text("__with_k", key_tid, true)
         " void* __with_old = with_hashmap_get_ptr(" ++ handle ++ ", &__with_k, " ++ is_str_key ++ "); if (__with_old != NULL) " ++ cc_lbrace() ++ replace ++ " " ++ cc_rbrace() ++ " else" ++ insert
 
-    // ── operand holds (D111) ──
-
-    // An operand MIR recorded a hold for, as the consumer reads it: a
-    // retained copy takes a hold on what the source carries; a taken copy
-    // hands the value over and blanks the source, so the source's drop
-    // releases nothing. The work lands before the statement (hold_pre), once
-    // however often the statement's text names the operand.
     mut fn held_operand_text(body: &MirBody, operand_id: i32, place_id: i32, hold: i32, text: &str) -> str:
         let done = hold_texts.get(operand_id)
         if done.is_some():
@@ -11146,27 +10264,19 @@ impl CCodegen:
                 hold_pre = hold_pre ++ " __typeof__(" ++ text ++ ") " ++ out ++ " = " ++ text ++ ";"
             hold_pre = hold_pre ++ " memset(&(" ++ text ++ "), 0, sizeof(" ++ text ++ "));"
         else if tid == sema.ty_str as i32 and body.place_proj_counts[place_id] > 0 and body.proj_kinds[(body.place_proj_starts[place_id] + body.place_proj_counts[place_id] - 1)] == ProjKind.PK_DEREF:
-            // #2307: a str read through a view owns its bytes: shared when
-            // the view starts an owned buffer, copied otherwise.
             out = f"__with_own{hold_counter}"
             hold_counter = hold_counter + 1
             hold_pre = hold_pre ++ " with_str " ++ out ++ " = with_str_own_view(" ++ text ++ ");"
         else:
             hold_pre = hold_pre ++ " " ++ copy_call_text(text, tid)
         hold_texts.insert(operand_id, out)
-        // Seed-bound: the stored copy, not `out`. Every seed through the
-        // 2026-10-25 one lowers a tail `out` after `insert(…, out)` as a
-        // read of the blank the insert's last-use take left (the tail
-        // StorageDead fix in this stack); the next seed pin returns `out`.
         hold_texts.get(operand_id).unwrap()
 
-    // A statement or terminator's text with its holds in front of it.
     fn with_holds(text: &str) -> str:
         if hold_pre.len() == 0:
             return text
         "    " ++ cc_lbrace() ++ hold_pre ++ "\n" ++ text ++ "\n    " ++ cc_rbrace()
 
-    // `RK_USE` of a `CK_ZERO_SIZED` constant: the reset-on-move blank.
     fn rvalue_is_zero_const(body: &MirBody, rval_id: i32) -> bool:
         if rval_id < 0 or rval_id >= body.rval_kinds.len() or body.rval_kinds[rval_id] != RvalueKind.RK_USE:
             return false
@@ -11181,23 +10291,11 @@ impl CCodegen:
         hold_pre = ""
         hold_texts = [:]
 
-// ── Map keys (§11.7, D96, #2180) ─────────────────────────────────────
-//
-// A key that is not its bytes (a tuple, a struct, an enum with payloads, a
-// List, a str inside any of them) is hashed and compared by functions
-// generated for its type, part by part in the order the LLVM backend's
-// mir_emit_hash_ptrs and mir_emit_eq_ptrs walk it, so equal keys hash
-// alike. A key with its own `Eq` or a key projection is refused here, not
-// compared by its parts.
 impl CCodegen:
-    // A type whose parts the walks visit; any other is compared and hashed
-    // by its bytes (an integer, a float, a bool, a pointer, a plain enum, an
-    // opaque runtime handle).
     mut fn key_type_has_walk(resolved: i32) -> bool:
         let tk = sema.get_type_kind(resolved as TypeId)
         if tk == TypeKind.TY_TUPLE or tk == TypeKind.TY_ARRAY:
             return true
-        // §4.5: a distinct type is its underlying type in C (a typedef).
         if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
             return key_type_has_walk(sema.resolve_alias(sema.type_extra[(sema.get_type_d1(resolved as TypeId) + 1)] as TypeId) as i32)
         if tk == TypeKind.TY_STRUCT:
@@ -11208,9 +10306,6 @@ impl CCodegen:
             return sema.std_generic_of(resolved) == StdGeneric.List or std_box_pointee_tid(resolved) != 0 or generic_inst_is_declared_struct(resolved)
         false
 
-    // #3011 (§11.7, D96): a type with a key projection (`Key.key`) hashes and
-    // compares by calling its projection, feeding or comparing the projected
-    // key and dropping any owned temporary it built.
     mut fn concrete_key_project_stmt(dst: &str, lv: &str, resolved: i32, key_ret: i32, body_sym: i32) -> str:
         let sig = sig_index_for_sym(body_sym)
         let p_tid = if sig >= 0: sema.sig_param_type(sig, 0) else: 0
@@ -11264,9 +10359,6 @@ impl CCodegen:
             glue_defs.push(sig ++ " " ++ cc_lbrace() ++ proja ++ projb ++ " int32_t __eq = " ++ eq ++ " ? 1 : 0;" ++ drops ++ " return __eq; " ++ cc_rbrace() ++ "\n")
         name
 
-    // A type with an `eq` of its own (derived or written) compares by it:
-    // its specialization (Sema's concrete_eq_mono_syms), each argument
-    // passed as its C prototype takes it.
     mut fn concrete_eq_call_text(la: &str, lb: &str, resolved: i32) -> str:
         let mono: i32 = sema.concrete_eq_mono_syms.get(resolved) ?? 0
         let body_sym = canonical_body_sym(mono)
@@ -11283,7 +10375,6 @@ impl CCodegen:
             args = args ++ (if by_ref: "&(" ++ lv ++ ")" else: lv)
         "(" ++ fn_c_name(body_sym) ++ "(" ++ args ++ ") != 0)"
 
-    // Statements feeding the value at `lv` (of `tid`) to the hasher `st`.
     mut fn key_hash_text(lv: &str, tid: i32, st: &str) -> str:
         let resolved = sema.resolve_alias(tid as TypeId) as i32
         if sema.concrete_key_sigs.contains(resolved):
@@ -11299,7 +10390,6 @@ impl CCodegen:
             return " " ++ name ++ "(" ++ glue_arg(lv, resolved) ++ ", " ++ st ++ ");"
         " with_hasher_write(" ++ st ++ ", (const uint8_t*)&(" ++ lv ++ "), (int64_t)sizeof(" ++ lv ++ "));"
 
-    // An expression: whether the values at `la` and `lb` (of `tid`) are equal.
     mut fn key_eq_text(la: &str, lb: &str, tid: i32) -> str:
         let resolved = sema.resolve_alias(tid as TypeId) as i32
         if sema.concrete_key_sigs.contains(resolved):
@@ -11319,8 +10409,6 @@ impl CCodegen:
             return "((" ++ la ++ ") == (" ++ lb ++ "))"
         "(memcmp(&(" ++ la ++ "), &(" ++ lb ++ "), sizeof(" ++ la ++ ")) == 0)"
 
-    // `__with_keyhash_<t>(p, st)` / `__with_keyeq_<t>(a, b)`: one aggregate
-    // type's walk, declared before its body so a recursive type calls it.
     mut fn ensure_key_walk(kind: &str, resolved: i32) -> str:
         let name = f"__with_keywalk_{kind}_{resolved}"
         if glue_done.contains(name):
@@ -11435,8 +10523,6 @@ impl CCodegen:
             out = out ++ " if (!" ++ key_eq_text(la ++ "." ++ names[fi], lb ++ "." ++ names[fi], tids[fi]) ++ ") return 0;"
         out
 
-    // `__with_keyhash_<t>(const void*) -> int64_t`, the hash the runtime
-    // map calls: a keyed hasher fed the key's parts.
     mut fn key_hash_fn_name(resolved: i32) -> str:
         let name = f"__with_keyhash_{resolved}"
         if glue_done.contains(name):
@@ -11450,7 +10536,6 @@ impl CCodegen:
         glue_defs.push(sig ++ " " ++ cc_lbrace() ++ " uint64_t __st[7]; with_hasher_init((uint8_t*)__st);" ++ feed ++ " return with_hasher_finish((uint8_t*)__st); " ++ cc_rbrace() ++ "\n")
         name
 
-    // `__with_keyeq_<t>(const void*, const void*) -> int32_t`.
     mut fn key_eq_fn_name(resolved: i32) -> str:
         let name = f"__with_keyeqfn_{resolved}"
         if glue_done.contains(name):

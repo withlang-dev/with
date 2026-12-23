@@ -1,5 +1,3 @@
-// BuildGraphDispatch -- standard build graph target execution.
-
 use BuildGraphKinds
 use BuildGraphModel
 use BuildGraphOps
@@ -17,21 +15,17 @@ type BuildGraphDispatchResult {
 fn build_graph_dispatch_result(handled: bool, rc: i32) -> BuildGraphDispatchResult:
     BuildGraphDispatchResult { handled, rc }
 
-// Every output a graph declares, with the target (or generated source) that
-// declares it: one file has exactly one producer.
 type BuildGraphOutputOwners {
     paths: List[str],
     owners: List[str],
 }
 
 impl BuildGraphOutputOwners:
-    // The owner already declaring `path`, or "" when it is new.
     fn owner_of(path: &str) -> str:
         for i in 0..paths.len():
             if paths[i] == path: return with_str_clone_ref(owners[i])
         ""
 
-    // 0 after recording `path` for `owner`; 1 after naming both declarers.
     mut fn claim(path: &str, owner: &str) -> i32:
         if path.len() == 0: return 0
         let first = owner_of(path)
@@ -42,10 +36,6 @@ impl BuildGraphOutputOwners:
         owners.push(with_str_clone_ref(owner))
         0
 
-// Run over the whole graph a build.with declares, not only the targets one
-// command selects: two targets that declare one output make its bytes depend
-// on which ran last, whether or not this command runs both (#2014). Every
-// shared output is named, not only the first.
 fn build_graph_validate_outputs(root: &str, graph: &BuildGraph, output_path: &str):
     let seen = BuildGraphOutputOwners { paths: [], owners: [] }
     var shared = 0

@@ -1,5 +1,3 @@
-// BuildGraphKinds -- stable build graph kind/platform metadata.
-
 use rt.rt_core
 
 const BUILD_GRAPH_STANDARD_KIND_MIN: i32 = 0
@@ -66,7 +64,6 @@ fn build_graph_kind_name(kind: i32) -> str:
     if kind == 1020: return "removed_generate_llvm_link_metadata"
     if kind == 1021: return "removed_pcre2_reference_prepare"
     if kind == 1022: return "removed_pcre2_migrate"
-    // 1023 was skipped when project kinds were first named; keep it reserved.
     if kind == 1023: return "removed_unused_1023"
     if kind == 1024: return "removed_seed_download"
     if kind == 1025: return "removed_emit_c_test"

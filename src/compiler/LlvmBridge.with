@@ -1,12 +1,3 @@
-// compiler/LlvmBridge.with — LLVM-C API bridge, written in With.
-//
-// Provides wl_* prefix functions that accept With-compatible types
-// (i64 for opaque handles, with_str for strings).
-// All LLVM opaque references passed as i64 and cast via `as *mut u8`.
-//
-// No C headers needed — all LLVM-C functions declared as extern fn.
-// Enum constants hardcoded from LLVM 22 headers (stable C API contract).
-
 use rt.rt_core
 use rt.platform
 use std.collections.{Order, Atomic}
@@ -14,7 +5,6 @@ extern fn rt_sysinfo_os() -> str
 extern fn rt_sysinfo_arch() -> str
 fn bridge_len(s: &str) -> isize: with_str_len(s) as isize
 
-// ── LLVM enum constants ─────────────────────────────────────────
 let LLVM_CodeGenLevelNone: i32 = 0
 let LLVM_CodeGenLevelLess: i32 = 1
 let LLVM_CodeGenLevelDefault: i32 = 2
@@ -92,10 +82,6 @@ let LLVM_AtomicRMWBinOpMin: i32 = 8
 let LLVM_AtomicRMWBinOpUMax: i32 = 9
 let LLVM_AtomicRMWBinOpUMin: i32 = 10
 
-// ── LLVM-C extern declarations ──────────────────────────────────
-// All LLVM types are opaque pointers — declared as *mut u8.
-// "P" = pointer param, returns *mut u8 (cast to i64 for With).
-
 extern fn LLVMContextCreate() -> *mut u8
 extern fn LLVMContextDispose(ctx: *mut u8)
 extern fn LLVMModuleCreateWithNameInContext(name: *const u8, ctx: *mut u8) -> *mut u8
@@ -104,9 +90,6 @@ extern fn LLVMCreateBuilderInContext(ctx: *mut u8) -> *mut u8
 extern fn LLVMDisposeBuilder(b: *mut u8)
 extern fn LLVMGetModuleContext(m: *mut u8) -> *mut u8
 
-// Target
-// LLVMInitializeNative* are C macros — use platform-specific symbols directly.
-// On aarch64 Darwin: LLVM_NATIVE_TARGET = AArch64
 extern fn LLVMInitializeAArch64TargetInfo()
 extern fn LLVMInitializeAArch64Target()
 extern fn LLVMInitializeAArch64TargetMC()
@@ -122,11 +105,6 @@ extern fn LLVMInitializeWebAssemblyTarget()
 extern fn LLVMInitializeWebAssemblyTargetMC()
 extern fn LLVMInitializeWebAssemblyAsmPrinter()
 extern fn LLVMInitializeWebAssemblyAsmParser()
-// When the SDK has no WebAssembly backend the link aliases these five to
-// rt/cimport_stubs.with's with_llvm_wasm_backend_missing (build/compiler.with
-// comp_wasm_backend_alias_lines): registering the target is then a no-op,
-// and the driver refuses a wasm build from the baked
-// embedded_llvm_wasm_backend_linked() fact before codegen starts.
 extern fn LLVMGetDefaultTargetTriple() -> *mut u8
 extern fn LLVMGetTargetFromTriple(triple: *const u8, target: *mut *mut u8, err: *mut *mut u8) -> i32
 extern fn LLVMCreateTargetMachine(target: *mut u8, triple: *const u8, cpu: *const c_char, features: *const c_char, level: i32, reloc: i32, model: i32) -> *mut u8
@@ -138,7 +116,6 @@ extern fn LLVMDisposeTargetData(dl: *mut u8)
 extern fn LLVMDisposeMessage(msg: *mut u8)
 extern fn LLVMDisposeTargetMachine(tm: *mut u8)
 
-// IR/Assembly file compilation
 extern fn LLVMCreateMemoryBufferWithContentsOfFile(path: *const u8, out_buf: *mut *mut u8, out_msg: *mut *mut u8) -> i32
 extern fn LLVMParseIRInContext2(ctx: *mut u8, buf: *mut u8, out_mod: *mut *mut u8, out_msg: *mut *mut u8) -> i32
 extern fn LLVMSetModuleInlineAsm2(m: *mut u8, asm_text: *const u8, len: u64)
@@ -146,7 +123,6 @@ extern fn LLVMGetBufferStart(buf: *mut u8) -> *const u8
 extern fn LLVMGetBufferSize(buf: *mut u8) -> u64
 extern fn LLVMDisposeMemoryBuffer(buf: *mut u8)
 
-// Types
 extern fn LLVMInt1TypeInContext(c: *mut u8) -> *mut u8
 extern fn LLVMInt8TypeInContext(c: *mut u8) -> *mut u8
 extern fn LLVMInt16TypeInContext(c: *mut u8) -> *mut u8
@@ -175,7 +151,6 @@ extern fn LLVMBuildInsertElement(b: *mut u8, list: *mut u8, elt: *mut u8, idx: *
 extern fn LLVMBuildExtractElement(b: *mut u8, list: *mut u8, idx: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMConstVector(vals: *const *mut u8, count: u32) -> *mut u8
 
-// Type queries
 extern fn LLVMTypeOf(v: *mut u8) -> *mut u8
 extern fn LLVMGetTypeKind(ty: *mut u8) -> i32
 extern fn LLVMGetReturnType(ft: *mut u8) -> *mut u8
@@ -188,7 +163,6 @@ extern fn LLVMGlobalGetValueType(v: *mut u8) -> *mut u8
 extern fn LLVMIsAAllocaInst(v: *mut u8) -> *mut u8
 extern fn LLVMGetAllocatedType(v: *mut u8) -> *mut u8
 
-// Constants
 extern fn LLVMConstInt(ty: *mut u8, val: u64, sign_ext: i32) -> *mut u8
 extern fn LLVMConstIntOfArbitraryPrecision(ty: *mut u8, num_words: u32, words: *const u64) -> *mut u8
 extern fn LLVMConstReal(ty: *mut u8, val: f64) -> *mut u8
@@ -206,7 +180,6 @@ extern fn LLVMConstIntGetSExtValue(v: *mut u8) -> i64
 extern fn LLVMIsConstant(v: *mut u8) -> i32
 extern fn LLVMSizeOf(ty: *mut u8) -> *mut u8
 
-// Functions & globals
 extern fn LLVMAddFunction(m: *mut u8, name: *const u8, fn_ty: *mut u8) -> *mut u8
 extern fn LLVMGetNamedFunction(m: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMGetNamedGlobal(m: *mut u8, name: *const u8) -> *mut u8
@@ -234,7 +207,6 @@ extern fn LLVMGetEnumAttributeAtIndex(v: *mut u8, idx: u32, kind: u32) -> *mut u
 extern fn LLVMGetCallSiteEnumAttribute(v: *mut u8, idx: u32, kind: u32) -> *mut u8
 extern fn LLVMGetTypeAttributeValue(attr: *mut u8) -> *mut u8
 
-// Basic blocks
 extern fn LLVMAppendBasicBlockInContext(c: *mut u8, fn_val: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMPositionBuilderAtEnd(b: *mut u8, bb: *mut u8)
 extern fn LLVMPositionBuilderBefore(b: *mut u8, instr: *mut u8)
@@ -245,7 +217,6 @@ extern fn LLVMGetFirstInstruction(bb: *mut u8) -> *mut u8
 extern fn LLVMGetNextInstruction(inst: *mut u8) -> *mut u8
 extern fn LLVMBasicBlockAsValue(bb: *mut u8) -> *mut u8
 
-// Builder: arithmetic (all take builder, lhs, rhs, name → value)
 extern fn LLVMBuildAdd(b: *mut u8, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildSub(b: *mut u8, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildMul(b: *mut u8, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
@@ -268,16 +239,13 @@ extern fn LLVMBuildShl(b: *mut u8, l: *mut u8, r: *mut u8, name: *const u8) -> *
 extern fn LLVMBuildAShr(b: *mut u8, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildLShr(b: *mut u8, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
 
-// Builder: unary
 extern fn LLVMBuildNeg(b: *mut u8, v: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildNot(b: *mut u8, v: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildFNeg(b: *mut u8, v: *mut u8, name: *const u8) -> *mut u8
 
-// Builder: comparison
 extern fn LLVMBuildICmp(b: *mut u8, pred: i32, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildFCmp(b: *mut u8, pred: i32, l: *mut u8, r: *mut u8, name: *const u8) -> *mut u8
 
-// Builder: memory
 extern fn LLVMBuildAlloca(b: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildLoad2(b: *mut u8, ty: *mut u8, ptr: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildStore(b: *mut u8, val: *mut u8, ptr: *mut u8) -> *mut u8
@@ -286,7 +254,6 @@ extern fn LLVMBuildGEP2(b: *mut u8, ty: *mut u8, ptr: *mut u8, indices: *const *
 extern fn LLVMBuildStructGEP2(b: *mut u8, ty: *mut u8, ptr: *mut u8, idx: u32, name: *const u8) -> *mut u8
 extern fn LLVMBuildGlobalStringPtr(b: *mut u8, s: *const u8, name: *const u8) -> *mut u8
 
-// Builder: globals
 extern fn LLVMAddGlobal(m: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMSetInitializer(g: *mut u8, v: *mut u8)
 extern fn LLVMSetGlobalConstant(g: *mut u8, c: i32)
@@ -297,7 +264,6 @@ extern fn LLVMGetFunctionCallConv(fn_val: *mut u8) -> u32
 extern fn LLVMSetInstructionCallConv(instr: *mut u8, cc: u32)
 extern fn LLVMIsAFunction(v: *mut u8) -> *mut u8
 
-// Builder: control flow
 extern fn LLVMBuildBr(b: *mut u8, bb: *mut u8) -> *mut u8
 extern fn LLVMBuildCondBr(b: *mut u8, cond: *mut u8, then_bb: *mut u8, else_bb: *mut u8) -> *mut u8
 extern fn LLVMBuildRet(b: *mut u8, val: *mut u8) -> *mut u8
@@ -306,7 +272,6 @@ extern fn LLVMBuildUnreachable(b: *mut u8) -> *mut u8
 extern fn LLVMBuildSwitch(b: *mut u8, val: *mut u8, else_bb: *mut u8, n: u32) -> *mut u8
 extern fn LLVMAddCase(sw: *mut u8, val: *mut u8, bb: *mut u8)
 
-// Builder: cast
 extern fn LLVMBuildZExt(b: *mut u8, v: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildSExt(b: *mut u8, v: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildTrunc(b: *mut u8, v: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
@@ -318,19 +283,16 @@ extern fn LLVMBuildPtrToInt(b: *mut u8, v: *mut u8, ty: *mut u8, name: *const u8
 extern fn LLVMBuildFPCast(b: *mut u8, v: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildFPExt(b: *mut u8, v: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 
-// Builder: phi / select / extract / insert
 extern fn LLVMBuildPhi(b: *mut u8, ty: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMAddIncoming(phi: *mut u8, vals: *const *mut u8, bbs: *const *mut u8, count: u32)
 extern fn LLVMBuildSelect(b: *mut u8, cond: *mut u8, then_v: *mut u8, else_v: *mut u8, name: *const u8) -> *mut u8
 extern fn LLVMBuildExtractValue(b: *mut u8, agg: *mut u8, idx: u32, name: *const u8) -> *mut u8
 extern fn LLVMBuildInsertValue(b: *mut u8, agg: *mut u8, val: *mut u8, idx: u32, name: *const u8) -> *mut u8
 
-// Builder: call
 extern fn LLVMBuildCall2(b: *mut u8, fn_ty: *mut u8, fn_val: *mut u8, args: *const *mut u8, count: u32, name: *const u8) -> *mut u8
 extern fn LLVMSetTailCall(call: *mut u8, is_tail: i32)
 extern fn LLVMSetTailCallKind(call: *mut u8, kind: i32)
 
-// Value ops
 extern fn LLVMInstructionEraseFromParent(v: *mut u8)
 extern fn LLVMIsAStoreInst(v: *mut u8) -> *mut u8
 extern fn LLVMIsALoadInst(v: *mut u8) -> *mut u8
@@ -359,30 +321,24 @@ extern fn LLVMGetValueKind(v: *mut u8) -> i32
 extern fn LLVMGetFirstUse(v: *mut u8) -> *mut u8
 extern fn LLVMSetValueName2(v: *mut u8, name: *const u8, len: u64)
 
-// Intrinsics
 extern fn LLVMLookupIntrinsicID(name: *const u8, len: u64) -> u32
 extern fn LLVMGetIntrinsicDeclaration(m: *mut u8, id: u32, tys: *const *mut u8, cnt: u64) -> *mut u8
 extern fn LLVMIntrinsicGetType(c: *mut u8, id: u32, tys: *const *mut u8, cnt: u64) -> *mut u8
 
-// Data layout
 extern fn LLVMGetModuleDataLayout(m: *mut u8) -> *mut u8
 extern fn LLVMABISizeOfType(dl: *mut u8, ty: *mut u8) -> u64
 extern fn LLVMABIAlignmentOfType(dl: *mut u8, ty: *mut u8) -> u32
 extern fn LLVMOffsetOfElement(dl: *mut u8, ty: *mut u8, elem: u32) -> u64
 
-// Struct name
 extern fn LLVMGetStructName(ty: *mut u8) -> *const u8
 
-// Param types
 extern fn LLVMGetParamTypes(ft: *mut u8, out: *mut *mut u8)
 
-// Verification / emission
 extern fn LLVMVerifyModule(m: *mut u8, action: i32, err: *mut *mut u8) -> i32
 extern fn LLVMVerifyFunction(fn_val: *mut u8, action: i32) -> i32
 extern fn LLVMTargetMachineEmitToFile(tm: *mut u8, m: *mut u8, path: *mut u8, codegen: i32, err: *mut *mut u8) -> i32
 extern fn LLVMGetValueName2(v: *mut u8, len: *mut u64) -> *const u8
 
-// Optimization
 extern fn LLVMCreatePassBuilderOptions() -> *mut u8
 extern fn LLVMDisposePassBuilderOptions(opts: *mut u8)
 extern fn LLVMRunPasses(m: *mut u8, passes: *const u8, tm: *mut u8, opts: *mut u8) -> *mut u8
@@ -390,12 +346,10 @@ extern fn LLVMRunPassesOnFunction(fn_val: *mut u8, passes: *const u8, tm: *mut u
 extern fn LLVMGetErrorMessage(err: *mut u8) -> *mut u8
 extern fn LLVMDisposeErrorMessage(msg: *mut u8)
 
-// Printing
 extern fn LLVMDumpValue(v: *mut u8)
 extern fn LLVMPrintModuleToString(m: *mut u8) -> *mut u8
 extern fn LLVMPrintTypeToString(ty: *mut u8) -> *mut u8
 
-// Debug info
 extern fn LLVMCreateDIBuilder(m: *mut u8) -> *mut u8
 extern fn LLVMDisposeDIBuilder(b: *mut u8)
 extern fn LLVMDIBuilderFinalize(b: *mut u8)
@@ -424,7 +378,6 @@ extern fn LLVMDIBuilderInsertDeclareRecordBefore(b: *mut u8, storage: *mut u8, v
 extern fn LLVMIsAArgument(v: *mut u8) -> *mut u8
 extern fn LLVMDIBuilderCreateLexicalBlock(b: *mut u8, scope: *mut u8, file: *mut u8, line: u32, col: u32) -> *mut u8
 
-// Atomics
 extern fn LLVMBuildAtomicRMW(b: *mut u8, op: i32, ptr: *mut u8, val: *mut u8, ordering: i32, single_thread: i32) -> *mut u8
 extern fn LLVMBuildAtomicCmpXchg(b: *mut u8, ptr: *mut u8, expected: *mut u8, desired: *mut u8, success: i32, failure: i32, single_thread: i32) -> *mut u8
 extern fn LLVMSetWeak(cmpxchg: *mut u8, is_weak: i32)
@@ -434,13 +387,8 @@ extern fn LLVMSetAlignment(v: *mut u8, align: u32)
 extern fn LLVMGetGlobalParent(v: *mut u8) -> *mut u8
 extern fn LLVMGetBasicBlockParent(bb: *mut u8) -> *mut u8
 
-// Inline assembly
 extern fn LLVMGetInlineAsm(fn_ty: *mut u8, asm_str: *const u8, asm_len: u64, constraints: *const u8, constraints_len: u64, has_side_effects: i32, is_align_stack: i32, dialect: i32, can_throw: i32) -> *mut u8
 
-// ── String helper ───────────────────────────────────────────────
-// LLVM borrows NUL-terminated arguments for the duration of each
-// call. Use the runtime's scoped C string loans so parallel contexts
-// and short-lived compiler threads share no per-thread name buffers.
 fn c_strlen(s: *const u8) -> i64:
     if s as i64 == 0: return 0
     var i: i64 = 0
@@ -450,8 +398,6 @@ fn c_strlen(s: *const u8) -> i64:
 
 fn empty_cstr():
     "\0" as *const u8
-
-// ── Lifecycle ───────────────────────────────────────────────────
 
 fn wl_context_create() -> i64: unsafe { LLVMContextCreate() as i64 }
 
@@ -468,8 +414,6 @@ fn wl_module_dispose(m: i64): unsafe { LLVMDisposeModule(m as *mut u8) }
 fn wl_builder_create(ctx: i64) -> i64: unsafe { LLVMCreateBuilderInContext(ctx as *mut u8) as i64 }
 
 fn wl_builder_dispose(b: i64): unsafe { LLVMDisposeBuilder(b as *mut u8) }
-
-// ── Target initialization ───────────────────────────────────────
 
 var llvm_init_lock_word: Atomic[i32]
 var llvm_native_target_done: i32 = 0
@@ -532,8 +476,6 @@ fn codegen_level(level: i32) -> i32:
     if level == 3: return LLVM_CodeGenLevelAggressive
     LLVM_CodeGenLevelDefault
 
-// The driver selects one target for the compilation. Each emission
-// holds its own snapshot across LLVM calls, including target changes.
 var wl_active_triple: str = ""
 
 fn wl_set_active_target_triple(triple: &str):
@@ -542,9 +484,6 @@ fn wl_set_active_target_triple(triple: &str):
     unsafe { wl_active_triple = value }
     llvm_init_unlock()
 
-// The triple every emission path (target machine, .s assembly, IR
-// compile) targets: the driver's --target override when set, else the
-// host object triple.
 fn llvm_object_triple(default_triple: *mut u8) -> str:
     llvm_init_lock()
     let active = unsafe { with_str_clone_ref(wl_active_triple) }
@@ -552,10 +491,6 @@ fn llvm_object_triple(default_triple: *mut u8) -> str:
     if active.len() > 0: return active
     if rt_sysinfo_os() == "Macos" and (rt_sysinfo_arch() == "aarch64"):
         return "arm64-apple-macosx11.0.0"
-    // With's Windows objects target the GNU environment on x86_64 (mingw-w64's
-    // UCRT runtime from the SDK, #1915; Eric 2026-09-30), whatever
-    // environment the SDK's own LLVM was built for. windows-aarch64 stays
-    // MSVC until its slice.
     if rt_sysinfo_os() == "Windows":
         if rt_sysinfo_arch() == "x86_64":
             return "x86_64-w64-windows-gnu"
@@ -597,14 +532,10 @@ fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
     let reloc = if with_str_eq_ref(with_getenv_str("WITH_SESSION_UNWIND"), "1") != 0: LLVM_RelocPIC else: LLVM_RelocDefault
     wl_init_target_machine_mode(mod_ref, level, reloc)
 
-// D285: ORC JIT objects require PIC relocations so ELF x86_64 .eh_frame
-// uses PC-relative fixups valid at any 64-bit JITLink mmap address.
 fn wl_init_jit_target_machine(mod_ref: i64, level: i32) -> i64:
     wl_init_target_machine_mode(mod_ref, level, LLVM_RelocPIC)
 
 fn wl_dispose_target_machine(tm: i64): unsafe { LLVMDisposeTargetMachine(tm as *mut u8) }
-
-// ── Types ───────────────────────────────────────────────────────
 
 fn wl_i1_type(c: i64) -> i64: unsafe { LLVMInt1TypeInContext(c as *mut u8) as i64 }
 fn wl_i8_type(c: i64) -> i64: unsafe { LLVMInt8TypeInContext(c as *mut u8) as i64 }
@@ -649,7 +580,6 @@ fn wl_is_packed_struct(ty: i64) -> bool: unsafe { LLVMIsPackedStruct(ty as *mut 
 fn wl_is_opaque_struct(ty: i64) -> bool: unsafe { LLVMIsOpaqueStruct(ty as *mut u8) != 0 }
 fn wl_get_element_type(ty: i64) -> i64: unsafe { LLVMGetElementType(ty as *mut u8) as i64 }
 fn wl_get_array_length(ty: i64) -> i64: unsafe { LLVMGetArrayLength2(ty as *mut u8) as i64 }
-// §4.3d: SIMD vectors, `<N x T>`.
 fn wl_vector_type(elem: i64, count: i32) -> i64: unsafe { LLVMVectorType(elem as *mut u8, count as u32) as i64 }
 fn wl_get_vector_size(ty: i64) -> i32: unsafe { LLVMGetVectorSize(ty as *mut u8) as i32 }
 fn wl_build_insert_element(b: i64, list: i64, elt: i64, idx: i64) -> i64:
@@ -657,8 +587,6 @@ fn wl_build_insert_element(b: i64, list: i64, elt: i64, idx: i64) -> i64:
 fn wl_build_extract_element(b: i64, list: i64, idx: i64) -> i64:
     unsafe { LLVMBuildExtractElement(b as *mut u8, list as *mut u8, idx as *mut u8, empty_cstr()) as i64 }
 fn wl_const_vector(vals_ptr: i64, count: i32) -> i64: unsafe { LLVMConstVector(vals_ptr as *const *mut u8, count as u32) as i64 }
-
-// ── Type queries ────────────────────────────────────────────────
 
 fn wl_type_of(v: i64) -> i64: unsafe { LLVMTypeOf(v as *mut u8) as i64 }
 fn wl_get_type_kind(ty: i64) -> i32: unsafe { LLVMGetTypeKind(ty as *mut u8) }
@@ -683,7 +611,6 @@ fn wl_get_allocated_type(v: i64) -> i64:
             return 0
         LLVMGetAllocatedType(value) as i64
 
-// Type kind constants
 fn wl_void_type_kind(): LLVM_VoidTypeKind
 fn wl_float_type_kind(): LLVM_FloatTypeKind
 fn wl_double_type_kind(): LLVM_DoubleTypeKind
@@ -694,8 +621,6 @@ fn wl_array_type_kind(): LLVM_ArrayTypeKind
 fn wl_pointer_type_kind(): LLVM_PointerTypeKind
 fn wl_vector_type_kind(): LLVM_VectorTypeKind
 fn wl_function_value_kind(): LLVM_FunctionValueKind
-
-// ── Constants ───────────────────────────────────────────────────
 
 fn wl_const_int(ty: i64, val: i64, sign_ext: i32) -> i64:
     unsafe:
@@ -708,9 +633,6 @@ fn wl_const_int_words(ty: i64, lo: i64, hi: i64, word_count: i32) -> i64:
 
 fn wl_const_real(ty: i64, val: f64) -> i64: unsafe { LLVMConstReal(ty as *mut u8, val) as i64 }
 
-// A float literal's own text, rounded once into `ty` by APFloat — the conversion
-// clang uses for the same text. `wl_const_real` takes an f64, so an f32 literal that
-// reaches it has already been rounded to f64 and rounds a second time.
 fn wl_const_real_of_string(ty: i64, text: &str) -> i64:
     unsafe:
         let native_text = with_cstr_lend(text)
@@ -746,8 +668,6 @@ fn wl_const_int_sext_val(v: i64) -> i64: unsafe { LLVMConstIntGetSExtValue(v as 
 fn wl_is_constant(v: i64) -> i32: unsafe { LLVMIsConstant(v as *mut u8) }
 fn wl_size_of(ty: i64) -> i64: unsafe { LLVMSizeOf(ty as *mut u8) as i64 }
 
-// ── ICmp predicates ─────────────────────────────────────────────
-
 fn wl_int_eq(): LLVM_IntEQ
 fn wl_int_ne(): LLVM_IntNE
 fn wl_int_slt(): LLVM_IntSLT
@@ -759,16 +679,12 @@ fn wl_int_ule(): LLVM_IntULE
 fn wl_int_uge(): LLVM_IntUGE
 fn wl_int_ugt(): LLVM_IntUGT
 
-// ── FCmp predicates ─────────────────────────────────────────────
-
 fn wl_real_oeq(): LLVM_RealOEQ
 fn wl_real_une(): LLVM_RealUNE
 fn wl_real_olt(): LLVM_RealOLT
 fn wl_real_ogt(): LLVM_RealOGT
 fn wl_real_ole(): LLVM_RealOLE
 fn wl_real_oge(): LLVM_RealOGE
-
-// ── Functions ───────────────────────────────────────────────────
 
 fn wl_add_function(m: i64, name: &str, fn_type: i64) -> i64:
     unsafe:
@@ -799,7 +715,6 @@ fn wl_add_fn_attr(ctx: i64, fn_val: i64, attr_name: &str):
         let kind = LLVMGetEnumAttributeKindForName(name, c_strlen(name) as u64)
         if kind != 0:
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
-            // LLVMAttributeIndex -1 = function index (0xFFFFFFFF as u32)
             LLVMAddAttributeAtIndex(fn_val as *mut u8, 4294967295 as u32, attr)
 
 fn wl_add_call_attr(ctx: i64, call_val: i64, attr_name: &str):
@@ -820,9 +735,6 @@ fn wl_add_param_attr(ctx: i64, fn_val: i64, param_idx: i32, attr_name: &str):
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
             LLVMAddAttributeAtIndex(fn_val as *mut u8, (param_idx + 1) as u32, attr)
 
-// A string ("target-dependent") function attribute, e.g. the
-// wasm-import-module / wasm-import-name pair that tells the WebAssembly
-// object writer which import namespace an extern declaration lives in.
 fn wl_add_fn_string_attr(ctx: i64, fn_val: i64, key: &str, value: &str) -> Unit:
     unsafe:
         let native_key = with_cstr_lend(key)
@@ -848,10 +760,6 @@ fn wl_add_sret_attr(ctx: i64, fn_val: i64, param_idx: i32, ty: i64):
             let attr = LLVMCreateTypeAttribute(ctx as *mut u8, kind, ty as *mut u8)
             LLVMAddAttributeAtIndex(fn_val as *mut u8, (param_idx + 1) as u32, attr)
 
-// Query the sret type of a function parameter. Returns the pointee aggregate
-// type carried by an `sret(T)` attribute, or 0 when the parameter is not
-// sret-lowered. Used to reconstruct a by-value signature from an already
-// sret-lowered concrete function (win64 aggregate return).
 fn wl_get_param_sret_type(fn_val: i64, param_idx: i32) -> i64:
     unsafe:
         let name = "sret" as *const u8
@@ -890,8 +798,6 @@ fn wl_add_call_sret_attr(ctx: i64, call_val: i64, param_idx: i32, ty: i64):
             let attr = LLVMCreateTypeAttribute(ctx as *mut u8, kind, ty as *mut u8)
             LLVMAddCallSiteAttribute(call_val as *mut u8, (param_idx + 1) as u32, attr)
 
-// ── Basic blocks ────────────────────────────────────────────────
-
 fn wl_append_bb(ctx: i64, fn_val: i64, name: &str) -> i64:
     unsafe:
         let native_name = with_cstr_lend(name)
@@ -907,17 +813,12 @@ fn wl_position_before(b: i64, instr: i64):
         LLVMPositionBuilderBefore(b as *mut u8, instr as *mut u8)
 
 fn wl_get_insert_block(b: i64) -> i64: unsafe { LLVMGetInsertBlock(b as *mut u8) as i64 }
-// Parent function of the builder's current insertion block. This is the
-// authoritative "function currently being built" — unlike a cached field it
-// cannot go stale when codegen emits into a locally-constructed wrapper.
 fn wl_get_insert_function(b: i64) -> i64:
     unsafe { LLVMGetBasicBlockParent(LLVMGetInsertBlock(b as *mut u8)) as i64 }
 fn wl_get_bb_terminator(bb: i64) -> i64: unsafe { LLVMGetBasicBlockTerminator(bb as *mut u8) as i64 }
 fn wl_get_entry_bb(fn_val: i64) -> i64: unsafe { LLVMGetEntryBasicBlock(fn_val as *mut u8) as i64 }
 fn wl_get_first_instr(bb: i64) -> i64: unsafe { LLVMGetFirstInstruction(bb as *mut u8) as i64 }
 fn wl_bb_as_value(bb: i64) -> i64: unsafe { LLVMBasicBlockAsValue(bb as *mut u8) as i64 }
-
-// ── Builder: binary arithmetic ──────────────────────────────────
 
 fn wl_build_add(b: i64, l: i64, r: i64) -> i64: unsafe { LLVMBuildAdd(b as *mut u8, l as *mut u8, r as *mut u8, empty_cstr()) as i64 }
 fn wl_build_sub(b: i64, l: i64, r: i64) -> i64: unsafe { LLVMBuildSub(b as *mut u8, l as *mut u8, r as *mut u8, empty_cstr()) as i64 }
@@ -941,13 +842,9 @@ fn wl_build_shl(b: i64, l: i64, r: i64) -> i64: unsafe { LLVMBuildShl(b as *mut 
 fn wl_build_ashr(b: i64, l: i64, r: i64) -> i64: unsafe { LLVMBuildAShr(b as *mut u8, l as *mut u8, r as *mut u8, empty_cstr()) as i64 }
 fn wl_build_lshr(b: i64, l: i64, r: i64) -> i64: unsafe { LLVMBuildLShr(b as *mut u8, l as *mut u8, r as *mut u8, empty_cstr()) as i64 }
 
-// ── Builder: unary ──────────────────────────────────────────────
-
 fn wl_build_neg(b: i64, v: i64) -> i64: unsafe { LLVMBuildNeg(b as *mut u8, v as *mut u8, empty_cstr()) as i64 }
 fn wl_build_not(b: i64, v: i64) -> i64: unsafe { LLVMBuildNot(b as *mut u8, v as *mut u8, empty_cstr()) as i64 }
 fn wl_build_fneg(b: i64, v: i64) -> i64: unsafe { LLVMBuildFNeg(b as *mut u8, v as *mut u8, empty_cstr()) as i64 }
-
-// ── Builder: comparison ─────────────────────────────────────────
 
 fn wl_build_icmp(b: i64, pred: i32, l: i64, r: i64) -> i64:
     unsafe:
@@ -956,8 +853,6 @@ fn wl_build_icmp(b: i64, pred: i32, l: i64, r: i64) -> i64:
 fn wl_build_fcmp(b: i64, pred: i32, l: i64, r: i64) -> i64:
     unsafe:
         LLVMBuildFCmp(b as *mut u8, pred, l as *mut u8, r as *mut u8, empty_cstr()) as i64
-
-// ── Builder: memory ─────────────────────────────────────────────
 
 fn wl_build_alloca(b: i64, ty: i64) -> i64: unsafe { LLVMBuildAlloca(b as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
 
@@ -979,9 +874,6 @@ fn wl_set_volatile(inst: i64, is_volatile: i32):
     unsafe:
         LLVMSetVolatile(inst as *mut u8, (is_volatile != 0) as i32)
 
-// The alignment a load, store or alloca promises for its address (#1958:
-// an Option payload accessed at the model's alignment, below LLVM's for
-// its type).
 fn wl_set_alignment(inst: i64, align: i64):
     unsafe:
         LLVMSetAlignment(inst as *mut u8, align as u32)
@@ -1006,10 +898,6 @@ fn wl_build_struct_gep(b: i64, ty: i64, ptr: i64, idx: isize) -> i64:
     unsafe:
         LLVMBuildStructGEP2(b as *mut u8, ty as *mut u8, ptr as *mut u8, idx as u32, empty_cstr()) as i64
 
-// Length-aware replacement for LLVMBuildGlobalStringPtr: the data must not
-// go through to_cstr, whose fixed 4096-byte slot silently truncates longer
-// strings (and a C-string API would stop at embedded nulls). Emits a private
-// null-terminated constant array global and returns it (opaque pointer).
 fn wl_build_global_string_ptr(b: i64, s: &str) -> i64:
     unsafe:
         let bb = LLVMGetInsertBlock(b as *mut u8)
@@ -1019,15 +907,12 @@ fn wl_build_global_string_ptr(b: i64, s: &str) -> i64:
         var sp = *(s as *const str as *const *const u8)
         if sp as i64 == 0:
             sp = empty_cstr()
-        // dont_null = 0: LLVM appends the trailing terminator itself.
         let const_str = LLVMConstStringInContext(ctx, sp, bridge_len(s) as u32, 0)
         let g = LLVMAddGlobal(mod, LLVMTypeOf(const_str), c"str".ptr as *const u8)
         LLVMSetInitializer(g, const_str)
         LLVMSetGlobalConstant(g, 1)
         LLVMSetLinkage(g, LLVM_PrivateLinkage)
         g as i64
-
-// ── Builder: globals ────────────────────────────────────────────
 
 fn wl_add_global(m: i64, ty: i64, name: &str) -> i64:
     unsafe:
@@ -1054,8 +939,6 @@ fn wl_private_linkage(): LLVM_PrivateLinkage
 fn wl_external_linkage(): LLVM_ExternalLinkage
 let LLVM_AppendingLinkage: i32 = 7
 
-// ── Codegen-unit splitting primitives (#650) ─────────────────────
-
 fn wl_write_bitcode(m: i64, path: &str) -> i32:
     let native_path = with_cstr_lend(path)
     defer: with_cstr_release(native_path)
@@ -1077,8 +960,6 @@ fn wl_parse_bitcode_in_context(ctx: i64, path: &str) -> i64:
             return 0
         let m = 0 as *mut u8
         let parse_err = 0 as *mut u8
-        // LLVMParseIRInContext2 takes ownership of the buffer and accepts
-        // bitcode as well as textual IR.
         if LLVMParseIRInContext2(ctx as *mut u8, mem_buf, &raw mut m, &raw mut parse_err) != 0:
             if parse_err as i64 != 0:
                 let perr_len = c_strlen(parse_err as *const u8)
@@ -1104,15 +985,6 @@ fn wl_fn_instruction_count(f: i64):
             bb = LLVMGetNextBasicBlock(bb)
     count
 
-// §16.4: a field of a `repr(packed)` or `repr(packed(N))` record sits at an
-// offset its type's alignment need not divide — the record's LLVM body is a
-// packed struct — but LLVMBuildLoad2/LLVMBuildStore give every access the
-// ABI alignment of the type accessed, a promise the optimizer and the
-// target may act on. Each load or store whose address a GEP chain computes
-// through an LLVM packed struct is given alignment 1, the one the address
-// is guaranteed: the target emits an unaligned access ("The compiler emits
-// unaligned loads/stores"). Runs before the per-function cleanup passes;
-// returns the number of accesses relaxed.
 fn wl_relax_packed_access_alignment(f: i64):
     var relaxed = 0
     unsafe:
@@ -1131,9 +1003,6 @@ fn wl_relax_packed_access_alignment(f: i64):
             bb = LLVMGetNextBasicBlock(bb)
     relaxed
 
-// Whether the GEP chain computing `addr` indexes an LLVM packed struct at
-// any step (a field of a record nested in a packed record is as unaligned
-// as the record). LLVMGetElementPtr is 29 in llvm-c/Core.h's LLVMOpcode.
 fn wl_address_through_packed_struct(addr: i64) -> bool:
     var at = addr
     for _ in 0..32:
@@ -1150,18 +1019,6 @@ fn wl_address_through_packed_struct(addr: i64) -> bool:
             at = LLVMGetOperand(v, 0 as u32) as i64
     false
 
-// Aggregate copies as memory operations, the way every LLVM front end emits
-// them. Codegen moves a struct as `store (load %T, src), dst`; SROA then
-// scalarizes a first-class aggregate into one load and one store PER LEAF
-// (1660 for `Compilation`, 510-field records elsewhere), so a function
-// moving a few large records carries tens of thousands of scalar stores in
-// one block — and SelectionDAG's store merging goes quadratic on that
-// (`checkMergeStoreCandidatesForDependencies`: 635 s for one unit of the
-// windows_x86_64 stage2 build, the #1129 CI timeout). A `store` of a loaded
-// aggregate of at least `min_bytes` becomes `llvm.memmove` (the source and
-// destination may be the same place), a store of a zero aggregate becomes
-// `llvm.memset`, and a load left without uses is erased. Runs before the
-// per-function cleanup passes; returns the number of stores rewritten.
 fn wl_lower_aggregate_copies(f: i64, ctx: i64, dl: i64, min_bytes: i64):
     var rewritten = 0
     unsafe:
@@ -1183,15 +1040,6 @@ fn wl_lower_aggregate_copies(f: i64, ctx: i64, dl: i64, min_bytes: i64):
                         if size >= min_bytes:
                             let is_load = LLVMIsALoadInst(value) as i64 != 0 and LLVMGetVolatile(value) == 0
                             let is_zero = LLVMIsNull(value) != 0
-                            // A memmove at the store reads the source AFTER
-                            // everything between the load and the store ran;
-                            // the load read it before. The rewrite is sound
-                            // only when nothing in between can write memory
-                            // (#1689: List.remove loads the element, calls
-                            // with_vec_remove to shift the buffer, then stores
-                            // the result — the memmove copied the shifted
-                            // element). The bulk moves this pass exists for
-                            // are an adjacent load/store pair.
                             var safe = true
                             if is_load:
                                 if LLVMGetInstructionParent(value) as i64 != bb as i64:
@@ -1223,16 +1071,9 @@ fn wl_lower_aggregate_copies(f: i64, ctx: i64, dl: i64, min_bytes: i64):
         LLVMDisposeBuilder(builder)
     rewritten
 
-// Every use of `old_v` becomes a use of `new_v` (#1850: a definition takes
-// over the declaration of its symbol).
 fn wl_replace_all_uses_with(old_v: i64, new_v: i64):
     unsafe { LLVMReplaceAllUsesWith(old_v as *mut u8, new_v as *mut u8) }
 
-// Mirror Function::deleteBody(): drop every reference held by the body
-// before erasing it. Instructions may be used across blocks (SSA dominance)
-// and terminators reference successor blocks, so blocks cannot simply be
-// deleted front-to-back — replace all instruction uses with undef first,
-// then erase instructions, then the emptied blocks.
 fn wl_delete_function_body(f: i64) -> Unit:
     unsafe:
         var bb = LLVMGetFirstBasicBlock(f as *mut u8)
@@ -1256,10 +1097,6 @@ fn wl_delete_function_body(f: i64) -> Unit:
         while bb as i64 != 0:
             LLVMDeleteBasicBlock(bb)
             bb = LLVMGetFirstBasicBlock(f as *mut u8)
-        // A declaration carries no definition subprogram (the verifier:
-        // "function declaration may only have a unique !dbg attachment"):
-        // a codegen unit that demoted a foreign c_export it had emitted
-        // (rt's __isPlatformVersionAtLeast, in-unit under D30) failed.
         LLVMSetSubprogram(f as *mut u8, 0 as *mut u8)
 
 fn wl_get_first_global(m: i64) -> i64: unsafe { LLVMGetFirstGlobal(m as *mut u8) as i64 }
@@ -1280,8 +1117,6 @@ fn wl_get_value_name(v: i64) -> str:
             return ""
         with_str_from_bytes(p, len as i64)
 
-// ── Builder: control flow ───────────────────────────────────────
-
 fn wl_build_br(b: i64, bb: i64) -> i64: unsafe { LLVMBuildBr(b as *mut u8, bb as *mut u8) as i64 }
 fn wl_build_cond_br(b: i64, cond: i64, then_bb: i64, else_bb: i64) -> i64:
     unsafe:
@@ -1296,8 +1131,6 @@ fn wl_add_case(sw: i64, val: i64, bb: i64):
     unsafe:
         LLVMAddCase(sw as *mut u8, val as *mut u8, bb as *mut u8)
 
-// ── Builder: cast ───────────────────────────────────────────────
-
 fn wl_build_zext(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildZExt(b as *mut u8, v as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
 fn wl_build_sext(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildSExt(b as *mut u8, v as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
 fn wl_build_trunc(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildTrunc(b as *mut u8, v as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
@@ -1308,8 +1141,6 @@ fn wl_build_int_to_ptr(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildIntToP
 fn wl_build_ptr_to_int(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildPtrToInt(b as *mut u8, v as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
 fn wl_build_fp_cast(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildFPCast(b as *mut u8, v as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
 fn wl_build_fp_ext(b: i64, v: i64, ty: i64) -> i64: unsafe { LLVMBuildFPExt(b as *mut u8, v as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
-
-// ── Builder: phi / select / extract / insert ────────────────────
 
 fn wl_build_phi(b: i64, ty: i64) -> i64: unsafe { LLVMBuildPhi(b as *mut u8, ty as *mut u8, empty_cstr()) as i64 }
 
@@ -1329,26 +1160,12 @@ fn wl_build_insert_value(b: i64, agg: i64, val: i64, idx: isize) -> i64:
     unsafe:
         LLVMBuildInsertValue(b as *mut u8, agg as *mut u8, val as *mut u8, idx as u32, empty_cstr()) as i64
 
-// ── Builder: call ───────────────────────────────────────────────
-
-// A direct call takes its callee's calling convention: a call whose
-// convention differs from the function's is undefined behavior in LLVM, and
-// a `@[callconv(…)]` function was declared with one its calls never carried
-// (#1025).
-//
-// #1119: a call has a target. Every call codegen emits is built here, so
-// this is where a target that was never resolved stops the compiler: no
-// value, `undef`, `poison` or the null pointer constant. LLVM's verifier
-// accepts `call undef(…)`, and one reached a binary when a default method
-// was skipped (the vtable slot was empty too).
 extern fn LLVMGetIntrinsicID(fn_val: *mut u8) -> u32
 extern fn LLVMGetTypeContext(ty: *mut u8) -> *mut u8
 extern fn LLVMGetInstructionParent(inst: *mut u8) -> *mut u8
 extern fn LLVMSearchForAddressOfSymbol(sym_name: *const u8) -> *mut u8
 extern fn LLVMLoadLibraryPermanently(filename: *const u8) -> i32
 
-// The transport starts before LLJIT opens the executable. This initializes
-// LLVM's lookup handle only. No search generator is installed in the JIT.
 fn wl_open_process_symbols() -> bool:
     unsafe { LLVMLoadLibraryPermanently(null) == 0 }
 
@@ -1358,10 +1175,6 @@ fn wl_search_symbol(name: &str) -> u64:
     let p = unsafe { LLVMSearchForAddressOfSymbol(cs) }
     p as u64
 
-// A basic block and a pad are borrowed from one worker's LLVM context.
-// A different worker cannot even query their parent safely. The lock
-// covers the map lookup and update only. Remove the last entry on
-// restore, before a thread ID can be reused.
 type WlCallScope { worker: i64, unwind: i64, funclet: i64 }
 var wl_call_scopes = List[WlCallScope].with_capacity(0)
 var wl_live_scopes: Atomic[i32]
@@ -1402,8 +1215,6 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
         let target_kind = if fn_val == 0: LLVM_UndefValueValueKind else: LLVMGetValueKind(fn_val as *mut u8)
         if target_kind == LLVM_UndefValueValueKind or target_kind == LLVM_PoisonValueValueKind or target_kind == LLVM_ConstantPointerNullValueKind:
             eprint("internal compiler error: BUG: codegen built a call whose target is undefined (#1119)")
-            // The exit a panic makes, on every platform: `abort()` is
-            // 0xC0000409 on Windows, and the test of this line reads 134.
             with_exit(134)
         let args = if cnt > 0: args_ptr as *const *mut u8 else: 0 as *const *mut u8
         let is_fn = LLVMIsAFunction(fn_val as *mut u8) != null
@@ -1445,14 +1256,10 @@ fn wl_build_call(b: i64, fn_ty: i64, fn_val: i64, args_ptr: i64, cnt: isize) -> 
 fn wl_set_tail_call(call: i64): unsafe { LLVMSetTailCall(call as *mut u8, 1) }
 fn wl_set_musttail_call(call: i64): unsafe { LLVMSetTailCallKind(call as *mut u8, LLVM_TailCallKindMustTail) }
 
-// ── Misc builder / value ops ────────────────────────────────────
-
 fn wl_instruction_erase(v: i64): unsafe { LLVMInstructionEraseFromParent(v as *mut u8) }
 fn wl_get_value_kind(v: i64) -> i32: unsafe { LLVMGetValueKind(v as *mut u8) }
 fn wl_get_first_use(v: i64) -> i64: unsafe { LLVMGetFirstUse(v as *mut u8) as i64 }
 
-// Snapshot indirect uses before inserting adapters. The operands of an
-// invoke include the destinations and may include a funclet bundle.
 fn wl_indirect_calls(m: i64) -> List[i64]:
     let out = List[i64].new()
     unsafe:
@@ -1489,8 +1296,6 @@ fn wl_set_value_name(v: i64, name: &str):
         let sp = *(name as *const str as *const *const u8)
         LLVMSetValueName2(v as *mut u8, sp, bridge_len(name) as u64)
 
-// ── Intrinsics ──────────────────────────────────────────────────
-
 fn wl_lookup_intrinsic_id(name: &str) -> i32:
     unsafe:
         let sp = *(name as *const str as *const *const u8)
@@ -1504,8 +1309,6 @@ fn wl_intrinsic_get_type(ctx: i64, id: i32, tys_ptr: i64, cnt: isize) -> i64:
     unsafe:
         LLVMIntrinsicGetType(ctx as *mut u8, id as u32, tys_ptr as *const *mut u8, cnt as u64) as i64
 
-// ── Data layout queries ─────────────────────────────────────────
-
 fn wl_get_module_data_layout(m: i64) -> i64: unsafe { LLVMGetModuleDataLayout(m as *mut u8) as i64 }
 
 fn wl_abi_size_of(dl: i64, ty: i64) -> i64:
@@ -1513,8 +1316,6 @@ fn wl_abi_size_of(dl: i64, ty: i64) -> i64:
         if dl == 0 or ty == 0: return 0
         LLVMABISizeOfType(dl as *mut u8, ty as *mut u8) as i64
 
-// The byte offset of struct `ty`'s member `elem` (#1964: a tuple body's
-// element offsets are checked against TypeLayout's).
 fn wl_offset_of_element(dl: i64, ty: i64, elem: isize) -> i64:
     unsafe:
         if dl == 0 or ty == 0: return 0
@@ -1525,17 +1326,11 @@ fn wl_abi_align_of(dl: i64, ty: i64) -> i32:
         if dl == 0 or ty == 0: return 1
         LLVMABIAlignmentOfType(dl as *mut u8, ty as *mut u8) as i32
 
-// ── Struct name ─────────────────────────────────────────────────
-
 fn wl_get_struct_name(ty: i64) -> str:
     unsafe:
         let name = LLVMGetStructName(ty as *mut u8)
         if name as i64 == 0: return ""
-        // LLVM owns this spelling until the context is disposed. Callers
-        // receive a value they can retain independently of that context.
         with_str_from_bytes(name, c_strlen(name))
-
-// ── Param types ─────────────────────────────────────────────────
 
 fn wl_get_param_types(fn_ty: i64, out_ptr: i64):
     unsafe:
@@ -1545,16 +1340,11 @@ fn wl_get_fn_param_type(fn_ty: i64, index: i32) -> i64:
     unsafe:
         let count = LLVMCountParamTypes(fn_ty as *mut u8)
         if index as u32 >= count: return 0
-        // #1026: LLVMGetParamTypes writes every parameter's type, so the
-        // buffer is as long as the function type says; a fixed 128 slots
-        // overran for a wider function. (The bridge builds without std.)
         let params = with_alloc(count as i64 * 8) as *mut i64
         LLVMGetParamTypes(fn_ty as *mut u8, params as *mut *mut u8)
         let ty = *((params as i64 + index as i64 * 8) as *mut i64)
         with_free(params as *mut u8)
         ty
-
-// ── Module verification / emission ──────────────────────────────
 
 fn wl_verify_module(m: i64) -> i32:
     unsafe:
@@ -1574,13 +1364,6 @@ fn wl_verify_module(m: i64) -> i32:
 extern fn LLVMSetSection(value: *mut u8, section: *const u8)
 extern fn LLVMGetSection(value: *mut u8) -> *const u8
 
-// On ELF every function has a section of its own (what `-ffunction-sections`
-// does). The linker's `--gc-sections` drops whole sections: in one shared
-// `.text` a function nothing calls stayed, with its references, and its
-// call of an extern no object defines was an undefined symbol at link (a
-// program that imports a module for one function; the Linux nightly's
-// link_rpath_args_test, #3030). Darwin's `-dead_strip` already works a
-// function at a time. A function that names its section keeps it.
 fn llvm_section_per_function(m: *mut u8):
     unsafe:
         let triple = LLVMGetTarget(m)
@@ -1628,11 +1411,6 @@ fn wl_emit_object(tm: i64, m: i64, path: &str) -> i32:
             LLVMDisposeMessage(err)
         result
 
-// On wasm32, the runtime provides libc stand-ins (`strlen`, `memchr`, `malloc`)
-// at the 64-bit widths declared by rt_core and the D156 LP64 migrated corpora
-// (`lib/std/engines/*/defs.with`). Prevent LLVM's wasm32 TargetLibraryInfo
-// from synthesizing conflicting 32-bit `size_t` calls to those symbols out of
-// ordinary loops while leaving `memcpy`/`memmove`/`memset`/`memcmp` intact.
 fn llvm_wasm_disable_lp64_libc_builtins(m: *mut u8):
     unsafe:
         let triple = LLVMGetTarget(m)
@@ -1736,8 +1514,6 @@ fn wl_run_function_passes(fn_val: i64, tm: i64, passes: &str) -> i32:
         LLVMDisposePassBuilderOptions(opts)
         0
 
-// A pass pipeline over the whole module (`function(sroa,mem2reg)`); 1 on a
-// pipeline error, which is printed.
 fn wl_run_module_passes(m: i64, tm: i64, passes: &str) -> i32:
     unsafe:
         let opts = LLVMCreatePassBuilderOptions()
@@ -1757,8 +1533,6 @@ fn wl_run_module_passes(m: i64, tm: i64, passes: &str) -> i32:
         1
 
 fn wl_verify_function(fn_val: i64) -> i32:
-    // PrintMessage: the verifier names its complaint on stderr; silent
-    // ReturnStatus cost a blind IR-archaeology session.
     unsafe:
         LLVMVerifyFunction(fn_val as *mut u8, LLVM_PrintMessageAction)
 
@@ -1772,7 +1546,6 @@ fn wl_print_ir(m: i64):
             rt_write(1, ir as *const u8, len)
             LLVMDisposeMessage(ir)
 
-// The textual LLVM type (`{ ptr, i64 }`, `%Option_i32`), for diagnostics.
 fn wl_print_type(ty: i64) -> str:
     if ty == 0:
         return "<none>"
@@ -1784,8 +1557,6 @@ fn wl_print_type(ty: i64) -> str:
         LLVMDisposeMessage(text)
         out
 
-// ── List data pointer helper ─────────────────────────────────────
-
 type WithList {
     ptr: *mut u8,
     len: i64,
@@ -1796,8 +1567,6 @@ type WithList {
 fn wl_list_data_ptr(v: i64) -> i64:
     if v == 0: return 0
     (unsafe *(v as *const WithList)).ptr as i64
-
-// ── Entry alloca helper ─────────────────────────────────────────
 
 fn wl_create_entry_alloca(builder: i64, fn_val: i64, ty: i64) -> i64:
     unsafe:
@@ -1813,8 +1582,6 @@ fn wl_create_entry_alloca(builder: i64, fn_val: i64, ty: i64) -> i64:
         LLVMPositionBuilderAtEnd(builder as *mut u8, saved)
         LLVMSetCurrentDebugLocation2(builder as *mut u8, saved_loc)
         alloca as i64
-
-// ── Debug info (DWARF) ──────────────────────────────────────────
 
 fn wl_di_create_builder(mod_ref: i64) -> i64: unsafe { LLVMCreateDIBuilder(mod_ref as *mut u8) as i64 }
 
@@ -1886,14 +1653,11 @@ fn wl_di_flag_zero(): LLVM_DIFlagZero
 fn wl_dwarf_lang_c(): LLVM_DWARFSourceLanguageC
 fn wl_dwarf_lang_with(): LLVM_DWARFSourceLanguageC
 
-// DW_ATE encoding constants
 fn wl_dwarf_ate_boolean() -> i32: 2
 fn wl_dwarf_ate_float() -> i32: 4
 fn wl_dwarf_ate_signed() -> i32: 5
 fn wl_dwarf_ate_unsigned() -> i32: 7
 fn wl_dwarf_ate_unsigned_char() -> i32: 8
-
-// DI type constructors
 
 fn wl_di_create_basic_type(builder: i64, name: &str, size_in_bits: u64, encoding: i32) -> i64:
     unsafe:
@@ -1939,7 +1703,6 @@ fn wl_di_create_expression(builder: i64) -> i64:
     unsafe:
         LLVMDIBuilderCreateExpression(builder as *mut u8, 0 as *const i64, 0) as i64
 
-// `DW_OP_deref`: the variable is at the address its storage holds.
 fn wl_di_create_deref_expression(builder: i64) -> i64:
     let ops: [1]i64 = [0x06 as i64; 1]
     unsafe:
@@ -1958,8 +1721,6 @@ fn wl_di_current_location(builder: i64): unsafe { LLVMGetCurrentDebugLocation2(b
 fn wl_di_create_lexical_block(builder: i64, scope: i64, file: i64, line: i32, col: i32) -> i64:
     unsafe:
         LLVMDIBuilderCreateLexicalBlock(builder as *mut u8, scope as *mut u8, file as *mut u8, line as u32, col as u32) as i64
-
-// ── Atomic Operations ───────────────────────────────────────────
 
 fn map_ordering(order: i32) -> i32:
     if order == 0: return LLVM_AtomicOrderingMonotonic
@@ -2014,8 +1775,6 @@ fn wl_build_fence(b: i64, order: i32) -> Unit:
     unsafe:
         LLVMBuildFence(b as *mut u8, map_ordering(order), 0, empty_cstr())
 
-// ── Inline Assembly ─────────────────────────────────────────────
-
 fn wl_get_inline_asm(fn_ty: i64, asm_str: &str, constraints: &str, has_side_effects: i32, is_align_stack: i32) -> i64:
     unsafe:
         let ap = *(asm_str as *const str as *const *const u8)
@@ -2027,14 +1786,9 @@ fn wl_get_inline_asm(fn_ty: i64, asm_str: &str, constraints: &str, has_side_effe
             (is_align_stack != 0) as i32,
             LLVM_InlineAsmDialectATT, 0) as i64
 
-// ── Standalone file compilation ─────────────────────────────────
-
 fn wl_assemble_to_object(source_path: &str, output_path: &str):
     wl_assemble_to_object_for_triple(source_path, output_path, "")
 
-// Assemble a .s file for an explicit target triple ("" = the active/
-// host triple). Build-graph compile_asm_object targets pass a
-// `triple=` arg for cross-target runtime assembly.
 fn wl_assemble_to_object_for_triple(source_path: &str, output_path: &str, triple_str: &str) -> i32:
     unsafe:
         wl_init_native_target()
@@ -2105,10 +1859,6 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
             LLVMContextDispose(ctx)
             return 1
         let default_triple = LLVMGetDefaultTargetTriple()
-        // Respect the triple the IR was emitted for (`with ir --target`
-        // embeds it); an IR file without one gets the active/host triple.
-        // Compiling IR as-written is what makes CompileLlvmIrObject
-        // correct for cross-target .ll inputs.
         var triple = LLVMGetTarget(m) as *const u8
         if triple as i64 == 0 or *(triple) == 0:
             let selected = with_cstr_lend(llvm_object_triple(default_triple))
@@ -2123,31 +1873,11 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
             LLVMDisposeModule(m)
             LLVMContextDispose(ctx)
             return 1
-        // -O1 codegen level, matching the direct source->object path
-        // (wl_init_target_machine -> codegen_level(1)); the IR->object route
-        // is not a licence to ship unoptimized objects.
         let tm = LLVMCreateTargetMachine(target, triple, c"generic".ptr, c"".ptr, codegen_level(1), LLVM_RelocDefault, LLVM_CodeModelDefault)
         let layout = LLVMCreateTargetDataLayout(tm)
         LLVMSetModuleDataLayout(m, layout)
         LLVMDisposeTargetData(layout)
         LLVMDisposeMessage(default_triple)
-        // `with ir` emits UNOPTIMIZED IR, so this path is the only place the
-        // -O1 pipeline runs for an IR->object target. Run the one pipeline
-        // the direct source->object path runs —
-        // wl_optimize is the single pass-runner, so the two routes cannot
-        // drift — and the invariant "-O1 everywhere" holds here too, not just
-        // at codegen level.
-        //
-        // `default<O1>` also strips the dead module-level chain that globaldce
-        // alone used to remove here: unoptimized IR leaves an internal,
-        // unreferenced __with_init_const_* -> __fn_thunk_* -> `call @<extern>`
-        // chain (e.g. migration-cruft fn-ptr aliases coercing an unused
-        // `extern fn pcre2_regcomp` into a fat pointer). Darwin ld64 `-dead_strip`
-        // drops such dead atoms, but linux `--gc-sections` works at section
-        // granularity and cannot strip one dead function out of a monolithic
-        // `.text`, so the dead `call` would otherwise reach the link as an
-        // undefined symbol. The O1 module-simplification pipeline includes
-        // GlobalDCE, removing the whole dead chain portably — matching darwin.
         wl_optimize(m as i64, tm as i64, 1)
         let out_cstr = with_cstr_lend(output_path)
         defer: with_cstr_release(out_cstr)
@@ -2162,8 +1892,6 @@ fn wl_compile_ir_to_object(source_path: &str, output_path: &str) -> i32:
         LLVMContextDispose(ctx)
         rc
 
-
-// ── D285: Checked emission, EH IR builders, and LLVM ORC v2 C API ───────────
 
 let LLVM_OrcLookupKindStatic: i32 = 0
 let LLVM_OrcLookupKindDLSym: i32 = 1
@@ -2198,7 +1926,6 @@ extern fn LLVMBuildCatchRet(b: *mut u8, catch_pad: *mut u8, bb: *mut u8) -> *mut
 extern fn LLVMCreateOperandBundle(tag: *const u8, tag_len: u64, args: *mut *mut u8, num_args: u32) -> *mut u8
 extern fn LLVMDisposeOperandBundle(bundle: *mut u8)
 
-// LLVM ORC v2 C API
 extern fn LLVMOrcCreateLLJITBuilder() -> *mut u8
 extern fn LLVMOrcDisposeLLJITBuilder(builder: *mut u8)
 extern fn LLVMOrcLLJITBuilderSetJITTargetMachineBuilder(builder: *mut u8, jtmb: *mut u8)
@@ -2312,8 +2039,6 @@ fn wl_mem_buf_copy_from_bytes(data: i64, len: i64, name: &str) -> i64:
 fn wl_mem_buf_dispose(buf: i64):
     if buf != 0: unsafe { LLVMDisposeMemoryBuffer(buf as *mut u8) }
 
-// ── EH IR builders ──────────────────────────────────────────────
-
 fn wl_token_type(c: i64) -> i64: unsafe { LLVMTokenTypeInContext(c as *mut u8) as i64 }
 
 fn wl_set_personality_fn(fn_val: i64, pers_fn: i64):
@@ -2379,8 +2104,6 @@ fn wl_build_catch_pad(b: i64, parent_pad: i64, args: i64, num_args: i32) -> i64:
 
 fn wl_build_catch_ret(b: i64, catch_pad: i64, bb: i64) -> i64:
     unsafe { LLVMBuildCatchRet(b as *mut u8, catch_pad as *mut u8, bb as *mut u8) as i64 }
-
-// ── LLVM ORC v2 wrappers ────────────────────────────────────────
 
 fn wl_orc_create_lljit_builder() -> i64: unsafe { LLVMOrcCreateLLJITBuilder() as i64 }
 fn wl_orc_dispose_lljit_builder(builder: i64):

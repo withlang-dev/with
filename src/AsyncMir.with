@@ -1,18 +1,11 @@
-// AsyncMir — Wave 9 suspend-aware IR artifact.
-//
-// Async-MIR is a deterministic, explicit view of async lowering
-// boundaries produced after MIR/borrow phases.
-
 use compiler.foundation.Ids.Symbol
 use InternPool
 use rt.rt_core
 
-// Async body flavors.
 enum AsyncBodyKind: i32:
     Sync = 0
     Async = 1
 
-// Suspension/event kinds.
 enum AsyncSuspendKind: i32:
     Await = 1
     SelectAwait = 2
@@ -29,7 +22,6 @@ type AsyncMirBody {
     suspend_state_from: List[isize],
     suspend_state_to: List[isize],
 
-    // Storage/drop accounting snapshot near each suspend boundary.
     suspend_live_locals: List[i32],
     suspend_storage_dead: List[i32],
     suspend_drop_counts: List[i32],
@@ -87,7 +79,6 @@ fn AsyncMirModule.init -> AsyncMirModule:
         body_fn_syms: [],
     }
 
-// No-op: reserved for future manual memory management.
 impl AsyncMirModule:
     fn deinit():
         return

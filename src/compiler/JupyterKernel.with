@@ -1,7 +1,3 @@
-// compiler/JupyterKernel.with — Five-channel Jupyter Protocol 5.5 kernel host
-// built on pure-With ZMTP 3.0 (JupyterZmtp), JupyterProtocol, and SessionEngine
-// (JUP-001..016, GATE-A-3, GATE-C-1..C-7).
-
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
@@ -18,8 +14,6 @@ use std.collections.{Atomic, Order}
 use std.time.DateTime
 use rt.rt_core
 
-// The driver reads the same stamped slot as --version, before any
-// kernel workers start. Only the driver owns that slot.
 var g_jup_compiler_version: str = ""
 fn jup_set_compiler_version(version: &str): g_jup_compiler_version = version.to_owned()
 fn jup_compiler_version() -> str: with_str_clone_ref(g_jup_compiler_version)
@@ -29,14 +23,8 @@ type JupyterKernel {
     limits: JZmtpLimits,
     jlim: JupyterLimits,
     session_uuid: str,
-    // Commands do not enter SessionEngine. Issue their immutable IDs
-    // downwards from the largest exactly representable JSON integer,
-    // independently of the compiler's ascending source IDs.
     next_command_id: i64,
     msg_seq: i64,
-    // The adapter emits replies and events on different channels. Its
-    // sequence belongs to this kernel, independently of Jupyter headers
-    // and the client's request_seq, including while the executor is live.
     dap_seq: Atomic[i64],
     running: bool,
     poisoned: bool,
@@ -126,8 +114,6 @@ fn jup_next_header(session_uuid: &str, seq: i64, msg_type: &str) -> str:
     jupyter_header_to_json_str(h)
 
 fn jup_dap_message(sequence: i64, payload: &str) -> str:
-    // Only the adapter's own response/event objects enter this path.
-    // The complete object still goes through the normal wire encoder.
     assert(payload.starts_with("{") and payload.ends_with("}"))
     payload.slice(0, payload.len() - 1) ++ f",\"seq\":{sequence}}}"
 
@@ -145,9 +131,6 @@ fn jup_pub_status(mut k: JupyterKernel, parent_raw: &str, exec_state: &str):
     let content = "{\"execution_state\":" ++ jup_json_quote(exec_state) ++ "}"
     jup_pub_iopub(k, topic, "status", parent_raw, content)
 
-// A batch belongs to the single executing request. Until publication it
-// is also the pending data queue. Reserve room for a notice on overflow
-// across streams, displays and the final result together.
 type JupOutputPart {
     kind: str,
     payload: str,
@@ -179,9 +162,6 @@ impl JupOutputBatch:
 
     mut fn overflow(kind: &str, payload: &str):
         let notice = f"\n[output truncated at {capacity} bytes]\n"
-        // Even a one-byte limit must say what was truncated. Use a
-        // separate, bounded diagnostic slot only when the entire user
-        // budget cannot hold that one message (RUN-010, GATE-C-7).
         let separate = notice.len() > capacity
         let room = if separate: capacity else: capacity - notice.len()
         var stream = kind.to_owned()
@@ -195,8 +175,6 @@ impl JupOutputBatch:
                 if used <= room and (removed.kind == "stdout" or removed.kind == "stderr"):
                     stream = removed.kind
                     last = removed.payload
-        // A MIME bundle or result is indivisible. A stream may end
-        // earlier, at the last complete scalar within the budget.
         if last.len() > 0:
             var n = room - used
             while n > 0 and n < last.len() and last.byte_at(n) & 192 == 128: n -= 1
@@ -252,8 +230,6 @@ fn jup_publish_late(mut k: JupyterKernel, streams: &SessionStreams):
     if streams.refused > 0 and not batch.truncated: batch.overflow("stdout", "")
     jup_publish_batch(k, "{}", batch, 0)
 
-// Both execute_result and user_expressions carry the checked MIME object
-// directly. Only a plain string still needs to be encoded as a JSON value.
 fn jup_result_data(payload: &str, mime: bool) -> str:
     if mime: with_str_clone_ref(payload)
     else: "{\"text/plain\":" ++ jup_json_quote(payload) ++ "}"
@@ -289,9 +265,6 @@ var g_jup_exec_kernel_ptr: i64 = 0
 var g_jup_exec_active: Atomic[i32]
 var g_jup_exec_seq: Atomic[i64]
 var g_jup_exec_shutdown: Atomic[i32]
-// Only a standalone kernel starts this watchdog. Neither an embedded
-// kernel nor a gate can exit its host. The deadline runs through join
-// and teardown, including a foreign call that never returns to With.
 var g_jup_shutdown_start: Atomic[i64]
 
 unsafe fn jup_shutdown_watch(arg: *mut u8) -> i32:
@@ -342,8 +315,6 @@ var g_jup_dbg_stop_line: i32 = 1
 var g_jup_dbg_last_tick: i64 = 0
 var g_jup_dbg_active_path: str = ""
 
-// Called only while the executor is parked. The watcher may select a
-// stop, but only the executor can leave the entered frame and restore it.
 fn jup_dbg_continue_parked(dbg: &JupyterDebugger, live: &SessionEngine, command: &str, seq: i64) -> (str, bool):
     let prefix = f"{{\"type\":\"response\",\"request_seq\":{seq},\"command\":\"{command}\","
     var depth = g_sess_dbg_depth
@@ -375,9 +346,6 @@ fn jup_dbg_continue_parked(dbg: &JupyterDebugger, live: &SessionEngine, command:
     g_jup_dbg_pause_req.store(0, .Release)
     (prefix ++ "\"success\":true,\"body\":" ++ body ++ "}", true)
 
-// While the executor owns the session the watcher owns Control and
-// heartbeat. Both can publish events, but a multipart send must finish
-// before the next one starts. Never hold this lock across a cell or wait.
 fn jup_live_publish(addr: i64, kind: &str, parent: &str, content: &str):
     while g_jup_exec_publish.swap(1, .Acquire) != 0: with_usleep(50)
     defer: g_jup_exec_publish.store(0, .Release)
@@ -401,17 +369,11 @@ fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content
         else: jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).control.send_to(route, wire)
 
-// A Control handler must never post work back to the executor and
-// wait for it. The executor may itself be waiting for this client.
 fn jup_control_execution_error(count: i64, active: bool) -> str:
     let kind = if active: "UnsupportedFeature" else: "ProtocolError"
     let why = if active: "synchronous execution on Control risks deadlock with the active main-thread executor. Submit on Shell after it returns." else: "execute_request belongs on Shell"
     "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ jup_json_quote(why) ++ f",\"traceback\":[],\"execution_count\":{count}}}"
 
-// Dedicated OS thread running during cell execution to keep Heartbeat (hb_port),
-// Control (interrupt_request, debug_request, kernel_info_request), execution_ms
-// deadline, and interrupt_grace_ms (UninterruptibleNativeCall) responsive (RUN-001,
-// RUN-005..007, JUP-006, GATE-C-5, DBG-005).
 unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
     var interrupt_route = List[u8].new()
     var interrupt_parent = ""
@@ -422,12 +384,10 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
             continue
         unsafe:
             let kptr = kaddr as *mut JupyterKernel
-            // 1. Heartbeat channel: echo immediately even while cell runs
             let (hb_ok, hb_id, hb_frames, _hb_err) = (*kptr).hb.recv_any(2)
             if hb_ok:
                 let _e = (*kptr).hb.send_to(hb_id, hb_frames)
 
-            // 2. Control channel: handle interrupt_request, debug_request, kernel_info_request
             let (ct_ok, ct_id, ct_frames, _ct_err) = (*kptr).control.recv_any(5)
             if ct_ok:
                 let (cdok, cmsg, _cderr) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
@@ -489,7 +449,6 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             g_jup_dbg_parked.store(0, .Release)
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"disconnect\",\"body\":{{}}}"
                         else if g_jup_dbg_parked.load(.Acquire) != 0 and g_session_debug_engine != 0:
-                            // Main thread is safely parked at a checkpoint: serve read-only DAP inspection
                             let live = g_session_debug_engine as *const SessionEngine
                             if dcmd == "debugInfo":
                                 dap_reply = jup_dbg_info((*kptr).dbg, rseq)
@@ -517,12 +476,9 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                             dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is running\"}"
                         jup_live_reply(kaddr, ct_id, "debug_reply", cparent, dap_reply)
                         if dap_event.len() > 0: jup_live_publish(kaddr, "debug_event", cparent, dap_event)
-                        // The next live stop must follow the continued event.
                         if wake: g_jup_dbg_parked.store(0, .Release)
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
-            // 3. Enforce parent-death exit (JPY_PARENT_PID), execution_ms deadline,
-            // tasks ceiling (RUN-010), and interrupt_grace_ms UninterruptibleNativeCall (RUN-007)
             let now_ns = with_clock_nanos()
             if g_jup_parent_pid > 0 and g_jup_exec_shutdown.load(.Acquire) == 0 and jup_parent_dead(g_jup_parent_pid):
                 g_jup_exec_shutdown.store(1, .Release)
@@ -547,7 +503,6 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                     if interrupt_parent.len() > 0:
                         jup_live_reply(kaddr, interrupt_route, "error", interrupt_parent, ucontent)
                     else:
-                        // A deadline has no requesting Control route.
                         let seq = g_jup_exec_seq.fetch_add(1)
                         let hdr = jup_next_header((*kptr).session_uuid, seq, "error")
                         let wire = jupyter_encode_wire([], hdr, g_jup_exec_parent, "{}", ucontent, [], (*kptr).cfg.key)
@@ -557,14 +512,10 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                     jup_live_publish(kaddr, "error", g_jup_exec_parent, ucontent)
     0
 
-// Live mid-execution checkpoint callback (DBG-004, DBG-005): parks main thread
-// when a pause request, step mode, or active breakpoint matches, while Control
-// serves read-only DAP inspection and unparks on continue/step/interrupt.
 fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
     jup_dbg_poll(ctx, line_or_tick, true)
 
 fn jup_dbg_restored_poll_cb(ctx: i64, line_or_tick: i64):
-    // The continuation records this stop under its original source.
     jup_dbg_poll(ctx, line_or_tick, false)
 
 fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
@@ -579,7 +530,6 @@ fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
             let kptr = ctx as *mut JupyterKernel
             let path = jupyter_dbg_frame_path((*kptr).dbg, g_sess_dbg_depth, g_jup_dbg_active_path)
             hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, path, stmt_line)
-            // DBG-007 / GATE-D-5: automatically record every dynamic statement visit while debugger is active
             if record and (*kptr).dbg.is_started:
                 assert(g_session_debug_engine != 0, "missing active session at debugger checkpoint")
                 let live = g_session_debug_engine as *const SessionEngine
@@ -609,8 +559,6 @@ fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
         with_nanosleep(5000000)
     session_clock_resume()
     g_jup_dbg_parked.store(0, .Release)
-    // Unwind through the ordinary cleanup and child-join path before
-    // restoring the selected stack. Never run the abandoned statement.
     if g_jup_dbg_resume_event.load(.Acquire) != 0: session_request_active_interrupt()
     unsafe:
         let kptr = ctx as *mut JupyterKernel
@@ -624,7 +572,6 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
         return -1
     unsafe:
         let kptr = ctx as *mut JupyterKernel
-        // Send input_request to active frontend identity over Stdin channel (JUP-013)
         let seq = g_jup_exec_seq.fetch_add(1)
         let expected_id = f"{(*kptr).session_uuid}-msg-{seq}"
         let hdr = jup_next_header((*kptr).session_uuid, seq, "input_request")
@@ -632,7 +579,6 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
         let send_err = (*kptr).stdin.send_to((*kptr).active_stdin_identity, wire)
         if send_err.len() > 0:
             return -1
-        // Wait for matching input_reply on Stdin OR async interrupt from Control watcher (GATE-C-5)
         loop:
             if session_is_interrupt_pending():
                 return -4
@@ -650,13 +596,9 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
                     if not has_pid or reply_pid != expected_id:
                         (*kptr).rejected_wrong_stdin_count = (*kptr).rejected_wrong_stdin_count + 1
                     else:
-                        // The reader has already bounded and validated this
-                        // UTF-8 frame. Append the entire answer to the caller.
                         with_vec_append_bytes(out_vec, smsg.request.value)
                         return 0
 
-// The same diagnostic travels on Shell and IOPub. Keep submission
-// identity separate from execution_count, which silent requests reuse.
 fn jup_error_fields(res: &SessionSubmitResult) -> str:
     jup_failure_fields(res.submission_id, res.exec_count, res.diagnostic, res.error_kind, res.error_message)
 
@@ -665,7 +607,6 @@ fn jup_failure_fields(id: i64, count: i64, d: &SessionDiagnostic, kind: &str, me
     let related = f"\"related_submission_id\":{d.related_submission},\"related_line\":{d.related_line}"
     let issue = f"{{\"version\":1,\"submission_id\":{id},\"execution_count\":{count},\"phase\":" ++ jup_json_quote(d.phase) ++ "," ++ coordinates ++ "," ++ related ++ "}"
     let msg = jup_json_quote(message)
-    // Lab displays the traceback in place of the separate ename field.
     let name = jup_json_quote(kind)
     "\"ename\":" ++ name ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ name ++ "," ++ msg ++ "],\"with_diagnostic\":" ++ issue
 
@@ -725,9 +666,6 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
         session_set_dbg_poll_hook(dbg_cb as i64, g_jup_exec_kernel_ptr)
     watcher
 
-// Delivery stays on the executor, after a clean unwind and after the
-// executing unit and its immutable source have been published. A second
-// reverse step during the continuation uses the same transfer.
 fn jup_resume_parked(mut k: JupyterKernel, mut res: SessionSubmitResult, mut batch: JupOutputBatch, silent: bool):
     loop:
         let event = g_jup_dbg_resume_event.swap(0)
@@ -756,7 +694,6 @@ fn jup_resume_parked(mut k: JupyterKernel, mut res: SessionSubmitResult, mut bat
                 res.error_kind = "BoundaryError"
                 res.error_message = why
         else:
-            // A completed stop has no statements left to execute.
             res.ok = ok
             res.caught_unwind = false
             res.error_kind = if ok: SESS_ERR_NONE else if why.starts_with("ExpiredCheckpoint"): "ExpiredCheckpoint" else: "BoundaryError"
@@ -779,8 +716,6 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
         k.running = false
         k.restart_requested = shutdown == 2
 
-// Check outstanding pressure before each submission. The allocator
-// also charges individual allocations in flight.
 fn jup_execution_limit(k: &JupyterKernel) -> str:
     let cur_m = session_engine_metrics(k.engine)
     let cur_tasks = with_fiber_live_fibers() as i64
@@ -796,11 +731,7 @@ fn jup_execution_limit(k: &JupyterKernel) -> str:
         return jupyter_format_resource_limit("tasks", cur_tasks, 0, k.jlim.tasks)
     ""
 
-// JUP-008. The request owns one watcher and one history entry. Keep
-// Control, Stdin and the deadline live through the last expression.
 fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest, queued: i64) -> str:
-    // The cell output remains pending until all expressions finish.
-    // Charge each successful value to the same request exactly once.
     let bound = jup_output_capacity(k.jlim)
     let budget = if k.jlim.queue_bytes < k.jlim.output_bytes: "queue-bytes" else: "output-bytes"
     var used = queued
@@ -849,8 +780,6 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
     if k.engine.state != SESSION_STATE_POISONED: return false
     k.poisoned = true
     k.running = false
-    // No further evaluation or ordinary (possibly blocking) publication.
-    // Keep the final message bounded even for a large request or error.
     let ms = if k.jlim.shutdown_ms < 100: k.jlim.shutdown_ms else: 100
     let until_ns = with_clock_nanos() + ms * 1000000
     let hdr = jup_next_header(k.session_uuid, k.msg_seq, "error")
@@ -866,13 +795,11 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
     var handled = false
     k.iopub.poll_peers()
 
-    // 1. Heartbeat channel
     let (hb_ok, hb_id, hb_frames, _hb_err) = k.hb.recv_any(5)
     if hb_ok:
         let _e = k.hb.send_to(hb_id, hb_frames)
         handled = true
 
-    // 2. Control channel
     let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(5)
     if ct_ok:
         handled = true
@@ -921,7 +848,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
 
     if not k.running: return handled
 
-    // 3. Stdin channel (reject wrong identity per JUP-006 / GATE-C-2)
     let (st_ok, st_id, st_frames, _st_err) = k.stdin.recv_any(5)
     if st_ok:
         handled = true
@@ -932,7 +858,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
         else if not k.stdin_expected or not jzmtp_bytes_eq(st_id, k.active_stdin_identity):
             k.rejected_wrong_stdin_count = k.rejected_wrong_stdin_count + 1
 
-    // 4. Shell channel
     let (sh_ok, sh_id, sh_frames, _sh_err) = k.shell.recv_any(timeout_ms)
     if sh_ok:
         handled = true
@@ -1002,7 +927,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.engine.submission_bytes_limit = k.jlim.history_bytes
                 k.engine.presentation_limit = jup_output_capacity(k.jlim)
 
-                // SEM-002 / SEM-003: interactive %command dispatch
                 let cmd = jupyter_parse_command(code)
                 let meta = if store_history: jzmtp_str_from_bytes(msg.metadata_raw) else: ""
                 if cmd.is_command and not cmd.timed():
@@ -1143,8 +1067,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if timing.len() > 0: batch.stdout(timing)
                 let uexpr_json = if res.ok: jup_user_expressions(k, msg.request, batch.used) else: "{}"
 
-                // User expressions have the same Control, Stdin, and deadline
-                // as the cell. Join before moving the kernel to any publisher.
                 jup_execution_end(k, io_watcher)
                 if res.error_kind == SESS_ERR_POISONED: k.engine.state = SESSION_STATE_POISONED
                 if jup_poison_exit(k): return true
@@ -1152,8 +1074,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 if not silent:
                     jup_publish_batch(k, parent_str, batch, res.exec_count)
 
-                // Publication survives execution failure. The requesting
-                // client also needs this information for silent requests.
                 let publication = jup_publication_fields(res.stale_callers)
                 if res.ok:
                     let reply_c = jup_execute_success(res.exec_count, uexpr_json, publication)
@@ -1161,9 +1081,6 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
                 else:
-                    // Mark before publishing the failure. Run every queued
-                    // request through normal dispatch, one per poll, so that
-                    // queries retain FIFO order and Control keeps running.
                     if stop_on_error: k.shell.mark_backlog()
                     let fields = jup_error_fields(res)
                     if not silent:

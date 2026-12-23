@@ -1,6 +1,5 @@
 use std.string.StringBuilder
 use rt.rt_core
-// BuildGraphModel -- parsed build.with graph data and serialization.
 
 type BuildGraphTarget {
     kind: i32,
@@ -363,9 +362,6 @@ fn parse_build_graph(text: &str) -> BuildGraph:
     graph.ok = true
     build_graph_resolve_rss_budgets(graph)
 
-// The builder transports this driver policy in an argument so a pinned seed
-// can still compile a graph declaring a budget. Consume it before dispatch:
-// it is metadata, never an argument to a command or action.
 fn build_graph_parse_rss_limit(text: &str):
     var value: i64 = 0
     if text.len() == 0: return -1 as i64
@@ -404,9 +400,6 @@ fn bg_clone_str_list(values: &List[str]):
         out.push(with_str_clone_ref(value))
     out
 
-// A stored element copy must own its buffers: BuildGraphTarget carries nine
-// List[str] fields, and a bitwise element copy aliases them (#715 class), so
-// two graphs dropping both free the same buffers.
 fn build_graph_target_deep_copy(t: &BuildGraphTarget) -> BuildGraphTarget:
     BuildGraphTarget {
         kind: t.kind,
@@ -441,17 +434,6 @@ fn build_graph_output_index(paths: &List[str], path: &str) -> i64:
             return i
     -1
 
-// A consumer of a produced path depends on its producer whether or not
-// build.with spelled the edge: the graph already knows who writes the file, so
-// it declares the edge itself (#700) instead of making the author repeat it.
-// Without the edge, consumption is declaration-order dependent and skips
-// dep_rebuilt propagation, so a consumer can be served a pre-swap artifact
-// while its producer is rebuilt — a binary assembled from two tree states
-// that never coexisted. Inferred edges are data edges (the consumer reads the
-// file), so they feed dep_rebuilt exactly as a written .dep() does; an
-// ordering-only edge stays the author's to declare. Runs once, before the
-// graph is emitted, so cached graph text and every filtered subgraph carry
-// the completed edges.
 fn build_graph_complete_edges(graph: BuildGraph):
     let out = graph
     let out_paths: List[str] = []
@@ -491,8 +473,6 @@ fn build_graph_filter_target(graph: &BuildGraph, target_name: &str):
     if target_name.len() > 0: names.push(with_str_clone_ref(target_name))
     build_graph_filter_targets(graph, names)
 
-// The graph restricted to the closures of every named root (`build :a
-// :b`); no roots means the whole graph, as one empty name did before.
 fn build_graph_filter_targets(graph: &BuildGraph, target_names: &List[str]) -> BuildGraph:
     let out = empty_build_graph()
     out.ok = graph.ok
@@ -545,7 +525,6 @@ fn build_graph_filter_single_target(graph: &BuildGraph, target_name: &str) -> Bu
     out.raw_text = build_graph_emit(out)
     out
 
-// --no-deps over several roots: each named target alone, no dependencies.
 fn build_graph_filter_single_targets(graph: &BuildGraph, target_names: &List[str]) -> BuildGraph:
     let out = empty_build_graph()
     out.ok = graph.ok
@@ -588,9 +567,6 @@ fn build_graph_name_list_contains(names: &List[str], name: &str) -> bool:
 
 fn build_graph_find_target_index(graph: &BuildGraph, name: &str) -> i32:
     for i in 0..graph.targets.len():
-        // Borrow the stored target. List.get currently materializes an owned
-        // aggregate here, so merely searching would drop aliases of its nine
-        // owned vectors and corrupt the graph before dependency traversal.
         let candidate = &graph.targets[i]
         if candidate.name == name:
             return i as i32
@@ -647,8 +623,6 @@ fn build_graph_select_target_closure(graph: &BuildGraph, target_name: &str):
     let selected = build_graph_selected_targets_new()
     build_graph_selected_targets_add(selected, graph, target_name)
 
-// The closure of several roots at once (`build :a :b`): each root's
-// closure is added to one selection, so shared dependencies appear once.
 fn build_graph_select_targets_closure(graph: &BuildGraph, target_names: &List[str]) -> BuildGraphSelectedTargets:
     let selected = build_graph_selected_targets_new()
     var out = selected

@@ -1,9 +1,3 @@
-// D39: the one lookup for a module's text (wo_bundles.md). Every phase
-// that reads an imported module goes through here — the resolver, the
-// frontend's import merge, and diagnostic source mapping — so a
-// bundle-provided module is its `.wi` section everywhere, with its canonical
-// path unchanged. Order: bundle interface, embedded stdlib, embedded runtime,
-// filesystem.
 use compiler.BundleInterfaces
 use compiler.EmbeddedStdlib
 use compiler.EmbeddedRuntime
@@ -11,14 +5,9 @@ use compiler.Runtime
 
 type ModuleSource {
     text: str,
-    // Interface flavor: bodyless declarations parse in the Parser's
-    // interface mode (Parser.enable_interface_mode).
     interface: bool,
 }
 
-// One module whose text comes from somewhere else for this run: the
-// standard-library module the entry file is (#3686). `path` is the module's
-// embedded path; the text is the entry file's.
 var g_module_source_override_path: str = ""
 var g_module_source_override_text: str = ""
 

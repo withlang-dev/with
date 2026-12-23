@@ -1,7 +1,3 @@
-// ConanClient — native Conan Center client for C package management.
-//
-// Uses Conan's v2 REST API directly. No dependency on the conan CLI.
-
 use Archive
 use compiler.Runtime
 use compiler.ConanRecipe
@@ -87,22 +83,11 @@ fn conan_sha256_file(path: &str) -> str:
 fn conan_argv_append(argv: &str, arg: &str):
     argv ++ arg ++ "\0"
 
-// #1915: downloads are this compiler's own HTTPS client (std.http over
-// std.tls), not the host's curl. A dropped connection is retried, as
-// build/https_fetch.with does.
-// A file:// URL — a local mirror, or a test's fixture — is copied the way an
-// HTTPS fetch writes its body; an absent file is a failed download.
-// A download with nowhere else to turn: its failure is the error.
 fn conan_https_to_file(url: &str, path: &str, timeout_ms: i32):
     let why = conan_https_fetch_to_file(url, path, timeout_ms)
     if why.len() > 0: runtime_eprint("error: Conan download failed: " ++ url ++ " -> " ++ path ++ " (" ++ why ++ ")")
     (why.len() > 0) as i32
 
-// #3169: "" when `path` holds the body, else why not — the reason the
-// archive report names beside each URL it tried. It prints nothing: a
-// recipe's mirror that fails is not an error while another one serves the
-// archive (libiconv's first mirror refused the handshake, and a fetch that
-// succeeded printed "error:"), so the caller that has no other source says so.
 fn conan_https_fetch_to_file(url: &str, path: &str, timeout_ms: i32) -> str:
     if url.starts_with("file://"):
         let local = conan_file_url_path(url)
@@ -117,12 +102,6 @@ fn conan_https_fetch_to_file(url: &str, path: &str, timeout_ms: i32) -> str:
     if runtime_getenv("WITH_GET_OFFLINE").len() > 0: return "WITH_GET_OFFLINE is set, and no recording of this URL is under WITH_GET_REPLAY"
     let connect_ms = if timeout_ms > 0 and timeout_ms < 20000: timeout_ms else: 20000
     let idle_ms = if timeout_ms > 0 and timeout_ms < 30000: timeout_ms else: 30000
-    // #2517: five attempts with a growing pause (2, 4, 6, 8 s: 20 s in all,
-    // build/https_fetch.with's budget) outlast a resolver or connection blip of
-    // a few seconds, which three attempts over three seconds did not — two
-    // UAT batteries went red on it. The last answer is named: a transport
-    // failure (no connection, no response) reads differently from a server
-    // that answered with a status.
     var last_reason = ""
     var last_status: i32 = -1
     for attempt in 1..6:
@@ -139,25 +118,11 @@ fn conan_https_fetch_to_file(url: &str, path: &str, timeout_ms: i32) -> str:
             let c3 = why[7] as i32
             if c1 >= 48 and c1 <= 57 and c2 >= 48 and c2 <= 57 and c3 >= 48 and c3 <= 57:
                 last_status = (c1 - 48) * 100 + (c2 - 48) * 10 + (c3 - 48)
-        // #3169: a server that answered 5xx (GitHub's release assets 504
-        // for a minute at a time) is given longer: 5, 10, 15, 20 s.
         let pause = if last_status >= 500: 5 * attempt else: 2 * attempt
         if attempt < 5: runtime_nanosleep(pause as i64 * 1000000000)
-    // A 4xx is the server's answer about the URL (a recipe with no such
-    // file, a search with no such name): recorded, so a replay asks nobody.
-    // A 5xx or a transport failure is about the moment, and is not.
     if last_status >= 400 and last_status < 500: conan_replay_record(recorded, url, last_status, "")
     if last_reason.len() > 0: f"{last_reason} (after 5 attempts)" else: "no connection or no response in 5 attempts"
 
-// `WITH_GET_REPLAY=<dir>` (the UAT sets it): every HTTPS answer `with get`
-// receives is recorded under the directory, and a URL with a recording is
-// served from it, so an acceptance run does not depend on Conan Center, the
-// recipe index or a source mirror being reachable at that moment.
-// `WITH_GET_REPLAY_REFRESH` fetches and records again; `WITH_GET_OFFLINE`
-// refuses a URL that has no recording. A recording is `<sha256 of the
-// URL>.meta` (`<status>\t<url>`) and, for a 200, `.body` beside it.
-// Not a user's cache: an answer that changes (a search, a latest revision)
-// is replayed as recorded.
 fn conan_replay_key(url: &str) -> str:
     let dir = runtime_getenv("WITH_GET_REPLAY")
     if dir.len() == 0: return ""
@@ -165,22 +130,17 @@ fn conan_replay_key(url: &str) -> str:
     sha256_hash_str(url, &raw mut digest[0] as *mut u8)
     dir ++ "/" ++ sha256_hex(&digest[0] as *const u8)
 
-// The recorded status of a key, or "".
 fn conan_replay_status(key: &str) -> str:
     let meta = runtime_read_file(key ++ ".meta")
     let tab = meta.find("\t")
     if tab <= 0: "" else: meta.slice(0, tab).to_owned()
 
-// The body is written before the status that makes it a recording, so a
-// run cut short leaves no recording, never half of one.
 fn conan_replay_record(key: &str, url: &str, status: i32, body: &str):
     if key.len() == 0: return
     runtime_mkdir_p(runtime_getenv("WITH_GET_REPLAY"))
     if (status == 200 and runtime_write_file(key ++ ".body", body) != 0) or runtime_write_file(key ++ ".meta", f"{status}\t" ++ url ++ "\n") != 0:
         runtime_eprint("warning: could not record " ++ url ++ " under WITH_GET_REPLAY (" ++ key ++ ")")
 
-// The local path a file:// URL names: percent-escapes decoded, and a Windows
-// drive path (file:///C:/…) without its leading slash.
 fn conan_file_url_path(url: &str) -> str:
     let raw = url.slice(7, url.len())
     var decoded = []
@@ -205,7 +165,6 @@ fn conan_hex_digit(c: u8) -> i32:
     if c >= 'A' and c <= 'F': return (c - 'A' + 10)
     -1
 
-// #1915: a package archive is unpacked in-process (compiler.TarExtract).
 fn conan_extract_tgz(archive: &str, dest: &str) -> bool:
     let problem = tar_gz_extract(archive, dest, 0)
     if problem.len() > 0:
@@ -461,8 +420,6 @@ fn conan_result_version_for_name(result: &str, name: &str) -> str:
         return ""
     result.slice((slash + 1), at)
 
-// Numeric order of two versions, component by component; a missing
-// component is 0, so `3` and `3.0.0` are the same version.
 fn conan_version_order(a: &str, b: &str) -> i32:
     let pa = a.split(".")
     let pb = b.split(".")
@@ -474,8 +431,6 @@ fn conan_version_order(a: &str, b: &str) -> i32:
         if c != 0: return c
     0
 
-// The first version past what `base` admits: its minor bumped for a tilde
-// (`1.2` and `1.2.3` -> `1.3`, `1` -> `2`), its major for a caret (`1.2` -> `2`).
 fn conan_version_bump(base: &str, caret: bool):
     let parts = base.split(".")
     let keep = (not (caret or parts.len() < 2)) as i32
@@ -493,8 +448,6 @@ fn conan_parse_leading_int(text: &str) -> (bool, i32):
         any = true
     (any, n)
 
-// One term of a Conan version range: `>=3`, `>3`, `<4`, `<=4`, `=1.0`,
-// `~1.2` (>=1.2 <1.3), `^1.2` (>=1.2 <2), or a bare version (that version).
 fn conan_range_term_holds(version: &str, term: &str) -> bool:
     if term.starts_with(">="): return conan_version_order(version, term.slice(2, term.len())) >= 0
     if term.starts_with("<="): return conan_version_order(version, term.slice(2, term.len())) <= 0
@@ -506,10 +459,6 @@ fn conan_range_term_holds(version: &str, term: &str) -> bool:
     if term.starts_with("="): return conan_version_order(version, term.slice(1, term.len())) == 0
     conan_version_order(version, term) == 0
 
-// Whether `version` is in the range a recipe writes as `[>=3 <4]`: terms
-// separated by spaces all hold, `||` separates alternatives, and what follows
-// a `,` is an option (`include_prerelease`), without which a pre-release
-// (`3.0.0-beta`) is in no range.
 fn conan_version_in_range(version: &str, range: &str) -> bool:
     var body = range.trim().to_owned()
     if body.starts_with("["): body = body.slice(1, body.len())
@@ -526,11 +475,8 @@ fn conan_version_in_range(version: &str, range: &str) -> bool:
             any = true
             if not conan_range_term_holds(version, term): holds = false
         if holds and any: return true
-    // `[*]` and an empty range accept every release.
     body.trim().len() == 0 or body.trim() == "*"
 
-// The versions the Conan Center index has a recipe for (its config.yml);
-// empty when the index could not be read.
 fn conan_index_versions(name: &str) -> List[str]:
     let out = []
     for line in conan_split_nonempty_lines(conan_http_get(conan_recipe_config_url(name))):
@@ -552,12 +498,6 @@ fn conan_resolve_version_from_index(name: &str, version_hint: &str) -> str:
             best = version
     best
 
-// Pick the newest version matching `version_hint` from search `results`.
-// Prefer versions still present in the Conan Center index (`indexed`, so an
-// unconstrained lookup never picks a retired version like libsodium's
-// cci.20220430 that cannot be built from source). When an explicit version
-// hint (e.g. `1.3.Z` from a prebuilt binary's conaninfo.txt) matches no
-// indexed version, fall back to the remote's retired binaries.
 fn conan_pick_version_in(results: &List[str], indexed: &List[str], name: &str, version_hint: &str) -> str:
     var best = ""
     for result in results:
@@ -582,9 +522,6 @@ fn conan_pick_version_in(results: &List[str], indexed: &List[str], name: &str, v
             best = version
     best
 
-// `version_hint` is an exact version, a `1.2.Z` prefix, a range as a recipe
-// writes one (`[>=3 <4]`) or empty; a range or a prefix asks for the newest
-// release Conan Center has that satisfies it.
 fn conan_resolve_version(name: &str, version_hint: &str) -> str:
     if version_hint.len() > 0 and not version_hint.ends_with(".Z") and not version_hint.starts_with("["):
         return with_str_clone_ref(version_hint)
@@ -598,9 +535,6 @@ fn conan_resolve_version(name: &str, version_hint: &str) -> str:
     let indexed = conan_index_versions(name)
     conan_pick_version_in(results, indexed, name, version_hint)
 
-// #3170: the recipe names Conan Center's search returns for `name` when
-// none is `name` itself (a user types nghttp2; the recipe is libnghttp2),
-// at most five, for the refusal to name.
 /// The recipe `name` most likely means when it is not one: the name with
 /// or without C's `lib` prefix, when the search `results` hold it.
 fn conan_lib_twin_in(results: &List[str], name: &str) -> str:
@@ -609,8 +543,6 @@ fn conan_lib_twin_in(results: &List[str], name: &str) -> str:
         if result.starts_with(twin ++ "/"): return twin
     ""
 
-// The distinct recipe names among search `results` (`name/version@user/channel`)
-// other than `name`, the first five spelled for a message.
 fn conan_near_names_in(results: List[str], name: &str):
     let seen = []
     var more = 0
@@ -657,17 +589,11 @@ fn conan_find_matching_package(name: &str, version: &str, rev: &str) -> ConanPac
         return ConanPackagePick { package_id: "", shared: false }
     conan_pick_package(response, conan_detect_os(), conan_detect_arch())
 
-// A binary we can link: built for this os and arch, a Release build when the
-// package has build types (a Debug msvc build wants the debug CRT), and on
-// Windows an msvc build — `with` links for windows-msvc, and the clang/gcc
-// packages there are msys2/MinGW archives (libcrypto.a, not libcrypto.lib).
 fn conan_block_is_linkable(block: &str, target_os: &str, target_arch: &str) -> bool:
     if not conan_block_matches_setting(block, "os", target_os) or not conan_block_matches_setting(block, "arch", target_arch): return false
     if block.contains("\"build_type\"") and not conan_block_matches_setting(block, "build_type", "Release"): return false
     target_os != "Windows" or conan_block_matches_setting(block, "compiler", "msvc")
 
-// The first linkable static package of a ConanCenter search listing, else the
-// first linkable shared one.
 fn conan_pick_package(response: &str, target_os: &str, target_arch: &str) -> ConanPackagePick:
     var best_id = ""
     var best_shared = false
@@ -680,7 +606,6 @@ fn conan_pick_package(response: &str, target_os: &str, target_arch: &str) -> Con
             best_shared = shared
     ConanPackagePick { package_id: best_id, shared: best_shared }
 
-// Each package of a Conan Center search listing: its id and its JSON block.
 fn conan_package_blocks(response: &str) -> List[(str, str)]:
     let out = []
     let json_len = response.len()
@@ -735,9 +660,6 @@ fn conan_ref_name(req: &str) -> str:
         return ""
     req.slice(0, slash)
 
-// A requirement names `name/version`, optionally followed by `@user/channel`,
-// `#recipe_revision` and `:package_id` (pulseaudio pins
-// `flac/1.4.2#<revision>:<package id>`). The version ends at the first of them.
 fn conan_ref_version(req: &str) -> str:
     let slash = conan_find_char(req, 47)
     if slash <= 0:
@@ -772,11 +694,6 @@ fn conan_write_metadata(dest_dir: &str, name: &str, version: &str, recipe_rev: &
     let none: List[ConanComponentLink] = []
     conan_write_metadata_components(dest_dir, name, version, recipe_rev, package_id, package_rev, include_paths, lib_paths, libs, defines, link_args, requires, none, [])
 
-// `components`, when the package has them, are written beside the package's
-// own lists as `libs:<name>`, `lib_paths:<name>`, `link_args:<name>` and
-// `requires:<name>`: the build links a package by its components and what
-// each requires (compiler.ProjectConfig), and the package-level lists stay
-// what c_import and the lock read.
 fn conan_write_metadata_components(dest_dir: &str, name: &str, version: &str, recipe_rev: &str, package_id: &str, package_rev: &str, include_paths: &List[str], lib_paths: &List[str], libs: &List[str], defines: &List[str], link_args: &List[str], requires: &List[str], components: &List[ConanComponentLink], recorded_options: &List[str]) -> i32:
     let q = "\x22"
     let nl = "\n"
@@ -787,9 +704,6 @@ fn conan_write_metadata_components(dest_dir: &str, name: &str, version: &str, re
     meta = meta ++ "  " ++ q ++ "package_id" ++ q ++ ": " ++ q ++ conan_json_escape(package_id) ++ q ++ "," ++ nl
     meta = meta ++ "  " ++ q ++ "package_revision" ++ q ++ ": " ++ q ++ conan_json_escape(package_rev) ++ q ++ "," ++ nl
     meta = meta ++ "  " ++ q ++ "include_paths" ++ q ++ ": " ++ conan_json_array(include_paths) ++ "," ++ nl
-    // #1915 (Eric, 2026-09-30): a package that links in-box Windows DLLs the
-    // SDK has no import library for (gdi32, opengl32, winmm) gets them,
-    // generated from mingw-w64's definitions (compiler.WindowsImportLibs).
     let all_lib_paths = lib_paths.clone()
     if runtime_sysinfo_os() == "Windows":
         let wanted = conan_windows_libs_without_import_lib(dest_dir, lib_paths, libs)
@@ -803,9 +717,6 @@ fn conan_write_metadata_components(dest_dir: &str, name: &str, version: &str, re
     meta = meta ++ "  " ++ q ++ "libs" ++ q ++ ": " ++ conan_json_array(libs) ++ "," ++ nl
     meta = meta ++ "  " ++ q ++ "defines" ++ q ++ ": " ++ conan_json_array(defines) ++ "," ++ nl
     meta = meta ++ "  " ++ q ++ "link_args" ++ q ++ ": " ++ conan_json_array(link_args) ++ "," ++ nl
-    // #1915: a package that links Apple frameworks gets their link stubs,
-    // written from this machine's dyld shared cache: the toolchain reads no
-    // Apple SDK, so the stubs are the package's (compiler.FrameworkStubs).
     let frameworks = framework_names_in_link_args(link_args)
     if runtime_sysinfo_os() == "Macos" and frameworks.len() > 0:
         let problem = framework_stubs_write(dest_dir ++ "/Frameworks", frameworks)
@@ -830,9 +741,6 @@ fn conan_write_metadata_components(dest_dir: &str, name: &str, version: &str, re
     meta = meta ++ "}" ++ nl
     runtime_write_file(dest_dir ++ "/metadata.json", meta)
 
-// The libraries a Windows package names that neither the package's own
-// library directories nor the SDK's C runtime provide: the in-box DLLs
-// `with get` writes import libraries for.
 fn conan_windows_libs_without_import_lib(dest_dir: &str, lib_paths: &List[str], libs: &List[str]):
     let dirs: List[str] = []
     for p in lib_paths: dirs.push(dest_dir ++ "/" ++ p)
@@ -845,8 +753,6 @@ fn conan_windows_libs_without_import_lib(dest_dir: &str, lib_paths: &List[str], 
 
 fn conan_library_name_from_path(path: &str) -> str:
     let base = conan_path_basename(path)
-    // Windows linkers append .lib to the supplied name verbatim. The lib
-    // prefix convention belongs to Unix -l lookup, not COFF filenames.
     if base.ends_with(".lib"):
         return base.slice(0, base.len() - 4)
     var name = ""
@@ -888,26 +794,6 @@ fn conan_scan_libraries(dep_dir: &str) -> ConanLibraryScan:
                 lib_paths = conan_sorted_insert_unique(lib_paths, conan_relative_path(dep_dir, conan_path_dirname(path)))
     ConanLibraryScan { lib_paths, libs }
 
-// ── What a consumer links ────────────────────────────────────────────
-//
-// A package's link interface has one owner. For a binary Conan Center
-// built, it is the recipe's `package_info`, read against the settings and
-// options that binary was built with (its conaninfo) — Conan's own
-// consumers get nothing else, since the recipe deletes the build's
-// pkg-config and CMake files from the package. For a package built here,
-// it is what the build itself installed: its pkg-config files, which name
-// the libraries this build produced and what they need on this platform;
-// the recipe's `package_info` stands in when the build installs none.
-//
-// Either way the recipe is evaluated (compiler.RecipeInterp), never matched
-// line by line, and nothing here names a package: components, their
-// libraries, the directories they live in, the frameworks and system
-// libraries they need, and which components of which other packages they
-// require are all the recipe's or the build's to say. A library the recipe
-// names that the package does not hold is an error, and so is a recipe that
-// cannot be read: an incomplete link interface is never written.
-
-// conaninfo's `key=value` lines under `[section]`.
 fn conan_info_section(info: &str, section: &str):
     let out: List[str] = []
     let lines = conan_split_nonempty_lines(info)
@@ -927,15 +813,11 @@ fn conan_info_setting(info: &str, key: &str) -> str:
         if line.starts_with(prefix): return line.slice(prefix.len(), line.len()).to_owned()
     ""
 
-// The option values a package binary was built with (#2084).
 fn conan_parse_options_from_info(info: &str): conan_info_section(info, "options")
 
-// What a binary was built with, as its conaninfo states it.
 fn conan_binary_recipe_env(info: &str, version: &str, dep_dir: &str) -> RecipeEnv:
     RecipeEnv { os: conan_info_setting(info, "os"), arch: conan_info_setting(info, "arch"), compiler: conan_info_setting(info, "compiler"), compiler_version: conan_info_setting(info, "compiler.version"), build_type: conan_info_setting(info, "build_type"), version: version.to_owned(), package_folder: dep_dir.to_owned(), source_folder: "", options: conan_parse_options_from_info(info), options_known: true }
 
-// What a package built here is built with: this platform, the SDK's clang,
-// and the recipe's own default options, plus any explicit option overrides.
 fn conan_built_recipe_env(version: &str, dep_dir: &str) -> RecipeEnv:
     conan_built_recipe_env_with_options(version, dep_dir, [])
 
@@ -945,9 +827,6 @@ fn conan_built_recipe_env_with_options(version: &str, dep_dir: &str, options: &L
     for opt in options: copied.push(opt.to_owned())
     RecipeEnv { os: os, arch: conan_detect_arch(), compiler: if os == "Macos": "apple-clang" else: "clang", compiler_version: "", build_type: "Release", version: version.to_owned(), package_folder: dep_dir.to_owned(), source_folder: "", options: copied, options_known: false }
 
-// User-pinned options (`with.toml` `[deps.options.c.<pkg>]` and CLI
-// `--option`) and lock-restored options for the current platform, stored as
-// newline-separated `"<pkg>:<key>=<value>"` entries.
 var g_conan_pinned_options: str = ""
 var g_conan_restore_options: str = ""
 var g_conan_suppress_errors: bool = false
@@ -1024,12 +903,6 @@ fn conan_options_validate(name: &str, version: &str, recipe: &str, pinned: &List
             return "invalid value '" ++ val ++ "' for option '" ++ key ++ "' of " ++ name ++ "/" ++ version ++ "; allowed: " ++ choices.join(", ")
     ""
 
-// Options recorded into `metadata.json` and `.with/lock.json` for a package:
-// every user-pinned option, every auto-adjusted source-build option carried in
-// `env.options` (such as an auto-dropped `with_<req>=False` or TLS fallback),
-// plus `with_ssl=<backend>` whenever the recipe declares a `with_ssl` option
-// (so the lock records the TLS backend per platform even where `openssl` is
-// the default, #2757).
 fn conan_recorded_options(recipe: &str, env: &RecipeEnv, pinned: &List[str]) -> List[str]:
     var out = []
     if not env.options_known:
@@ -1048,7 +921,6 @@ fn conan_recorded_options(recipe: &str, env: &RecipeEnv, pinned: &List[str]) -> 
         out = conan_options_set(out, "with_ssl", ssl)
     conan_options_sort(out)
 
-// Whether the already-installed `metadata.json` satisfies every option in `wanted`.
 fn conan_installed_options_match(meta_path: &str, wanted: &List[str]) -> bool:
     if wanted.len() == 0: return true
     let have = json_extract_string_array(runtime_read_file(meta_path), "options")
@@ -1056,16 +928,10 @@ fn conan_installed_options_match(meta_path: &str, wanted: &List[str]) -> bool:
         if not conan_list_contains(have, opt): return false
     true
 
-// #2757: Conan Center's libcurl recipe pins `mbedtls/3.5.0` while
-// `with get c.mbedtls` already takes the `3.6` LTS line. Move off `3.5.0`
-// onto `[>=3.6 <4]`.
 fn conan_adjust_requirement_version(required: &str, written: &str) -> str:
     if required == "mbedtls" and written == "3.5.0": return "[>=3.6 <4]"
     written.to_owned()
 
-// #2757: whether a recipe whose `with_ssl` resolved to `openssl` may fall
-// back to `mbedtls` when `openssl` cannot be built or fetched as a binary.
-// Never falls back when the user explicitly pinned `with_ssl`.
 fn conan_can_fallback_tls_to_mbedtls(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str]) -> bool:
     if conan_options_has_key(pinned, "with_ssl"): return false
     if recipe_option_value(recipe, recipe_env, "with_ssl") != "openssl": return false
@@ -1082,22 +948,15 @@ fn conan_option_can_be_disabled(recipe: &str, recipe_env: &RecipeEnv, pinned: &L
     if recipe_option_value(recipe, recipe_env, option) != "True": return false
     conan_list_contains(recipe_option_choices(recipe, option), "False")
 
-// `recipe_env` with one more option set.
 fn conan_recipe_env_with_option(recipe_env: &RecipeEnv, option: &str, value: &str) -> RecipeEnv:
     RecipeEnv { os: recipe_env.os.to_owned(), arch: recipe_env.arch.to_owned(), compiler: recipe_env.compiler.to_owned(), compiler_version: recipe_env.compiler_version.to_owned(), build_type: recipe_env.build_type.to_owned(), version: recipe_env.version.to_owned(), package_folder: recipe_env.package_folder.to_owned(), source_folder: recipe_env.source_folder.to_owned(), options: conan_options_set(recipe_env.options, option, value), options_known: recipe_env.options_known }
 
-// Whether every option the user pinned still has its pinned value under
-// `test_env`: a recipe's `configure` may remove one option when another is
-// turned off.
 fn conan_recipe_env_keeps_pins(recipe: &str, test_env: &RecipeEnv, pinned: &List[str]) -> bool:
     for pin in pinned:
         let eq = pin.find("=")
         if eq > 0 and recipe_option_value(recipe, test_env, pin.slice(0, eq)) != pin.slice(eq + 1, pin.len()): return false
     true
 
-// How many requirements disabling `option=False` removes (including `required`),
-// or -1 when disabling it does not cleanly remove `required`, adds a new
-// requirement, or alters/drops a user-pinned option.
 fn conan_option_drops_requirement_count(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], before: &List[str], option: &str, required: &str) -> i32:
     let test_env = conan_recipe_env_with_option(recipe_env, option, "False")
     if not conan_recipe_env_keeps_pins(recipe, test_env, pinned): return -1
@@ -1112,10 +971,6 @@ fn conan_option_drops_requirement_count(recipe: &str, recipe_env: &RecipeEnv, pi
     if removed <= 0: return -1
     removed
 
-// The unpinned boolean option that removes an unbuildable optional requirement
-// (e.g. `with_glib` for `glib`, `dbus` for `dbus`, `alsa` for `libalsa`,
-// `wayland` for `xkbcommon`), or "" when the requirement cannot be dropped
-// cleanly without violating a user pin.
 fn conan_drop_requirement_option(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> str:
     if required.len() == 0: return ""
     let before = recipe_requirements(recipe, recipe_env)
@@ -1150,26 +1005,14 @@ fn conan_drop_requirement_option(recipe: &str, recipe_env: &RecipeEnv, pinned: &
     if best_named.len() > 0: return best_named
     best_any
 
-// Whether a requirement that could not be installed can be disabled via an
-// unpinned boolean option on the recipe.
 fn conan_can_drop_requirement(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], required: &str) -> bool:
     conan_drop_requirement_option(recipe, recipe_env, pinned, required).len() > 0
 
-// ── System packages (`<name>/system`) ────────────────────────────────
-// A `<name>/system` requirement is the host's own library. `with get` does
-// not build it, so before a source build it asks the host whether each
-// component the recipe links is there, and when one is not it stops and
-// names the packages to install, from the system recipe's own list for the
-// host's package manager. `with get --install-system-packages` runs that
-// install itself.
 var g_conan_install_system_packages: bool = false
 
 fn conan_set_install_system_packages(enabled: bool):
     g_conan_install_system_packages = enabled
 
-// The components of the system package `pkg` that a recipe's `package_info`
-// links under `recipe_env` (`xorg::xscrnsaver` is `xscrnsaver`), in the
-// recipe's order. `pkg::pkg` is the whole package, not a component.
 fn conan_recipe_system_components(recipe: &str, recipe_env: &RecipeEnv, pkg: &str) -> List[str]:
     let out = []
     let info = recipe_package_info(recipe, recipe_env)
@@ -1186,9 +1029,6 @@ fn conan_recipe_system_components(recipe: &str, recipe_env: &RecipeEnv, pkg: &st
         out.push(component)
     out
 
-// The unpinned boolean option whose `False` removes `component` of the
-// system package `pkg` from what the recipe links, adds nothing, and removes
-// the fewest other components; "" when there is none.
 fn conan_drop_system_component_option(recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], pkg: &str, component: &str) -> str:
     let before = conan_recipe_system_components(recipe, recipe_env, pkg)
     if not before.contains(component): return ""
@@ -1219,8 +1059,6 @@ fn conan_drop_system_component_option(recipe: &str, recipe_env: &RecipeEnv, pinn
             best_removed = removed
     best
 
-// Where this host keeps `.pc` files: PKG_CONFIG_PATH, then the directories
-// a Linux distribution installs development packages' `.pc` files into.
 fn conan_host_pc_dirs() -> List[str]:
     let out = []
     let multiarch = if runtime_sysinfo_arch() == "aarch64": "aarch64-linux-gnu" else: "x86_64-linux-gnu"
@@ -1231,16 +1069,11 @@ fn conan_host_pc_dirs() -> List[str]:
         if dir.len() > 0 and runtime_is_dir(dir) != 0 and not out.contains(dir): out.push(dir)
     out
 
-// Whether one of `dirs` holds `component`'s `.pc` file: a system
-// component is named by its pkg-config module (Conan's xorg/system fills
-// each from `pkg-config <component>`).
 fn conan_system_component_present(dirs: &List[str], component: &str) -> bool:
     for dir in dirs:
         if runtime_file_exists(dir ++ "/" ++ component ++ ".pc") != 0: return true
     false
 
-// The `components` none of `dirs` holds. A host with none of these
-// directories has told us nothing, and nothing is called missing.
 fn conan_system_components_missing(dirs: &List[str], components: &List[str]) -> List[str]:
     let out = []
     var known = false
@@ -1251,15 +1084,11 @@ fn conan_system_components_missing(dirs: &List[str], components: &List[str]) -> 
         if not conan_system_component_present(dirs, component): out.push(component.to_owned())
     out
 
-// The host's package manager, by the tool Conan's recipes name it: the
-// first on PATH; "" when none is.
 fn conan_host_package_tool() -> str:
     for tool in ["apt-get", "dnf", "yum", "zypper", "pacman", "apk"]:
         if conan_find_program(tool).len() > 0: return tool.to_owned()
     ""
 
-// The query that answers whether `pkg` is installed, for the manager whose
-// tool is `tool`; the exit code answers, and for dpkg its Status line.
 fn conan_host_package_query_argv(tool: &str, pkg: &str) -> List[str]:
     if tool == "apt-get": return ["dpkg-query", "-W", "-f=${Status}", pkg.to_owned()]
     if tool == "pacman": return ["pacman", "-Q", pkg.to_owned()]
@@ -1276,8 +1105,6 @@ fn conan_host_package_installed(tool: &str, pkg: &str) -> bool:
     runtime_remove_tree(scratch)
     rc == 0 and (tool != "apt-get" or status.contains("install ok installed"))
 
-// The packages `installs` asks `tool` for that are not installed here. An
-// `install_substitutes` set is satisfied by either of its lists.
 fn conan_system_packages_wanted(installs: &List[RecipeSystemInstall], tool: &str) -> List[str]:
     let out = []
     for install in installs:
@@ -1294,8 +1121,6 @@ fn conan_system_packages_wanted(installs: &List[RecipeSystemInstall], tool: &str
             if not out.contains(pkg): out.push(pkg)
     out
 
-// The command that installs `packages` with `tool`, under `sudo` unless
-// `as_root`: no questions asked of the terminal, as a script runs it.
 fn conan_system_install_argv(tool: &str, packages: &List[str], as_root: bool) -> List[str]:
     let out = []
     if not as_root: out.push("sudo")
@@ -1312,21 +1137,14 @@ fn conan_system_install_argv(tool: &str, packages: &List[str], as_root: bool) ->
     for pkg in packages: out.push(pkg.to_owned())
     out
 
-// The command that refreshes `tool`'s package index before an install, empty
-// where the manager refreshes by itself. A container image usually ships
-// without the index (`rm -rf /var/lib/apt/lists/*`), and apt-get then knows
-// no package at all: "Package 'make' has no installation candidate"
-// (linux-aarch64 release container, 2026-12-10).
 fn conan_system_refresh_argv(tool: &str, as_root: bool) -> List[str]:
     if tool != "apt-get": return []
     if as_root: ["apt-get", "update"] else: ["sudo", "apt-get", "update"]
 
-// What a user is told to run: the refresh, when there is one, then the install.
 fn conan_system_install_text(tool: &str, install: &List[str], as_root: bool) -> str:
     let refresh = conan_system_refresh_argv(tool, as_root)
     if refresh.len() > 0: refresh.join(" ") ++ " && " ++ install.join(" ") else: install.join(" ")
 
-// Runs the refresh, when there is one, then the install: 0 when both succeed.
 fn conan_system_install_run(tool: &str, install: &List[str], as_root: bool) -> i32:
     let refresh = conan_system_refresh_argv(tool, as_root)
     if refresh.len() > 0:
@@ -1334,13 +1152,11 @@ fn conan_system_install_run(tool: &str, install: &List[str], as_root: bool) -> i
         if rc != 0: return rc
     conan_run_words(install)
 
-// Runs one command given as its words, with this process's own terminal.
 fn conan_run_words(words: &List[str]) -> i32:
     var argv = ""
     for word in words: argv = conan_argv_append(argv, word)
     runtime_exec_argv(argv)
 
-// Whether this process is root (`id -u` prints 0).
 fn conan_host_is_root() -> bool:
     let scratch = conan_scratch_dir()
     if scratch.len() == 0: return false
@@ -1349,11 +1165,6 @@ fn conan_host_is_root() -> bool:
     runtime_remove_tree(scratch)
     rc == 0 and uid == "0"
 
-// A build tool a source build runs on this host (`make`, `perl`) that is not
-// on PATH. Returns "" when `--install-system-packages` installed it, else the
-// problem: `why`, the tool, and the command that installs it. Every package
-// manager `conan_host_package_tool` knows names these tools' packages as the
-// tools themselves.
 fn conan_missing_host_tool_problem(name: &str, why: &str, tool: &str) -> str:
     let manager = conan_host_package_tool()
     let wanted = [tool.to_owned()]
@@ -1368,12 +1179,6 @@ fn conan_missing_host_tool_problem(name: &str, why: &str, tool: &str) -> str:
         message = message ++ "\n  install it: " ++ conan_system_install_text(manager, install, as_root) ++ "\n  or have with get run that: with get --install-system-packages c." ++ name
     message
 
-// What stops a source build of `name` on this host: a component of a system
-// package (`requires` names `<pkg>/system`) the recipe links and the host
-// has no development files for. "" when there is none, or when
-// `--install-system-packages` installed what was missing. The message names
-// the components, the command that installs them, and the option that
-// builds without each one.
 fn conan_system_components_problem(name: &str, version: &str, recipe: &str, recipe_env: &RecipeEnv, pinned: &List[str], requires: &List[str]) -> str:
     if conan_detect_os() != "Linux": return ""
     let dirs = conan_host_pc_dirs()
@@ -1405,16 +1210,12 @@ fn conan_system_components_problem(name: &str, version: &str, recipe: &str, reci
         return message
     ""
 
-// One component of a package, as the build links it: `requires` names a
-// sibling component, or `name/version:component` of another package.
 type ConanComponentLink { name: str, libs: List[str], lib_paths: List[str], link_args: List[str], defines: List[str], include_paths: List[str], requires: List[str] }
 
 type ConanPackageLink { problem: str, warnings: List[str], components: List[ConanComponentLink] }
 
-// The component that stands for a package without components.
 fn CONAN_WHOLE_COMPONENT: "*"
 
-// Whether `lib` is a library file in one of the package's directories.
 fn conan_package_has_lib(dep_dir: &str, libdirs: &List[str], lib: &str) -> bool:
     for d in libdirs:
         let base = dep_dir ++ "/" ++ d ++ "/"
@@ -1422,9 +1223,6 @@ fn conan_package_has_lib(dep_dir: &str, libdirs: &List[str], lib: &str) -> bool:
             if runtime_file_exists(base ++ candidate) != 0: return true
     false
 
-// A link flag as a recipe or a pkg-config file spells it, as the arguments
-// the build passes: a framework, linked or weakly linked. Empty when the
-// flag is something else.
 fn conan_framework_flag_args(flag: &str):
     let out: List[str] = []
     for prefix in ["-Wl,-weak_framework,", "-Wl,-framework,"]:
@@ -1433,8 +1231,6 @@ fn conan_framework_flag_args(flag: &str):
             out.push(flag.slice(prefix.len(), flag.len()).to_owned())
     out
 
-// `other::component` as `name/version:component`, by the versions this
-// package was resolved against; "" when it names no requirement of the package.
 fn conan_component_requirement(reference: &str, requirements: &List[str]) -> str:
     let sep = reference.find("::")
     if sep < 0: return reference.to_owned()
@@ -1466,12 +1262,10 @@ fn conan_component_link(dep_dir: &str, requirements: &List[str], c: &RecipeCompo
         let resolved = conan_component_requirement(r, requirements)
         if resolved.len() == 0: warnings.push("'" ++ r ++ "' names a package this one was not resolved against; it is not linked")
         else: out.requires.push(resolved)
-    // A package that states no requirement of its own links all of them.
     if whole and c.requires.len() == 0:
         for req in requirements: out.requires.push(conan_ref_name(req) ++ "/" ++ conan_ref_version(req))
     (out, warnings, "")
 
-// The link interface `package_info` describes for the package in `dep_dir`.
 fn conan_package_link(dep_dir: &str, requirements: &List[str], info: &RecipePackageInfo) -> ConanPackageLink:
     var out = ConanPackageLink { problem: "", warnings: [], components: [] }
     for n in info.notes: out.warnings.push("recipe " ++ n)
@@ -1490,7 +1284,6 @@ fn conan_package_link(dep_dir: &str, requirements: &List[str], info: &RecipePack
         out.components.push(link)
     out
 
-// A pkg-config file's `field:` value with its variables substituted.
 fn conan_pc_field(text: &str, field: &str):
     let names: List[str] = []
     let values: List[str] = []
@@ -1504,15 +1297,11 @@ fn conan_pc_field(text: &str, field: &str):
             names.push(line.slice(0, eq).trim().to_owned())
             values.push(line.slice(eq + 1, line.len()).trim().to_owned())
         else if colon > 0 and line.slice(0, colon) == field: found = line.slice(colon + 1, line.len()).trim().to_owned()
-    // Variables refer to earlier ones; a few rounds settle them.
     for _round in 0..8:
         if found.find("${") < 0: break
         for i in 0..names.len(): found = found.replace("${" ++ names[i] ++ "}", values[i])
     found
 
-// What the pkg-config files a build installed say a static consumer links:
-// every file's `Libs` and `Libs.private`. `-L` is the package's own
-// directory, which `lib_paths` already names.
 fn conan_pc_link(dep_dir: &str, requirements: &List[str], pc_texts: &List[str]):
     let out = ConanPackageLink { problem: "", warnings: [], components: [] }
     let link = ConanComponentLink { name: CONAN_WHOLE_COMPONENT(), libs: [], lib_paths: [], link_args: [], defines: [], include_paths: [], requires: [] }
@@ -1532,12 +1321,8 @@ fn conan_pc_link(dep_dir: &str, requirements: &List[str], pc_texts: &List[str]):
             else if token == "-framework": framework_next = true
             else if token.starts_with("-l") and token.len() > 2:
                 var lib = token.slice(2, token.len())
-                // GNU ld `-l:libfoo.a` is not accepted by ld64.lld (macOS) or
-                // lld-link (Windows); normalize to `foo` so every linker finds it.
                 if lib.starts_with(":lib") and lib.ends_with(".a") and lib.len() > 6:
                     lib = lib.slice(4, lib.len() - 2)
-                // CMake imported target names (`ZLIB::ZLIB`) occasionally leak into
-                // generated `.pc` `Libs.private`; their packages are already in `requires`.
                 if lib.contains("::"): continue
                 if not conan_list_contains(link.libs, lib): link.libs.push(lib.to_owned())
             else if token.starts_with("-L"): continue
@@ -1554,9 +1339,6 @@ fn conan_pc_link(dep_dir: &str, requirements: &List[str], pc_texts: &List[str]):
     out.components.push(link)
     out
 
-// System `.tbd` libraries listed in installed CMake `INTERFACE_LINK_LIBRARIES`
-// (e.g., Apple SDK `libhvf.tbd` linked by FreeType 2.15.0 on macOS) that the
-// package's pkg-config file omits.
 fn conan_cmake_tbd_libs(dep_dir: &str) -> List[str]:
     let out = []
     for file in conan_split_nonempty_lines(runtime_list_files(dep_dir)):
@@ -1573,7 +1355,6 @@ fn conan_cmake_tbd_libs(dep_dir: &str) -> List[str]:
                     if not conan_list_contains(out, lib): out.push(lib.to_owned())
     out
 
-// The pkg-config files the package in `dep_dir` holds.
 fn conan_package_pc_texts(dep_dir: &str):
     let out: List[str] = []
     let files = conan_split_nonempty_lines(runtime_list_files(dep_dir))
@@ -1587,12 +1368,9 @@ fn conan_fetch_recipe_text(name: &str, version: &str) -> str:
         return ""
     conan_http_get(conan_recipe_file_url(name, folder, "conanfile.py"))
 
-// The recipe a binary was built from: its recipe revision's own conanfile.py.
 fn conan_fetch_recipe_revision_text(name: &str, version: &str, recipe_rev: &str):
     conan_http_get(CONAN_CENTER_URL() ++ "/v2/conans/" ++ name ++ "/" ++ version ++ "/_/_/revisions/" ++ recipe_rev ++ "/files/conanfile.py")
 
-// A `<name>/system` recipe that stands for one library the host provides:
-// Conan Center has no binary and no source for it, only the name to link.
 fn conan_system_package_lib(name: &str) -> str:
     if name == "egl": return "EGL"
     if name == "libudev": return "udev"
@@ -1647,8 +1425,6 @@ fn conan_write_known_system_package(name: &str, version: &str, project_root: &st
     if name == "opengl" and conan_detect_os() == "Macos":
         defines = conan_sorted_insert_unique(defines, "GL_SILENCE_DEPRECATION=1")
     let known = conan_known_link_metadata(name, version, libs, link_args)
-    // Names only: which host file a name means is the link's to find
-    // (compiler.HostLibs), on the machine that links.
     let requires: List[str] = []
     conan_write_metadata(dep_dir, name, version, "system", "system", "system", include_paths, lib_paths, known.libs, defines, known.lib_paths, requires) == 0
 
@@ -1667,8 +1443,6 @@ fn conan_resolve_and_install_requirements(requirements: &List[str], project_root
         resolved.push(req_name ++ "/" ++ actual)
     resolved
 
-// Adds to `into` what `more` links that it does not: a library, or a
-// `-framework X` pair.
 fn conan_component_add_links(into0: ConanComponentLink, libs: &List[str], link_args: &List[str]):
     let into = into0
     for lib in libs:
@@ -1686,22 +1460,11 @@ fn conan_component_add_links(into0: ConanComponentLink, libs: &List[str], link_a
         i = i + 2
     into
 
-// A package built here has two statements of what a consumer links beyond
-// its own libraries: the pkg-config files its build installed, written by
-// its authors for this build, and the recipe's `package_info`, written by
-// its packager for every platform. Each leaves things out (raylib's
-// pkg-config file names no winmm on Windows; SDL's recipe names no cfgmgr32
-// outside MSVC), and a library a static archive needs and nobody names is a
-// link error in the user's program. Both are honored: the system libraries
-// and frameworks either names are linked. The package's own libraries and
-// its components are the recipe's when the build produced the libraries it
-// names, and the build's otherwise.
 fn conan_built_package_link(dep_dir: &str, requirements: &List[str], pc_texts: &List[str], info: &RecipePackageInfo) -> ConanPackageLink:
     let recipe_link = if info.ok: conan_package_link(dep_dir, requirements, info) else: ConanPackageLink { problem: info.problem, warnings: [], components: [] }
     if pc_texts.len() == 0: return recipe_link
     let pc_link = conan_pc_link(dep_dir, requirements, pc_texts)
     if recipe_link.problem.len() == 0:
-        // What the pkg-config files add, to every component that links a library.
         let extra_libs: List[str] = []
         for lib in pc_link.components[0].libs:
             if not conan_package_has_lib(dep_dir, pc_link.components[0].lib_paths, lib): extra_libs.push(lib)
@@ -1713,9 +1476,6 @@ fn conan_built_package_link(dep_dir: &str, requirements: &List[str], pc_texts: &
             if c.libs.len() > 0: merged = conan_component_add_links(merged, extra_libs, pc_link.components[0].link_args)
             out.components.push(merged)
         return out
-    // The build did not produce the libraries the recipe names: the build's
-    // own files say what it produced, and the recipe's system libraries and
-    // frameworks are added to them.
     let out = ConanPackageLink { problem: "", warnings: [], components: [] }
     for w in pc_link.warnings: out.warnings.push(w)
     var whole = ConanComponentLink { name: pc_link.components[0].name, libs: pc_link.components[0].libs.clone(), lib_paths: pc_link.components[0].lib_paths.clone(), link_args: pc_link.components[0].link_args.clone(), defines: pc_link.components[0].defines.clone(), include_paths: pc_link.components[0].include_paths.clone(), requires: pc_link.components[0].requires.clone() }
@@ -1735,10 +1495,6 @@ fn conan_built_package_link(dep_dir: &str, requirements: &List[str], pc_texts: &
     out.components.push(whole)
     out
 
-// Writes the metadata of the package in `dep_dir` from its link interface
-// (above). `built` says the package was built here, so the pkg-config files
-// its build installed speak beside its recipe; a Conan Center binary is read
-// through `recipe` alone, the conanfile.py of its recipe revision.
 fn conan_write_binary_metadata(name: &str, version: &str, recipe_rev: &str, package_id: &str, package_rev: &str, dep_dir: &str, requirements: &List[str], env: &RecipeEnv, recipe: &str, built: bool) -> i32:
     if recipe.len() == 0:
         runtime_eprint("error: could not read the recipe of " ++ name ++ "/" ++ version ++ ", which says what the package links")
@@ -1754,7 +1510,6 @@ fn conan_write_binary_metadata(name: &str, version: &str, recipe_rev: &str, pack
         runtime_eprint("error: " ++ name ++ "/" ++ version ++ " cannot be linked: " ++ link.problem)
         return 1
     for w in link.warnings: runtime_eprint("warning: " ++ name ++ "/" ++ version ++ ": " ++ w)
-    // The package as a whole: every component's, in the recipe's order.
     let include_paths: List[str] = []
     let lib_paths: List[str] = []
     let libs: List[str] = []
@@ -1771,7 +1526,6 @@ fn conan_write_binary_metadata(name: &str, version: &str, recipe_rev: &str, pack
             if not conan_list_contains(defines, d): defines.push(d)
         var i = 0
         while i + 1 < c.link_args.len():
-            // Flag and name travel together: `-framework X`.
             var seen = false
             var j = 0
             while j + 1 < link_args.len():
@@ -1785,12 +1539,6 @@ fn conan_write_binary_metadata(name: &str, version: &str, recipe_rev: &str, pack
     let recorded_options = conan_recorded_options(recipe, env, pinned)
     conan_write_metadata_components(dep_dir, name, version, recipe_rev, package_id, package_rev, include_paths, lib_paths, libs, defines, link_args, requirements, link.components, recorded_options)
 
-// On Windows every C package is built from source with the SDK's toolchain
-// (#1915; Eric, 2026-09-30: "with get builds packages from source in
-// windows"). Conan Center's Windows binaries are MSVC builds: they name
-// Visual Studio's CRT libraries and need its /GS runtime
-// (__security_cookie, __GSHandlerCheck), which neither Windows nor the SDK
-// ships.
 fn conan_builds_from_source_only(): conan_detect_os() == "Windows"
 
 fn conan_restore_locked_binary_package(name: &str, version: &str, recipe_rev: &str, package_id: &str, package_rev: &str, expected_sha256: &str, project_root: &str) -> bool:
@@ -1876,7 +1624,6 @@ fn conan_install_binary(name: &str, version: &str, recipe_rev: &str, project_roo
         let _remove = runtime_remove_tree(dep_dir)
         return ""
     runtime_eprint("  installed to .with/deps/c/" ++ name ++ "/" ++ version ++ "/")
-    // D121 step 5: the facade, from the package's source.
     conan_facade_of_binary(name, version, project_root, dep_dir, depth)
     with_str_clone_ref(version)
 
@@ -1904,21 +1651,11 @@ fn conan_recipe_folder(name: &str, version: &str) -> str:
             break
     ""
 
-// ── Building from source ─────────────────────────────────────────────
-// `with get --from-source`: skip Conan Center's binaries.
 var g_conan_from_source: bool = false
 
 fn conan_set_from_source(enabled: bool) -> Unit:
     g_conan_from_source = enabled
 
-// `WITH_GET_CMAKE_<PACKAGE>` (the name uppercased, `-` as `_`): CMake cache
-// variables for the package's source build, `NAME=VALUE` entries separated by
-// `;`, appended after the recipe's own so they win. A Conan Center binary
-// cannot honor a build variable, so a set variable means the package builds
-// from source. A host provision, like LIBGL_ALWAYS_SOFTWARE: the darwin
-// release lane renders raylib through its software rasterizer (rlsw) with
-// `WITH_GET_CMAKE_RAYLIB=PLATFORM=RGFW;OPENGL_VERSION=Software;USE_EXTERNAL_GLFW=OFF`
-// (#1375; the RGFW window backend has no GLFW to import).
 fn conan_package_cmake_env_name(name: &str):
     var out = "WITH_GET_CMAKE_"
     for i in 0..name.len():
@@ -1929,8 +1666,8 @@ fn conan_package_cmake_env_name(name: &str):
     out
 
 type ConanCMakeEnv {
-    defines: List[str],   // `-DNAME=VALUE`, in the order written
-    problem: str,        // "" or the entry that is not `NAME=VALUE`
+    defines: List[str],
+    problem: str,
 }
 
 fn conan_cmake_env_parse(text: &str) -> ConanCMakeEnv:
@@ -1946,22 +1683,6 @@ fn conan_cmake_env_parse(text: &str) -> ConanCMakeEnv:
 fn conan_package_cmake_env(name: &str):
     conan_cmake_env_parse(runtime_getenv(conan_package_cmake_env_name(name)))
 
-// No linkable binary on Conan Center: build the package from source.
-//
-// Nothing here knows any package. The recipe Conan Center publishes is read as
-// data (src/compiler/ConanRecipe.with): conandata.yml gives the tarball, its
-// digest and the patches; conanfile.py gives the requirements and the CMake
-// variables. The package's own CMake build does the rest, driven by `cmake`
-// and `ninja` with `with cc` as the C compiler and `with __ar` as the archiver.
-// It installs into the dependency directory, which is then scanned exactly as
-// an extracted Conan binary is. What the machine lacks is named, not guessed
-// around: the user installs it.
-
-// D212: `with get` builds a package from source by default. A build it
-// cannot make (a requirement that is not a CMake project, a missing
-// prerequisite) is then no error: the reason is kept, the package is taken
-// as a prebuilt binary, and one line says so. `--binary` asks for the binary
-// outright.
 var g_conan_binary: bool = false
 var g_conan_source_optional: bool = false
 var g_conan_source_declined: str = ""
@@ -1977,8 +1698,6 @@ fn conan_source_fail(dep_dir: &str, message: &str):
         let _remove = runtime_remove_tree(dep_dir)
     ""
 
-// §31.8.1: the settings the registry's facts file states for `name`
-// (`build|NAME[=value]|cite` or `both|…`), read once per package.
 var g_conan_build_defines: str = ""
 
 fn conan_package_settings(name: &str) -> List[str]:
@@ -1992,8 +1711,6 @@ fn conan_package_settings(name: &str) -> List[str]:
         Err(_) => {}
     []
 
-// A header's text with every `const` and all white space removed: what
-// two preprocessed copies must agree on for a `build define` to pass.
 fn conan_text_without_const(text: &str):
     let out = StringBuilder.new()
     var i = 0
@@ -2008,7 +1725,6 @@ fn conan_text_without_const(text: &str):
             while j < text.len() and ((text[j] >= 'a' and text[j] <= 'z') or (text[j] >= 'A' and text[j] <= 'Z') or (text[j] >= '0' and text[j] <= '9') or text[j] == '_'): j += 1
             if text.slice(i, j) != "const":
                 out.push_str(text.slice(i, j))
-                // Two words stay two words.
                 out.push_str(" ")
             i = j
             continue
@@ -2016,17 +1732,10 @@ fn conan_text_without_const(text: &str):
             out.push_char(c as u32)
             i += 1
         else:
-            // Preserve non-ASCII bytes deterministically without slicing mid-UTF-8.
             out.push_str(f"\\x{(c as i32) & 255:02x}")
             i += 1
     out.to_str()
 
-// §31.8.1: a `build define` reaches the library's build and not the
-// program's import, so it must not change what the installed headers
-// declare: a layout, a type or a symbol's name. Each installed header is
-// preprocessed with and without it and the two texts compared; a
-// difference in `const` alone passes (zlib's ZLIB_CONST). "" when it
-// passes, else the first header that differs.
 fn conan_build_define_changes(self_exe: &str, dep_dir: &str, setting: &str, work: &str) -> str:
     let include = dep_dir ++ "/include"
     for header in with_fs_list_files(include).split("\n"):
@@ -2040,25 +1749,15 @@ fn conan_build_define_changes(self_exe: &str, dep_dir: &str, setting: &str, work
             for word in ["cc", "-E", "-P", "-I", include]: argv = conan_argv_append(argv, word)
             if with_it: argv = conan_argv_append(argv, "-D" ++ setting)
             for word in [header, "-o", out]: argv = conan_argv_append(argv, word)
-            // A header that does not preprocess alone is judged through the
-            // header that includes it.
             texts.push(if conan_run_tool(argv, 120000) == 0: conan_text_without_const(runtime_read_file(out)) else: "")
         if texts[0] != texts[1]: return header.to_owned()
     ""
 
-// The names of those settings, `,`-joined.
 fn conan_setting_names(settings: &List[str]):
     var names = ""
     for setting in settings: names = names ++ (if names.len() > 0: "," else: "") ++ facts_setting_name(setting)
     names
 
-// The per-user cache of source builds (D212): the installed tree of one
-// package with the contract drawn from that build. The key is what the
-// result depends on: the package's version, source and recipe, the target,
-// this compiler (its toolchain and its proofs), the CMake settings the user
-// gave, and the registry's facts for the package and for the platform C
-// library. "" when this compiler has no identity to
-// key on (an unstamped development build), which builds every time.
 fn conan_source_cache_key(name: &str, version: &str, fetched: &ConanFetchedRecipe, self_id: &str, cmake_env_text: &str, recorded_options: &List[str], facts_sha: &str, facts_note: &str, platform_sha: &str) -> str:
     let key = "v1|" ++ name ++ "|" ++ version ++ "|" ++ fetched.source.sha256 ++ "|" ++ conan_sha256_text(fetched.recipe ++ "\n" ++ fetched.data ++ "\n" ++ fetched.recipe_cmake) ++ "|" ++ conan_detect_os() ++ "/" ++ conan_detect_arch() ++ "|" ++ self_id ++ "|" ++ cmake_env_text ++ "|" ++ recorded_options.join(",") ++ "|" ++ facts_sha ++ "|" ++ facts_note ++ "|" ++ platform_sha
     name ++ "-" ++ version ++ "-" ++ conan_sha256_text(key).slice(0, 16)
@@ -2074,10 +1773,6 @@ fn conan_source_cache_dir(name: &str, version: &str, fetched: &ConanFetchedRecip
     let _gone = runtime_remove_tree(scratch)
     root ++ "/" ++ conan_source_cache_key(name, version, fetched, compiler_self_id(), cmake_env_text, recorded_options, facts.sha256, facts.note, platform.sha256)
 
-// Every dependency listed in a cached build's `metadata.json` must exist in
-// `.with/deps/c/` (with its own `metadata.json`) and belong to the resolved
-// requirement closure for this build; never serve a cached build whose
-// `"requires"` references an uninstalled or mismatched package.
 fn conan_cached_requires_installed(cached_dir: &str, project_root: &str, resolved: &List[str]) -> bool:
     let meta = runtime_read_file(cached_dir ++ "/metadata.json")
     if meta.len() == 0: return false
@@ -2093,9 +1788,6 @@ fn conan_cached_requires_installed(cached_dir: &str, project_root: &str, resolve
         if not conan_list_contains(closure, req): return false
     true
 
-// Deterministic content digest of an installed build-cache tree, excluding
-// the `.complete` marker itself, so a corrupted or truncated cache entry is
-// caught before reuse (#624).
 fn conan_cache_tree_digest(dir: &str) -> str:
     let prefix = dir ++ "/"
     let rels = []
@@ -2122,18 +1814,15 @@ fn conan_cache_tree_digest(dir: &str) -> str:
         sb.push_str("\n")
     conan_sha256_text(sb.to_str())
 
-// This executable, for the `cc` / `ar` / `ranlib` launchers.
 fn conan_self_exe() -> str:
     let argv0 = with_arg_at(0)
     if argv0.contains("/") or argv0.contains("\\"): return conan_absolute(argv0)
     conan_find_program(argv0)
 
-// CMake wants absolute paths; a relative one is relative to where we were run.
 fn conan_absolute(path: &str) -> str:
     let cwd = runtime_cwd()
     if runtime_path_is_absolute(path) or cwd.len() == 0: path.to_owned() else: cwd ++ "/" ++ path
 
-// `name` on PATH, or "".
 fn conan_find_program(name: &str) -> str:
     let windows = runtime_sysinfo_os() == "Windows"
     for dir in runtime_getenv("PATH").split(if windows: ";" else: ":"):
@@ -2142,11 +1831,6 @@ fn conan_find_program(name: &str) -> str:
         if runtime_file_exists(candidate) != 0: return candidate
     ""
 
-// A build tool: WITH_<NAME> names it outright; otherwise it is this
-// compiler's own (#1915, D81): the SDK's cmake and ninja, which the compiler
-// carries and unpacks to its cache (compiler.EmbeddedSysroot), never the
-// machine's. A compiler that carries none — a host whose #1915 slice has not
-// landed — still looks on PATH.
 fn conan_build_tool(name: &str, env_name: &str) -> str:
     let named = runtime_getenv(env_name)
     if named.len() > 0: return named
@@ -2154,19 +1838,14 @@ fn conan_build_tool(name: &str, env_name: &str) -> str:
     if tools.len() > 0:
         let path = tools ++ "/bin/" ++ name ++ (if runtime_sysinfo_os() == "Windows": ".exe" else: "")
         return if runtime_file_exists(path) != 0: path else: ""
-    // Windows (#1915): the SDK's own cmake and ninja, never a host install.
     if conan_builds_from_source_only():
         let sdk_tool = link_stage_windows_sdk_dir() ++ "/bin/" ++ name ++ ".exe"
         return if runtime_file_exists(sdk_tool) != 0: sdk_tool else: ""
     conan_find_program(name)
 
-// `<dir>/<tool>`: a launcher that runs `<self> <tool> ...`. CMake wants one
-// program path for a compiler; `with cc` is two words.
 fn conan_write_launcher(dir: &str, tool: &str, self_exe: &str):
     conan_write_launcher_named(dir, tool, self_exe, tool)
 
-// `<dir>/<name>`: runs `<self> <command> ...`; the command may carry its own
-// leading arguments (`cc --driver-mode=g++`).
 fn conan_write_launcher_named(dir: &str, name: &str, self_exe: &str, command: &str) -> str:
     if runtime_sysinfo_os() == "Windows":
         let path = dir ++ "/" ++ name ++ ".cmd"
@@ -2177,9 +1856,6 @@ fn conan_write_launcher_named(dir: &str, name: &str, self_exe: &str, command: &s
     let _x = with_fs_chmod(path, 0o755)
     path
 
-// #1915: every archive is unpacked in-process (compiler.TarExtract): gzip,
-// xz and bzip2 tarballs and zips, told apart by their first bytes.
-// Returns "" on success, else the specific extraction problem.
 fn conan_extract_any(archive: &str, dest: &str) -> str:
     let problem = archive_extract(archive, dest)
     if problem.len() > 0:
@@ -2187,7 +1863,6 @@ fn conan_extract_any(archive: &str, dest: &str) -> str:
         return problem
     ""
 
-// An archive usually holds one top-level directory; the source is inside it.
 fn conan_source_root(raw_dir: &str) -> str:
     var top = ""
     for path in conan_split_nonempty_lines(runtime_list_files(raw_dir)):
@@ -2207,11 +1882,6 @@ fn conan_patch_read(path: &str): runtime_read_file(path)
 
 fn conan_patch_write(path: &str, text: &str): runtime_write_file(path, text)
 
-// What the recipe says about a build we cannot drive, for the error.
-// Cannot drive *yet*: `with get` is the user's action, and a user's action
-// may run the host's Perl, sh or make (D171). Only the compiler and its
-// build are bootstrapped. This refusal is a missing capability, never a
-// rule to extend, and never a reason to migrate or port a user's package.
 fn conan_recipe_build_system(recipe: &str) -> str:
     if recipe.contains("Configure") and recipe.contains("perl"): return "its own Configure script, which needs Perl"
     if recipe.contains("Autotools(") or recipe.contains("AutotoolsToolchain"): return "autotools (sh and make)"
@@ -2219,8 +1889,6 @@ fn conan_recipe_build_system(recipe: &str) -> str:
     if recipe.contains("MSBuild("): return "MSBuild"
     "a build system other than CMake"
 
-// The quoted names in `text`, joined as a path: what `os.path.join("build",
-// "cmake")` spells.
 fn conan_python_quoted_path(text: &str) -> str:
     var out = ""
     var rest = text.to_owned()
@@ -2233,11 +1901,6 @@ fn conan_python_quoted_path(text: &str) -> str:
         rest = after.slice(close + 1, after.len()).to_owned()
     out
 
-// The folder under the source that holds the CMakeLists the recipe
-// configures, from its `cmake.configure(build_script_folder=...)`: the
-// source folder joined with literal names, written there or in the
-// property it names (lz4: `self._cmakelists_folder`, `build/cmake`). ""
-// when the recipe names none.
 fn conan_recipe_cmake_subdir(recipe: &str) -> str:
     let at = recipe.find("build_script_folder=")
     if at < 0: return ""
@@ -2258,20 +1921,6 @@ fn conan_recipe_cmake_subdir(recipe: &str) -> str:
     if decorator >= 0 and decorator < body_end: body_end = decorator
     conan_python_quoted_path(body.slice(0, body_end))
 
-// ── CMake package configs for requirements (#1900) ─────────────────────
-// A source build finds a requirement with find_package(<file name>), and a
-// Conan Center binary package carries no config for it: Conan's CMakeDeps
-// generator writes one at install time. `with get` writes the same from what
-// it recorded for the package (metadata.json): `<file>Config.cmake`
-// declaring the recipe's CMake target over the package's libraries, include
-// directories, defines and link options — its requirements' folded in, as
-// CMakeDeps' target links theirs — and `<file>ConfigVersion.cmake` answering
-// find_package's version request (SameMajorVersion, CMakeDeps' default). The
-// names are the requirement recipe's own `cmake_file_name` and
-// `cmake_target_name`, else CMakeDeps' defaults (the package name;
-// `<name>::<name>`). A requirement built from source installed its own
-// config, and gets none from here.
-
 type ConanCMakeLinkSet {
     visited: List[str],
     includes: List[str],
@@ -2281,8 +1930,6 @@ type ConanCMakeLinkSet {
     problem: str,
 }
 
-// The file a package's library `name` is, under its recorded library
-// directories; "" when none is there (the link then names it, -l<name>).
 fn conan_cmake_library_file(lib_dirs: &List[str], name: &str) -> str:
     for dir in lib_dirs:
         for file in ["lib" ++ name ++ ".a", name ++ ".lib", "lib" ++ name ++ ".lib", "lib" ++ name ++ ".dylib", "lib" ++ name ++ ".so"]:
@@ -2320,8 +1967,6 @@ fn conan_cmake_collect(project_root: &str, reference: &str, set: ConanCMakeLinkS
             for dir in lib_dirs: out.options = conan_cmake_push_unique(move out.options, "-L" ++ dir)
             out.libraries = conan_cmake_push_unique(move out.libraries, lib)
     for framework_path in project_config_json_str_array(meta, "framework_paths"): out.options = conan_cmake_push_unique(move out.options, "-F" ++ dep_dir ++ "/" ++ framework_path)
-    // `-framework X` (and the other two-token Apple flags) stays one option:
-    // CMake de-duplicates and reorders bare options, which tears the pair.
     let link_args = project_config_json_str_array(meta, "link_args")
     var i = 0
     while i < link_args.len():
@@ -2336,8 +1981,6 @@ fn conan_cmake_collect(project_root: &str, reference: &str, set: ConanCMakeLinkS
         out = conan_cmake_collect(project_root, required, out, depth + 1)
     out
 
-// One element of a CMake list inside a quoted argument; "" when it cannot be
-// one (a `;` would split it).
 fn conan_cmake_element(text: &str) -> str:
     if text.contains(";"): return ""
     text.replace("\\", "/").replace("\"", "\\\"").replace("$", "\\$")
@@ -2403,11 +2046,6 @@ fn conan_write_cmake_package_config(project_root: &str, reference: &str, cmake_d
     if runtime_mkdir_p(dir) != 0: return ConanCMakeConfig { define: "", problem: "could not create " ++ dir }
     let target = conan_cmake_element(target_name)
     var config = "# Written by `with get` from " ++ reference ++ "'s package metadata: what Conan's CMakeDeps writes at install time (#1900).\n"
-    // Some upstream packages' installed *Config.cmake call find_dependency()
-    // without including CMakeFindDependencyMacro first (e.g. libspng/0.7.4's
-    // SPNGConfig.cmake, #3758/#3759). Include the standard guard-protected
-    // macro module before including the package's own config, matching
-    // Conan's CMakeDeps generator.
     if own.len() > 0: config = config ++ "include(CMakeFindDependencyMacro)\ninclude(\"" ++ conan_cmake_element(own.replace("\\", "/")) ++ "\")\n"
     else: config = config ++ "if(EXISTS \"${CMAKE_ROOT}/Modules/Find" ++ conan_cmake_element(file_name) ++ ".cmake\")\n  include(\"${CMAKE_ROOT}/Modules/Find" ++ conan_cmake_element(file_name) ++ ".cmake\")\n  return()\nendif()\n"
     config = config ++ "if(NOT TARGET " ++ target ++ ")\n"
@@ -2424,7 +2062,6 @@ fn conan_write_cmake_package_config(project_root: &str, reference: &str, cmake_d
     config = config ++ "set(" ++ file_name ++ "_LIBRARIES " ++ target ++ ")\n"
     if runtime_write_file(dir ++ "/" ++ file_name ++ "Config.cmake", config) != 0:
         return ConanCMakeConfig { define: "", problem: "could not write " ++ dir ++ "/" ++ file_name ++ "Config.cmake" }
-    // A version that is not a number ("system") answers no version request.
     if version.len() > 0 and version[0] >= '0' and version[0] <= '9':
         var major = version.to_owned()
         let dot = version.find(".")
@@ -2440,9 +2077,6 @@ fn conan_write_cmake_package_config(project_root: &str, reference: &str, cmake_d
 
 type ConanCMakeConfig { define: str, problem: str }
 
-// What a source build needs on this host: CMake, Ninja, `with cc` and this
-// executable (the C compiler the launchers name). `problem` says what is
-// missing, for the user, before anything is downloaded.
 type ConanSourceTools { cmake: str, ninja: str, self_exe: str, problem: str }
 
 fn conan_tools_problem(problem: &str) -> ConanSourceTools: ConanSourceTools { cmake: "", ninja: "", self_exe: "", problem: problem.to_owned() }
@@ -2464,15 +2098,8 @@ fn conan_source_tools(name: &str) -> ConanSourceTools:
     if self_exe.len() == 0: return conan_tools_problem("could not locate this `with` executable to use as the C compiler")
     ConanSourceTools { cmake, ninja, self_exe, problem: "" }
 
-// The recipe of a package on Conan Center: conandata.yml, conanfile.py, the
-// source archive they name and the CMakeLists.txt the recipe exports, when
-// it does (asking for one that is not there is a 404 printed at the user).
 type ConanFetchedRecipe { folder: str, data: str, recipe: str, recipe_cmake: str, source: ConanSource, problem: str }
 
-// #3171: which of the recipe's files could not be read, with its URL: the
-// index's config.yml names no folder for the version (libsodium's
-// cci.20220430, abseil's 20250814.0 in the #3116 survey), or conandata.yml
-// or conanfile.py did not fetch. One message hid all three.
 fn conan_recipe_problem(name: &str, version: &str, folder: &str, have_data: bool, have_recipe: bool) -> str:
     let what = "could not read the Conan Center recipe of " ++ name ++ "/" ++ version ++ ": "
     if folder.len() == 0: return what ++ "its config.yml names no folder for that version (" ++ conan_recipe_config_url(name) ++ ")"
@@ -2496,13 +2123,8 @@ fn conan_fetch_recipe(name: &str, version: &str) -> ConanFetchedRecipe:
     let recipe_cmake = if exports_cmake: conan_http_get(conan_recipe_file_url(name, folder, "CMakeLists.txt")) else: ""
     ConanFetchedRecipe { folder, data, recipe, recipe_cmake, source, problem: "" }
 
-// The package's source, under `work`: downloaded from the recipe's mirrors,
-// unpacked into `work/src` and patched as the recipe says.
 type ConanSourceTree { source_dir: str, problem: str }
 
-// Upstream protobuf 29.x assumed Clang + !__APPLE__ + !_MSC_VER meant ELF
-// and enabled __start_pb_defaults / __stop_pb_defaults on windows-gnu COFF
-// too (fixed upstream in protobuf v30+ by adding !defined(_WIN32)).
 fn conan_patch_protobuf_windows_gnu_port_def(text: &str) -> str:
     let lf = "#if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \\\n    !defined(_MSC_VER)\n#define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED"
     if text.contains(lf):
@@ -2541,8 +2163,6 @@ fn conan_fetch_source_tree(name: &str, version: &str, fetched: &ConanFetchedReci
 
 type ConanReqResult { ok: bool, resolved: List[str], failed_pkg: str, problem: str }
 
-// The packages the recipe requires, each installed (a version range asks
-// for the newest release Conan Center has in it), as `name/version`.
 fn conan_install_recipe_requirements(name: &str, version: &str, recipe: &str, recipe_env: &RecipeEnv, project_root: &str, depth: i32, suppress_fallback_errors: bool) -> ConanReqResult:
     let requires = recipe_requirements(recipe, recipe_env)
     if not requires.ok: return ConanReqResult { ok: false, resolved: [], failed_pkg: "", problem: name ++ "/" ++ version ++ ": " ++ requires.problem }
@@ -2565,10 +2185,6 @@ fn conan_install_recipe_requirements(name: &str, version: &str, recipe: &str, re
         resolved.push(required ++ "/" ++ installed)
     ConanReqResult { ok: true, resolved, failed_pkg: "", problem: "" }
 
-// `resolved` and everything those packages require, each once: a package
-// built from source installs a CMake config that asks for its own
-// requirements (protobuf's names abseil's targets), so a build that finds
-// the package must be able to find them too.
 fn conan_requirement_closure(project_root: &str, resolved: &List[str]) -> List[str]:
     let out = []
     for reference in resolved: out.push(reference.to_owned())
@@ -2580,19 +2196,13 @@ fn conan_requirement_closure(project_root: &str, resolved: &List[str]) -> List[s
         at += 1
     out
 
-// Configures the package's CMake build into `work/b` with this toolchain as
-// the compiler and every requirement's package config in reach, exporting
-// the compile commands (the facade engine reads them, D121 step 5).
-// Returns the problem, "" when configured.
 fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir: &str, work: &str, source_dir: &str, resolved: &List[str], recipe: &str, recipe_cmake: &str, recipe_env: RecipeEnv, cmake_env: &ConanCMakeEnv, cmake_env_name: &str, tools: &ConanSourceTools) -> str:
     let tools_dir = work ++ "/tools"
-    // The project's own CMakeLists, or the one the recipe ships for it.
     var cmake_dir = source_dir.to_owned()
     if recipe_cmake.len() > 0:
         cmake_dir = work ++ "/recipe"
         if runtime_write_file(cmake_dir ++ "/CMakeLists.txt", recipe_cmake) != 0: return "could not write the recipe's CMakeLists.txt"
     else if runtime_file_exists(source_dir ++ "/CMakeLists.txt") == 0:
-        // The recipe may configure a CMakeLists below the source's root.
         let subdir = conan_recipe_cmake_subdir(recipe)
         if subdir.len() > 0 and runtime_file_exists(source_dir ++ "/" ++ subdir ++ "/CMakeLists.txt") != 0:
             cmake_dir = source_dir ++ "/" ++ subdir
@@ -2618,55 +2228,32 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
     configure = conan_argv_append(configure, "Ninja")
     configure = conan_argv_append(configure, "-DCMAKE_MAKE_PROGRAM=" ++ tools.ninja)
     configure = conan_argv_append(configure, "-DCMAKE_C_COMPILER=" ++ conan_write_launcher(tools_dir, "cc", tools.self_exe))
-    // #1915: a project that declares C++ (raylib's `project(raylib C CXX)`)
-    // gets clang's C++ driver too, never the host's c++.
     configure = conan_argv_append(configure, "-DCMAKE_CXX_COMPILER=" ++ conan_write_launcher_named(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     configure = conan_argv_append(configure, "-DCMAKE_AR=" ++ conan_write_launcher(tools_dir, "__ar", tools.self_exe))
-    // Windows resources (#1915): the SDK's llvm-windres, which the compiler
-    // carries, preprocessing with this compiler (`with cc -E`), so an .rc
-    // file finds <winuser.h> where a C file does. Without it CMake names a
-    // `windres` that no plain Windows has (freetype's ftver.rc).
     let windres = if conan_builds_from_source_only(): conan_build_tool("llvm-windres", "WITH_WINDRES") else: ""
     if windres.len() > 0:
         configure = conan_argv_append(configure, "-DCMAKE_RC_COMPILER=" ++ windres.replace("\\", "/"))
         configure = conan_argv_append(configure, "-DCMAKE_RC_FLAGS=--preprocessor=" ++ conan_write_launcher(tools_dir, "cc", tools.self_exe).replace("\\", "/") ++ " --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED")
     configure = conan_argv_append(configure, "-DCMAKE_RANLIB=" ++ conan_write_launcher(tools_dir, "__ranlib", tools.self_exe))
-    // pkg-config is this compiler's too (compiler.PkgConfig): a machine
-    // with no development packages has none, and a project that finds a
-    // requirement through it (libgit2, libssh2) then misses the headers
-    // the requirement installed.
     configure = conan_argv_append(configure, "-DPKG_CONFIG_EXECUTABLE=" ++ conan_write_launcher(tools_dir, "__pkg-config", tools.self_exe))
     configure = conan_argv_append(configure, "-DCMAKE_BUILD_TYPE=Release")
     configure = conan_argv_append(configure, "-DBUILD_SHARED_LIBS=OFF")
     configure = conan_argv_append(configure, "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
-    // §31.8.1: the defines the package's facts file states for its build.
     if g_conan_build_defines.len() > 0:
         configure = conan_argv_append(configure, "-DCMAKE_C_FLAGS=" ++ g_conan_build_defines)
         configure = conan_argv_append(configure, "-DCMAKE_CXX_FLAGS=" ++ g_conan_build_defines)
     configure = conan_argv_append(configure, "-DCMAKE_INSTALL_PREFIX=" ++ dep_dir)
     configure = conan_argv_append(configure, "-DCMAKE_INSTALL_LIBDIR=lib")
     configure = conan_argv_append(configure, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
-    // Windows (#1915): CMake's Windows-Clang module links every program with
-    // Visual Studio's default library set; gdi32, winspool and comdlg32 are
-    // not in the SDK (a package that uses them names them itself). Its
-    // try_compile checks link programs too.
     if conan_builds_from_source_only():
         let standard_libraries = "-lkernel32 -luser32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32"
         configure = conan_argv_append(configure, "-DCMAKE_C_STANDARD_LIBRARIES=" ++ standard_libraries)
         configure = conan_argv_append(configure, "-DCMAKE_CXX_STANDARD_LIBRARIES=" ++ standard_libraries)
         configure = conan_argv_append(configure, "-DCMAKE_TRY_COMPILE_PLATFORM_VARIABLES=CMAKE_C_STANDARD_LIBRARIES;CMAKE_CXX_STANDARD_LIBRARIES")
     if prefix_path.len() > 0: configure = conan_argv_append(configure, "-DCMAKE_PREFIX_PATH=" ++ prefix_path)
-    // A source build finds its requirements and nothing a host package
-    // manager installed: what it links must be what the lock names.
     configure = conan_argv_append(configure, "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local;/opt/local;/sw;/home/linuxbrew/.linuxbrew")
     configure = conan_argv_append(configure, "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF")
     configure = conan_argv_append(configure, "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF")
-    // #1900 / #3115: prefer generated CMakeDeps package configs over project-
-    // local Find*.cmake modules (Conan's CMakeToolchain sets this too). On
-    // case-insensitive Windows, libgit2's patched find_package(http_parser)
-    // otherwise matched its own cmake/FindHTTP_Parser.cmake instead of
-    // http_parserConfig.cmake; packages without their own config still
-    // delegate to CMake's built-in Modules/Find<Name>.cmake (OpenSSL, ZLIB).
     configure = conan_argv_append(configure, "-DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON")
     for reference in resolved:
         let written = conan_write_cmake_package_config(project_root, reference, work ++ "/cmake-deps")
@@ -2678,9 +2265,6 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
         runtime_eprint("  " ++ cmake_env_name ++ ": " ++ define)
         configure = conan_argv_append(configure, define)
     runtime_eprint("  configuring...")
-    // pkg-config answers from the requirements' own directories only: left
-    // to its default path it reports a host package manager's libraries,
-    // and the build links them.
     var pkg_dirs = ""
     let pc_sep = if runtime_sysinfo_os() == "Windows": ";" else: ":"
     for reference in resolved:
@@ -2698,20 +2282,6 @@ fn conan_configure_source(name: &str, version: &str, project_root: &str, dep_dir
         return "CMake could not configure " ++ name ++ "/" ++ version ++ " (its output is above)"
     ""
 
-// ── The facade (D121 step 5, §16.2b.15) ──────────────────────────────
-//
-// `with get` writes `.with/deps/c/<name>/<version>/contract.with` and the
-// report beside it from the package's evidence: the C units its own build
-// compiles (proofs), the annotations and introspection files it ships, and
-// the registry's facts file for it (registry/c/<name>/facts.with in the
-// toolchain's repository, D136), fetched at one commit of that repository
-// and pinned in the lock. The engine is the migrator's
-// (CiMigrate.with migrate_c_facade_for_package).
-
-// The corpus a CMake build compiles, from its compile_commands.json: every
-// C unit, with the union of the include directories and defines the build
-// gives them (its generated headers among them). CMake's Ninja generator
-// writes one key per line and a "command" string; that is what is read.
 type ConanCorpus { units: List[str], outputs: List[str], include_paths: List[str], defines: List[str] }
 
 fn conan_json_unescape(text: &str):
@@ -2729,7 +2299,6 @@ fn conan_json_unescape(text: &str):
         i = i + 1
     if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
-// The JSON string value of `  "key": "…"` on one line, "" for another line.
 fn conan_json_line_string(line: &str, key: &str) -> str:
     let head = "\"" ++ key ++ "\": \""
     let at = conan_find_text(line.trim(), head)
@@ -2743,9 +2312,6 @@ fn conan_json_line_string(line: &str, key: &str) -> str:
     if end > rest.len(): end = rest.len()
     conan_json_unescape(rest.slice(0, end))
 
-// A shell command line as argv: words split at blanks, double or single
-// quotes grouping, a backslash escaping the next character outside single
-// quotes (CMake writes `-DSQLITE_API=__attribute__\(\(visibility\(\"default\"\)\)\)`).
 fn conan_shell_words(command: &str):
     let words: List[str] = []
     var word = []
@@ -2835,15 +2401,6 @@ fn conan_compile_commands_corpus(path: &str) -> ConanCorpus:
             output = ""
     ConanCorpus { units, outputs, include_paths, defines }
 
-// The units of a corpus that feed the libraries the package installs, read
-// from the build's own graph: the `build <artifact>: <rule> <objects…>`
-// statement CMake's Ninja generator writes for each library, followed
-// through the static libraries it links. A package's build also compiles
-// its tools and its tests (libcurl: the `curl` command and five test
-// programs, six of whose units the build generates), and those are not the
-// library the facade describes: an unread unit among them voided proofs
-// about library functions. When the graph does not answer, `units` is
-// empty and `note` says why every unit is read instead.
 type ConanLibraryUnits { units: List[str], note: str }
 
 fn conan_ninja_statement_inputs(statement: &str) -> List[str]:
@@ -2863,10 +2420,6 @@ fn conan_ninja_statement_inputs(statement: &str) -> List[str]:
 fn conan_library_units(build_dir: &str, libs: &List[str], corpus: &ConanCorpus) -> ConanLibraryUnits:
     let graph = runtime_read_file(build_dir ++ "/build.ninja")
     if graph.len() == 0 or libs.len() == 0: return ConanLibraryUnits { units: [], note: "the build has no build.ninja naming the units of its libraries, so every unit it compiles was read" }
-    // Each library's statement, by the artifact it builds. CMake on Windows
-    // writes build.ninja with CRLF endings, and Ninja wraps long build lines
-    // with a trailing `$`; strip `\r` and unfold continuations so the last
-    // object on a line is never detached from the library.
     let statements: HashMap[str, str] = [:]
     var pending_line = ""
     for raw_line in graph.split("\n"):
@@ -2905,8 +2458,6 @@ fn conan_library_units(build_dir: &str, libs: &List[str], corpus: &ConanCorpus) 
     var k = 0
     for unit in corpus.units:
         if corpus.outputs[k].len() == 0: return ConanLibraryUnits { units: [], note: "the build's compile commands name no object for a unit, so every unit it compiles was read" }
-        // The graph names an object relative to the build directory; the
-        // compile commands may name it by its absolute path.
         var object = corpus.outputs[k].replace("\\", "/")
         var fed = objects.contains(object)
         while not fed and object.contains("/"):
@@ -2917,17 +2468,8 @@ fn conan_library_units(build_dir: &str, libs: &List[str], corpus: &ConanCorpus) 
     if units.len() == 0: return ConanLibraryUnits { units: [], note: "no unit the build compiles feeds its libraries by the build's graph, so every unit it compiles was read" }
     ConanLibraryUnits { units, note: "" }
 
-// The registry's facts file for a package (D136), at one commit of the
-// toolchain's repository: the commit a lock restore pinned, else the tip of
-// `main` resolved once per run. `WITH_REGISTRY=<base URL>` (https:// or
-// file://, a tree holding registry/c/<name>/facts.with: a mirror, or a test's
-// fixture) replaces the repository and pins no commit. `path` is "" when
-// the registry has no file for the package; `note` says when it could not
-// be asked at all.
 type ConanRegistryFacts { path: str, commit: str, sha256: str, note: str }
 
-// The registry's name for the platform C library's facts file: what ISO C,
-// POSIX and the Windows C runtime specify of their own functions.
 fn CONAN_PLATFORM_FACTS(): "libc"
 
 fn conan_registry_none(commit: &str, note: &str) -> ConanRegistryFacts: ConanRegistryFacts { path: "", commit: commit.to_owned(), sha256: "", note: note.to_owned() }
@@ -2935,23 +2477,14 @@ fn conan_registry_none(commit: &str, note: &str) -> ConanRegistryFacts: ConanReg
 var g_conan_registry_commit: str = ""
 var g_conan_registry_asked: bool = false
 
-// #3241: the registry's facts for a package this run installed could not be
-// read (`<package>: <file>:<line>: <reason>`). The facts are the tier that
-// states what no proof reaches; without them the facade is not the
-// package's, so `with get` fails instead of adding it.
 var g_conan_facts_refused: str = ""
 
 fn conan_facts_refused(): with_str_clone_ref(g_conan_facts_refused)
 
-// §31.9 rule 5, §31.7: a registry line a proof contradicts is an error naming
-// both; a facts file may not override. The lines of the last fetch, or "".
 var g_conan_facts_contradicted: str = ""
 
 fn conan_facts_contradicted(): with_str_clone_ref(g_conan_facts_contradicted)
 
-// Called after a package built from source is drafted: its proofs are of the
-// build linked. The contract drawn over a contradicted line is removed, so
-// nothing is applied on the registry's word against the source.
 fn conan_refuse_contradicted_registry(name: &str, dep_dir: &str):
     var found = ""
     for line in runtime_read_file(dep_dir ++ "/contract-report.txt").split("\n"):
@@ -2982,28 +2515,15 @@ fn conan_registry_commit() -> str:
     if body.len() > 0: g_conan_registry_commit = json_extract_string(body, "sha")
     with_str_clone_ref(g_conan_registry_commit)
 
-// The compiler's own version (`v0.16.0`), which is its release's tag in the
-// registry's repository; "" until the driver says.
 var g_conan_compiler_version: str = ""
 
 fn conan_set_compiler_version(version: &str): g_conan_compiler_version = version.to_owned()
 
-// The registry as this compiler's release published it: the commit its
-// version tags, "" when no such tag exists (a development build) or the
-// repository cannot be asked.
 fn conan_registry_release_commit() -> str:
     if g_conan_compiler_version.len() == 0: return ""
     let body = conan_https_get_text_timeout("https://api.github.com/repos/" ++ CONAN_REGISTRY_REPOSITORY() ++ "/commits/" ++ g_conan_compiler_version, 20000)
     if body.len() > 0: json_extract_string(body, "sha") else: ""
 
-// The registry's main may state a fact in words a released compiler does not
-// read yet. That compiler's own release holds the newest facts it provably
-// reads (its battery ran over them), so a facts file it refuses is read
-// there instead, with a note. `refusal` is the reader's message.
-// `WITH_REGISTRY_RELEASE=<base URL>` names that tree (a mirror's, or a
-// test's fixture), as `WITH_REGISTRY` names main's. A mirror without one,
-// and a build no release tags, have no such fallback: the caller fails by
-// name (#3241).
 fn conan_registry_facts_of_release(name: &str, dep_dir: &str, refusal: &str) -> Option[ConanRegistryFacts]:
     var base = runtime_getenv("WITH_REGISTRY_RELEASE")
     var commit = ""
@@ -3073,14 +2593,6 @@ fn conan_facade_umbrella_ident(name: &str) -> str:
         out.push(if ok: b else: '_' as u8)
     if out.len() == 0: "" else: with_str_from_bytes(out.as_ptr(), out.len())
 
-// Drops any `use c_import("<rel>", ...)` line from a generated `contract.with`
-// whose header is already transitively included (verified by libclang under
-// `import_dirs` and `import_defines`) by another kept `use c_import` line in
-// the same file. When multiple independent headers remain with identical link
-// clauses, consolidates them into one generated umbrella header inside
-// `import_dirs[0]` (verified cleanly with libclang) so multi-header SDKs like
-// OpenSSL parse and translate their shared headers once instead of dozens of
-// times on every compile.
 fn conan_prune_redundant_contract_imports(name: &str, contract_path: &str, import_dirs: &List[str], import_defines: &List[str]):
     if runtime_file_exists(contract_path) == 0: return
     let raw = runtime_read_file(contract_path)
@@ -3134,8 +2646,6 @@ fn conan_prune_redundant_contract_imports(name: &str, contract_path: &str, impor
         else if suffixes[j] != common_suffix: same_suffix = false
         kept_rels.push(rel.to_owned())
         kept_line_idx.push(import_line_idx[j])
-    // If multiple independent headers remain with the same c_import options,
-    // consolidate them into one verified umbrella header inside import_dirs[0].
     var umbrella_line = ""
     if kept_rels.len() > 1 and same_suffix and import_dirs.len() > 0 and runtime_is_dir(import_dirs[0]) != 0:
         let umbrella_rel = "__with_facade_" ++ conan_facade_umbrella_ident(name) ++ ".h"
@@ -3172,11 +2682,6 @@ fn conan_prune_redundant_contract_imports(name: &str, contract_path: &str, impor
         else: out.push_str(line)
     let _rewritten = runtime_write_file(contract_path, out.to_str())
 
-// Writes the package's facade and report from the build in `build_dir`
-// (configured, its compile_commands.json present) over `source_dir`, and
-// `contract.json` with the registry pin the lock records. The installed
-// package's metadata says which headers a project imports and what it
-// links. Said on stderr: the report's summary, or why there is no facade.
 fn conan_write_facade(name: &str, version: &str, dep_dir: &str, source_dir: &str, build_dir: &str):
     let commands = build_dir ++ "/compile_commands.json"
     if runtime_file_exists(commands) == 0:
@@ -3200,8 +2705,6 @@ fn conan_write_facade(name: &str, version: &str, dep_dir: &str, source_dir: &str
                         g_conan_facts_refused = g_conan_facts_refused ++ (if g_conan_facts_refused.len() > 0: "; " else: "") ++ name ++ ": " ++ message
                         return
     if registry.note.len() > 0: runtime_eprint("  note: " ++ registry.note)
-    // §16.2b.8: the platform C library's facts, consulted for a callee
-    // outside the package and pinned beside the package's own.
     let platform_dir = dep_dir ++ "/platform"
     var platform = conan_registry_none("", "")
     if runtime_mkdir_p(platform_dir) == 0: platform = conan_registry_facts(CONAN_PLATFORM_FACTS(), platform_dir)
@@ -3214,8 +2717,6 @@ fn conan_write_facade(name: &str, version: &str, dep_dir: &str, source_dir: &str
         conan_write_header_only_binary_contract(name, version, dep_dir)
         return
     let summary = migrate_c_facade_for_package(library.units, corpus.include_paths, corpus.defines, source_dir, name, version, registry.path, import_dirs, import_defines, link_lib, dep_dir ++ "/contract.with", report_path)
-    // C++ libraries that compile one internal .c helper (e.g. zeromq's sha1.c)
-    // yield 0 public functions from C units; fall back to the installed C headers + registry facts.
     if summary.contains(": 0 functions,") and ci_get_migrate_facade_without_bodies() == 0:
         conan_write_header_only_binary_contract(name, version, dep_dir)
         return
@@ -3229,20 +2730,10 @@ fn conan_write_facade(name: &str, version: &str, dep_dir: &str, source_dir: &str
     let q = "\x22"
     let pin = "{\n  " ++ q ++ "registry_commit" ++ q ++ ": " ++ q ++ conan_json_escape(registry.commit) ++ q ++ ",\n  " ++ q ++ "facts_sha256" ++ q ++ ": " ++ q ++ registry.sha256 ++ q ++ ",\n  " ++ q ++ "platform_facts_sha256" ++ q ++ ": " ++ q ++ platform.sha256 ++ q ++ "\n}\n"
     let _pin = runtime_write_file(dep_dir ++ "/contract.json", pin)
-    // #3117: the coverage line says where the raw ones are explained.
     let explain = if summary.contains(", 0 raw"): "" else: "; `with contract report c." ++ name ++ "` says why each raw one is raw"
     runtime_eprint("  " ++ summary ++ explain ++ " (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-report.txt)")
 
-// A proof about compiled foreign code holds only for the build it analyzed
-// (§31.6.3). For a package linked as a prebuilt binary the drafter read a
-// separately configured source tree, and nothing establishes that the two
-// are the same build: what it drew is evidence. It is kept as a report,
-// `contract-evidence.txt`, with what was analyzed, and grants nothing: the
-// draft it made is removed, and the contract is drafted again with no proof
-// from the source (conan_facade_of_binary).
 fn conan_keep_evidence(name: &str, version: &str, dep_dir: &str) -> str:
-    // Which headers the installed package is imported through is a fact of
-    // its headers, not of the units: the second draft keeps these lines.
     var imports = ""
     for line in runtime_read_file(dep_dir ++ "/contract.with").split("\n"):
         if line.starts_with("use c_import("): imports = imports ++ line ++ "\n"
@@ -3262,10 +2753,6 @@ fn conan_keep_evidence(name: &str, version: &str, dep_dir: &str) -> str:
     runtime_eprint("  note: " ++ name ++ " is linked as a prebuilt binary: the line above is evidence from separately configured source (.with/deps/c/" ++ name ++ "/" ++ version ++ "/contract-evidence.txt); it grants nothing, and the contract is drawn without it")
     imports
 
-// The facade of a package installed as a Conan Center binary: its source
-// is fetched and configured (never built) under `dep_dir/.build`, read, and
-// removed. Without the source build's tools the package has no proofs;
-// the reason is said and the package stays installed without a facade.
 fn conan_facade_of_binary(name: &str, version: &str, project_root: &str, dep_dir: &str, depth: i32):
     let tools = conan_source_tools(name)
     if tools.problem.len() > 0:
@@ -3304,9 +2791,6 @@ fn conan_facade_of_binary(name: &str, version: &str, project_root: &str, dep_dir
     conan_write_binary_contract(name, version, dep_dir, tree.source_dir, work ++ "/b")
     conan_remove_build_tree(work)
 
-// Drafts a prebuilt binary's contract from its installed headers and the
-// registry when no CMake source tree could be configured (Meson/Autotools/Make
-// recipes such as lz4 or libsodium). No proofs are drawn from source (§31.6.3).
 fn conan_write_header_only_binary_contract(name: &str, version: &str, dep_dir: &str):
     let reg = conan_registry_facts(name, dep_dir)
     if reg.path.len() == 0: return
@@ -3322,11 +2806,6 @@ fn conan_write_header_only_binary_contract(name: &str, version: &str, dep_dir: &
     let q = "\x22"
     var entries = ""
     var idx = 0
-    // Collect header candidates; for very large multi-header binary SDKs (>64
-    // sub-headers, such as OpenSSL's 140+ `openssl/*.h`), narrow to the headers
-    // cited in `facts.with` when any match, avoiding parsing 140 redundant
-    // translation units without dropping umbrella headers on medium SDKs like
-    // HarfBuzz (40 headers where sub-headers require `<hb.h>`).
     var header_rels = []
     for pass in 0..2:
         if pass == 1 and header_rels.len() > 0: break
@@ -3367,34 +2846,24 @@ fn conan_write_header_only_binary_contract(name: &str, version: &str, dep_dir: &
         text = text ++ line.replace(", proven from the package's own source (§16.2b.15, D121).", " from its headers and the registry; the library is linked as a prebuilt binary, so nothing here is proven from its source (§31.6.3).").replace("// Every clause records its proof; a project may override any single fact.", "// Every clause records where it comes from; a project may override any single fact.") ++ "\n"
     let _retitled = runtime_write_file(dep_dir ++ "/contract.with", text.slice(0, text.len() - 1))
 
-// The contract of a package linked as a prebuilt binary, from a configured
-// source tree that is not the build linked (§31.6.3): what the units show
-// is kept as evidence, and the contract is drafted with no proof from them.
 fn conan_write_binary_contract(name: &str, version: &str, dep_dir: &str, source_dir: &str, build_dir: &str):
     conan_write_facade(name, version, dep_dir, source_dir, build_dir)
     let imports = conan_keep_evidence(name, version, dep_dir)
     ci_set_migrate_facade_without_bodies(1)
     conan_write_facade(name, version, dep_dir, source_dir, build_dir)
     ci_set_migrate_facade_without_bodies(0)
-    // The draft's head says where its clauses come from, and it imports the
-    // headers the first draft found importable.
     let drafted = runtime_read_file(dep_dir ++ "/contract.with")
     if drafted.len() == 0: return
     var text = ""
     var placed = false
     for line in drafted.split("\n"):
         if line.starts_with("use c_import("): continue
-        if not placed and line.starts_with("// Facade draft for "):
+        if not placed:
             text = text ++ imports ++ "\n"
             placed = true
         text = text ++ line.replace(", proven from the package's own source (§16.2b.15, D121).", " from its headers and the registry; the library is linked as a prebuilt binary, so nothing here is proven from its source (§31.6.3).").replace("// Every clause records its proof; a project may override any single fact.", "// Every clause records where it comes from; a project may override any single fact.") ++ "\n"
     let _retitled = runtime_write_file(dep_dir ++ "/contract.with", text.slice(0, text.len() - 1))
 
-// #3168: a configured tree has not made the headers its build generates
-// (libpng's pnglibconf.h, from scripts/pnglibconf.dfa), so every unit that
-// includes one could not be read and the facade had 0 functions (libpng,
-// and harfbuzz through it). The Ninja graph names them: the custom-command
-// outputs that are headers. Those alone are built, never the library.
 fn conan_generate_headers(tools: &ConanSourceTools, build_dir: &str):
     let scratch = conan_scratch_dir()
     if scratch.len() == 0: return
@@ -3413,10 +2882,6 @@ fn conan_generate_headers(tools: &ConanSourceTools, build_dir: &str):
     for header in headers: build_argv = conan_argv_append(build_argv, header)
     if conan_run_tool(build_argv, 900000) != 0: runtime_eprint("  note: the build could not make its generated headers (its output is above); a unit that includes one is unproven")
 
-// The header outputs of custom commands in `ninja -t targets all` (one
-// `path: rule` per line), relative to the build directory: Ninja lists each
-// output twice, relative and absolute, and CMake's own utility targets live
-// under CMakeFiles/.
 fn conan_generated_header_targets(listing: &str):
     let out = []
     for line in listing.split("\n"):
@@ -3429,24 +2894,12 @@ fn conan_generated_header_targets(listing: &str):
                 break
     out
 
-// The fetched and configured source tree is removed once the facade is
-// written, unless `WITH_KEEP_BUILD` is set: then it stays under
-// `dep_dir/.build` (its `b/compile_commands.json` names every unit's
-// defines and include paths), so a unit the facade report says could not
-// be read can be migrated by hand under the same inputs.
 fn conan_remove_build_tree(work: &str):
     if runtime_getenv("WITH_KEEP_BUILD").len() > 0:
         runtime_eprint("  WITH_KEEP_BUILD: keeping " ++ work)
         return
     let _gone = runtime_remove_tree(work)
 
-// A source build is compiled and linked with this toolchain and the
-// package's requirements, and with nothing the shell happened to export:
-// `LDFLAGS=-L/opt/llvm/lib` put another LLVM's libc++ ahead of the SDK's
-// and protobuf's protoc did not link ("undefined symbol: __cxa_guard_acquire").
-// CMake reads the flag variables at configure and clang reads the path
-// variables at every compile, so they are cleared for the rest of this
-// `with get`, once, and each one that was set is said.
 var g_conan_host_flags_cleared: bool = false
 
 fn conan_clear_host_build_flags():
@@ -3459,12 +2912,6 @@ fn conan_clear_host_build_flags():
         let _cleared = runtime_setenv(variable, "")
     if ignored.len() > 0: runtime_eprint("  note: " ++ ignored ++ " from the environment " ++ (if ignored.contains(","): "are" else: "is") ++ " not used: a package is built with this toolchain and its requirements only")
 
-// Whether `fetched` declares a build system other than CMake/Autotools/Configure
-// (e.g. Meson or MSBuild) so we should verify its archive actually ships a
-// CMakeLists.txt or configure script before building its transitive requirements.
-// Without this, `harfbuzz`'s default `with_glib=True` spends minutes compiling
-// `libffi`, `pcre2`, `libiconv`, and `libgettext` before discovering `glib` is
-// Meson-only and cannot be built from source.
 fn conan_recipe_needs_build_probe(fetched: &ConanFetchedRecipe) -> bool:
     if fetched.recipe_cmake.len() > 0: return false
     let r = fetched.recipe
@@ -3484,11 +2931,6 @@ fn conan_build_probe_cache_path(probe_dir: &str, name: &str, version: &str, fetc
     let key = "probe-v1|" ++ name ++ "|" ++ version ++ "|" ++ fetched.source.sha256 ++ "|" ++ conan_sha256_text(fetched.recipe ++ "\n" ++ fetched.data)
     probe_dir ++ "/" ++ name ++ "-" ++ version ++ "-" ++ conan_sha256_text(key).slice(0, 16)
 
-// Verifies a non-CMake/non-Autotools recipe's source archive has a buildable
-// CMakeLists.txt or configure script before installing its requirements.
-// Returns `(pre_work_dir, problem)`: when buildable and freshly unpacked,
-// `pre_work_dir` holds the already-extracted source tree for reuse; on a cache
-// hit it is ""; when unbuildable, `problem` is the diagnostic.
 fn conan_probe_source_buildable(name: &str, version: &str, fetched: &ConanFetchedRecipe, probe_work: &str) -> (str, str):
     let probe_dir = conan_build_probe_cache_dir()
     let cache_path = conan_build_probe_cache_path(probe_dir, name, version, fetched)
@@ -3527,7 +2969,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
     let recipe = fetched.recipe
     let source = fetched.source
 
-    // Prerequisites first: say what is missing before downloading anything.
     let tools = conan_source_tools(name)
     if tools.problem.len() > 0: return conan_source_fail("", tools.problem)
 
@@ -3551,11 +2992,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         effective_options = conan_options_set(effective_options, "with_ssl", "mbedtls")
         recipe_env = conan_built_recipe_env_with_options(version, "", effective_options)
         req_res = conan_install_recipe_requirements(name, version, recipe, recipe_env, project_root, depth, true)
-    // A requirement the recipe takes only under an option of its own
-    // (such as harfbuzz's `with_glib` or sdl's `dbus`/`pulseaudio`/`alsa`/
-    // `sndio`/`wayland`, on by default) and that cannot be installed here:
-    // the package is built without it, and says so. Pinning the option on
-    // refuses instead.
     var dropped = 0
     while not req_res.ok and dropped < 8:
         let option = conan_drop_requirement_option(recipe, recipe_env, pinned, req_res.failed_pkg)
@@ -3573,8 +3009,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
             g_conan_suppressed_error = ""
         return conan_source_fail("", req_res.problem)
     let resolved = req_res.resolved
-    // The host's own libraries are checked before anything is built: the
-    // library's configure step would only say what it could not find.
     let system_problem = conan_system_components_problem(name, version, recipe, recipe_env, pinned, resolved)
     if system_problem.len() > 0:
         if pre_work.len() > 0: let _gone = runtime_remove_tree(pre_work)
@@ -3583,13 +3017,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
 
     let dep_dir = conan_absolute(project_root ++ "/.with/deps/c/" ++ name ++ "/" ++ version)
     let _clean = runtime_remove_tree(dep_dir)
-    // A package installed because another requires it is built and linked
-    // from source like any other, and its contract is the one a requirement
-    // had before source builds reached it: from its headers and the
-    // registry. Reading its units for proofs is what the user asks for with
-    // `with get c.<name>`; OpenSSL's two thousand took eleven minutes of a
-    // `with get c.libevent`. The two builds are cached apart, so asking for
-    // the package itself draws its contract from a build.
     let as_requirement = depth > 0
     let cache_key = conan_source_cache_dir(name, version, fetched, runtime_getenv(cmake_env_name), recorded_options)
     let cached = if as_requirement and cache_key.len() > 0: cache_key ++ "-requirement" else: cache_key
@@ -3600,12 +3027,9 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
             if not conan_cached_requires_installed(cached, project_root, resolved):
                 runtime_eprint("  note: build cache entry for c." ++ name ++ "@" ++ version ++ " requires a package not installed for this build; rebuilding from source")
             else:
-                // The package's directory in a fresh project does not exist yet.
                 if runtime_mkdir_p(conan_absolute(project_root ++ "/.with/deps/c/" ++ name)) == 0 and with_fs_copy_tree(cached, dep_dir) == 0:
                     if pre_work.len() > 0: let _gone = runtime_remove_tree(pre_work)
                     let _mark = runtime_remove_file(dep_dir ++ "/.complete")
-                    // A cached requirement that drew no contract (no header of
-                    // its own to import) has no report: its first line is "".
                     let report = runtime_read_file(dep_dir ++ "/contract-report.txt")
                     let line_end = report.find("\n")
                     let summary = if line_end >= 0: report.slice(0, line_end) else: report
@@ -3630,8 +3054,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         if tree.problem.len() > 0: return conan_source_fail(dep_dir, tree.problem)
         source_dir = tree.source_dir
 
-    // §31.8.1: the settings the facts file states are set explicitly, never
-    // left to a default; each is said.
     let settings = conan_package_settings(name)
     g_conan_build_defines = ""
     for setting in settings:
@@ -3644,8 +3066,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
     g_conan_build_defines = ""
     if configured.len() > 0: return conan_source_fail(dep_dir, configured)
     let cmake = tools.cmake
-    // Keep going past a test or example program that does not link: the
-    // library is what gets installed, and the install step says if it is missing.
     var build = ""
     build = conan_argv_append(build, cmake)
     build = conan_argv_append(build, "--build")
@@ -3678,7 +3098,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         let after = meta.slice(at + key.len(), meta.len())
         let _w = runtime_write_file(dep_dir ++ "/metadata.json", meta.slice(0, at + key.len()) ++ q ++ conan_json_escape(parts[1]) ++ q ++ (if after.starts_with("]"): "" else: ", ") ++ after)
     runtime_eprint("  built " ++ name ++ "/" ++ version ++ " into .with/deps/c/" ++ name ++ "/" ++ version ++ "/")
-    // D121 step 5: the facade, from the build that just ran.
     if as_requirement:
         conan_write_header_only_binary_contract(name, version, dep_dir)
         let drafted = runtime_read_file(dep_dir ++ "/contract.with")
@@ -3688,7 +3107,6 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
         conan_write_facade(name, version, dep_dir, source_dir, work ++ "/b")
         conan_refuse_contradicted_registry(name, dep_dir)
     conan_remove_build_tree(work)
-    // D212: one line per package, and the build kept for the next project.
     if as_requirement: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source as a requirement; its contract is from its headers and the registry (`with get c." ++ name ++ "` draws it from a build)")
     else: runtime_eprint("  c." ++ name ++ "@" ++ version ++ ": built from source; its contract is drawn from this build (`with contract report c." ++ name ++ "`)")
     if cached.len() > 0 and runtime_getenv("WITH_KEEP_BUILD").len() == 0:
@@ -3702,24 +3120,12 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
             let _left = runtime_remove_tree(staging)
     version.to_owned()
 
-// ── Autotools source builds ──────────────────────────────────────────
-//
-// A package with no CMake build and a `configure` script is built the way
-// its authors build it: `sh configure`, `make`, `make install`, into the
-// package's directory, static, with this toolchain as the compiler and its
-// requirements' directories on the search paths. sh and make are the
-// host's: `with get` is the user's action, and a user's action may run them
-// (D171). The facade engine reads the build's C units from a compile
-// database, which CMake writes and make does not: the compiler launcher
-// appends each invocation to a log, and the log becomes the database.
-
 fn conan_run_tool_in(argv: &str, cwd: &str, timeout_ms: i32) -> i32:
     let scratch = conan_scratch_dir()
     if scratch.len() == 0: return -1
     let stdout_path = scratch ++ "/stdout"
     let stderr_path = scratch ++ "/stderr"
     let rc = runtime_exec_argv_capture_cwd(argv, stdout_path, stderr_path, timeout_ms, cwd)
-    // A configure run prints a line per check; its last lines say what failed.
     if rc != 0:
         let output = runtime_read_file(stdout_path).split("\n")
         for (at, line) in output.enumerate():
@@ -3727,10 +3133,6 @@ fn conan_run_tool_in(argv: &str, cwd: &str, timeout_ms: i32) -> i32:
         runtime_eprint(runtime_read_file(stderr_path))
     rc
 
-// `<dir>/cc`: runs `<self> cc ...` after recording one line into a per-PID file
-// under `<log>.d/` (no concurrent write interleaving under `make -j8`): the
-// working directory, a tab, and each argument followed by the byte 1 (an
-// argument may hold spaces and quotes: `-DOPENSSLDIR="/usr/local/ssl"`).
 fn conan_write_recording_cc(dir: &str, self_exe: &str, log: &str) -> str:
     let log_dir = log ++ ".d"
     let _mk = runtime_mkdir_p(log_dir)
@@ -3739,8 +3141,6 @@ fn conan_write_recording_cc(dir: &str, self_exe: &str, log: &str) -> str:
     let _x = with_fs_chmod(path, 0o755)
     path
 
-// `word` as one word of a shell command: bare when it has nothing a shell
-// reads specially, else in single quotes.
 fn conan_shell_quote(word: &str) -> str:
     var plain = word.len() > 0
     for c in word.bytes():
@@ -3755,10 +3155,6 @@ type ConanLoggedEntry {
 impl Ord for ConanLoggedEntry:
     fn cmp(other: &ConanLoggedEntry) -> i32: key.cmp(other.key)
 
-// The compile database of a make build, from the launcher's log: one entry
-// per compile (`-c`) of a C file that is still there (configure's own
-// conftest.c probes are not). Entries are sorted by source path so parallel
-// `make -j` runs produce a deterministic compile_commands.json.
 fn conan_write_logged_compile_commands(log: &str, build_dir: &str) -> bool:
     let q = "\x22"
     var raw_lines = []
@@ -3781,7 +3177,6 @@ fn conan_write_logged_compile_commands(log: &str, build_dir: &str) -> bool:
         var command = ""
         for word in line.slice(tab + 1, line.len()).split("\x01"):
             if word.len() == 0: continue
-            // Under msys an argument may name a path its way (`-I/c/x`).
             let said = if not windows: word.to_owned() else: if word.starts_with("-I/"): "-I" ++ conan_msys_path(word.slice(2, word.len())) else: conan_msys_path(word)
             words.push(said.to_owned())
             command = command ++ (if command.len() > 0: " " else: "") ++ conan_shell_quote(said)
@@ -3806,23 +3201,12 @@ fn conan_write_logged_compile_commands(log: &str, build_dir: &str) -> bool:
     sb.push_str("\n]\n")
     runtime_write_file(build_dir ++ "/compile_commands.json", sb.to_str()) == 0
 
-// ── The recipe's shell on Windows ────────────────────────────────────
-//
-// Windows has no sh and no make. A Conan recipe that builds with autotools
-// there names its tool requirement, `msys2/cci.latest`, and Conan Center
-// publishes it for Windows: `with get` fetches that package once into the
-// user's cache and runs the build under its sh, as Conan does. A machine
-// that has sh and make on PATH uses its own (D171).
-
-// The `usr/bin` of the msys2 tool package, fetched when it is not cached;
-// "" with the reason said when it cannot be had.
 fn conan_msys2_bin() -> str:
     let version = "cci.latest"
     let rev = conan_get_latest_recipe_rev("msys2", version)
     if rev.len() == 0:
         runtime_eprint("  note: Conan Center did not answer for msys2/" ++ version ++ " (the shell an autotools build runs under on Windows)")
         return ""
-    // The plainest Windows package that has Perl (OpenSSL's Configure).
     var package_id = ""
     var has_perl = false
     for (pkg_id, block) in conan_package_blocks(conan_http_get(CONAN_CENTER_URL() ++ "/v2/conans/msys2/" ++ version ++ "/_/_/revisions/" ++ rev ++ "/search?list_only=False")):
@@ -3855,28 +3239,19 @@ fn conan_msys2_bin() -> str:
         return ""
     bin
 
-// `<dir>/<name>` as a sh script, for a build that runs under sh on every
-// host (a `.cmd` launcher is not a program to sh).
 fn conan_write_sh_launcher(dir: &str, name: &str, self_exe: &str, command: &str) -> str:
     let path = dir ++ "/" ++ name
     let _w = runtime_write_file(path, "#!/bin/sh\nexec \"" ++ self_exe.replace("\\", "/") ++ "\" " ++ command ++ " \"$@\"\n")
     let _x = with_fs_chmod(path, 0o755)
     path
 
-// An msys path (`/c/work/x`) as Windows reads it (`c:/work/x`); any other
-// path as it is.
 fn conan_msys_path(path: &str) -> str:
     if path.len() >= 3 and path[0] == '/' and path[2] == '/' and ((path[1] >= 'a' and path[1] <= 'z') or (path[1] >= 'A' and path[1] <= 'Z')): path.slice(1, 2) ++ ":" ++ path.slice(2, path.len()) else: path.to_owned()
 
-// A Windows path (`C:\work\x`, `C:/work/x`) as msys names it (`/c/work/x`).
 fn conan_to_msys_path(path: &str) -> str:
     let p = path.replace("\\", "/")
     if p.len() >= 3 and p[1] == ':' and p[2] == '/': "/" ++ p.slice(0, 1).to_lower() ++ p.slice(2, p.len()) else: p
 
-// The command line of one step of a shell-driven build in `build_dir`. On
-// Windows the step enters the directory by its msys name first: started
-// in a directory Windows named, the shell's `pwd` keeps the backslashes,
-// and configure stops at "unsafe absolute working directory name".
 fn conan_posix_step(sh: &str, build_dir: &str, words: &List[str], windows: bool) -> str:
     var argv = ""
     if windows:
@@ -3884,7 +3259,6 @@ fn conan_posix_step(sh: &str, build_dir: &str, words: &List[str], windows: bool)
     for word in words: argv = conan_argv_append(argv, word)
     argv
 
-// Sets an environment variable for the build, keeping what it was.
 fn conan_setenv_saving(saved: List[(str, str)], variable: &str, value: &str) -> List[(str, str)]:
     saved.push((variable.to_owned(), runtime_getenv(variable)))
     let _set = runtime_setenv(variable, value)
@@ -3894,9 +3268,6 @@ fn conan_restore_env(saved: &List[(str, str)]):
     for was in saved:
         let _back = runtime_setenv(was.0, was.1)
 
-// Whether `perl` has the core modules OpenSSL's Configure requires
-// (Locale::Maketext::Simple, pulled in by IPC::Cmd -> Params::Check).
-// Git for Windows ships a stripped /usr/bin/perl that lacks it.
 fn conan_perl_has_openssl_modules(perl: &str) -> bool:
     if perl.len() == 0 or runtime_file_exists(perl) == 0: return false
     let scratch = conan_scratch_dir()
@@ -3908,11 +3279,6 @@ fn conan_perl_has_openssl_modules(perl: &str) -> bool:
     runtime_remove_tree(scratch)
     rc == 0
 
-// A Windows MSYS `usr/bin` already on PATH that provides a paired MSYS sh and
-// make (and a Perl with OpenSSL's core modules when Configure needs it).
-// Pairing Git Bash's sh.exe with a native MinGW make.exe fails: configure
-// writes `/d/...` MSYS paths that native make cannot open, and spaces in
-// `C:/Program Files/Git/...` break unquoted `$(SHELL)` expansions in Makefiles.
 fn conan_find_windows_msys_bin(need_perl: bool) -> str:
     for dir in runtime_getenv("PATH").split(";"):
         var clean = dir.replace("\\", "/")
@@ -3926,26 +3292,17 @@ fn conan_find_windows_msys_bin(need_perl: bool) -> str:
         return clean
     ""
 
-// Whether `source_dir` is an autotools package `with get` builds: a
-// `configure` script, and no CMake build this recipe configures.
 fn conan_source_is_autotools(source_dir: &str, recipe: &str, recipe_cmake: &str) -> bool:
     if recipe_cmake.len() > 0 or runtime_file_exists(source_dir ++ "/CMakeLists.txt") != 0: return false
     let subdir = conan_recipe_cmake_subdir(recipe)
     if subdir.len() > 0 and runtime_file_exists(source_dir ++ "/" ++ subdir ++ "/CMakeLists.txt") != 0: return false
     runtime_file_exists(source_dir ++ "/configure") != 0 or conan_source_is_openssl_style(source_dir)
 
-// OpenSSL's own build: a Perl `Configure` behind the `config` script that
-// picks the platform's target, then make. Driven like autotools, with its
-// spellings: `no-shared`, `install_sw` (the library and headers, no docs).
 fn conan_source_is_openssl_style(source_dir: &str) -> bool:
     if runtime_file_exists(source_dir ++ "/Configure") == 0 or runtime_file_exists(source_dir ++ "/config") == 0: return false
-    // On a file system that ignores case (macOS, Windows) `configure` is
-    // `Configure`: an autotools `configure` is a shell script, this one Perl.
     let script = runtime_read_file(source_dir ++ "/configure")
     script.len() == 0 or script.slice(0, if script.len() < 200: script.len() else: 200).contains("perl")
 
-// Configures, builds and installs an autotools package into `dep_dir`.
-// Returns the problem, "" when installed.
 fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir: &str, work: &str, source_dir: &str, resolved: &List[str], tools: &ConanSourceTools) -> str:
     let what = name ++ "/" ++ version
     let windows = runtime_sysinfo_os() == "Windows"
@@ -3953,16 +3310,10 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     var sh = conan_find_program("sh")
     var make = conan_find_program("make")
     var perl = if openssl_style: conan_find_program("perl") else: ""
-    // No site file of the machine's answers configure's questions.
     var saved = conan_setenv_saving([], "CONFIG_SITE", "")
     if windows:
-        // On Windows sh and make must come from the same MSYS usr/bin (with no
-        // spaces in its path): Git Bash's sh.exe paired with a native MinGW
-        // make.exe cannot open `/d/...` paths, and Git's stripped perl lacks
-        // Locale::Maketext::Simple for OpenSSL's Configure.
         var msys = conan_find_windows_msys_bin(openssl_style)
         if msys.len() == 0:
-            // The recipe's own tool requirement there (conan_msys2_bin).
             msys = conan_msys2_bin()
         if msys.len() == 0:
             conan_restore_env(saved)
@@ -3971,16 +3322,11 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
         make = msys ++ "/make.exe"
         if openssl_style: perl = msys ++ "/perl.exe"
         saved = conan_setenv_saving(saved, "PATH", msys.replace("/", "\\") ++ ";" ++ runtime_getenv("PATH"))
-        // A plain msys shell: its own tools first, no login profile, and
-        // spaceless POSIX tool names inside the shell so Makefiles never embed
-        // `C:/Program Files/...` or a host native `make.exe`.
         saved = conan_setenv_saving(saved, "MSYSTEM", "MSYS")
         saved = conan_setenv_saving(saved, "CHERE_INVOKING", "1")
         saved = conan_setenv_saving(saved, "SHELL", "/usr/bin/sh")
         saved = conan_setenv_saving(saved, "CONFIG_SHELL", "/usr/bin/sh")
         saved = conan_setenv_saving(saved, "MAKE", "/usr/bin/make")
-    // Off Windows a missing tool is the host package manager's to install:
-    // the user is told the command, and `--install-system-packages` runs it.
     if not windows and openssl_style and perl.len() == 0:
         let problem = conan_missing_host_tool_problem(name, what ++ " builds with its own Configure script", "perl")
         if problem.len() > 0:
@@ -4018,9 +3364,6 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     saved = conan_setenv_saving(saved, "CXX", conan_write_sh_launcher(tools_dir, "c++", tools.self_exe, "cc --driver-mode=g++"))
     saved = conan_setenv_saving(saved, "AR", conan_write_sh_launcher(tools_dir, "__ar", tools.self_exe, "__ar"))
     saved = conan_setenv_saving(saved, "RANLIB", conan_write_sh_launcher(tools_dir, "__ranlib", tools.self_exe, "__ranlib"))
-    // libtool's configure looks for a linker program by name and stops
-    // without one ("no acceptable ld found in $PATH") on a machine with no
-    // binutils. The linker is this compiler's own, as `with cc` links.
     let linker = cc_self_linker(if runtime_sysinfo_os() == "Macos": "ld64.lld" else: "ld.lld").replace("\\", "/")
     if linker.len() > 0: saved = conan_setenv_saving(saved, "LD", linker)
     saved = conan_setenv_saving(saved, "CFLAGS", (if windows: "-O2" else: "-O2 -fPIC") ++ (if g_conan_build_defines.len() > 0: " " ++ g_conan_build_defines else: ""))
@@ -4033,22 +3376,14 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
     let shell_in_step = if windows: "/usr/bin/sh" else: sh.to_owned()
     let make_in_step = if windows: "/usr/bin/make" else: make.to_owned()
     let configure_args = if openssl_style: [shell_in_step, source_dir ++ "/config", "--prefix=" ++ dep_dir, "--libdir=lib", "no-shared", "no-tests", "no-docs"] else: [shell_in_step, source_dir ++ "/configure", "--prefix=" ++ dep_dir, "--libdir=" ++ dep_dir ++ "/lib", "--disable-shared", "--enable-static", "--disable-dependency-tracking", "--disable-nls"]
-    // OpenSSL's `config` asks uname, which under msys answers MSYS_NT, a
-    // target Configure does not have. The compiler's is windows-gnu, which
-    // OpenSSL calls mingw64 (x86_64) or mingwarm64 (aarch64).
     if windows and openssl_style:
         configure_args[0] = "/usr/bin/perl"
         configure_args[1] = source_dir ++ "/Configure"
         configure_args.push(if link_stage_windows_arch() == "aarch64": "mingwarm64" else: "mingw64")
-    // configure would guess the msys shell's own platform; the compiler's is windows-gnu.
     if windows and not openssl_style:
         let gnu_triple = link_stage_windows_arch() ++ "-w64-mingw32"
         configure_args.push("--host=" ++ gnu_triple)
         configure_args.push("--build=" ++ gnu_triple)
-    // sh reads a backslash as an escape: every path goes to it with `/`.
-    // The script itself is named the msys way: configure finds its source
-    // directory from its own name, and takes `C:/...` for no directory
-    // ("cannot find required auxiliary files: ltmain.sh compile missing").
     for (at, arg) in configure_args.enumerate():
         configure_words.push(if not windows: arg.to_owned() else: if at == 1: conan_to_msys_path(arg) else: arg.replace("\\", "/"))
     let configure = conan_posix_step(sh, build_dir, configure_words, windows)
@@ -4070,8 +3405,6 @@ fn conan_autotools_source(name: &str, version: &str, project_root: &str, dep_dir
         runtime_eprint("  note: the build of " ++ what ++ " compiled no C unit that could be read back; no facade is written")
     problem
 
-// A lock entry that was built from source: reuse the build, or build the same
-// version again; the recipe's digest for it must still be the locked one.
 fn conan_restore_locked_source(name: &str, version: &str, sha256: &str, project_root: &str) -> bool:
     let meta_path = project_root ++ "/.with/deps/c/" ++ name ++ "/" ++ version ++ "/metadata.json"
     let wanted = conan_options_merge(conan_options_for_pkg_blob(g_conan_restore_options, name), conan_options_for_pkg_blob(g_conan_pinned_options, name))
@@ -4091,9 +3424,6 @@ fn conan_install_internal(name: &str, version_hint: &str, project_root: &str, de
         return ""
     let version = conan_resolve_version(name, version_hint)
     if version.len() == 0:
-        // #2974: the search matches whole names, so `curl` found nothing
-        // while the recipe is `libcurl`: the name is searched as a part of
-        // one (`*curl*`).
         let results = json_extract_string_array(conan_http_get(CONAN_CENTER_URL() ++ "/v2/conans/search?q=*" ++ name ++ "*"), "results")
         let twin = conan_lib_twin_in(results, name)
         let near = conan_near_names_in(results, name)
@@ -4112,9 +3442,6 @@ fn conan_install_internal(name: &str, version_hint: &str, project_root: &str, de
     if g_conan_from_source or conan_builds_from_source_only() or cmake_env.defines.len() > 0 or cmake_env.problem.len() > 0 or pinned_opts.len() > 0:
         return conan_install_from_source(name, version, project_root, depth)
     if not g_conan_binary:
-        // D212: the package is built from source; only one that cannot be
-        // (not a CMake project, a prerequisite this machine lacks) is taken
-        // as a binary, and the line says which it was and why.
         let outer = g_conan_source_optional
         g_conan_source_optional = true
         g_conan_source_declined = ""
@@ -4148,6 +3475,5 @@ fn conan_install_internal(name: &str, version_hint: &str, project_root: &str, de
         return installed_binary
     conan_install_from_source(name, version, project_root, depth)
 
-// Public API. Returns the concrete installed version, or "" on failure.
 fn conan_install(name: &str, version_hint: &str, project_root: &str, force_reinstall: bool):
     conan_install_internal(name, version_hint, project_root, 0, force_reinstall)

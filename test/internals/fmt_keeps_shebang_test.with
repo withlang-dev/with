@@ -1,0 +1,22 @@
+//! expect-stdout: ok
+
+// `with fmt` keeps a script's `#!` first line. The lexer starts after that
+// line, so no token holds it, and a formatter that writes tokens dropped it:
+// `with fmt -w script.with` left a script that no longer ran as one.
+use Fmt
+
+fn assert_formats_to(source: &str, expected: &str):
+    for style in 0..3:
+        let formatted = format_source_styled(source, style)
+        if formatted != expected:
+            eprint(f"FAIL style {style}:\n--- actual ---\n{formatted}--- expected ---\n{expected}")
+            assert(false)
+        assert(format_source_styled(formatted, style) == formatted)
+
+fn main:
+    assert_formats_to("#!/usr/bin/env with\nprint( 1 )\n", "#!/usr/bin/env with\nprint(1)\n")
+    assert_formats_to("#!/usr/bin/env with\n\n// what it does\nprint( 1 )\n", "#!/usr/bin/env with\n// what it does\nprint(1)\n")
+    assert_formats_to("#!/usr/bin/env with\r\nprint( 1 )\r\n", "#!/usr/bin/env with\nprint(1)\n")
+    assert_formats_to("#!/usr/bin/env with", "#!/usr/bin/env with\n")
+    assert_formats_to("print( 1 )\n", "print(1)\n")
+    print("ok")

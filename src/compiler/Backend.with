@@ -28,29 +28,17 @@ impl Zcu:
         if last_mir_module.body_count() == 0:
             runtime_eprint("error: missing MIR input for LLVM backend")
             return 1
-        // #681: multi-unit builds generate each unit's module directly from
-        // MIR (serially — one cg alive at a time), then optimize+emit the
-        // small per-unit bitcodes on threads. Peak memory ≈ frontend + one
-        // unit module, replacing whole-module bitcode + K full parses.
-        // Session roots and their cleanup evidence cover one module.
-        // The partitioned emitter has no session entry configuration.
         if not session_entry and not orc_guest and (not module_object_mode or not target_spec_is_wasm()):
             let env_units0 = codegen_units_env_count()
             let unit_count0 = if env_units0 > 0: env_units0 else: codegen_units_default_count(last_mir_module.body_count())
             if unit_count0 > 1:
                 verify_backend_pools(pool)
                 return compile_units_generated(pool, opt_level, output_path, debug_info, release, unit_count0, module_object_mode)
-        // D17/#697: codegen OWNS the sema for the emission (take-and-return,
-        // the lower_module pattern) and every exit path hands it back —
-        // last_sema is blank in between, never aliased. Codegen borrows
-        // the compilation's pool and tree (#2523).
         let sema_decls = last_sema.ast.decl_count()
         let sema_symbols = last_sema.pool.symbol_count()
         verify_backend_pools(pool)
         let cg = Codegen.init_with_opt_and_intern("with_module", opt_level, pool, self.pool, move self.last_sema)
         cg.source_file = with_str_clone_ref(current_source_path)
-        // Cloned, never moved (here and at the other Codegen seams): the root
-        // file's warnings render after codegen (#1447).
         cg.source_text = with_str_clone_ref(current_source_text)
         cg.decl_source_paths = sema_clone_str_list(decl_source_paths)
         cg.current_decl_source_file = with_str_clone_ref(current_source_path)
@@ -98,10 +86,6 @@ impl Zcu:
                 let opt_ns = runtime_clock_nanos() - t_opt
                 runtime_eprint(f"[profile] llvm.optimize  {opt_ns / 1000000}.{(opt_ns % 1000000) / 1000} ms")
         else if orc_guest:
-            // A whole-program guest only exports its entry and explicit
-            // external roots. Drop unreachable internal definitions before
-            // enumerating relocations even when function optimization is off.
-            // Otherwise an unused std body can demand a native engine.
             if wl_run_module_passes(cg.llmod, cg.target_machine, "globaldce") != 0:
                 last_sema = cg.take_sema()
                 cg.deinit()
@@ -110,10 +94,6 @@ impl Zcu:
         let t_emit = runtime_clock_nanos()
         let emit_result = cg.emit_object_file(output_path)
         last_sema = cg.take_sema()
-        // #1027: the single-unit path never disposed its Codegen's LLVM
-        // resources (the debug-info builder, the module, the context, the
-        // target machine); only the per-unit path did. `leaks` named the
-        // builder: ROOT LEAK: <malloc in LLVMCreateDIBuilder>.
         cg.deinit()
         if emit_result != 0:
             runtime_eprint("error: failed to emit object file")
@@ -126,19 +106,11 @@ impl Zcu:
             runtime_eprint(f"[profile] llvm.emit_object  {emit_ns / 1000000}.{(emit_ns % 1000000) / 1000} ms")
         0
 
-    // #681: serial per-unit generation. Each round constructs one Codegen
-    // (its own context/module; sema/intern copied exactly as the single-unit
-    // path does — only one alive at a time), generates only unit-k bodies,
-    // applies the shared global-ownership surgery, writes the unit's small
-    // bitcode, and disposes everything before the next round. Threads then
-    // optimize+emit the small bitcodes concurrently.
     mut fn compile_units_generated(pool: &AstPool, opt_level: i32, output_path: &str, debug_info: bool, release: bool, unit_count: i32, module_object_mode: bool) -> i32:
         let do_profile = runtime_getenv("WITH_PROFILE").len() > 0
         let backend_mir = move self.last_mir_module
         let mir_ptr = &raw const backend_mir as i64
         let assign = codegen_units_assign_from_mir(mir_ptr, unit_count)
-        // Pin main's body to unit 0: the exit wrapper is synthesized there
-        // and must wrap the definition, not a declaration.
         let main_sym = last_sema.pool_lookup_symbol("main")
         if main_sym != 0:
             var mi = 0
@@ -152,16 +124,7 @@ impl Zcu:
         let emit_window = codegen_units_emit_width(unit_count, assign.total_cost)
         if do_profile:
             runtime_eprint(f"[profile] llvm.units plan_cost={assign.total_cost} window={emit_window}/{unit_count}")
-        // WITH_KEEP_BITCODE=1 writes each unit's `<obj>.u<k>.gen.bc` beside
-        // the object: `llvm-dis` on it is the only way to read the attributes
-        // and metadata codegen attached, which no disassembly shows.
         let keep_bitcode = runtime_getenv("WITH_KEEP_BITCODE").len() > 0
-        // In module-object mode each CGU emits to a temporary directory with
-        // fixed canonical basenames (`u0.o`, `u0.o.u1.o`, ...) and all units
-        // are packed deterministically into `output_path` via
-        // `create_static_archive`, giving a single self-contained, path- and
-        // filename-independent `.o` across Mach-O, ELF, and COFF with zero
-        // host tools (D171).
         let cgu_dir = if module_object_mode: f"{output_path}.cgu.{runtime_getpid()}" else: ""
         if module_object_mode and runtime_mkdir_p(cgu_dir) != 0:
             runtime_eprint(f"error: could not create codegen-units staging directory {cgu_dir}")
@@ -172,8 +135,6 @@ impl Zcu:
         last_bundle_carried_paths = []
         var k: i32 = 0
         while k < unit_count:
-            // D17/#697: per-round take-and-return — each round's Codegen owns
-            // the sema and hands it back before deinit or any early return.
             verify_backend_pools(pool)
             let cg = Codegen.init_with_opt_and_intern(f"with_module_u{k}", opt_level, pool, self.pool, move self.last_sema)
             cg.source_file = with_str_clone_ref(current_source_path)
@@ -194,8 +155,6 @@ impl Zcu:
                 ai = ai + 1
             let unit_symbols_before = cg.intern.symbol_count()
             let rc = cg.gen_module_from_mir(mir_ptr, pool)
-            // Symbols a unit adds to the shared pool: numbered in unit order,
-            // what parallel generation would have to reproduce.
             if do_profile:
                 runtime_eprint(f"[profile] llvm.unit{k}.symbols_added {cg.intern.symbol_count() - unit_symbols_before}")
             let tracked = move self.tracked_input_paths
@@ -214,10 +173,6 @@ impl Zcu:
                     let _rm_dir = runtime_remove_tree(cgu_dir)
                 return 1
             if module_object_mode:
-                // Internal globals (e.g. trait vtables and tree-bundle carried
-                // globals) promoted to external for cross-unit resolution get
-                // the relocatable bundle-private prefix so they cannot collide
-                // with a consumer or sibling bundle (e.g. stdpkg bundles).
                 let prefix = cg.bundle_unit_private_prefix()
                 var g = wl_get_first_global(cg.llmod)
                 while g != 0:
@@ -281,9 +236,6 @@ impl Zcu:
         if last_mir_module.body_count() == 0:
             runtime_eprint("error: missing MIR input for LLVM backend")
             return false
-        // D17/#697: take-and-return (memory-model.md
-        // seam rule) — sema moved in, handed back on every exit; the pools are
-        // further holders (#2449).
         let sema_decls = last_sema.ast.decl_count()
         let sema_symbols = last_sema.pool.symbol_count()
         verify_backend_pools(pool)
@@ -311,23 +263,11 @@ impl Zcu:
         cg.print_ir()
         true
 
-    // Run the real LLVM backend with analysis instrumentation enabled, but do not
-    // print IR or emit an object. The returned facts come from the same marshalling
-    // and callee-binding branches used for production codegen.
     mut fn analyze_codegen_backend(pool: &AstPool, opt_level: i32, query: &str) -> AnalysisBackendResult:
         if last_mir_module.body_count() == 0:
             let report = AnalysisReport.init()
             report.fail("missing MIR input for codegen analysis")
             return AnalysisBackendResult { report, status: 1 }
-        // D17/#697 take-and-return, post-#691 spelling (#726): the pre-flip
-        // version bare-read these pools into locals (then handle-copy
-        // aliases); under reset-on-move those reads became MOVES, and the
-        // assign-then-overwrite pattern DROPPED a still-viewed InternPool.
-        // Freed pool pages were recycled into the LLVM context and the
-        // corruption surfaced as audit segfaults on valid-looking types.
-        // Now (#2449): the codegen run holds the pools it works from as
-        // further holders; nothing is lent, so nothing is restored after
-        // take_sema.
         verify_backend_pools(pool)
         var cg = Codegen.init_with_opt_and_intern("with_analysis", opt_level, pool, self.pool, move self.last_sema)
         cg.source_file = with_str_clone_ref(current_source_path)
@@ -403,8 +343,6 @@ fn backend_ar_sym_le(a: &ArSymbol, b: &ArSymbol) -> bool:
     if cmp != 0: return cmp < 0
     a.member_index <= b.member_index
 
-// O(N log N) stable bottom-up merge sort for archive symbol tables (Archive.with's
-// insertion-with-remove sort is O(N^2) and stalls on 10k+ symbol bundles).
 fn backend_sort_ar_symbols(items: &List[ArSymbol]) -> List[ArSymbol]:
     let n = items.len()
     var cur = List[ArSymbol].with_capacity(n)
@@ -439,8 +377,6 @@ fn backend_sort_ar_symbols(items: &List[ArSymbol]) -> List[ArSymbol]:
         width = width * 2
     cur
 
-// Linear-time deterministic BSD (Mach-O) / GNU (ELF & COFF) static archive
-// packer for multi-CGU module objects, byte-compatible with Archive.with.
 fn backend_pack_cgu_archive(output_path: &str, member_paths: &List[str]) -> bool:
     let member_count = member_paths.len()
     let member_names = List[str].with_capacity(member_count)
@@ -572,6 +508,4 @@ fn backend_pack_cgu_archive(output_path: &str, member_paths: &List[str]) -> bool
         return false
     true
 
-// The failure line with codegen's reason, when it gave one (#2199: the
-// detail was recorded and never printed).
 fn codegen_failure_message(head: &str, detail: &str): if detail.len() > 0: f"{head}: {detail}" else: head

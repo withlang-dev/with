@@ -1,15 +1,7 @@
-// .bz2 decompression in With (#1915): a `with get` source archive that is a
-// .tar.bz2 is unpacked by this compiler, not the host's tar. The bzip2
-// format: "BZh" + level, blocks (Huffman-coded MTF/RLE2 symbols over a
-// Burrows-Wheeler transform, then RLE1) and an end-of-stream record;
-// concatenated streams are read in turn. Every block CRC and each stream's
-// combined CRC are verified.
-
 use rt.rt_core
 
 let BZ_MASK32: i64 = 4294967295
 
-// An MSB-first bit reader over the compressed bytes.
 type BzBits {
     data: str,
     at: i64,
@@ -32,7 +24,6 @@ impl BzBits:
 
     mut fn bit() -> i32: bits(1) as i32
 
-    // To the next byte boundary, between streams.
     mut fn align():
         count = count - count % 8
 
@@ -45,8 +36,6 @@ fn bz_crc_table():
         table.push(c)
     table
 
-// Canonical Huffman tables of one coding group: codes of each length, in
-// symbol order (bzip2's limit/base/perm).
 type BzHuffman {
     min_len: i32,
     max_len: i32,
@@ -76,8 +65,6 @@ fn bz_huffman(lengths: &List[i32]) -> BzHuffman:
         var count: i64 = 0
         for s in 0..lengths.len():
             if lengths[s] == len: count = count + 1
-        // Codes of this length run from `code` to code + count - 1; perm
-        // holds their symbols from `index`.
         base[len] = index - code
         code = code + count
         limit[len] = code - 1
@@ -104,8 +91,6 @@ fn bz_bytes_to_str(v: &List[u8]) -> str:
     if v.len() == 0: return ""
     with_str_from_bytes(&v[0] as *const u8, v.len())
 
-// The decompressed contents of the .bz2 file `data`, and "" — or "" and the
-// reason.
 fn bzip2_decompress(data: &str) -> List[str]:
     let result: List[str] = []
     let bits = BzBits { data: data.to_owned(), at: 0, buffer: 0, count: 0, problem: "" }
@@ -142,7 +127,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                 result.push("a randomized bzip2 block (bzip2 0.9.0 and older), which this decoder does not read")
                 return result
             let orig_ptr = bits.bits(24)
-            // The symbol map: which of the 256 byte values occur.
             let used16 = bits.bits(16)
             let seq_to_unseq: List[i32] = []
             for i in 0i32..16:
@@ -162,7 +146,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                 result.push("")
                 result.push("a corrupt bzip2 block (coding groups)")
                 return result
-            // Selectors, move-to-front coded in unary.
             let mtf_groups: List[i32] = []
             for g in 0..groups: mtf_groups.push(g)
             let selectors: List[i32] = []
@@ -181,7 +164,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                     k = k - 1
                 mtf_groups[0] = v
                 selectors.push(v)
-            // Code lengths per group, delta coded.
             let tables: List[BzHuffman] = []
             for _ in 0..groups:
                 let lengths: List[i32] = []
@@ -196,7 +178,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                         len = if bits.bit() == 0: len + 1 else: len - 1
                     lengths.push(len)
                 tables.push(bz_huffman(lengths))
-            // The MTF/RLE2 symbols into the BWT vector `tt`.
             let mtf: List[i32] = []
             for i in 0i32..256: mtf.push(i)
             let counts: List[i64] = []
@@ -222,7 +203,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                     result.push(bits.problem)
                     return result
                 if symbol <= 1:
-                    // RUNA / RUNB: a run of the front symbol, in bijective base 2.
                     run = run + run_weight * (symbol as i64 + 1)
                     run_weight = run_weight * 2
                     if run > block_max:
@@ -256,7 +236,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                 result.push("")
                 result.push("a corrupt bzip2 block (origin pointer)")
                 return result
-            // Inverse BWT: tt[i]'s high bits link to the next position.
             let starts: List[i64] = []
             var sum: i64 = 0
             for i in 0..256:
@@ -268,7 +247,6 @@ fn bzip2_decompress(data: &str) -> List[str]:
                 let b: i32 = tt[i as i32]
                 next[starts[b] as i32] = i as i32
                 starts[b] = starts[b] + 1
-            // Walk it, undoing RLE1 (four equal bytes, then a count byte).
             var crc = BZ_MASK32
             var pos = next[orig_ptr as i32]
             var last = -1

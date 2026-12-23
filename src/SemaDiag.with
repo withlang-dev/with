@@ -1,5 +1,3 @@
-// SemaDiag — error reporting, diagnostics, typed dump rendering, type name formatting.
-
 use compiler.foundation.Ids.NodeId
 use Sema
 use Ast
@@ -18,9 +16,6 @@ use rt.rt_core
 use std.collections.Minted
 
 
-// Split a structured omission record "location|category|reason" into fields.
-// Field 0 = location, 1 = category, 2 = reason (the remainder, so a reason may
-// contain '|'). A record with fewer than two '|' is treated as a bare reason.
 fn ci_omitted_field(record: &str, idx: i32) -> str:
     var first = -1
     var second = -1
@@ -35,7 +30,6 @@ fn ci_omitted_field(record: &str, idx: i32) -> str:
                 break
         i = i + 1
     if second < 0:
-        // Not a structured record — whole string is the reason.
         if idx == 2: return with_str_clone_ref(record)
         return ""
     if idx == 0: return record.slice(0, first)
@@ -55,12 +49,8 @@ fn d22_join_arm_role_name(role: i32) -> str:
     if role == 2: return "lazy-result"
     "expression"
 
-// ── Diagnostics ──────────────────────────────────────────────────
-
 impl Sema:
     fn contextual_join_dump_text(index: i32) -> str:
-        // A builder, not `out = out ++ ...`: one join had enough arms that
-        // re-copying the text per arm was the whole typed dump's cost (#2476).
         let decision = contextual_join_decisions[index]
         let out = StringBuilder.new()
         out.push_str(f"join[{index}] node={decision.join_node} final={type_name(decision.final_type)}")
@@ -104,15 +94,11 @@ impl Sema:
         ""
 
     fn try_ci_coercion(fn_sym: i32, arg_ty: i32, param_ty: i32) -> bool:
-        // c_import auto-coercion: allow bool → integer at ABI boundary
         let arg_resolved = resolve_alias(arg_ty as TypeId)
         let arg_k = get_type_kind(arg_resolved)
         let par_k = get_type_kind(resolve_alias(param_ty as TypeId))
         if arg_k == TypeKind.TY_BOOL and par_k == TypeKind.TY_INT:
             return true
-        // str → C string (§16.3c, D47): a `str` is lent to a c_imported
-        // `const char *` parameter for the call, whatever the function's other
-        // parameters or its return need: a raw call still reads its text input.
         if ci_type_is_const_c_string_input(param_ty):
             if arg_k == TypeKind.TY_STR:
                 return true
@@ -134,16 +120,12 @@ impl Sema:
         let expected_name = if pointee == ty_c_char: (if get_type_d1(expected) != 0: "*mut c_char" else: "*const c_char") else: type_name(expected_ty)
         "a pointer to one integer type is not a pointer to another; spell the conversion `" ++ expression ++ " as " ++ expected_name ++ "` (D155)"
 
-    // How a function type takes parameter `pi`, in the words of §3.8.
     fn fn_param_mode_words(fn_tid: i32, pi: i32) -> str:
         let p_ty = fn_type_param_type(fn_tid, pi)
         if fn_type_param_is_mut(fn_tid, pi): return f"`mut {type_name(p_ty)}` (writes the caller's place)"
         if get_type_kind(resolve_alias(p_ty as TypeId)) == TypeKind.TY_REF: return f"`{type_name(p_ty)}` (observes)"
         f"`{type_name(p_ty)}` (takes)"
 
-    // D223 (§3.8a, §9.3a): two function types that differ only in how a
-    // parameter is taken do not convert. Names the two modes and the
-    // closure that states the wanted one; "" when the types differ otherwise.
     fn fn_mode_mismatch_note(expected_ty: i32, actual_ty: i32, arg_node: i32, expr_text: &str) -> str:
         let want = resolve_alias(expected_ty as TypeId) as i32
         let have = resolve_alias(actual_ty as TypeId) as i32
@@ -163,8 +145,6 @@ impl Sema:
         let call = if method_value_fns.contains(arg_node) and differs == 0 and param_count == 1: f"(x) => x.{pool_resolve(ast.get_data1(arg_node as NodeId))}()" else: f"(…) => {expr_text}(…)"
         f"parameter {differs + 1} is taken as {fn_param_mode_words(have, differs)} by the function and as {fn_param_mode_words(want, differs)} by the type wanted; the two modes do not convert (§3.8a). Write the closure: `{call}`"
 
-    // §4.3e. Offer an alias only when identity alone separates the two
-    // declarations. Field order and physical layout have no bearing here.
     fn record_identity_note(expected: i32, actual: i32) -> str:
         if expected <= 0 or actual <= 0 or type_is_shape(expected) or type_is_distinct(expected) or type_is_distinct(actual): return ""
         let want = type_reflection_struct_base(expected)
@@ -183,11 +163,7 @@ impl Sema:
         f"`{type_name(actual)}` and `{type_name(expected)}` are both declared types. Different declared types do not convert implicitly. For interchangeable data, use shape aliases (`type Name = {{ ... }}`)"
 
     mut fn emit_argument_type_mismatch(call_name: &str, fn_sym: i32, arg_index: isize, param_i: isize, expected_ty: i32, actual_ty: i32, arg_node: i32):
-        // D93: a parameter demands its collection of a literal's binding.
         note_literal_demand(arg_node, expected_ty, arg_node)
-        // D128: a literal-typed local reaching a parameter as `&name`, `move
-        // name`, or a tuple literal's binding, is a demand the body's second
-        // check honors.
         if note_int_local_arg_demand(arg_node, expected_ty, actual_ty): return
         if suppress_errors != 0:
             return
@@ -199,7 +175,6 @@ impl Sema:
         let expr_text = render_expr(ast, pool, arg_node as NodeId, 0)
         var msg = "wrong argument type"
         if call_name.len() > 0:
-            // A rendered operation is known by the C name it presents (D215).
             let bridge_prefix = facade_bridge_prefix()
             msg = msg ++ " in call to '" ++ (if call_name.starts_with(bridge_prefix): call_name.slice(bridge_prefix.len(), call_name.len()) else: call_name) ++ "'"
         let diag = Diagnostic.err(msg, primary)
@@ -221,8 +196,6 @@ impl Sema:
         let mode_note = fn_mode_mismatch_note(expected_ty, actual_ty, arg_node, expr_text)
         if mode_note.len() > 0: diag.add_note(mode_note)
 
-        // §4.3c: `&[]T` is a reference to a slice, which no argument can
-        // satisfy (a slice is already a view); the person wrote Rust's `&[T]`.
         let expected_resolved = resolve_alias(expected_ty as TypeId)
         let ref_to_slice = get_type_kind(expected_resolved) == TypeKind.TY_REF and get_type_kind(resolve_alias(get_type_d0(expected_resolved) as TypeId)) == TypeKind.TY_SLICE
 
@@ -256,13 +229,8 @@ impl Sema:
             return vec_is_list_message()
         "unknown type '" ++ name ++ "'"
 
-    // D118: `Vec` names no type; the growable sequence is `List`. One message
-    // in type and value position, so old code always learns the new name.
     fn vec_is_list_message(): "'Vec' names no type: the growable sequence is 'List' (D118)"
 
-    // An omitted c_import symbol, in value or type position, names the import
-    // gap (§16.2 structured manifest: "location|category|reason") instead of
-    // reading as a misspelled local name. True when the error was emitted.
     mut fn emit_ci_omitted_symbol_error(sym: i32, node: i32) -> bool:
         let target_name = pool_resolve(sym)
         if not ci_omitted_symbols.contains(target_name):
@@ -282,9 +250,6 @@ impl Sema:
         emit_error(f"c_import symbol '{target_name}' was omitted: {detail}{at}{direction}", node)
         true
 
-    // #3401: package bundle `.wi` files omit private declarations so edits to
-    // private items never invalidate importers; the manifest carries private
-    // names only so compile errors still report package privacy (§18.3).
     mut fn emit_bundled_private_symbol_error(name: &str, node: i32) -> bool:
         let mods = bundle_private_symbol_modules(name)
         if mods.len() == 0: return false
@@ -320,8 +285,6 @@ impl Sema:
         if sym <= 0:
             emit_error("unknown type", node)
             return
-        // D29 scaffolding (#750): a type that exists in the prelude closure but
-        // is import-gated names its exact use line instead of a fuzzy match.
         let gate_note = std_gated_import_note(sym)
         if gate_note.len() > 0:
             emit_error("'" ++ pool_resolve(sym) ++ "' requires an explicit import (§18.1)" ++ gate_note, node)
@@ -334,7 +297,6 @@ impl Sema:
         let suggestion = suggest_type_name(target_name, node)
         emit_error_with_suggestion(unknown_type_message(sym), node, suggestion)
 
-    // The 1-based line a node starts on, in its own source.
     fn node_line(node: i32) -> i32:
         let text = source_text_view_for_file_id(ast.file(node as NodeId))
         let start = ast.get_start(node as NodeId)
@@ -362,8 +324,6 @@ impl Sema:
             else: hi = mid
         (lo + 1) as i32
 
-    // `with check --ceremony-census`: one line per recorded ceremony site,
-    // `pattern<TAB>path<TAB>line<TAB>start<TAB>end`, in the order Sema met them.
     fn ceremony_census_text() -> str:
         let paths: HashMap[i32, str, Minted] = [:]
         var di = 0
@@ -380,10 +340,6 @@ impl Sema:
             let path = paths.get(file_id as i32) ?? &""
             let start = ast.get_start(node as NodeId)
             out.push_str(f"{name}\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(node as NodeId)}\n")
-        // #2857: a function declared to return an integer whose every result
-        // is the literal 0 or 1 answers yes/no in a number; its callers write
-        // `!= 0`. Judged per signature once every body is checked.
-        // Both outcomes must occur: `fn one(): 1` is a constant, not a yes/no.
         for (sig, _) in predicate_zero_results:
             if not predicate_one_results.contains(sig) or predicate_other_results.contains(sig): continue
             let ret = sig_return_type(sig)
@@ -394,9 +350,6 @@ impl Sema:
             let path = paths.get(file_id as i32) ?? &""
             let start = ast.get_start(decl as NodeId)
             out.push_str(f"i32-predicate\t{path}\t{cached_line_of(line_tables, file_id, start)}\t{start}\t{ast.get_end(decl as NodeId)}\n")
-        // `move` of a str binding (D111: passing a str copies, so the spelling
-        // says nothing; a field `move` vacates the field, D82, and is not
-        // counted). Read off the recorded types, off the checker's hot path.
         for n in 1..ast.node_count():
             if ast.kind(n as NodeId) != NodeKind.NK_MOVE_ARG or ast.kind((ast.get_data0(n as NodeId)) as NodeId) != NodeKind.NK_IDENT: continue
             let ty = recorded_expr_type_or_zero(n)
@@ -408,8 +361,6 @@ impl Sema:
         out.to_str()
 
     fn diagnostic_node_span(node: i32) -> Span:
-        // A deferred judgment can run after another module's body. Each
-        // parser node owns its source identity, independent of that context.
         Span { file: ast.file(node as NodeId), start: ast.get_start(node as NodeId), end: ast.get_end(node as NodeId) }
 
     mut fn emit_error(msg: &str, node: i32, origin_file: &str = __FILE__, origin_line: u32 = __LINE__, origin_fn: &str = __FN__):
@@ -447,8 +398,6 @@ impl Sema:
             diag.add_help(help)
         diags.emit(diag)
 
-    // An error that also points at a second place: where the fact it rests
-    // on came from.
     mut fn emit_error_with_label(msg: &str, node: i32, label_node: i32, label: &str, origin_file: &str = __FILE__, origin_line: u32 = __LINE__, origin_fn: &str = __FN__):
         if suppress_errors != 0:
             return
@@ -467,8 +416,6 @@ impl Sema:
         diag.set_code(code)
         diag.set_origin(origin_file, origin_fn, origin_line as i32, node)
         diags.emit(diag)
-
-// ── Typed dump rendering ────────────────────────────────────────
 
 fn typed_decl_kind_name(kind: i32) -> str:
     if kind == NodeKind.NK_FN_DECL: return "function"
@@ -554,10 +501,6 @@ fn typed_indent(indent: i32):
         out = out ++ "  "
     out
 
-// The typed dump writes in 64 KB chunks. A write(2) per fragment (one per
-// two spaces of indent) made the compiler modules' dump a syscall storm,
-// past the test timeout on Windows (#2476). A module buffer, not a Sema
-// field: the dump reads Sema through views while it writes.
 var g_typed_dump_out = StringBuilder.new()
 
 fn typed_write(s: &str):
@@ -591,9 +534,6 @@ impl Sema:
             let cand = ast.get_decl(di)
             if ast.kind(cand) != NodeKind.NK_IMPL_DECL:
                 continue
-            // #756: spans are per-file offsets — containment across files is
-            // coordinate soup (the renderer's own copy of the adoption bug:
-            // regex.with free fns printed as BTreeMap methods).
             if decls_share_source_file(di, decl_index) == false:
                 continue
             let impl_start = ast.get_start(cand)
@@ -650,8 +590,6 @@ impl Sema:
             return 64
         count
 
-    // The adjustments in the program's own sources, without the embedded
-    // stdlib's: what a fixture pins, unmoved by an edit to std.
     fn contextual_copy_adjustments_outside_std() -> isize:
         let paths: HashMap[i32, str, Minted] = [:]
         for di in 0..decl_source_file_ids.len():
@@ -782,8 +720,6 @@ impl Sema:
                     out.push_str(type_name(ty))
                     out.push_str("\n")
                 else:
-                    // Stage0 parity: emit <annotated> when type expr present but unresolved,
-                    // <inferred> when no annotation at all.
                     let flags = ast.get_data2(decl)
                     let has_ann = top_level_let_type_ann_extra(flags) >= 0
                     out.push_str("  let ")
@@ -1626,8 +1562,6 @@ impl Sema:
                 emit_typed_expr_tree(ast.get_extra(extra_start + i * 3 + 2), indent + 1)
             return
 
-    // ── Type name formatting ─────────────────────────────────────────
-
     fn type_name(tid: i32) -> str:
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
@@ -1679,8 +1613,6 @@ impl Sema:
         if tk == TypeKind.TY_ENUM:
             return safe_symbol_text(get_type_d0(resolved))
         if tk == TypeKind.TY_ARRAY:
-            // D119: `[T; 2, 3]`, the dimensions in index order, however the
-            // nested type was written.
             var dims = f"{get_type_d1(resolved)}"
             var elem = get_type_d0(resolved)
             while get_type_kind(resolve_alias(elem as TypeId)) == TypeKind.TY_ARRAY:

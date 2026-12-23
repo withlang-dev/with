@@ -1,7 +1,3 @@
-// compiler/JupyterProtocolGate.with — Executable native conformance suite for
-// 017-jupyter.md Track 2: ZMQ-001..003, JUP-001..016, GATE-A-3, and GATE-C-1..C-7
-// on macOS, Linux, and Windows.
-
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterKernel.*
@@ -14,8 +10,6 @@ use std.net
 use std.time.DateTime
 use rt.rt_core
 
-// Check the two actual entries, including their labels and full targets.
-// A URL mentioned in the banner or returned under the wrong label fails.
 fn jup_gate_help_links(info: &JupJsonObj) -> bool:
     for entry in &info.entries:
         if entry.key != "help_links": continue
@@ -66,7 +60,6 @@ var g_jup_gate_async_int_ok: i32 = 0
 
 unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
     with_nanosleep(400000000)
-    // 1. Prove Heartbeat echoes while main thread is spinning in an infinite With loop (RUN-001, JUP-006)
     var (hb2, e_hb2) = jzmtp_begin_dealer(g_jup_gate_hb_port, jzmtp_bytes_from_str("hb-live"), jzmtp_default_limits(), 2000)
     if e_hb2.len() == 0:
         e_hb2 = hb2.finish_handshake(2000)
@@ -76,7 +69,6 @@ unsafe fn jup_gate_async_interrupt_worker(_arg: *mut u8) -> i32:
         if hok and hframes.len() > 0 and jzmtp_str_from_bytes(hframes[0]) == "hb-during-loop":
             g_jup_gate_async_hb_ok = 1
         hb2.close()
-    // 2. Send async interrupt_request on Control to unwind the infinite loop (RUN-005, RUN-006)
     var (ctl2, e_ctl2) = jzmtp_begin_dealer(g_jup_gate_ctl_port, jzmtp_bytes_from_str("ctl-live"), jzmtp_default_limits(), 2000)
     if e_ctl2.len() == 0:
         e_ctl2 = ctl2.finish_handshake(2000)
@@ -105,8 +97,6 @@ fn jup_gate_step_kernel(mut k: JupyterKernel, steps: i32):
         jupyter_kernel_poll_once(k, 10)
         i = i + 1
 
-// Make an independent incoming envelope, including intentionally invalid
-// frames that the production writer must refuse to send.
 fn jup_gate_raw_parts(h: &List[u8], p: &List[u8], m: &List[u8], c: &List[u8], key: &str) -> List[List[u8]]:
     let sig = jupyter_sign_raw_frames(key, h, p, m, c)
     [jzmtp_bytes_from_str(JUPYTER_DELIMITER), jzmtp_bytes_from_str(sig), jzmtp_copy_bytes(h), jzmtp_copy_bytes(p), jzmtp_copy_bytes(m), jzmtp_copy_bytes(c)]
@@ -406,9 +396,6 @@ fn jup_gate_object(parent: &JupJsonObj, key: &str) -> JupJsonObj:
     assert(present and obj.ok, "missing or invalid reply object " ++ key)
     obj
 
-// A successful shell reply and the right result for an ordinary cell
-// cannot establish the command path. Check every dispatch path against
-// both history flags, including the contradictory silent + store pair.
 fn jup_gate_execution_matrix(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub: JZmtpConn):
     let paths = [("source", "1"), ("time", "%time 1"), ("command", "%who")]
     for (path, code) in &paths:
@@ -457,8 +444,6 @@ fn jup_gate_execution_matrix(mut k: JupyterKernel, mut cli: JZmtpConn, mut sub: 
     for (i, invalid) in ["missing_input", "%time missing_input", "%type missing_input", "%unknown"].enumerate():
         let reply = jup_gate_execute(k, cli, f"failed-{i}", invalid, hidden ++ ",\"user_expressions\":{\"skip\":\"k_val += 100\"}")
         assert(jup_obj_get_str(reply.content, "status").1 == "error", invalid)
-    // The previous hidden request left 43. None of the four failed
-    // requests may execute its expression. Each successful one ran once.
     let verify = jup_gate_execute(k, cli, "effect-count", "assert(k_val == 55)", hidden)
     assert(jup_obj_get_str(verify.content, "status").1 == "ok", jzmtp_str_from_bytes(verify.content_raw))
     print("PASS JUP-008 successful expressions execute once and failed requests execute none")
@@ -484,7 +469,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     if codec.len() > 0:
         with_eprint("FAIL JUP-016: " ++ codec)
         return false
-    // ── 1. HMAC-SHA256 frame signing + constant-time compare + JUP-002 + Exact ─
     let key_b = jzmtp_bytes_from_str("Jefe")
     let f1 = jzmtp_bytes_from_str("what do ya ")
     let f2 = jzmtp_bytes_from_str("want for nothing?")
@@ -513,7 +497,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     print("PASS HMAC/JUP-002/Exact: frame signing, constant-time compare, connection validation, and Exact metadata verified")
 
-    // ── 2. GATE-C-7: Incremental UTF-8 stream decoder (RUN-008, D276) ────────
     var dec_out = Utf8StreamDecoder.new("stdout")
     var dec_err = Utf8StreamDecoder.new("stderr")
     let sp1 = dec_out.push_bytes([0xF0u8, 0x9Fu8])
@@ -533,7 +516,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     print("PASS GATE-C-7: split UTF-8 scalars, 41 FF 42 diagnostic, truncated EOF, and separate stdout/stderr decoders verified")
 
-    // ── 3. Live 5-channel ZMTP 3.0 + Jupyter Protocol 5.5 Kernel (A-3, C-1..C-6)
     let self_exe = with_self_exe()
     let tight_limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
     let (kok, k0, kerr) = jupyter_kernel_start(good_conn.1, self_exe, "", 1, tight_limits)
@@ -590,7 +572,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint(f"FAIL GATE-C-1: 5-channel ZMTP connect failed: {ea} {eb} {eio} {ect} {est} {ehb}")
         return false
 
-    // GATE-C-2 adversarial: malformed ZMTP greeting peer disconnected without harming cli_a/cli_b
     let bad_fd = tcp_connect("127.0.0.1", k.cfg.shell_port)
     if bad_fd < 0:
         let _d = jupyter_kernel_close(k)
@@ -604,8 +585,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-2: malformed greeting was not rejected")
         return false
 
-    // A second client cannot claim A's live route. Its arrival must not
-    // displace A, whose next request and reply are checked below.
     var (dup, dup_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("client-A"), tight_limits, 1000)
     jupyter_kernel_accept_channel(k, "shell")
     dup.close()
@@ -614,7 +593,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-2: duplicate Shell identity")
         return false
 
-    // GATE-C-2 adversarial: invalid HMAC signature rejected without executing code
     var (sig_cli, sig_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("invalid-signature"), tight_limits, 1000)
     jupyter_kernel_accept_channel(k, "shell")
     let bad_sig_req = jup_gate_make_req("sA", "m_bad_sig", "execute_request", "{\"code\":\"var rejected_submission: i64 = 1\"}", "{}", "wrong-signing-key-00000000000000")
@@ -628,7 +606,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint(f"FAIL GATE-C-2: invalid HMAC not rejected (count={k.rejected_invalid_count})")
         return false
 
-    // GATE-C-2 adversarial: malformed JSON with valid HMAC rejected without executing code
     var (json_cli, json_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("invalid-json"), tight_limits, 1000)
     jupyter_kernel_accept_channel(k, "shell")
     let empty_obj = jzmtp_bytes_from_str("{}")
@@ -643,7 +620,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint(f"FAIL GATE-C-2: malformed JSON not rejected (count={k.rejected_invalid_count})")
         return false
 
-    // GATE-C-2 adversarial: wrong-identity Stdin reply rejected
     let wrong_stdin_req = jup_gate_make_req("sX", "m_stdin", "input_reply", "{\"value\":\"spoof\"}", "{}", key)
     let _ss = stn_bad.send_multipart(wrong_stdin_req)
     jup_gate_step_kernel(k, 3)
@@ -654,8 +630,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
 
     print("PASS GATE-C-2: malformed greeting, duplicate identity, signature, JSON and Stdin route refused")
 
-    // Keep a second client's invalid envelope genuinely pending across
-    // the complete kernel_info exchange. Finish it only after idle.
     var (partial, partial_issue) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("partial"), tight_limits, 1000)
     jupyter_kernel_accept_channel(k, "shell")
     assert(partial_issue.len() == 0 and partial.finish_handshake(1000).len() == 0)
@@ -665,7 +639,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         assert(jzmtp_send_all(partial.fd, jzmtp_encode_frame(partial_frames[n], true, false)))
     jup_gate_step_kernel(k, 3)
     assert(k.shell.peers.len() == 3 and k.shell.peers[2].pending.len() == last_frame)
-    // GATE-A-3: kernel_info_request on Shell -> Protocol 5.5 reply
     let requested_at = with_time_now()
     let ki_req = jup_gate_make_req("sA", "m_ki", "kernel_info_request", "{}", "{}", key)
     let _ski = cli_a.send_multipart(ki_req)
@@ -709,7 +682,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     assert(k.rejected_invalid_count == 3 and k.shell.peers.len() == 2 and k.engine.execution_count == 0)
     print("PASS GATE-C-2 concurrent: signed kernel info completed while an invalid envelope was pending")
 
-    // GATE-A-3 & GATE-C-3: execute_request -> busy -> execute_input -> execute_reply -> idle
     let ex1_req = jup_gate_make_req("sA", "m_ex1", "execute_request", "{\"code\":\"var k_val: i64 = 40\",\"silent\":false,\"store_history\":true,\"allow_stdin\":true,\"stop_on_error\":true}", "{}", key)
     let _sex1 = cli_a.send_multipart(ex1_req)
     jup_gate_step_kernel(k, 4)
@@ -734,7 +706,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-3: IOPub lifecycle or parent_header linkage mismatch")
         return false
 
-    // GATE-C-4: client-B sends silent=true execute_request with user_expressions
     g_orc_cell_trace = 0
     let ex2_req = jup_gate_make_req("sB", "m_ex2", "execute_request", "{\"code\":\"k_val += 2\\nunsafe { __with_cell_trace(k_val) }\",\"silent\":true,\"store_history\":true,\"user_expressions\":{\"chk\":\"k_val += 0\"}}", "{}", key)
     let _sex2 = cli_b.send_multipart(ex2_req)
@@ -751,8 +722,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-4: client-A received client-B's private Shell reply!")
         return false
 
-    // A shell reply can include expressions without turning them into
-    // public history. Non-storing requests can still have effects.
     let no_store = jup_gate_make_req("sB", "m_transient", "execute_request", "{\"code\":\"k_val += 1\",\"store_history\":false,\"user_expressions\":{\"a\":\"k_val + 1\",\"b\":\"no_such_binding\"}}", "{}", key)
     let sent_transient = cli_b.send_multipart(no_store)
     jup_gate_step_kernel(k, 2)
@@ -780,12 +749,10 @@ fn jupyter_protocol_gate_cli_main() -> bool:
             return false
 
     print("PASS GATE-C-3: signed kernel info, lifecycle, two routes and history isolation")
-    // GATE-C-1: XPUB unsubscribe
     let (sub_io2, _ue) = jzmtp_sub_unsubscribe(sub_io, "kernel.")
     sub_io = sub_io2
     jup_gate_step_kernel(k, 2)
 
-    // GATE-C-5: Heartbeat echo + Control interrupt_request + shutdown_request
     let hb_ping = jzmtp_bytes_from_str("hb-ping-55")
     let _shb = hb_cli.send_multipart([hb_ping])
     jup_gate_step_kernel(k, 2)
@@ -805,7 +772,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL GATE-C-5: interrupt_reply failed")
         return false
 
-    // 7. #4008 Live non-blocking accept WITHOUT manual jupyter_kernel_accept_channel (both ROUTER + XPUB!)
     var (cli_live, lerr) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("fe-live"), jzmtp_default_limits(), 1000)
     var (sub_live0, slerr) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 1000)
     if lerr.len() > 0 or slerr.len() > 0:
@@ -821,7 +787,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     jup_gate_step_kernel(k, 2)
 
-    // 8. #4008 Live FD 1/2 capture (print + eprint) + implicit execute_result (DSP-002)
     let io_exec_req = jup_gate_make_req("sLive", "m_io_expr", "execute_request", "{\"code\":\"print(\\\"cap-out\\\")\\neprint(\\\"cap-err\\\")\\n20 + 22\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false}", "{}", key)
     let _sioe = cli_live.send_multipart(io_exec_req)
     jup_gate_step_kernel(k, 3)
@@ -855,7 +820,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint(f"FAIL #4008: missing IOPub output (stdout={saw_stdout}, stderr={saw_stderr}, exec_result={saw_exec_res})")
         return false
 
-    // 8b. #4008 Semicolon-suppressed expression emits NO execute_result (DSP-002)
     let semi_req = jup_gate_make_req("sLive", "m_semi", "execute_request", "{\"code\":\"20 + 22;\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false}", "{}", key)
     let _ssemi = cli_live.send_multipart(semi_req)
     jup_gate_step_kernel(k, 3)
@@ -876,7 +840,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     jup_gate_execution_matrix(k, cli_live, sub_live)
     sub_live.close()
 
-    // 9. #4008 allow_stdin=false rejects live with_read_line_stdin cleanly (JUP-013)
     let st_deny_req = jup_gate_make_req("sLive", "m_st_deny", "execute_request", "{\"code\":\"let _s = with_read_line_stdin()\",\"silent\":true,\"store_history\":false,\"allow_stdin\":false}", "{}", key)
     let _ssd = cli_live.send_multipart(st_deny_req)
     jup_gate_step_kernel(k, 3)
@@ -892,7 +855,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     assert(jup_obj_get_str(denied_input, "status").1 == "error" and jup_obj_get_str(denied_input, "ename").1 == SESS_ERR_PANIC, jup_obj_get_str(denied_input, "evalue").1)
     print("PASS JUP-013: allow_stdin=false rejects input in cells and command expressions")
 
-    // 10. #4009 GATE-C-4: stop_on_error aborts queued execute_request across concurrent frontends
     g_orc_cell_trace = 0
     let soe_fail = jup_gate_make_req("sA", "m_soe_fail", "execute_request", "{\"code\":\"let xs = [1]\\nlet _ = xs[99]\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
     let soe_queued = jup_gate_make_req("sLive", "m_soe_q", "execute_request", "{\"code\":\"unsafe { __with_cell_trace(777) }\",\"silent\":true,\"store_history\":false,\"stop_on_error\":true}", "{}", key)
@@ -924,8 +886,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint(f"FAIL #4009 GATE-C-4: stop_on_error abort mismatch (sf={sf_st}, sq={sq_st}, trace={g_orc_cell_trace})")
         return false
 
-    // With stop_on_error disabled the failing request still gets its
-    // error. The next queued request must execute exactly once.
     let keep_going = jup_gate_make_req("sA", "m_continue_error", "execute_request", "{\"code\":\"let v = [3]\\nlet _ = v[10]\",\"silent\":true,\"store_history\":false,\"stop_on_error\":false}", "{}", key)
     let following = jup_gate_make_req("sA", "m_continue_next", "execute_request", "{\"code\":\"unsafe { __with_cell_trace(6) }\",\"silent\":true,\"store_history\":false}", "{}", key)
     assert(cli_a.send_multipart(keep_going).len() == 0 and cli_a.send_multipart(following).len() == 0)
@@ -937,7 +897,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     assert(g_orc_cell_trace == 6)
     print("PASS GATE-C-4: stop_on_error controls queued execution and preserves reply order")
 
-    // 11. #4009 RUN-010: output_bytes ceiling truncates cleanly
     let prev_out_lim = k.jlim.output_bytes
     k.jlim.output_bytes = 12
     var (sub_lim0, _sl0e) = jzmtp_begin_sub(k.cfg.iopub_port, jzmtp_default_limits(), 1000)
@@ -965,8 +924,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         with_eprint("FAIL #4009 RUN-010: output_bytes truncation marker not observed")
         return false
 
-    // Exercise the rejection before execution, with real compiler storage
-    // outstanding. The next request must still be serviced normally.
     let previous_limit = k.jlim.compiler_bytes
     k.jlim.compiler_bytes = 1
     let limited = jup_gate_make_req("sLive", "reject", "execute_request", "{\"code\":\"panic(\\\"must not execute\\\")\",\"silent\":true,\"stop_on_error\":false}", "{}", key)
@@ -999,7 +956,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     assert(jup_obj_get_i64(metadata, "line").1 == 2 and jup_obj_get_i64(metadata, "column").1 == 13)
     print("PASS SES-006: signed execute_reply carries submission ID, compiler phase and original cell span")
 
-    // #4016: Prove live background Heartbeat + Control interrupt_request unwind an infinite With loop!
     g_jup_gate_hb_port = k.cfg.hb_port
     g_jup_gate_ctl_port = k.cfg.control_port
     g_jup_gate_key = with_str_clone_ref(key)
@@ -1018,7 +974,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4016: live async HB/interrupt failed (inf_st={inf_st}, hb_ok={g_jup_gate_async_hb_ok}, int_ok={g_jup_gate_async_int_ok})")
         return false
-    // Print after the worker joined and guest output capture ended.
     print("PASS ASY-004: Control refused synchronous reentry without waiting on the active executor")
     g_jup_gate_async_hb_ok = 0
     g_jup_gate_async_int_ok = 0
@@ -1032,7 +987,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     k.jlim.execution_ms = previous_timeout
     assert(g_jup_gate_async_hb_ok == 1 and g_jup_gate_async_int_ok == 1)
     assert(jup_obj_get_str(stopped, "status").1 == "error" and jup_obj_get_str(stopped, "ename").1 == SESS_ERR_INTERRUPTED, jup_obj_get_str(stopped, "evalue").1)
-    // Verify kernel recovers cleanly and executes next cell after async interrupt!
     let rec_req = jup_gate_make_req("sLive", "m_rec", "execute_request", "{\"code\":\"40 + 2\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", "{}", key)
     let _srec = cli_live.send_multipart(rec_req)
     jup_gate_step_kernel(k, 2)
@@ -1052,13 +1006,11 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     assert(jup_obj_get_str(jup_gate_object(new_result, "data"), "text/plain").1 == "42")
     print("PASS JUP-008: expressions see post-reset state and cleared history")
 
-    // ASY-03: two yielding tasks plus an external readiness event make fair progress on the main executor thread
     let asy03_code = "use std.time\nuse std.channel\nasync fn yielder1() -> i64:\n    var p1: i64 = 0\n    for _ in 0..4:\n        p1 += 1\n        time.sleep(time.Duration.millis(5)).await\n    p1\nasync fn yielder2() -> i64:\n    var p2: i64 = 0\n    for _ in 0..4:\n        p2 += 1\n        time.sleep(time.Duration.millis(5)).await\n    p2\nasync fn ready_waiter(rx: Receiver[i64]) -> i64:\n    rx.recv() ?? -1\nasync fn ready_sender(tx: Sender[i64]) -> i64:\n    time.sleep(time.Duration.millis(10)).await\n    tx.send(77)\n    1\nasync fn run_asy03() -> i64:\n    let (rtx, rrx) = chan[i64](1)\n    let t1 = yielder1()\n    let t2 = yielder2()\n    let tw = ready_waiter(move rrx)\n    let ts = ready_sender(move rtx)\n    t1.await + t2.await + tw.await + ts.await\nassert(run_asy03().await == 86)"
     let asy03_rep = jup_gate_execute(k, cli_live, "asy03", asy03_code, "\"store_history\":true")
     assert(jup_obj_get_str(asy03_rep.content, "status").1 == "ok", "ASY-03 failed: " ++ jzmtp_str_from_bytes(asy03_rep.content_raw))
     print("PASS ASY-03: two yielding tasks and external readiness event made fair progress")
 
-    // WIRE-07: overlapping XPUB filters retain remaining prefix when one filter is removed; public IOPub and private Shell counted separately
     var (w7_sub0, w7_err) = jzmtp_begin_sub(k.cfg.iopub_port, tight_limits, 2000)
     jupyter_kernel_accept_channel(k, "iopub")
     var (w7_sub, w7_err2) = jzmtp_finish_sub(w7_sub0, "kernel.", 2000)
@@ -1083,7 +1035,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
             w7_pub_count += 1
     assert(w7_pub_count >= 2, f"WIRE-07 expected retained kernel. events, got {w7_pub_count}")
 
-    // WIRE-06: unsubscribing during activity and re-subscribing later does not fabricate earlier events
     var (w7_sub_u2, w6_uerr) = jzmtp_sub_unsubscribe(w7_sub, "kernel.")
     w7_sub = w7_sub_u2
     assert(w6_uerr.len() == 0)
@@ -1111,7 +1062,6 @@ fn jupyter_protocol_gate_cli_main() -> bool:
     w7_sub.close()
     print("PASS WIRE-06/WIRE-07: overlapping filter retention and resubscribe absence of earlier events verified")
 
-    // WIRE-03: idle peer close and immediate replacement route with descriptor reuse
     var (w3a, w3a_err) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("wire03-a"), tight_limits, 2000)
     jupyter_kernel_accept_channel(k, "shell")
     if w3a_err.len() == 0: w3a_err = w3a.finish_handshake(2000)

@@ -1,14 +1,3 @@
-// MirOpt — Analysis data structures for optimization passes.
-//
-// STUB: The optimization passes (devirtualize, promote_non_escaping_boxes,
-// eliminate_dead_fields, elide_redundant_moves) currently only count
-// candidates without mutating MIR. Full transforms are not yet implemented.
-//
-// Defines call-site analysis, allocation tracking, field usage,
-// and move analysis for devirtualization, escape analysis,
-// dead-field elimination, and move elision.
-
-// Call kinds
 enum CallKind: i32:
     DynDispatch = 0
     Direct = 1
@@ -18,7 +7,6 @@ type MirCallSite {
     receiver_type_known: bool,
 }
 
-// Allocation kinds
 enum AllocKind: i32:
     Box = 0
     Stack = 1
@@ -76,7 +64,6 @@ fn MirOptModule.init -> MirOptModule:
         types: List.new(),
     }
 
-// No-op: reserved for future manual memory management.
 impl MirOptModule:
     fn deinit():
         return
@@ -117,8 +104,6 @@ fn devirtualize(mod: MirOptModule) -> i32:
         for ci in 0..func.calls.len():
             let call = func.calls[ci]
             if call.kind == CallKind.DynDispatch and call.receiver_type_known:
-                // Devirtualize: rewrite to direct call
-                // Note: would need mutable access in real implementation
                 changed = changed + 1
     changed
 

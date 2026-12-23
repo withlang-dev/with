@@ -1,8 +1,3 @@
-// compiler/JupyterDebugger.with — Persistent immutable submission source maps
-// (TT-030, DBG-003, GATE-D-3), Jupyter DAP debugger adapter (DBG-001..006,
-// DEC-13, GATE-D-4), and recorded time-travel execution (DBG-007, TT-013,
-// TT-023, DEC-09, GATE-D-5).
-
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
 use compiler.JupyterZmtp.*
@@ -14,8 +9,6 @@ use std.json
 use std.crypto.sha256
 use rt.rt_core
 use rt.platform
-
-// ── Immutable Source Map & Breakpoint Types (TT-030, DBG-003, DBG-004) ───────
 
 type JupSourceEntry {
     submission_id: i64,
@@ -38,7 +31,6 @@ type JupBreakpoint {
     reason: str,
 }
 
-// Inert data snapshot of a session-frame local at a recorded event (TT-013, DBG-006).
 type JupSavedValue {
     kind: SessionStorageKind,
     offset: i64,
@@ -47,7 +39,6 @@ type JupSavedValue {
     text: str,
 }
 
-// state: 0=uninit, 1=live, 2=moved, 3=dropped, 4=optimized_out, 5=inaccessible, 6=view ended
 type JupSlotSnap {
     values: List[JupSavedValue],
     capped: bool,
@@ -107,7 +98,7 @@ type JupyterDebugger {
     mirror_dir: str,
     is_started: bool,
     is_paused: bool,
-    mode: str, // "Live" or "History"
+    mode: str,
     active_branch_id: i64,
     next_branch_id: i64,
     next_event_id: i64,
@@ -140,8 +131,6 @@ fn jup_dbg_hash_str(s: &str) -> str:
         sha256_hash(&raw const z[0] as *const u8, 0, &raw mut digest[0] as *mut u8)
     sha256_hex(&raw const digest[0] as *const u8)
 
-// A session number can recur after a process restart. Never adopt an
-// existing directory. Restrict the empty directory before adding any file.
 fn jup_dbg_directory(session_id: i64) -> str:
     if session_id <= 0: return ""
     let path = runtime_temp_dir().replace("\\", "/") ++ f"/with_jup_dbg_{session_id}_{with_clock_nanos()}"
@@ -202,8 +191,6 @@ fn jupyter_dbg_close(mut dbg: JupyterDebugger):
     dbg.is_started = false
     dbg.is_paused = false
 
-// Only called after the engine has accepted a reset. Keep the connection,
-// monotonically increasing ids and configured limits, never stale stops.
 fn jupyter_dbg_reset(mut dbg: JupyterDebugger):
     for source in &dbg.sources:
         if runtime_remove_file(source.mirror_path) != 0: with_eprint("cannot remove source " ++ source.mirror_path)
@@ -227,8 +214,6 @@ fn jupyter_dbg_reset(mut dbg: JupyterDebugger):
     dbg.active_branch_id = dbg.next_branch_id
     dbg.next_branch_id += 1
     dbg.branch_result = ""
-
-// ── Immutable Source Map Registration & Lookup (TT-030, DBG-003, GATE-D-3) ──
 
 fn jupyter_dbg_register_submission(mut dbg: JupyterDebugger, submission_id: i64, exec_count: i64, unit_id: i64, code_version: i64, source: &str) -> str:
     let h = jup_dbg_hash_str(source)
@@ -260,8 +245,6 @@ fn jupyter_dbg_mark_unit_retired(mut dbg: JupyterDebugger, unit_id: i64):
         i = i + 1
     jup_dbg_prune_sources(dbg)
 
-// Positive keys count events by submission. Negative keys count frames
-// executing code from an older submission.
 fn jup_dbg_source_ref(mut dbg: JupyterDebugger, key: i64, delta: i64):
     if key == 0: return
     let before = dbg.source_refs.get(key) ?? 0
@@ -293,14 +276,12 @@ fn jup_dbg_sync_sources(mut dbg: JupyterDebugger, eng: &SessionEngine):
     jup_dbg_prune_sources(dbg)
 
 fn jupyter_dbg_resolve_unit(dbg: &JupyterDebugger, unit_id: i64) -> (bool, i64, str, str):
-    // Returns (found, submission_id, mirror_path, source_text) — even after retirement (GATE-D-3)!
     for s in &dbg.sources:
         if s.unit_id == unit_id:
             return (true, s.submission_id, with_str_clone_ref(s.mirror_path), with_str_clone_ref(s.source_text))
     (false, 0, "", "")
 
 fn jupyter_dbg_dump_cell(mut dbg: JupyterDebugger, code: &str) -> str:
-    // DBG-003: deterministic mapping for identical source bytes within the session
     let h = jup_dbg_hash_str(code)
     var i: isize = 0
     while i < dbg.dumped_hashes.len():
@@ -308,8 +289,6 @@ fn jupyter_dbg_dump_cell(mut dbg: JupyterDebugger, code: &str) -> str:
             let path = jup_dbg_write_source(dbg.mirror_dir, f"dump_{h}.with", code)
             return path
         i = i + 1
-    // A dumpCell request need not be followed by execution. Bound that
-    // cache independently, including clients which only ask for dumps.
     while dbg.dumped_paths.len() > 0 and (dbg.dumped_paths.len() >= dbg.max_recording_events or
         code.len() > dbg.max_recording_bytes - dbg.dumped_bytes):
         let expired = dbg.dumped_paths.remove(0)
@@ -365,8 +344,6 @@ fn jupyter_dbg_has_breakpoint(dbg: &JupyterDebugger, source_path: &str, line: i3
 
 type JupRequestedBreakpoint { line: i64 }
 
-// Accept the DAP array and the existing single-line request. Only a direct
-// line field in a breakpoint can arm a stop. Validate before replacing any.
 fn jup_dbg_requested_lines[T](reader: fn(str) -> T, raw: &str, mut lines: List[i64]) -> str:
     comptime if T.name() == "JsonDocument":
         var pos = jup_skip_ws(raw, 1)
@@ -452,16 +429,12 @@ fn jupyter_dbg_frame_path(dbg: &JupyterDebugger, depth: i32, fallback: &str) -> 
             return with_str_clone_ref(source.mirror_path)
     with_str_clone_ref(fallback)
 
-// ── Inert Slot Snapshot & Event Recording (TT-013, DBG-006, DBG-007) ────────
-
 fn jup_dbg_bytes(address: i64, length: i64) -> List[u8]:
     var bytes = List[u8].with_capacity(length)
     if length > 0:
         with_vec_extend_bits_es((&raw mut bytes) as *mut u8, address as *const u8, length, 1)
     bytes
 
-// A list contributes its initialized elements, never a pointer into
-// its backing allocation. Each text field keeps its own inert value.
 fn jup_dbg_capture(slot: &SessionSlot, start: isize, end: isize, base: i64, mut values: List[JupSavedValue], mut left: i64) -> bool:
     var i = start
     while i < end:
@@ -499,8 +472,6 @@ fn jupyter_dbg_snapshot_slots(eng: &SessionEngine, budget: i64 = 922337203685477
     var left = budget
     for slot in &eng.slots:
         if not slot.active: continue
-        // The catalog is published at cell exit. Inside a live callback
-        // the executing frame already owns the move and drop transitions.
         let runtime_state = session_rt_slot_get_state_cb(slot.slot_id)
         let moving = runtime_state == SESS_SLOT_MOVED and slot.state != SESS_SLOT_MOVED
         var state = if runtime_state == SESS_SLOT_VIEW_ENDED: 6 else: runtime_state
@@ -594,8 +565,6 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
     let parent = dbg.live_event_id
     let bp_hit = jupyter_dbg_has_breakpoint(dbg, source_path, line)
     let now = cap_start / 1000000
-    // Before publication a statement has its dump path. Reserve enough
-    // room for the final cell name (two i64s and a SHA-256 digest).
     let path_bytes = if source_path.len() > dbg.mirror_dir.len() + 128: source_path.len() else: dbg.mirror_dir.len() + 128
     var charge = sizeof[JupRecordedEvent]() as i64 + path_bytes + stmt_text.len() + effect_summary.len() + output_summary.len() + native_call.len() + native_result.len()
     for sn in &slots:
@@ -648,9 +617,6 @@ fn jupyter_dbg_record_event(mut dbg: JupyterDebugger, submission_id: i64, unit_i
         capture_ns: with_clock_nanos() - cap_start,
         slots,
     }
-    // Each event currently contains a complete inert snapshot. An event
-    // is therefore its own eviction interval. A selected history stop
-    // can precede the rest of the retained range.
     let selected = if dbg.mode == "History": dbg.selected_event_id else: 0
     let index = if selected > 0: jup_dbg_find_event_idx(dbg, selected) else: -1
     let held = if index >= 0: dbg.events[index].retained_bytes else: 0
@@ -714,8 +680,6 @@ fn jup_dbg_expire_front(mut dbg: JupyterDebugger):
     for site in &old.frames: jup_dbg_source_ref(dbg, -site.unit, -1)
     if old.event_id > dbg.evicted_before_event_id: dbg.evicted_before_event_id = old.event_id
 
-// Move only this submission's statement visits, once. The historical
-// prefix stays in place, even if a selected stop predates an eviction.
 fn jup_dbg_finish_submission(mut dbg: JupyterDebugger, first: i64, submission: i64, unit: i64, revision: i64, path: &str):
     var visits = List[JupRecordedEvent].new()
     while dbg.events.len() > 0 and dbg.events[dbg.events.len() - 1].event_id >= first:
@@ -745,8 +709,6 @@ fn jup_dbg_find_event_idx(dbg: &JupyterDebugger, eid: i64) -> isize:
         if current < eid: lo = mid + 1
         else: hi = mid
     -1
-
-// ── Time-Travel Navigation: stepBack, reverseContinue, forward, live, resume ─
 
 fn jupyter_dbg_step_back(mut dbg: JupyterDebugger) -> (bool, i64, str):
     if dbg.events.len() == 0 or dbg.selected_event_id == 0:
@@ -808,7 +770,6 @@ fn jupyter_dbg_select_event(mut dbg: JupyterDebugger, target_eid: i64) -> (bool,
 fn jupyter_dbg_step_forward(mut dbg: JupyterDebugger) -> (bool, i64, str):
     if dbg.events.len() == 0 or dbg.selected_event_id == 0:
         return (false, 0, "BoundaryError: no recorded events available")
-    // Find child event(s) of selected_event_id
     let children = List[i64].new()
     for e in &dbg.events:
         if e.parent_event_id == dbg.selected_event_id:
@@ -826,8 +787,6 @@ fn jupyter_dbg_step_forward(mut dbg: JupyterDebugger) -> (bool, i64, str):
     dbg.mode = if nxt == dbg.live_event_id: "Live" else: "History"
     (true, nxt, "")
 
-// SEM-003 commands move by submission. DAP stepBack still moves by
-// statement. Resolve the entire path before changing the selected stop.
 fn jup_dbg_command_target(dbg: &JupyterDebugger, cmd: &JupCommand) -> (i64, str, str):
     let selected = dbg.selected_event_id
     if selected <= 0: return (0, "BoundaryError", "no recorded stop selected")
@@ -845,8 +804,6 @@ fn jup_dbg_command_target(dbg: &JupyterDebugger, cmd: &JupCommand) -> (i64, str,
             if descendant == ancestor: return (target, "", "")
         return (0, "BoundaryError", f"event #{target} is not reachable by {cmd.name} from #{selected}")
 
-    // A later child can fork from any event on the way to the next
-    // boundary. Index all retained children before choosing a direction.
     let child = HashMap[i64, i64].new()
     if not back:
         for e in &dbg.events:
@@ -915,8 +872,6 @@ fn jup_dbg_detach(mut dbg: JupyterDebugger):
     dbg.is_started = false
     let _live = jupyter_dbg_go_live(dbg)
 
-// Check the parked frame without taking ownership of it. The executor
-// repeats this test after unwinding, before publishing a new branch.
 fn jup_dbg_slot_issue(eng: &SessionEngine, slots: &List[JupSlotSnap]) -> str:
     for sn in slots:
         if sn.storage_addr == 0: continue
@@ -940,9 +895,6 @@ fn jup_dbg_restore_field(mut frame: SessionResumeFrame, depth: i32, slots: &List
         return true
     false
 
-// Re-entered callers establish their return positions before execution
-// reaches the selected statement. Only visits from that instruction on
-// are new events. They still point at the original versioned source.
 type JupResumeTrace {
     debugger: i64,
     poll: i64,
@@ -955,8 +907,6 @@ type JupResumeTrace {
     started: bool,
 }
 
-// An in-flight execute_request keeps its original output queue and
-// execution count while the restored stack runs under the Control loop.
 type JupResumeDelivery {
     poll: i64,
     context: i64,
@@ -999,13 +949,8 @@ fn jup_dbg_resume_visit(ctx: i64, tick: i64):
             let (found, _, mapped, _) = jupyter_dbg_resolve_unit(*dbg, g_sess_dbg_sites[depth - 1].unit)
             if found: path = mapped
         jupyter_dbg_record_event(*dbg, (*trace).submission, (*trace).unit, (*trace).version, path, line, f"line {line}", depth, "", snaps)
-        // The selected statement is the current stop. Continue skips it
-        // once, including when it is itself a breakpoint.
         if not entering: jup_dbg_resume_poll(*trace, tick)
 
-// The dispatcher can restore a synchronous call stack. A poll in a
-// child must also have the parked awaiter and the scheduler queue.
-// Refuse before waking the executor or mutating a branch.
 fn jup_dbg_task_issue(event: &JupRecordedEvent) -> str:
     if event.task < 0: return "BoundaryError: no scheduler identity for this fiber"
     if event.task > 0: return f"BoundaryError: task {event.task} has no retained awaiter and runnable queue at event #{event.event_id}"
@@ -1016,8 +961,6 @@ fn jupyter_dbg_resume_here(mut dbg: JupyterDebugger, mut eng: SessionEngine) -> 
     jup_dbg_resume_execution(dbg, eng, delivery)
 
 fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mut delivery: JupResumeDelivery) -> (bool, i64, str):
-    // Validate the frame, code identity and return position before changing
-    // the live branch. An unavailable checkpoint must stay inert.
     if dbg.selected_event_id <= 0:
         return (false, 0, "BoundaryError: no selected stop to resume from")
     let idx = jup_dbg_find_event_idx(dbg, dbg.selected_event_id)
@@ -1080,7 +1023,6 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
                         if not jup_dbg_restore_field(frame, depth, snap_slots, field.path, field.ty):
                             return (false, 0, f"BoundaryError: missing local {field.path} at depth {depth}")
                 if level == 0:
-                    // The caller is retained independently of input history.
                     for s in &dbg.sources:
                         if s.submission_id == resume_sub and s.unit_id == resume_unit and s.code_version == resume_ver:
                             exec_src = sess_resume_caller(s.source_text, dbg.events[idx].caller_line, f, resumed_loop, frame.operands, eng.functions, selected)
@@ -1108,8 +1050,6 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
     let slot_issue = jup_dbg_slot_issue(eng, snap_slots)
     if slot_issue.len() > 0: return (false, 0, slot_issue)
 
-    // Keep the live version and its values until admission has finished.
-    // A compiler diagnostic has no effects and must not create a branch.
     let previous = List[i64].new()
     for f in &eng.functions:
         if f.active: previous.push(f.fn_id)
@@ -1161,8 +1101,6 @@ fn jup_dbg_resume_execution(mut dbg: JupyterDebugger, mut eng: SessionEngine, mu
     jup_dbg_sync_sources(dbg, eng)
     (problem.len() == 0, new_branch, problem)
 
-// Restore only validated live storage. Replacing owned text must
-// neither execute user code nor claim a new publishing unit.
 fn jup_dbg_restore_slots(mut eng: SessionEngine, snap_slots: &List[JupSlotSnap]):
     for sn in snap_slots:
         for value in &sn.values:
@@ -1193,8 +1131,6 @@ fn jup_dbg_restore_slots(mut eng: SessionEngine, snap_slots: &List[JupSlotSnap])
             if eng.slots[si].active and eng.slots[si].name == sn.name:
                 eng.slots[si].state = sn.state
             si = si + 1
-
-// ── Truthful DAP Variable / Stack Inspection (DBG-006, GATE-D-4) ─────────────
 
 fn jup_dbg_snap_value_str(sn: &JupSlotSnap) -> str:
     if sn.state == 0: return "<uninitialized>"
@@ -1233,9 +1169,6 @@ fn jupyter_dbg_variables_json(dbg: &JupyterDebugger, eng: &SessionEngine, depth:
         out = out ++ "{\"name\":" ++ jup_json_quote(sn.name) ++ ",\"value\":" ++ jup_json_quote(val_str) ++ ",\"type\":" ++ jup_json_quote(sn.type_str) ++ ",\"variablesReference\":0}"
     out ++ "]"
 
-// Live and historical inspection use the same frame numbering. A
-// variables reference belongs to one activation, even when its parent
-// has a binding with exactly the same name.
 fn jup_dbg_inspection(dbg: &JupyterDebugger, eng: &SessionEngine, req: i64, command: &str, args: &JupJsonObj, parked: bool, active_path: &str) -> str:
     let prefix = "{\"type\":\"response\"," ++ f"\"request_seq\":{req},\"command\":" ++ jup_json_quote(command)
     let err = prefix ++ ",\"success\":false,\"message\":"
@@ -1310,10 +1243,7 @@ fn jupyter_dbg_timeline_text(dbg: &JupyterDebugger) -> str:
         out = out ++ f"{mark} #{e.event_id} (parent=#{e.parent_event_id}, branch={e.branch_id}, sub=#{e.submission_id}, line={e.line}, {context}){bp}{outcome}{hist_out}: {e.stmt_text}\n"
     out
 
-// The ordinary Control handler and the watcher at a parked statement
-// must describe the same stop. A reconnect must not reset the debugger.
 fn jup_dbg_info(dbg: &JupyterDebugger, req_seq: i64) -> str:
-    // setBreakpoints replaces all entries for a source in one append.
     var groups = "["
     for (i, point) in dbg.breakpoints.enumerate():
         if i == 0 or dbg.breakpoints[i - 1].source_path != point.source_path:
@@ -1342,9 +1272,6 @@ fn jup_dbg_info(dbg: &JupyterDebugger, req_seq: i64) -> str:
     let hist_output = if sel_idx >= 0: dbg.events[sel_idx].output_summary else: ""
     let body = "{\"isStarted\":" ++ started ++ ",\"recordingId\":" ++ jup_json_quote(dbg.recording_id) ++ ",\"hashMethod\":\"SHA256\",\"hashSeed\":\"\",\"tmpFilePrefix\":" ++ jup_json_quote(dbg.mirror_dir ++ "/") ++ ",\"tmpFileSuffix\":\".with\",\"breakpoints\":" ++ groups ++ ",\"stoppedThreads\":" ++ stopped ++ ",\"richRendering\":false,\"exceptionPaths\":[],\"selectedEvent\":" ++ f"{dbg.selected_event_id}" ++ ",\"earliestEventId\":" ++ f"{earliest}" ++ ",\"latestEventId\":" ++ f"{latest}" ++ ",\"earliestResumableEventId\":" ++ f"{earliest_resumable}" ++ ",\"canInspect\":" ++ can_inspect ++ ",\"canRestore\":" ++ can_resume ++ ",\"canResume\":" ++ can_resume ++ ",\"historicalOutput\":" ++ jup_json_quote(hist_output) ++ ",\"mode\":" ++ jup_json_quote(dbg.mode) ++ "}"
     "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":true,\"command\":\"debugInfo\",\"body\":" ++ body ++ "}"
-
-// ── Jupyter Control-Channel DAP Request Handler (DBG-002, DEC-13, GATE-D-4) ──
-// Returns (reply_content_json, optional_iopub_event_json)
 
 fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, content: &JupJsonObj) -> (str, str):
     let (_has_seq, req_seq) = jup_obj_get_i64(content, "seq")
@@ -1396,7 +1323,6 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
         var req_lines = List[i64].new()
         let problem = jup_dbg_breakpoint_lines(args, req_lines)
         if problem.len() > 0: return (rejected ++ jup_json_quote(problem) ++ "}", "")
-        // Remove existing breakpoints for this source path
         let kept = List[JupBreakpoint].new()
         for bp in &dbg.breakpoints:
             if bp.source_path != src_path:
@@ -1442,7 +1368,6 @@ fn jupyter_dbg_handle_dap(mut dbg: JupyterDebugger, mut eng: SessionEngine, cont
 
     if command == "continue" or command == "next" or command == "stepIn" or command == "stepOut":
         if dbg.mode == "History":
-            // TT-023: Continuing from a historical stop is Resume Here!
             let (rok, nbranch, rerr) = jupyter_dbg_resume_here(dbg, eng)
             if not rok:
                 let reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{req_seq},\"success\":false,\"command\":" ++ jup_json_quote(command) ++ ",\"message\":" ++ jup_json_quote(rerr) ++ "}"

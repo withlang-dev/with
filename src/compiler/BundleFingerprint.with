@@ -1,17 +1,4 @@
 use compiler.foundation.Ids.TypeId
-// D39 bundle interfaces (wo_bundles.md, decisions.md D39): the
-// exported-declaration fingerprint.
-//
-// The bundle build proves an interface is exact, not merely parseable:
-// Sema computes the exported-declaration model from the corpus source
-// (`with build <root> --emit-obj --bundle-corpus … --bundle-fingerprint a`)
-// and, in a second process, from the emitted .wi (`with check <bundle>.wi
-// --bundle-corpus … --bundle-fingerprint b`), and the two hashes must be
-// equal. The rows hold spellings and layout numbers only — never a TypeId,
-// node id, decl index, file id or byte span, which differ between the two
-// Semas — sorted bytewise so declaration order cannot matter. Out of
-// process on purpose: the interface registry is a process global, and a
-// second Sema in one process would share ids with the first.
 use compiler.BundleInterfaces
 use compiler.BundleInterfaceEmit
 use TargetSpec
@@ -35,9 +22,6 @@ fn bf_sorted_lines(lines: &List[str]):
         sorted = out
     sorted
 
-// The canonical TSV: a header naming the format and target, then one row
-// per corpus module (the set of bundle-provided modules is part of the
-// contract) and every export's row(s), one per line, sorted.
 fn bundle_fingerprint_text(model: &BundleInterfaceModel):
     let lines: List[str] = []
     for mi in 0..model.modules.len():

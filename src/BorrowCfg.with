@@ -1,39 +1,8 @@
-// BorrowCfg — Control-flow graph (CFG) construction for borrow-check analysis.
-//
-// This graph is intentionally lightweight: it captures sequencing,
-// branching, and loop back-edges from expression trees. It exists for
-// future advanced analyses (e.g., loop-iteration-aware borrow tracking,
-// branch-divergent uses).
-//
-// NOTE on NLL last-use semantics (mut.md Rev 8 §8.4 / §15.6):
-//
-// Non-lexical-lifetime borrow expiry is NOT implemented via this CFG.
-// Instead, Sema.expire_dead_borrows_in_block (in SemaCheck.with) provides
-// NLL-equivalent behavior by scanning AST statements for future uses of
-// each named-borrow's reference symbol via Sema.expr_uses_symbol, which
-// recurses through nested blocks, if/else, while/loop/for, match, labels,
-// calls, etc. The borrow expires when no future use is found.
-//
-// In practice this covers all realistic last-use scenarios:
-//   - last use earlier in same block, then mutation: borrow expired ✓
-//   - last use inside an if/while/loop body, then post-block mutation ✓
-//   - last use across nested scopes ✓
-//
-// What is NOT covered (would require this CFG to be fleshed out):
-//   - branch-divergent uses where only some paths use the ref
-//   - loop-iteration carry of borrows through the back-edge
-//   - precise dataflow when calls might transitively use the ref
-//
-// This file's CFG construction handles block / if / while / loop /
-// return / break / goto. Match and for are not yet built; they would
-// be needed for the more advanced analyses above.
-
 use compiler.foundation.Ids.NodeId
 use Ast
 use Span
 use rt.rt_core
 
-// Node kinds for CFG nodes
 enum CfgNodeKind: i32:
     Entry = 0
     Exit = 1
@@ -52,9 +21,6 @@ type CfgEdge {
     to: i32,
 }
 
-// Heap-indirected handle: copies share state by design (AstPool
-// pattern, truthfully Copy) so the build_* walkers can grow the graph
-// through plain parameters under spec §3.8.
 type CfgGraphState {
     nodes: List[CfgNode],
     edges: List[CfgEdge],
@@ -69,8 +35,6 @@ impl Copy for CfgGraph
 
 
 fn CfgGraph.init -> CfgGraph:
-    // Two List headers plus two i32s; allocate generously like the other
-    // handle states.
     let ptr = with_alloc(128) as *mut CfgGraphState
     unsafe *ptr = CfgGraphState {
         nodes: [],
@@ -80,7 +44,6 @@ fn CfgGraph.init -> CfgGraph:
     }
     CfgGraph { state: ptr }
 
-// No-op: reserved for future manual memory management.
 impl CfgGraph:
     fn deinit():
         return
@@ -131,9 +94,6 @@ impl CfgGraph:
                 return true
         false
 
-// Build a CFG from an AST expression subtree.
-// For now, builds a simple linear CFG from the expression.
-// Full implementation requires walking the AST expression tree.
 fn build_cfg(pool: &AstPool, expr_node: i32):
     let graph = CfgGraph.init()
 
@@ -146,7 +106,6 @@ fn build_cfg(pool: &AstPool, expr_node: i32):
     let result = build_expr(graph, pool, expr_node)
     graph.add_edge(graph.entry_node(), result)
 
-    // Connect to exit
     let kind = pool.kind(expr_node as NodeId)
     if kind != NodeKind.NK_RETURN and kind != NodeKind.NK_BREAK and kind != NodeKind.NK_GOTO:
         graph.add_edge(result, graph.exit_node())
@@ -181,7 +140,6 @@ fn build_expr(graph: CfgGraph, pool: &AstPool, node: i32) -> i32:
         graph.add_edge(n, graph.exit_node())
         return n
 
-    // Default: simple expression node
     graph.add_node(CfgNodeKind.Expr, start, end)
 
 fn build_block(graph: CfgGraph, pool: &AstPool, node: i32) -> i32:

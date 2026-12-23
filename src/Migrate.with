@@ -1,9 +1,3 @@
-// Migrate — Source code translator from rust/zig/swift to With.
-//
-// This is a stub in the self-hosted compiler; the full implementation
-// requires file system traversal and language-specific parsing.
-// Direct port of bootstrap/src/Migrate.zig to With.
-
 use rt.rt_core
 
 enum MigrateLang: i32:

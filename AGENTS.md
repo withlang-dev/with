@@ -150,6 +150,11 @@ without cited Law numbers and *Test* answers is incomplete.
   corpora may not: they are bootstrapped from our own sources and SDK.
 - **Never trust a system LLVM.** We build and embed our own.
 - **Always `-O1`, never `-O0`.**
+- **No comments in `src/`.** Code is self-documenting: function and
+  variable names make the meaning clear (Eric, 2026-12-22). `///` above a
+  declaration, `//!` and a contract's citations are read by tools, not
+  prose, and stay (§29.16, D288). The `src-no-comments` lane refuses the
+  rest; `with fmt --strip-comments --recursive -w src` removes them.
 - **User programs use the language and `std.*`.** `with_*` and `rt/` are
   the compiler's own; `@[c_export]` is foreign ABI only.
 - **Only a human's explicit change to one corpus's pinned upstream version

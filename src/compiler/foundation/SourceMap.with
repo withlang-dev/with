@@ -1,5 +1,3 @@
-// Wave 1 foundations: SourceMap registry keyed by FileId.
-
 use compiler.foundation.Ids
 use compiler.foundation.Source
 use std.collections.HashMap
@@ -17,7 +15,6 @@ pub fn SourceMap.init -> SourceMap:
         next_file_raw: 1,
     }
 
-    // Slot 0 reserved/sentinel.
     sm.sources.push(Source.from_string("<invalid>", "", file_id_from_raw(0)))
     sm
 
@@ -50,8 +47,6 @@ impl SourceMap:
         let raw = file_id_raw(file_id)
         raw >= 0 and raw < self.sources.len()
 
-    // A view, not a copy: Source owns Drop buffers (text, line offsets), and
-    // an element copy would share them with the stored entry (double free).
     pub fn get_source(file_id: FileId) -> &Source:
         if not self.contains(file_id):
             return &self.sources[0]

@@ -1,8 +1,10 @@
 // ABI-hash check (with-abi.md §7, decisions.md D38).
 //
-// The With ABI's rules live in src/FnAbi.with and src/TypeLayout.with. Their
-// sha256s are recorded in docs/with-abi.sha256 next to the version they
-// belong to. A change to either file without re-recording the hash — which
+// The With ABI's rules live in src/FnAbi.with and src/TypeLayout.with. The
+// sha256 of each one's code is recorded in docs/with-abi.sha256 next to the
+// version it belongs to. The code is the file without the comments nothing
+// reads (`with fmt --strip-comments`, §29.16, D288): a comment is prose, so
+// editing one changes no hash and re-keys no bundle. A change to either file without re-recording the hash — which
 // is the moment WITH_ABI_VERSION must be bumped — fails the battery here,
 // so an ABI change cannot land unnoticed and a .wo bundle built under the
 // old version cannot be linked under a silently different convention.
@@ -25,12 +27,20 @@ fn abi_split_lines(text: &str) -> List[str]:
 
 pub fn run_abi_hash_check_action(ctx: ActionCtx) -> i32:
     let fs = ctx.fs()
+    let args = ctx.args()
+    if args.len() == 0:
+        ctx.diagnostics().error("abi-hash-check: missing the compiler that removes the comments")
+    let root = ctx.project_info().project_root()
+    let work = root ++ "/out/abi-hash-check"
+    if fs.mkdir_all("out/abi-hash-check") != 0:
+        ctx.diagnostics().error("abi-hash-check: could not create out/abi-hash-check")
     let record_path = "docs/with-abi.sha256"
     let record = if fs.exists(record_path): fs.read_text(record_path) else: ""
     if record.len() == 0:
         ctx.diagnostics().error("abi-hash-check: missing " ++ record_path ++ " (record it with the current hashes of src/FnAbi.with and src/TypeLayout.with)")
     var checked = 0
     var report = ""
+    var current = ""
     var failed = false
     for line in abi_split_lines(record):
         if line.len() == 0 or line.starts_with("#"): continue
@@ -40,15 +50,22 @@ pub fn run_abi_hash_check_action(ctx: ActionCtx) -> i32:
             ctx.diagnostics().error("abi-hash-check: malformed line in " ++ record_path ++ ": " ++ line)
         let expected = abi_owned_text(parts[0])
         let path = abi_owned_text(parts[1])
-        let actual = fs.sha256_file(path)
+        // The file's code: what the stripper prints for it.
+        let code = work ++ f"/{checked}.code"
+        let strip = abi_split_lines(root ++ "/" ++ args[0] ++ "\nfmt\n--strip-comments\n" ++ path)
+        let stripped = ctx.process_runner().run_capture_cwd(strip, code, work ++ f"/{checked}.stderr", 120000, root)
+        if stripped.rc != 0:
+            ctx.diagnostics().error(f"abi-hash-check: could not remove the comments of {path} (exit {stripped.rc}); stderr=" ++ work ++ f"/{checked}.stderr")
+        let actual = fs.sha256_file(f"out/abi-hash-check/{checked}.code")
         if actual.len() == 0:
             ctx.diagnostics().error("abi-hash-check: cannot hash " ++ path)
+        current = current ++ "  " ++ actual ++ "  " ++ path ++ "\n"
         if actual != expected:
             failed = true
             report = report ++ "  " ++ path ++ ": recorded " ++ expected.slice(0, 16) ++ "… current " ++ actual.slice(0, 16) ++ "…\n"
         checked = checked + 1
     if failed:
-        ctx.diagnostics().error("abi-hash-check: an ABI-defining source changed and docs/with-abi.sha256 was not re-recorded (abi_roadmap.md Level 0 — this hash keys every .wo bundle):\n" ++ report ++ "  Re-record consciously with `shasum -a 256 src/FnAbi.with src/TypeLayout.with > docs/with-abi.sha256`; every .wo rebuilds once.\n  If the convention itself changed, also bump the WITH_ABI_VERSION label in src/FnAbi.with and add a with-abi.md version-history entry.")
+        ctx.diagnostics().error("abi-hash-check: an ABI-defining source changed and docs/with-abi.sha256 was not re-recorded (abi_roadmap.md Level 0 — this hash keys every .wo bundle):\n" ++ report ++ "  Re-record consciously: the lines of docs/with-abi.sha256 become\n" ++ current ++ "  and every .wo rebuilds once. Each is the sha256 of the file's code (`with fmt --strip-comments`).\n  If the convention itself changed, also bump the WITH_ABI_VERSION label in src/FnAbi.with and add a with-abi.md version-history entry.")
     if checked == 0:
         ctx.diagnostics().error("abi-hash-check: " ++ record_path ++ " records no files")
     if fs.write_text(ctx.output(), f"ok {checked} files\n") != 0:

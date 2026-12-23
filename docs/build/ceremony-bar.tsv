@@ -1,39 +1,39 @@
 bool-as-if-1-0	lib	21
 bool-as-if-1-0	rt	45
-bool-as-if-1-0	src	5
+bool-as-if-1-0	src	4
 bool-as-if-1-0	tools	6
-clone-call	build	154
+clone-call	build	153
 clone-call	examples	6
 clone-call	lib	32
 clone-call	src	38
 clone-call	tools	142
 copy-arg	src	2
 i32-predicate	lib	1
-i32-predicate	src	89
-index-loop	build	432
+i32-predicate	src	87
+index-loop	build	430
 index-loop	examples	7
 index-loop	lib	55
-index-loop	src	1414
+index-loop	src	1413
 index-loop	tools	128
 len-cast	lib	16
 len-cast	src	136
 len-cast	tools	1
-list-annotation	build	716
+list-annotation	build	715
 list-annotation	examples	2
-list-annotation	lib	83
-list-annotation	src	2432
+list-annotation	lib	82
+list-annotation	src	2426
 list-annotation	tools	180
-list-new	build	781
+list-new	build	780
 list-new	examples	15
 list-new	lib	33
 list-new	src	71
 list-new	tools	198
 lit-ptr-len	rt	43
-lit-ptr-len	src	37
+lit-ptr-len	src	36
 move-arg	build	15
 move-arg	examples	3
 move-arg	lib	56
-move-arg	src	214
+move-arg	src	211
 numbered-kind-const	lib	12
 numbered-kind-const	src	201
 site	i32-predicate	src	src/Ast.with	fn decode_with_binding_is_mut(encoded: i32) -> i32:
@@ -114,11 +114,9 @@ site	i32-predicate	src	src/main.with	fn dump_place_map_artifact(source_file: &st
 site	i32-predicate	src	src/main.with	fn trace_cleanup_edge_artifact(source_file: &str, spec: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn validate_all_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn dump_async_mir_artifact(source_file: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
-site	i32-predicate	src	src/main.with	fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
 site	i32-predicate	src	src/main.with	fn run_test_validate_all(target: &str, directives: &TestDirectives) -> i32:
 site	i32-predicate	src	src/main.with	fn migrate_apply_std_use_fixits(output_path: &str) -> i32:
 site	i32-predicate	src	src/main.with	fn run_doc_command(argc: i32, source: &str, output: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
-site	i32-predicate	src	src/main.with	fn run_fmt_command(argc: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn run_help_command(argc: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn cli_configure_build_memory_limit() -> i32:
 site	i32-predicate	src	src/main.with	fn cli_init_write_new_file(path: &str, contents: &str) -> i32:

@@ -1,12 +1,3 @@
-// CiMigrate — C-to-With source migration (PCRE2 and similar codebases).
-//
-// Split out of CImport.with in D3. Contains the directory-migration
-// shared-defs (C3) + width-slice (C2) subsystems.
-//
-// Shared translation helpers (ci_translate_struct, ci_translate_typedef,
-// ci_translate_macros, the C expression parser, the statement translator,
-// goto elimination, etc.) remain in CImport.with and are called from here.
-
 use compiler.CNameEscape.ci_escape_reserved
 use compiler.CNameEscape.ci_preamble_runtime_extern
 use compiler.ClangDriver.migrate_parse_c_as_c_import
@@ -28,47 +19,30 @@ use rt.compat_runtime
 use rt.rt_core
 
 
-// Width-slice mode: when > 0, skip declarations belonging to
-// non-target PCRE2 width families during migration.
-// Value is the target code-unit width (e.g. 8). Widths != target
-// are pruned. Set via migrate_set_width_slice().
 var g_migrate_width_slice: i32 = 0
 
 fn migrate_set_width_slice(val: i32):
     g_migrate_width_slice = val
 
-// Check whether a C declaration name belongs to a width family
-// that should be pruned. Matches the same patterns as the former
-// prune_width_family_decls shell function:
-//   - PCRE2_UCHAR16, PCRE2_UCHAR32, PCRE2_SPTR16, PCRE2_SPTR32
-//   - Any identifier ending in _16 or _32
 fn ci_migrate_is_width_family_name(name: &str) -> bool:
     if g_migrate_width_slice == 0:
         return false
     let len = name.len()
     if len < 3:
         return false
-    // Check explicit non-underscore-prefixed width types
     if name == "PCRE2_UCHAR16" or name == "PCRE2_UCHAR32":
         return true
     if name == "PCRE2_SPTR16" or name == "PCRE2_SPTR32":
         return true
-    // Check identifiers ending in _16 or _32
     if len >= 3 and name[(len - 3)] == 95:
         let d1 = name[(len - 2)]
         let d2 = name[(len - 1)]
-        // _16: d1='1'(49), d2='6'(54)
         if d1 == 49 and d2 == 54:
             return true
-        // _32: d1='3'(51), d2='2'(50)
         if d1 == 51 and d2 == 50:
             return true
     false
 
-// C3: Shared-defs mode. When prefix is non-empty, the migrator:
-//   1. Skips the preamble in individual modules, emits `use <prefix>` instead
-//   2. Redirects duplicated top-level declarations to a shared buffer
-//   3. After all files, emits a defs.with containing preamble + shared decls
 var g_migrate_shared_defs_prefix: str = ""
 var g_migrate_shared_decl_buf: List[str] = []
 var g_migrate_shared_decl_keys: str = ""
@@ -77,8 +51,6 @@ var g_migrate_directory_one_basename: str = ""
 var g_migrate_shared_fragment_path: str = ""
 var g_migrate_include_paths: List[str] = []
 var g_migrate_forced_includes: List[str] = []
-// `--macro-prefix-map OLD=NEW`: clang's -fmacro-prefix-map, so a `__FILE__`
-// a migration bakes (an assertion's, ctest's) names no staging directory.
 var g_migrate_macro_prefix_maps: List[str] = []
 var g_migrate_directory_input_dir: str = ""
 
@@ -92,19 +64,11 @@ var g_migrate_shared_pending_extern_vars: List[CiMigratePendingSharedExternVar] 
 var g_migrate_shared_usage_idents: str = ""
 var g_migrate_libc_symbols_used: str = ""
 var g_migrate_complex_symbols_used: str = ""
-// D29 (#750): discriminates migrate translation from in-place c_import. The
-// std.libc record dedup is only sound for migrate output, whose preamble
-// imports std.libc; a c_import expansion has no importer, so it keeps
-// emitting the record itself.
 var g_ci_translate_migrate_mode: i32 = 0
 
 fn ci_translate_in_migrate_mode -> bool: g_ci_translate_migrate_mode != 0
 var g_migrate_unsafe_extern_fn_names: str = ""
 
-// Whether a rendered body calls `name` (a token, followed by `(`): a
-// function that calls itself declares its return type (D143, Law 6), so a
-// void one keeps `-> Unit` however its tail reads. A name inside a longer
-// identifier is not a call; a false hit only spells `-> Unit`.
 fn ci_migrate_body_calls(body: &str, name: &str) -> bool:
     let needle = name ++ "("
     var from: i64 = 0
@@ -141,9 +105,6 @@ fn migrate_add_include_path(path: &str):
 fn migrate_add_macro_prefix_map(spec: &str):
     g_migrate_macro_prefix_maps.push(spec)
 
-// A location the migration writes into a module (a demotion comment's)
-// goes through the same maps as a `__FILE__`: a promoted corpus names no
-// staging directory, so it is the same on every host.
 fn migrate_map_output_path(text: &str) -> str:
     for spec in g_migrate_macro_prefix_maps:
         let eq = spec.find("=")
@@ -179,16 +140,9 @@ fn migrate_reset_options():
 fn ci_migrate_shared_defs_active() -> bool:
     g_migrate_shared_defs_prefix.len() > 0
 
-// True when the output compiles without the prelude: a .wo bundle corpus
-// (build/wo.with builds every corpus `--no-prelude`), or `with migrate
-// --no-prelude`. The preamble then carries the prelude-only vocabulary the
-// translation reaches for (c_void, unreachable) — see ci_migrate_preamble_text.
 fn ci_migrate_output_is_prelude_free() -> bool:
     g_migrate_prelude_free != 0
 
-// Sema classifies extern declarations in every lib/std module as compiler
-// implementation bindings (sema_extern_is_compiler_implementation). Match
-// that declaration policy for every corpus, without a library-name exception.
 fn ci_migrate_shared_defs_targets_std_zone():
     ci_starts_with(g_migrate_shared_defs_prefix, "std.")
 
@@ -206,14 +160,6 @@ fn ci_migrate_type_render_has_concrete_body(name: &str, rendered: &str):
     let safe_name = ci_escape_reserved(name)
     ci_str_contains(rendered, "type " ++ safe_name ++ " {") or ci_str_contains(rendered, "type " ++ safe_name ++ " = union {")
 
-// Single dedup entry point for every declaration kind that the migrator
-// emits into a shared buffer. `kind` is a short disambiguating prefix
-// ("let", "type", "fn", "extern_fn", "extern_var", "extern_let");
-// `name` is the declaration's identifier; `rendered` is the exact With
-// source line(s) to emit on first sighting. Returns true if the
-// declaration was redirected to the shared buffer (caller must skip
-// per-file emit). Returns false when shared-defs mode is off OR when
-// the declaration was already seen (caller's per-file emit is a no-op).
 fn ci_migrate_shared_decl_upgrade_opaque_type(name: &str, rendered: &str):
     let opaque_marker = "type " ++ ci_escape_reserved(name) ++ " = opaque"
     var i = 0
@@ -353,8 +299,6 @@ fn ci_migrate_type_is_raw_pointer(ty: &str):
     let t = ci_trim(ci_pointer_type_explicit_mut(ty))
     ci_starts_with(t, "*")
 
-// A migrated definition is `unsafe fn` when a raw pointer crosses it or
-// when it is defined with `...` (D75, §16.2b.5: unsafe to call).
 fn ci_migrate_fn_is_unsafe_to_call(session: i64, idx: i32) -> bool:
     ci_migrate_fn_has_raw_pointer_param(session, idx) or with_cimport_fn_is_variadic(session, idx) != 0
 
@@ -385,45 +329,30 @@ fn ci_migrate_insert_complex_use(output: &str) -> str:
         return with_str_clone_ref(output)
     ci_migrate_insert_use(output, "use std.complex")
 
-// D102 (§16.6): a migrated module names `Option`, `Some` and `None` for its
-// nullable function pointers; a corpus module has no prelude, so it imports
-// them as std's own modules do.
 fn ci_migrate_insert_option_use(output: &str) -> str:
     if (ci_find_str(output, "Option[") < 0 and ci_find_str(output, "Some(") < 0) or ci_migrate_has_use_line(output, "use std.option"):
         return with_str_clone_ref(output)
     ci_migrate_insert_use(output, "use std.option")
 
-// D30 step 3: the shared defs reach the runtime (with_alloc, with_memcpy,
-// with_clz, …) through its interface, as the standard library does; the
-// import sits in the header with std.option's.
 fn ci_migrate_insert_rt_use(output: &str) -> str:
     if ci_migrate_has_use_line(output, "use rt.rt_core"):
         return with_str_clone_ref(output)
     ci_migrate_insert_use(output, "use rt.rt_core")
 
-// D259 (#955): a migrated module that lowered `alloca` / `__builtin_alloca`
-// uses `std.alloc.Arena` (`arena_new(4096)`) rather than `rt.rt_core` so user
-// code respects D30 even outside `lib/`.
 fn ci_migrate_insert_alloc_use(output: &str) -> str:
     if ci_migrate_has_use_line(output, "use std.alloc") or ci_find_str(output, "\nuse std.alloc.arena_new\n") >= 0:
         return with_str_clone_ref(output)
     ci_migrate_insert_use(output, "use std.alloc.Arena\nuse std.alloc.arena_new")
 
-// D119: a migrated module names `List` for its local and file-scope arrays;
-// import only `std.collections.List` so unrelated std types (`BuilderError`
-// etc.) never collide with migrated C types in the flat namespace.
 fn ci_migrate_insert_collections_use(output: &str) -> str:
     if ci_find_str(output, "List[") < 0 or ci_migrate_has_use_line(output, "use std.collections") or ci_migrate_has_use_line(output, "use std.collections.List"):
         return with_str_clone_ref(output)
     ci_migrate_insert_use(output, "use std.collections.List")
 
-// A migrated module that lowered an atomic builtin names `Atomic`, its
-// orderings and `fence` from std.sync (CImport records that it did).
 fn ci_migrate_insert_atomic_support(output: &str) -> str:
     if not g_ci_atomic_names_used and ci_find_str(output, "Atomic[") < 0:
         return with_str_clone_ref(output)
     g_ci_atomic_names_used = false
-    // The compare-exchange helper, when a body of this module called it.
     let helper = ci_render_atomic_helpers_needed()
     let text = if helper.len() > 0: output ++ "\n" ++ helper else: with_str_clone_ref(output)
     if ci_migrate_has_use_line(text, "use std.sync"):
@@ -435,8 +364,6 @@ fn ci_migrate_shared_module_prefix() -> str:
         return g_migrate_shared_defs_prefix.slice(0, g_migrate_shared_defs_prefix.len() - 5)
     g_migrate_shared_defs_prefix
 
-// Physical output paths and imports must use the same identifier spelling.
-// A C filename may contain punctuation that is not valid in a With module.
 fn ci_migrate_module_relative_path(input_dir: &str, path: &str):
     var rel = path
     if input_dir.len() > 0 and ci_starts_with(path, input_dir):
@@ -493,9 +420,6 @@ fn ci_migrate_project_imports_for_file(project_active: bool, mut project: CiProj
         imports = ci_migrate_add_import_once(imports, ci_migrate_source_module_path(project.module_paths[symbol.owner_module]))
     imports
 
-// Replace all occurrences of needle with replacement, assuming few matches.
-// Unlike ci_str_replace (O(n²) char-by-char concatenation), this is O(n * k)
-// where k = number of matches, suitable for large outputs with sparse matches.
 fn ci_replace_sparse(text: &str, needle: &str, replacement: &str) -> str:
     if needle.len() == 0 or needle.len() > text.len():
         return with_str_clone_ref(text)
@@ -540,10 +464,6 @@ fn ci_migrate_normalize_output(text: &str) -> str:
         end = end - 1
     ci_str_replace(text.slice(0, end), "-> void", "-> Unit") ++ "\n"
 
-// A migrated module's types are its public API: C has no type visibility,
-// and every `pub fn` the migrator emits names them (§18.1 rejects a private
-// type behind a pub signature — the preamble's `c_int`, a header's struct).
-// The shared defs module publishes everything else it holds too.
 fn ci_migrate_publicize_line(line: &str, types_only: bool) -> str:
     if line.starts_with("pub "):
         return with_str_clone_ref(line)
@@ -572,10 +492,6 @@ fn ci_migrate_publicize_shared_defs(text: &str): ci_migrate_publicize_lines(text
 
 fn ci_migrate_publicize_types(text: &str): ci_migrate_publicize_lines(text, true)
 
-// The migrator's own helpers share a module with the C program's globals,
-// and a global named `a`, `b`, `c` or `out` made every helper parameter of
-// that name a refused shadow (#1933). Their parameters and locals take the
-// reserved `__with_` prefix, which C code does not spell.
 const CI_MIGRATE_HELPER_LOCALS: [15]str = ["a", "b", "c", "out", "result", "a_hi", "b_hi", "a_lo", "b_lo", "cross", "low", "neg", "ua", "ub", "limit"]
 
 fn ci_migrate_hygienic(text: &str):
@@ -609,15 +525,6 @@ fn ci_migrate_render_preamble_fn(signature: &str, colon_expr: &str, brace_expr: 
 fn ci_migrate_render_preamble_simple_fn(signature: &str, expr: &str) -> str:
     ci_migrate_render_preamble_fn(signature, expr, expr)
 
-// The helper a `__builtin_<op>_overflow` call names. The migrator's preamble
-// defines `__with_builtin_<op>_overflow_<ty>` for every width; a c_import
-// translation defines the same name beside the bodies that call it (#1877).
-// The `.wo` bundles' shared defs (lib/std/engines/pcre2/defs.with) reach every
-// compilation over the prelude edge with their own definitions of these
-// names; an import's definition is its importer's, displaced to the
-// importer's identity when another owner holds the name
-// (Frontend.displace_colliding_c_import_fns, #1882), so neither captures
-// the other's calls.
 fn ci_overflow_helper_name(op: &str, ty: &str): "__with_builtin_" ++ op ++ "_overflow_" ++ ty
 
 fn ci_u128_mul_helper_name(): "u128_mul_would_overflow"
@@ -641,12 +548,6 @@ fn ci_migrate_render_fn_with_body(signature: &str, body: &str) -> str:
         return signature ++ " {\n" ++ body ++ "}\n"
     signature ++ ":\n" ++ body
 
-// The 128-bit multiply checks are division-free (#941): `/` on i128/u128
-// lowers to the __divti3/__udivti3 compiler-rt libcalls, which a freestanding
-// runtime object's COFF link has no builtins library to resolve. Limb
-// decomposition keeps the check to multiplies and shifts, inline on every
-// target at every -O level. The shared helper is emitted once, before the
-// i128 multiply that first needs it.
 fn ci_migrate_render_u128_mul_would_overflow(name: &str) -> str:
     let comment = "// The 128-bit overflow checks stay division-free on purpose: `/` on i128/u128\n// lowers to the __divti3/__udivti3 compiler-rt libcalls, and this shim is\n// compiled into freestanding runtime objects whose COFF link has no builtins\n// library to resolve them from. Limb decomposition keeps the check to multiplies\n// and shifts, which lower inline on every target and at every -O level.\n"
     let body = "    let a_hi = (a >> 64) as u64\n    let b_hi = (b >> 64) as u64\n    if a_hi != 0 and b_hi != 0: return true\n    let a_lo = (a as u64) as u128\n    let b_lo = (b as u64) as u128\n    let cross = (a_hi as u128) *% b_lo +% (b_hi as u128) *% a_lo\n    if (cross >> 64) != 0: return true\n    let low = a_lo *% b_lo\n    ((low >> 64) +% cross) >> 64 != 0\n"
@@ -660,11 +561,6 @@ fn ci_migrate_render_mul_overflow_128(name: &str, shared: &str, ty: &str, is_sig
         "    unsafe { (*out = a *% b) }\n    " ++ shared ++ "(a, b)\n"
     ci_migrate_hygienic(ci_migrate_render_fn_with_body(signature, body))
 
-// One overflow helper definition for a c_import translation that names it
-// (#1877): the migrator's preamble defines every width up front; a header
-// import defines only the ones its inline bodies call, under the c_import
-// spelling (ci_overflow_helper_name). The 128-bit multiply's shared limb
-// check is rendered once by the caller (ci_migrate_render_u128_mul_would_overflow).
 fn ci_migrate_render_overflow_helper_for(op: &str, ty: &str) -> str:
     let is_signed = ty[0] == 'i'
     let name = ci_overflow_helper_name(op, ty)
@@ -680,18 +576,12 @@ fn ci_migrate_render_overflow_helpers(ty: &str, is_signed: bool):
     ci_migrate_render_overflow_helper("__with_builtin_sub_overflow_" ++ ty, "sub", ty, is_signed) ++
     shared ++ mul
 
-// Write the shared defs module (defs.with) to output_dir.
-// Contains: preamble + hardcoded extras + shared declarations.
 fn ci_migrate_write_shared_defs(output_dir: &str):
     let defs = StringBuilder.new()
     defs.push_str("// ")
     defs.push_str(g_migrate_shared_defs_prefix)
     defs.push_str(" — shared definitions for migrated PCRE2\n\n")
     defs.push_str(ci_migrate_preamble_text())
-    // (STRING_MARK/DEFINE/VERSION/WEIRD_STARTWORD/WEIRD_ENDWORD were once
-    // hardcoded here as pointer forms. The general macro path now emits them as
-    // c_char arrays, so hardcoding a second pointer declaration shadowed it.)
-    // Shared declarations collected during migration.
     if g_migrate_shared_decl_buf.len() > 0:
         defs.push_str("\n")
         for g_migrate_shared_decl_buf_item in g_migrate_shared_decl_buf:
@@ -785,21 +675,12 @@ fn ci_migrate_merge_shared_fragment_texts(output_dir: &str, fragments: &List[str
         i = i + 1
     ci_migrate_write_shared_defs(output_dir)
 
-// The pointer spellings of the runtime alloc/mem family, as the rt defines
-// them (rt/rt_core.with: with_alloc/realloc/free/memcpy/memmove/memset/memcmp).
-// ONE source for the preamble decls, the structural IR lowering, the text
-// mapper, and CiPrint's struct init/copy — a second derivation anywhere is
-// #880's bug (and #761's corruption class: one symbol, two contracts).
 fn ci_rt_ptr_mut(): "*mut u8"
 fn ci_rt_ptr_const(): "*const u8"
-// The deallocator consumes the allocation independently of its byte view.
 fn ci_rt_free_ptr(): "*mut c_void"
 
-// Generate the self-contained preamble that every migrated file needs.
-// In shared-defs mode this goes into defs.with; otherwise into each file.
 fn ci_migrate_preamble_text():
     var p = ""
-    // Inline ctype helpers (pure functions, no dependencies).
     p = p ++ ci_migrate_render_preamble_simple_fn("fn is_alpha(c: i32) -> bool", "(c >= 65 and c <= 90) or (c >= 97 and c <= 122)")
     p = p ++ ci_migrate_render_preamble_simple_fn("fn is_digit(c: i32) -> bool", "c >= 48 and c <= 57")
     p = p ++ ci_migrate_render_preamble_simple_fn("fn is_space(c: i32) -> bool", "c == 32 or c == 9 or c == 10 or c == 13 or c == 12 or c == 11")
@@ -810,7 +691,6 @@ fn ci_migrate_preamble_text():
     p = p ++ ci_migrate_render_preamble_simple_fn("fn is_print(c: i32) -> bool", "c >= 32 and c <= 126")
     p = p ++ ci_migrate_render_preamble_fn("fn to_lower(c: i32) -> i32", "if c >= 65 and c <= 90: c + 32 else: c", "if c >= 65 and c <= 90 { c + 32 } else { c }")
     p = p ++ ci_migrate_render_preamble_fn("fn to_upper(c: i32) -> i32", "if c >= 97 and c <= 122: c - 32 else: c", "if c >= 97 and c <= 122 { c - 32 } else { c }")
-    // String functions from libc
     p = p ++ "extern fn strlen(s: *const c_char) -> u64\n"
     p = p ++ "extern fn strcmp(a: *const c_char, b: *const c_char) -> i32\n"
     p = p ++ "extern fn strncmp(a: *const c_char, b: *const c_char, n: i64) -> i32\n"
@@ -829,42 +709,17 @@ fn ci_migrate_preamble_text():
     p = p ++ "extern fn iscntrl(c: i32) -> i32\n"
     p = p ++ "extern fn tolower(c: i32) -> i32\n"
     p = p ++ "extern fn toupper(c: i32) -> i32\n"
-    // c_void comes from the prelude's builtins; re-declaring it here would
-    // shadow the foundation module out of the program (#750).
-    //
-    // Exception (#880, generalized for every .wo corpus): output that
-    // compiles WITHOUT the prelude — a bundled corpus (build/wo.with builds
-    // std.engines.pcre2, std.engines.zlib, ... `--no-prelude`) — has no builtin c_void, so its
-    // preamble must carry the declaration, as the pre-#750 promotion always
-    // did (both modes built green with it for months). Keyed on the migrate
-    // workspace's prelude mode, never on a corpus name, so ordinary
-    // migrations keep #750's protection and a new corpus needs no new rule.
     if ci_migrate_output_is_prelude_free():
         p = p ++ "\ntype c_void = opaque\n"
-        // `unreachable()` is also prelude-only; give the output a
-        // self-contained Never shim (abort matches the builtin's crash-loudly
-        // semantics).
         p = p ++ "extern fn abort() -> Never\n"
         p = p ++ "fn __ci_unreachable() -> Never: abort()\n"
-    // D156: a migration is compiled against one data model, explicit in the
-    // text: the header names it and a constant carries it for the seam
-    // diagnostic (Sema names the model where a corpus width meets a host
-    // C width); no `type c_*` line (D155), every width is spelled.
     let model = ci_model_name(with_cimport_target_triple())
     p = p ++ "\n// data model: " ++ model ++ "\npub const C_DATA_MODEL: str = \"" ++ model ++ "\"\n"
-    // #3292: the allocator named as a function value (`release(free, p)`).
-    // Calls of the four are rewritten to the runtime's allocator, so the
-    // value is a function with C's signature over the same allocator: memory
-    // from a rewritten `malloc` released through a `free` handed to a callee
-    // is released by the allocator that made it.
     let size_t = ci_model_size_type(true)
     p = p ++ ci_migrate_render_preamble_simple_fn("unsafe fn __with_migrate_malloc(__with_n: " ++ size_t ++ ") -> *mut c_void", "with_alloc(__with_n as i64) as *mut c_void")
     p = p ++ ci_migrate_render_preamble_simple_fn("unsafe fn __with_migrate_calloc(__with_n: " ++ size_t ++ ", __with_size: " ++ size_t ++ ") -> *mut c_void", "with_alloc_zeroed(__with_n as i64, __with_size as i64) as *mut c_void")
     p = p ++ ci_migrate_render_preamble_simple_fn("unsafe fn __with_migrate_realloc(__with_p: *mut c_void, __with_n: " ++ size_t ++ ") -> *mut c_void", "with_realloc(__with_p as *mut u8, 0, __with_n as i64) as *mut c_void")
     p = p ++ ci_migrate_render_preamble_simple_fn("unsafe fn __with_migrate_free(__with_p: *mut c_void)", "with_free(__with_p)")
-    // Clang's overflow builtins both store the wrapped result and report the
-    // overflow bit. Keep both effects: the structural call lowerer selects
-    // the helper from the result-pointer type and rejects mixed types loudly.
     for ty in ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "i128", "u128"]:
         p = p ++ ci_migrate_render_overflow_helpers(ty, ty[0] == 'i')
     p
@@ -874,32 +729,13 @@ fn ci_migrate_is_runtime_cabi_function(name: &str) -> bool:
         return true
     name == "i32_to_str" or name == "i64_to_string" or name == "str_from_byte"
 
-// The compiler's emitted C ABI uses with_* names plus three legacy conversion
-// names and C-layout types such as with_str. Migrated source also embeds std,
-// whose canonical declarations use the same physical symbols with humane With
-// types (`str`, `Never`, and so on). Keep those two type surfaces out of With's
-// flat namespace while preserving the original linker symbol. The fixed
-// preamble externs are already canonical migrator declarations, so their names
-// remain unchanged.
 fn ci_migrate_c_function_name(name: &str) -> str:
     let safe_name = ci_escape_reserved(name)
     if ci_translate_in_migrate_mode() and ci_migrate_is_runtime_cabi_function(name) and not ci_preamble_runtime_extern(name):
         return "__with_cabi_" ++ safe_name
     safe_name
 
-// A runtime function's borrowed `&str` parameter (with_str_len,
-// with_println_str, with_eprint, with_write, with_ewrite) is a `{ptr, len}`
-// view passed by value (ABI v8, D71 §4.8a, #1810): the same physical shape
-// as the emitted C's by-value `with_str`, so the C declaration links to the
-// runtime's symbol directly. The pre-v8 bridge that re-declared the symbol
-// with a `&with_str` (one place address) and wrapped it passed a pointer
-// where the callee now reads the view's two words.
-
-// ── Migrate entry points (moved from CImport.with in D3) ─────────
-// D43: the then arm can fall through as Unit, while the else assignment
-// has a str value. Unit deliberately discards that mixed branching tail.
 fn migrate_add_define(define: &str):
-    // define is "NAME=VALUE" or just "NAME"
     if ci_str_contains(define, "="):
         let eq_pos = ci_find_substr(define, "=")
         if eq_pos > 0:
@@ -907,43 +743,18 @@ fn migrate_add_define(define: &str):
             let value = define.slice((eq_pos + 1), define.len())
             g_migrate_defines = g_migrate_defines ++ "#define " ++ name ++ " " ++ value ++ "\n"
     else:
-        // A bare `-DNAME` is `NAME=1` to a C compiler (C17 §6.10.1 as the
-        // compilers implement `-D`). Defined empty, `#if HAVE_LOCALTIME_R`
-        // is `#if` with nothing to test, and sqlite3.c failed to
-        // preprocess under its package's defines (#2972).
         g_migrate_defines = g_migrate_defines ++ "#define " ++ define ++ " 1\n"
     ()
 
-// What precedes a migrated unit. It names no platform and includes no
-// header: a libc header included here would fix the feature set before the
-// unit's own feature-test macros (#2071: glibc then never declares what a
-// later `_LARGEFILE64_SOURCE` asks for), and the unit is to be parsed as a
-// C compiler on that target parses it.
-//   - `_FORTIFY_SOURCE 0`: a libc that fortifies the copy and format
-//     functions does it with macros over compiler builtins; off, a call to
-//     memcpy is a call to memcpy on every libc.
-//   - `HAVE_UNISTD_H`: migrate often sees a config.h template instead of a
-//     configured header, so the one probe a unit most often gates on is
-//     answered by asking the target's headers.
 fn migrate_host_compat_preamble():
     "#if !defined(_FORTIFY_SOURCE)\n#define _FORTIFY_SOURCE 0\n#endif\n" ++
     "#if !defined(HAVE_UNISTD_H)\n#ifdef __has_include\n#if __has_include(<unistd.h>)\n#define HAVE_UNISTD_H 1\n#endif\n#endif\n#endif\n"
 
-// D90: the object-like macros a system header defines, and the shape of
-// an object-like macro's body as a use of it parses: `leaf` (one token),
-// `paren` (one parenthesized expression), `other`. A one-token body that
-// names another macro has that macro's shape.
 var g_migrate_system_object_macros: HashMap[str, i32] = [:]
-// Each object-like macro's last definition: the one a use after the
-// includes expands. A header may define a name twice (clang's <limits.h>
-// redefines ULONG_MAX after including the libc's), and the first is not
-// the one in effect.
 var g_migrate_macro_last_values: HashMap[str, str] = [:]
 
 fn ci_migrate_system_object_macro(name: &str) -> bool: g_migrate_system_object_macros.contains(name)
 
-// The replacement list of `name`'s definition in effect, without the comment
-// a header puts after it; "" for a name that is no object-like macro.
 fn ci_migrate_object_macro_body(name: &str) -> str:
     if not g_migrate_macro_last_values.contains(name): return ""
     var text = g_migrate_macro_last_values.get(name).unwrap()
@@ -983,9 +794,6 @@ fn ci_capture_macro_values(session: i64):
         if with_cimport_macro_is_fn_like(session, i) == 0:
             let name = with_cimport_macro_name(session, i)
             let value = with_cimport_macro_value(session, i)
-            // The last definition wins: insert replaces the value. (A
-            // `remove(name)` here consumed `name`, so every later use read
-            // "" and both maps held only that key, #2265.)
             if name.len() > 0 and value.len() > 0:
                 g_migrate_macro_last_values.insert(ci_ir_owned_text(name), ci_ir_owned_text(value))
             if name.len() > 0 and value.len() > 0 and not g_migrate_macro_values.contains(name):
@@ -1022,7 +830,7 @@ fn ci_collect_macro_type_aliases(session: i64) -> HashMap[str, str]:
 fn ci_migrate_prepare_include_path(input_path: &str):
     with_cimport_clear_include_paths()
     var dir_end = input_path.len() - 1
-    while dir_end > 0 and input_path[dir_end] != 47:  // '/'
+    while dir_end > 0 and input_path[dir_end] != 47:
         dir_end = dir_end - 1
     if dir_end > 0:
         with_cimport_add_include_path(input_path.slice(0, dir_end))
@@ -1031,15 +839,6 @@ fn ci_migrate_prepare_include_path(input_path: &str):
     for g_migrate_macro_prefix_map in g_migrate_macro_prefix_maps:
         with_cimport_add_clang_arg("-fmacro-prefix-map=" ++ g_migrate_macro_prefix_map)
 
-// Portable-baseline migration preamble: undefine host CPU-feature macros so C
-// libraries select their generic, portable code path instead of host-specific
-// SIMD / inline-asm fast paths (e.g. zlib's __ARM_FEATURE_CRC32 hardware-CRC
-// path, which is inline ARM assembly with no portable With representation).
-// Migration targets a portable baseline, not the host CPU; mandatory baseline
-// features (SSE2 on x86-64, NEON on aarch64) are intentionally left defined.
-// `#undef` of an undefined macro is a legal no-op, so this block is uniform and
-// architecture-agnostic. Emitted before the file's #line directive, so it never
-// shifts source line numbers.
 fn ci_migrate_portable_baseline_preamble():
     "#undef __ARM_FEATURE_CRC32\n" ++
     "#undef __ARM_FEATURE_CRYPTO\n" ++
@@ -1093,20 +892,12 @@ impl CiProject:
             ty_id = types.type_from_translated_text(owner_type)
         ty_id
 
-    // The module that owns a header's inline definitions: the registered
-    // unit whose stem equals the header's (`dir/tommyhashdyn.h:12:1` ->
-    // the module for `.../tommyhashdyn.c`), or -1 when no unit has it.
-    // A `static inline` header function no unit owns, defined by exactly
-    // one unit of the project (a template header instantiated once): that
-    // unit publishes it, as a header's own unit would. Two definers keep a
-    // private copy each.
     mut fn resolve_header_definers():
         for symbol_id in 0..symbols.len():
             if symbols[symbol_id].kind != CiProjectSymbolKind.CIPS_FN or symbols[symbol_id].owner_module >= 0: continue
             let definers = symbols[symbol_id].header_definers
             if definers.len() == 0: continue
             let sole = ci_pipe_i32_sole(definers)
-            // Several definers: a private copy per includer, static in each.
             if sole < 0:
                 symbols[symbol_id].static_definition = 1
                 continue
@@ -1115,8 +906,6 @@ impl CiProject:
             symbols[symbol_id].owner_definition_kind = 1
 
     fn header_owner_module(location: &str) -> i32:
-        // Only a HEADER's definition is API; a unit's own `static inline`
-        // helpers (tommyhashdyn.c's hashdyn_grow_step) stay private.
         if not ci_migrate_location_is_header(location): return -1
         let stem = ci_migrate_location_stem(location)
         if stem.len() == 0: return -1
@@ -1127,8 +916,6 @@ impl CiProject:
             if ci_migrate_path_stem(ci_migrate_path_basename(module_paths[i])) == stem: return i as i32
         -1
 
-    // Every unit of the migration is a module before any file is scanned,
-    // so a header's owner resolves whatever the scan order.
     mut fn register_modules(files: &List[str]):
         for path in files:
             let id = ensure_module(path)
@@ -1136,8 +923,6 @@ impl CiProject:
             if stem.len() > 0 and not module_stem_index.contains(stem):
                 module_stem_index.insert(stem, id)
 
-    // A unit the scan cannot use: the reason is said, kept for a report that
-    // names unread units (D121 step 5), and the session released.
     mut fn scan_fail(session: i64, message: &str) -> i32:
         eprint("migrate: " ++ message)
         scan_problem = message.to_owned()
@@ -1178,7 +963,6 @@ impl CiProject:
         var i: i32 = 0
         while i < count:
             let decl_kind = with_cimport_decl_kind(session, i)
-            // D159 step 2: the corpus's own records, for the methods.
             if decl_kind == CK_STRUCT or decl_kind == CK_UNION or decl_kind == CK_TYPEDEF:
                 let rname = with_cimport_decl_name(session, i)
                 if rname.len() > 0:
@@ -1188,21 +972,15 @@ impl CiProject:
                     if not already_classified or not already_record:
                         let rcursor = with_cimport_decl_cursor(session, i)
                         let rloc = if rcursor >= 0: with_ci_cursor_location(session, rcursor) else: ""
-                        // A typedef that renames a record is an alias, not a record:
-                        // its `impl` would attach to no type.
                         if not already_record and not ci_symbol_is_system(rname, rloc):
                             let underlying = if decl_kind == CK_TYPEDEF: ci_trim(with_cimport_typedef_underlying_translated(session, i)) else: ""
                             let alias = underlying.len() > 0 and ci_is_c_ident(underlying) and underlying != rname
                             if not alias:
                                 records.insert(escaped_rname, true)
                         if not already_classified:
-                            // A record with a bitfield in it imports opaque (§16.9): no
-                            // clause, stated or proven, can name it as a value record.
                             let rcanonical = if rcursor >= 0: with_ci_type_canonical(session, with_ci_cursor_type(session, rcursor)) else: -1
                             let imports_opaque = rcanonical >= 0 and with_ci_type_kind(session, rcanonical) == CXT_Record and ci_record_holds_bitfield(session, with_ci_type_declaration(session, rcanonical), 0)
                             if imports_opaque: opaque_records.insert(escaped_rname, true)
-                            // D198 (§16.2b.5): where a record is complete and flat; a value record
-                            // must be complete in a header the package installs.
                             if rloc.len() > 0 and not imports_opaque and ci_decl_is_complete_record(session, i, decl_kind, rcursor): complete_records.insert(escaped_rname, ci_migrate_location_file(rloc))
                             else if ci_decl_is_defined_record(session, i, decl_kind, rcursor):
                                 pointer_records.insert(escaped_rname, true)
@@ -1215,14 +993,10 @@ impl CiProject:
                 if name.len() == 0 or ci_symbol_is_system(name, loc):
                     i = i + 1
                     continue
-                // D121: a global initialized to an allocator or to `free`
-                // is one (libxml2's `xmlFreeFunc xmlFree = free`).
                 if cursor >= 0:
                     let init_cur = with_ci_var_initializer(session, cursor)
                     if init_cur >= 0:
-                        // D159 step 2: a function whose address a unit takes stays a function.
                         ci_collect_value_reads(session, init_cur, value_reads)
-                        // D198: an initializer that fills a table of functions.
                         append_fnptr_evidence(ci_fnptr_field_evidence(session, init_cur))
                     let alias = ci_var_initializer_alias(session, cursor)
                     if ci_own_is_libc_allocator(alias) and not alloc_aliases.contains(name): alloc_aliases.push(name)
@@ -1248,18 +1022,12 @@ impl CiProject:
                     symbols[symbol_id].owner_rank = owner_rank
                     symbols[symbol_id].owner_definition_kind = owner_kind
                     symbols[symbol_id].definition_location = ci_migrate_definition_identity(loc)
-                    // owner_type's bytes live in THIS FILE's cimport session,
-                    // which is disposed before emission — store an owned copy.
                     symbols[symbol_id].resolved_ty_text = ci_ir_owned_text(owner_type)
                     symbols[symbol_id].resolved_ty = migrate_var_type_id(session, i, owner_type)
                     i = i + 1
                     continue
 
                 let existing_path = owner_module_path(symbol_id)
-                // #2980: one definition both units include (a unity unit
-                // `#include`s the .c that defines it) is one definition,
-                // as the function path reads it: the first owner publishes
-                // it and this unit imports it.
                 if existing_path != input_path and loc.len() > 0 and symbols[symbol_id].definition_location == ci_migrate_definition_identity(loc):
                     i = i + 1
                     continue
@@ -1282,89 +1050,43 @@ impl CiProject:
                     i = i + 1
                     continue
                 let is_def = cursor >= 0 and with_ci_cursor_is_definition(session, cursor) != 0
-                // D159 step 2: a function whose address a unit takes stays a function.
                 if is_def: ci_collect_value_reads(session, cursor, value_reads)
-                // #2972/#2980: `main` is an entry point per unit, never a
-                // project symbol: a package's examples each carry one beside
-                // the library's (libcurl's docs/examples), and two `main`s
-                // are not a duplicate definition.
                 if with_cimport_fn_storage_class(session, i) == CX_SC_STATIC or name == "main":
-                    // D107: a static definition's NULL arguments are corpus
-                    // caller evidence even though it is no project symbol,
-                    // and its own body is the evidence for ITS fn-pointer
-                    // parameters (a static callee passed NULL by its unit
-                    // was rendered non-null and its NULL test folded, #2230
-                    // smoke). The table is name-keyed: a second static of the
-                    // same name in another unit keeps the first's evidence.
                     let header_inline_definition = with_cimport_fn_is_inline(session, i) != 0 and is_def and ci_migrate_location_is_header(loc)
                     if is_def:
                         record_call_evidence(session, cursor, name, i)
                         let static_symbol = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
-                        // A unit's own static keeps its raw signature; a
-                        // header's inline definition is decided by who
-                        // publishes it (header_owner_module,
-                        // resolve_header_definers).
                         if not header_inline_definition: symbols[static_symbol].static_definition = 1
                         if symbols[static_symbol].has_definition == 0:
                             record_fn_evidence(session, i, cursor, static_symbol)
-                    // A `static inline` function DEFINED in a header is the
-                    // header's API: every includer compiles a private copy,
-                    // and the unit of the same name (tommyhashdyn.c for
-                    // tommyhashdyn.h) is where the library keeps that
-                    // header's code. That unit publishes the one definition;
-                    // includers import it. A header no unit owns keeps a
-                    // private copy per includer (tommytypes.h's tommy_ilog2).
                     let header_owner = if header_inline_definition: header_owner_module(loc) else: -1
-                    // A header no unit owns: each includer that defines it is
-                    // recorded; a sole definer publishes it once the scan is
-                    // done (a template instantiated in one unit, STC's).
                     if header_owner < 0 and header_inline_definition:
                         let definer_symbol = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
                         symbols[definer_symbol].add_header_definer(module_id)
-                    // The owner publishes it (`pub`), so it may be a method.
                     if header_owner >= 0:
                         let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
                         if not facade_mode: symbols[symbol_id].add_consumer(module_id)
                         symbols[symbol_id].owner_module = header_owner
                         symbols[symbol_id].owner_rank = 1
                         symbols[symbol_id].owner_definition_kind = 1
-                        // D107: a header-owned inline definition is a corpus
-                        // definition; its evidence counts once.
                         if symbols[symbol_id].has_definition == 0:
                             record_fn_evidence(session, i, cursor, symbol_id)
                     i = i + 1
                     continue
                 let symbol_id = ensure_symbol(CiProjectSymbolKind.CIPS_FN, name)
                 if not facade_mode: symbols[symbol_id].add_consumer(module_id)
-                // D121 step 3: the attributes any declaration carries, once.
                 let attrs = with_cimport_fn_attributes(session, i)
                 if attrs.len() > 0 and not symbols[symbol_id].attrs.contains(attrs):
                     symbols[symbol_id].attrs = symbols[symbol_id].attrs ++ attrs
                 if not is_def:
-                    // D121: a prototype makes the function API a facade may
-                    // describe; a definition alone is internal. The
-                    // declaration's signature is kept for a function no unit
-                    // defines: annotations (step 3) prove facts about it.
                     if cursor >= 0:
-                        // A facade describes imported declarations, and c_import
-                        // imports no function whose name starts with `_`
-                        // (ci_translate_function): such a prototype is the
-                        // library's own, however public the header. libxml2's
-                        // `__xmlParserInputBufferCreateFilename`, once proven
-                        // a producer, was written into the facade and refused
-                        // there as 'not a declaration in scope'.
                         if not name.starts_with("_"): symbols[symbol_id].header_declared = 1
-                        // D121 step 5: the header this prototype is in.
                         if symbols[symbol_id].header_file.len() == 0 and ci_migrate_location_is_header(loc): symbols[symbol_id].header_file = ci_migrate_location_file(loc)
                         if symbols[symbol_id].has_definition == 0 and symbols[symbol_id].has_signature == 0: record_fn_signature(session, i, symbol_id)
                     i = i + 1
                     continue
                 let existing_path = owner_module_path(symbol_id)
                 if symbols[symbol_id].owner_module >= 0 and existing_path != input_path:
-                    // One definition both units include (the same file and line,
-                    // an included .c under a header's switch): the first owner
-                    // publishes it and this unit imports it, as the C link of
-                    // upstream's own build resolves the two to one.
                     if loc.len() > 0 and symbols[symbol_id].definition_location == ci_migrate_definition_identity(loc):
                         i = i + 1
                         continue
@@ -1373,18 +1095,12 @@ impl CiProject:
                 symbols[symbol_id].owner_rank = 1
                 symbols[symbol_id].owner_definition_kind = 1
                 symbols[symbol_id].definition_location = ci_migrate_definition_identity(loc)
-                // D107: the evidence this definition's body gives.
                 record_fn_evidence(session, i, cursor, symbol_id)
             i = i + 1
 
         with_cimport_dispose(session)
         0
 
-// #2060: the location is the declaration's own. A record that only a type
-// names (glibc's `struct __locale_data *` inside __locale_struct; ClangBridge
-// collect_undefined_record_type) has no top-level cursor, so the by-name
-// index has no location for it and it was emitted into the migration as
-// `type __locale_data = opaque`: a libc-internal name in the output.
 fn ci_migrate_decl_is_filtered(session: i64, idx: i32, name: &str):
     if name.len() == 0:
         return true
@@ -1396,11 +1112,6 @@ fn ci_migrate_decl_is_filtered(session: i64, idx: i32, name: &str):
         return true
     ci_migrate_is_width_family_name(name)
 
-// Migrate mode is a property of translating a .c file, not of which entry
-// point asked for it. Before this wrapper only the single-file CLI path set
-// the flag; migrate_c_directory (the build-driven pcre2/zlib migrations) ran
-// every mode-gated rule with it off — e.g. the c_import-only #799 callee
-// filter then killed zlib on its static adler32_combine_.
 fn ci_migrate_file_inner(input_path: &str, output_path: &str, project_active: bool, mut project: CiProject):
     g_ci_translate_migrate_mode = 1
     let rc = ci_migrate_file_body(input_path, output_path, project_active, project)
@@ -1434,12 +1145,8 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     ci_migrate_libc_reset()
     ci_migrate_reset_unsafe_extern_fns()
 
-    // Reset name tracking state for fresh migration
     with_cimport_reset_names()
 
-    // Read source and prepend defines. Preserve the original file path in
-    // libclang locations so migrate's system-header filter does not discard
-    // declarations from the temp wrapper file used by cimport_parse().
     let source = ci_migrate_wrapped_source(input_path)
     if source.len() == 0:
         eprint("migrate: cannot read " ++ input_path)
@@ -1448,7 +1155,6 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     g_migrate_current_input_path = with_str_clone_ref(input_path)
     g_migrate_raw_source = with_str_clone_ref(source)
 
-    // Pass to libclang via cimport_parse
     let session = with_cimport_parse(source)
     if session != 0:
         with_cimport_session_set_migration(session)
@@ -1478,8 +1184,6 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
 
     let output_parts: List[str] = []
 
-    // C3: in shared-defs mode, skip the preamble and emit `use <prefix>` instead.
-    // The preamble goes into defs.with (written by ci_migrate_write_shared_defs).
     if ci_migrate_shared_defs_active():
         output_parts.push("// Migrated from C\nuse " ++ g_migrate_shared_defs_prefix ++ "\n")
         output_parts.push(ci_migrate_project_imports_for_file(project_active, project, input_path))
@@ -1491,12 +1195,9 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     let count = with_cimport_decl_count(session)
     ci_migrate_collect_unsafe_extern_fns(session, count, input_path, project_active, project)
     ci_migrate_collect_extern_vars(session, count, input_path, project_active, project)
-    // D159 step 2: the functions this corpus prints as methods, for this
-    // unit's definitions and its calls.
     ci_migrate_set_method_shapes(ci_migrate_method_shapes_for(project_active, project))
     ci_migrate_impl_reset()
 
-    // Pre-scan: collect demoted types and prepopulate names
     let demoted_types = ci_collect_demoted_types(session, count)
     let typedef_shadowed = ci_prepopulate_names(session, count)
     if ci_migrate_output_is_prelude_free():
@@ -1505,12 +1206,8 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     g_macro_type_names = ci_collect_macro_type_names(session)
     g_macro_type_aliases = ci_collect_macro_type_aliases(session)
 
-    // Track emitted structs for typedef resolution
     var translated_structs = ""
 
-    // Translate declarations (skip system header noise).
-    // Use declaration source location to filter: only emit declarations
-    // that originate from the user's file or from PCRE2 headers.
     var i: i32 = 0
     while i < count:
         let decl_name = with_cimport_decl_name(session, i)
@@ -1522,7 +1219,6 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
             output_parts.push(ci_migrate_translate_function(session, i, translated_structs, input_path, project_active, project))
         else if kind == CK_STRUCT or kind == CK_UNION:
             let struct_result = ci_translate_struct(session, i, kind == CK_UNION, translated_structs, demoted_types, count)
-            // D147: a bitfield record whose layout cannot be kept is refused loudly.
             let refused = ci_take_refused_records()
             if refused.len() > 0: output_parts.push(ci_migrate_fail_function(refused.slice(0, refused.len() - 1)))
             let struct_result_len = struct_result.len()
@@ -1563,9 +1259,7 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
         g_ci_file_alloca_used = false
         return 1
 
-    // Member function detection
     output_parts.push(ci_detect_member_functions(session, count, translated_structs))
-    // Macro translation via separate preprocessor pass
     if macro_session != 0:
         output_parts.push(ci_translate_macros(macro_session, session, macro_include))
         with_cimport_dispose_macros(macro_session)
@@ -1585,7 +1279,6 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
     ci_migrate_shared_note_output_uses(output)
     output = ci_migrate_publicize_types(ci_migrate_normalize_output(output))
 
-    // Write output
     let write_result = with_fs_write_file(output_path, output)
     if write_result == 0:
         ci_migrate_writes_note_path(output_path)
@@ -1594,7 +1287,6 @@ fn ci_migrate_file_body(input_path: &str, output_path: &str, project_active: boo
         ci_migrate_clear_file_session_state(false, false)
         return 1
 
-    // Print stats
     let goto_count = ci_count_substring(with_fs_read_file(input_path), "goto ")
     let unsafe_count = ci_count_substring(output, "unsafe")
     eprint(f"migrate: {input_path} -> {output_path} ({goto_count} gotos, {unsafe_count} unsafe)")
@@ -1609,12 +1301,10 @@ fn ci_migrate_build_project(files: &List[str], verbose: bool, with_contracts: bo
             if fail_context.len() > 0:
                 eprint(f"migrate: failed while scanning project for {fail_context}")
             return None
-    // D107: the corpus-wide nullability verdicts, drawn once, said once.
     project.resolve_header_definers()
     project.resolve_fn_ptr_nullability()
     project.export_fn_ptr_nullability(verbose)
     if with_contracts:
-        // D159: the contracts the bodies prove, drawn once; the artifact if asked.
         project.resolve_ownership()
         project.resolve_contracts()
         if write_contracts and ci_migrate_write_contracts(project) != 0:
@@ -1626,8 +1316,6 @@ fn migrate_c_file(input_path_arg: &str, output_path_arg: &str) -> i32:
     let input_path = ci_migrate_fs_path(input_path_arg)
     let output_path = ci_migrate_fs_path(output_path_arg)
     ci_migrate_writes_reset()
-    // D107: a lone unit is its own corpus — its definitions' body evidence
-    // and NULL callers decide their function-pointer parameters.
     let one: List[str] = [input_path]
     var project = match ci_migrate_build_project(one, true, false, false, ""):
         Some(p) => p
@@ -1636,11 +1324,6 @@ fn migrate_c_file(input_path_arg: &str, output_path_arg: &str) -> i32:
     if rc != 0: return rc
     ci_migrate_apply_writes_clauses()
 
-// Every path the migrator handles is spelled with `/`: the Clang bridge
-// rewrites every location and file name it hands up (its path boundary),
-// the runtime's directory listing joins with `/`, and the CLI paths are
-// rewritten once at entry (ci_migrate_fs_path). No helper here looks for
-// `\`.
 fn ci_migrate_fs_path(path: &str): path.replace("\\", "/")
 
 fn ci_migrate_path_basename(path: &str):
@@ -1652,17 +1335,12 @@ fn ci_migrate_path_basename(path: &str):
         start = start - 1
     path.slice((start + 1), end)
 
-// `name.c` -> `name`; a name without a dot is its own stem.
 fn ci_migrate_path_stem(basename: &str) -> str:
     var end = basename.len()
     while end > 0 and basename[(end - 1)] != '.':
         end = end - 1
     if end == 0: basename else: basename.slice(0, (end - 1))
 
-// The file of a cursor location (`path:line:col`), "" when absent.
-// A definition's identity across units: the real path of its file and its
-// line and column, so an included file reached by two spellings (`-I include`
-// and `../include`) is one place.
 fn ci_migrate_definition_identity(location: &str) -> str:
     let file = ci_migrate_location_file(location)
     if file.len() == 0: return ""
@@ -1680,7 +1358,6 @@ fn ci_migrate_location_file(location: &str) -> str:
 fn ci_migrate_location_is_header(location: &str):
     ci_migrate_location_file(location).ends_with(".h")
 
-// The file stem of a cursor location (`path:line:col`), "" when absent.
 fn ci_migrate_location_stem(location: &str) -> str:
     let file = ci_migrate_location_file(location)
     if file.len() == 0: return ""
@@ -1811,12 +1488,6 @@ fn ci_migrate_collect_c_files(input_dir: &str, exclude_basenames: &str):
         pos = line_end + 1
     files
 
-// ── D107 (#2240): nullable-by-evidence function-pointer parameters ──────
-//
-// The verdicts the last `resolve_fn_ptr_nullability` drew, exported for
-// CImport: one entry per corpus function, `bits` holding one char per
-// parameter ('1' Option, '0' non-null, '?' not a function pointer) and
-// `reasons` the one-line reason per parameter, `|`-separated.
 fn ci_migrate_empty_str_list() -> List[str]: []
 
 var g_migrate_fn_nullable_names: List[str] = []
@@ -1854,12 +1525,6 @@ fn ci_migrate_fn_param_reason(name: &str, index: isize) -> str:
     if index < 0 or index >= parts.len(): return ""
     parts[index].to_owned()
 
-// #3123: a pointer the header spells through a typedef of `void`
-// (`CURL *`, where `typedef void CURL;`) translates to `*mut c_void`, and the
-// typedef's name is the only identity it has. The proofs keep that name
-// (`*mut CURL`): a name a producer returns and a destroyer frees is a handle
-// (D121), while a name that is only ever a synonym for `void` (`GLvoid`)
-// gains no producer and stays what it was. `translated` otherwise.
 fn ci_void_typedef_pointer(translated: &str, spelled: &str) -> str:
     if translated != "*mut c_void" and translated != "*const c_void": return translated.to_owned()
     var c = spelled.trim()
@@ -1873,8 +1538,6 @@ fn ci_void_typedef_pointer(translated: &str, spelled: &str) -> str:
     translated.slice(0, translated.len() - "c_void".len()) ++ c
 
 impl CiProject:
-    // A signature type for the proofs: the void typedef's name kept
-    // (ci_void_typedef_pointer) and remembered.
     mut fn signature_type(translated: &str, written: &str) -> str:
         let kept = ci_void_typedef_pointer(translated, written)
         if kept != translated:
@@ -1882,12 +1545,6 @@ impl CiProject:
             if not void_typedefs.contains(name): void_typedefs.push(name)
         kept
 
-    // The evidence definition `decl_idx` (cursor `cursor`) gives: which
-    // parameters are function pointers, whether the body tests each for
-    // NULL (and how), the NULL literals it passes to corpus callees, and
-    // where it passes or stores its own parameters.
-    // The translated signature types of a declaration, for a function the
-    // package declares and never defines (D121 step 3).
     mut fn record_fn_signature(session: i64, decl_idx: i32, symbol_id: i32):
         let count = with_cimport_fn_param_count(session, decl_idx)
         symbols[symbol_id].grow_params(count)
@@ -1907,11 +1564,6 @@ impl CiProject:
             symbols[callee].param_null_caller[index] = caller_name.to_owned()
 
     mut fn record_fn_evidence(session: i64, decl_idx: i32, cursor: i32, symbol_id: i32):
-        // §31.6.3: for a library linked as a prebuilt binary the units read
-        // are not the build linked, so what a body shows proves nothing
-        // about it. Only the signature is recorded: the contract is drawn
-        // as for a function no unit defines, from the headers, the
-        // annotations and the registry.
         record_fn_signature(session, decl_idx, symbol_id)
         if g_migrate_facade_without_bodies != 0:
             return
@@ -1920,12 +1572,8 @@ impl CiProject:
         for pi in 0..count:
             names.push(ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, pi)))
         symbols[symbol_id].has_definition = 1
-        // D198: with how the body uses each pointer parameter's record (`vw`/`vr`/`va`/`vx`).
-        // D198: its writes of function-pointer fields and the records it lets escape.
         let field_evidence = ci_fnptr_field_evidence(session, cursor)
         append_fnptr_evidence(field_evidence)
-        // D213: the variadic lines, with the names a body reads turned into
-        // its own parameter indexes (`p<k>`, or `?`).
         for line in ci_va_store_evidence(session, cursor, names).split("\n"):
             if line.len() == 0: continue
             var said = line.to_owned()
@@ -1935,11 +1583,6 @@ impl CiProject:
             va_evidence.push(symbols[symbol_id].name ++ "\t" ++ said)
         for line in ci_field_pointee_evidence(session, cursor, names).split("\n"):
             if line.len() > 0: pointee_evidence.push(symbols[symbol_id].name ++ "\t" ++ line)
-        // D213: `fieldstore:<Record.field>` for each function-pointer field
-        // the body stores a value that is not null into: it is a setter of
-        // it. With it, where the value came from: `fieldstoreparam:<Record.
-        // field>:<j>` for the function's own parameter j, and
-        // `fieldstoreother:<Record.field>` for anything else.
         var setter_evidence = ""
         for line in field_evidence.split("\n"):
             let f = line.split("\t")
@@ -1952,14 +1595,10 @@ impl CiProject:
                 if pj >= 0: source = f"fieldstoreparam:{field}:{pj}\n"
             if not setter_evidence.contains(source): setter_evidence = setter_evidence ++ source
         symbols[symbol_id].own_evidence = ci_ir_owned_text(ci_body_ownership_evidence(session, cursor, names) ++ ci_value_record_evidence(session, cursor, names) ++ setter_evidence)
-        // D159: what the body proves about the pointers it is handed.
         symbols[symbol_id].contract_evidence = ci_ir_owned_text(ci_body_contract_evidence(session, cursor, names))
         for pi in 0..count:
             let ptype = with_str_clone_ref(symbols[symbol_id].param_ty[pi])
             let is_fn_ptr = symbols[symbol_id].param_fn_ptr[pi] != 0
-            // D159 step 2: the first pointer's NULL test too — a handle the
-            // body accepts as NULL (`if (ctx == NULL) return ERR`) is no
-            // receiver.
             let first_pointer = pi == 0 and ci_migrate_type_is_raw_pointer(ptype)
             if not is_fn_ptr and not first_pointer: continue
             if names[pi].len() == 0:
@@ -1994,11 +1633,7 @@ impl CiProject:
             else if parts[0] == "assign" and parts.len() == 2:
                 if not symbols[symbol_id].assigned_globals.contains(parts[1]): symbols[symbol_id].assigned_globals.push(parts[1])
 
-    // A static definition is not a project symbol, but its calls are corpus
-    // calls: a NULL it passes to a corpus function is caller evidence
-    // (pcre2test's `pcre2_jit_stack_assign(ctx, NULL, NULL)`).
     mut fn record_call_evidence(session: i64, cursor: i32, fname: &str, decl_idx: i32):
-        // The parameters by name: an assignment to one is not a global's.
         let names = []
         for pi in 0..with_cimport_fn_param_count(session, decl_idx): names.push(ci_escape_reserved(with_cimport_fn_param_name(session, decl_idx, pi)))
         for line in ci_body_call_evidence(session, cursor, names).split("\n"):
@@ -2011,13 +1646,6 @@ impl CiProject:
             if parts.len() != 3 or parts[0] != "null": continue
             record_null_caller(parts[1], parse(parts[2]), fname)
 
-    // The least fixed point over the corpus (D107): a parameter is Option
-    // when its body tests it with a continuing NULL branch, a corpus caller
-    // passes NULL, it is stored into a field or a global, it is passed to a
-    // corpus parameter that is Option, or it is passed to a corpus function
-    // with no definition here (an unresolved dependency); a cycle of
-    // sinks with no other evidence is Option for every member. The order
-    // of units never enters: the result is a function of the evidence.
     mut fn resolve_fn_ptr_nullability():
         let n = symbols.len()
         for si in 0..n:
@@ -2041,7 +1669,6 @@ impl CiProject:
                 else if symbols[si].param_sinks[pi].contains("global;"):
                     symbols[si].param_nullable[pi] = 1
                     symbols[si].param_reason[pi] = "Option: assigned to a global"
-        // Propagate through sinks to closure.
         var changed = true
         while changed:
             changed = false
@@ -2055,7 +1682,7 @@ impl CiProject:
                         let kv = sink.split(":")
                         let callee = find_symbol(CiProjectSymbolKind.CIPS_FN, kv[0])
                         let index = parse(kv[1])
-                        if callee < 0: continue   // not declared by the project: a system prototype, D102 non-null
+                        if callee < 0: continue
                         if symbols[callee].has_definition == 0:
                             symbols[si].param_nullable[pi] = 1
                             symbols[si].param_reason[pi] = "Option: passed to " ++ kv[0] ++ ", defined outside the corpus"
@@ -2066,8 +1693,6 @@ impl CiProject:
                             symbols[si].param_reason[pi] = "Option: passed to " ++ kv[0] ++ f" param {index}, which is Option"
                             changed = true
                             break
-        // A cycle with no other evidence: Option for every member. A
-        // parameter still non-null whose sink chain reaches itself is one.
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
             let count = symbols[si].param_fn_ptr.len()
@@ -2084,11 +1709,6 @@ impl CiProject:
                 if symbols[si].param_fn_ptr[pi] != 0 and symbols[si].param_nullable[pi] == 0:
                     symbols[si].param_reason[pi] = if symbols[si].param_aborting[pi] != 0: "non-null: the NULL branch aborts (a contract), no NULL callers" else: "non-null: called unconditionally, no NULL callers"
 
-    // Whether `from`'s parameter forwards, through any chain of sinks, into
-    // `target`'s. Each (symbol, parameter) is entered once per walk
-    // (`sink_seen`, cleared by the caller): without that the walk was
-    // exponential over helpers that forward one callback to several, and a
-    // tommyds migration ran past 20 minutes (#2230 smoke).
     mut fn sink_chain_reaches(from_si: i32, from_pi: i32, target_si: i32, target_pi: i32, depth: i32) -> bool:
         if depth > 64: return false
         let mark = f"{from_si}:{from_pi}"
@@ -2105,7 +1725,6 @@ impl CiProject:
             if sink_chain_reaches(callee, index, target_si, target_pi, depth + 1): return true
         false
 
-    // Export the verdicts for CImport and say each one once.
     fn export_fn_ptr_nullability(verbose: bool):
         g_migrate_fn_nullable_names = []
         g_migrate_fn_nullable_bits = []
@@ -2178,13 +1797,6 @@ fn ci_migrate_directory_filewise(input_dir: &str, output_dir: &str, files: &List
     eprint(f"migrate: {migrated}/{files.len()} files translated from {input_dir} -> {output_dir}")
     if migrated == 0: 1 else: ci_migrate_apply_writes_clauses()
 
-// Translate a directory of .c files to .w files.
-// D121 (§16.2b.15 step 1): `with migrate --facade NAME <dir|file.c>`. The
-// units are scanned as a corpus, as a directory migration scans them, and
-// nothing is translated: the ownership proofs are drawn
-// (CiContractDraft.with resolve_ownership), the facade draft goes to stdout (or
-// `-o FILE`) and the report, one line per function, to stderr.
-// Every `*.gir` under `input_dir`, sorted.
 fn ci_migrate_collect_gir_files(input_dir: &str):
     var files: List[str] = []
     for line in with_fs_list_files(input_dir).split("\n"):
@@ -2221,14 +1833,6 @@ fn migrate_c_facade(input_arg: &str, facade_name: &str, exclude_basenames: &str,
     with_write_stdout(draft)
     with_flush_stdout()
     0
-
-// ── #3692: parallel C-unit shard scanning for `ci_facade_project` ──────────
-// Large C packages (e.g., OpenSSL with >1,000 units) spend most of `with get`
-// parsing C units sequentially. Each shard worker scans a contiguous slice of
-// `files` in an isolated `with __facade-scan-shard` process (no libclang or
-// global-state contention), writes a line-oriented shard file, and the parent
-// merges finished shards strictly in file-index order for byte-for-byte
-// identical contracts.
 
 fn ci_shard_esc(s: &str) -> str:
     var out = StringBuilder.with_capacity(s.len())
@@ -2295,7 +1899,6 @@ fn ci_facade_worker_count(file_count: isize) -> i32:
     let cores = info.cpu_cores
     if cores <= 1: return 1
     var width = if cores > 16: 16 else: cores
-    // Bound by host memory (~512 MiB per Clang shard worker).
     if info.memory_total > 0:
         let by_mem = info.memory_total / (512 * 1024 * 1024)
         let cap = if by_mem < 1: 1 else: if by_mem > 16: 16 else: by_mem as i32
@@ -2704,14 +2307,11 @@ fn ci_facade_scan_units_parallel(mut project: CiProject, files: &List[str], tole
     spec.push_str(f"TOL\t{tolerate_unread as i32}\n")
     for fpath in files:
         spec.push_str("FILE\t" ++ ci_shard_esc(fpath) ++ "\n")
-    // Partition into contiguous chunks (up to 4x workers) so heavy units balance
-    // dynamically across workers while merging strictly in chunk order.
     let run = ci_facade_run_shards_parallel("__facade-scan-shard", "with-facade-shards", "shard", spec.to_str(), files.len(), workers, 4)?
     if run.failed_rc != 0:
         if run.failed_err.len() > 0: eprint(run.failed_err.trim())
         with_fs_remove_tree(run.shard_dir)
         return Err(if not tolerate_unread: "" else: f"parallel facade scan worker exited with status {run.failed_rc}")
-    // Replay stderr notes (if any) and merge shards strictly in file order.
     var failed_modules: HashMap[i32, bool] = [:]
     for (ci, out_path) in run.chunk_outs.enumerate():
         let err_text = with_fs_read_file(run.chunk_errs[ci])
@@ -2724,14 +2324,6 @@ fn ci_facade_scan_units_parallel(mut project: CiProject, files: &List[str], tole
     with_fs_remove_tree(run.shard_dir)
     Ok(())
 
-// The facade engine over an explicit corpus: every unit scanned, then the
-// package's GObject-introspection facts (CiGir.with, D121 step 3) and the
-// registry's facts file (CiFacts.with, step 4) joined to the symbols by C
-// identifier, then the ownership fixed point. A unit the parser refuses
-// ends the run (`migrate --facade`), or, for the package `with get` builds
-// (`tolerate_unread`), is named in `project.unread` with the reason and
-// skipped: a function only that unit defines stays raw and the report says
-// why. An empty Err was already said on stderr.
 fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str], facts_path: &str, tolerate_unread: bool) -> Result[CiProject, str]:
     let timing = with_getenv_str("WITH_FACADE_TIMING").len() > 0
     let t0 = if timing: with_clock_nanos() else: 0
@@ -2776,10 +2368,6 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
         for (field, role) in registry.field_roles:
             let dot = field.find(".")
             project.field_role_text = project.field_role_text ++ "//   field " ++ field.slice(dot + 1, field.len()) ++ " of " ++ field.slice(0, dot) ++ " is " ++ facts_kind(role) ++ "    // registry: " ++ facts_cite(role) ++ "\n"
-            // D213 (§31.7): the package does not fill a `callback` field. A
-            // store of a named package function into it contradicts the
-            // role; a null store, a store of a caller's value and a
-            // whole-record copy do not.
             if facts_kind(role) == "callback":
                 for line in project.fnptr_evidence.split("\n"):
                     let f = line.split("\t")
@@ -2790,24 +2378,12 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
             if project.symbols[si].kind != CiProjectSymbolKind.CIPS_FN: continue
             project.symbols[si].registry = registry.of(project.symbols[si].name)
             project.symbols[si].registry_more = registry.presentation(project.symbols[si].name)
-        // D213: the drafter finds a `callback` field's setters from source:
-        // each function that stores a value it was handed into the field.
-        // The facts describe each one with a callback clause, or the role
-        // is refused naming it.
         for (field, role) in registry.field_roles:
             if facts_kind(role) != "callback": continue
             let dot = field.find(".")
             for symbol in project.symbols:
                 if symbol.kind != CiProjectSymbolKind.CIPS_FN or not symbol.own_evidence.contains("fieldstore:" ++ field ++ "\n"): continue
-                // The stores that fit the role are the parameter the
-                // function's own callback clause names (null and a whole-
-                // record copy are not setters). Any other leaves the field
-                // undecided: the role is not applied, and the report says
-                // which store. A function that stores a parameter is a
-                // setter, and the facts describe a setter.
                 var unfit = if symbol.own_evidence.contains("fieldstoreother:" ++ field ++ "\n"): "a value that is not one of its parameters" else: ""
-                // A store of the next variadic argument is judged with its
-                // case, its callers and the package's own calls.
                 if unfit.len() == 0 and symbol.own_evidence.contains("fieldstoreva:" ++ field ++ "\n"):
                     let judged = ci_va_store_verdict(project, symbol.name, field)
                     if judged.starts_with("w:"):
@@ -2824,21 +2400,12 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
                     project.field_roles.remove(field)
                     project.field_role_text = project.field_role_text ++ "//   field " ++ field.slice(dot + 1, field.len()) ++ " of " ++ field.slice(0, dot) ++ ": undecided: `" ++ symbol.name ++ "` stores " ++ (if unfit.starts_with("the next variadic argument, and "): "the next variadic argument into it: " ++ unfit.slice(32, unfit.len()) else: unfit ++ (if unfit.starts_with("param "): "," else: "") ++ " into it") ++ "\n"
 
-    // §16.2b.8: every C build links the platform C library, so its facts
-    // are always consulted for a callee outside the package.
     if g_migrate_platform_facts.len() > 0:
         match facts_read_file(ci_migrate_fs_path(g_migrate_platform_facts)):
             Ok(platform) =>
                 project.platform_reads = platform.reads()
                 project.platform_facts_path = g_migrate_platform_facts.to_owned()
             Err(message) => return Err("registry: " ++ message)
-    // §16.2b.8: `buffer field P remaining field N reads` takes effect only
-    // where it was checked against the package's source and the check
-    // passed. A store through the pointer in any unit contradicts the
-    // claim. Anything the walk does not follow, a unit that could not be
-    // read, or a library whose bodies were not read leaves it undecided:
-    // the pairing stands without `reads`, so the slice is writable, and the
-    // contract and the report say what stopped the check.
     if project.registry_value_text.contains(" reads    // registry: "):
         let index: HashMap[str, str] = [:]
         for seen in project.pointee_evidence:
@@ -2866,14 +2433,11 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
                     for verdict in ci_pointee_verdict(project, index, symbol.name, source, visiting, 0).split("\n"):
                         if verdict.starts_with("w:"):
                             return Err("contradicted: registry: `buffer field " ++ pointer ++ " … reads` on `" ++ current ++ "` says C only reads through " ++ pointer ++ "; DISAGREES: " ++ verdict.slice(2, verdict.len()))
-                        // A facts line that disagrees with the header in use
-                        // is an error in the facts file, never a pass.
                         if verdict.starts_with("e:"): return Err("contradicted: registry: " ++ verdict.slice(2, verdict.len()))
                         if verdict.starts_with("u:") and not stops.contains(verdict.slice(2, verdict.len()) ++ "\n"): stops = stops ++ verdict.slice(2, verdict.len()) ++ "\n"
             if stops.len() == 0:
                 checked = checked ++ line ++ "\n"
             else:
-                // Every use that stopped the check is named, not the first.
                 checked = checked ++ line.replace(" reads    // registry: ", "    // registry: ") ++ "\n" ++ "        // `reads` is not applied, so the slice is writable:\n"
                 for stop in stops.split("\n"):
                     if stop.len() == 0: continue
@@ -2895,17 +2459,6 @@ fn ci_facade_project(files: &List[str], facade_name: &str, gir_files: &List[str]
         eprint(f"  [facade-timing] {facade_name}: units={files.len()} workers={workers} scan={(t1 - t0) / 1000000}ms registry={(t2 - t1) / 1000000}ms ownership={(t3 - t2) / 1000000}ms")
     Ok(project)
 
-// §16.2b.5: a value-record clause names a pointer to one complete record. A
-// registry line states it for the library; whether the record is complete
-// is a fact of the header in use, and a platform's header can leave it
-// opaque (Windows' sockaddr_in6 holds SCOPE_ID, whose bitfields §16.9 does
-// not lay out). The line is then stated and not applied: the function's
-// registry block is left out, so it is drafted from proofs alone, and the
-// report says which record stopped it. Written into the contract it would
-// be refused when the program is checked, and no program would build.
-// Whether the record defined at `record` has a bitfield in it: its own, an
-// anonymous member's, or a record's it holds by value. Such a record
-// imports opaque (§16.9), whatever holds it with it.
 fn ci_record_holds_bitfield(session: i64, record: i32, depth: i32) -> bool:
     if depth > 8 or record < 0: return false
     for i in 0..with_ci_num_children(session, record):
@@ -2931,7 +2484,6 @@ fn ci_value_lines_on_opaque_records(project: &CiProject) -> CiUnappliedValueLine
     var stopped_by = ""
     var stopped_clause = ""
     let dropped = []
-    // One line past the end closes the last block.
     let lines = project.registry_value_text.split("\n")
     lines.push("")
     for (at, line) in lines.enumerate():
@@ -2967,7 +2519,6 @@ fn ci_value_lines_on_opaque_records(project: &CiProject) -> CiUnappliedValueLine
         else if at + 1 < lines.len(): kept = kept ++ line ++ "\n"
     CiUnappliedValueLines { text: if kept.len() > 0: kept.slice(0, kept.len() - 1).to_owned() else: "", fns: dropped, notes }
 
-// A small non-negative decimal, -1 when `text` is not one.
 fn ci_migrate_parse_small_int(text: &str) -> i32:
     if text.len() == 0 or text.len() > 4: return -1
     var value = 0
@@ -2976,16 +2527,6 @@ fn ci_migrate_parse_small_int(text: &str) -> i32:
         value = value * 10 + (ch - '0') as i32
     value
 
-// What the package does through the pointer `source` (`Record.field`, or
-// `@<i>` for parameter i) once it is in `function`, one line per finding:
-// nothing when every use is a read; `w:<what>` for a store through it;
-// `u:<what>` for each use that is not followed; `e:<what>` for a facts line
-// the header in use contradicts. A callee the package defines is judged by
-// its own body, never by its declared parameter type. One outside it does
-// not write through the pointer when a facts file states `reads` for that
-// parameter: the platform C library's facts, consulted when a system
-// header declares the callee and the package defines no function of that
-// name.
 fn ci_pointee_verdict(project: &CiProject, index: &HashMap[str, str], function: &str, source: &str, visiting: List[str], depth: i32) -> str:
     let key = function ++ "\t" ++ source
     if depth > 64 or visiting.contains(key) or not index.contains(key): return ""
@@ -2998,7 +2539,6 @@ fn ci_pointee_verdict(project: &CiProject, index: &HashMap[str, str], function: 
         if f[1] == "pu":
             found = found ++ "u:in `" ++ function ++ "` " ++ f[3] ++ " (" ++ f[4] ++ ")\n"
             continue
-        // pc: callee:arg:const|mut:system|other
         let parts = f[3].split(":")
         if parts.len() < 4: continue
         let callee = parts[0]
@@ -3013,7 +2553,6 @@ fn ci_pointee_verdict(project: &CiProject, index: &HashMap[str, str], function: 
             found = found ++ "u:in `" ++ function ++ "` it is passed to `" ++ callee ++ "`, " ++ (if parts[3] == "system": "for which the platform C library's facts state no `reads param " ++ parts[1] ++ "`" else: "which the package does not define") ++ " (" ++ f[4] ++ ")\n"
     found
 
-// `p<k>` for the parameter named `name`, or `?`.
 fn ci_param_shape(names: &List[str], name: &str) -> str:
     var k = 0
     for n in names:
@@ -3021,16 +2560,6 @@ fn ci_param_shape(names: &List[str], name: &str) -> str:
         k += 1
     "?"
 
-// D213 (§16.2b.15): whether the stores of the next variadic argument that
-// `function` makes into `field` fit the role `callback`: "" when they do,
-// `u:<why>` when something is not proven, `w:<what>` when the package
-// passes one of its own functions. Each store is the first argument read
-// under `case K` of a switch on the selector, at the field's type; the
-// list and the selector reach the storing function unchanged from every
-// function that can reach it; each such entry is a variadic function the
-// package declares in a header, whose contract states case K as a callback;
-// and every call of an entry from inside the package with selector K
-// passes null or the same field of another record.
 fn ci_va_store_verdict(project: &CiProject, function: &str, field: &str) -> str:
     let dot = field.find(".")
     var verdict = ""
@@ -3039,9 +2568,6 @@ fn ci_va_store_verdict(project: &CiProject, function: &str, field: &str) -> str:
         if f.len() != 10 or f[0] != function or f[1] != "fv" or f[2] ++ "." ++ f[3] != field: continue
         if f[7] != "same": return "u:`" ++ function ++ "` reads the variadic argument at another type than the field's (" ++ f[9] ++ ")"
         if f[8] != "first": return "u:in `" ++ function ++ "` it is not the first variadic argument read under its case (" ++ f[9] ++ ")"
-        // A variadic function that reads its own list (libcurl's
-        // `curl_share_setopt` stores `va_arg(param, curl_lock_function)`
-        // itself) is where the list starts: the list is no parameter of it.
         let own = project.find_symbol(CiProjectSymbolKind.CIPS_FN, function)
         let starts_here = f[4] == "?" and own >= 0 and project.symbols[own].variadic != 0
         if (not f[4].starts_with("p") and not starts_here) or not f[5].starts_with("p") or f[6].len() == 0 or f[6].contains("?") or f[6].contains("default"): return "u:in `" ++ function ++ "` the store is not under a `case K` of a switch on a parameter (" ++ f[9] ++ ")"
@@ -3076,10 +2602,6 @@ fn ci_va_store_verdict(project: &CiProject, function: &str, field: &str) -> str:
                     if c[5] != "null" and c[5] != "member:" ++ field and verdict.len() == 0: verdict = "u:`" ++ c[0] ++ "` passes `" ++ name ++ "` a value for " ++ case_name ++ " that is neither null nor the same field of another record (" ++ c[6] ++ ")"
     verdict
 
-// The functions that start the argument list `function` reads at parameter
-// `list` with its selector at parameter `selector`, one `name|selector
-// index` per line; a result that starts `u:` is the reason the walk up the
-// callers stopped.
 fn ci_va_entries(project: &CiProject, function: &str, list: &str, selector: &str, depth: i32) -> str:
     if depth > 16: return "u:the argument list of `" ++ function ++ "` is passed through too many functions to follow"
     var found = ""
@@ -3099,15 +2621,11 @@ fn ci_va_entries(project: &CiProject, function: &str, list: &str, selector: &str
         else: return "u:`" ++ f[0] ++ "` passes `" ++ function ++ "` an argument list the walk does not follow (" ++ f[7] ++ ")"
     found
 
-// Whether a function's presentation facts carry `callback param <pj>`.
 fn ci_facts_text_names_callback(presentation: &str, pj: &str) -> bool:
     for line in presentation.split("\n"):
         if line.starts_with("callback:" ++ pj ++ "|"): return true
     false
 
-// The installed header through which `rel`, a header that does not compile
-// on its own, is imported: one that names it in an `#include`, compiles
-// alone, and whose translation unit does read it. "" when there is none.
 fn ci_facade_umbrella_of(rel: &str, import_dirs: &List[str], defines: &List[str]) -> str:
     let base = ci_migrate_path_basename(rel)
     for dir in import_dirs:
@@ -3124,10 +2642,6 @@ fn ci_facade_umbrella_of(rel: &str, import_dirs: &List[str], defines: &List[str]
                 if included.ends_with("/" ++ rel): return path.to_owned()
     ""
 
-// Pre-indexed view of `import_dirs` for `migrate_c_facade_for_package` (#3692):
-// lists each import dir once and caches file contents and resolved header
-// spellings across all symbols instead of recursively walking `import_dirs`
-// for every uninstalled symbol.
 type CiImportDirIndex {
     by_basename: HashMap[str, List[(str, str)]],
     file_cache: HashMap[str, str],
@@ -3300,16 +2814,6 @@ fn ci_facade_mark_installed_records(mut import_index: CiImportDirIndex, import_d
         if file_installed.get(file).copied() ?? false: installed.push(record.to_owned())
     for record in installed: dst.insert(record, true)
 
-// D121 step 5: the facade and the report of a fetched package, written by
-// `with get` (compiler.ConanClient). The corpus is the units the package's
-// own build compiles, with that build's include paths and defines (its
-// generated headers among them), every `.gir` under the source, and the
-// registry's facts file when the registry has one. The facade imports the
-// installed headers that declare what it presents (`import_dirs`: the
-// package's include paths; a function whose prototype is in a header the
-// package does not install is not presentable and the report says so) and
-// names the package's link library. Returns the report's summary, or ""
-// when nothing could be written (the reason is on stderr).
 fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], defines: &List[str], source_dir: &str, facade_name: &str, version: &str, facts_path: &str, import_dirs: &List[str], import_defines: &List[str], link_lib: &str, facade_path: &str, report_path: &str) -> str:
     let timing = with_getenv_str("WITH_FACADE_TIMING").len() > 0
     let tp0 = if timing: with_clock_nanos() else: 0
@@ -3323,19 +2827,12 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
     var project = match ci_facade_project(files, facade_name, gir_files, facts_path, true):
         Ok(p) => p
         Err(message) =>
-            // D213 (§31.7): a registry line the source contradicts is
-            // handed back, so the caller refuses the package as it does for
-            // a line a proof contradicts.
             if message.starts_with("contradicted: "): return message
             if message.len() > 0: eprint("with get: facade of " ++ facade_name ++ ": " ++ message)
             return ""
     let tp1 = if timing: with_clock_nanos() else: 0
-    // A prototype in a header the package does not install cannot be
-    // imported, so its function is no facade item.
     var uninstalled = ""
     var uninstalled_count = 0
-    // The directories the installed package is imported from: what a
-    // program's `c_import` of the header searches.
     ci_set_include_paths(import_dirs)
     with_cimport_reset_names()
     ci_reset_macro_consts()
@@ -3345,8 +2842,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
     var emitted_names: HashMap[str, bool] = [:]
     var dependent_headers = ""
     var dependent_count = 0
-    // Resolve each header-declared symbol's header spelling once so unique
-    // installed headers can be checked in parallel across workers (#3692).
     let sym_rels = []
     let unique_rels = []
     let seen_rels: HashMap[str, bool] = [:]
@@ -3355,10 +2850,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
         if sym.kind != CiProjectSymbolKind.CIPS_FN or sym.header_declared == 0:
             sym_rels.push("")
             continue
-        // A prototype written in a source file (qoaplay.c's forward
-        // declarations, or an amalgamation like sqlite3.c that embeds its
-        // public header inline) leaves `header_file` empty; fall back to the
-        // owning `.c` unit so `<stem>.h` in `import_dirs` is checked via clang.
         let src_header = if sym.header_file.len() > 0: with_str_clone_ref(sym.header_file) else: project.owner_module_path(si as i32)
         let rel = if src_header.len() == 0: "" else: import_index.spelling(src_header, import_dirs, sym.name)
         sym_rels.push(rel)
@@ -3389,9 +2880,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
                 continue
             if not alone: project.symbols[si].header_file = through
             else if project.symbols[si].header_file.len() == 0: project.symbols[si].header_file = rel
-            // A prototype behind a build-only `#ifdef` (or omitted by c_import
-            // under the package's import defines) is not declared when a
-            // program imports the header, so the contract cannot name it.
             let was_emitted = if parallel_headers: emitted_names.contains(project.symbols[si].name) else: with_cimport_is_name_emitted(project.symbols[si].name) != 0
             if not was_emitted:
                 project.symbols[si].header_declared = 0
@@ -3402,9 +2890,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
         project.symbols[si].header_declared = 0
         uninstalled_count = uninstalled_count + 1
         if uninstalled_count <= 12: uninstalled = uninstalled ++ (if uninstalled.len() > 0: ", " else: "") ++ project.symbols[si].name
-    // D198 (§16.2b.5): a value record must be complete in a header the
-    // package installs, or the facade's clause would name a record the
-    // user's import does not have.
     var file_installed: HashMap[str, bool] = [:]
     ci_facade_mark_installed_records(import_index, import_dirs, file_installed, project.complete_records, project.installed_records)
     ci_facade_mark_installed_records(import_index, import_dirs, file_installed, project.pointer_record_files, project.installed_pointer_records)
@@ -3429,10 +2914,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
         report = report ++ f"  {dependent_count} function(s) are declared only by headers that do not compile on their own, so no facade item presents them: " ++ dependent_headers ++ "\n"
     if uninstalled_count > 0:
         report = report ++ f"  {uninstalled_count} function(s) are declared only by headers the package does not install, so no facade item presents them: " ++ uninstalled ++ (if uninstalled_count > 12: ", …" else: "") ++ "\n"
-    // #2972: a unit the build generates (libcurl's tool_hugehelp.c, its
-    // test servers) lives under the build directory, not the source
-    // tree, and a configured-only tree has not made it yet: said apart
-    // from a source unit the parser refused.
     let source_root = ci_migrate_fs_path(source_dir)
     let unread: List[str] = []
     let generated: List[str] = []
@@ -3445,9 +2926,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
         report = report ++ f"  {generated.len()} unit(s) the build generates were not there (the package was configured, not built); a function only one of them defines is unproven:\n"
         for line in generated: report = report ++ "    " ++ line ++ "\n"
     ci_migrate_ensure_parent_dir(ci_migrate_fs_path(facade_path))
-    // A draft with nothing to state (every function a value-only call, or
-    // raw) is no facade: an empty `c facade` block is refused (§16.2b), and
-    // the file is applied through every c_import of the package's headers.
     if draft.ends_with("contract " ++ contract_ident ++ ":\n"):
         let _stale = with_fs_remove_file(ci_migrate_fs_path(facade_path))
         report = report ++ "  no facade is written: the proofs state nothing about these functions (a value-only call is safe as imported)\n"
@@ -3457,8 +2935,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
     if with_fs_write_file(ci_migrate_fs_path(report_path), report) != 0:
         eprint("with get: could not write " ++ report_path)
         return ""
-    // §31.7: what the source proves against a grant, beside the report, for
-    // the compiler to hold a stated contract of this package against.
     if report_path.ends_with("contract-report.txt"):
         let proofs_path = report_path.slice(0, report_path.len() - "contract-report.txt".len()) ++ "contract-proofs.txt"
         if with_fs_write_file(ci_migrate_fs_path(proofs_path), project.facade_proofs()) != 0:
@@ -3466,9 +2942,6 @@ fn migrate_c_facade_for_package(units: &List[str], include_paths: &List[str], de
             return ""
     let summary_end = report.find("\n")
     let summary = if summary_end < 0: report else: report.slice(0, summary_end)
-    // #2635: a unit that could not be read is said where `with get` prints,
-    // not only in the report: a facade from unreadable units was announced
-    // as `0 functions` and nothing else.
     if unread.len() > 0:
         return summary ++ f"; {unread.len()} unit(s) could not be read (the first: " ++ unread[0] ++ ")"
     if generated.len() > 0:
@@ -3484,7 +2957,6 @@ fn migrate_c_directory(input_dir_arg: &str, output_dir_arg: &str, exclude_basena
     ci_migrate_writes_reset()
     if ci_migrate_shared_defs_active():
         ci_migrate_shared_defs_reset()
-    // Create output directory
     with_fs_mkdir_p(output_dir)
 
     let files = ci_migrate_collect_c_files(input_dir, exclude_basenames)
@@ -3511,7 +2983,6 @@ fn migrate_c_directory(input_dir_arg: &str, output_dir_arg: &str, exclude_basena
         if g_migrate_directory_one_basename.len() > 0 and ci_migrate_path_basename(file_path) != g_migrate_directory_one_basename:
             fi = fi + 1
             continue
-        // Compute output path: replace input_dir prefix with output_dir, .c → .w
         let out_path = ci_migrate_directory_output_path(input_dir, output_dir, file_path)
         ci_migrate_ensure_parent_dir(out_path)
 
@@ -3522,7 +2993,6 @@ fn migrate_c_directory(input_dir_arg: &str, output_dir_arg: &str, exclude_basena
             files_migrated = files_migrated + 1
         fi = fi + 1
 
-    // C3: emit shared defs module after all files are translated
     if ci_migrate_shared_defs_active():
         if g_migrate_shared_fragment_path.len() > 0:
             ci_migrate_write_shared_fragment(g_migrate_shared_fragment_path)
@@ -3540,16 +3010,12 @@ fn migrate_c_directory(input_dir_arg: &str, output_dir_arg: &str, exclude_basena
         eprint(f"migrate: {files_migrated}/{files_scanned} files, {g_migrate_fn_translated_total}/{fn_total} functions translated{file_note}")
         return 1
     eprint(f"migrate: {files_migrated}/{files_scanned} files, {fn_total} functions translated from {input_dir} -> {output_dir}")
-    // #2230: the rewrite rules applied, by function, for migrate_diff.
     let rules = ci_take_rule_sites()
     if files_migrated > 0 and with_fs_write_file(output_dir ++ "/rules.tsv", rules) != 0:
         eprint("migrate: could not write " ++ output_dir ++ "/rules.tsv")
         return 1
     if files_migrated == 0: 1 else: ci_migrate_apply_writes_clauses()
 
-// Whether `text` names something the unit `session` parsed holds in its own
-// module: a `static` variable, or a function it defines (the shared
-// definitions import no unit, so they can spell neither).
 fn ci_migrate_text_names_unit_own(session: i64, text: &str) -> bool:
     for i in 0..with_cimport_decl_count(session):
         let kind = with_cimport_decl_kind(session, i)
@@ -3560,49 +3026,20 @@ fn ci_migrate_text_names_unit_own(session: i64, text: &str) -> bool:
         if own and ci_migrate_text_mentions_ident(text, ci_escape_reserved(with_cimport_decl_name(session, i))): return true
     false
 
-// ── `writes` clauses (§21.1 rule 1, Eric 2026-09-29) ────────────
-//
-// An exported function's writes of exported globals are its declared,
-// checked contract: `pub fn f() -> T writes G {`, the declaration's last
-// clause, and a bundle build refuses one whose body writes an exported
-// global its clause omits. The migrator writes that clause for every
-// exported function that writes an exported global, itself or through the
-// corpus functions it calls. Whether it does is known only once the whole
-// corpus is printed (a caller's file may come first), so each exported
-// signature carries a marker, and ci_migrate_apply_writes_clauses replaces
-// it once every file is written. The facts come from the migrator's own
-// output, read with the compiler's Lexer: a write is an exported global
-// (`pub var` in the output) that roots an assignment's target
-// (`G = …`, `G.f[i] += …`; parser_compound_assign_op) or is taken by
-// `&raw mut` — what Sema counts as a write of the forms the migrator prints;
-// migrated locals and parameters are prefixed (`__local_`, `__param_`), so
-// no local shadows a global. A write the scan misses is no hazard: the
-// bundle build refuses the function with the literal fix-it. A
-// one-file migration (migrate_one) sees only that file's callees.
 var g_migrate_writes_fn_names: List[str] = []
 var g_migrate_writes_fn_bodies: List[str] = []
 var g_migrate_writes_paths: List[str] = []
 
-// D159: `--emit-contracts FILE` writes the contracts artifact
-// (CiContracts.with contracts_tsv) once the whole corpus is scanned; "" writes
-// none.
 var g_migrate_contracts_path: str = ""
 
 fn ci_migrate_set_contracts_path(path: &str):
     g_migrate_contracts_path = with_str_clone_ref(path)
 
-// The source a migration's header names (#2602): its path under the input
-// directory, or its basename for a single file — never the absolute path
-// of the worktree that ran it, so a promotion is byte-identical wherever
-// it runs (D50: key on what the output is made from).
 fn ci_migrate_header_source_name(input_path: &str) -> str:
     let dir = with_str_clone_ref(g_migrate_directory_input_dir)
     if dir.len() > 0 and input_path.starts_with(dir ++ "/"): return input_path.slice(dir.len() + 1, input_path.len())
     ci_migrate_path_basename(input_path)
 
-// The contracts artifact (D159), written when asked for, from the verdicts
-// the caller drew (resolve_ownership, then resolve_contracts) once the whole
-// corpus is scanned.
 fn ci_migrate_write_contracts(project: &CiProject) -> i32:
     if g_migrate_contracts_path.len() == 0: return 0
     let path = ci_migrate_fs_path(g_migrate_contracts_path)
@@ -3612,10 +3049,6 @@ fn ci_migrate_write_contracts(project: &CiProject) -> i32:
         return 1
     0
 
-// ── D159 step 2: methods ──────────────────────────────────────────
-// The impl blocks of this unit: one per record whose proved functions it
-// defines, the methods in definition order, the blocks sorted by record at
-// the end of the unit (ci_migrate_take_impl_blocks).
 var g_migrate_impl_records: List[str] = []
 var g_migrate_impl_texts: List[str] = []
 
@@ -3643,8 +3076,6 @@ fn ci_migrate_take_impl_blocks():
     ci_migrate_impl_reset()
     out
 
-// The shapes of the corpus's proved functions, by their With name
-// (CiContracts resolve_method_shapes): `record|method|out|out_ty|view|status|ret`.
 fn ci_migrate_method_shapes_for(project_active: bool, project: &CiProject) -> HashMap[str, str]:
     let shapes: HashMap[str, str] = [:]
     if not project_active: return shapes
@@ -3663,12 +3094,6 @@ fn ci_migrate_indent_lines(text: &str):
         out = out ++ (if lines[i].len() > 0: "    " ++ lines[i] else: "") ++ "\n"
     out
 
-// The method text of one proved function, under its record's block: the
-// signature the contracts give it; a prologue binding the names the body
-// reads (the receiver's parameter as `self` cast back to the raw type, the
-// out-parameter's as a raw pointer to the local the method returns); the
-// body, printed in a safe context, its raw operations carrying their own
-// `unsafe`; and `return __ci_out` where a C void body falls off its end.
 fn ci_migrate_push_method(method: &List[str], params: &str, self_name: &str, self_type: &str, out_name: &str, out_type: &str, ret_render: &str, ret_suffix_default: &str, body: &str, body_terminates: bool, writes_mark: &str) -> str:
     let has_out = out_name.len() > 0
     let view = method[4] == "1"
@@ -3678,9 +3103,6 @@ fn ci_migrate_push_method(method: &List[str], params: &str, self_name: &str, sel
     if view: ret_suffix = " -> &" ++ ci_extract_struct_name_from_ptr(ret_render) ++ " from self"
     else if has_out: ret_suffix = " -> " ++ (if status: "(" ++ ret_render ++ ", " ++ out_value_type ++ ")" else: out_value_type)
     let pad = "        "
-    // Amendment 2: a receiver the body never writes through is `pub fn`; its
-    // raw pointer is taken `*const` and widened only in spelling, for a body
-    // whose C declared the parameter non-const yet never wrote.
     let is_mut = method[7] == "1"
     var text = "    " ++ (if is_mut: "pub mut fn " else: "pub fn ") ++ method[1] ++ "(" ++ params ++ ")" ++ ret_suffix ++ writes_mark ++ (if migrate_prefer_brace(): " {\n" else: ":\n")
     let receiver_cast = if is_mut or not self_type.starts_with("*mut "): "self as " ++ self_type else: "(self as *const " ++ method[0] ++ ") as " ++ self_type
@@ -3697,15 +3119,11 @@ fn ci_migrate_push_method(method: &List[str], params: &str, self_name: &str, sel
     ci_migrate_impl_add(method[0], text)
     ""
 
-// Above a function printed raw because a pointer it takes is unproved: the
-// contract, so the reader sees why the signature stayed.
 fn ci_migrate_contract_note(project_active: bool, project: &CiProject, name: &str) -> str:
     let si = ci_migrate_project_fn_symbol(project_active, project, name)
     if si < 0: return ""
     let contract = project.symbols[si].contract
     if not (contract.contains("unproved:") or contract.contains("stored-unknown:") or contract.contains("owned:") or contract.contains("method-collision:")): return ""
-    // Amendment 2 (B): a stored argument's ownership is a record-level
-    // design, not a parameter's; until it lands the function says so.
     let stored = if contract.contains("stored-unknown:") or contract.contains("owned:"): " — stores an argument; ownership not modeled" else: ""
     "// contract: " ++ contract ++ stored ++ "\n"
 
@@ -3725,7 +3143,6 @@ fn ci_migrate_writes_note_path(path: &str):
 fn ci_migrate_token_text(text: &str, tokens: &TokenList, i: isize):
     text.slice(tokens.get_start(i), tokens.get_end(i))
 
-// The token after a place's projections from `k` (`.f`, `.F`, `[…]`).
 fn ci_migrate_skip_place_projections(tokens: &TokenList, k0: isize):
     var k = k0
     let n = tokens.len()
@@ -3750,18 +3167,13 @@ fn ci_migrate_skip_place_projections(tokens: &TokenList, k0: isize):
             break
     k
 
-// Whether token `i` (a global's name) is taken by `&raw mut`, through
-// grouping parentheses.
 fn ci_migrate_taken_raw_mut(text: &str, tokens: &TokenList, i: isize) -> bool:
     var j = i - 1
     while j >= 0 and tokens.get_tag(j) == TokenKind.TK_L_PAREN:
         j = j - 1
     j >= 2 and tokens.get_tag(j) == TokenKind.TK_KW_MUT and tokens.get_tag(j - 1) == TokenKind.TK_IDENT and ci_migrate_token_text(text, tokens, j - 1) == "raw" and tokens.get_tag(j - 2) == TokenKind.TK_AMPERSAND
 
-// Replace every exported signature's marker with its `writes` clause (or
-// nothing), over every file this migration wrote. 0 on success.
 fn ci_migrate_apply_writes_clauses() -> i32:
-    // The exported globals: `pub var` in the output.
     let globals: HashMap[str, i32] = [:]
     for g_migrate_writes_path in g_migrate_writes_paths:
         let text = with_fs_read_file(g_migrate_writes_path)
@@ -3775,7 +3187,6 @@ fn ci_migrate_apply_writes_clauses() -> i32:
     let fn_index: HashMap[str, i32] = [:]
     for fi in 0..g_migrate_writes_fn_names.len():
         fn_index.insert(with_str_clone_ref(g_migrate_writes_fn_names[fi]), fi as i32)
-    // Each function's direct writes and corpus callees, "|a|b|" sets.
     let writes: List[str] = []
     if globals.len() > 0:
         let callees: List[str] = []
@@ -3798,7 +3209,6 @@ fn ci_migrate_apply_writes_clauses() -> i32:
                     c = c ++ name ++ "|"
             writes.push(w)
             callees.push(c)
-        // Transitively: a function writes what every corpus callee writes.
         var changed = true
         while changed:
             changed = false
@@ -3816,7 +3226,6 @@ fn ci_migrate_apply_writes_clauses() -> i32:
     else:
         for _fi in 0..g_migrate_writes_fn_names.len():
             writes.push("|")
-    // The markers, replaced in a single linear pass per file.
     let marker_prefix = ci_migrate_writes_marker_prefix()
     let marker_prefix_len = marker_prefix.len()
     for g_migrate_writes_path in g_migrate_writes_paths:
@@ -3844,7 +3253,6 @@ fn ci_migrate_apply_writes_clauses() -> i32:
                 let fi = fi_opt.unwrap()
                 out.push_str(text.slice(seg_start, pos))
                 if writes[fi].len() > 1:
-                    // Sorted by name, so the clause is deterministic.
                     let parts = writes[fi].split("|")
                     let used: List[bool] = []
                     for part in parts:
@@ -3879,37 +3287,19 @@ fn ci_migrate_fail_untranslatable_fn(name: &str, reason: &str, loc: &str) -> str
     let loc_suffix = if loc.len() > 0: " at " ++ loc else: ""
     ci_migrate_fail_function(f"migrate: untranslatable function '{name}': {reason}{loc_suffix}")
 
-// Translate a function with body — key difference from ci_translate_function:
-// 1. Translates ALL functions, not just static inline
-// 2. Non-static functions get @[c_export]
-// 3. Goto-containing functions use state-variable transform
-// 4. Never silently demotes to extern or emits callable failure stubs.
 fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, primary_path: &str, project_active: bool, project: &CiProject) -> str:
-    // B9: every function gets a fresh per-function temp counter
-    // so temp names are `__ci_expr_TAG_0`, `__ci_expr_TAG_1`, ...
-    // rather than source-offset-keyed. The counter is cursor-
-    // memoized so re-entering the same cursor returns the same id.
     ci_temp_reset()
     let name = with_cimport_decl_name(session, idx)
     if name.len() == 0:
         return ""
 
-    // The declaration walk already filters actual system declarations through
-    // ci_is_system_decl and their source paths. Do not repeat a spelling-only
-    // filter here: emit-C deliberately owns the reserved __with_* namespace.
-
-    // Skip libc functions that are mapped to With equivalents
     if ci_is_mapped_libc_fn(name):
         return ""
 
-    // #749: a system-header declaration whose name collides with the With
-    // prelude (unistd's `write` against prelude `write`) must not emit an
-    // extern — the same filter the c_import flow applies.
     if ci_is_system_prelude_collision_decl(session, idx, name):
         ci_record_omitted_symbol(name, "system declaration collides with With prelude")
         return ""
 
-    // Skip already-emitted names
     if with_cimport_is_name_emitted(name) != 0:
         return ""
 
@@ -3917,14 +3307,7 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
     let safe_name = ci_migrate_c_function_name(name)
     let param_count = with_cimport_fn_param_count(session, idx)
     let is_variadic = with_cimport_fn_is_variadic(session, idx)
-    // A header's `static inline` definition is published once, by the unit
-    // that owns the header (the project scan's header_owner_module); every
-    // other unit imports it instead of keeping a private copy.
     let header_owner = if storage == CX_SC_STATIC and with_cimport_fn_is_inline(session, idx) != 0: ci_migrate_project_fn_owner_path(project_active, project, name) else: ""
-    // D159 step 2: a function the contracts print as a method of its first
-    // parameter's record (ci_migrate_method_shapes_for). A unit's own static
-    // function, a variadic one, or a corpus keeping C linkage prints the raw
-    // signature; a header-owned definition is published, so it may be one.
     let method_shape = if (storage != CX_SC_STATIC or header_owner.len() > 0) and g_migrate_no_c_export != 0 and is_variadic == 0: ci_migrate_method_shape(safe_name) else: ""
     let method = method_shape.split("|")
     let as_method = method_shape.len() > 0
@@ -3935,24 +3318,18 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
     var method_out_name = ""
     var method_out_type = ""
 
-    // Build parameter list — use cursor API for real param names
-    // (the old decl API returns "" for many PCRE2 functions)
     var cursor_param_names = ""
     var fn_body_cursor: i32 = -1
     let fn_cursor = ci_find_fn_cursor(session, name)
     if fn_cursor >= 0:
-        // Find the CompoundStmt body for param mutation detection
         fn_body_cursor = ci_find_child_of_kind(session, fn_cursor, CXK_COMPOUND_STMT)
         let fn_nc = with_ci_num_children(session, fn_cursor)
         for cpi in 0..fn_nc:
             let child = with_ci_child(session, fn_cursor, cpi)
-            if with_ci_cursor_kind(session, child) == 10:  // CXCursor_ParmDecl
+            if with_ci_cursor_kind(session, child) == 10:
                 let cpname = with_ci_cursor_spelling(session, child)
                 cursor_param_names = cursor_param_names ++ "|" ++ cpname ++ "|"
 
-    // §13.5b: setjmp/longjmp are unsupported for migration. Reject the
-    // whole function loudly before any body translation — never emit a
-    // placeholder, extern fallback, TODO, or partial output for it.
     if fn_body_cursor >= 0:
         let sj_cursor = ci_find_setjmp_longjmp_call(session, fn_body_cursor)
         if sj_cursor >= 0:
@@ -3965,18 +3342,13 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
     for pi in 0..param_count:
         if pi > 0:
             params = params ++ ", "
-        let raw_ptype = ci_migrated_param_type(session, idx, pi)   // D107: the corpus verdict
+        let raw_ptype = ci_migrated_param_type(session, idx, pi)
         let ptype = ci_pointer_type_explicit_mut(raw_ptype)
 
         if ci_starts_with(ptype, "__UNSUPPORTED:"):
             has_unsupported = true
             unsupported_reason = ptype.slice(14, ptype.len())
 
-        // Definition param names are authoritative: the translated body
-        // references the DEFINITION's spellings, and a -include'd prototype
-        // may name the same params differently — naming the signature from
-        // the registry cursor then skews it against every body reference
-        // (#740 census: `__param_c` signature vs `__param__1` body).
         var pname = ci_get_nth_pipe_entry(cursor_param_names, pi)
         if pname.len() == 0:
             pname = with_cimport_fn_param_name(session, idx, pi)
@@ -4006,7 +3378,6 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
         has_unsupported = true
         unsupported_reason = ret.slice(14, ret.len())
 
-    // Unsupported types make the whole migration fail; partial output lies.
     if has_unsupported:
         let fn_loc = if fn_cursor >= 0: with_ci_cursor_location(session, fn_cursor) else: ""
         return ci_migrate_fail_untranslatable_fn(name, f"unsupported type ({unsupported_reason})", fn_loc)
@@ -4014,25 +3385,10 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
     if fn_cursor < 0 or with_ci_cursor_is_definition(session, fn_cursor) == 0:
         if storage == CX_SC_STATIC:
             return ""
-        // #740 census class 2: the migrate preamble already declares the fixed
-        // with_* runtime externs (with_memcpy & co, *mut u8-shaped). Re-emitting a
-        // C prototype for the same symbol under its C spelling (`void*` →
-        // *mut c_void) leaves one flat extern name with two signatures and
-        // every preamble-shaped call mismatched. Prototype-only redeclarations
-        // skip; definitions still translate (and collide loudly).
         if ci_preamble_runtime_extern(name):
             return ""
-        // D159 step 2: a function another unit defines as a method has no
-        // C symbol an extern could bind; its callers reach it through the
-        // record.
         if as_method:
             return ""
-        // #1848: a declaration without a prototype (the fact #1831's
-        // with_cimport_fn_is_unprototyped states). Migrated source is
-        // ordinary With, which has no spelling for an unprototyped call, and
-        // `(...)` is the variadic convention — wrong. C passes each call's
-        // promoted arguments with the fixed-argument convention, so the
-        // declaration is the prototype every call in the unit agrees on.
         if with_cimport_fn_is_unprototyped(session, idx):
             let shape = ci_migrate_unprototyped_call_shape(session, name)
             if shape.starts_with("!"):
@@ -4048,22 +3404,14 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
         let cc = with_cimport_fn_calling_conv(session, idx)
         let cc_prefix = if cc != "c" and cc.len() > 0: "@[callconv(\"" ++ cc ++ "\")]\n" else: ""
         let ret_render = ci_unsafe_fn_ptr_type(ret)
-        // A renamed extern (keyword or prelude collision) keeps its C
-        // linkage through the original symbol.
         let link_prefix = if safe_name != name: "@[link_name(\"" ++ name ++ "\")]\n" else: ""
         return link_prefix ++ cc_prefix ++ "extern fn " ++ safe_name ++ "(" ++ params ++ ")" ++ ci_ret_suffix(ret_render) ++ "\n"
 
     if header_owner.len() > 0 and header_owner != g_migrate_current_input_path:
         return ""
 
-    // @[c_export] for non-static functions (preserves C ABI)
     let export_prefix = if (g_migrate_no_c_export != 0 and g_migrate_export_function_defs == 0) or storage == CX_SC_STATIC: "" else: "@[c_export(\"" ++ name ++ "\")]\n"
 
-    // Try to translate the function body. Unsafe migrated functions already
-    // provide the required unsafe context for extern/runtime calls, so the
-    // expression lowerer should not wrap those calls in nested unsafe blocks.
-    // A method is safe to call: its body is printed in a safe context, the
-    // raw operations inside it carrying their own `unsafe`.
     let body_is_unsafe_context = not as_method and ci_migrate_extern_fn_call_requires_unsafe(safe_name)
     ci_migrate_set_unsafe_function_body_context(body_is_unsafe_context)
     if as_method: ci_print_set_return_shape(if method_out >= 0: "__ci_out" else: "", ret != "Unit", method[4] == "1")
@@ -4072,13 +3420,7 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
     let body_terminates = ci_body_ends_with_terminator()
     ci_print_set_return_shape("", false, false)
     ci_migrate_set_unsafe_function_body_context(false)
-    // #1878: the declarations the body's locals need, beside the function.
     let hoisted_decls = ci_take_body_hoisted_decls()
-    // A genuinely empty C body ({}) translates to the empty string — that is a
-    // successful translation of a no-op function (common: feature-gated stubs
-    // such as zlib's tr_static_init once STDC selects the precomputed tables),
-    // not a translation failure. Detect it via the body compound having no
-    // statements and emit an empty `return` body (handled by body_for_emit).
     let empty_c_body = ret == "Unit" and fn_body_cursor >= 0 and with_ci_num_children(session, fn_body_cursor) == 0
     let unrendered = ci_print_take_unknowns()
     if unrendered.len() > 0:
@@ -4088,22 +3430,12 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
         with_cimport_mark_name_emitted(name)
         g_migrate_fn_translated = g_migrate_fn_translated + 1
         let ret_render = ci_unsafe_fn_ptr_type(ret)
-        // A blank body is emitted as `return`, whose tail is Unit.
-        // D143: a function that calls itself declares its return type.
-        // A function a unit takes the address of states its return type:
-        // the global that names it (a vtable) is typed from its signature,
-        // and inferring that from a body that reads the global is a cycle
-        // (D143).
         let address_taken = project_active and project.value_reads.contains(with_cimport_decl_name(session, idx))
         let void_calls_void = ret_render == "Unit" and ci_migrate_body_calls_void_fn(body)
         let ret_suffix = ci_def_ret_suffix(ret_render, (body_tail_unit or ci_migrate_text_is_blank(body)) and not ci_migrate_body_calls(body, safe_name) and not void_calls_void and not address_taken)
         let body_for_emit = if ret == "Unit" and ci_migrate_text_is_blank(body): "    return\n" else: body
         let visibility = if g_migrate_no_c_export != 0 and (storage != CX_SC_STATIC or header_owner.len() > 0): "pub " else: ""
         let fn_keyword = visibility ++ if ci_migrate_extern_fn_call_requires_unsafe(safe_name): "unsafe fn " else: "fn "
-        // §21.1 rule 1: every function is recorded for the transitive write
-        // scan; an exported one's `writes` clause, its last clause, is
-        // filled in once the whole corpus is printed
-        // (ci_migrate_apply_writes_clauses).
         g_migrate_writes_fn_names.push(with_str_clone_ref(safe_name))
         g_migrate_writes_fn_bodies.push(with_str_clone_ref(body_for_emit))
         let writes_mark = if visibility.len() > 0: ci_migrate_writes_mark(safe_name) else: ""
@@ -4114,8 +3446,6 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
             return hoisted_decls ++ contract_note ++ export_prefix ++ fn_keyword ++ safe_name ++ "(" ++ params ++ ")" ++ ret_suffix ++ writes_mark ++ " {\n" ++ body_for_emit ++ "}\n\n"
         return hoisted_decls ++ contract_note ++ export_prefix ++ fn_keyword ++ safe_name ++ "(" ++ params ++ ")" ++ ret_suffix ++ writes_mark ++ ":\n" ++ body_for_emit ++ "\n"
 
-    // Any body translation failure is fatal. Never emit partial output that
-    // merely comments out the source function.
     if fn_cursor >= 0 and ci_str_contains(with_ci_cursor_source_text(session, fn_cursor), "goto *"):
         let bail_loc0 = ci_get_bail_location()
         let loc0 = if bail_loc0.len() > 0: bail_loc0 else: with_ci_cursor_location(session, fn_cursor)
@@ -4128,14 +3458,11 @@ fn ci_migrate_translate_function(session: i64, idx: i32, known_structs: &str, pr
     let bail_loc = ci_get_bail_location()
     let bail_k = ci_get_bail_kind()
     let fn_loc = if fn_cursor >= 0: with_ci_cursor_location(session, fn_cursor) else: ""
-    // reason first: the loc conditional MOVES bail_loc (blank-on-move), so
-    // any later len() check would always take the generic branch.
     let reason = if bail_loc.len() > 0: "bailed at " ++ ci_cursor_kind_name(bail_k) else: "body translation failed"
     let loc = if bail_loc.len() > 0: bail_loc else: fn_loc
     ci_migrate_fail_untranslatable_fn(name, reason, loc)
 
 
-// ── ci_migrate_var_* helpers (moved from CImport.with in D3) ─────
 fn ci_migrate_set_error(msg: &str):
     if g_migrate_file_error.len() == 0:
         g_migrate_file_error = with_str_clone_ref(msg)
@@ -4202,32 +3529,17 @@ fn ci_migrate_collect_unsafe_extern_fns(session: i64, count: i32, primary_path: 
             g_migrate_void_fn_names.insert(ci_migrate_c_function_name(name), true)
         if local_def >= 0 and (owner_path.len() == 0 or owner_path == primary_path) and ci_migrate_fn_is_unsafe_to_call(session, i):
             ci_migrate_note_unsafe_extern_fn(ci_migrate_c_function_name(name))
-        // A static function stays local unless it is a header's inline
-        // definition another unit publishes (owner_path): then its calls
-        // here need the same unsafe context as any imported raw function.
         if with_cimport_fn_storage_class(session, i) == CX_SC_STATIC and owner_path.len() == 0:
             i = i + 1
             continue
         if (owner_path.len() > 0 and owner_path != primary_path) and ci_migrate_fn_is_unsafe_to_call(session, i):
             ci_migrate_note_unsafe_extern_fn(ci_migrate_c_function_name(name))
-        // A declaration no unit defines (ctest.h's assertions, which the
-        // With harness provides): in a corpus migrated into a std package
-        // Sema's policy for an extern declaration is the compiler-
-        // implementation one (safe to call), so a wrapper there is vacuous
-        // (R4c); a user module's raw extern calls keep it.
         let foreign_is_safe = ci_migrate_shared_defs_active() and ci_migrate_shared_defs_targets_std_zone()
         if owner_path.len() == 0 and local_def < 0 and not foreign_is_safe:
             ci_migrate_note_unsafe_extern_fn(ci_migrate_c_function_name(name))
         i = i + 1
     return
 
-// #3344 (§31.4): the file-scope variables this unit only declares and no
-// unit of the migration defines. They are emitted `extern var` / `extern
-// let`, so a body that names one reads or writes a C global: raw unless it
-// is `const` or thread-local, and an array of unknown size is a pointer
-// whose index is a raw index. The printer wraps those names in `unsafe`
-// (ci_print_set_extern_vars); the bodies were emitted bare and the output
-// did not check.
 fn ci_migrate_tu_has_fn_ptr_callbacks(session: i64, count: i32) -> bool:
     if g_migrate_no_c_export == 0:
         return true
@@ -4245,8 +3557,6 @@ fn ci_migrate_tu_has_fn_ptr_callbacks(session: i64, count: i32) -> bool:
 fn ci_migrate_collect_extern_vars(session: i64, count: i32, primary_path: &str, project_active: bool, project: &CiProject):
     let raw = StringBuilder.new()
     let ptr = StringBuilder.new()
-    // Sema's policy for an extern in a corpus migrated into a std package
-    // is the compiler-implementation one, where a wrapper is vacuous (R4c).
     let foreign_is_safe = ci_migrate_shared_defs_active() and ci_migrate_shared_defs_targets_std_zone()
     let tu_concurrent = not foreign_is_safe and ci_migrate_tu_has_fn_ptr_callbacks(session, count)
     var i: i32 = 0
@@ -4263,16 +3573,9 @@ fn ci_migrate_collect_extern_vars(session: i64, count: i32, primary_path: &str, 
         let is_tl = with_cimport_var_is_threadlocal(session, idx) != 0
         let key = "|" ++ ci_escape_reserved(name) ++ "|"
         if not is_def:
-            // A global another file of the directory owns is `extern var` here
-            // too: this file is checked alone, where the name is a C global
-            // like any other (it was left bare: E0921 in the non-owner file).
             if not is_const and not is_tl: raw.push_str(key)
             if ci_migrate_var_resolved_type(session, idx, count, primary_path, project_active, project).starts_with("*") and ci_cursor_is_array_type(session, with_cimport_decl_cursor(session, idx)): ptr.push_str(key)
         else if tu_concurrent and not is_const and not is_tl:
-            // A standalone migrated C unit with extern C callbacks or @[c_export]
-            // triggers E0921 on non-const, non-threadlocal, non-Atomic module
-            // globals accessed outside `unsafe`. Wrap accesses in `unsafe` in
-            // safe `fn` bodies so migrated C asserts its own concurrency model.
             let vty = with_cimport_var_type_translated(session, idx)
             if ci_atomic_inner_type(vty).len() == 0 and not ci_starts_with(vty, "List[") and not ci_starts_with(vty, "["):
                 raw.push_str(key)
@@ -4367,15 +3670,10 @@ fn ci_migrate_var_resolved_type(session: i64, idx: i32, count: i32, primary_path
         return ci_unsafe_fn_ptr_type(decl_type)
     ci_migrate_var_owner_type(session, idx)
 
-// ── ci_migrate_translate_var/s (moved from CImport.with in D3) ─────
 fn ci_migrate_translate_var(session: i64, idx: i32, count: i32, primary_path: &str, want_definitions: bool, project_active: bool, project: &CiProject) -> str:
     let name = with_cimport_decl_name(session, idx)
     if name.len() == 0:
         return ""
-
-    // The declaration walk already filters actual system declarations through
-    // ci_is_system_decl and their source paths. Do not repeat a spelling-only
-    // filter here: emit-C deliberately owns the reserved __with_* namespace.
 
     if ci_migrate_find_best_var_decl(session, count, name, primary_path) != idx:
         return ""
@@ -4393,11 +3691,6 @@ fn ci_migrate_translate_var(session: i64, idx: i32, count: i32, primary_path: &s
     let emits_definition = ci_migrate_var_emits_definition(session, idx, primary_path, project_active, project)
     let is_static = with_cimport_var_storage_class(session, idx) == CX_SC_STATIC
     let is_const = with_cimport_var_is_const(session, idx)
-    // D119: C cannot assign an array, so a file-scope array that declares
-    // a `List` is a stable binding (§9.1c) whether or not C spells it
-    // const — never rebound, its elements still writable. A `var` List
-    // global would also be droppable mutable storage, which a bundle
-    // cannot export (D39 Level 0).
     let stable_binding = is_const != 0 or ci_starts_with(resolved_type, "List[")
     let is_threadlocal = with_cimport_var_is_threadlocal(session, idx)
     let safe_name = ci_escape_reserved(name)
@@ -4422,9 +3715,6 @@ fn ci_migrate_translate_var(session: i64, idx: i32, count: i32, primary_path: &s
 
     if emits_definition:
         var rendered = ""
-        // D119: a global array declares a `List`; its initializer is still
-        // evaluated as the array's (padded to the length, the elements typed
-        // by the demand), and a tentative definition is the zero fill.
         let declares_list = ci_starts_with(resolved_type, "List[")
         let array_type = if declares_list: ci_migrate_var_owner_type(session, idx) else: with_str_clone_ref(resolved_type)
         let bind_kw = if stable_binding: "let " else: "var "
@@ -4437,7 +3727,6 @@ fn ci_migrate_translate_var(session: i64, idx: i32, count: i32, primary_path: &s
                 return ""
             rendered = tl_attr ++ bind_kw ++ safe_name ++ ": " ++ resolved_type ++ " = " ++ init_val ++ "\n"
         else:
-            // Tentative definitions own storage in C and are zero-initialized.
             let default_val = if declares_list: ci_array_list_fill_text(session, array_type) else: ci_default_for_type(resolved_type)
             if stable_binding and default_val.len() == 0:
                 let loc = if cursor >= 0: with_ci_cursor_location(session, cursor) else: ""
@@ -4445,10 +3734,6 @@ fn ci_migrate_translate_var(session: i64, idx: i32, count: i32, primary_path: &s
                 return ""
             rendered = if default_val.len() > 0: tl_attr ++ bind_kw ++ safe_name ++ ": " ++ resolved_type ++ " = " ++ default_val ++ "\n" else: tl_attr ++ "var " ++ safe_name ++ ": " ++ resolved_type ++ "\n"
         let kind = if stable_binding: "let" else: "var"
-        // A global whose initializer names what its unit holds (a curve's
-        // static `ORDER` table, a vtable's functions) is the unit's own:
-        // the shared definitions import no unit, and two units may each
-        // have a static of one name.
         if not is_static and ci_migrate_shared_defs_active() and ci_migrate_text_names_unit_own(session, rendered):
             return tl_attr ++ "pub " ++ rendered.slice(tl_attr.len(), rendered.len())
         if not is_static:
@@ -4482,19 +3767,10 @@ fn ci_migrate_translate_vars(session: i64, count: i32, primary_path: &str, proje
                 output.push_str(ci_migrate_translate_var(session, i, count, primary_path, want_definitions, project_active, project))
     output.to_str()
 
-// ── Migrate-only globals and setters (moved from CImport.with in D3) ─────
-
-// Module-level defines to prepend to migrated C source.
-// Set via migrate_add_define() before calling migrate_c_file().
 var g_migrate_defines: str = ""
 var g_migrate_file_error: str = ""
 
-// When true, skip @[c_export] attributes and extern fn declarations
-// for functions defined in the same translation unit.
-// Set via migrate_set_no_c_export().
 var g_migrate_no_c_export: i32 = 0
-// 1 while a package's contract is drafted with no proof from its source
-// (a prebuilt binary's, §31.6.3).
 var g_migrate_facade_without_bodies: i32 = 0
 
 fn ci_get_migrate_facade_without_bodies() -> i32:
@@ -4503,16 +3779,11 @@ fn ci_get_migrate_facade_without_bodies() -> i32:
 fn ci_set_migrate_facade_without_bodies(val: i32):
     g_migrate_facade_without_bodies = val
 
-// §16.2b.8: the platform C library's facts file, set by whoever drafts a
-// package's contract (`with get`); "" when there is none to consult.
 var g_migrate_platform_facts: str = ""
 
 fn migrate_set_platform_facts(path: &str):
     g_migrate_platform_facts = path.to_owned()
 
-// §31.8.1: the settings of the package's facts file that this build of the
-// library was not made with (a prebuilt binary), `,`-joined. A fact that
-// cites one is dropped, and the report says which.
 var g_migrate_unapplied_settings: str = ""
 
 fn migrate_set_unapplied_settings(names: &str):
@@ -4521,25 +3792,16 @@ fn migrate_set_unapplied_settings(names: &str):
 fn migrate_set_no_c_export(val: i32):
     g_migrate_no_c_export = val
 
-// When true, the output compiles without the prelude (a .wo bundle corpus,
-// or `with migrate --no-prelude`): the preamble carries the prelude-only
-// vocabulary (c_void, the unreachable shim). Set from the migrate
-// workspace's prelude_mode (ComptimeEval) or the CLI flag.
 var g_migrate_prelude_free: i32 = 0
 
 fn migrate_set_prelude_free(val: i32):
     g_migrate_prelude_free = val
 
-// Keep local-definition behavior for globals while preserving C ABI symbols
-// for translated function definitions. Used by promoted migrated libraries
-// that are compiled as std modules but still expose C-compatible entrypoints.
 var g_migrate_export_function_defs: i32 = 0
 
 fn migrate_set_export_function_defs(val: i32):
     g_migrate_export_function_defs = val
 
-// Block style preference for migrated output.
-// 0 = colon-form (default), 2 = brace-form (--prefer-brace).
 var g_migrate_block_style: i32 = 0
 
 fn migrate_set_block_style(val: i32):
@@ -4556,7 +3818,6 @@ fn migrate_set_convert_goto_to_structured(val: i32):
 fn migrate_convert_goto_to_structured() -> bool:
     g_migrate_convert_goto_to_structured != 0
 
-// Per-file and cumulative counters for translated functions.
 var g_migrate_fn_translated: i32 = 0
 var g_migrate_fn_translated_total: i32 = 0
 
@@ -4588,17 +3849,9 @@ fn ci_cursor_kind_name(kind: i32) -> str:
     f"kind={kind}"
 
 
-// D198: whether the struct or typedef declaration at `idx` names a record a
-// draft may describe as a value record: one with its fields (a typedef of
-// an opaque `struct T;` has none) and flat. A record with a pointer in it
-// is not one record to the callee: `FT_Outline_Get_CBox(const FT_Outline
-// *)` follows `outline->points`, and whoever builds the record chooses
-// where that points.
 fn ci_decl_is_complete_record(session: i64, idx: i32, decl_kind: i32, cursor: i32):
     ci_decl_is_defined_record(session, idx, decl_kind, cursor) and ci_type_is_flat(session, with_ci_type_canonical(session, with_ci_cursor_type(session, cursor)), 0)
 
-// Whether the declaration is a record with a definition, or a typedef of one.
-// #3173: the field names of the record a declaration defines, `,`-separated.
 fn ci_decl_record_field_names(session: i64, cursor: i32) -> str:
     let canonical = with_ci_type_canonical(session, with_ci_cursor_type(session, cursor))
     if canonical < 0 or with_ci_type_kind(session, canonical) != CXT_Record: return ""
@@ -4618,10 +3871,6 @@ fn ci_decl_is_defined_record(session: i64, idx: i32, decl_kind: i32, cursor: i32
     let record = with_ci_type_declaration(session, canonical)
     record >= 0 and with_ci_cursor_is_definition(session, record) != 0
 
-// Whether a canonical type holds no pointer anywhere inside it: an
-// arithmetic type or an enum; a fixed array of such; a defined record
-// every field of which is such. Anything else (a pointer, a function
-// pointer, an incomplete or unknown type) is not.
 fn ci_type_is_flat(session: i64, ty: i32, depth: i32) -> bool:
     if ty < 0 or depth > 8: return false
     let canonical = with_ci_type_canonical(session, ty)

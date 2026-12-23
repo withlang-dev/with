@@ -1,5 +1,3 @@
-// BuildGraphMaterialize -- convert comptime std.build values into BuildGraph.
-
 use BuildGraphKinds
 use BuildGraphModel
 use BuildGraphRuntime
@@ -168,11 +166,6 @@ impl BuildGraphMaterializer:
         out.targets.push(target)
         out
 
-    // #686: the module files an action's code can reach — its defining file
-    // plus the transitive use closure from Sema's retained module graph. A
-    // file-granular over-approximation of the call closure: it can
-    // over-invalidate, never under-invalidate. Empty result = caller falls
-    // back to hashing all build-graph sources.
     fn action_source_closure(action_sym: i32) -> List[str]:
         let empty: List[str] = []
         let found = sema.fn_decl_source_paths.get(action_sym)
@@ -225,8 +218,6 @@ impl BuildGraphMaterializer:
         if path.kind == ComptimeValueKind.CV_INVALID or contents.kind == ComptimeValueKind.CV_INVALID:
             out.error_msg = "generated source has a field with the wrong comptime value type"
             return out
-        // D32: take intended; clone until the D32 compiler is the seed
-        // (old §2.4 Drop-owner gate on ComptimeValue).
         out.generated_sources.push(BuildGraphGeneratedSource { path: path.text, contents: contents.text })
         out
 
@@ -287,9 +278,6 @@ impl BuildGraphMaterializer:
             with_eprint("[graph] after-emit dt=" ++ graph.default_target)
         graph
 
-// Returns the materialized graph alongside the Sema handed in: the
-// materializer stores the Sema (refs cannot be struct fields), so the
-// caller gets it back instead of reusing a moved value (§3.8).
 fn materialize_build_graph_from_comptime(sema: Sema, value: &ComptimeValue, extras: List[ComptimeValue]) -> BuildGraphMaterializeResult:
     var mat = build_graph_materializer(sema, extras)
     let graph = mat.materialize_build(value)

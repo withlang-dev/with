@@ -1,13 +1,5 @@
-// Pure-With C-to-With identifier escaping and prefix helpers (depends only
-// on rt.rt_core so ClangBridge.with can compile standalone with --no-prelude,
-// and ContractRender.with / CImport.with share one owner without libclang).
-
 use rt.rt_core
 
-// The runtime declarations supplied by the translator's preamble. A C
-// prototype with one of these names redeclares the same flat symbol.
-// The migrator calls it through rt_core. A convention profile must not
-// attribute it to a header or grant it a resource-destruction contract.
 fn ci_preamble_runtime_extern(name: &str):
     name == "with_clz" or name == "with_ctz" or name == "with_popcount" or
     name == "with_bswap16" or name == "with_bswap32" or name == "with_bswap64" or
@@ -81,7 +73,6 @@ fn ci_char_lower(ch: i32) -> str:
         return with_str_from_byte(ch + 32)
     with_str_from_byte(ch)
 
-// GHashTable -> "g_hash_table_", sqlite3 -> "sqlite3_", SDL_Window -> "sdl_window_"
 fn ci_compute_snake_prefix(name: &str) -> str:
     let len = with_str_len(name)
     if len == 0:

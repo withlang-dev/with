@@ -1,13 +1,5 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
-// CodegenVector — LLVM lowering of §4.3d SIMD vectors (D78, #1874).
-//
-// Sema decided each fact and MIR placed it (SemaVector.with, MirVector.with);
-// this decides how: a Vector[T, N] is LLVM `<N x T>`, a Mask[N, W] is
-// `<N x iW>` holding all-ones or zero per lane (what `m.select` and the
-// hardware compare produce). Integer lanes follow §4.2 per lane: checked
-// arithmetic panics when any lane overflows, unless the build's overflow
-// mode or the operator (`+%`, `+|`) says otherwise.
 
 use Codegen
 use Ast
@@ -19,7 +11,6 @@ use Overflow
 use compiler.LlvmBridge.*
 
 impl Codegen:
-    // The sema type's lane kind facts, read from the MIR snapshot.
     fn cg_vector_lane_sema(vec_sema: i32) -> i32:
         let resolved = mir_resolve_alias_at(vec_sema)
         if mir_type_kind_at(resolved) != TypeKind.TY_VECTOR: return 0
@@ -40,17 +31,12 @@ impl Codegen:
         let resolved = mir_resolve_alias_at(lane_sema)
         mir_type_kind_at(resolved) == TypeKind.TY_INT and mir_type_d1_at(resolved) == 0
 
-    // A vector constant with `elem` in every one of `n` lanes.
     fn cg_splat_const(elem: i64, n: i32) -> i64:
         let vals: List[i64] = []
         for _ in 0..n:
             vals.push(elem)
         wl_const_vector(list_data_i64(vals), n)
 
-    // The signed minimum and maximum and the unsigned maximum of a `bits`-bit
-    // integer as constants of the integer type `ty` (bits <= width(ty)), at
-    // any width — Overflow's i64 helpers stop at 64 bits, and a vector lane
-    // may be 128 (or 256 inside the saturating multiply).
     fn cg_int_top_bit(ty: i64, bits: i32) -> i64:
         wl_build_shl(builder, wl_const_int(ty, 1, 0), wl_const_int(ty, (bits - 1), 0))
 
@@ -64,7 +50,6 @@ impl Codegen:
         if bits >= wl_get_int_type_width(ty): return wl_const_int(ty, -1, 1)
         wl_build_sub(builder, wl_build_shl(builder, wl_const_int(ty, 1, 0), wl_const_int(ty, bits, 0)), wl_const_int(ty, 1, 0))
 
-    // `value` in every lane of `vec_ty`.
     fn cg_splat_value(value: i64, vec_ty: i64) -> i64:
         let n = wl_get_vector_size(vec_ty)
         var out = wl_get_undef(vec_ty)
@@ -73,7 +58,6 @@ impl Codegen:
             out = wl_build_insert_element(builder, out, value, wl_const_int(i32_ty, i, 0))
         out
 
-    // Call the overloaded LLVM intrinsic `name` at `overloads`.
     mut fn cg_vector_intrinsic(name: &str, overloads: &List[i64], args: &List[i64]) -> i64:
         let id = wl_lookup_intrinsic_id(name)
         if id == 0:
@@ -84,7 +68,6 @@ impl Codegen:
         let fn_ty = wl_intrinsic_get_type(context, id, list_data_i64(overloads), overloads.len())
         wl_build_call(builder, fn_ty, fn_val, list_data_i64(args), args.len())
 
-    // Whether any lane of a `<N x i1>` is set, as an i1.
     mut fn cg_any_lane(bits: i64) -> i64:
         let overloads: List[i64] = []
         overloads.push(wl_type_of(bits))
@@ -92,7 +75,6 @@ impl Codegen:
         args.push(bits)
         cg_vector_intrinsic("llvm.vector.reduce.or", overloads, args)
 
-    // Branch to a panic with `msg` when any lane of `bad` (`<N x i1>`) is set.
     mut fn cg_panic_if_any_lane(bad: i64, msg: &str):
         let any = cg_any_lane(bad)
         let panic_bb = wl_append_bb(context, current_function, "vec.panic")
@@ -102,19 +84,15 @@ impl Codegen:
         emit_runtime_panic(msg)
         wl_position_at_end(builder, ok_bb)
 
-    // A `<N x i1>` comparison as the Mask[N, W] it yields: all ones or zero.
     fn cg_bits_to_mask(bits: i64, lane_bits: i32) -> i64:
         let n = wl_get_vector_size(wl_type_of(bits))
         wl_build_sext(builder, bits, wl_vector_type(wl_int_type_n(context, lane_bits), n))
 
-    // A Mask's lanes as `<N x i1>`.
     fn cg_mask_to_bits(mask: i64) -> i64:
         let mask_ty = wl_type_of(mask)
         let zero = wl_const_null(mask_ty)
         wl_build_icmp(builder, wl_int_ne(), mask, zero)
 
-    // The lane-wise binary operator `op` over two vectors of `vec_sema`
-    // (Sema made both operands that type: a scalar arrives splatted).
     mut fn mir_build_vector_bin_op(op: i32, l: i64, r: i64, vec_sema: i32) -> i64:
         let lane = cg_vector_lane_sema(vec_sema)
         let vec_ty = wl_type_of(l)
@@ -152,9 +130,6 @@ impl Codegen:
         if op == BinaryOp.OP_BIT_OR: return wl_build_or(builder, l, r)
         if op == BinaryOp.OP_BIT_XOR: return wl_build_xor(builder, l, r)
         if op == BinaryOp.OP_SHL or op == BinaryOp.OP_SHR:
-            // The scalar total-shift rule per lane: a count of the width or
-            // more shifts every bit out (a signed right shift fills with the
-            // sign).
             let limit = cg_splat_const(wl_const_int(elem_ty, width, 0), n)
             let too_big = wl_build_icmp(builder, wl_int_uge(), r, limit)
             let masked = wl_build_and(builder, r, cg_splat_const(wl_const_int(elem_ty, (width - 1), 0), n))
@@ -198,15 +173,12 @@ impl Codegen:
             if overflow_mode != OVERFLOW_MODE_WRAP() and overflow_mode != OVERFLOW_MODE_SATURATE():
                 cg_panic_if_any_lane(ov, f"integer overflow: i{width} minimum divided by -1 in a vector lane")
                 return if op == BinaryOp.OP_DIV: wl_build_sdiv(builder, l, r) else: wl_build_srem(builder, l, r)
-            // The scalar wrap/saturate results, lane by lane, without the
-            // undefined MIN / -1 division.
             let safe_r = wl_build_select(builder, ov, cg_splat_const(wl_const_int(elem_ty, 1, 0), n), r)
             let raw = if op == BinaryOp.OP_DIV: wl_build_sdiv(builder, l, safe_r) else: wl_build_srem(builder, l, safe_r)
             let ov_value = if op == BinaryOp.OP_MOD: wl_const_null(vec_ty) else if overflow_mode == OVERFLOW_MODE_SATURATE(): cg_splat_const(cg_int_signed_max(elem_ty, width), n) else: min_v
             return wl_build_select(builder, ov, ov_value, raw)
         cg_vector_unsupported("integer vector operator")
 
-    // Saturating add, subtract or multiply per lane (§4.2.3).
     mut fn cg_vector_saturating(op: i32, l: i64, r: i64, unsigned: bool) -> i64:
         let vec_ty = wl_type_of(l)
         if op == BinaryOp.OP_ADD or op == BinaryOp.OP_SUB:
@@ -217,7 +189,6 @@ impl Codegen:
             args.push(l)
             args.push(r)
             return cg_vector_intrinsic(name, overloads, args)
-        // Multiply in twice the width, clamp, truncate — the scalar rule.
         let n = wl_get_vector_size(vec_ty)
         let width = wl_get_int_type_width(wl_get_element_type(vec_ty))
         let wide_elem = wl_int_type_n(context, width * 2)
@@ -235,15 +206,12 @@ impl Codegen:
         let clamped = wl_build_select(builder, wl_build_icmp(builder, wl_int_slt(), hi, min_s), min_s, hi)
         wl_build_trunc(builder, clamped, vec_ty)
 
-    // `m & n`, `m | n`, `m ^ n` on masks of one shape (D80); a bool operand
-    // arrives splatted.
     mut fn mir_build_mask_bin_op(op: i32, l: i64, r: i64) -> i64:
         if op == BinaryOp.OP_BIT_AND: return wl_build_and(builder, l, r)
         if op == BinaryOp.OP_BIT_OR: return wl_build_or(builder, l, r)
         if op == BinaryOp.OP_BIT_XOR: return wl_build_xor(builder, l, r)
         cg_vector_unsupported("mask operator")
 
-    // `m as m8x4`: every lane's all-ones or zero at the new width.
     fn mir_build_mask_cast(val: i64, dst_ty: i64) -> i64:
         let src_w = wl_get_int_type_width(wl_get_element_type(wl_type_of(val)))
         let dst_w = wl_get_int_type_width(wl_get_element_type(dst_ty))
@@ -251,7 +219,6 @@ impl Codegen:
         if dst_w < src_w: return wl_build_trunc(builder, val, dst_ty)
         wl_build_sext(builder, val, dst_ty)
 
-    // `-v` and `~v` over a vector of `vec_sema`.
     mut fn mir_build_vector_un_op(op: i32, arg: i64, vec_sema: i32) -> i64:
         let lane = cg_vector_lane_sema(vec_sema)
         let vec_ty = wl_type_of(arg)
@@ -273,7 +240,6 @@ impl Codegen:
         cg_panic_if_any_lane(is_min, f"integer overflow: negating i{width} minimum value in a vector lane")
         wl_build_neg(builder, arg)
 
-    // `v as <vector>`: each lane converted as the scalar `as` converts it.
     mut fn mir_build_vector_cast(val: i64, src_sema: i32, dst_sema: i32) -> i64:
         let dst_ty = mir_sema_type_to_llvm(dst_sema)
         let src_ty = wl_type_of(val)
@@ -295,9 +261,6 @@ impl Codegen:
             return wl_build_zext(builder, val, dst_ty)
         wl_build_sext(builder, val, dst_ty)
 
-    // A constant `<N x T>` for a global's initializer: the splat Sema
-    // recorded on a literal, or a construction whose lanes all fold. 0 when
-    // it does not fold (the global is initialized at run time instead).
     mut fn try_eval_const_vector_llvm(node: i32, vec_tid: i32) -> i64:
         let lane = sema.get_type_d0(vec_tid as TypeId)
         let n = sema.get_type_d1(vec_tid as TypeId)
@@ -317,14 +280,12 @@ impl Codegen:
             vals.push(c)
         wl_const_vector(list_data_i64(vals), n)
 
-    // A vector aggregate: lane i from operand i.
     mut fn mir_build_vector_aggregate(body: &MirBody, start: i32, count: i32, vec_ty: i64) -> i64:
         let elem_ty = wl_get_element_type(vec_ty)
         let i32_ty = wl_i32_type(context)
         var out = wl_get_undef(vec_ty)
         for i in 0..count:
             var lane = mir_eval_operand(body, body.agg_field_operands[(start + i)], elem_ty)
-            // A mask lane is a bool; it is stored all-ones or zero (D80).
             if wl_type_of(lane) != elem_ty and wl_get_type_kind(wl_type_of(lane)) == wl_integer_type_kind() and wl_get_int_type_width(wl_type_of(lane)) == 1:
                 lane = wl_build_sext(builder, lane, elem_ty)
             if wl_type_of(lane) != elem_ty:
@@ -332,15 +293,11 @@ impl Codegen:
             out = wl_build_insert_element(builder, out, lane, wl_const_int(i32_ty, i, 0))
         out
 
-    // Codegen met a vector shape MIR should not have produced: a compiler
-    // bug, reported (D65: post-Sema invalid MIR is loud, never guessed).
     mut fn cg_vector_unsupported(what: &str) -> i64:
         had_error = 1
         codegen_error_detail = f"{what} (§4.3d)"
         wl_get_undef(wl_i32_type(context))
 
-    // The lane pointer of `v[i]` on a vector place: a GEP over the lane
-    // type (a vector's lanes are packed), after the §4.3a range check.
     mut fn mir_vector_lane_ptr(vec_ptr: i64, vec_ty: i64, idx: i64) -> i64:
         let n = wl_get_vector_size(vec_ty)
         let i64_ty = wl_i64_type(context)
@@ -357,7 +314,6 @@ impl Codegen:
         indices.push(idx64)
         wl_build_gep(builder, wl_get_element_type(vec_ty), vec_ptr, list_data_i64(indices), 1)
 
-    // The SIMD_* intrinsic calls MirVector emits. False for any other.
     mut fn mir_emit_vector_intrinsic_call(body: &MirBody, intrinsic: MirIntrinsic, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let is_simd = intrinsic == MirIntrinsic.SIMD_BITCAST or intrinsic == MirIntrinsic.SIMD_SELECT or intrinsic == MirIntrinsic.SIMD_ALL or intrinsic == MirIntrinsic.SIMD_ANY or intrinsic == MirIntrinsic.SIMD_MASK_LANE or intrinsic == MirIntrinsic.SIMD_MASK_LANE_SET or
             intrinsic == MirIntrinsic.SIMD_REDUCE_ADD or intrinsic == MirIntrinsic.SIMD_REDUCE_MUL or intrinsic == MirIntrinsic.SIMD_REDUCE_MIN or intrinsic == MirIntrinsic.SIMD_REDUCE_MAX or
@@ -389,7 +345,6 @@ impl Codegen:
                 let lane = wl_build_extract_element(builder, a, idx64)
                 result = wl_build_icmp(builder, wl_int_ne(), lane, wl_const_int(wl_type_of(lane), 0, 0))
             else:
-                // A true lane is all ones, a false lane zero.
                 let flag = mir_intrinsic_arg(body, args_id, 2)
                 let lane_value = wl_build_sext(builder, flag, wl_get_element_type(a_ty))
                 result = wl_build_insert_element(builder, a, lane_value, idx64)
@@ -413,7 +368,6 @@ impl Codegen:
             var name = ""
             if intrinsic == MirIntrinsic.SIMD_REDUCE_ADD or intrinsic == MirIntrinsic.SIMD_REDUCE_MUL:
                 if is_float:
-                    // Ordered: lane 0 first, as the scalar loop would sum.
                     name = if intrinsic == MirIntrinsic.SIMD_REDUCE_ADD: "llvm.vector.reduce.fadd" else: "llvm.vector.reduce.fmul"
                     args.push(if intrinsic == MirIntrinsic.SIMD_REDUCE_ADD: wl_const_real(elem_ty, -0.0) else: wl_const_real(elem_ty, 1.0))
                 else:

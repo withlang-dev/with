@@ -74,17 +74,9 @@ type ComptimeValue {
     text: str,
     extra_start: isize,
     extra_count: isize,
-    // #2220: provenance travels with the value (never a lookup).
-    // 0 = plain/untagged, >0 = 1-based arena allocation id, <0 = poisoned.
     prov_alloc: i32,
     prov_op: i32,
 }
-// #747: str field — owned, non-Copy now; moves/clones spell intent.
-// #3032 (D111/D120): the text is a str, an immutable shared counted buffer
-// already — a share is a copy of it (one more holder) and the value's drop
-// is its fields' drop. The side count this file kept (text_refs) counted
-// ComptimeValues, not str copies, so a `value.text` read out into an owning
-// str was freed under the copy.
 
 fn comptime_value_invalid() -> ComptimeValue:
     ComptimeValue {
@@ -226,10 +218,6 @@ fn comptime_value_bool(value: bool) -> ComptimeValue:
         prov_op: 0,
     }
 
-// A comptime float (#1668): `real` is the value; `text` is the literal's own
-// spelling when it came straight from source, so a fold-back reproduces the
-// bytes LLVM would have rounded, and "" for a computed value, which folds
-// back at round-trip precision (17 significant digits).
 fn comptime_value_float(type_id: i32, real: f64, text: &str) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_FLOAT,
@@ -248,9 +236,6 @@ fn comptime_float_text(value: &ComptimeValue) -> str:
     if value.text.len() > 0:
         return with_str_clone_ref(value.text)
     let v = value.real
-    // Scientific notation: 17 significant digits whatever the magnitude.
-    // `{v:.17}` is 17 digits after the point, which for 1.0 / 120.0 is 15
-    // significant ones, and the folded constant was not the quotient.
     f"{v:.16e}"
 
 fn comptime_value_str(value: &str) -> ComptimeValue:
@@ -407,8 +392,6 @@ fn comptime_value_bytes(type_id: i32, data: &str) -> ComptimeValue:
         prov_op: 0,
     }
 
-// `builder` indexes the evaluator's buffer table (#1944); `byte_count` is
-// the length at the time of the read, for display.
 fn comptime_value_string_builder(type_id: i32, builder: isize, byte_count: i64) -> ComptimeValue:
     ComptimeValue {
         kind: ComptimeValueKind.CV_STRING_BUILDER,
@@ -648,23 +631,13 @@ fn comptime_values_equal(lhs: &ComptimeValue, rhs: &ComptimeValue, extras: &List
     if lhs.kind == ComptimeValueKind.CV_BYTES:
         return with_str_eq_ref(with_str_clone_ref(lhs.text), with_str_clone_ref(rhs.text)) != 0
     if lhs.kind == ComptimeValueKind.CV_STRING_BUILDER:
-        // One buffer, one builder: the length is a snapshot, not identity.
         if lhs.type_id == rhs.type_id and lhs.extra_start == rhs.extra_start:
             return true
         return false
     false
 
-// A copy of the value: its text is one more holder of the same immutable
-// buffer (D111), never a byte copy — the evaluator reads a parameter on
-// every loop iteration, and a deep clone there was quadratic (the build.with
-// source hash loop allocated 64 GiB in seconds, #1944). with_str_own_view
-// counts the holder under the pinned seed too, which binds a field read
-// as a view (seed-bound; a plain `v.text` once a post-D111 seed is pinned).
 fn comptime_value_clone(v: &ComptimeValue) -> ComptimeValue:
     ComptimeValue { kind: v.kind, type_id: v.type_id, data0: v.data0, data1: v.data1, real: v.real, text: with_str_own_view(v.text), extra_start: v.extra_start, extra_count: v.extra_count, prov_alloc: v.prov_alloc, prov_op: v.prov_op }
 
-// Read-path share: the same copy (#3032 retired the side count that told
-// the two apart). Persistent arena snapshots share too: they retain managed
-// ComptimeValues.
 fn comptime_value_share(v: &ComptimeValue):
     comptime_value_clone(v)

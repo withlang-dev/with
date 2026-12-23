@@ -1,5 +1,3 @@
-// SemaDecl — Pass 1: declaration collection, type registration, trait/impl resolution.
-
 use compiler.foundation.Ids.NodeId
 use Sema
 use Ast
@@ -21,10 +19,6 @@ use rt.rt_core
 use std.collections.Minted
 
 
-// ── Discriminant values (§4.4a) ──────────────────────────────────
-// A discriminant is held as the 64 bits of its repr value; an unsigned
-// repr reads them unsigned (`u64` 18446744073709551615 is all ones).
-
 fn disc_fits_repr(value: i64, bits: i32, signed: bool) -> bool:
     if bits >= 64:
         return true
@@ -33,10 +27,6 @@ fn disc_fits_repr(value: i64, bits: i32, signed: bool) -> bool:
         return value >= 0 - half and value < half
     exact_int_uword_lte(value, exact_int_low_mask(bits))
 
-// The auto-incremented discriminant after `prev` — plus one, or doubled
-// under @[flags] — when it is a value of the repr; not ok past it (#1452:
-// the parser incremented after every variant, so a last variant at the
-// repr's maximum overflowed its i32 counter).
 fn disc_auto_next(prev: i64, doubling: bool, bits: i32, signed: bool) -> ExactIntI64:
     let none = ExactIntI64 { ok: 0, value: 0 }
     var next: i64 = 0
@@ -65,10 +55,6 @@ fn disc_auto_next(prev: i64, doubling: bool, bits: i32, signed: bool) -> ExactIn
 fn disc_text(value: i64, signed: bool) -> str:
     if signed or value >= 0: f"{value}" else: f"{value as u64}"
 
-// ── Pass 1: Declaration collection ───────────────────────────────
-
-// A contract module: `contracts/<name>` in a project, or the contract
-// `with get` wrote for a fetched package (`.with/deps/c/<name>/<version>/contract`).
 fn sema_path_is_contract_module(path: &str) -> bool:
     let p = "/" ++ path.replace("\\", "/")
     let stem = if p.ends_with(".with"): p.slice(0, p.len() - 5) else if p.ends_with(".w"): p.slice(0, p.len() - 2) else: p
@@ -81,9 +67,6 @@ type CollidingDeclNames {
 }
 
 impl Sema:
-    // #1457 / #2520: canonical multi-file collision scan for declarations of
-    // `decl_kind` (`NK_TYPE_DECL` or `NK_TRAIT_DECL`). Runs on AST decls only,
-    // before any registration, so every pass mints `Name$m$<path hash>` alike.
     mut fn compute_colliding_decl_identities_range(decl_kind: NodeKind, start_di: i32, end_di: i32) -> CollidingDeclNames:
         let colliding = sema_new_map_i32_i32()
         let identities = sema_new_map_i64_i32()
@@ -155,9 +138,6 @@ impl Sema:
     mut fn compute_colliding_type_names():
         compute_colliding_type_names_range(0, ast.decl_count())
 
-    // #2520: the trait-name mirror — trait identity is (module, name), so
-    // a trait name declared in more than one file mints its impl methods
-    // under `Trait$m$<path hash>`.
     mut fn compute_colliding_trait_names_range(start_di: i32, end_di: i32):
         let scanned = compute_colliding_decl_identities_range(NodeKind.NK_TRAIT_DECL, start_di, end_di)
         if start_di == 0:
@@ -173,9 +153,6 @@ impl Sema:
     mut fn compute_colliding_trait_names():
         compute_colliding_trait_names_range(0, ast.decl_count())
 
-    // The symbol trait `trait_idx` is keyed under downstream (vtables,
-    // dyn dispatch): its name, or its identity symbol when the name is
-    // declared in more than one file, as its impl methods are minted.
     fn trait_identity_symbol(trait_idx: i32):
         if trait_idx < 0 or trait_idx >= trait_decl_nodes.len():
             return 0
@@ -188,9 +165,6 @@ impl Sema:
 
     fn trait_idx_for_decl_node(node: i32): trait_idx_by_decl_node.get(node) ?? -1
 
-    // The identity symbol of the trait `dyn Name` denotes in a type (a
-    // `TY_TRAIT_OBJ` records Sema's trait index + 1 in d1), seen through
-    // references and pointers; 0 when `tid` is no trait object.
     fn trait_object_identity_symbol(tid: i32):
         if tid <= 0:
             return 0
@@ -202,9 +176,6 @@ impl Sema:
         let recorded = get_type_d1(resolved)
         if recorded > 0: trait_identity_symbol(recorded - 1) else: get_type_d0(resolved)
 
-    // The trait segment of an impl method's symbol: "" for an inherent
-    // impl, the trait's name (or its identity when the name collides
-    // across files) for a trait impl.
     fn method_decl_trait_segment(decl: i32) -> str:
         let impl_node = impl_node_for_method_decl(decl)
         if impl_node == 0:
@@ -227,9 +198,6 @@ impl Sema:
             return with_str_clone_ref(pool_resolve(trait_identity_first.get(trait_sym).unwrap()))
         with_str_clone_ref(pool_resolve(trait_sym))
 
-    // The symbol a method table keys a declaration of `name_sym` in module
-    // `path` under: the name itself unless the name is declared in more than
-    // one file, then that declaration's identity symbol.
     fn type_identity_symbol(name_sym: i32, path: &str) -> i32:
         if name_sym == 0 or not colliding_type_names.contains(name_sym):
             return name_sym
@@ -260,18 +228,12 @@ impl Sema:
     fn impl_target_is_view(impl_node: i32) -> bool:
         impl_target_ref_depth(impl_node) > 0
 
-    // The owner key of a method declaration: its owner's identity when the
-    // owner's name is declared in more than one file. The declaration's own
-    // module's type first (§18.1); an impl of a same-named type imported from
-    // elsewhere resolves it the way the impl's module sees it.
     fn method_decl_owner_key_symbol(decl: i32, parsed_fn_sym: i32) -> i32:
         let encl_impl = impl_node_for_method_decl(decl)
         if encl_impl != 0 and impl_target_is_view(encl_impl):
             return impl_owner_key_symbol(encl_impl)
         owner_key_symbol_from(method_decl_owner_symbol(decl, parsed_fn_sym), decl)
 
-    // The owner key of an impl declaration's methods (inherent, trait and
-    // default ones alike): the same rule as a method declaration's.
     fn impl_owner_key_symbol(impl_node: i32) -> i32:
         let depth = impl_target_ref_depth(impl_node)
         if depth > 0:
@@ -304,10 +266,6 @@ impl Sema:
             return owner
         type_identity_symbol_for_tid(owner, tid)
 
-    // An `impl` or `extend` written on an alias belongs to the type the alias
-    // names. A method is found by its receiver's type, never by a name that
-    // type was reached through: keyed by the alias's own name, the methods of
-    // `type Id = i64` + `extend Id:` were accepted and then found by nothing.
     fn owner_through_alias(owner: i32) -> i32:
         if owner == 0: return owner
         let tid = lookup_named_type_visible(owner)
@@ -315,8 +273,6 @@ impl Sema:
         let target = method_owner_symbol_for_type(tid)
         if target != 0: target else: owner
 
-    // The identity symbol of the registered declaration `tid` of `name_sym`,
-    // from the candidate that registered it.
     fn type_identity_symbol_for_tid(name_sym: i32, tid: i32) -> i32:
         if name_sym == 0 or not colliding_type_names.contains(name_sym):
             return name_sym
@@ -327,12 +283,6 @@ impl Sema:
             i = named_type_candidate_next[i]
         name_sym
 
-    // #2066: a module declares a type name once, and a trait name once. A
-    // second declaration made a second type of the same name: the name
-    // meant the later one, anything resolved between the two kept the
-    // earlier, and nothing said so (c_import's `typedef struct S S;` did
-    // exactly that, #2043). Reads only the decl table, before any type is
-    // registered; every declaration counts, demanded or not.
     mut fn report_duplicate_type_declarations_range(start_di: i32, end_di: i32):
         let first_types: HashMap[i64, i32, Minted] = [:]
         let first_traits: HashMap[i64, i32, Minted] = [:]
@@ -344,9 +294,6 @@ impl Sema:
             let name = ast.get_data0(decl)
             if name == 0 or pool_resolve(name).len() == 0:
                 continue
-            // A type a `c facade` renders: the facade's own check reports a
-            // clash with a written declaration, naming what generated it
-            // (D51 stage 5, §16.2b.4/§16.2b.8).
             if facade_decl_file_name(di).starts_with("<facade "):
                 continue
             let key = sema_pair_key(name, pool_intern(decl_source_path_for_index(di)))
@@ -367,11 +314,6 @@ impl Sema:
     mut fn report_duplicate_type_declarations():
         report_duplicate_type_declarations_range(0, ast.decl_count())
 
-    // #2066: a free function and a module `const`/`var` of one name are two
-    // values under one name. The bare name meant the function and the global
-    // was unreachable (`fn K` + `const K`: `K()` ran, `K` printed nothing).
-    // A method is not a free function: a declaration inside an `impl`,
-    // `extend` or `trait` block, or one spelled `T.m`, is skipped.
     mut fn report_function_named_like_global_range(start_di: i32, end_di: i32):
         let globals: HashMap[i64, i32, Minted] = [:]
         let block_files: List[i32] = []
@@ -431,20 +373,13 @@ impl Sema:
                     origin = 1
                 let impl_start = ast.get_start(decl)
                 let impl_end = ast.get_end(decl)
-                // Walk backwards finding method fn_decls
                 let impl_extra = ast.get_data1(decl)
-                // Methods are added as decls before the impl_decl
                 var j = di
                 while j > start_di:
                     j = j - 1
                     let md = ast.get_decl(j)
                     if ast.kind(md) != NodeKind.NK_FN_DECL:
                         break
-                    // #756: spans are per-file byte offsets — nesting is only
-                    // meaningful within one file. Without this guard the walk
-                    // crossed module boundaries and adopted a foreign file's
-                    // free fn as a method whenever its byte range happened to
-                    // nest inside this impl's range (#754's defect class).
                     if decls_share_source_file(j, di) == false:
                         break
                     if ast.get_start(md) < impl_start or ast.get_end(md) > impl_end:
@@ -458,7 +393,6 @@ impl Sema:
                     if origin == 0:
                         method_has_inherent.insert(fn_name, 1)
 
-        // Top-level method syntax
         for di in start_di..end_di:
             let decl = ast.get_decl(di)
             if ast.kind(decl) == NodeKind.NK_FN_DECL:
@@ -487,8 +421,6 @@ impl Sema:
         if method_decl_origins.contains(decl_idx):
             let origin = method_decl_origins.get(decl_idx).unwrap()
             if origin == 1:
-                // #2520: the inherent twin's symbol is `Owner.method`, not
-                // this trait-qualified one — ask for it by that spelling.
                 let key = method_decl_owner_key_symbol(decl, fn_sym)
                 let method = method_decl_name_symbol(fn_sym)
                 if key != 0 and method != 0:
@@ -497,18 +429,6 @@ impl Sema:
                         return true
         false
 
-    // ── D39 lazy interface collection ────────────────────────────────
-    // A registered .wi section's declarations are collected only when the
-    // source can name them: S starts as every symbol a non-interface node
-    // carries (identifiers, member and type names, struct, variant and use
-    // names); an interface declaration whose name is in S — a method by its
-    // bare name too, an impl by its target type — is demanded and the
-    // symbols of its own subtree join S, until nothing changes. A compile
-    // that names nothing from a bundle collects none of it. Over-approximation
-    // only reproduces the eager state for that declaration; a
-    // compiler-synthesized name outside S meets the uncollected declaration
-    // as a phase bug, never a silent miss. Every whole-module pass and the
-    // per-declaration codegen loops ask decl_is_lazy_skipped.
     fn decl_is_lazy_skipped(di: i32) -> bool:
         if unused_json_decls.len() != 0 and unused_json_decls.contains(di): return true
         di >= 0 and di < decl_is_iface.len() and decl_is_iface[di] != 0 and decl_iface_demanded[di] == 0
@@ -522,13 +442,7 @@ impl Sema:
         decl_iface_demanded = sema_new_list_i32()
         iface_mentioned = sema_new_map_i32_i32()
         let iface_files = sema_new_map_i32_i32()
-        // Type names the program's own source declares. A mention of such a
-        // name demands the source declaration, never a same-named interface
-        // alias: c-algorithms' `pub type Trie = _Trie` would otherwise shadow
-        // the facade's `Trie[V]` in the flat type namespace (#1116 class).
         let source_type_names = sema_new_map_i32_i32()
-        // A bundle build and a .wi root (the emitter, the fingerprint and
-        // the check-wi pass read the full tables) collect everything.
         let eager = interface_eager != 0
         var iface_count = 0
         var last_path = ""
@@ -547,9 +461,6 @@ impl Sema:
             decl_iface_demanded.push((not (flag != 0 and not eager)) as i32)
             if flag == 0:
                 let source_decl = ast.get_decl(di)
-                // An alias (std.libc's `c_int = i32`) coexists with the
-                // interface's identical alias; only a real type declaration
-                // (`Trie[V]`) displaces an interface alias of its name.
                 if ast.kind(source_decl) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(ast.get_data2(source_decl)) != TypeDeclKind.Alias:
                     source_type_names.insert(ast.get_data0(source_decl), 1)
             if flag != 0:
@@ -558,12 +469,7 @@ impl Sema:
                     iface_files.insert(decl_source_file_ids[di] as i32, 1)
         if iface_count == 0 or eager:
             return
-        // A call the compiler emits on its own, which no source mentions:
-        // main's `?` exit (§10.2, D190). Sema owns the callee (D65), so the
-        // demand is seeded here rather than found by MIR.
         iface_mentioned.insert(pool_intern("with_main_error_exit"), 1)
-        // S, and each interface file's contiguous node run (a file's nodes
-        // are appended in one parse; anything after that run is generated).
         let file_first = sema_new_map_i32_i32()
         let file_last = sema_new_map_i32_i32()
         let node_count = ast.node_count()
@@ -577,10 +483,6 @@ impl Sema:
                     file_last.insert(file, n)
                 continue
             note_mentioned_syms(n as NodeId)
-        // Type names an interface's own declarations mention (#2575): a
-        // demanded interface alias that reads `[multimap_s; 1]` needs the
-        // interface's `multimap_s`, whatever the program declares under
-        // that name; the displacement below is for the program's mentions.
         let interface_type_mentions = sema_new_map_i32_i32()
         var changed = true
         while changed:
@@ -619,8 +521,6 @@ impl Sema:
                         if nk == NodeKind.NK_TYPE_NAMED or nk == NodeKind.NK_TYPE_GENERIC or nk == NodeKind.NK_IDENT:
                             interface_type_mentions.insert(ast.get_data0(n as NodeId), 1)
 
-    // The names a declaration answers to: its own, a method's bare name, an
-    // impl's target type, or a pipeline stage's `iter_*` / `list_*_owned` twin.
     fn interface_decl_is_named(decl: NodeId) -> bool:
         let kind = ast.kind(decl)
         let name = ast.get_data0(decl)
@@ -629,8 +529,6 @@ impl Sema:
         if iface_mentioned.contains(name):
             return true
         if kind == NodeKind.NK_FN_DECL:
-            // A displaced interface fn (`is_digit$in$<module>`, #1362) answers
-            // to its short name: that is the name a source mentions.
             let text = pool_resolve(name)
             let infix = text.index_of("$in$")
             let short_text = if infix > 0: text.slice(0, infix) else: text
@@ -675,13 +573,8 @@ impl Sema:
             let owner = method_decl_owner_symbol(node, name)
             if owner != 0:
                 iface_mentioned.insert(owner, 1)
-            // A `writes` clause names its globals in side tables, not
-            // identifier nodes; they are mentions too (D79). Unnoted, a
-            // bundle global only a clause names was never collected, and the
-            // clause reported it as no global (pcre2-wo-drift).
             for wi in 0..ast.fn_global_write_count(node):
                 iface_mentioned.insert(ast.fn_global_write_name(node, wi), 1)
-            // So are the globals a `from` clause names (§21.1 rule 6).
             for oi in 0..ast.fn_view_origin_count(node):
                 iface_mentioned.insert(ast.fn_view_origin_name(node, oi), 1)
             return
@@ -706,17 +599,12 @@ impl Sema:
 
     mut fn collect_declarations_range(start_di: i32, end_di: i32):
         collecting_types = 1
-        // Pass 0: the names of the module-level constants. A field's type
-        // may be sized by one (`[T; N]`, §4.3a), and types are collected
-        // before the bindings are (#2121).
         for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
             let decl = ast.get_decl(di)
             if ast.kind(decl) == NodeKind.NK_LET_DECL and ast.is_const_decl_node(decl):
                 const_global_syms.insert(ast.get_data0(decl), 1)
-        // Pass 1: collect named types and traits first so functions can refer
-        // to imported or forward-declared types regardless of declaration order.
         for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
@@ -729,10 +617,8 @@ impl Sema:
             if kind == NodeKind.NK_TRAIT_DECL:
                 collect_trait_decl(decl, is_local)
 
-        // Check for circular type dependencies before proceeding.
         check_type_cycles_range(start_di, end_di)
 
-        // Pass 2: collect impl declarations once trait/type tables exist.
         for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
@@ -747,7 +633,6 @@ impl Sema:
         warn_size_width_layout_fields_range(start_di, end_di)
         collect_enum_constructor_imports_range(start_di, end_di)
 
-        // Pass 3: collect function signatures and top-level let decls.
         for di in start_di..end_di:
             if decl_is_lazy_skipped(di):
                 continue
@@ -760,10 +645,6 @@ impl Sema:
                 if should_skip_trait_method(di, fn_name) == false:
                     collect_fn_decl(decl, is_local, di)
                 else:
-                    // The type has a method of this name of its own, so the
-                    // trait impl's was dropped here without a word and
-                    // failed later inside the compiler ("no finalized FnAbi
-                    // signature", "body index map mismatch").
                     let owner_text = pool_resolve(method_decl_owner_key_symbol(decl, fn_name))
                     let impl_at = impl_node_for_method_decl(decl)
                     let trait_text = if impl_at != 0: pool_resolve(ast.get_data2(impl_at as NodeId)) else: "a trait"
@@ -777,13 +658,9 @@ impl Sema:
             if kind == NodeKind.NK_LET_DECL:
                 collect_let_decl(decl, is_local)
 
-        // A trait impl's unannotated method returns what the trait declares
-        // (#1945): published before any body, a default body included, is
-        // checked — `self.name() ++ "!"` read the unpublished Unit.
         publish_trait_contract_returns_range(start_di, end_di)
 
     mut fn collect_declarations_finalize():
-        // D51 stage 2: facade facts, once every signature they reference exists.
         collect_c_facades()
         check_trait_default_method_bodies()
 
@@ -844,9 +721,6 @@ impl Sema:
     mut fn resolve_deferred_non_generic_type_decls():
         resolve_deferred_non_generic_type_decls_range(0, ast.decl_count())
 
-    // Whether `target`, read through the structural types an alias is
-    // transparent to, reaches the alias `alias_tid`. Every alias resolved
-    // before this one is acyclic, so the walk ends.
     fn alias_target_mentions(target: i32, alias_tid: i32) -> bool:
         if target <= 0: return false
         if target == alias_tid: return true
@@ -967,7 +841,6 @@ impl Sema:
                 else if is_ephemeral == 0 and field_tid != 0 and type_is_ephemeral_value(field_tid):
                     let msg = if sub_kind == TypeDeclKind.Union: "ephemeral values cannot be stored in non-ephemeral unions" else: "ephemeral values cannot be stored in non-ephemeral structs"
                     emit_ephemeral_storage_error(msg, field_type_node, field_tid, decl)
-            // Validate bitpacked field types: must be integer, bool, or nested bitpacked
             if type_decl_is_bitpacked(packed_kind) != 0:
                 for fi in 0..field_count:
                     let bp_field_slot = te_start + fi * 3 + 1
@@ -1002,8 +875,6 @@ impl Sema:
             let aliased_node = ast.get_extra(extra_start)
             let target_tid = resolve_type_expr(aliased_node)
             if target_tid != 0 and alias_target_mentions(target_tid as i32, tid):
-                // An alias names a type that already exists; one that names
-                // itself names nothing, and every walk of it never ended.
                 let alias_name = pool_resolve(ast.get_data0(decl as NodeId))
                 emit_error_with_help(f"the alias `{alias_name}` refers to itself", aliased_node, f"an alias names a type that already exists; a recursive record is a declared type: `type {alias_name} {{ ... }}`")
                 return
@@ -1026,8 +897,6 @@ impl Sema:
         let limit = ast.local_decl_count()
         if limit < 0:
             return true
-        // After import merging, decl order is: prelude → user imports → root.
-        // Root (local) decls are the last `limit` entries in the merged pool.
         let total = ast.decl_count()
         if decl_index >= total - limit:
             return true
@@ -1036,7 +905,6 @@ impl Sema:
     fn is_local_or_prelude_decl(decl_index: i32) -> bool:
         if is_local_decl(decl_index):
             return true
-        // Prelude decls are also "ours" for orphan rule purposes
         let prelude_limit = ast.prelude_decl_count()
         if prelude_limit < 0:
             return false
@@ -1053,9 +921,6 @@ impl Sema:
                 decl_index_by_node.insert(node, di)
         decl_index_by_node_count = ast.decl_count() as i32
 
-    // D100 (§18.3): a `pub` field's alignment slot carries
-    // FIELD_PUB_ALIGN_FLAG; Sema keeps the `pub` ones by (declaration, field
-    // name).
     mut fn record_pub_fields(node: i32, extra_start: i32, field_count: isize, field_names: &List[i32]):
         let align_base = extra_start + 1 + field_count * 3
         for fi in 0..field_count:
@@ -1064,8 +929,6 @@ impl Sema:
     fn find_decl_index(node: i32) -> i32:
         if decl_index_by_node.contains(node):
             return decl_index_by_node.get(node).unwrap()
-        // Comptime transformation can append generated declarations after
-        // Sema construction. Only scan entries appended past the indexed prefix.
         for di in decl_index_by_node_count..ast.decl_count():
             if ast.get_decl(di) == node:
                 return di
@@ -1079,12 +942,6 @@ impl Sema:
     fn decls_share_source_file(a: i32, b: i32) -> bool:
         if a < 0 or b < 0:
             return false
-        // #754: c_import-synthesized decls carry the importing file's id, but
-        // their spans index the synthetic generated source — byte-range
-        // reasoning across the two coordinate spaces is meaningless (a
-        // generated impl's span can "contain" an unrelated root fn and adopt
-        // it as a method, erasing its signature). Different origin classes
-        // never share a source file.
         let a_ci = if a < decl_is_c_import.len(): decl_is_c_import[a] else: 0
         let b_ci = if b < decl_is_c_import.len(): decl_is_c_import[b] else: 0
         if a_ci != b_ci:
@@ -1102,8 +959,6 @@ impl Sema:
         false
 
     mut fn build_ci_scoping():
-        // Build c_import scoping data. Scoping is active when there are multiple
-        // distinct module paths AND at least one c_import-origin declaration exists.
         if decl_source_paths.len() == 0 or decl_is_c_import.len() == 0:
             return
         var has_ci = 0
@@ -1117,7 +972,6 @@ impl Sema:
                 has_ci = 1
             if di < decl_is_c_import.len() and decl_is_c_import[di] != 0:
                 has_ci = 1
-                // Record which module owns this c_import declaration
                 if di < decl_source_paths.len():
                     let mp = pool_intern(decl_source_paths[di])
                     ci_modules.insert(mp, 1)
@@ -1128,10 +982,6 @@ impl Sema:
                     prev_path_sym = ps
         if has_ci == 0:
             return
-        // §16.2b.15: `use contracts.<name>` and a `c_import` of the
-        // library's header are two routes to one library and see the same
-        // names. A module that imports a contract sees the header the
-        // contract imports.
         var importer = 0
         for edge_start in module_import_starts:
             if importer < module_paths.len() and importer < module_import_counts.len():
@@ -1142,10 +992,8 @@ impl Sema:
                         ci_modules.insert(pool_intern(module_paths[importer]), 1)
                     edge += 1
             importer += 1
-        // Scoping (visibility filtering) only activates with multiple modules.
         if module_count >= 2:
             scoping_active = 1
-        // Always record c_import-origin symbols (needed for auto-coercion).
         for di in 0..ast.decl_count():
             if di >= decl_is_c_import.len():
                 break
@@ -1159,10 +1007,6 @@ impl Sema:
                 if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_EXTERN_FN:
                     if ci_function_requires_raw_abi(sym):
                         ci_raw_syms.insert(sym, 1)
-            // For enum types, also record variant symbols.
-            // Disc enums store [repr_type_node, variant_count, ...variants...],
-            // so the variant walk must skip the repr node and respect variable
-            // payload lengths instead of assuming a fixed stride.
             if kind == NodeKind.NK_TYPE_DECL:
                 let packed_kind = ast.get_data2(decl)
                 let sub_kind = type_decl_sub_kind(packed_kind)
@@ -1181,18 +1025,12 @@ impl Sema:
                         pos = pos + 1 + payload_count
 
     fn is_ci_visible(sym: i32) -> bool:
-        // Check if a symbol is visible from the current module context.
-        // Returns 1 if visible, 0 if hidden by c_import scoping.
         if scoping_active == 0:
             return true
         if not ci_syms.contains(sym):
             return true
-        // Symbol is c_import-origin. It's visible only if the current module
-        // itself has c_import declarations (meaning it directly uses c_import).
         if current_module_has_ci != 0:
             return true
-        // Also visible if the user explicitly declared it (extern fn, fn, type, etc.)
-        // in a non-c_import context. User declarations override c_import scoping.
         var di: i32 = 0
         while di < ast.decl_count():
             if di < decl_is_c_import.len():
@@ -1224,9 +1062,6 @@ impl Sema:
                     return true
         false
 
-    // D198 (§16.2b.5): a parameter passed by value whose type holds a
-    // pointer is a pointer parameter. A returned record is not: the value is
-    // inert until it goes back into C.
     fn ci_param_requires_raw_contract(tid: i32) -> bool:
         ci_type_requires_raw_contract(tid) or pointer_holding_part(tid, "").len() > 0
 
@@ -1243,9 +1078,6 @@ impl Sema:
             return true
         false
 
-// Whether a string literal's interned source text denotes a NUL byte: a raw
-// literal (`\x01raw\x01` prefix) holds its bytes as written; any other spells
-// one as `\0`, `\x00` or `\u{0}`.
 fn sema_string_literal_has_nul(raw: &str) -> bool:
     let n = raw.len()
     let is_raw = n >= 5 and raw[0] == 1 and raw[1] == 'r' and raw[2] == 'a' and raw[3] == 'w' and raw[4] == 1
@@ -1281,34 +1113,15 @@ impl Sema:
             return false
         if sig_is_variadic(sig_idx) != 0:
             return true
-        // A generated buf_in/buf_out wrapper (#379) is the only c_import function
-        // with a slice parameter — C has no slices, so the bridge never produces
-        // one. Such a wrapper is a safe abstraction over a renamed raw extern;
-        // never classify it raw regardless of its slice params or pointer return.
         let param_count = sig_get_param_count(sig_idx)
         for spi in 0..param_count:
             if get_type_kind(resolve_alias(sig_param_type(sig_idx, spi) as TypeId)) == TypeKind.TY_SLICE:
                 return false
-        // §31.4: a pointer return is inert. An undescribed function whose
-        // only raw part is the pointer it returns is safe to call: safe
-        // code cannot read the pointer, free it or pass it back to C
-        // without `unsafe` or a contract. A function a contract names is
-        // described and has the meaning the contract gives it: the base
-        // rule does not apply, and its pointer return is raw unless the
-        // contract covers it (a resource's producer is reached as the
-        // resource's constructor, never as a safe call that hands back a
-        // pointer nothing destroys).
         if ci_type_requires_raw_contract(sig_return_type(sig_idx)) and facade_describes_fn(fn_sym) and not facade_covers_return(fn_sym):
             return true
         for pi in 0..param_count:
             let pty = sig_param_type(sig_idx, pi)
             if ci_param_requires_raw_contract(pty):
-                // §16.3c, D47: evidence governs what With receives from C. A
-                // `const char *` parameter is lent a NUL-terminated `str` for
-                // the call (a literal directly, any other `str` through storage
-                // that stays readable), so it never makes the function raw. A
-                // `retains:` parameter (#602) is the same input, with a `str`
-                // argument refused at the call site.
                 if ci_type_is_const_c_string_input(pty):
                     continue
                 if ci_type_requires_raw_contract(pty) and facade_covers_param(fn_sym, pi):
@@ -1316,10 +1129,6 @@ impl Sema:
                 return true
         false
 
-    // D29 scaffolding (#750): registration-time tier provenance. The mask marks
-    // a sym shadowed (bit 1 std, bit 2 user) so tier-discriminating queries stay
-    // dormant everywhere else; the tid maps let frozen-phase queries recover the
-    // declaring node and tier without symbol re-resolution.
     mut fn record_type_decl_tier(name: i32):
         let bit: i32 = if sema_tier_path_is_std_implementation(current_module_path): 1 else: 2
         let old = if type_sym_tier_mask.contains(name): type_sym_tier_mask.get(name).unwrap() else: 0
@@ -1327,29 +1136,20 @@ impl Sema:
 
     mut fn record_type_decl_tid(node: i32, tid: i32):
         type_decl_tids.insert(node, tid)
-        // An alias names a type another declaration owns: it must not take
-        // over that type's declaring node (its fields' `pub`, its literal's
-        // field list) or its std tier.
         if get_type_kind(tid as TypeId) == TypeKind.TY_ALIAS: return
         let resolved = resolve_alias(tid as TypeId) as i32
         type_decl_nodes_by_tid.insert(resolved, node)
         let is_std = (sema_tier_path_is_std_implementation(current_module_path)) as i32
         type_tid_is_std.insert(resolved, is_std)
 
-    // #1344: a variant name listed twice gave `E.A` two meanings and the
-    // compiler picked one silently (`enum E: A, A`, `error E = | A | A`).
     mut fn check_duplicate_variant(enum_name: i32, seen: &List[i32], v_name: i32, node: i32):
         if seen.contains(v_name):
             emit_error(f"duplicate variant `{pool_resolve(v_name)}` in `{pool_resolve(enum_name)}`", node)
 
-    // #2066: a field name listed twice gave `v.x` two meanings.
     mut fn check_duplicate_field(type_name: i32, seen: &List[i32], f_name: i32, node: i32):
         if seen.contains(f_name):
             emit_error(f"duplicate field `{pool_resolve(f_name)}` in `{pool_resolve(type_name)}`", node)
 
-    // D114 (§4.1): a value that leaves the process, serialized or laid out for
-    // C, has a fixed width; an `isize` field there changes size with the
-    // target. A c_import record mirrors C's own size_t and is not warned.
     mut fn warn_size_width_layout_fields_range(start_di: i32, end_di: i32):
         let serialize = pool_lookup_symbol("Serialize")
         let deserialize = pool_lookup_symbol("Deserialize")
@@ -1410,7 +1210,6 @@ impl Sema:
         let tid = add_type(TypeKind.TY_ENUM, name, te_start, variant_count) as i32
         record_named_type_with_pub(name, tid, decl_is_pub, node)
         record_type_decl_tid(node, tid)
-        // Re-register variants with actual enum TypeId (bare + qualified "TypeName.Variant").
         let type_name_str = with_str_clone_ref(pool_resolve(name))
         var vpos = te_start
         for vi in 0..variant_count:
@@ -1432,20 +1231,12 @@ impl Sema:
         let name = ast.get_data0(node as NodeId)
         if is_local:
             set_pretty_symbol(name, extract_decl_name_after(node, "type"))
-        // #750: same rule as record_named_type_with_pub for the flat
-        // decl-node map downstream template lookups still consult: a
-        // non-generic declaration never displaces a generic template.
         var displaces_generic = false
         if type_decl_tp_count(node) == 0 and type_decl_nodes.contains(name):
             let existing = type_decl_nodes.get(name).unwrap()
             displaces_generic = type_decl_tp_count(existing) > 0 or (type_decl_sub_kind(ast.get_data2(node as NodeId)) == TypeDeclKind.Opaque and ast.kind(existing as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(ast.get_data2(existing as NodeId)) != TypeDeclKind.Opaque)
         if not displaces_generic:
             type_decl_nodes.insert(name, node)
-        // Generic decls stay OUT of the shadow tier mask: a tiered lookup
-        // returning the other tier's generic base would mint fresh generic
-        // insts after freeze (is_copy_frozen misses). Generic name reuse
-        // keeps flat behavior until #751 carries identity through
-        // instantiation.
         if type_decl_tp_count(node) == 0:
             record_type_decl_tier(name)
         let extra_start = ast.get_data1(node as NodeId)
@@ -1458,8 +1249,6 @@ impl Sema:
         if is_ephemeral != 0:
             ephemeral_types.insert(name, 1)
             ephemeral_type_decls.insert(node)
-        // D120 (§4.3): declared a resource, so never a value, whatever its
-        // fields; redundant beside a Drop impl, which already makes it one.
         if type_decl_is_resource(packed_kind) != 0:
             resource_type_names.insert(name, 1)
             resource_type_decls.insert(node)
@@ -1467,8 +1256,6 @@ impl Sema:
         if sub_kind == TypeDeclKind.Struct or sub_kind == TypeDeclKind.Union:
             let is_union = sub_kind == TypeDeclKind.Union
             let field_count = ast.get_extra(extra_start)
-            // Resolve all field types first — resolve_type_expr can push to type_extra
-            // (e.g. for generic instances), so we must capture te_start AFTER resolving.
             let field_names: List[i32] = []
             let field_tids: List[i32] = []
             let field_defaults: List[i32] = []
@@ -1502,8 +1289,6 @@ impl Sema:
                     bitpacked_types.insert(tid, 1)
                 if type_decl_is_packed(packed_kind) != 0:
                     packed_types.insert(tid, 1)
-                // §16.4 @[repr(packed(N))]: every field's alignment capped at N.
-                // It is a layout of its own, not one to combine with another.
                 let pack_cap = type_decl_pack_cap(packed_kind)
                 if pack_cap != 0:
                     if type_decl_is_packed(packed_kind) != 0 or type_decl_is_bitpacked(packed_kind) != 0:
@@ -1512,7 +1297,6 @@ impl Sema:
                         packed_caps.insert(tid, pack_cap)
                 if type_decl_is_repr_c(packed_kind) != 0:
                     repr_c_types.insert(tid, 1)
-                // §16.4 @[align(N)] validation: power of two, ≤ 65536, ≥ natural.
                 let align_base = extra_start + 1 + field_count * 3
                 for fi in 0..field_count:
                     let f_align = field_align_value(ast.get_extra(align_base + fi))
@@ -1560,10 +1344,6 @@ impl Sema:
             let payload_counts: List[i32] = []
             let payload_tids: List[i32] = []
             var epos = extra_start + 2
-            // §4.4a: each variant's discriminant is its `= N` literal, else the
-            // previous value plus one (doubled under @[flags]), from 0 (1 under
-            // @[flags]). An i64: a parser counter in i32 truncated wider values
-            // and a negative one read as "no discriminant" (#1451).
             let doubling = type_decl_is_flags(ast.get_data2(node as NodeId)) != 0
             let repr_resolved = resolve_alias(repr_type_tid)
             let repr_is_int = get_type_kind(repr_resolved) == TypeKind.TY_INT
@@ -1586,7 +1366,6 @@ impl Sema:
                 var disc_value: i64 = (doubling) as i32
                 var disc_ok = true
                 if disc_node != 0:
-                    // #1452: a u64 value above i64::MAX is its 64 bits.
                     var literal = ast.int_literal_expr_i64(disc_node)
                     if literal.ok == 0 and repr_bits == 64 and not repr_signed:
                         let wide = ast.int_literal_expr_bits(disc_node, 64, 0)
@@ -1598,13 +1377,7 @@ impl Sema:
                         disc_ok = false
                     disc_value = literal.value
                 else if vi > 0:
-                    // An owned i64, not the element view: `view + 1` is
-                    // computed at i32 (#1477).
                     var prev_disc: i64 = disc_vals[vi - 1]
-                    // §4.4a: under @[flags] the next automatic value is the bit
-                    // above every bit an earlier variant uses. Doubling the
-                    // value before it made 6 follow a composite `RW = 3`,
-                    // which is `Write` and a new bit at once.
                     if doubling:
                         var used: i64 = 0
                         for earlier in disc_vals: used = used | earlier
@@ -1612,24 +1385,16 @@ impl Sema:
                         for shift in 0..63:
                             let bit: i64 = 1 << shift
                             if used & bit != 0: top = bit
-                        // Bit 63 used: nothing is above it, and the value
-                        // before stands so the range error names it.
                         if used >= 0: prev_disc = top
-                    // After `None = 0` alone no bit is used yet: the first flag is 1.
                     let next = if doubling and prev_disc == 0: ExactIntI64 { ok: 1, value: 1 } else: disc_auto_next(prev_disc, doubling, repr_bits, repr_signed)
                     if next.ok == 0:
                         let how = if doubling: "doubled (@[flags])" else: "auto-incremented"
                         emit_error(f"the {how} discriminant of variant `{pool_resolve(v_name)}` is past the range of {type_name(repr_type_tid)}: the variant before it, `{pool_resolve(variant_names[vi - 1])}`, is {disc_text(prev_disc, repr_signed)}", node)
                         disc_ok = false
                     disc_value = next.value
-                // Check for duplicate discriminant values
                 for disc_val in disc_vals:
                     if disc_ok and disc_val == disc_value:
                         emit_error(f"duplicate discriminant value {disc_text(disc_value, repr_signed)}", node)
-                // §4.4a (#1003): an explicit discriminant fits the repr it is
-                // declared in — every width and signedness (only i8 and i16
-                // were checked; `B = 300` in a u8 became 44 and a match on
-                // it crashed). The auto-incremented ones were checked above.
                 if disc_ok and disc_node != 0 and not disc_fits_repr(disc_value, repr_bits, repr_signed):
                     emit_error(f"discriminant value {disc_value} out of range for {type_name(repr_type_tid)}", disc_node)
                     disc_ok = false
@@ -1663,7 +1428,6 @@ impl Sema:
                 emit_error("opaque types cannot be wrapped by value in distinct types; use a pointer or reference", inner_node)
             if is_generic_decl and not is_ephemeral and inner != 0 and type_is_ephemeral_value(inner as i32):
                 emit_ephemeral_storage_error("ephemeral values cannot be stored in non-ephemeral distinct types", inner_node, inner as i32, node)
-            // Distinct type: treat as single-field struct
             let te_start = type_extra.len()
             let val_sym = pool_intern("value")
             type_extra.push(val_sym)
@@ -1676,7 +1440,6 @@ impl Sema:
             distinct_type_tids.insert(tid as i32, 1)
 
         if sub_kind == TypeDeclKind.Opaque:
-            // Opaque type: register as struct with 0 fields
             let te_start = type_extra.len()
             let tid = add_type(TypeKind.TY_STRUCT, name, te_start, 0)
             record_named_type_with_pub(name, tid as i32, decl_is_pub, node)
@@ -1692,28 +1455,17 @@ impl Sema:
         if is_local:
             local_type_names.insert(name, 1)
 
-    // ── Type dependency cycle detection ──────────────────────────────
-
-    // Collect named types that a type expression directly embeds (by value).
-    // Results are accumulated in self.cycle_dep_syms / self.cycle_dep_nodes.
-    // Pointers, references, slices and functions are indirections — not
-    // followed. A generic instance embeds its declaration, and each argument
-    // the declaration holds by value (#1439: `Option[E]` holds E by value, so
-    // `enum E: A(o: Option[E])` is infinite; `List[E]` / `Box[E]` hold it
-    // behind a pointer and stay legal).
     mut fn collect_value_type_deps(type_node: i32):
         if type_node == 0:
             return
         let kind = ast.kind(type_node as NodeId)
         if kind == NodeKind.NK_TYPE_NAMED:
             let sym = ast.get_data0(type_node as NodeId)
-            // Only track user-declared types, not primitives.
             if type_decl_nodes.contains(sym):
                 cycle_dep_syms.push(sym)
                 cycle_dep_nodes.push(type_node)
             return
         if kind == NodeKind.NK_TYPE_ARRAY:
-            // Arrays embed their element type by value.
             collect_value_type_deps(ast.get_data0(type_node as NodeId))
             return
         if kind == NodeKind.NK_TYPE_TUPLE:
@@ -1724,7 +1476,6 @@ impl Sema:
                 collect_value_type_deps(e_node)
             return
         if kind == NodeKind.NK_TYPE_OPTIONAL:
-            // Option embeds the inner type by value.
             collect_value_type_deps(ast.get_data0(type_node as NodeId))
             return
         if kind == NodeKind.NK_TYPE_GENERIC:
@@ -1740,11 +1491,6 @@ impl Sema:
                 if generic_holds_param_by_value(base, ai, 0):
                     collect_value_type_deps(ast.get_extra(args_start + ai))
             return
-        // NodeKind.NK_TYPE_PTR, NodeKind.NK_TYPE_REF, NodeKind.NK_TYPE_SLICE,
-        // NodeKind.NK_TYPE_FN, NodeKind.NK_TYPE_EXTERN_FN: all provide indirection — do not follow.
-
-    // The type nodes a declaration holds by value: struct fields, enum
-    // payloads, an alias's or distinct type's target.
     fn type_decl_value_type_nodes(decl: i32) -> List[i32]:
         let out: List[i32] = []
         let extra_start = ast.get_data1(decl as NodeId)
@@ -1758,9 +1504,9 @@ impl Sema:
             let variant_count = if sub_kind == TypeDeclKind.DiscEnum: ast.get_extra(extra_start + 1) else: ast.get_extra(extra_start)
             var epos = variant_start
             for vi in 0..variant_count:
-                epos = epos + 1  // v_name
+                epos = epos + 1
                 if sub_kind == TypeDeclKind.DiscEnum:
-                    epos = epos + 1  // discriminant node (0 = auto)
+                    epos = epos + 1
                 let payload_count = ast.get_extra(epos)
                 epos = epos + 1
                 for pi in 0..payload_count:
@@ -1770,10 +1516,6 @@ impl Sema:
             out.push(ast.get_extra(extra_start))
         out
 
-    // Does generic type `base` hold its `param_index`-th type parameter by
-    // value — as a field or payload, inside a tuple / array / `?T`, or as an
-    // argument another generic holds by value? The depth bound only ends the
-    // walk on a generic that holds itself; that is a cycle the graph reports.
     fn generic_holds_param_by_value(base: i32, param_index: i32, depth: i32) -> bool:
         if depth > 16 or not type_decl_nodes.contains(base):
             return false
@@ -1815,29 +1557,9 @@ impl Sema:
         false
 
     mut fn check_type_cycles_range(start_di: i32, end_di: i32):
-        // Build directed graph: for each type decl, find value-type deps.
-        // Use self.cycle_dep_syms/cycle_dep_nodes as accumulators (must go through
-        // self for mutation to be visible — List params are pass-by-value).
-
-        // Accumulate all edges into cycle_dep_syms (flat: [from, to, from, to, ...])
-        // and cycle_dep_nodes (flat: [edge_node, edge_node, ...]) using a stride of 2.
-        // Actually, use three separate Sema-level Vecs to avoid complexity.
-        // Re-purpose cycle_dep_syms for dep_from and cycle_dep_nodes for dep_to.
-        // Add edge node info separately.
-
-        // Instead, accumulate edges directly. For each field type, call
-        // collect_value_type_deps which pushes to self.cycle_dep_syms/nodes,
-        // then read them back.
         cycle_dep_syms = []
         cycle_dep_nodes = []
 
-        // Phase 1: collect all edges. Each edge is 3 consecutive entries:
-        // cycle_dep_syms: [from_sym, to_sym, from_sym, to_sym, ...]
-        // cycle_dep_nodes: [0, edge_node, 0, edge_node, ...]
-        // We'll use a simpler scheme: collect into flat arrays indexed by edge.
-        // dep_edge_count tracks how many edges we've collected.
-
-        // Actually simplest: save len before collect, push owner info after.
         let edge_from: List[i32] = []
         let edge_to: List[i32] = []
         let edge_node: List[i32] = []
@@ -1857,8 +1579,6 @@ impl Sema:
                 let after = cycle_dep_syms.len()
                 for di2 in before..after:
                     let to_sym: i32 = cycle_dep_syms[di2]
-                    // A generic's own parameter is not the type that happens
-                    // to share its name (`Option[T]` with a user `type T`).
                     if tp_count > 0 and type_param_exists(tp_start, tp_count, to_sym):
                         continue
                     edge_from.push(name)
@@ -1868,10 +1588,7 @@ impl Sema:
         if edge_from.len() == 0:
             return
 
-        // DFS cycle detection with coloring.
-        // 0=white, 1=gray (in path), 2=black (done)
         let color = sema_new_map_i32_i32()
-        // Parent tracking for cycle path reconstruction.
         let parent_sym = sema_new_map_i32_i32()
         let parent_edge = sema_new_map_i32_i32()
 
@@ -1884,16 +1601,13 @@ impl Sema:
             let name = ast.get_data0(decl)
             if color.contains(name) and color.get(name).unwrap() != 0:
                 continue
-            // Iterative DFS using explicit stack.
             let stack: List[i32] = []
             stack.push(name)
             while stack.len() > 0:
                 let cur: i32 = stack[stack.len() - 1]
                 let cur_color = if color.contains(cur): color.get(cur).unwrap() else: 0
                 if cur_color == 0:
-                    // First visit: mark gray.
                     color.insert(cur, 1)
-                    // Push neighbors.
                     for ei in 0..edge_from.len():
                         if edge_from[ei] != cur:
                             continue
@@ -1904,20 +1618,16 @@ impl Sema:
                             parent_edge.insert(neighbor, edge_node[ei])
                             stack.push(neighbor)
                         if n_color == 1:
-                            // Cycle found! Reconstruct the loop.
                             emit_type_cycle_error(neighbor, cur, edge_node[ei], parent_sym, parent_edge)
                             return
                 else:
-                    // Already visited (gray revisit or black). Pop and mark black.
                     stack.pop()
                     color.insert(cur, 2)
 
     mut fn emit_type_cycle_error(cycle_start: i32, cycle_end: i32, closing_edge_node: i32, parent_sym: &HashMap[i32, i32, Minted], parent_edge: &HashMap[i32, i32, Minted]):
-        // Reconstruct cycle path: cycle_start → ... → cycle_end → cycle_start
         let path_syms: List[i32] = []
         let path_edges: List[i32] = []
 
-        // Walk from cycle_end back to cycle_start via parent chain.
         var cur = cycle_end
         while cur != cycle_start:
             path_syms.push(cur)
@@ -1930,26 +1640,22 @@ impl Sema:
             cur = parent_sym.get(cur).unwrap()
         path_syms.push(cycle_start)
 
-        // Reverse to get forward order: cycle_start → ... → cycle_end
         let fwd_syms: List[i32] = []
         let fwd_edges: List[i32] = []
         for i in 0..path_syms.len():
             fwd_syms.push(path_syms[(path_syms.len() - 1 - i)])
         for i in 0..path_edges.len():
             fwd_edges.push(path_edges[(path_edges.len() - 1 - i)])
-        // Add closing edge: cycle_end → cycle_start
         fwd_edges.push(closing_edge_node)
 
         let loop_len = fwd_syms.len()
 
-        // Build diagnostic with primary span at first type decl.
         let first_sym = fwd_syms[0]
         let first_node = if type_decl_nodes.contains(first_sym): type_decl_nodes.get(first_sym).unwrap() else: 0
         let primary_start = ast.get_start(first_node as NodeId)
         let primary_end = ast.get_end(first_node as NodeId)
         let diag = Diagnostic.err(f"dependency loop with length {loop_len}", Span { file: local_file_id, start: primary_start, end: primary_end })
 
-        // Add a label for each edge in the loop.
         for i in 0..loop_len:
             let from_sym = fwd_syms[i]
             let to_sym = if i + 1 < loop_len: fwd_syms[(i + 1)] else: fwd_syms[0]
@@ -1968,12 +1674,6 @@ impl Sema:
         diags.emit(diag)
 
     fn fn_param_uses_value_ref_abi(param_start: i32, param_idx: i32, method_owner_sym: i32, self_type_id: i32) -> bool:
-        // D12 receivers occupy parameter 0 only. Matching later params by
-        // owner type name made `other: i32` in `impl Eq for i32` share-place
-        // (#732) — and post-D5 there is no effects sweep to co-decide, so the
-        // positional rule is the whole rule. A `mut` parameter (D172,
-        // §3.8a) is the receiver's in-place mode at any position: the
-        // caller's place, whatever its type.
         let declared_mut = fn_param_is_mut_self(ast.fn_param_flags(param_start, param_idx))
         if declared_mut != 0 and pool_resolve(ast.fn_param_name(param_start, param_idx)) != "self":
             return true
@@ -1982,20 +1682,10 @@ impl Sema:
         if method_owner_sym == 0 or self_type_id == 0:
             return false
         if pool_resolve(method_owner_sym) == "str":
-            // D12/#678: `mut self` on a str owner is share-place over the fat
-            // pointer — the callee rewrites the caller's {ptr,len} pair, so
-            // `self = self.slice(1, self.len())` reaches the caller. Read and
-            // plain self stay by-value: a read borrow of a Copy fat pointer
-            // is observationally a copy, and str reads are the hottest
-            // stdlib path — no reason to tax them with indirection.
             if fn_param_is_mut_self(ast.fn_param_flags(param_start, param_idx)) == 0:
                 return false
         let owner_resolved = resolve_alias(self_type_id as TypeId)
         let owner_kind = get_type_kind(owner_resolved)
-        // D12 (§9.5): the receiver MODE decides share-place, not the owner's
-        // type — scalar primitive owners included (#677). A non-`move` self on
-        // an i32 is a borrow of the caller's place, exactly as for a struct;
-        // `x.bump()` mutates `x`. str stays excluded (fat pointer, #678).
         if owner_kind != TypeKind.TY_STRUCT and owner_kind != TypeKind.TY_GENERIC_INST and owner_kind != TypeKind.TY_ENUM and
            owner_kind != TypeKind.TY_INT and owner_kind != TypeKind.TY_FLOAT and owner_kind != TypeKind.TY_BOOL and
            owner_kind != TypeKind.TY_STR:
@@ -2009,39 +1699,20 @@ impl Sema:
         if p_kind == NodeKind.NK_TYPE_NAMED:
             p_sym = ast.get_data0(p_type_node as NodeId)
         else if p_kind == NodeKind.NK_TYPE_GENERIC:
-            // NK_TYPE_GENERIC d0 IS the base symbol (Parser.add_node passes
-            // type_name directly), not a base type node. The old node-deref
-            // read garbage and never matched, so generic receivers
-            // (`mut self: Atomic[i64]`) only ever got share-place from the
-            // deleted D5 effects sweep — Atomic.add lost its in-place
-            // receiver when that sweep died.
             p_sym = ast.get_data0(p_type_node as NodeId)
         else:
             return false
-        // Per-module interning can give the declared receiver type and the
-        // mono-name-derived owner different symbol ids for the same text
-        // (Atomic.add's mut self lost share-place this way once the D5 sweep
-        // no longer re-covered it); compare canonically.
         if with_getenv_str("WITH_DEBUG_SUBST").len() > 0:
             with_eprint(f"[vra-decl] p_kind={p_kind} p_sym={p_sym} p_text={pool_resolve(p_sym)} owner={method_owner_sym} owner_text={pool_resolve(method_owner_sym)}")
         var p_is_owner = p_sym == method_owner_sym
         if not p_is_owner and p_sym != 0 and method_owner_sym != 0:
             p_is_owner = pool_resolve(p_sym) == pool_resolve(method_owner_sym)
         if p_sym == syms.self_type or p_is_owner:
-            // §9.5/G2 (D6): a `move self` receiver is CONSUMED (owned) — it is dropped
-            // by the callee, so it does NOT use the value-ref (IndirectPlace /
-            // share-place) ABI. `mut self` / `&self` / plain `self` remain share-place
-            // borrows of the caller's place.
             if fn_param_is_move_self(ast.fn_param_flags(param_start, param_idx)) != 0:
                 return false
             return true
         false
 
-    // D69 (§13.4): the generator value's type — a struct whose fields are the
-    // gen fn's arguments, in order. Calling the gen fn stores its arguments
-    // here and runs nothing; dropping the value unconsumed drops them. A
-    // generator method's borrowed receiver is held as a view of the caller's
-    // place (generator_borrows_receiver).
     mut fn ensure_generator_state_type(fn_sym: i32, yield_ty: i32, param_start: i32, sig_param_start: isize, param_count: i32) -> i32:
         if generator_fn_state_types.contains(fn_sym):
             return generator_fn_state_types.get(fn_sym).unwrap()
@@ -2077,17 +1748,6 @@ impl Sema:
                 mark_generator_state_ephemeral(state_tid as i32)
         state_tid as i32
 
-    // D69 (§13.4): a generator method holds its receiver like any other
-    // argument. A borrowed receiver (`fn`, `mut fn`) is the caller's place,
-    // so the generator value holds a view of it — ephemeral, as with any
-    // view argument — and the gen fn and its producer take it by place
-    // (value_ref_abi) whatever the owner type. A `move fn` receiver, or a
-    // `self` spelled as a reference, is an ordinary argument.
-    // D172 (§3.8a): a `mut p: T` parameter is the caller's place, for a gen
-    // fn as for any other. The generator value holds a view of it, as it
-    // does of a borrowed receiver, and the gen fn and its producer take it
-    // by place. Held by value it was a copy: the body's writes were lost and
-    // the caller's place was free while the loop ran (#3624).
     fn generator_param_is_view(param_start: i32, param_count: i32, sig_param_start: isize, pi: i32) -> bool:
         if pi == 0 and generator_borrows_receiver(param_start, param_count, sig_param_start): return true
         if pool_resolve(ast.fn_param_name(param_start, pi)) == "self" or fn_param_is_mut_self(ast.fn_param_flags(param_start, pi)) == 0: return false
@@ -2101,18 +1761,12 @@ impl Sema:
         let tk = get_type_kind(resolve_alias(sig_params[sig_param_start] as TypeId))
         tk != TypeKind.TY_REF and tk != TypeKind.TY_PTR
 
-    // Everything behind one gen fn `fn_sym` — a declaration, or a concrete
-    // specialization of a generic one (its specialization symbol): the
-    // generator value's type, which the gen fn's signature returns, and its
-    // producer and `each`. Returns the value's type.
     mut fn register_generator(fn_sym: i32, yield_ty: i32, param_start: i32, sig_param_start: isize, param_count: i32) -> i32:
         let state_tid = ensure_generator_state_type(fn_sym, yield_ty, param_start, sig_param_start, param_count)
         let state_sym: i32 = generator_fn_state_syms.get(fn_sym).unwrap()
         register_generator_functions(fn_sym, state_sym, state_tid, yield_ty, sig_param_start, param_count)
         state_tid
 
-    // The generator value implements Gen[T] (§13.4); its trait argument is
-    // generator_state_yield_types[state].
     mut fn register_generator_gen_impl(state_sym: i32):
         let gen_sym = pool_intern("Gen")
         let idx = impl_type_syms.len()
@@ -2124,8 +1778,6 @@ impl Sema:
         impl_lookup.insert(state_sym, idx)
         impl_identity_traits.insert(sema_pair_key(state_sym, trait_identity_key_for_query(gen_sym)), 1)
 
-    // The body a generator hands each element to: fn(T) -> bool, where
-    // `false` stops the generator at its `yield` (§13.4).
     mut fn generator_body_fn_type(yield_ty: i32) -> i32:
         let params: List[i32] = []
         params.push(yield_ty)
@@ -2142,10 +1794,6 @@ impl Sema:
         if state_sym != 0:
             ephemeral_types.insert(state_sym, 1)
 
-    // D69 (§13.4): the two MIR-only functions behind a gen fn. The producer
-    // `__with_generator_run_{f}(params, body)` is f's body, lowered with each
-    // `yield e` calling `body(e)`; the generator value's `move fn each(body)`
-    // hands its stored arguments and `body` to the producer.
     mut fn register_generator_functions(fn_sym: i32, state_sym: i32, state_tid: i32, yield_ty: i32, sig_param_start: isize, param_count: i32):
         if generator_fn_run_syms.contains(fn_sym):
             return
@@ -2210,13 +1858,6 @@ impl Sema:
                 return true
         false
 
-    // Clause body symbols are minted from the clause's ORDINAL within its
-    // group (source order) — stable across collect/check passes. Minting from
-    // decl_index drifted: prelude injection shifts the decl table between
-    // passes, so the same clause minted a fresh symbol per pass and the
-    // index-keyed lookup missed in the shifted space — check_fn then saw the
-    // dispatch symbol and rejected a valid clause group ("refutable parameter
-    // pattern requires another function clause or an else").
     mut fn fn_clause_body_symbol_for(dispatch_sym: i32, node: i32) -> i32:
         register_fn_clause_decl(dispatch_sym, node)
         let group = fn_clause_group_index(dispatch_sym)
@@ -2286,9 +1927,6 @@ impl Sema:
 
     mut fn collect_fn_decl(node: i32, is_local: bool, decl_index: i32):
         let parsed_fn_name = ast.get_data0(node as NodeId)
-        // D117 (§9.5): a `move fn` twin's symbol texts (`Owner.name$move`,
-        // `name$move`) enter Sema's pool here; the parser's pool alone held
-        // them, and the method symbol rebuild below looks them up.
         let parsed_text = pool_resolve(parsed_fn_name)
         if parsed_text.ends_with("$move"):
             pool_intern(parsed_text)
@@ -2298,9 +1936,6 @@ impl Sema:
         if method_owner_sym != 0 and parsed_text.ends_with(".values") and impl_owner_type_sym_for_decl(node) == 0:
             declared_values_fns.insert(method_owner_sym, node)
         let method_base_sym = intern_method_decl_base_symbol(node, parsed_fn_name)
-        // A type's own function and a trait impl's method of one name were
-        // one symbol with two bodies, and failed inside the compiler
-        // ("body index map mismatch", "no finalized FnAbi signature").
         if method_owner_sym != 0 and not is_local:
             let impl_node = impl_node_for_method_decl(node)
             let from_trait_impl = impl_node != 0 and ast.get_data2(impl_node as NodeId) != 0
@@ -2320,15 +1955,8 @@ impl Sema:
                 let existing_gen = generic_fn_node_for_symbol(fn_name)
                 if existing_gen != 0 and existing_gen != node and impl_node_for_method_decl(existing_gen) != ext_impl:
                     fn_name = pool_intern(with_str_clone_ref(pool_resolve(fn_name)) ++ f"$b${ext_impl}")
-        // Record the authoritative Sema-pool identity for every declaration.
-        // A parsed symbol belongs to the AST's InternPool; returning that raw
-        // integer as a semantic symbol is ambiguous once combined modules use
-        // distinct pools and the same slot names unrelated declarations.
         fn_decl_effective_syms.insert(node, fn_name)
         if method_owner_sym != 0:
-            // Only methods need their enclosing impl. Computing it eagerly for
-            // every fn scanned all decls (O(n) miss) for non-methods and threw
-            // the result away — O(n^2) over the decl table.
             let method_impl_node = impl_node_for_method_decl(node)
             if method_impl_node != 0:
                 method_impl_nodes.insert(fn_name, method_impl_node)
@@ -2340,16 +1968,6 @@ impl Sema:
         record_decl_visibility(fn_name, node, decl_is_pub)
         if method_owner_sym == 0:
             record_displaced_fn(fn_name, decl_is_pub)
-        // D39: a source definition owns the flat name whatever the
-        // declaration order. The on-demand interface merge already gives a
-        // colliding interface fn its module-qualified identity
-        // (Zcu.displace_colliding_interface_fns, #1362); an interface
-        // declaration that still meets a same-named source one here keeps
-        // its signature for the visibility-gated lookups and never
-        // displaces it — a displaced source body would be skipped as
-        // shadowed and its function left declared without a body.
-        // D117 (§9.5): `Owner.name$move` is the owned twin of `Owner.name`;
-        // a call's receiver syntax selects it (check_method_call_parts_body).
         let twin_text = pool_resolve(fn_name)
         if twin_text.ends_with("$move"):
             let dot = twin_text.rfind(".")
@@ -2376,10 +1994,8 @@ impl Sema:
         if ast.is_no_alloc_fn_node(node as NodeId):
             no_alloc_fns.insert(fn_name, 1)
 
-        // Look up fn_meta for parameter info
         let meta = ast.find_fn_meta(node as NodeId)
         if meta < 0:
-            // No meta available — register with no params
             if not interface_yields:
                 fn_decl_nodes.insert(fn_name, node)
                 fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
@@ -2398,18 +2014,10 @@ impl Sema:
             check_pub_signature_names_public_types(node, fn_name, method_owner_sym, meta)
         record_fn_behavior_metadata(fn_name, node, flags)
 
-        // Record receiver flags here. D7 enforcement runs after body checking and
-        // effect fixed point so a missing mode can report the compiler-derived
-        // read/mut/move answer, including concrete generic specializations.
         if param_count > 0:
             let p0_name = ast.fn_param_name(param_start, 0)
             if pool_resolve(p0_name) == "self":
                 let p0_flags = ast.fn_param_flags(param_start, 0)
-                // §2.4/#642: a destructor always consumes — Drop.drop must take
-                // `move self: Self`. Catch other forms here at check time (they
-                // previously died in codegen with no source location), with the
-                // fix-it the spec promises. A bare `fn drop()` inherits the
-                // trait's move receiver and never reaches this branch.
                 let decl_name_for_drop = pool_resolve(fn_name)
                 var drop_error_emitted = false
                 if fn_param_is_move_self(p0_flags) == 0 and (decl_name_for_drop == "drop" or decl_name_for_drop.ends_with(".drop")):
@@ -2420,7 +2028,6 @@ impl Sema:
                 if not drop_error_emitted and fn_param_is_synth_receiver(p0_flags) == 0:
                     refuse_explicit_self_param(node, decl_index, fn_name, param_start, param_count)
 
-        // Bind Self to method owner type for dot-name methods
         let self_sym = syms.self_type
         var self_type_id: i32 = 0
         let fn_name_str = pool_resolve(method_base_sym)
@@ -2431,13 +2038,6 @@ impl Sema:
             if self_type_id != 0:
                 named_types.insert(self_sym, self_type_id)
 
-        // #584: an impl method for a CONCRETE generic instantiation
-        // (impl Trait for Box[i32]) binds Self to the INSTANTIATION, not the
-        // generic base the dot-split found — the base's T-typed field tids are 0
-        // (spurious "unknown field") and its layout is wrong (by-ref receivers
-        // reading concrete fields returned ABI garbage).
-        // §11.4: a concrete view impl (`impl Trait for &Foo`, `impl Trait for &&Foo`,
-        // `impl Trait for &List[i32]`) binds Self to the exact view TypeId.
         if method_impl_nodes.contains(fn_name):
             let sb_impl: i32 = method_impl_nodes.get(fn_name).unwrap()
             if impl_target_is_view(sb_impl) and ast.find_impl_type_params(sb_impl as NodeId) < 0 and not impl_target_has_bare_type_params(sb_impl):
@@ -2453,8 +2053,6 @@ impl Sema:
                         self_type_id = sb_inst_tid as i32
                         named_types.insert(self_sym, self_type_id)
 
-        // Methods in blanket impls and constrained trait extensions: treat as
-        // generic (type params and concrete `Self` come from the impl/call site).
         if tp_count == 0 and method_impl_nodes.contains(fn_name):
             let bi_impl: i32 = method_impl_nodes.get(fn_name).unwrap()
             let bi_tp_meta = ast.find_impl_type_params(bi_impl as NodeId)
@@ -2471,15 +2069,10 @@ impl Sema:
                     named_types.remove(self_sym)
                 return
 
-        // Methods on generic structs: treat as generic (type params come from struct)
         if tp_count == 0 and self_type_id != 0:
             let concrete_inst_impl_method = method_impl_nodes.contains(fn_name) and impl_concrete_generic_target_node(method_impl_nodes.get(fn_name).unwrap()) != 0
             for cfi in 0..fn_name_str.len():
                 if fn_name_str[cfi] == 46:
-                    // The owner's generic-ness is Self's own declaration
-                    // (#750 follow-up), not the flat decl-node map: std's
-                    // generic `Handle[T]` keeps that entry, which made a
-                    // user's `Handle` methods generic templates.
                     if not concrete_inst_impl_method and type_tid_decl_tp_count(self_type_id) > 0:
                         register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
                         validate_where_clause(node, 0, 0)
@@ -2493,17 +2086,10 @@ impl Sema:
             if pt_it != 0 and ast.kind(pt_it as NodeId) == NodeKind.NK_TYPE_TRAIT_OBJ and ast.get_data1(pt_it as NodeId) == TYPE_TRAIT_OBJECT_IMPL:
                 has_impl_trait_param = true
                 break
-        // D75 (§16.2b.5): a `...` definition has the C calling convention —
-        // one C signature, never a template a caller instantiates.
         if (tp_count > 0 or has_impl_trait_param) and (flags / FnFlags.VARIADIC) % 2 == 1:
             emit_error("a function defined with `...` has the C calling convention, so it cannot be generic", node)
-        // Generic functions (including functions with `impl Trait` parameters):
-        // store for later monomorphization.
         if tp_count > 0 or has_impl_trait_param:
             register_generic_fn_template(node, fn_name, parsed_fn_name, decl_index)
-            // A method's own type parameters join its impl's: `impl[T]
-            // Box[T]: fn conv[U](f: fn(&T) -> U)` names both. Validated
-            // against its own alone, the impl's `T` was "unknown type".
             let generic_impl_node = impl_node_for_method_decl(node)
             for pi in 0..param_count:
                 let p_type_node = ast.fn_param_type(param_start, pi)
@@ -2511,14 +2097,12 @@ impl Sema:
                 validate_type_expr_with_impl_type_params(p_type_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
             refuse_dyn_by_value_params(ret_node, false)
             validate_type_expr_with_impl_type_params(ret_node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node, node)
-            // Validate inline type-parameter bounds and where clause references
             validate_type_param_bounds(node, ast.fn_meta_tp_start(meta), tp_count, generic_impl_node)
             validate_where_clause(node, ast.fn_meta_tp_start(meta), tp_count)
             if self_type_id != 0:
                 named_types.remove(self_sym)
             return
 
-        // Set up associated type bindings if inside a concrete trait impl
         assoc_type_bindings.clear()
         if method_impl_nodes.contains(fn_name):
             install_impl_assoc_type_bindings(method_impl_nodes.get(fn_name).unwrap())
@@ -2528,7 +2112,6 @@ impl Sema:
             fn_decl_source_paths.insert(fn_name, with_str_clone_ref(current_module_path))
         validate_where_clause(node, 0, 0)
 
-        // Resolve param types
         let sig_param_start = sig_params.len()
         let implicit_type_ids: List[i32] = []
         for pi in 0..param_count:
@@ -2537,10 +2120,6 @@ impl Sema:
                 set_pretty_symbol(p_name_sym, extract_fn_param_name(node, pi))
             let p_type_node = ast.fn_param_type(param_start, pi)
             refuse_dyn_by_value_params(p_type_node, true)
-            // D140: a trait impl's method takes an omitted parameter type
-            // from the trait's declaration, instantiated for the impl; a
-            // written one must match it. Any other parameter needs its type
-            // (an untyped one used to reach codegen as a missing FnAbi type).
             let trait_p_tid = trait_impl_param_type(node, fn_name, pi)
             let p_tid = if p_type_node != 0: resolve_parameter_type_expr(p_type_node) else: trait_p_tid as TypeId
             if p_type_node == 0 and trait_p_tid == 0 and pool_resolve(p_name_sym) != "self":
@@ -2548,14 +2127,10 @@ impl Sema:
             else if p_type_node != 0 and trait_p_tid != 0 and p_tid != 0 and not types_identical(p_tid as i32, trait_p_tid):
                 emit_error("parameter `" ++ pool_resolve(p_name_sym) ++ "` is `" ++ type_name(p_tid as i32) ++ "`; it must match the trait's `" ++ type_name(trait_p_tid) ++ "` (D140)", p_type_node)
             let p_flags = ast.fn_param_flags(param_start, pi)
-            // A D7 mut receiver spells `Self` but uses the share-place ABI: the
-            // caller passes an address, so no opaque value is materialized.
             if is_opaque_value_type(p_tid) and fn_param_uses_value_ref_abi(param_start, pi, method_owner_sym, self_type_id) == false:
                 emit_error("opaque types cannot be passed by value; use a pointer or reference", p_type_node)
-            // §12.4 (D75): `once` is a promise about invoking a callable.
             if fn_param_is_once(p_flags) and p_tid != 0 and get_type_kind(resolve_alias(p_tid)) != TypeKind.TY_FN:
                 emit_error("`once` marks a callable parameter (`f: once fn(A) -> R`, §12.4); `" ++ type_name(p_tid as i32) ++ "` is not callable", p_type_node)
-            // Check for duplicate implicit parameter types (spec §F6)
             if fn_param_is_implicit(p_flags) != 0:
                 for implicit_type_id in implicit_type_ids:
                     if implicit_type_id == p_tid as i32:
@@ -2572,8 +2147,6 @@ impl Sema:
 
         var sig_ret_type = ret_type
 
-        // D69 (§13.4): calling a generator returns its generator value; the
-        // declared return type is the element type `yield` hands on.
         if (flags / FnFlags.GEN) % 2 == 1:
             if (flags / FnFlags.ASYNC) % 2 == 1:
                 emit_error("gen fn cannot also be async", node)
@@ -2583,35 +2156,20 @@ impl Sema:
 
         sig_ret_type = fn_signature_return_type(flags, sig_ret_type)
 
-        // Build fn type
         let fn_extra_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(sig_params[(sig_param_start + pi)])
         let fn_tid = add_type(TypeKind.TY_FN, fn_extra_start, param_count, sig_ret_type)
 
         let is_variadic = (flags / FnFlags.VARIADIC) % 2
-        // D75 (§16.2b.5): a `...` definition has the C calling convention;
-        // an async function or a generator has the compiler's own.
         if is_variadic != 0 and ((flags / FnFlags.ASYNC) % 2 == 1 or (flags / FnFlags.GEN) % 2 == 1):
             emit_error("a function defined with `...` has the C calling convention, so it cannot be async or a generator", node)
-        // The flat signature index follows fn_decl_nodes: when an interface
-        // declaration yields to a source definition of the same name, the
-        // name keeps resolving to the source's signature whatever the
-        // collection order (std.zlib's `compress` beside the zlib corpus's
-        // C `compress`); the interface's signature stays reachable through
-        // the visibility-gated text chain. Without this the source body was
-        // checked against the interface's parameters.
         let prior_sig = if interface_yields: get_sig(fn_name) else: -1
         add_sig(fn_name, fn_tid, sig_ret_type, sig_param_start, param_count, is_variadic)
         let fn_sig_idx = sig_names.len() as i32 - 1
         if interface_yields and prior_sig >= 0:
             sig_lookup.insert(fn_name, prior_sig)
         if fn_sig_idx >= 0:
-            // D30 step 2: a runtime ABI definition's `@[effect]` pin is its
-            // declared contract — what it retains through a raw pointer,
-            // which inference never sees — applied here, at declaration, as
-            // an extern's pin is: a caller's body (std.thread's spawn_os) is
-            // checked before the runtime's, and reads the contract then.
             if ast.fn_effect_pin_count(node as NodeId) > 0 and sema_name_is_compiler_abi_extern(pool_resolve(fn_name)) and sema_path_is_runtime_implementation(decl_source_path_for_node(node)):
                 apply_declared_effects_to_extern_sig(node, fn_sig_idx, param_start, param_count)
                 runtime_contract_sigs.insert(fn_sig_idx, 1)
@@ -2621,8 +2179,6 @@ impl Sema:
                     set_sig_param_value_ref_abi(fn_sig_idx, pi, 1)
                 if sig_param_is_c_va_list_by_place(fn_sig_idx, pi) != 0:
                     set_sig_param_value_ref_abi(fn_sig_idx, pi, 1)
-            // D69: a generator method takes a borrowed receiver by place, since
-            // its generator value keeps a view of it.
             if (flags / FnFlags.GEN) % 2 == 1:
                 for pi in 0..param_count:
                     if generator_param_is_view(param_start, param_count, sig_param_start, pi): set_sig_param_value_ref_abi(fn_sig_idx, pi, 1)
@@ -2633,13 +2189,9 @@ impl Sema:
                 emit_error("function clause signature mismatch for '" ++ pool_resolve(dispatch_fn_name) ++ "'", node)
         register_method_sig_alias(node, fn_name, parsed_fn_name, fn_sig_idx, decl_index)
 
-        // Unbind Self
         if self_type_id != 0:
             named_types.remove(self_sym)
 
-    // #727 (D7 phase 4): explicit `self` receiver parameters outside the D7
-    // trait-body read carve-out are refused with a fix-it pointing to `fn` /
-    // `mut fn` / `move fn`.
     mut fn refuse_explicit_self_param(node: i32, decl_index: i32, fn_name: i32, param_start: i32, param_count: i32):
         if allow_legacy_explicit_self != 0 or param_count <= 0: return
         if ast.fn_decl_body_is_interface(node as NodeId): return
@@ -2663,7 +2215,6 @@ impl Sema:
         else:
             emit_error_with_help("explicit `self` parameter is not allowed outside a `trait` body (§9.5, D7)", node, "rename the parameter, or declare the method inside an `impl` block")
 
-    // A type expression that is, or points or refers to, `c_longdouble`.
     fn type_expr_names_c_longdouble(type_node: i32) -> bool:
         if type_node <= 0:
             return false
@@ -2679,25 +2230,10 @@ impl Sema:
         if is_local:
             set_pretty_symbol(name, extract_decl_name_after(node, "fn"))
         record_decl_visibility(name, node, 1)
-        // An interface's declaration of a name a source module owns keeps
-        // the owner (below) but still gets its own signature: the module's
-        // view of the C symbol (Sema.extern_view_sig), which may spell it
-        // differently from the owner's generation.
         var keeps_owner = false
         var prior_non_extern_sig: i32 = -1
-        // D39: an extern names one C symbol in every tier (D29); a source
-        // declaration of it owns the flat name and its source path whatever
-        // the declaration order — an interface's (pcre2's `abort` beside
-        // LlvmBridge's) would move the symbol into the migrated-C zone and
-        // make the source's `unsafe: abort()` a block with no unsafe operation.
         if bundle_interface_text(current_module_path).len() > 0 and fn_decl_source_paths.contains(name) and bundle_interface_text(fn_symbol_source_path(name)).len() == 0:
             keeps_owner = true
-        // D29 / #3152: a bundled interface `pub fn = interface` (e.g.
-        // `std.engines.pcre2` pre-merged in the prelude tier) keeps ownership
-        // of `sig_lookup[name]` and `fn_decl_source_paths[name]` when a user
-        // module later declares a same-named `extern fn` (e.g. `c_import("pcre2.h")`).
-        // `get_sig` resolves the extern's own module via `extern_decl_sites`
-        // while importers of the bundled interface (`std.regex`) keep its sig.
         if fn_decl_nodes.contains(name) and sig_lookup.contains(name):
             let existing_sig: i32 = sig_lookup.get(name).unwrap()
             if extern_sig_modules.get(existing_sig).is_none():
@@ -2707,18 +2243,9 @@ impl Sema:
                     keeps_owner = true
         if not keeps_owner: fn_decl_source_paths.insert(name, with_str_clone_ref(current_module_path))
 
-        // Error if this extern fn shadows a regular function from the same file or
-        // the prelude. An extern fn silently replaces the existing signature with an
-        // unresolved C symbol, producing a cryptic linker error instead of a clear
-        // sema diagnostic.
-        //
-        // Only fire for same-file or prelude functions. Functions from other imported
-        // modules are intentional C interop (e.g. a library wrapping C's abs()).
-        // Extern-to-extern re-declarations are harmless (same C symbol) and allowed.
         if fn_decl_nodes.contains(name):
             let existing_node: i32 = fn_decl_nodes.get(name).unwrap()
             if existing_node != node:
-                // Find the decl index of the existing function to check its origin
                 for edi in 0..ast.decl_count():
                     if ast.get_decl(edi) == existing_node:
                         if is_local_or_prelude_decl(edi):
@@ -2726,15 +2253,6 @@ impl Sema:
                             emit_error(f"'{fn_name_str}' is already defined as a function; extern fn would shadow it", node)
                             return
                         break
-
-        // Cross-module check: imported functions (prelude or use'd modules) may
-        // have a different symbol ID for the same name string (imports are parsed
-        // with separate InternPools). Scan non-local fn_decls by string name.
-        // Only error if the extern is a local (user-file) declaration shadowing
-        // an imported function — the user likely didn't intend to override it.
-        // Cross-module shadow detection (prelude fn shadowed by user extern fn)
-        // is handled in the import merger (Frontend.with) where it can see both
-        // declarations before the prelude version is dropped from the decl list.
 
         let flags = ast.get_data2(node as NodeId)
         let is_variadic = flags % 2
@@ -2752,9 +2270,6 @@ impl Sema:
         let ret_node = ast.fn_meta_ret(meta)
         let param_start = ast.fn_meta_param_start(meta)
         let param_count = ast.fn_meta_param_count(meta)
-        // §16.1 (D155, #977): `c_longdouble` is f64, and "a With value never
-        // crosses to C as a wider `long double`". Where C's is wider, an
-        // extern that names it would pass a double for one.
         if not c_long_double_is_double(target_spec_os(), target_spec_arch()):
             for pi in 0..param_count:
                 if type_expr_names_c_longdouble(ast.fn_param_type(param_start, pi)):
@@ -2774,9 +2289,6 @@ impl Sema:
             reject_c_abi_array(p_tid as i32, p_type_node, false, "an `extern fn`")
             sig_params.push(p_tid as i32)
 
-        // No return annotation means Unit, same as the no-meta branch above —
-        // resolve_type_expr(0) is TY_ERR and would leak an untyped MIR call
-        // destination for every `extern fn f(...)` without `->`.
         let ret_type = if ret_node != 0: resolve_type_expr(ret_node) else: ty_void
         if is_opaque_value_type(ret_type):
             emit_error("opaque types cannot be returned by value; use a pointer or reference", ret_node)
@@ -2790,7 +2302,6 @@ impl Sema:
         add_sig(name, fn_tid, ret_type, sig_param_start, param_count, is_variadic)
         let sig_idx = sig_lookup.get(name).unwrap()
         if sig_idx >= 0:
-            // Flag bit 1: c_import declared it without a prototype (#1831).
             if (flags / 2) % 2 != 0:
                 unprototyped_sigs.insert(sig_idx, 1)
             apply_declared_effects_to_extern_sig(node, sig_idx, param_start, param_count)
@@ -2801,10 +2312,7 @@ impl Sema:
         if prior_non_extern_sig >= 0:
             sig_lookup.insert(name, prior_non_extern_sig)
 
-    // Links an extern declaration's signature into the view chain of its text.
     mut fn extern_chain_link(sig_idx: i32, text: &str):
-        // Once per signature: a declaration collected again (an interface's
-        // beside a source's) must not link the chain to itself.
         if sig_idx < 0 or extern_chain_prev.contains(sig_idx): return
         let previous = extern_chain_head.get(with_str_clone_ref(text)) ?? -1
         extern_chain_prev.insert(sig_idx, previous)
@@ -2813,17 +2321,10 @@ impl Sema:
     mut fn collect_extern_var(node: i32, is_local: bool):
         let name = ast.get_data0(node as NodeId)
         record_decl_visibility(name, node, 1)
-        // 1: an ordinary C global; 2: one the header declares thread-local.
         extern_var_texts.insert(sema_owned_text(pool_resolve(name)), if ast.get_data2(node as NodeId) >= 2: 2 else: 1)
         let type_node = ast.get_data1(node as NodeId)
         let tid = resolve_type_expr(type_node)
         extern_var_type_ids.insert(node, tid as i32)
-        // #3700: C headers (e.g. macOS CoreFoundation/Security/IOKit's
-        // `extern struct dispatch_queue_s _dispatch_main_q;`) declare extern
-        // globals of incomplete (opaque) types so callers can take their
-        // address (`&raw mut _dispatch_main_q`). Value uses (let/assign/return/
-        // copy) remain refused in SemaCheck.
-        // Register the extern var for scope lookup
         let is_mut = ast.get_data2(node as NodeId) % 2
         if is_mut != 0:
             mutable_global_syms.insert(name, 1)
@@ -2870,15 +2371,6 @@ impl Sema:
             return 0
         pool_intern(parsed.slice((dot + 1), parsed.len()))
 
-    // A method's base symbol: `Owner.method` for an impl method, the parsed
-    // `Owner.method` for the dotted form, and `Owner$m$<path>.method` for
-    // either when the owner's name is declared in more than one file (#1457).
-    // A trait impl's method carries the trait: `Owner.Trait.method`
-    // (#2520) — two traits giving one type the same method name previously
-    // minted one symbol and collided in the body map.
-    // The two spellings below differ only in whether the text is interned.
-    // Canonical spelling of an impl/colliding method's base symbol, or "" when
-    // either owner key or method name is missing.
     fn method_decl_base_spelling(decl: i32, key: i32, parsed_fn_sym: i32) -> str:
         let parsed = pool_resolve(parsed_fn_sym)
         let dot = sema_str_find_char(parsed, 46)
@@ -2911,13 +2403,6 @@ impl Sema:
         let def_impl = ast.impl_default_fn_impl(decl)
         if def_impl != 0:
             return def_impl
-        // method_decl_impl_nodes is authoritative: compute_method_origins walks
-        // every impl's contiguous in-span method FN_DECLs (impl bodies hold only
-        // methods, so the backward-walk is complete) and records each method's
-        // enclosing impl. A cache miss therefore means `decl` has no enclosing
-        // impl. The former O(n) decl-order span-containment scan never resolved
-        // an impl the cache lacked over a full self-compile — it only re-derived
-        // the 0 at whole-program cost.
         0
 
 fn sema_extension_path_hash(path: &str):
@@ -2954,9 +2439,6 @@ impl Sema:
             return fn_decl_effective_syms.get(node).unwrap()
         fallback
 
-    // Node identity is the stable key — the decl table's index space shifts
-    // between passes (prelude injection), so decl_index must never key a
-    // lookup that outlives one pass.
     fn fn_decl_semantic_symbol_at(node: i32, fallback: i32, decl_index: i32) -> i32:
         fn_decl_semantic_symbol(node, fallback)
 
@@ -2971,15 +2453,9 @@ impl Sema:
         let method_sym = intern_method_decl_name_symbol(parsed_fn_sym)
         if owner_sym == 0 or method_sym == 0:
             return false
-        // #2043 (D65): the owner key this method registers under, by the
-        // function's symbol; codegen reads it instead of splitting the
-        // symbol's text at its first `.`.
         method_owner_keys.insert(fn_sym, owner_sym)
         method_name_syms.insert(fn_sym, method_sym)
         if method_decl_is_extension(node) != 0:
-            // #3747: constrained trait extension (`extend[T] Trait[...]:`)
-            // registers in the dedicated trait_ext_* table keyed by
-            // (trait_key, impl_node, method_sym, module_path).
             let ext_impl = impl_node_for_method_decl(node)
             let reg_path = sema_owned_text(decl_source_path_for_index(decl_index))
             if ext_impl != 0 and extend_trait_impl_keys.contains(ext_impl):
@@ -2996,15 +2472,8 @@ impl Sema:
                 trait_ext_paths.push(reg_path)
                 method_symbol_flags.insert(fn_sym, 1)
                 return true
-            // Registration runs once per check pass; without the identity
-            // guard the same extension appears N times and a SINGLE
-            // extension reports itself as ambiguous (behav_extension_
-            // coherence: "candidates: w.label, w.label, w.label"). Keyed by
-            // source PATH: fn syms differ across passes for the same decl.
             for ei in 0..extension_method_owner_syms.len():
                 if extension_method_owner_syms[ei] == owner_sym and extension_method_syms[ei] == method_sym and extension_method_paths[ei] == reg_path:
-                    // Refresh the row so later passes' fn/sig win (they are
-                    // the finalized ones).
                     extension_method_fn_syms[ei] = fn_sym
                     extension_method_sig_idxs[ei] = sig_idx
                     method_symbol_flags.insert(fn_sym, 1)
@@ -3022,7 +2491,6 @@ impl Sema:
         if sig_idx < 0:
             return
 
-        // A function type has no method table, even through an alias.
         let written_owner = method_decl_owner_symbol(node, parsed_fn_sym)
         let written_tid = if written_owner != 0: lookup_named_type_visible(written_owner) else: 0
         if written_tid != 0 and get_type_kind(written_tid as TypeId) == TypeKind.TY_ALIAS:
@@ -3086,11 +2554,6 @@ impl Sema:
                         tail = method_lookup.amb_next_fn.get(tail).unwrap()
                     if tail != fn_sym: method_lookup.amb_next_fn.insert(tail, fn_sym)
 
-    // #2520: the (owner, trait, method) row and the bare (owner, method)
-    // slot for one method. The bare slot holds the inherent method when
-    // there is one, else the first trait's, with amb_* naming every
-    // trait candidate once a second trait contests the name. A generic
-    // method has no signature yet: its bare slot is generic_fn_lookup.
     mut fn register_method_slot(node: i32, fn_sym: i32, parsed_fn_sym: i32, sig_idx: i32, is_generic: i32):
         let owner_sym = method_decl_owner_key_symbol(node, parsed_fn_sym)
         let method_sym = intern_method_decl_name_symbol(parsed_fn_sym)
@@ -3102,9 +2565,6 @@ impl Sema:
             trait_idx = trait_idx_for_impl(impl_node)
         apply_method_slot_record(owner_sym, trait_idx, method_sym, fn_sym, sig_idx, is_generic)
 
-    // A generic method's registration: same rows, no signature. Called
-    // beside register_generic_fn_node; extension candidates keep their
-    // own registry and are skipped by the caller's candidate call.
     mut fn register_generic_method_fn(node: i32, fn_sym: i32, parsed_fn_sym: i32):
         if method_decl_is_extension(node) != 0:
             return
@@ -3132,9 +2592,6 @@ impl Sema:
     fn impl_decl_has_method(impl_node: i32, method_sym: i32) -> bool:
         let start = ast.get_start(impl_node as NodeId)
         let end = ast.get_end(impl_node as NodeId)
-        // Same-file guard: spans are per-file offsets, so containment alone is
-        // not membership in a multi-module pool (#734, see
-        // impl_decl_method_node).
         let impl_path = decl_index_source_path(find_decl_index(impl_node))
         let method_name = pool_resolve(method_sym)
         for di in 0..ast.decl_count():
@@ -3165,12 +2622,6 @@ impl Sema:
             return true
         false
 
-    // The impl's trait arguments are written in the impl's own type
-    // parameters (`impl[T] Iterable[T] for List[T]`), so each resolves under
-    // the bindings the caller had in force (`outer_*`), never through the
-    // flat named-type table: there a program's own `type T` took the name
-    // and std's `T` became an unknown type (#2772). The trait's parameters
-    // bind in the current, fresh substitution.
     mut fn install_trait_default_type_args(trait_sym: i32, impl_node: i32, outer_syms: &List[i32], outer_tys: &List[i32]):
         if trait_sym == 0 or impl_node == 0:
             return
@@ -3211,11 +2662,6 @@ impl Sema:
         local_file_id = saved_fid
         current_module_has_ci = saved_ci
 
-    // D140: the type the trait declares for an impl method's parameter `pi`,
-    // instantiated for the impl (`Self` is the impl type); 0 when `fn_name`
-    // is not a trait impl's method or the trait's method has no parameter
-    // there. The trait's list carries its explicit receiver first; the
-    // impl's (D7) does not.
     mut fn trait_impl_param_type(node: i32, fn_name: i32, pi: i32) -> i32:
         let contract = trait_impl_method_contract(node, fn_name)
         if contract.ok == 0 or contract.tp_count > 0:
@@ -3224,12 +2670,8 @@ impl Sema:
         if meta < 0:
             return 0
         let impl_name = ast.fn_param_name(ast.fn_meta_param_start(meta), pi)
-        // The receiver is D7's (its mode and type come from the `fn` prefix
-        // and the impl), never a D140 parameter.
         if pool_resolve(impl_name) == "self":
             return 0
-        // The trait's parameter of the same name; else the same position
-        // among the non-receiver parameters.
         var ti = -1
         var position = -1
         var impl_position = -1
@@ -3298,15 +2740,6 @@ impl Sema:
             else if in_concrete_generic_body > 0:
                 for k in saved_assoc.keys():
                     assoc_type_bindings.insert(k, saved_assoc.get(k).unwrap())
-        // The trait's type node resolves in the trait's own module (#3047):
-        // its operand types (`IndexSpec` in `MultiIndex`'s signature) are
-        // that module's to name, whatever the impl's module imports — an
-        // impl that leaves the types to the trait (D140) never spells them.
-        // Saved by clone, not by copy: the pinned seed binds `let s: str =
-        // self.field` as a view of the field (the tree's compiler copies,
-        // D111), so a plain save followed the switch and the restore put the
-        // trait's module back (seed-bound; a plain copy once a post-D111
-        // seed is pinned).
         let saved_module_path = with_str_clone_ref(current_module_path)
         let saved_file_id = local_file_id
         let saved_module_has_ci = current_module_has_ci
@@ -3327,9 +2760,6 @@ impl Sema:
         generic_subst_type_ids = saved_subst_tys
         resolved
 
-    // #1002: an impl defines every method its trait declares without a
-    // default body. One left out was accepted, and a call through `&dyn`
-    // reached the vtable's empty slot and trapped with no diagnostic.
     mut fn check_trait_impl_complete(trait_sym: i32, impl_node: i32):
         if ast.get_data0(impl_node as NodeId) == 0:
             return
@@ -3377,8 +2807,6 @@ impl Sema:
         let impl_type_tid = resolve_impl_self_type_tid(impl_node)
         let impl_target_nd = ast.find_impl_target_type_node(impl_node as NodeId)
         let is_generic_impl = ast.find_impl_type_params(impl_node as NodeId) >= 0 or (impl_target_nd != 0 and ast.kind(impl_target_nd) == NodeKind.NK_TYPE_GENERIC)
-        // The registry key of this impl's methods (#1457): the type's name,
-        // or its declaration's identity when two files declare the name.
         let impl_key = impl_owner_key_symbol(impl_node)
         for mi in 0..mt_count:
             let mt_idx = mt_start + mi
@@ -3464,9 +2892,6 @@ impl Sema:
         let is_mut = flags % 2
         if is_mut != 0:
             mutable_global_syms.insert(name, 1)
-        // mut.md Rev 8 §12 / §15.12 — register stable globals so
-        // check_assign can emit the §15.12 diagnostic on rebind attempts
-        // with a more helpful message than the generic immutable-binding error.
         if let_decl_is_global(flags) != 0 and let_decl_is_global_var(flags) == 0:
             stable_global_syms.insert(name, 1)
         var bind_ty = 0 as TypeId
@@ -3480,18 +2905,13 @@ impl Sema:
                 emit_ephemeral_storage_error("ephemeral values cannot be stored in global storage", type_node, bind_ty as i32, node)
             if type_expr_is_collection_with_ref(type_node) != 0:
                 emit_error("ephemeral references cannot be stored in generic containers", node)
-        // #3194: `var names = []` at module level, private: its uses in this
-        // module's bodies say what it holds. A `pub` binding's type is part
-        // of the module's interface and is stated (law 6).
         let value = ast.get_data1(node as NodeId)
         if type_extra < 0 and decl_is_pub == 0 and value > 0 and ast.kind(value as NodeId) == NodeKind.NK_ARRAY_LIT:
             module_literal_lets.insert((local_file_id as i64) * 4294967296 + name as i64, node)
             mark_literal_watermark()
-            // The type its uses decided, from the check before this one.
             if literal_decisions.len() > 0: bind_ty = literal_decision(node) as TypeId
         let decl_kind = if ast.let_decl_is_interface_provided(node as NodeId): GLOBAL_VALUE_DECL_INTERFACE else: GLOBAL_VALUE_DECL_DEF
         register_top_level_global_decl(name, bind_ty as i32, is_mut, node, decl_kind)
-        // An annotated constant is refused before its value is evaluated.
         if bind_ty != 0: reject_interior_constant(node, name, bind_ty as i32)
         if ast.is_const_decl_node(node as NodeId):
             const_global_syms.insert(name, 1)
@@ -3504,25 +2924,14 @@ impl Sema:
 
     mut fn collect_trait_decl(node: i32, is_local: bool):
         let name = ast.get_data0(node as NodeId)
-        // First-wins, matching find_trait_decl_node's decl-order scan; decl
-        // node ids are stable within a Sema instance so the memo never stales.
         if not trait_decl_node_cache.contains(name):
             trait_decl_node_cache.insert(name, node)
         if is_local:
             set_pretty_symbol(name, extract_decl_name_after(node, "trait"))
         let extra_start = ast.get_data1(node as NodeId)
-        // Store trait info
         let trait_idx = trait_name_syms.len() as i32
         trait_name_syms.push(name)
         trait_method_starts.push(trait_method_names.len())
-        // Trait extra layout:
-        // [tp_count, tp_start,
-        //  assoc_count,
-        //   [assoc_name, bound_count, bounds..., default_type]*,
-        //  method_count,
-        //   [method_name, method_flags, param_start, param_count, ret_type,
-        //    default_body, source_start, source_end, tp_start, tp_count,
-        //    where_start, where_count]*]
         var pos = extra_start
         let tp_count = ast.get_extra(pos)
         let tp_start_ast = ast.get_extra(pos + 1)
@@ -3536,7 +2945,6 @@ impl Sema:
             tp_pos = tp_pos + 2 + bc
         let assoc_count = ast.get_extra(pos)
         pos = pos + 1
-        // Store associated type declarations for this trait
         trait_assoc_starts.push(trait_assoc_names.len())
         trait_assoc_counts.push(assoc_count)
         for ai in 0..assoc_count:
@@ -3568,7 +2976,6 @@ impl Sema:
             let mt_where_count = ast.trait_method_where_count(node as NodeId, i)
             if (mt_flags / FnFlags.ASYNC) % 2 == 1:
                 require_async_runtime(node, "async trait method")
-            // mutability.md — trait method must declare explicit receiver mode.
             if mt_param_count > 0:
                 let p0_name = ast.get_extra(mt_param_start)
                 if pool_resolve(p0_name) == "self":
@@ -3601,9 +3008,6 @@ impl Sema:
             pos = pos + TRAIT_METHOD_STRIDE
         trait_method_counts.push(method_count)
         trait_lookup.insert(name, trait_idx)
-        // #2520: record the (module, name) candidate the trait resolvers
-        // walk; trait_lookup above stays the flat last-wins cache only
-        // for existence questions that predate identity.
         let trait_is_pub = (ast.get_data2(node as NodeId) == Visibility.Public) as i32
         trait_candidate_nexts.push(if trait_candidate_heads.contains(name): trait_candidate_heads.get(name).unwrap() else: -1)
         trait_candidate_heads.insert(name, trait_idx)
@@ -3618,10 +3022,6 @@ impl Sema:
         if is_local:
             local_trait_names.insert(name, 1)
 
-    // The type-parameter count of the declaration `tid` itself denotes,
-    // by identity — never the flat name map's answer, which after #750
-    // keeps a generic template a same-named non-generic declaration
-    // shadows for its own module.
     fn type_tid_decl_tp_count(tid: i32) -> i32:
         if tid <= 0:
             return 0
@@ -3630,9 +3030,6 @@ impl Sema:
             return 0
         type_decl_tp_count(type_decl_nodes_by_tid.get(resolved).unwrap())
 
-    // The type-parameter count of the declaration `type_name` denotes
-    // from the current module; the flat map only when no candidate is
-    // visible (a builtin recorded before any module existed).
     fn type_decl_type_param_count(type_name: i32) -> i32:
         let visible = lookup_named_type_visible(type_name)
         if visible != 0 and type_decl_nodes_by_tid.contains(resolve_alias(visible as TypeId) as i32):
@@ -3641,13 +3038,10 @@ impl Sema:
             return 0
         type_decl_tp_count(type_decl_nodes.get(type_name).unwrap())
 
-    // Check if a new direct impl overlaps with any existing blanket impl
     mut fn check_direct_overlap(type_name: i32, target_tid: i32, trait_sym: i32, trait_key: i32, node: i32):
         for bi in 0..blanket_trait_syms.len():
             if blanket_trait_identities[bi] != trait_key:
                 continue
-            // If the blanket targets a specific type (e.g. impl[T] Trait for List[T]),
-            // it only overlaps if this direct impl is for that same template declaration.
             let target_base = blanket_target_base_syms[bi]
             if target_base != 0 and target_base != type_name:
                 continue
@@ -3669,11 +3063,9 @@ impl Sema:
                 let tn = with_str_clone_ref(pool_resolve(trait_sym))
                 emit_error_code("overlapping implementations of '" ++ tn ++ "'", node, "E1201")
 
-    // Check if a new blanket impl overlaps with any existing direct impl
     mut fn check_blanket_overlap(trait_sym: i32, trait_key: i32, bound_start: isize, bound_count: i32, target_base: i32, target_tpl: i32, node: i32):
         for ti in 0..impl_type_syms.len():
             let t_sym = impl_type_syms[ti]
-            // If the blanket targets a specific type, only check that type.
             if target_base != 0 and target_base != t_sym:
                 continue
             if target_base != 0 and type_decl_type_param_count(t_sym) == 0:
@@ -3692,7 +3084,6 @@ impl Sema:
                 continue
             if colliding_trait_names.contains(trait_sym) and not impl_identity_traits.contains(sema_pair_key(t_sym, trait_key)):
                 continue
-            // This type has a direct impl of the same trait — check bounds
             var all_ok = 1
             for bj in 0..bound_count:
                 let bound_trait = blanket_bound_syms[(bound_start + bj)]
@@ -3705,16 +3096,8 @@ impl Sema:
     mut fn warn_large_copy_type(type_name: i32, type_tid: i32, node: i32):
         if emit_config_warnings == 0:
             return
-        // Perf advice for the user's own types; a std or bundle-interface
-        // declaration (pcre2's match blocks reach every program through the
-        // prelude's std.regex) is not theirs to change.
         if sema_path_is_user_lint_source(decl_source_path_for_node(node)) == false:
             return
-        // Nor is a c_imported declaration: raylib's `Model` is Copy because a C
-        // struct copies, and "large Copy type 'Model'" greeted every first
-        // raylib program with two warnings nobody could act on. Such a
-        // declaration is spliced into the importing module, so its source path
-        // is the user's file; decl_is_c_import is what says where it came from.
         let decl_index = find_decl_index(node)
         if decl_index >= 0 and decl_index < decl_is_c_import.len() and decl_is_c_import[decl_index] != 0:
             return
@@ -3747,8 +3130,6 @@ impl Sema:
         let type_di = find_decl_index(type_decl_nodes_by_tid.get(type_tid).unwrap())
         impl_di >= 0 and type_di >= 0 and impl_di < decl_source_file_ids.len() and type_di < decl_source_file_ids.len() and decl_source_file_ids[impl_di] == decl_source_file_ids[type_di]
 
-    // §11.7 (D65, Law 3): single authoritative list of the five observing traits
-    // automatically forwarded through shared views `&T`: Eq, Ord, Key, Display, Debug.
     fn is_forwarded_view_observing_trait_name(name: &str) -> bool:
         name == "Eq" or name == "Ord" or name == "Key" or name == "Display" or name == "Debug"
 
@@ -3777,7 +3158,6 @@ impl Sema:
         let tp_start_early = if tp_meta_early >= 0: ast.state.impl_type_params[(tp_meta_early + 1)] else: 0
         let tp_count_early = if tp_meta_early >= 0: ast.state.impl_type_params[(tp_meta_early + 2)] else: 0
         let view_is_blanket_tp = is_view_impl and view_peeled_nd != 0 and (ast.kind(view_peeled_nd) == NodeKind.NK_TYPE_NAMED or ast.kind(view_peeled_nd) == NodeKind.NK_IDENT) and tp_count_early > 0 and type_param_in_impl_list(tp_start_early, tp_count_early, view_base_sym)
-        // Ensure collided view owner key is interned for frozen lookups.
         if is_view_impl and view_base_sym != 0 and not view_is_blanket_tp:
             let base_key = owner_key_symbol_from(view_base_sym, node)
             if base_key != view_base_sym and base_key != 0:
@@ -3806,15 +3186,10 @@ impl Sema:
             let sym = pool_intern(f"$tuple{tid}")
             tuple_method_tids.push(tid)
             tuple_method_syms.push(sym)
-        // Inherent `impl &T:` was already rejected in Parser.
         if is_view_impl and trait_sym == 0 and not ast.is_extend_impl_node(node as NodeId):
             rejected_impl_nodes.insert(node, 1)
             in_impl_header = prev_in_impl_header
             return
-        // #3747 (§9.5, §11.4): `extend[T] Trait[...]:` targets a trait rather
-        // than a concrete type. Resolve the trait in this module's scope, record
-        // `extend_trait_impl_keys[node] = trait_key`, and validate its header
-        // type arguments and `where` clause (no orphan restriction on `extend`).
         if not is_view_impl and ast.is_extend_impl_node(node as NodeId) and trait_sym == 0 and declared_target == 0 and primitive_type_by_sym(type_name) == 0:
             let ext_is_lang_trait = lang_trait_syms.contains(type_name)
             if ext_is_lang_trait or trait_name_known(type_name):
@@ -3849,9 +3224,6 @@ impl Sema:
                 validate_where_clause(node, ext_tp_start, ext_tp_count)
                 in_impl_header = prev_in_impl_header
                 return
-        // §18.2 / §18.3: an impl/extend header cannot resolve a non-prelude std
-        // type via tier 5 fallback, nor attach to another module's private type;
-        // emit the exact import/privacy error instead of silent `<error>` methods.
         let privacy_sym = if is_view_impl: (if view_is_blanket_tp: 0 else: view_base_sym) else: type_name
         if declared_target == 0 and privacy_sym != 0:
             if private_symbol_path_from_current(privacy_sym).len() > 0 or std_gated_import_note(privacy_sym).len() > 0:
@@ -3871,14 +3243,8 @@ impl Sema:
 
         let trait_name = pool_resolve(trait_sym)
         let is_lang_trait = lang_trait_syms.contains(trait_sym)
-        // The module declaring an all-public record need not import
-        // a consumer's codec. A written impl still needs its own import.
         let derived_json = ast.state.generated_json_nodes.contains(node)
         if not derived_json and not is_lang_trait and trait_name_known(trait_sym) and lookup_trait_visible(trait_sym) < 0:
-            // Language/operator/compiler-hooked traits declared in std.traits,
-            // std.builtins (ToString), and std.string.Parse (D204 `as` trait)
-            // remain impl-able bare alongside the prelude; other non-prelude
-            // std traits require an explicit import in an `impl` header (§18.2).
             var is_std_core_trait = trait_name == "Parse"
             var tci = trait_candidate_head(trait_sym)
             while tci >= 0 and not is_std_core_trait:
@@ -3909,11 +3275,8 @@ impl Sema:
             emit_error("unknown trait", node)
             return
 
-        // #751: resolve the impl's trait once in its own module's scope and
-        // carry its canonical trait_idx and identity symbol everywhere downstream.
         let visible_trait_idx = if derived_json: lookup_trait_for_tier(trait_sym, true) else if is_lang_trait: -1 else: lookup_trait_visible(trait_sym)
         let resolved_trait_idx = if is_lang_trait: -1 else if visible_trait_idx >= 0: visible_trait_idx else: trait_by_precedence(trait_sym, current_module_path, false)
-        // §4.4b: `Values` is the compiler's to implement.
         if trait_name == "Values" and resolved_trait_idx >= 0 and resolved_trait_idx == lookup_trait_for_tier(trait_sym, true):
             rejected_impl_nodes.insert(node, 1)
             emit_error(f"`Values` cannot be implemented by hand for `{pool_resolve(type_name)}`: the compiler implements it for every enum none of whose variants carries a payload and for `bool`, and for nothing else (§4.4b)", node)
@@ -3922,12 +3285,10 @@ impl Sema:
             impl_decl_trait_idxs.insert(node, resolved_trait_idx)
         let trait_key = if resolved_trait_idx >= 0: trait_identity_symbol(resolved_trait_idx) else: trait_sym
 
-        // Orphan rule (§11.4, E1101): only enforced for local (user) impls, not prelude/imported
         if is_local_impl:
             let trait_is_local = (resolved_trait_idx >= 0 and trait_decl_path_of_idx(resolved_trait_idx) == current_module_path) or (not product and is_lang_trait and (not trait_name_known(trait_sym) or is_view_impl == false))
             var type_is_local = false
             if product:
-                // A local alias never conveys ownership of a structural type.
                 type_is_local = false
             else if is_view_impl:
                 if not view_is_blanket_tp and view_base_sym != 0 and primitive_type_by_sym(view_base_sym) == 0:
@@ -3935,10 +3296,6 @@ impl Sema:
             else if impl_bare_target_type_param(node) != 0:
                 type_is_local = false
             else:
-                // A type declared in the file the impl is in is local to it. The
-                // positional count above cuts through a facade's rendering,
-                // which is spliced in after the root's declarations: an impl
-                // there was local while the type rendered just before it was not.
                 type_is_local = local_type_names.contains(type_name) or impl_and_type_share_a_file(node, declared_target)
             if not trait_is_local and not type_is_local and not derived_json:
                 rejected_impl_nodes.insert(node, 1)
@@ -3946,10 +3303,6 @@ impl Sema:
                 emit_error_code("orphan rule violation: impl requires a local trait or local type" ++ hint, node, "E1101")
                 return
 
-        // §11.4 / §11.7 (E1201): `impl Drop for &T` is forbidden, and any explicit
-        // impl of the built-in forwarded observing traits (`Eq`, `Ord`, `Key`,
-        // `Display`, `Debug`) or `Copy`/`Clone` for `&T` overlaps the built-in
-        // view implementation in `std.traits`.
         if is_view_impl:
             if trait_sym == syms.drop or trait_name == "Drop":
                 rejected_impl_nodes.insert(node, 1)
@@ -3961,16 +3314,12 @@ impl Sema:
                 emit_error_code("overlapping implementations of '" ++ tn ++ "': conflicts with built-in view implementation for '&T' (§11.4, §11.7)", node, "E1201")
                 return
 
-        // Sealed trait check: only the defining module can impl (#751: by trait_idx).
         if resolved_trait_idx >= 0 and sealed_trait_idxs.contains(resolved_trait_idx):
             if trait_decl_path_of_idx(resolved_trait_idx) != current_module_path:
                 emit_error("cannot implement sealed trait '" ++ pool_resolve(trait_sym) ++ "' outside its defining module", node)
                 return
 
-        // Copy trait validation: all fields must be Copy, type must not implement Drop
         if trait_name == "Copy":
-            // D120 (§4.3): a `resource type` is declared to have identity;
-            // copying one would be the bug the declaration names.
             if declared_target != 0 and type_is_resource_tid(declared_target):
                 emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Copy: it is declared 'resource type', a value never duplicated (§4.3)", node)
                 return
@@ -3994,20 +3343,14 @@ impl Sema:
             if drop_conflict != 0:
                 emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Drop because it implements Copy", node)
                 return
-            // §2.4 (#2571): a destructor runs for every instantiation, so a
-            // `Drop` impl's bounds are the type's own; a stricter bound would
-            // make the destructor conditional and the other instantiations
-            // leak.
             if drop_impl_bounds_exceed_type(node, type_name):
                 return
 
-        // Validate associated types: impl must provide all required (no-default) associated types
         if not is_lang_trait and trait_idx_for_impl(node) >= 0:
             let trait_idx = trait_idx_for_impl(node)
             let at_start = trait_assoc_starts[trait_idx]
             let at_count = trait_assoc_counts[trait_idx]
             if at_count > 0:
-                // Read impl's associated type bindings from AST extra
                 let impl_extra_start = ast.get_data1(node as NodeId)
                 let impl_at_count = ast.get_extra(impl_extra_start)
                 for ati in 0..at_count:
@@ -4015,7 +3358,6 @@ impl Sema:
                     let default_type = trait_assoc_defaults[(at_start + ati)]
                     if default_type != 0:
                         continue
-                    // Check if impl provides this associated type
                     var found = 0
                     for iai in 0..impl_at_count:
                         let impl_at_name = ast.get_extra(impl_extra_start + 1 + iai * 2)
@@ -4024,14 +3366,8 @@ impl Sema:
                     if found == 0:
                         emit_error("impl missing required associated type '" ++ pool_resolve(required_name) ++ "'", node)
                         return
-                // Associated-type bound validation runs in `validate_impl_assoc_type_bounds()`
-                // after all impl declarations are collected (declaration-order independent,
-                // supporting primitives, generic impls, blanket impls, and parameterized bounds).
-
-        // Check for blanket impl (impl-level type params)
         let tp_meta_idx = ast.find_impl_type_params(node as NodeId)
         if tp_meta_idx >= 0:
-            // Blanket impl: collect bounds and register
             let tp_start = ast.state.impl_type_params[(tp_meta_idx + 1)]
             let tp_count = ast.state.impl_type_params[(tp_meta_idx + 2)]
             validate_type_param_bounds(node, tp_start, tp_count, node)
@@ -4050,7 +3386,6 @@ impl Sema:
             blanket_trait_syms.push(trait_sym)
             blanket_bound_starts.push(bound_start)
             blanket_bound_counts.push(total_bounds)
-            // Store target base sym and canonical template tid for generic/view blanket impls
             let target_type_nd = ast.find_impl_target_type_node(node as NodeId)
             var target_base_sym: i32 = 0
             var target_template_tid: i32 = 0
@@ -4066,13 +3401,8 @@ impl Sema:
             blanket_trait_identities.push(trait_key)
             blanket_impl_nodes.push(node)
             register_trait_default_method_for_impl(trait_sym, node)
-            // Overlap checking runs across all packages after declaration collection
-            // in `validate_trait_impl_coherence()` (declaration-order independent).
             return
 
-        // If the impl target is a generic or view type (e.g., impl Trait for List[i32],
-        // impl Trait for &Foo, impl Trait for &&Foo), resolve the full type and record
-        // it for exact-match trait selection.
         validate_where_clause(node, 0, 0)
         let target_type_node = ast.find_impl_target_type_node(node as NodeId)
         var exact_generic_impl = 0
@@ -4096,9 +3426,6 @@ impl Sema:
         if exact_generic_impl != 0:
             return
 
-        // #751: record every direct impl by canonical (target_key, trait_key)
-        // identity. Duplicate detection (E1102) and colliding-type/trait queries
-        // read `impl_identity_traits`, never flat bare-name buckets.
         let impl_key = if declared_target != 0:
             let resolved_target = resolve_alias(declared_target as TypeId) as i32
             let resolved_name = if tuple_target: tuple_method_owner(resolved_target) else: get_type_name(resolved_target as TypeId)
@@ -4122,14 +3449,12 @@ impl Sema:
                     if impl_extra[record_idx] == trait_sym and impl_record_matches_tier(record_idx, this_tier):
                         name_record_has_trait = true
 
-        // Record direct impl in the flat table for non-colliding fast paths.
         if name_record_has_trait:
             ()
         else if impl_lookup.contains(type_name):
             let idx = impl_lookup.get(type_name).unwrap()
             let old_start = impl_starts[idx]
             let old_count = impl_counts[idx]
-            // Copy existing entries to end for contiguity
             let new_start = impl_extra.len()
             for i in 0..old_count:
                 impl_extra.push(impl_extra[(old_start + i)])
@@ -4147,19 +3472,16 @@ impl Sema:
             impl_extra_is_std.push(sema_tier_path_is_std_implementation(current_module_path))
             impl_lookup.insert(type_name, idx)
 
-        // Track sealed trait implementors (#751: keyed by canonical trait identity)
         if resolved_trait_idx >= 0 and sealed_trait_idxs.contains(resolved_trait_idx):
             if sealed_impl_starts.contains(trait_key):
                 let si_start = sealed_impl_starts.get(trait_key).unwrap()
                 let si_count: i32 = sealed_impl_counts.get(trait_key).unwrap()
-                // Check for duplicate
                 var already = false
                 for si in 0..si_count:
                     if sealed_impl_types[(si_start + si)] == type_name:
                         already = true
                         break
                 if not already:
-                    // Relocate to end for contiguity
                     let new_start = sealed_impl_types.len()
                     for si in 0..si_count:
                         sealed_impl_types.push(sealed_impl_types[(si_start + si)])
@@ -4191,11 +3513,6 @@ impl Sema:
     fn find_trait_decl_node(trait_sym: i32) -> NodeId:
         if trait_decl_node_cache.contains(trait_sym):
             return trait_decl_node_cache.get(trait_sym).unwrap() as NodeId
-        // trait_decl_node_cache is authoritative: collect_trait_decl inserts
-        // every NK_TRAIT_DECL keyed by the same data0 symbol this lookup uses,
-        // so a cache miss means `trait_sym` is not a trait. (The former O(n)
-        // decl-order fallback scan never matched over a full self-compile — it
-        // only re-derived the miss at whole-program cost.)
         0 as NodeId
 
     mut fn emit_trait_object_safety_error(trait_sym: i32, method_sym: i32, reason: &str, node: i32):
@@ -4217,11 +3534,6 @@ impl Sema:
             if type_node_mentions_symbol(ast.get_data0(type_node as NodeId), target_sym, include_assoc, include_array_len):
                 return true
             if include_array_len:
-                // D119 Amendment 1 (#2311): a generic length (`[T; N]`) is a
-                // mention of N. Without this the walk called `[i32; N]` fixed by
-                // the signature alone, and the expected-type probe resolved it
-                // with N unbound — erroring and consuming the length node before
-                // call inference could bind N from the argument.
                 let len_node = ast.get_data2(type_node as NodeId)
                 if len_node != 0:
                     let len_kind = ast.kind(len_node as NodeId)
@@ -4253,8 +3565,6 @@ impl Sema:
         type_node_mentions_symbol(type_node, syms.self_type, true, false)
 
     mut fn ensure_trait_object_safe(trait_sym: i32, node: i32) -> bool:
-        // #2520: the trait `dyn Name` names from this module, not the last
-        // declaration registered under that name.
         let trait_idx = lookup_trait_named(trait_sym)
         let trait_node = if trait_idx >= 0: trait_decl_nodes[trait_idx] as NodeId else: find_trait_decl_node(trait_sym)
         if trait_node == 0:
@@ -4298,15 +3608,7 @@ impl Sema:
 
         true
 
-    // §18.1: a public declaration is reachable by name, so every type its
-    // signature names must be public too. A private type behind a `pub fn`
-    // was silent (std.time's Duration, std.json's JsonParser; #1150).
     fn module_private_type(sym: i32) -> bool:
-        // A c_import type is not the module's private type: its visibility
-        // is the c_import rule (is_ci_visible: every module with a c_import
-        // of its own sees it), and a facade's rendered public surface names
-        // it — `pub fn exec(…) -> c_int` on a resource type a module exports
-        // (stage 12: the sqlite3 contract).
         var ci = named_type_candidate_head(sym)
         while ci >= 0:
             if named_type_candidate_paths[ci] == current_module_path:
@@ -4326,8 +3628,6 @@ impl Sema:
         let impl_node = if owner_sym != 0: impl_node_for_method_decl(node) else: 0
         let target = if impl_node != 0: ast.find_impl_target_type_node(impl_node as NodeId) else: 0 as NodeId
         if target != 0 and ast.kind(target) == NodeKind.NK_TYPE_TUPLE:
-            // A direct product introduces no name in the public signature.
-            // Check its component types in place of the parser's private alias.
             check_pub_signature_type(target as i32, intern_method_decl_name_symbol(fn_name), tp_start, tp_count, impl_node)
         else if owner_sym != 0 and owner_sym != syms.self_type and module_private_type(owner_sym):
             emit_pub_signature_private_type(node, fn_name, owner_sym)
@@ -4342,9 +3642,6 @@ impl Sema:
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC:
             let sym = ast.get_data0(node as NodeId)
-            // Primitives register pathless and public, so module_private_type
-            // is silent on them; primitive_type_by_sym would also be silent on
-            // a private alias of one (`type Duration = i32`), which is a hit.
             if sym != syms.self_type and type_param_exists_in_impl_context(tp_start, tp_count, impl_node, sym) == false and module_private_type(sym):
                 emit_pub_signature_private_type(node, fn_name, sym)
             if kind == NodeKind.NK_TYPE_GENERIC:
@@ -4382,7 +3679,6 @@ impl Sema:
                 return
             if type_param_exists_in_impl_context(tp_start, tp_count, impl_node, sym):
                 return
-            // Allow Self in method contexts (resolved at codegen time)
             if pool_resolve(sym) == "Self":
                 return
             debug_unknown_type(sym, node, "validate_type_expr")
@@ -4447,9 +3743,6 @@ impl Sema:
             return
 
         if kind == NodeKind.NK_TYPE_GENERIC and (is_vector_symbol(ast.get_data0(node as NodeId)) or is_mask_symbol(ast.get_data0(node as NodeId))) and type_param_exists_in_impl_context(tp_start, tp_count, impl_node, ast.get_data0(node as NodeId)) == false:
-            // §4.3d: `Vector[T, N]` / `Mask[N, W]` — N (and W) a compile-time
-            // integer; T may be a type parameter. Vector's count is its second
-            // argument (D119 Amendment 1); Mask's is its first.
             let list_extra = ast.get_data1(node as NodeId)
             let is_vector = is_vector_symbol(ast.get_data0(node as NodeId))
             if ast.get_data2(node as NodeId) == 2 or (ast.get_data2(node as NodeId) >= 1 and not is_vector):
@@ -4471,8 +3764,6 @@ impl Sema:
                 validate_type_expr_with_impl_type_params(ast.get_extra(ast.get_data1(node as NodeId)), tp_start, tp_count, impl_node, where_node)
                 return
             let base_prim = primitive_type_by_sym(base_sym)
-            // `Range[T]` / `RangeInclusive[T]` are the built-in range
-            // constructors (§4.7), spellable in a generic signature.
             if base_prim == 0 and has_named_type_visible(base_sym) == false and type_param_exists_in_impl_context(tp_start, tp_count, impl_node, base_sym) == false and canonical_range_type_constructor_inclusive(base_sym) < 0:
                 debug_unknown_type(base_sym, node, "validate_type_generic")
                 emit_unknown_type_error(base_sym, node)
@@ -4525,7 +3816,6 @@ impl Sema:
             if owner_decl != 0:
                 owner_tp_start = type_decl_tp_start(owner_decl)
                 owner_tp_count = type_decl_tp_count(owner_decl)
-        // §11.2. Inline and where bounds constrain the same parameter.
         let shaped = []
         var inline_pos = tp_start
         for _ in 0..tp_count:
@@ -4538,8 +3828,6 @@ impl Sema:
         for wi in 0..where_count:
             let wp_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            // Validate where-clause LHS: either a bare type parameter (> 0) or
-            // a negated type-expression NodeId (< 0, e.g. `Materialized[T]: Key`).
             if wp_name < 0:
                 validate_type_expr_with_impl_type_params(-wp_name, tp_start, tp_count, encl_impl)
             else:
@@ -4547,7 +3835,6 @@ impl Sema:
                 if not known_tp:
                     let wp_str = with_str_clone_ref(pool_resolve(wp_name))
                     emit_error("where clause references unknown type parameter '" ++ wp_str ++ "'", fn_node)
-            // Validate each bound references a known trait
             for bi in 0..bound_count:
                 let bound_extra_idx = pos + 2 + bi
                 let trait_sym = ast.get_extra(bound_extra_idx)
@@ -4577,8 +3864,6 @@ impl Sema:
             pos = pos + 1 + payload_count
         pos
 
-    // Extra index holding a type declaration's `tp_start` (`tp_count` sits at
-    // `+ 1`), or -1 for declarations that carry no type-parameter header.
     fn type_decl_tp_header_index(node: i32) -> i32:
         let extra_start = ast.get_data1(node as NodeId)
         let sub_kind = type_decl_sub_kind(ast.get_data2(node as NodeId))
@@ -4591,9 +3876,6 @@ impl Sema:
             return extra_start + 2
         -1
 
-    // §2.4 (#2571): every bound an `impl[...] Drop for G[...]` places on a
-    // type parameter is one `G`'s declaration places on the parameter at
-    // that position; reports and answers true when one is not.
     mut fn drop_impl_bounds_exceed_type(impl_node: i32, type_name: i32) -> bool:
         let tp_meta = ast.find_impl_type_params(impl_node as NodeId)
         if tp_meta < 0:
@@ -4614,7 +3896,6 @@ impl Sema:
         for _ in 0..tp_count:
             let param = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
-            // The declaration's parameter at the position the impl names it.
             var decl_pos = -1
             for ai in 0..arg_count:
                 let arg = ast.get_extra(args_start + ai)
@@ -4730,8 +4011,6 @@ impl Sema:
             let tp_count = type_decl_tp_count(decl)
             if tp_count <= 0:
                 continue
-            // A private field type is looked up in its declaring module,
-            // including during this generic-template validation pass.
             update_decl_source_context(di)
             let tp_start = type_decl_tp_start(decl)
             validate_type_param_bounds(decl, tp_start, tp_count, 0)
@@ -4760,20 +4039,12 @@ impl Sema:
             let bound_count = ast.get_extra(pos + 1)
             if lookup_generic_subst(tp_name) == 0:
                 if type_param_mentions_any_param_type(tp_name, param_start, param_count):
-                    // #738: a mentioned-but-unbound param means inference
-                    // FAILED (mismatched argument shape) — say so instead of
-                    // silently substituting i32, which manufactures
-                    // diagnostics about types the user never wrote. The i32
-                    // default survives only as cascade suppression when the
-                    // arguments already errored.
                     if diags.count_by_severity(DiagSeverity.Error) == 0:
                         let mb_name = pool_resolve(tp_name)
                         emit_error(f"cannot infer type parameter '{mb_name}' for this call; the argument's shape does not match the parameter type that mentions '{mb_name}'", call_node)
                         return
                     put_generic_subst(tp_name, ty_i32, call_node)
                 else:
-                    // #598 (ruled: no turbofish): teach the restructure instead of
-                    // a bare "unknown type" cascade.
                     let ug_name = pool_resolve(tp_name)
                     emit_error(f"cannot infer type parameter '{ug_name}' for this call; annotate the result binding or pass an argument that mentions '{ug_name}'", call_node)
                     return
@@ -4808,18 +4079,11 @@ impl Sema:
         if name == "Never": return ty_never as i32
         if name == "str": return ty_str as i32
         if name == "usize": return ty_usize as i32
-        // #627 (option D, split ruling 2026-07-05): Int/UInt/String/StrView are
-        // NOT resolution-first here — they resolve via their register_prim
-        // (empty-path, prelude-tier) named-type entries when unshadowed, but a user
-        // declaration of the same name shadows them (lookup_named_type_visible
-        // returns the visible user type first). CStr is likewise a plain named
-        // type. Unit/Never stay compiler-reserved (core types, ~331 uses).
         if name == "isize": return ty_isize as i32
-        // Sub-byte and non-standard integer widths: u1-u7, i1-i7, u12, u21, u24
         let nlen = name.len()
         if nlen >= 2 and nlen <= 3:
             let first = name[0]
-            if first == 117 or first == 105:  // 'u' or 'i'
+            if first == 117 or first == 105:
                 let is_signed = (first == 105) as i32
                 var width: i32 = 0
                 var all_digits = true
@@ -4830,32 +4094,26 @@ impl Sema:
                     else:
                         all_digits = false
                 if all_digits and width > 0 and width < 128:
-                    // Already handled standard widths above
                     if width != 8 and width != 16 and width != 32 and width != 64 and width != 128:
-                        // Search pre-registered sub-byte types
                         for ti in 0..type_kinds.len():
                             if type_kinds[ti] == TypeKind.TY_INT:
                                 if type_d0[ti] == width and type_d1[ti] == is_signed:
                                     return ti as i32
         0
 
-    // Return the unsigned counterpart of a signed integer type (i32→u32, etc.).
-    // Returns the input type unchanged if already unsigned or not an integer.
     fn unsigned_counterpart(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
         if tk != TypeKind.TY_INT: return tid
         let is_signed = get_type_d1(resolved)
-        if is_signed == 0: return tid  // already unsigned
+        if is_signed == 0: return tid
         let width = get_type_d0(resolved)
-        // Search for unsigned type with same width
         for ti in 0..type_kinds.len():
             if type_kinds[ti] == TypeKind.TY_INT:
                 if type_d0[ti] == width and type_d1[ti] == 0 and type_d2[ti] == 0:
                     return ti as i32
-        tid  // fallback: return original
+        tid
 
-    // Resolve the Order enum type for Atomic[T] method argument type propagation.
     fn resolve_atomic_order_type(obj_type: i32) -> i32:
         if obj_type == 0: return 0
         let resolved = resolve_alias(obj_type as TypeId)
@@ -4880,8 +4138,6 @@ impl Sema:
         let dot = raw_name.rfind(".")
         if dot >= 0: raw_name.slice(dot + 1, raw_name.len()) else: with_str_clone_ref(raw_name)
 
-    // Which hardware atomic intrinsic an `impl[T] Atomic[T]` method lowers to
-    // (#3483, D65). Sema owns the name classification; MirLower reads it.
     fn atomic_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_get_param_count(sig_idx) < 2:
             return MirIntrinsic.NONE
@@ -4906,8 +4162,6 @@ impl Sema:
         if name == "compare_exchange_weak": return MirIntrinsic.ATOMIC_CAS_WEAK
         MirIntrinsic.NONE
 
-    // Which channel intrinsic `Sender[T].send` / `Receiver[T].recv` lowers to
-    // (#3483, D65). Sema owns the name classification; MirLower reads it.
     fn channel_endpoint_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_get_param_count(sig_idx) < 1:
             return MirIntrinsic.NONE
@@ -4922,9 +4176,6 @@ impl Sema:
             return MirIntrinsic.CHAN_RECV
         MirIntrinsic.NONE
 
-    // Which unary hardware/representation intrinsic a primitive stdlib method
-    // (`str.len`, `{u,i}{8,16,32,64,size}.{swap_bytes,popcount,clz,ctz,bitreverse}`)
-    // lowers to (#3483, D65). Sema owns the name classification; MirLower reads it.
     fn primitive_unary_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Read or sig_get_param_count(sig_idx) != 1:
             return MirIntrinsic.NONE
@@ -4939,7 +4190,6 @@ impl Sema:
         let name = raw_name.slice(dot + 1, raw_name.len())
         if tk == TypeKind.TY_STR:
             return if name == "len": MirIntrinsic.STR_LEN else: MirIntrinsic.NONE
-        // u128 / i128 run their pure-With bodies in std.traits.
         if get_type_d0(recv_ty as TypeId) == 128:
             return MirIntrinsic.NONE
         if name == "swap_bytes": return MirIntrinsic.INT_SWAP_BYTES
@@ -4949,10 +4199,6 @@ impl Sema:
         if name == "bitreverse": return MirIntrinsic.BITREVERSE
         MirIntrinsic.NONE
 
-    // Which MathBuiltins row an `impl f32` / `impl f64` math method lowers to
-    // (#3483, D65). Lowering directly to MirIntrinsic.MATH_FN prevents user
-    // functions or globals named `log`, `exp`, `round`, `tan`, etc. from
-    // shadowing the method body.
     fn primitive_float_math_method_id(fn_node: i32, sig_idx: i32) -> i32:
         if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Read or sig_get_param_count(sig_idx) < 1:
             return -1
@@ -4966,10 +4212,6 @@ impl Sema:
         let mapped = if name == "abs": "fabs" else if name == "mul_add": "fma" else: name
         math_fn_lookup(mapped)
 
-    // Which static collection constructor intrinsic a generic stdlib factory
-    // (`List.with_capacity`, `List.new_in`, `HashMap.new`, `HashSet.new`,
-    // `FixedString.new`) lowers to (#3483, D65). Sema owns the name
-    // classification; MirLower reads it.
     fn static_constructor_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.None:
             return MirIntrinsic.NONE
@@ -4988,10 +4230,6 @@ impl Sema:
             return MirIntrinsic.FIXED_STRING_NEW
         MirIntrinsic.NONE
 
-    // Which Option/Result unwrap/expect intrinsic a specialized stdlib method
-    // (`Option.{unwrap, expect}`, `Result.{unwrap, expect}`) lowers to (#3483).
-    // Used when the method is instantiated as a D223 function value so its body
-    // preserves D61 `:?` error formatting and nullable-pointer Option ABI.
     fn option_result_unwrap_method_intrinsic(fn_node: i32, sig_idx: i32) -> MirIntrinsic:
         if sig_idx < 0 or sig_receiver_mode(sig_idx) != ReceiverMode.Move or sig_get_param_count(sig_idx) == 0:
             return MirIntrinsic.NONE
@@ -5006,14 +4244,12 @@ impl Sema:
         if name == "expect": return MirIntrinsic.OPT_EXPECT
         MirIntrinsic.NONE
 
-    // Determine expected argument type for an Atomic method call.
     fn atomic_method_expected_arg_type(order_type: i32, method_sym: i32, arg_index: i32) -> i32:
         if order_type == 0: return 0
         let method_name = pool_resolve_symbol(method_sym)
         if method_name == "load" and arg_index == 0: return order_type
         if method_name == "store" and arg_index == 1: return order_type
         if (method_name == "compare_exchange" or method_name == "compare_exchange_weak") and (arg_index == 2 or arg_index == 3): return order_type
-        // swap, fetch_add, fetch_sub, etc.: arg 1 is the ordering
         if arg_index == 1 and method_name != "load" and method_name != "store" and method_name != "compare_exchange" and method_name != "compare_exchange_weak":
             return order_type
         0
@@ -5027,17 +4263,13 @@ impl Sema:
     fn atomic_order_stronger_than(left: i32, right: i32) -> bool:
         left >= 0 and right >= 0 and atomic_order_rank(left) > atomic_order_rank(right)
 
-    // Validate ordering constraints for Atomic methods.
-    // Checks disc enum variant value at sema time.
     mut fn validate_atomic_ordering(method_sym: i32, extra_start: i32, arg_count: i32, node: i32):
         let method_name = pool_resolve_symbol(method_sym)
-        // store cannot use Acquire(1) or AcqRel(3)
         if method_name == "store" and arg_count >= 2:
             let order_node = ast.get_extra(extra_start + 1)
             let order_val = try_resolve_disc_enum_value(order_node)
             if order_val == 1 or order_val == 3:
                 emit_error("store cannot use Acquire or AcqRel ordering", order_node)
-        // load cannot use Release(2) or AcqRel(3)
         if method_name == "load" and arg_count >= 1:
             let order_node = ast.get_extra(extra_start)
             let order_val = try_resolve_disc_enum_value(order_node)
@@ -5053,8 +4285,6 @@ impl Sema:
             if atomic_order_stronger_than(failure_val, success_val):
                 emit_error("compare_exchange failure ordering cannot be stronger than success ordering", failure_node)
 
-    // Try to resolve the discriminant value of a disc enum variant expression.
-    // Returns -1 if the node is not a resolvable variant.
     fn try_resolve_disc_enum_value(node: i32) -> i32:
         if node == 0: return -1
         let kind = ast.kind(node as NodeId)

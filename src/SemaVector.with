@@ -1,13 +1,5 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.TypeId
-// SemaVector — §4.3d SIMD vector types (D78, #1874): the facts Sema owns
-// about `Vector[T, N]` and `Mask[N, W]`.
-//
-// `Vector[T, N]` is TypeKind.TY_VECTOR (d0 = lane type, d1 = N); `Mask[N, W]`
-// is TypeKind.TY_MASK (d0 = W, d1 = N). The one-token aliases (`f32x4`,
-// `m32x4`, …) are registered names for those same types, for the native
-// widths (N × width ∈ 128, 256, 512 bits); a diagnostic prints the alias
-// where one exists, as c_import does (§16.1).
 
 use Sema
 use SemaTypes
@@ -15,12 +7,9 @@ use SemaCheck
 use SemaDiag
 use Ast
 
-// The lane widths an alias exists for, and the native vector widths.
 fn vector_native_total_bits(total: i32) -> bool: total == 128 or total == 256 or total == 512
 
 impl Sema:
-    // Called once while the primitive names are registered: every alias
-    // names its Vector or Mask type.
     mut fn register_vector_aliases():
         let lanes: List[i32] = []
         lanes.push(ty_i8 as i32)
@@ -59,9 +48,6 @@ impl Sema:
 
     fn is_vector_or_mask_type(tid: i32) -> bool: is_vector_type(tid) or is_mask_type(tid)
 
-    // The first vector or mask an aggregate holds by value — a tuple's
-    // element, an array's element, a record's field, at any depth — else 0
-    // (#1995: `==` on the aggregate has no one-bool meaning for it).
     mut fn aggregate_held_vector(tid: i32, depth: i32) -> i32:
         if tid <= 0 or depth > 16:
             return 0
@@ -93,49 +79,36 @@ impl Sema:
                     return held
         0
 
-    // A Vector's lane type; 0 for anything else.
     fn vector_lane_type(tid: i32) -> i32:
         if not is_vector_type(tid): return 0
         get_type_d0(resolve_alias(tid as TypeId))
 
-    // What one lane holds: a Vector's lane type, a Mask's `bool` (§4.3d
-    // Masks: constructed and indexed as bools); 0 for anything else.
     fn vector_element_type(tid: i32) -> i32:
         if is_mask_type(tid): return ty_bool as i32
         vector_lane_type(tid)
 
-    // A Vector's or Mask's lane count; 0 for anything else.
     fn vector_lane_count(tid: i32) -> i32:
         if not is_vector_or_mask_type(tid): return 0
         get_type_d1(resolve_alias(tid as TypeId))
 
-    // A Mask's lane width in bits; 0 for anything else.
     fn mask_lane_bits(tid: i32) -> i32:
         if not is_mask_type(tid): return 0
         get_type_d0(resolve_alias(tid as TypeId))
 
-    // The width in bits of a lane type (8..64).
     fn vector_lane_bits(lane: i32) -> i32: get_type_d0(resolve_alias(lane as TypeId))
 
     fn vector_lane_is_float(tid: i32) -> bool:
         let lane = vector_lane_type(tid)
         lane != 0 and get_type_kind(resolve_alias(lane as TypeId)) == TypeKind.TY_FLOAT
 
-    // §4.3d: what a lane-wise comparison of `tid` yields,
-    // Mask[N, width(T)].
     mut fn vector_compare_mask_type(tid: i32) -> i32:
         mask_type(vector_lane_bits(vector_lane_type(tid)), vector_lane_count(tid))
 
-    // §4.3d: `.bits()` — the unsigned integer vector of the same lane width.
     mut fn vector_bits_type(tid: i32) -> i32:
         let bits = vector_lane_bits(vector_lane_type(tid))
-        // SEED-BOUND (D144): the pinned seed binds a join of plain-bits
-        // fields as a view; the annotation goes at the next seed.
         let lane: TypeId = if bits == 8: ty_u8 else if bits == 16: ty_u16 else if bits == 32: ty_u32 else if bits == 64: ty_u64 else: ty_u128
         vector_type(lane as i32, vector_lane_count(tid))
 
-    // §4.3d: T is a primitive integer (§4.1: i8…i128, u8…u128) or floating
-    // type.
     fn vector_lane_type_is_valid(lane: i32) -> bool:
         if lane <= 0: return false
         let resolved = resolve_alias(lane as TypeId)
@@ -145,16 +118,12 @@ impl Sema:
         if kind == TypeKind.TY_INT: return bits == 8 or bits == 16 or bits == 32 or bits == 64 or bits == 128
         false
 
-    // §4.3d: the compile-time integer a generic lane count `N` is bound to
-    // (`fn dot[N](a: Vector[f32, N])`), as a generic substitution.
     mut fn const_int_type(value: i32) -> i32: ensure_exact_type(TypeKind.TY_CONST_INT, value, 0, 0) as i32
 
     fn const_int_value(tid: i32) -> i32:
         if tid <= 0 or get_type_kind(resolve_alias(tid as TypeId)) != TypeKind.TY_CONST_INT: return -1
         get_type_d0(resolve_alias(tid as TypeId))
 
-    // The value of a lane-count node: an integer literal, or a generic
-    // parameter bound to one (`subst` resolves a bare name; -1 if neither).
     fn vector_count_node_value(node: i32, subst: i32) -> i64:
         let value = int_literal_i64_value(node)
         if value.ok != 0: return value.value
@@ -164,13 +133,11 @@ impl Sema:
             if bound >= 0: return bound
         -1
 
-    // The generic substitution a bare lane-count name has in scope, or 0.
     fn vector_count_subst(node: i32) -> i32:
         let kind = ast.kind(node as NodeId)
         if kind != NodeKind.NK_TYPE_NAMED and kind != NodeKind.NK_IDENT: return 0
         lookup_generic_subst(ast.get_data0(node as NodeId))
 
-    // The name a diagnostic prints: the alias where one exists.
     fn vector_type_name(tid: i32) -> str:
         let resolved = resolve_alias(tid as TypeId)
         let n = get_type_d1(resolved)
@@ -189,8 +156,6 @@ impl Sema:
 
     fn is_mask_symbol(sym: i32) -> bool: lookup_named_type_visible(sym) == 0 and pool_resolve_symbol(sym) == "Mask"
 
-    // The lane count argument of `Vector[T, N]` / `Mask[N, W]`: a
-    // compile-time integer constant ≥ 1, or -1 after a diagnostic.
     mut fn vector_count_arg(node: i32, what: &str) -> i32:
         vector_count_arg_with(node, what, vector_count_subst(node))
 
@@ -207,11 +172,7 @@ impl Sema:
             return -1
         value as i32
 
-    // `Vector[T, N]` from its count node and lane; `lane` is the resolved T.
     mut fn vector_type_from_args(count_node: i32, lane: i32, lane_node: i32, count_subst: i32) -> i32:
-        // D119 Amendment 1 retired `Vector[N, T]`: an integer literal in the
-        // lane position is that spelling (a lane type is never a literal),
-        // so say what to write instead of calling the type a bad lane count.
         if int_literal_i64_value(lane_node).ok != 0:
             emit_error("`Vector[T, N]` writes the element first and its count second, like `[T; N]` (§4.3d, D119 Amendment 1): the first argument is the lane type", lane_node)
             return 0
@@ -222,7 +183,6 @@ impl Sema:
             return 0
         vector_type(lane, n)
 
-    // `Mask[N, W]` from its two argument nodes.
     mut fn mask_type_from_args(count_node: i32, width_node: i32) -> i32:
         let n = vector_count_arg(count_node, "Mask")
         if n < 0: return 0
@@ -232,10 +192,6 @@ impl Sema:
             return 0
         mask_type(w.value as i32, n)
 
-    // A resolved `Vector[...]`/`Mask[...]` type expression with argument
-    // nodes `a0` and `a1` in source order. D119 Amendment 1: Vector writes
-    // its element first (`Vector[T, N]`, like `[T; N]`); Mask keeps its
-    // count first (`Mask[N, W]`).
     mut fn resolve_vector_generic(base_sym: i32, arg_count: i32, a0: i32, a1: i32, node: i32) -> i32:
         let name = pool_resolve_symbol(base_sym)
         if arg_count != 2:
@@ -245,8 +201,6 @@ impl Sema:
         let lane = resolve_type_level_arg_expr(a0)
         vector_type_from_args(a1, lane, a0, vector_count_subst(a1))
 
-    // The frozen twin: every Vector/Mask type a MIR-era consumer names was
-    // registered while checking.
     fn resolve_vector_generic_frozen(base_sym: i32, a0: i32, a1: i32) -> i32:
         if pool_resolve_symbol(base_sym) == "Mask":
             let n = vector_count_node_value(a0, vector_count_subst(a0))
@@ -259,11 +213,6 @@ impl Sema:
         let lane = resolve_type_level_arg_expr_frozen(a0)
         find_exact_type(TypeKind.TY_VECTOR, lane, n as i32, 0) as i32
 
-    // ── Expressions ─────────────────────────────────────────────────
-
-    // The Vector or Mask type an expression names when it is used as a
-    // constructor (`f32x4`, `Vector[f32, 4]`), or 0. A binding of the same
-    // name is a value, not the type.
     mut fn vector_type_named_by(node: i32) -> i32:
         if node <= 0: return 0
         let kind = ast.kind(node as NodeId)
@@ -285,8 +234,6 @@ impl Sema:
             return resolve_generic_type(node)
         0
 
-    // A call Sema lowers as a vector or mask construction, `splat` or
-    // `from_bits`. -1 when `callee` is none of them.
     mut fn check_vector_call(node: i32, callee: i32, extra_start: i32, arg_count: i32) -> i32:
         let ck = ast.kind(callee as NodeId)
         if ck == NodeKind.NK_IDENT or ck == NodeKind.NK_INDEX or ck == NodeKind.NK_TYPE_GENERIC:
@@ -335,8 +282,6 @@ impl Sema:
         typed_expr_types.insert(node, result)
         result
 
-    // A vector-or-mask value reached through Copy views (`arr[i]` is
-    // `&f32x4`) is the value the view observes; `node` materializes it.
     mut fn vector_value_type(node: i32, ty: i32) -> i32:
         if is_vector_or_mask_type(ty): return ty
         let pointee = shared_copy_pointee(ty)
@@ -358,19 +303,12 @@ impl Sema:
             check_expr_with_owned_demand(ast.get_extra(extra_start + ai), lane as TypeId)
         record_vector_op(node, VectorOp.CONSTRUCT, vec_ty)
 
-    // `m.select(a, b)` (D80): `a`'s lane where `m` is true, `b`'s where it
-    // is false; `a` and `b` share one vector type and `m` is the mask its
-    // comparison yields.
     mut fn check_vector_select(node: i32, m_ty: i32, extra_start: i32, arg_count: i32) -> i32:
         if arg_count != 2:
             emit_error("select takes two operands: `m.select(a, b)` (§4.3d)", node)
             return 0
         let a_node = ast.get_extra(extra_start)
         let b_node = ast.get_extra(extra_start + 1)
-        // D80 amendment (v7.16): a scalar `a` or `b` broadcasts as an
-        // operator's scalar operand does — the vector type comes from the
-        // other operand or from the context; two scalars with no vector
-        // context have no one meaning and are refused.
         var vec_ty = if has_expected_type != 0 and is_vector_type(expected_expr_type as i32): expected_expr_type as i32 else: 0
         var a_ty: i32 = 0
         var b_ty: i32 = 0
@@ -402,8 +340,6 @@ impl Sema:
             return 0
         record_vector_op(node, VectorOp.SELECT, vec_ty)
 
-    // One operand of `m.select(a, b)` against the vector type: the vector
-    // itself, or a scalar that broadcasts (a literal already splatted).
     mut fn select_operand_ok(node: i32, ty: i32, vec_ty: i32) -> bool:
         if is_vector_type(ty):
             if types_identical(ty, vec_ty): return true
@@ -413,8 +349,6 @@ impl Sema:
         vector_splats.insert(node, vec_ty)
         true
 
-    // A method on a vector or mask value: `.all()`, `.any()`, the
-    // reductions, `.bits()`. -1 when `field` is none of them.
     mut fn check_vector_method(node: i32, recv_node: i32, recv_ty0: i32, field: i32, arg_count: i32) -> i32:
         let recv_ty = vector_value_type(recv_node, recv_ty0)
         if not is_vector_or_mask_type(recv_ty): return -1
@@ -454,8 +388,6 @@ impl Sema:
         typed_expr_types.insert(node, result)
         result
 
-    // `v.x`, `v.xy`, `v.wzyx`: clang's ext_vector_type components and
-    // swizzles, for N ≤ 4. -1 when `field` is no component spelling.
     mut fn check_vector_swizzle(node: i32, recv_node: i32, recv_ty0: i32, field: i32) -> i32:
         let recv_ty = vector_value_type(recv_node, recv_ty0)
         let name = pool_resolve_symbol(field)
@@ -492,13 +424,10 @@ impl Sema:
         let out = if name.len() == 1: lane_ty else: vector_type(lane_ty, name.len())
         record_vector_op(node, VectorOp.SWIZZLE, out)
 
-    // How many lanes the swizzle at `node` names (0 when none).
     fn vector_swizzle_width(node: i32) -> isize:
         if not vector_swizzles.contains(node): return 0
         vector_swizzles.get(node).unwrap().len()
 
-    // `v[i]`: lane i, a value of the lane type. A constant index is checked
-    // here (§4.3a's array rule); a runtime one panics out of range.
     mut fn check_vector_index(node: i32, vec_ty: i32, index: i32) -> i32:
         check_runtime_index_operand(index)
         let n = vector_lane_count(vec_ty)
@@ -507,15 +436,11 @@ impl Sema:
             emit_error(f"lane index {k.value} is out of range for {type_name(vec_ty)} ({n} lanes, §4.3d)", index)
             return 0
         let lane = vector_element_type(vec_ty)
-        // `m[i]` reads a mask lane as a bool (D80); its storage is W bits, so
-        // it is a value, not a place.
         if is_mask_type(vec_ty):
             return record_vector_op(node, VectorOp.MASK_LANE, lane)
         typed_expr_types.insert(node, lane)
         lane
 
-    // A lane-wise binary operator (§4.3d). -1 when neither operand is a
-    // vector or a mask.
     mut fn check_vector_binary(node: i32, op: i32, lhs_node: i32, rhs_node: i32, lhs0: i32, rhs0: i32) -> i32:
         let lhs = vector_value_type(lhs_node, lhs0)
         let rhs = vector_value_type(rhs_node, rhs0)
@@ -526,8 +451,6 @@ impl Sema:
         if not lv and not rv: return -1
         var vec_ty = if lv: lhs else: rhs
         if lv and rv and not types_identical(lhs, rhs):
-            // §4.2 per lane: lanes of one kind and signedness widen
-            // losslessly to the wider (§4.2.4 rule 2, §4.2.6).
             let common = vector_common_type(lhs, rhs)
             if common == 0:
                 if vector_lane_count(lhs) == vector_lane_count(rhs) and not vector_lane_is_float(lhs) and not vector_lane_is_float(rhs):
@@ -553,9 +476,6 @@ impl Sema:
             emit_error(f"operator '{sema_operator_symbol_text(op)}' needs integer lanes; `{type_text}` has float lanes (§4.3d)", node)
             return 0
         if not (lv and rv):
-            // §4.3d: a scalar operand beside a vector broadcasts to every lane.
-            // A scalar shift amount is any integer; a scalar shifted by a
-            // vector (`2 << v`) is a lane value like any other operand.
             let scalar_node = if lv: rhs_node else: lhs_node
             let scalar_ty = if lv: rhs else: lhs
             if not vector_scalar_operand_ok(scalar_node, scalar_ty, vec_ty, is_shift and lv):
@@ -565,9 +485,6 @@ impl Sema:
         typed_expr_types.insert(node, result)
         result
 
-    // `&`, `|`, `^` on masks of one shape, a `bool` operand broadcasting
-    // (D80). `and`/`or` short-circuit, which lanes cannot; nothing else is
-    // defined on a mask.
     mut fn check_mask_binary(node: i32, op: i32, lhs_node: i32, rhs_node: i32, lhs: i32, rhs: i32) -> i32:
         let mask_ty = if is_mask_type(lhs): lhs else: rhs
         let type_text = type_name(mask_ty)
@@ -598,8 +515,6 @@ impl Sema:
         typed_expr_types.insert(node, mask_ty)
         mask_ty
 
-    // The vector two lane-wise operands meet at (§4.2 per lane): the same
-    // lane count and lane kind, one signedness, the wider lane; 0 if none.
     fn vector_common_type(a: i32, b: i32) -> i32:
         if vector_lane_count(a) != vector_lane_count(b): return 0
         let al = resolve_alias(vector_lane_type(a) as TypeId)
@@ -609,9 +524,6 @@ impl Sema:
         if ak == TypeKind.TY_INT and get_type_d1(al) != get_type_d1(bl): return 0
         if get_type_d0(al) >= get_type_d0(bl): a else: b
 
-    // A scalar operand of a lane-wise operator: a number of the lane's kind
-    // that the lane holds without loss (§4.2.6); a shift amount is any
-    // integer.
     mut fn vector_scalar_operand_ok(node: i32, scalar_ty0: i32, vec_ty: i32, shift_amount: bool) -> bool:
         let pointee = shared_copy_pointee(scalar_ty0)
         let scalar_ty = if pointee != 0 and is_numeric_type(pointee): pointee else: scalar_ty0
@@ -627,12 +539,9 @@ impl Sema:
             return true
         not reject_implicit_numeric_narrowing(node, vector_lane_type(vec_ty), scalar_ty)
 
-    // `-v` / `~v`: lane-wise (§4.2 per lane). -1 when the operand is no
-    // vector.
     mut fn check_vector_unary(node: i32, op: i32, operand_node: i32, operand0: i32) -> i32:
         let operand = vector_value_type(operand_node, operand0)
         if is_mask_type(operand):
-            // `not m` negates each lane (D80); nothing else is unary on a mask.
             if op == UnaryOp.UOP_BIT_NOT:
                 emit_error("`~m` is refused: `not m` is the one spelling that negates a mask's lanes (§4.3d)", node)
                 return 0
@@ -657,10 +566,6 @@ impl Sema:
         typed_expr_types.insert(node, operand)
         operand
 
-    // §4.3d: a literal in a vector context broadcasts to every lane. The
-    // literal takes the lane type; the node's value is the vector.
-    // §4.3d (v7.16): a `bool` literal in a mask context broadcasts
-    // (`let m: m32x4 = true`); the mask type, or 0.
     fn mask_literal_context(node: i32) -> i32:
         if has_expected_type == 0 or expected_expr_type == 0: return 0
         let expected = expected_expr_type as i32
@@ -673,9 +578,6 @@ impl Sema:
         if not is_vector_type(expected): return 0
         vector_lane_type(expected)
 
-    // An owned demand for a vector (§4.2.6 per lane): an identical vector
-    // passes; a lossless lane widening converts (recorded for MirLower); a
-    // narrowing is refused. True when refused.
     mut fn reject_vector_narrowing(node: i32, expected: i32, actual0: i32) -> bool:
         let actual = vector_value_type(node, actual0)
         if not is_vector_type(expected) or not is_vector_type(actual): return false
@@ -700,14 +602,10 @@ impl Sema:
         vector_conversions.insert(node, expected)
         false
 
-    // `v as i32x4`: a lane-wise conversion between vectors of one lane
-    // count (§4.3d); the bytes are reinterpreted only by `.bits()`. -1 when
-    // neither side is a vector or a mask.
     mut fn check_vector_cast(node: i32, src: i32, target: i32) -> i32:
         if not is_vector_or_mask_type(src) and not is_vector_or_mask_type(target): return -1
         if is_vector_type(src) and is_vector_type(target) and vector_lane_count(src) == vector_lane_count(target):
             return target
-        // `m as m8x4` converts a mask's width (D80).
         if is_mask_type(src) and is_mask_type(target) and vector_lane_count(src) == vector_lane_count(target):
             return target
         if is_mask_type(src) != is_mask_type(target) and is_vector_or_mask_type(src) and is_vector_or_mask_type(target):
@@ -716,7 +614,6 @@ impl Sema:
         emit_error(f"`as` converts a vector lane-wise to a vector of the same lane count, not `{type_name(src)}` to `{type_name(target)}`; `.bits()` reinterprets the bytes (§4.3d)", node)
         0
 
-    // The broadcast a scalar never gets implicitly: `let v: f32x4 = s`.
     fn vector_scalar_binding_help(expected: i32, actual: i32) -> str:
         if not is_vector_type(expected) or not is_numeric_type(actual): return ""
         let type_text = type_name(expected)

@@ -1,9 +1,3 @@
-// compiler/JupyterGateF.with — Executable conformance suite for 017-jupyter.md
-// Track 5 (#4001): GATE-F-1 (Python-free CLI install/check/status & exit codes),
-// GATE-F-3 (hermetic soak: repeated submissions, redefinitions, compile errors,
-// runtime panics, bounded JIT pins & recording retention), and GATE-F-4 (clean
-// shutdown releasing handles/debug mirrors & honest native-library report).
-
 use compiler.JupyterCli.*
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
@@ -20,8 +14,6 @@ use rt.compat_runtime
 use rt.rt_core
 use rt.platform
 
-// Count the process resources themselves, including handles outside the JIT.
-// Directory enumeration includes the directory FD in both samples.
 fn jup_soak_descriptors() -> i64:
     if target_spec_os() == "Windows":
         let addr = wl_search_symbol("GetProcessHandleCount")
@@ -40,8 +32,6 @@ fn jup_soak_descriptors() -> i64:
 
 const JUP_SOAK_ROUNDS: i64 = 2000
 
-// The hang guard applies between successful, measured windows. Neither
-// compiler output nor a failed round advances the deadline.
 fn jupyter_watch_gate_f(guard_ms: i32) -> i32:
     let dir = runtime_temp_dir() ++ f"/with_watch_f_{runtime_getpid()}_{with_clock_nanos()}"
     if with_fs_mkdir(dir) != 0:
@@ -81,8 +71,6 @@ fn jupyter_watch_gate_f(guard_ms: i32) -> i32:
         with_usleep(100000)
     1
 
-// Reserve Control, so Shell, IOPub and stdin bind before startup fails.
-// A failed constructor must not open another session for its error result.
 fn jup_gate_partial_bind(exe: &str) -> bool:
     let limits = jzmtp_default_limits()
     var (occupied, error) = JZmtpRouter.bind(0, limits)
@@ -134,8 +122,6 @@ fn jupyter_gate_f_cli_main() -> bool:
     let sibling_json = sibling_dir ++ "/kernel.json"
     let _wsib = runtime_write_file(sibling_json, "{\"display_name\":\"Other\",\"language\":\"other\"}\n")
 
-    // ── 1. GATE-F-1: CLI exit codes & Python-free install / --check / status ─
-    // Usage errors MUST exit 2 (OPS-001)
     if jup_cli_cmd_install(["--prefix", prefix_dir, "--sys-prefix"]) != 2:
         with_eprint("FAIL GATE-F-1: --prefix + --sys-prefix did not exit 2")
         return false
@@ -155,7 +141,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint("FAIL GATE-F-1: missing -f did not exit 2")
         return false
 
-    // Install into --prefix, verify kernel.json + logo-svg.svg, preserve sibling kernelspec!
     if jup_cli_cmd_install(["--prefix", prefix_dir]) != 0:
         with_eprint("FAIL GATE-F-1: `with kernel install --prefix` failed")
         return false
@@ -167,12 +152,10 @@ fn jupyter_gate_f_cli_main() -> bool:
     if not kjson_text.contains("\"language\": \"with\"") or not kjson_text.contains("\"interrupt_mode\": \"message\"") or not kjson_text.contains("\"{connection_file}\""):
         with_eprint("FAIL GATE-F-1: installed kernel.json missing required fields: " ++ kjson_text)
         return false
-    // Unrelated sibling kernelspec MUST be preserved untouched (OPS-002)
     if runtime_read_file(sibling_json) != "{\"display_name\":\"Other\",\"language\":\"other\"}\n":
         with_eprint("FAIL GATE-F-1: unrelated sibling kernelspec was modified")
         return false
 
-    // --check verifies the installed kernelspec without modifying files
     if jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0:
         with_eprint("FAIL GATE-F-1: `with kernel install --check --prefix` failed")
         return false
@@ -191,9 +174,6 @@ fn jupyter_gate_f_cli_main() -> bool:
     if runtime_write_file(spec, limited) != 0 or jup_cli_cmd_install(["--check", "--prefix", prefix_dir]) != 0 or runtime_read_file(spec) != limited: return false
     if runtime_write_file(spec, kjson_text) != 0: return false
 
-    // `with kernel status` runs live authenticated localhost handshake probe and exits 0
-    // A handshake can succeed even when the first actual cell cannot
-    // materialize. Put a regular file in the work directory's path.
     let temp_name = if runtime_sysinfo_os() == "Windows": "TMP" else: "TMPDIR"
     let previous_temp = runtime_getenv(temp_name) ++ ""
     if runtime_setenv(temp_name, sibling_json) != 0: return false
@@ -212,7 +192,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint(f"FAIL GATE-F-1: expected a separate failed kernel (exit {probe_exit}): " ++ report ++ failure)
         return false
 
-    // Recovery requires a fresh handshake, compilation and unwind.
     if not jup_gate_partial_bind(self_exe):
         with_eprint("FAIL GATE-F-1: partial listener startup leaked resources or prevented recovery")
         return false
@@ -221,7 +200,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         return false
     print("PASS GATE-F-1: Python-free `with kernel install`, `--check`, `status`, and exit-code 2 usage checks verified")
 
-    // ── 2. GATE-F-3: Hermetic soak test (submissions, redefinitions, errors, panics, bounded retention)
     let (eng0, eerr) = session_engine_create(self_exe, "", 1)
     if eerr.len() > 0:
         with_eprint("FAIL GATE-F-3: session_engine_create failed: " ++ eerr)
@@ -229,7 +207,6 @@ fn jupyter_gate_f_cli_main() -> bool:
     var eng = eng0
     var dbg = jupyter_dbg_new(eng.session_id, 16)
 
-    // Seed base local, function, and async task helper
     let (eng_s, res_s) = session_engine_submit(eng, "var soak_n: i64 = 0\nfn soak_step(v: i64) -> i64:\n    v + 1\nasync fn soak_async(v: i64) -> i64:\n    v + 1", true)
     eng = eng_s
     if not res_s.ok:
@@ -237,8 +214,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint("FAIL GATE-F-3: soak seed failed: " ++ res_s.error_message)
         return false
 
-    // 10,001 submissions including the seed. Each round exercises all five
-    // paths so a task leak cannot hide behind occasional async execution.
     let soak_rounds = JUP_SOAK_ROUNDS
     let start_handles = jup_soak_descriptors()
     let start_rss = with_self_maxrss()
@@ -256,7 +231,6 @@ fn jupyter_gate_f_cli_main() -> bool:
     var peak_files: isize = 0
     var async_runs: i64 = 0
     while round <= soak_rounds:
-        // 1. Same-ABI function redefinition (superseded unpinned unit must be reclaimed)
         let (e1, r1) = session_engine_submit(eng, f"fn soak_step(v: i64) -> i64:\n    v + {round}", true)
         let compile_ms = (e1.orc.attempt.compile_ns + e1.orc.attempt.materialize_ns) / 1000000
         if compile_ms > peak_compile_ms: peak_compile_ms = compile_ms
@@ -270,7 +244,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         let mp = jupyter_dbg_register_submission(dbg, r1.submission_id, r1.exec_count, 0, eng.revision, f"redef {round}")
         jupyter_dbg_record_event(dbg, r1.submission_id, 0, eng.revision, mp, 1, f"redef {round}", 0, "", jupyter_dbg_snapshot_slots(eng))
 
-        // 2. Compile error (must publish nothing and leave soak_n untouched)
         let before_error = eng.revision
         let (e2, r2) = session_engine_submit(eng, "var bad_syntax = (", false)
         eng = e2
@@ -280,7 +253,6 @@ fn jupyter_gate_f_cli_main() -> bool:
             let _d = session_engine_dispose(eng)
             return false
 
-        // 3. Runtime panic (must unwind cleanly without poisoning session)
         let (e3, r3) = session_engine_submit(eng, "panic(\"soak recoverable\")", false)
         eng = e3
         total_subs = total_subs + 1
@@ -289,7 +261,6 @@ fn jupyter_gate_f_cli_main() -> bool:
             with_eprint(f"FAIL GATE-F-3: soak round {round} panic did not unwind cleanly")
             return false
 
-        // 4. Normal state mutation after compile error + panic
         let (e4, r4) = session_engine_submit(eng, "soak_n = soak_step(soak_n)", true)
         eng = e4
         total_subs = total_subs + 1
@@ -299,7 +270,6 @@ fn jupyter_gate_f_cli_main() -> bool:
             return false
         jupyter_dbg_record_event(dbg, r4.submission_id, 0, eng.revision, mp, 1, "soak_n = soak_step(soak_n)", 0, "", jupyter_dbg_snapshot_slots(eng))
 
-        // 5. The task result also observes the mutation and redefinition.
         let (e5, r5) = session_engine_submit(eng, "soak_async(soak_n).await", true)
         eng = e5
         total_subs += 1
@@ -309,9 +279,6 @@ fn jupyter_gate_f_cli_main() -> bool:
             let _d = session_engine_dispose(eng)
             with_eprint(f"FAIL GATE-F-3: soak round {round} async task failed (ok={r5.ok}, res={r5.exec_result}, want={exp_a}, err={r5.error_message})")
             return false
-        // The seed still owns soak_async, and the newest redefinition owns
-        // soak_step. The other submissions publish no escaping code or data.
-        // Check each quiescent point, including before the first long window.
         let after = session_engine_metrics(eng)
         if round == 1: first_live_bytes = after.live_bytes
         if after.live_units != 2 or after.retired_units != 0 or after.pinned_units != 0 or after.live_bytes <= 0 or after.live_bytes > first_live_bytes + 65536:
@@ -327,9 +294,6 @@ fn jupyter_gate_f_cli_main() -> bool:
                 Err(_) => -1
             let files = root_files + products
             if files > peak_files: peak_files = files
-            // One seed helper and its original unit plus the current
-            // redefinition. Neither failed cells nor old definitions
-            // should consume growing catalog or temporary storage.
             if root_files < 0 or products <= 0 or files > 32 or eng.functions.len() > 3 or eng.slots.len() != 1 or
                 eng.submissions.len() > eng.submission_limit or eng.submission_bytes > eng.submission_bytes_limit or
                 eng.submissions.len() == 0 or eng.submissions[eng.submissions.len() - 1].submission_id != total_subs:
@@ -342,8 +306,6 @@ fn jupyter_gate_f_cli_main() -> bool:
             if handles > peak_handles: peak_handles = handles
             if rss > peak_rss: peak_rss = rss
             if round == 50: first_window_ms = window_compile_ms
-            // Compare equal windows of the same redefinition workload. Allow
-            // 50 ms jitter per compile and a fourfold change under load.
             let slow = window_compile_ms > first_window_ms * 4 + 2500 or peak_compile_ms > 30000
             let leaked = handles < 0 or start_handles < 0 or handles > start_handles + 16 or rss <= 0 or start_rss <= 0 or rss > start_rss + 1073741824
             let retained = sample.live_bytes + sample.retired_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT or sample.pinned_units > 16 or sample.reclaimed_units < round
@@ -386,7 +348,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint(f"FAIL GATE-F-3: live JIT bytes exceeded ceiling: {metrics.live_bytes}")
         return false
 
-    // ── 3. GATE-F-4: Clean shutdown releases mirrors, handles, and JIT units ─
     let dbg_mirror = with_str_clone_ref(dbg.mirror_dir)
     jupyter_dbg_close(dbg)
     let work_dir = with_str_clone_ref(eng.work_dir)
@@ -398,8 +359,6 @@ fn jupyter_gate_f_cli_main() -> bool:
         with_eprint("FAIL GATE-F-4: shutdown left debug mirror or session work_dir behind")
         return false
 
-    // Also check closing one in-process engine leaves its sibling intact.
-    // The process isolation contract is exercised by __jupyter-gate-c6.
     let cfg1 = JupyterConnectionConfig {
         ip: "127.0.0.1", transport: "tcp", signature_scheme: "hmac-sha256",
         key: "iso-key-111111111111111111111111", empty_key_warning: false,
@@ -428,7 +387,6 @@ fn jupyter_gate_f_cli_main() -> bool:
     let (b1, second) = session_engine_submit(k2.engine, "let saved = [4, 5, 6]", true)
     k2.engine = b1
     let stored = session_engine_metrics(k2.engine)
-    // Destroy kernel 1 and verify kernel 2 remains unaffected and evaluates iso_v + 1 == 23
     let _d1 = jupyter_kernel_close(k1)
     let alone = session_engine_metrics(k2.engine)
     let (b2, added) = session_engine_submit(k2.engine, "let more = [7, 8, 9]\nsaved[0] + more[0]", true)
@@ -451,8 +409,6 @@ fn jupyter_gate_f_cli_main() -> bool:
     print(f"PASS GATE-F-3, GATE-F-4: hermetic soak (submissions={total_subs}, async_runs={async_runs}, soak_n={soak_expected}, wall_ms={soak_ms}, retained_events={dbg.events.len()}/16, live_units={metrics.live_units}, pinned={metrics.pinned_units}) and clean shutdown verified")
     true
 
-// GATE-C-6 drives the production CLI. A Windows child token is a wait slot,
-// so obtain the actual process ID and session ID from the running kernel.
 type JupGateProcess {
     child: i32,
     key: str,
@@ -530,7 +486,6 @@ impl JupGateProcess:
             let (sub, se) = jzmtp_connect_sub(ports[2], "", lim, 3000)
             if se.len() > 0: return false
             events = sub
-            // A round trip on control lets the kernel accept the subscription.
             if not request_control("kernel_info"): return false
             let (ok, output) = execute("use std.process\nprint(process.pid())", "ok")
             pid_text = output.trim().to_owned()
@@ -624,8 +579,6 @@ impl JupGateProcess:
         false
 
     mut fn late_output(marker: &str) -> bool:
-        // Release the writer only after collect observed the originating
-        // request's idle. There is no next request to borrow a parent from.
         let src = "use std.thread\nuse std.time\nfn after_idle() -> i32:\n    for i in 0..20:\n        if fs.file_exists(" ++ jup_json_quote(marker) ++ "):\n            print(\"late output\")\n            return 42\n        time.sleep_secs(1)\n    0\nlet writer = thread.spawn_os(after_idle)"
         if not expect_output(src, "") or runtime_write_file(marker, "release") != 0: return false
         let (ok, frames, _) = events.recv_multipart(5000)
@@ -635,9 +588,6 @@ impl JupGateProcess:
         if msg.parent_header.entries.len() != 0 or jup_obj_get_str(msg.content, "name").1 != "stdout": return false
         if jup_obj_get_str(msg.content, "text").1 != "late output\n": return false
         if not expect_output("print(thread.join(writer))", "42"): return false
-        // OUT-03: release a background native writer from cell A specifically
-        // WHILE cell B is executing and producing output; cell B must never claim it,
-        // and the uncertain write must arrive unparented.
         let m2 = marker ++ "-during-b"
         let done2 = marker ++ "-during-b-done"
         let src2 = "fn during_b() -> i32:\n    for i in 0..20:\n        if fs.file_exists(" ++ jup_json_quote(m2) ++ "):\n            let _p = unsafe { printf(\"uncertain-bg\\n\") }\n            let _f = unsafe { fflush(null) }\n            let _ = fs.write_file(" ++ jup_json_quote(done2) ++ ", \"1\")\n            return 7\n        time.sleep_secs(1)\n    0\nlet bg_writer = thread.spawn_os(during_b)"
@@ -681,8 +631,6 @@ impl JupGateProcess:
             with_usleep(20000)
         false
 
-// The frontend document survives, including a cell with an observable
-// effect. Replacing a kernel must never cause that cell to run by itself.
 type JupIsolation {
     a: JupGateProcess,
     b: JupGateProcess,
@@ -703,8 +651,6 @@ impl JupIsolation:
         if runtime_write_file(doc, cell) != 0: return "document creation"
         if not a.expect_output(cell, "11") or not b.expect_output("use std.fs\nvar iso_v: i64 = 22\nprint(iso_v)", "22"): return "conflicting bindings"
         if runtime_read_file(effect) != "tick": return "initial effect"
-        // GATE-C-5. A native stdio buffer can outlive an ordinary
-        // With print. Require the exact signed stream on this request.
         let native = "use c_import(\"stdio.h\")\nlet written = unsafe { printf(\"C stream %d\\n\", iso_v as i32) }\nassert(written == 12)"
         if not a.send_code(native): return "native printf send"
         let (delivered, stream) = a.collect(a.seq, "ok", "", true)
@@ -719,8 +665,6 @@ impl JupIsolation:
         let (interrupted, detail) = a.collect(loop_request, "error", "Interrupted")
         if not interrupted: return "interrupt outcome: " ++ detail
         if not a.expect_output("print(iso_v)", "11"): return "post-interrupt state"
-        // Mark a private request without printing its marker. Use a real
-        // fatal shutdown and check both files before starting a replacement.
         let marker = f"private-request-{with_clock_nanos()}"
         if not a.expect_output("print(iso_v)\n// " ++ marker, "11"): return "private request before crash"
         if not a.send_code("fn fatal():\n    defer: panic(\"cleanup failure\")\n    panic(\"original failure\")\nfatal()"): return "crash request"
@@ -769,8 +713,6 @@ impl JupIsolation:
         if not b.wait_for_input("print(io.read_line().unwrap())"): return "repeat input routing"
         let stale_prompt = b.last_prompt ++ ""
         let answer = jup_next_header("frontend", b.seq, "input_reply")
-        // ASY-09: a stale input_reply referencing an earlier prompt must be rejected
-        // even when sent by the active frontend identity.
         let stale_hdr = jup_next_header("frontend", b.seq + 900, "input_reply")
         let stale_parent = "{\"msg_id\":\"stale-prompt-id\",\"session\":\"s\",\"username\":\"u\",\"date\":\"2026-12-16T00:00:00Z\",\"msg_type\":\"input_request\",\"version\":\"5.5\"}"
         if b.input.send_multipart(jupyter_encode_wire([], stale_hdr, stale_parent, "{}", "{\"value\":\"stale\"}", [], b.key)).len() != 0: return "send stale input reply"
@@ -794,8 +736,6 @@ impl JupIsolation:
         if not b.request_control("shutdown") or b.stop(10000) != 0: return "clean peer shutdown"
         ""
 
-// Run in a separate process. Once the invariant fails neither the guest
-// destructor nor the native teardown sequence may run in this process.
 fn jup_gate_poison_probe() -> i32:
     let limits = jzmtp_default_limits()
     let config = JupyterConnectionConfig {
@@ -847,8 +787,6 @@ fn jupyter_gate_c6_cli_main() -> bool:
     if problem.len() > 0:
         with_eprint("FAIL GATE-C-6: " ++ problem ++ " (child logs in " ++ dir ++ ")")
         return false
-    // Prove a crashed or departed peer (JPY_PARENT_PID) cannot strand a kernel,
-    // even while the kernel is blocked waiting for stdin input.
     var holder = jup_gate_process()
     var watched = jup_gate_process()
     var parent_problem = ""

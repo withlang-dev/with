@@ -4,8 +4,6 @@ fn link_diagnostic_name_byte(ch: i32):
     (ch >= 48 and ch <= 57) or (ch >= 65 and ch <= 90) or
         (ch >= 97 and ch <= 122) or ch == 95 or ch == 45 or ch == 46 or ch == 43
 
-// Read the linker's verdict instead of duplicating its search algorithm.
-// This preserves -L, sysroots, linker scripts, and static/shared selection.
 fn link_missing_libraries(diagnostics: &str):
     let missing: List[str] = []
     for line in diagnostics.split("\n"):

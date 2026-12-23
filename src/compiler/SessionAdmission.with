@@ -1,12 +1,3 @@
-// compiler/SessionAdmission.with — D285 §6.2–§6.4 and §18.5c four-tier
-// bundle session admission and canonical capability manifest parser/verifier.
-//
-// Tiers:
-//   A (1) · compatible cleanup proof + matching EH convention
-//   B (2) · proven nounwind across reachable closure
-//   C (3) · strictly contracted native engine under mechanical containment
-//   D (4) · reject entire candidate before publication, naming artifact/export
-
 use rt.rt_core
 use std.crypto.sha256
 
@@ -17,10 +8,10 @@ let SESSION_TIER_D: i32 = 4
 
 type SessionProofEntry {
     entry_hex: str,
-    capability: str,   // "cleanup" | "nounwind" | "unproved"
-    convention: str,   // "itanium-v1" | "seh-v1" | "none"
+    capability: str,
+    convention: str,
     dep_digest: str,
-    proof_digest: str, // lowercase sha256 or "-"
+    proof_digest: str,
 }
 
 type SessionRequireRow {
@@ -134,9 +125,6 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
             line = line.slice(0, line.len() - 1)
         start = end + 1
         if line.len() == 0: continue
-        // build/wo.with appends the store record after the compiler's
-        // manifest. Accept one complete record in producer order, with
-        // no opportunity to substitute metadata or add a proof row.
         if seen_sha or trailer > 0 or line.starts_with("name "):
             let fields = ["name ", "key ", "corpus-sha ", "carried-sha ", "object-sha "]
             if trailer >= fields.len() or not line.starts_with(fields[trailer]):
@@ -250,7 +238,6 @@ fn session_parse_proof_manifest(manifest_text: &str) -> SessionProofManifest:
         m.error = "incomplete bundle store record"
         return m
     if not m.present:
-        // Legacy artifact with no capability block: valid legacy manifest, zero positive proof.
         m.valid = true
         return m
     if not seen_version:
@@ -318,8 +305,6 @@ fn session_admit_bundle_entry(
         reason: if not manifest.present: "legacy artifact lacks session capability proof and no enforceable Tier C contract" else: "entry unproved and no enforceable Tier C contract",
     }
 
-// D285 (§6.3): cryptographically verify session-proof-sha against the
-// length-prefixed canonical digest over manifest metadata and proof rows.
 fn session_verify_proof_sha(manifest: &SessionProofManifest, target: &str, abi_sha: &str, obj_name: &str, interface_sha: &str, fingerprint: &str) -> bool:
     if not manifest.valid or not manifest.present: return false
     var hash_in = session_len_prefix(f"{manifest.version}") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
@@ -352,8 +337,6 @@ fn session_check_entry_bindings(m: &SessionProofManifest, manifest_text: &str, o
         if entry.proof_digest != expected: return "object digest mismatch for " ++ entry.entry_hex
     ""
 
-// The caller supplies the identities of the live producer's outputs.
-// Ordinary cells do not publish a separate interface or fingerprint.
 fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str], root: &str, manifest_text: &str, object_sha: &str, interface_sha: &str = "", fingerprint: &str = "") -> str:
     if not m.valid: return m.error ++ ""
     if m.target != target or m.abi_sha != abi or m.object_name != object:
@@ -370,25 +353,20 @@ fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, o
         if not verdict.admitted: return symbol ++ ": " ++ verdict.reason
     ""
 
-// The signed direction distinguishes the two immutable BearSSL record
-// tables. Each is a size, two method pointers and an init pointer.
 fn session_record_table(symbol: &str) -> i32:
     if symbol == "__with_mod_n6644253779614175902__br_sslrec_in_chapol_vtable": return -1
     if symbol == "__with_mod_n6644253779614175902__br_sslrec_out_chapol_vtable": return 1
     0
 
-// D285 contracted synchronous API. Each key binds the complete store
-// manifest including object, interface, ABI, target and import rows.
-// A new artifact or entry needs contract review. No source rebuild.
-fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
+fn session_engine_contract(name: &str, fingerprint: &str, symbol: &str) -> bool:
     if name == "bearssl":
         if not [
-            "e0a317380ac6dd2a90d98781fafcbaaef5438cccf801bb1edadc4744d6f721ca",
-            "95493055b517666499d8b62e6f684a92c2c48cce906a6616946dd3f29c9da90b",
-            "3518ade9ac2753761803b9d351208c344c627b2771111a05e8dcdae6758448c8",
-            "3aedecf06a44f1e86bd6ea8d96576701a22352443218451797b0c987fd89e88e",
-            "f7af16c2eb829f99f3a0adcf13c3cf0b85a9f3a617f593c2dc9b4eaf9f39e8b6",
-        ].contains(digest): return false
+            "6bc11df20216e43439e5de01a4b772ffd60fdad15d3d630ab2304770857e119f",
+            "1824431c812f29734d900cdf983dd553fbeebf455f21a96e9bbfecbd01a6398f",
+            "6a040793d146088bf43febc3f37ce5c70b93c1474357337c0c9961036cd1f750",
+            "cb31db51229412dd762425ef1740d9c02e1c0c087a1c9c7e465657114471bd4b",
+            "83df4f1dc5b4450a246c7c1af5af158d90af4f3e60789d381fee289dc4a1dbdc",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_4270061201019741629__"):
             let entry = symbol.slice(32, symbol.len())
             return [
@@ -476,12 +454,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "c_algorithms":
         if not [
-            "e87c33019cd00a884f3c90e1af29a972cbdbc558ec4cf7d4f202398cda684e50",
-            "8d9c760f379abd40633fbf5a190972e9ba3537c829adcc86d5310700fee02d57",
-            "7745b35e063db86fb11249cb7e30f56bba7c228d6a045ad77f27bae5d1c601cf",
-            "4310348aefb34b7b35a335d06e1c7b51f67e931d989a0300b9177812db7b31dd",
-            "aebba5259141535ede4b7dcb254c1bdb411fd777b68e403245a40dd576e9dac4",
-        ].contains(digest): return false
+            "f9b4c6fbe59f7f92e9b253388b25a7cd4aaddbd648b503097f1dfe5b72356473",
+            "72f79a0b883d3a545384ff83ab199f33c05f17778b5509144ded8a2d2c62752d",
+            "d675fd48fd0074c3a7c62c14bca6e8335efb52427440c76a7e662474ac68331a",
+            "944d991e2464e9b563c8ff4af26ba5514d5974b995879ddd083a2e3a3b88f026",
+            "1ac3d3f51d33df8bcc25812e2ffba6956f5fd6381e8cd172ff15e06968ce9b86",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_3498257834648895929__"):
             let entry = symbol.slice(32, symbol.len())
             return [
@@ -509,12 +487,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "compiler_rt_complex":
         if not [
-            "9f01fb59df1d302ef5627b91f133a3d38230a342585df18e676f610e83617aa6",
-            "2d323980181168fe6fe72208dd277c32e94dea9e6c7a8a0a84699fdda3a44436",
-            "98e3861eb0aa131341d588536c09918fad396f03661f9e3bc47580bb07c825a8",
-            "c3847fe9c3ce1b8d6a4f4016fbeb062cee0985867b8a49937360f51f595565cd",
-            "5d7a45e5fb89a7e7d5d5e15d2addd92af72689eefe6eabaef998413c4258cee0",
-        ].contains(digest): return false
+            "8df54115ed86448d80bdb9ab32e1ef111452aef08a3fb7ab3dcdaceafbf2bfec",
+            "e36a8d4bde65bba43a5373efc2f33d6d67a020dfbdce37001c3814d2030ea030",
+            "0ac30f57a8a99c0c94380f09441d7dea7109541b12dbb15434288b9d3421a0a9",
+            "6b2b1f698db8f42c483831468d28cc82a9d558544b89cf8e5a13dde0169ffd6e",
+            "a48b4e2f93b3d87e71a83a5c2991f1da8ad7896409e218059f5601c51415d3e4",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_5399612118159811967__"):
             let entry = symbol.slice(32, symbol.len())
             return [
@@ -538,12 +516,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "lexbor":
         if not [
-            "b124bc8575f13264b328287a58ef974ba6e1f484e8690fc3c9e9d3085b63238a",
-            "3c72091d1ba0ad0962e897dd7efbd7b28609f7b705815a739ab6681c440d8e48",
-            "93feb754b27179c8395ab43cc219a8ce6ead9d9e6338c82ac3d0a73b82c8aff3",
-            "dc8d846e3409b9634202a3964afaeafe8f3e057bd41e5a53457c8b2f3498ffd0",
-            "6b7cca974c6b1b8b37f76ebeea2505dd820a14c183826c34928bf60f4be40ab2",
-        ].contains(digest): return false
+            "478ee854201517a7c1ac5d5ea96b2dc92b24249df3fc2706cd490b602b4a5359",
+            "decbb24c8119be4df0c3c8597f4ab12ef21ad0afbc32c3e2e485f4b965fa6d8e",
+            "ea236e86aae082065572b95cb52170f07c25bfd2159130133c59f004c0f3b8df",
+            "f9df49b09162e77e031f2917f7b43adfc25620da340e04bc9b3fbe0ff8e459eb",
+            "3365868030c633c32054e1fff85fe3be81d2d98874acef05909e049512f1f182",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_n8668144552517240227__"):
             let entry = symbol.slice(33, symbol.len())
             return [
@@ -577,12 +555,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "libspng":
         if not [
-            "7467a9818207ac9375bc4820c49a9949c640b27918f3bb833dedd48b68b43437",
-            "1a75923e0c227dff247ea4b022bcda04c5ae72f8185b84c1ec91c6b61d0ad335",
-            "7bb79ad341860dfcd066cf235a923a6cd6f65d078a5d5ad86376772febd5360c",
-            "6a9f2900a9a538ffe9bf66eb29a2610f6967569f34ed3d85dac0898ad26e6567",
-            "c1c8dac7f7a91735f596d0a703e8c17d18d18e9045551bd05163b92d072af789",
-        ].contains(digest): return false
+            "34a2870c188a9f77022c58572b9830ea4c349705b68c1cd16a28eaee9a30de5d",
+            "2cf7f33a72cb2fbb8a4f4a921e1c65b0d9c2b99ab9b156f8567523e02c8c1324",
+            "c63930711cb7774351346cda226f2c8a33df0224a2540816330b28ba19b9ec82",
+            "ba8b523a24cbe5c297497f6dac44229a68bd902012c88142081b612dd29c5e10",
+            "b32c4cf5d05a00c40e7e286dccffef320f01d6dea3055ef865174f2e835e6b4f",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_2023106997203772614__"):
             let entry = symbol.slice(32, symbol.len())
             return [
@@ -599,12 +577,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "llhttp":
         if not [
-            "b6a9738423c386772e9595f4f22ebfe3ea447a9b2805558f5d99385f6c674892",
-            "7e78d8af490cae49eb7c507c199c6d32a9c2193edb130161ffae9cd55c20b7c8",
-            "18868615a8faa29905d2dd2eef03585570106ead95a5160ef1302cfe838934e1",
-            "2093cd0b01d07f290f2cbbd11868ca715a2d5d19606cf847c310d6aca4845198",
-            "00446db981a48ccfcf82af451ca5b1c88d5eb613ea24a1b48c161247acc94771",
-        ].contains(digest): return false
+            "a134dc4216c3ea1ddf808f0069bb2c378c4a227b9e19690c4cd1936589ef2e7d",
+            "8c772bd4765e824fc5df456b32ab6a3170274b4511b63492127da7b265f03cf1",
+            "327c7efc8e92469f64c3a3391bf5b4a3509623fc3dcde243583fe05aa9af79f6",
+            "239cbe4222e3e5f6f911d5796f0ad96969e49c127e07ab6a3dfb348aed41812e",
+            "d984c48c0a4bbd3dc3b40d32a687ef6490d4da83e4391590314378fb46c542d4",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_n3589134722400723419__"):
             let entry = symbol.slice(33, symbol.len())
             return [
@@ -638,12 +616,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "mlib":
         if not [
-            "64422490d7df22ed5d21f5d83b09c3542971848091023a731341ca059248c49c",
-            "d30a4c2300ca789d618b9edc34d627d768ab2b3f56628484056a6e77a01ee10e",
-            "38c4c965693dcb243c9a2d5e9706e343492875e327a7bff6beb78618b935ef9a",
-            "a21c66bbaf00ee314a8a969aeb391ff42ae8968af5c56e0649066a2b6bc449a1",
-            "bc1080ec44a023089148de3d887a8dc2485e5a26cf5d1722918c7e150a551e04",
-        ].contains(digest): return false
+            "9c57c9a842026117d5d1d70be4d63f4731207cb7e9f021f1ca584bcbde17f721",
+            "dec457accf2ca14f272f5c02049dd20f1285bcba464b580dd766bfe06b56a070",
+            "54b44a07fb72f048c0a0778634b536aa8c502692f883f8ab441a9a7dd10dfd07",
+            "94232394ec2033a99b75136ae0b8ed544d782b6384950dc99575a50c3b2f277a",
+            "63231d5585bf9f5739f9020c8aafe86c23e7b6d6b188d4c546d150ab4c0b9e5c",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_n5249249205144458822__"):
             let entry = symbol.slice(33, symbol.len())
             return [
@@ -662,12 +640,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "pcre2":
         if not [
-            "a19964b29a1776b2aa15fb9ebb7e092a4db900e5d81e8510f6581160b5173982",
-            "b761e944dac51b1c620daa7cb0c6ef1c8afb5f6209130c397fbbc0eecd292b1e",
-            "e0eaca7ab783f8bd95f4665c8782df2edb519ec661b7ddbd09737ad30ed7f67a",
-            "14fd39e5477f964f1f4344a253cdacd121f4cbf1c49e05f2458923e27fa2a65f",
-            "bfaef815e6b95407cca3f912bb1b67480d46e81e16347092e78e5586de5807a7",
-        ].contains(digest): return false
+            "7f2c6940768863a3c02d55718904015afd8bff8a7535a384833c4aef0fad39db",
+            "b2e1e11900c9d8568c178359c62657136de994f576a3cab7b4dc9d508b25d19b",
+            "36917dd8343fd0510e7c65dc37ec3769781b990ee7586b756bae249a0b752372",
+            "34a4aab07858ab106d1032f7663e625d31b228012f25eb8832dd62c89a339596",
+            "6c60369040cd0131313d7bdfeab1c8a96bc5e9b3f8eae9d4a751575f45c2b7aa",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_9214207338819976331__"):
             let entry = symbol.slice(32, symbol.len())
             return [
@@ -726,12 +704,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "stc":
         if not [
-            "962f43bcac4ace607d705f2a8f50bbec67b8cbb44a2cbabc40436edc9c3d5720",
-            "e45f2a6d3ee699564d72777a01f5df91bfaf06bc4782c4b2126417cae3a8c1bc",
-            "5847e09d569df120290fd20623b809210bde8dfe528b920ee3290de9a599a39a",
-            "e9a8f81e485fc7f186e8a9e804c73e057a456811004325c88d73a93f65754cf7",
-            "31c11ca66b4d1a3392990d290f09304e8c955716ffa42a320b17887f135a1204",
-        ].contains(digest): return false
+            "42f80b6b008435b549e577fb62d80e3cfd5504bbb01de4177ed88efa061e8139",
+            "4ec0ad56acb12c52f1aff2ca09e4b6c586b91e946ce7325bce530d3dc5f6c246",
+            "78fa76339dde289c304b4cc446db810a5b61fbb559e69deefde2dfa259b4fa28",
+            "5777be5ce91eadf26d3ce97fc5614567b8d460b217abf5ac18d70c67a911973f",
+            "ac98b32607facb72401741f84f07f6c20884e61b3826986ceaf9ce3850ce05cc",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_n4785174080239100500__"):
             let entry = symbol.slice(33, symbol.len())
             return [
@@ -774,12 +752,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "tommyds":
         if not [
-            "c66cffac1c54f3e03df41145ad482741bfe5a0397631ff4dca3525878fa8d6b1",
-            "ba85199f7727a6db08498507d768c1ff0de08b96a3de1d3bbb660272b48c3411",
-            "65f092b456c21a5f0edc790a408ee8ce67cef70b3a3820926538e63ce71d00dd",
-            "4840a5643c171a65bf7a12bdb9c55d9d7743a78414f78f905200109ec7614135",
-            "6a2ff2f016c6f7851a5cb64362b5fab4e08eb8c13c9371b873605a05051df6ca",
-        ].contains(digest): return false
+            "bbae1e7f1d9d433e0a82d0c74649c1754369d4e5bce7ad000872950ed790fdd3",
+            "d3b78c7c906f8e9066c710ebf26cbd08833fe51d4e9958aa14f53ded41666723",
+            "b5090a22fe037593ce5702d18fbd49590c59a9ab54047f13687d5069e62ca83e",
+            "8b6a5255f53cad8c4a83e25ac7751232d1f2d9600f737a355fd0ff6df305f52f",
+            "ac5c317d37f3c8dcf9c0961df5f2f63af6ac03b19a8f6cb79057ca16a51e2938",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_n862127453007055907__"):
             let entry = symbol.slice(32, symbol.len())
             return [
@@ -789,12 +767,12 @@ fn session_engine_contract(name: &str, digest: &str, symbol: &str) -> bool:
         return false
     if name == "zlib":
         if not [
-            "b20418f91c7d0d6986eddb6f006557467fcda4e347e42b1e500460989b260ec1",
-            "4908a215263b716b123bc2ee00fcf6326512ad424ce6ff6a90e9cd5c27b68d7c",
-            "2b423740258dbd973e8cae65229f403b17cad53ac65b678bd29d0a2d02df976b",
-            "5a76bb34d4986705bdd47b7d5abed773f9f45a566cda54c6ea9ce22e18de615f",
-            "77dcd87f225548b7867ae20d7c9c1b0c8c19e64879403654c6fb244ccfd18d68",
-        ].contains(digest): return false
+            "7c53053038057d1c4030b679e1cf711ffb789e7bab6adc218fd5625e552a6ef5",
+            "d29f06cd7584aa6507cb2351fb888e4925f36e09ec04b3b021bc0498b25294d4",
+            "4014bdcdec526cb84bdc3af0c336dc92aecfa9877dcdafb4fcfa1121974b7420",
+            "f89a72a4bd178a7fedb0c74d640a2ba760630b080fe81ab6e5e3fbbc7afe970a",
+            "31608cf5eb1fff2867503223754f79c7eb2a44407b84a18ef2d0b8401ca223c2",
+        ].contains(fingerprint): return false
         if symbol.starts_with("__with_mod_5248454526737736396__"):
             let entry = symbol.slice(32, symbol.len())
             return [

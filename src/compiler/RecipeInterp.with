@@ -1,26 +1,7 @@
-// RecipeInterp — a Conan recipe's methods, evaluated.
-//
-// A recipe is a Python class, and what it says about a package (which
-// libraries it holds, which of them a consumer links, which other packages
-// they need, what each platform and option changes) is said in Python:
-// local variables, `if`/`elif`, `for`, lists that grow by `append`, helper
-// properties of the recipe's own. Reading that by matching lines is a table
-// of special cases that grows one package at a time. This module reads it the
-// way Conan does: it parses the recipe and runs the method, against a model
-// of what a recipe sees (`self.settings`, `self.options`, `self.cpp_info`).
-//
-// It is an interpreter for the subset of Python recipes are written in, not
-// for Python: no imports are executed and nothing outside the recipe is
-// reached. A name it does not model evaluates to Unknown, Unknown spreads
-// through whatever uses it, and a branch decided by an Unknown is not taken:
-// it is reported (`notes`), never guessed. Nothing here names a package.
-
 use std.string.StringBuilder
 use compiler.Runtime
 use rt.rt_core
 
-
-// ── Tokens ───────────────────────────────────────────────────────────
 
 const PT_NAME = 1
 const PT_NUM = 2
@@ -39,8 +20,6 @@ fn py_is_name_char(c: u8): py_is_name_start(c) or py_is_digit(c)
 
 fn py_tok(kind: i32, text: &str, line: i32): PyTok { kind, text: text.to_owned(), line }
 
-// Whether `word` (already lowercase) is a string prefix: r, b, f, u and
-// their two-letter combinations.
 fn py_is_string_prefix(word: &str) -> bool:
     if word.len() == 0 or word.len() > 2: return false
     for i in 0..word.len():
@@ -48,7 +27,6 @@ fn py_is_string_prefix(word: &str) -> bool:
         if c != 'r' and c != 'b' and c != 'f' and c != 'u' and c != 'R' and c != 'B' and c != 'F' and c != 'U': return false
     true
 
-// A string literal's body with its escapes resolved (`raw` leaves them).
 fn py_unescape(body: &str, raw: bool) -> str:
     if raw or body.find("\\") < 0: return body.to_owned()
     let out = StringBuilder.with_capacity(body.len())
@@ -72,9 +50,6 @@ fn py_unescape(body: &str, raw: bool) -> str:
     out.push_str(body.slice(start, n))
     out.to_str()
 
-// The end of an f-string replacement field's expression: the index of the
-// `!r` conversion or `:spec` that follows it at nesting depth 0, or the
-// field's end.
 fn py_fstring_expr_end(field: &str) -> isize:
     var depth = 0
     var quote: u8 = 0
@@ -91,8 +66,6 @@ fn py_fstring_expr_end(field: &str) -> isize:
         else if depth == 0 and c == '!' and i + 1 < n and field[i + 1] != '=': return i
     n
 
-// An f-string as tokens: `fstr[`, then its literal parts as strings and each
-// replacement field as `f{` expression-tokens `f}`, then `]fstr`.
 fn py_lex_fstring(body: &str, line: i32, out0: List[PyTok]) -> List[PyTok]:
     let out = out0
     out.push(py_tok(PT_OP, "fstr[", line))
@@ -142,7 +115,6 @@ fn py_lex(src: &str) -> List[PyTok]:
     var at_line_start = true
     while i < n:
         if at_line_start and depth == 0:
-            // Measure the indentation; a blank or comment-only line has none.
             var col: i32 = 0
             var j = i
             while j < n and (src[j] == ' ' or src[j] == '\t'):
@@ -185,7 +157,6 @@ fn py_lex(src: &str) -> List[PyTok]:
             while i < n and src[i] != '\n': i = i + 1
             continue
         if c == '\\' and i + 1 < n and (src[i + 1] == '\n' or src[i + 1] == '\r'):
-            // A continued line.
             i = i + 1
             while i < n and src[i] != '\n': i = i + 1
             i = i + 1
@@ -197,7 +168,6 @@ fn py_lex(src: &str) -> List[PyTok]:
             let word = src.slice(i, j)
             if j < n and (src[j] == '"' or src[j] == '\'') and py_is_string_prefix(word):
                 i = j
-                // Fall through to the string below, with the prefix known.
                 let raw = word.contains("r") or word.contains("R")
                 let is_f = word.contains("f") or word.contains("F")
                 let (body, next, lines) = py_lex_string_body(src, i)
@@ -244,9 +214,6 @@ fn py_lex(src: &str) -> List[PyTok]:
     out.push(py_tok(PT_EOF, "", line))
     out
 
-// The body of the string literal whose opening quote is at `at`: the text
-// between the quotes (escapes untouched), the index after the closing quote,
-// and the newlines it spans.
 fn py_lex_string_body(src: &str, at: isize) -> (str, isize, i32):
     let n = src.len()
     let q = src[at]
@@ -267,45 +234,43 @@ fn py_lex_string_body(src: &str, at: isize) -> (str, isize, i32):
         i = i + 1
     (src.slice(start, n).to_owned(), n, lines)
 
-// ── Syntax tree ──────────────────────────────────────────────────────
+const N_NAME = 1
+const N_STR = 2
+const N_FSTR = 3
+const N_NUM = 4
+const N_CONST = 5
+const N_LIST = 6
+const N_DICT = 7
+const N_ATTR = 8
+const N_CALL = 9
+const N_KW = 10
+const N_SUB = 11
+const N_BIN = 12
+const N_NOT = 13
+const N_NEG = 14
+const N_AND = 15
+const N_OR = 16
+const N_CMP = 17
+const N_COND = 18
+const N_COMP = 19
+const N_UNSUPPORTED = 20
+const N_SPREAD = 21
+const N_DICTCOMP = 22
 
-const N_NAME = 1        // s
-const N_STR = 2         // s
-const N_FSTR = 3        // kids: parts
-const N_NUM = 4         // s
-const N_CONST = 5       // s: True, False, None
-const N_LIST = 6        // kids (tuples too)
-const N_DICT = 7        // kids: key, value, key, value
-const N_ATTR = 8        // a.s
-const N_CALL = 9        // a(kids)
-const N_KW = 10         // s=a, a keyword argument
-const N_SUB = 11        // a[b]
-const N_BIN = 12        // a s b
-const N_NOT = 13        // not a
-const N_NEG = 14        // -a
-const N_AND = 15        // a and b
-const N_OR = 16         // a or b
-const N_CMP = 17        // a s b
-const N_COND = 18       // b if a else c
-const N_COMP = 19       // [a for kids(names) in b if c]
-const N_UNSUPPORTED = 20 // an expression this subset does not read: Unknown
-const N_SPREAD = 21      // **a, inside a dict literal
-const N_DICTCOMP = 22    // {a: kids[2] for kids[0] in kids[1] if c}
-
-const N_EXPR = 30       // a
-const N_ASSIGN = 31     // a = b
-const N_AUG = 32        // a s= b
-const N_IF = 33         // a: kids; orelse in the node b (an N_BLOCK) or -1
-const N_FOR = 34        // for a(targets list) in b: kids
-const N_RETURN = 35     // a or -1
+const N_EXPR = 30
+const N_ASSIGN = 31
+const N_AUG = 32
+const N_IF = 33
+const N_FOR = 34
+const N_RETURN = 35
 const N_PASS = 36
-const N_DEL = 37        // a
-const N_DEF = 38        // s(params in a: an N_LIST of N_NAME/N_KW): kids; b = 1 for a property
-const N_BLOCK = 39      // kids
+const N_DEL = 37
+const N_DEF = 38
+const N_BLOCK = 39
 const N_BREAK = 40
 const N_CONTINUE = 41
 const N_RAISE = 42
-const N_CLASS = 43      // s: kids
+const N_CLASS = 43
 
 type PyNode { kind: i32, a: i32, b: i32, c: i32, s: str, kids: List[i32], line: i32 }
 
@@ -343,11 +308,8 @@ impl PyParser:
 
     mut fn leaf(kind: i32, s: &str) -> i32: mk(kind, -1, -1, -1, s, [], line())
 
-    // ── Expressions ──
-
     mut fn expression() -> i32:
         if is_word("lambda"):
-            // A lambda's value is a function this subset does not call.
             while kind() != PT_NEWLINE and kind() != PT_EOF and not is_op(")") and not is_op(","): advance()
             return leaf(N_UNSUPPORTED, "lambda")
         let line = line()
@@ -440,7 +402,6 @@ impl PyParser:
             return unary()
         primary()
 
-    // The names a `for` binds: `x` or `k, v` (parentheses allowed).
     mut fn for_targets() -> i32:
         let names: List[i32] = []
         let line = line()
@@ -453,7 +414,6 @@ impl PyParser:
         if names.len() == 0: fail("expected a name after 'for'")
         mk(N_LIST, -1, -1, -1, "", names, line)
 
-    // The rest of a comprehension whose element `elt` was just parsed.
     mut fn comprehension(elt: i32) -> i32:
         let line = line()
         advance()
@@ -463,7 +423,6 @@ impl PyParser:
         var cond: i32 = -1
         if accept_word("if"): cond = or_test()
         if is_word("for") or is_word("if"):
-            // A nested comprehension is outside the subset.
             while not is_op(")") and not is_op("]") and not is_op("}") and kind() != PT_EOF: advance()
             return leaf(N_UNSUPPORTED, "nested comprehension")
         let kids: List[i32] = []
@@ -508,7 +467,6 @@ impl PyParser:
                 node = mk(N_CALL, node, -1, -1, "", args, line)
             else if accept_op("["):
                 if is_op(":"):
-                    // A slice: outside the subset.
                     while not is_op("]") and kind() != PT_EOF: advance()
                     expect_op("]")
                     node = leaf(N_UNSUPPORTED, "slice")
@@ -537,7 +495,6 @@ impl PyParser:
             advance()
             return mk(N_NUM, -1, -1, -1, text, [], line)
         if k == PT_STR or is_op("fstr["):
-            // Adjacent literals are one string.
             let parts: List[i32] = []
             while kind() == PT_STR or is_op("fstr["):
                 if kind() == PT_STR:
@@ -590,7 +547,6 @@ impl PyParser:
             var is_dict = true
             while not is_op("}") and kind() != PT_EOF and err.len() == 0:
                 if is_op("**"):
-                    // `**other`: the entries of another dict, in place.
                     let spread_line = self.line()
                     advance()
                     let inner = expression()
@@ -602,7 +558,6 @@ impl PyParser:
                     if accept_op(":"):
                         let value = expression()
                         if is_word("for"):
-                            // `{k: v for names in iterable if cond}`
                             let comp_line = self.line()
                             advance()
                             let targets = for_targets()
@@ -619,7 +574,6 @@ impl PyParser:
                         items.push(key)
                         items.push(value)
                     else:
-                        // A set, or a set comprehension.
                         if is_word("for"):
                             while not is_op("}") and kind() != PT_EOF: advance()
                         is_dict = false
@@ -632,9 +586,6 @@ impl PyParser:
         advance()
         leaf(N_UNSUPPORTED, "")
 
-    // ── Statements ──
-
-    // An expression list: `a`, or the tuple `a, b`.
     mut fn expression_list() -> i32:
         let line = line()
         let first = expression()
@@ -646,12 +597,10 @@ impl PyParser:
             items.push(expression())
         mk(N_LIST, -1, -1, -1, "", items, line)
 
-    // Skips to the end of the logical line.
     mut fn skip_line():
         while kind() != PT_NEWLINE and kind() != PT_EOF: advance()
         if kind() == PT_NEWLINE: advance()
 
-    // Skips the indented block that follows, when one does.
     mut fn skip_block():
         if kind() != PT_INDENT: return
         var depth = 0
@@ -664,7 +613,6 @@ impl PyParser:
                     return
             advance()
 
-    // The statements after a `:` — an indented block, or the rest of the line.
     mut fn block() -> List[i32]:
         let stmts: List[i32] = []
         if kind() != PT_NEWLINE:
@@ -682,7 +630,6 @@ impl PyParser:
         if kind() == PT_DEDENT: advance()
         stmts
 
-    // An `if`'s `elif`/`else` tail, as the block to run when it is false.
     mut fn orelse() -> i32:
         let line = line()
         if accept_word("elif"):
@@ -700,8 +647,6 @@ impl PyParser:
             return mk(N_BLOCK, -1, -1, -1, "", body, line)
         -1
 
-    // A `def`, whose body is parsed on its own: a method this subset cannot
-    // read is recorded as unreadable (c = 1) and costs only itself.
     mut fn definition(is_property: bool) -> i32:
         let line = line()
         advance()
@@ -730,7 +675,6 @@ impl PyParser:
         let body = block()
         var unreadable: i32 = 0
         if err.len() > 0 and header_ok:
-            // Resynchronize after the body and keep going.
             unreadable = 1
             at = body_at
             if kind() == PT_NEWLINE:
@@ -750,7 +694,6 @@ impl PyParser:
             advance()
             return -1
         if is_op("@"):
-            // Decorators: only `property` changes what the name means here.
             var is_property = false
             while is_op("@"):
                 advance()
@@ -786,7 +729,6 @@ impl PyParser:
                 block()
             return mk(N_FOR, targets, iter, -1, "", body, line)
         if is_word("try"):
-            // The body runs; handlers describe failures that do not happen here.
             advance()
             expect_op(":")
             let body = block()
@@ -799,7 +741,6 @@ impl PyParser:
                     for h in handler: body.push(h)
             return mk(N_BLOCK, -1, -1, -1, "", body, line)
         if is_word("with") or is_word("while"):
-            // `with` runs its body; a `while` is outside the subset.
             let is_while = is_word("while")
             while not is_op(":") and kind() != PT_EOF and kind() != PT_NEWLINE: advance()
             expect_op(":")
@@ -828,7 +769,6 @@ impl PyParser:
             let target = expression_list()
             if accept_op("="):
                 var value = expression_list()
-                // `a = b = c` assigns the last value to the first target.
                 while accept_op("="): value = expression_list()
                 node = mk(N_ASSIGN, target, value, -1, "", [], line)
             else if is_op("+=") or is_op("-=") or is_op("*=") or is_op("|="):
@@ -837,7 +777,6 @@ impl PyParser:
                 let value = expression_list()
                 node = mk(N_AUG, target, value, -1, op, [], line)
             else if accept_op(":"):
-                // An annotation, with or without a value.
                 expression()
                 if accept_op("="):
                     let value = expression_list()
@@ -848,8 +787,6 @@ impl PyParser:
         else if kind() != PT_EOF and kind() != PT_DEDENT: fail("unexpected '" ++ text() ++ "'")
         node
 
-// The recipe as a tree: the nodes, the top-level statements, and what could
-// not be read ("" when all of it was).
 type PyModule { nodes: List[PyNode], top: List[i32], problem: str }
 
 fn py_parse(src: &str) -> PyModule:
@@ -863,22 +800,20 @@ fn py_parse(src: &str) -> PyModule:
         if s >= 0: top.push(s)
     PyModule { nodes: move p.nodes, top, problem: move p.err }
 
-// ── Values ───────────────────────────────────────────────────────────
-
 const V_UNKNOWN = 0
 const V_NONE = 1
-const V_BOOL = 2        // n
-const V_INT = 3         // n
-const V_STR = 4         // s
-const V_LIST = 5        // n: list arena index
-const V_DICT = 6        // n: dict arena index
-const V_OBJ = 7         // n: object arena index
-const V_FUNC = 8        // n: N_DEF node
-const V_BOUND = 9       // s: method name; n: receiver arena index
-const V_SINK = 10       // something whose contents nothing here reads
-const V_VER = 11        // s: a version, compared by component
-const V_OPT = 12        // s: an option's value, as Conan spells it
-const V_NAMED = 13      // s: a name from outside the recipe (`os.path.join`)
+const V_BOOL = 2
+const V_INT = 3
+const V_STR = 4
+const V_LIST = 5
+const V_DICT = 6
+const V_OBJ = 7
+const V_FUNC = 8
+const V_BOUND = 9
+const V_SINK = 10
+const V_VER = 11
+const V_OPT = 12
+const V_NAMED = 13
 
 type PyVal { k: i32, n: i64, s: str }
 
@@ -892,30 +827,13 @@ fn pv_sink(): pv(V_SINK, 0, "")
 
 type PyObj { cls: str, names: List[str], vals: List[PyVal] }
 
-// A list, a dict's keys or values, a frame's names or values: each held in
-// an arena and named by its index, since a Python list is shared by
-// everything that holds it.
 type PyList { items: List[PyVal] }
 type PyNames { items: List[str] }
 
-// What a recipe is evaluated against: the platform and compiler of the
-// binary (its conaninfo, or this toolchain for a package built here), the
-// package's version and directory, and its options as `name=value` when the
-// binary states them (`options_known`); otherwise the recipe's defaults are
-// taken and its `config_options` and `configure` run over them.
 type RecipeEnv { os: str, arch: str, compiler: str, compiler_version: str, build_type: str, version: str, package_folder: str, source_folder: str, options: List[str], options_known: bool }
 
-// One `cpp_info`: the package's own, or a component's.
 type RecipeComponent { name: str, libs: List[str], system_libs: List[str], frameworks: List[str], libdirs: List[str], includedirs: List[str], defines: List[str], exelinkflags: List[str], requires: List[str] }
 
-// What `package_info` said: the package's own cpp_info, its components in
-// the order the recipe names them, and every decision that could not be made
-// (`notes`). `ok` is false when the recipe or the method could not be read
-// at all (`problem`).
-// One `install` a system recipe's `system_requirements` asks of a host
-// package manager, under the name Conan gives the manager's tool (`apt-get`,
-// `dnf`, `pacman`): the packages, and for `install_substitutes` the set that
-// stands in for them where a distribution names them otherwise.
 type RecipeSystemInstall { tool: str, packages: List[str], substitutes: List[str] }
 
 type RecipePackageInfo { ok: bool, problem: str, notes: List[str], root: RecipeComponent, components: List[RecipeComponent] }
@@ -929,8 +847,6 @@ const PY_STEP_LIMIT = 400000
 
 type PyInterp { nodes: List[PyNode], lists: List[PyList], dkeys: List[PyList], dvals: List[PyList], objs: List[PyObj], recv: List[PyVal], frame_names: List[PyNames], frame_vals: List[PyList], method_names: List[str], method_nodes: List[i32], attr_names: List[str], attr_vals: List[PyVal], func_names: List[str], func_nodes: List[i32], self_obj: i32, env: RecipeEnv, notes: List[str], ret: PyVal, steps: i32, depth: i32, problem: str, reqs: List[str], tool_reqs: List[str], toolchains: List[i32], system_installs: List[RecipeSystemInstall] }
 
-// Numeric order of two versions, component by component; a missing
-// component is 0, and a component that is not a number orders as text.
 fn py_version_order(a: &str, b: &str) -> i32:
     let pa = a.split(".")
     let pb = b.split(".")
@@ -962,7 +878,6 @@ fn py_parse_int(text: &str) -> (bool, i64):
         n = n * 10 + (text[i] - '0') as i64
     (true, n)
 
-// An option's value as Conan spells it.
 fn py_option_text(v: &PyVal) -> str:
     if v.k == V_BOOL: return if v.n != 0: "True" else: "False"
     if v.k == V_NONE: return "None"
@@ -970,7 +885,6 @@ fn py_option_text(v: &PyVal) -> str:
     v.s
 
 impl PyInterp:
-    // ── Arenas ──
 
     mut fn new_list(items: List[PyVal]) -> PyVal:
         lists.push(PyList { items })
@@ -1025,16 +939,12 @@ impl PyInterp:
             if n == text: return
         notes.push(text)
 
-    // ── Truth, equality, order ──
-
-    // A setting object stands for its value.
     fn plain(v: &PyVal) -> PyVal:
         if v.k == V_OBJ and objs[v.n as i32].cls == "setting":
             let at = obj_find(v.n as i32, "value")
             if at >= 0: return pv_copy(objs[v.n as i32].vals[at])
         pv_copy(v)
 
-    // 1 true, 0 false, -1 not known.
     fn truth(v0: &PyVal) -> i32:
         let v = plain(v0)
         if v.k == V_UNKNOWN or v.k == V_SINK or v.k == V_NAMED: return -1
@@ -1046,7 +956,6 @@ impl PyInterp:
         if v.k == V_DICT: return (dkeys[v.n as i32].items.len() > 0) as i32
         1
 
-    // 1 equal, 0 not, -1 not known.
     fn equal(a0: &PyVal, b0: &PyVal) -> i32:
         let a = plain(a0)
         let b = plain(b0)
@@ -1071,7 +980,6 @@ impl PyInterp:
             return 1
         (a.n == b.n) as i32
 
-    // -1, 0, 1, or 2 when the two do not order.
     fn order(a0: &PyVal, b0: &PyVal) -> i32:
         let a = plain(a0)
         let b = plain(b0)
@@ -1082,7 +990,6 @@ impl PyInterp:
         if (a.k == V_STR or a.k == V_OPT) and (b.k == V_STR or b.k == V_OPT): return if a.s < b.s: -1 else: (a.s > b.s) as i32
         2
 
-    // 1 contained, 0 not, -1 not known.
     fn contains(item0: &PyVal, container0: &PyVal) -> i32:
         let item = plain(item0)
         let container = plain(container0)
@@ -1100,14 +1007,11 @@ impl PyInterp:
         if (container.k == V_STR or container.k == V_OPT) and (item.k == V_STR or item.k == V_OPT): return (container.s.contains(item.s)) as i32
         -1
 
-    // The text `str(v)` gives, or Unknown.
     fn to_text(v0: &PyVal) -> PyVal:
         let v = plain(v0)
         if v.k == V_STR or v.k == V_VER or v.k == V_OPT: return pv_str(v.s)
         if v.k == V_BOOL or v.k == V_NONE or v.k == V_INT: return pv_str(py_option_text(v))
         pv_unknown()
-
-    // ── Names ──
 
     fn lookup(name: &str) -> PyVal:
         let top = frame_names.len() - 1
@@ -1119,7 +1023,6 @@ impl PyInterp:
         for i in 0..func_names.len():
             if func_names[i] == name: return pv(V_FUNC, func_nodes[i] as i64, name)
         if name == "conan_version": return pv(V_VER, 0, "2.0")
-        // A name the recipe imports: what it is shows when it is used.
         pv(V_NAMED, 0, name)
 
     mut fn bind(name: &str, value: PyVal):
@@ -1131,9 +1034,6 @@ impl PyInterp:
         frame_names[top].items.push(name.to_owned())
         frame_vals[top].items.push(value)
 
-    // ── The recipe's objects ──
-
-    // The list a cpp_info attribute holds, created on first use.
     mut fn cppinfo_attr(obj: i32, name: &str) -> PyVal:
         let at = obj_find(obj, name)
         if at >= 0: return pv_copy(objs[obj].vals[at])
@@ -1150,15 +1050,12 @@ impl PyInterp:
             obj_set(obj, name, pv_copy(list))
             return list
         if name == "set_property" or name == "get_property": return bound(pv(V_OBJ, obj, ""), name)
-        // names, filenames, build_modules, version and the rest: not link facts.
         pv_sink()
 
-    // A recipe method or property, looked up by name on `self`.
     mut fn self_attr(name: &str, line: i32) -> PyVal:
         let at = obj_find(self_obj, name)
         if at >= 0: return pv_copy(objs[self_obj].vals[at])
         if name == "requires" or name == "tool_requires" or name == "build_requires" or name == "test_requires":
-            // `self.requires("zlib/1.3")`, unless the class states `requires = …`.
             var stated = false
             for i in 0..attr_names.len():
                 if attr_names[i] == name: stated = true
@@ -1192,7 +1089,6 @@ impl PyInterp:
             if name == "get_safe" or name == "rm_safe" or name == "items" or name == "values" or name == "update": return bound(target, name)
             let at = obj_find(obj, name)
             if at >= 0: return pv_copy(objs[obj].vals[at])
-            // Conan raises on an option the package does not have.
             note(line, "the recipe reads option '" ++ name ++ "', which this package does not have")
             return pv_unknown()
         if cls == "settings" or cls == "setting":
@@ -1226,8 +1122,6 @@ impl PyInterp:
             for i in 0..dkeys[target.n as i32].items.len():
                 if equal(index, dkeys[target.n as i32].items[i]) == 1: return pv_copy(dvals[target.n as i32].items[i])
         pv_unknown()
-
-    // ── Calls ──
 
     fn dotted_setting(root: &PyVal, path: &str) -> PyVal:
         var cur = pv_copy(root)
@@ -1291,7 +1185,6 @@ impl PyInterp:
                 for part in s.split(arg0.s): items.push(pv_str(part))
                 return new_list(items)
             if name == "format":
-                // `{}` takes the next argument, `{N}` the Nth.
                 var out = ""
                 var next = 0
                 var i = 0
@@ -1389,7 +1282,6 @@ impl PyInterp:
             if name == "rm_safe": return pv_none()
         pv_unknown()
 
-    // A function the recipe imports, by the name it calls it under.
     mut fn call_named(name: &str, args: &List[PyVal], line: i32) -> PyVal:
         let arg0 = if args.len() > 0: plain(args[0]) else: pv_unknown()
         let os = env.os
@@ -1441,10 +1333,7 @@ impl PyInterp:
             return pv_str(parts[parts.len() - 1])
         if name == "textwrap.dedent": return arg0
         if name == "print" or name == "check_min_cppstd" or name == "check_max_cppstd" or name == "check_min_cstd": return pv_none()
-        // PkgConfig, self.dependencies, tools this model does not carry.
         if name == "collect_libs":
-            // Conan's helper: the libraries the package holds in its library
-            // directories, by the names a linker is given.
             let folder = env.package_folder
             if folder.len() == 0: return pv_unknown()
             let names: List[str] = []
@@ -1467,7 +1356,6 @@ impl PyInterp:
                     if not seen: names.push(stem)
             return new_str_list(names)
         if name == "CMakeToolchain":
-            // What `generate` sets on it is what the build is configured with.
             let tc = new_obj("toolchain")
             let variables = new_dict()
             let cache = new_dict()
@@ -1475,8 +1363,6 @@ impl PyInterp:
             obj_set(tc, "cache_variables", cache)
             toolchains.push(tc)
             return pv(V_OBJ, tc, "")
-        // `package_manager.Apt(self)`, or `Apt(self)` imported by name: the
-        // host package manager a system recipe asks to install its packages.
         let manager = py_package_manager_tool(name)
         if manager.len() > 0:
             let pm = new_obj("pkgmgr")
@@ -1527,8 +1413,6 @@ impl PyInterp:
         let args: List[PyVal] = []
         for i in 0..nodes[node].kids.len():
             let arg: i32 = nodes[node].kids[i]
-            // A keyword argument is passed by position after the others;
-            // the functions modeled here take theirs that way.
             if nodes[arg].kind == N_KW: args.push(eval(nodes[arg].a))
             else: args.push(eval(arg))
         if callee.k == V_SINK: return pv_sink()
@@ -1538,8 +1422,6 @@ impl PyInterp:
             let receiver = pv_copy(recv[callee.n as i32])
             return call_method(receiver, callee.s, args, line)
         pv_unknown()
-
-    // ── Expressions ──
 
     mut fn eval(node: i32) -> PyVal:
         steps = steps + 1
@@ -1621,9 +1503,6 @@ impl PyInterp:
             let v = eval(nodes[node].a)
             return if v.k == V_INT: pv(V_INT, 0 - v.n, "") else: pv_unknown()
         if kind == N_AND or kind == N_OR:
-            // `a and b` is a when a is false, else b; `or` mirrors it. A side
-            // that decides the result alone decides it though the other is
-            // not known.
             let left = eval(nodes[node].a)
             let lt = truth(left)
             let decides = (not (kind == N_AND)) as i32
@@ -1683,9 +1562,6 @@ impl PyInterp:
             return new_list(items)
         pv_unknown()
 
-    // ── Statements ──
-
-    // Binds a `for`'s names to one item: the item, or its parts.
     mut fn bind_targets(targets: i32, item: &PyVal):
         let count = nodes[targets].kids.len()
         if count == 1:
@@ -1733,7 +1609,6 @@ impl PyInterp:
                 dkeys[id].items.push(index)
                 dvals[id].items.push(value)
 
-    // Runs a node's statements (its kids); how it ended.
     mut fn exec_block(node: i32) -> i32:
         for i in 0..nodes[node].kids.len():
             let flow = exec(nodes[node].kids[i])
@@ -1760,7 +1635,6 @@ impl PyInterp:
             let current = eval(nodes[node].a)
             let value = eval(nodes[node].b)
             if current.k == V_LIST and nodes[node].s == "+":
-                // `list += other` grows the list in place.
                 call_method(current, "extend", py_one(value), line)
                 return PY_NORMAL
             var result = pv_unknown()
@@ -1811,8 +1685,6 @@ fn py_one(value: PyVal):
     out.push(value)
     out
 
-// ── The recipe ───────────────────────────────────────────────────────
-
 fn recipe_empty_component(name: &str): RecipeComponent { name: name.to_owned(), libs: [], system_libs: [], frameworks: [], libdirs: [], includedirs: [], defines: [], exelinkflags: [], requires: [] }
 
 fn recipe_failed(problem: &str): RecipePackageInfo { ok: false, problem: problem.to_owned(), notes: [], root: recipe_empty_component(""), components: [] }
@@ -1823,8 +1695,6 @@ impl PyInterp:
         obj_set(obj, "value", pv_str(value))
         pv(V_OBJ, obj, "")
 
-    // A cpp_info list attribute as text; an entry that is not text is noted.
-    // The strings of a list value; an entry that is not text is left out.
     fn text_items(list: &PyVal) -> List[str]:
         let out = []
         if list.k != V_LIST: return out
@@ -1846,7 +1716,6 @@ impl PyInterp:
     mut fn component(obj: i32, name: &str) -> RecipeComponent:
         RecipeComponent { name: name.to_owned(), libs: component_strings(obj, "libs", name), system_libs: component_strings(obj, "system_libs", name), frameworks: component_strings(obj, "frameworks", name), libdirs: component_strings(obj, "libdirs", name), includedirs: component_strings(obj, "includedirs", name), defines: component_strings(obj, "defines", name), exelinkflags: component_strings(obj, "exelinkflags", name), requires: component_strings(obj, "requires", name) }
 
-    // Runs the recipe method `name` when the recipe defines it.
     mut fn run_method(name: &str) -> bool:
         for i in 0..method_names.len():
             if method_names[i] != name: continue
@@ -1854,8 +1723,6 @@ impl PyInterp:
             return true
         false
 
-// The tool behind a `conan.tools.system.package_manager` class, by the name
-// the recipe calls it under; "" for any other name.
 fn py_package_manager_tool(name: &str) -> str:
     let cls = if name.starts_with("package_manager."): name.slice(16, name.len()) else: name
     if cls == "Apt": return "apt-get"
@@ -1869,8 +1736,6 @@ fn py_package_manager_tool(name: &str) -> str:
     if cls == "Chocolatey": return "choco"
     ""
 
-// The recipe's ConanFile class: the one that defines `package_info`, else
-// the last class in the file.
 fn recipe_class(tree: &PyModule) -> i32:
     var last: i32 = -1
     for t in tree.top:
@@ -1904,9 +1769,6 @@ fn recipe_interp(recipe: &str, env: &RecipeEnv) -> (PyInterp, str):
     ip.nodes = move tree.nodes
     for t in top_assigns:
         ip.exec(t)
-    // The class body is statements too (`default_options = {…}` then
-    // `default_options["fPIC"] = True`): run in order, and what they bind
-    // is what `self.<name>` finds.
     ip.frame_names.push(PyNames { items: [] })
     ip.frame_vals.push(PyList { items: [] })
     for k in class_body:
@@ -1920,7 +1782,6 @@ fn recipe_interp(recipe: &str, env: &RecipeEnv) -> (PyInterp, str):
     let _class_names = ip.frame_names.pop()
     let _class_vals = ip.frame_vals.pop()
 
-    // `self`, its settings and its options.
     ip.self_obj = ip.new_obj("self")
     let settings = ip.new_obj("settings")
     let os_setting = ip.setting(env.os)
@@ -1950,26 +1811,20 @@ fn recipe_interp(recipe: &str, env: &RecipeEnv) -> (PyInterp, str):
             let eq = line.find("=")
             if eq > 0: ip.obj_set(options, line.slice(0, eq), pv(V_OPT, 0, line.slice(eq + 1, line.len())))
     else:
-        // The declared defaults, then the recipe's own adjustments to them.
         let defaults = ip.self_attr("default_options", 0)
         if defaults.k == V_DICT:
             for i in 0..ip.dkeys[defaults.n as i32].items.len():
                 let key = pv_copy(ip.dkeys[defaults.n as i32].items[i])
                 if key.k != V_STR or key.s.contains(":") or key.s.contains("/"): continue
                 ip.obj_set(options, key.s, pv(V_OPT, 0, py_option_text(ip.dvals[defaults.n as i32].items[i])))
-        // A package built here is a static library.
         if ip.obj_find(options, "shared") >= 0: ip.obj_set(options, "shared", pv(V_OPT, 0, "False"))
         let _c = ip.run_method("config_options")
-        // Explicit option overrides (pinned by the user or chosen as a
-        // platform fallback) apply after config_options and before configure.
         for line in env.options:
             let eq = line.find("=")
             if eq > 0: ip.obj_set(options, line.slice(0, eq), pv(V_OPT, 0, line.slice(eq + 1, line.len())))
         let _d = ip.run_method("configure")
     (ip, "")
 
-// The allowed values a recipe declares in `options = { "<option_name>": [...] }`,
-// as conaninfo spells them; empty when the recipe declares no such option.
 fn recipe_option_choices(recipe: &str, option_name: &str) -> List[str]:
     let out = []
     let env = RecipeEnv { os: "", arch: "", compiler: "", compiler_version: "", build_type: "", version: "", package_folder: "", source_folder: "", options: [], options_known: false }
@@ -1995,8 +1850,6 @@ fn recipe_option_choices(recipe: &str, option_name: &str) -> List[str]:
         di = di + 1
     out
 
-// The resolved value of `self.options.<option_name>` under `env`, or "" when
-// the recipe has no such option.
 fn recipe_option_value(recipe: &str, env: &RecipeEnv, option_name: &str) -> str:
     let (ip, problem) = recipe_interp(recipe, env)
     if problem.len() > 0: return ""
@@ -2008,8 +1861,6 @@ fn recipe_option_value(recipe: &str, env: &RecipeEnv, option_name: &str) -> str:
     if opt < 0: return ""
     ip.objs[options].vals[opt].s.to_owned()
 
-// The options a package built here is made with, as conaninfo spells them:
-// the recipe's defaults after its `config_options` and `configure`.
 fn recipe_built_options(recipe: &str, env: &RecipeEnv) -> List[str]:
     let out: List[str] = []
     let (ip, problem) = recipe_interp(recipe, env)
@@ -2021,7 +1872,6 @@ fn recipe_built_options(recipe: &str, env: &RecipeEnv) -> List[str]:
     for i in 0..ip.objs[options].names.len(): out.push(ip.objs[options].names[i] ++ "=" ++ ip.objs[options].vals[i].s)
     out
 
-// `package_info`, run: what the package's cpp_info and its components hold.
 fn recipe_package_info(recipe: &str, env: &RecipeEnv) -> RecipePackageInfo:
     let (ip0, problem) = recipe_interp(recipe, env)
     if problem.len() > 0: return recipe_failed(problem)
@@ -2044,9 +1894,6 @@ fn recipe_package_info(recipe: &str, env: &RecipeEnv) -> RecipePackageInfo:
         for i in 0..names.len(): components.push(ip.component(ids[i], names[i]))
     RecipePackageInfo { ok: true, problem: "", notes: move ip.notes, root, components }
 
-// What `requirements` and `build_requirements` ask for: the packages the
-// library needs, and the tools its build runs, as the recipe writes them
-// (`zlib/[>=1.2.11 <2]`).
 type RecipeRequirements { ok: bool, problem: str, notes: List[str], requires: List[str], tool_requires: List[str] }
 
 fn recipe_requirements(recipe: &str, env: &RecipeEnv) -> RecipeRequirements:
@@ -2054,7 +1901,6 @@ fn recipe_requirements(recipe: &str, env: &RecipeEnv) -> RecipeRequirements:
     if problem.len() > 0: return RecipeRequirements { ok: false, problem, notes: [], requires: [], tool_requires: [] }
     var ip = ip0
     ip.notes = []
-    // The class may state its requirements as an attribute instead.
     let stated = ip.self_attr("requires", 0)
     if stated.k == V_STR: ip.reqs.push(stated.s)
     if stated.k == V_LIST:
@@ -2066,9 +1912,6 @@ fn recipe_requirements(recipe: &str, env: &RecipeEnv) -> RecipeRequirements:
     if ip.problem.len() > 0: return RecipeRequirements { ok: false, problem: move ip.problem, notes: [], requires: [], tool_requires: [] }
     RecipeRequirements { ok: true, problem: "", notes: move ip.notes, requires: move ip.reqs, tool_requires: move ip.tool_reqs }
 
-// What a system recipe's `system_requirements` asks each host package
-// manager to install, in the order the recipe says it. Empty when the recipe
-// has no such method or it could not be read.
 fn recipe_system_installs(recipe: &str, env: &RecipeEnv) -> List[RecipeSystemInstall]:
     let (ip0, problem) = recipe_interp(recipe, env)
     if problem.len() > 0: return []
@@ -2077,7 +1920,6 @@ fn recipe_system_installs(recipe: &str, env: &RecipeEnv) -> List[RecipeSystemIns
     if ip.problem.len() > 0: return []
     ip.system_installs
 
-// The recipe methods whose bodies construct a CMakeToolchain, by name.
 fn recipe_cmake_toolchain_methods(recipe: &str):
     let methods = []
     var current = ""
@@ -2087,8 +1929,6 @@ fn recipe_cmake_toolchain_methods(recipe: &str):
         if current.len() > 0 and t.contains("CMakeToolchain(") and not t.starts_with("#") and not methods.contains(current): methods.push(current.to_owned())
     methods
 
-// The variables `generate` sets on its CMakeToolchain, as CMake spells
-// their values; `unknown` names each one whose value could not be evaluated.
 type RecipeCMake { ok: bool, problem: str, notes: List[str], names: List[str], values: List[str], unknown: List[str] }
 
 fn recipe_cmake_variables(recipe: &str, env: &RecipeEnv) -> RecipeCMake:
@@ -2103,13 +1943,6 @@ fn recipe_cmake_variables(recipe: &str, env: &RecipeEnv) -> RecipeCMake:
     if ip.problem.len() > 0:
         out.problem = move ip.problem
         return out
-    // `with get` builds with the package's own CMake. A recipe may build
-    // another way on this platform (libcurl: autotools everywhere but
-    // Windows), so `generate` reaches no CMake toolchain and the options
-    // never became CMake variables: curl's CMake then found whatever the
-    // host had installed (brotli, zstd, libssh2 from a package manager) and
-    // linked it. The recipe still states its CMake settings, in the method
-    // that constructs its CMakeToolchain; that method is run.
     if ip.toolchains.len() == 0:
         for method in recipe_cmake_toolchain_methods(recipe):
             if method == "generate": continue
@@ -2128,7 +1961,6 @@ fn recipe_cmake_variables(recipe: &str, env: &RecipeEnv) -> RecipeCMake:
                 let key = pv_copy(ip.dkeys[dict.n as i32].items[i])
                 if key.k != V_STR: continue
                 let value = ip.plain(ip.dvals[dict.n as i32].items[i])
-                // An unset variable (None) is not passed.
                 if value.k == V_OPT and value.s == "None": continue
                 if value.k == V_NONE: continue
                 var text = ""

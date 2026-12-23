@@ -16,9 +16,16 @@ fn main:
     assert(session_parse_proof_manifest(header ++ row ++ dep ++ footer).valid)
     assert(session_parse_proof_manifest(header ++ row ++ dep ++ footer ++ trailer).valid)
     assert(session_parse_proof_manifest("object legacy.o\n").valid)
-    let key = "a19964b29a1776b2aa15fb9ebb7e092a4db900e5d81e8510f6581160b5173982"
+    // An engine's contract is a claim about what its bundle exports, so it is
+    // keyed on the bundle's fingerprint (D289). The ABI key and the proof
+    // block are not part of the claim: a bundle rebuilt under another ABI
+    // key has another manifest and the same contract.
+    let key = "7f2c6940768863a3c02d55718904015afd8bff8a7535a384833c4aef0fad39db"
+    let built = session_parse_proof_manifest(f"abi-sha {digest}\ntarget darwin_aarch64\nobject pcre2.o\nfingerprint {key}\n")
+    let rebuilt = session_parse_proof_manifest(f"abi-sha {key}\ntarget darwin_aarch64\nobject pcre2.o\nfingerprint {key}\n" ++ header ++ "session-proof\t61\tunproved\tnone\t" ++ digest ++ "\t-\n" ++ footer)
+    assert(built.valid and rebuilt.valid and built.fingerprint == key and rebuilt.fingerprint == key)
     let matcher = "__with_mod_6109349347332770265__pcre2_match_8"
-    assert(session_engine_contract("pcre2", key, matcher))
+    assert(session_engine_contract("pcre2", built.fingerprint, matcher) and session_engine_contract("pcre2", rebuilt.fingerprint, matcher))
     assert(not session_engine_contract("pcre2", digest, matcher))
     assert(not session_engine_contract("zlib", key, matcher))
     assert(not session_engine_contract("pcre2", key, matcher ++ "_other"))

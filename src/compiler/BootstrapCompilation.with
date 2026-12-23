@@ -1,10 +1,3 @@
-// Standalone C-only compilation driver for the bootstrap seed (`with1.wasm`, #2363).
-//
-// Runs FrontendCore (no libclang / c_import) -> Resolve -> Sema -> MirLower ->
-// MirSuspendCheck -> MirForeignPairs -> MirValidate -> AsyncLower -> CCodegen
-// with zero native C++ bridges (no LlvmBridge, ClangBridge, LldDriver,
-// DsymutilDriver, DlltoolDriver, EmbeddedBundles, or EmbeddedClangResource).
-
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.NodeId
 use Ast
@@ -98,10 +91,6 @@ impl BootstrapCompilation:
     mut fn set_rt_interface_path(path: &str):
         rt_interface_path = with_str_clone_ref(path)
 
-    // Register the target runtime's `.wi` interface so normal prelude programs
-    // see the runtime ABI declarations without re-checking rt/*.with bodies
-    // alongside std (D30/D39). Uses `--rt-interface` when provided, otherwise
-    // synthesizes the interface directly from the embedded runtime sources.
     mut fn ensure_runtime_interface() -> bool:
         if rt_interface_ready or config.prelude_mode == PRELUDE_NONE():
             return true

@@ -1,6 +1,3 @@
-// Pure-With C standard library symbol classification tables shared by
-// CImport and CCodegen (no libclang dependency).
-
 use MathBuiltins
 
 let CI_LIBC_KIND_FN: i32 = 1
@@ -8,20 +5,12 @@ let CI_LIBC_KIND_VAR: i32 = 2
 let CI_LIBC_KIND_TYPE: i32 = 4
 let CI_LIBC_KIND_CONST: i32 = 8
 
-// std.libc exports no host-spelled symbol (Eric, 2026-09-15): a modeled
-// stream, errno accessor or CRT-spelled function is rewritten from the
-// host's spelling to the std.libc name, so the same migrated module links
-// on every target. The stdio globals become calls (`stderr` -> `libc_stderr()`).
 fn ci_libc_stream_accessor(name: &str) -> str:
     if name == "__stdinp" or name == "stdin": return "libc_stdin"
     if name == "__stdoutp" or name == "stdout": return "libc_stdout"
     if name == "__stderrp" or name == "stderr": return "libc_stderr"
     ""
 
-// The std.libc classification function a host spelling of C's `isnan`,
-// `isinf`, `isfinite` or `signbit` macro names, or "" (#2680). Darwin expands
-// the macros to `__inline_<m>{f,d,l}`, clang and glibc to `__builtin_<m>`,
-// older glibc to `__<m>{,f,l}` (`__finite` for isfinite).
 fn ci_float_class_fn(name: &str) -> str:
     if name == "__builtin_isinf_sign": return "isinf_sign"
     for m in ["isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater", "isunordered", "isnormal", "isnormalf"]:
@@ -35,21 +24,14 @@ fn ci_float_class_fn(name: &str) -> str:
             if name == stem or name == stem ++ "f" or name == stem ++ "d" or name == stem ++ "l": return m
     ""
 
-// D42: the compiler's math builtins (MathBuiltins is the one table Sema,
-// MirLower and codegen read). A C call to one of these names is the builtin
-// call — Sema types it itself and an `extern fn` of the name yields to it
-// (SemaCheck math_extern_yields) — so it is never an unsafe operation (#1876).
 fn ci_is_libm_fn(name: &str) -> bool: math_fn_lookup(name) >= 0
 
-// C99 <math.h> functions std.libc binds by name (#2680): the ones outside
-// the builtin table, each with its `f` form.
 fn ci_is_libc_math_fn(name: &str):
     let base = if name.ends_with("f") and name != "modf": name.slice(0, name.len() - 1) else: name
     base == "fma" or base == "fmin" or base == "fmax" or base == "fdim" or base == "nextafter" or base == "remainder" or
         base == "ldexp" or base == "scalbn" or base == "frexp" or base == "modf" or base == "logb" or base == "ilogb" or
         base == "llround" or base == "llrint" or base == "lround" or base == "lrint"
 
-// C99 <complex.h> functions provided by std.complex (#2817).
 fn ci_is_complex_fn(name: &str) -> bool:
     let base = if name.ends_with("f") and name.len() > 1: name.slice(0, name.len() - 1) else: name
     base == "creal" or base == "cimag" or base == "conj" or

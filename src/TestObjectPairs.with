@@ -1,6 +1,3 @@
-// Compare the actual -O1 object stream. Every invocation owns its output
-// directory. Neither an old file nor a compiler that exits without writing
-// anything is evidence for a pair.
 use BuildGraphCache
 use BuildGraphRuntime
 use BuildGraphSupport

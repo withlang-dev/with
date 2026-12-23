@@ -1,6 +1,3 @@
-// Repository review trigger, not a language restriction. Compare declarations
-// lexically so comments, strings and callback types cannot masquerade as a
-// function's own return annotation. Preserve duplicates for overloads/scopes.
 use Lexer
 use Token
 

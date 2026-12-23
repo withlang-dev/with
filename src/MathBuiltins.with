@@ -1,24 +1,3 @@
-// MathBuiltins — the single source of truth for the compiler-recognized
-// floating-point math functions (specification §17.6a, numeric builtins).
-//
-// Each entry is callable as a free function (`cos(x)`) and as a method
-// (`x.cos()`), is width-generic over f32 and f64 (the result type is the
-// argument type, and every operand shares it), and carries no width suffix.
-// `cos_f64` is the Go tax; With does not pay it.
-//
-// One table, read by every phase, so the surface cannot drift (the D6 FnAbi
-// rule applied to builtins):
-//   Sema      types the call and rejects a wrong arity or a non-float operand.
-//   MirLower  tags the call MirIntrinsic.MATH_FN with the entry's id.
-//   codegen   lowers from the row: the LLVM intrinsic where one exists
-//             (`llvm.cos.f64`), otherwise the width-correct libm symbol
-//             (`tan` for f64, `tanf` for f32). The split is invisible to the
-//             caller. The intrinsic set is the one LLVM defines (the same
-//             list Swift's tgmath keys on); everything else has no intrinsic
-//             and goes to libm.
-//
-// Order is append-only: the id is the row index and is carried on MIR calls.
-
 type MathFnRow { name: str, arity: i32, llvm: str, libm: str }
 
 fn math_row(name: str, arity: i32, llvm: str, libm: str) -> MathFnRow:
@@ -26,7 +5,6 @@ fn math_row(name: str, arity: i32, llvm: str, libm: str) -> MathFnRow:
 
 fn math_fn_table():
     let t: List[MathFnRow] = []
-    // Unary, LLVM intrinsic.
     t.push(math_row("sqrt", 1, "llvm.sqrt", "sqrt"))
     t.push(math_row("sin", 1, "llvm.sin", "sin"))
     t.push(math_row("cos", 1, "llvm.cos", "cos"))
@@ -42,10 +20,8 @@ fn math_fn_table():
     t.push(math_row("rint", 1, "llvm.rint", "rint"))
     t.push(math_row("nearbyint", 1, "llvm.nearbyint", "nearbyint"))
     t.push(math_row("fabs", 1, "llvm.fabs", "fabs"))
-    // Binary, LLVM intrinsic.
     t.push(math_row("pow", 2, "llvm.pow", "pow"))
     t.push(math_row("copysign", 2, "llvm.copysign", "copysign"))
-    // Unary, libm only (no LLVM intrinsic).
     t.push(math_row("tan", 1, "", "tan"))
     t.push(math_row("asin", 1, "", "asin"))
     t.push(math_row("acos", 1, "", "acos"))
@@ -60,11 +36,9 @@ fn math_fn_table():
     t.push(math_row("erfc", 1, "", "erfc"))
     t.push(math_row("tgamma", 1, "", "tgamma"))
     t.push(math_row("lgamma", 1, "", "lgamma"))
-    // Binary, libm only.
     t.push(math_row("atan2", 2, "", "atan2"))
     t.push(math_row("fmod", 2, "", "fmod"))
     t.push(math_row("hypot", 2, "", "hypot"))
-    // Ternary, LLVM intrinsic (used by std.traits `f32.mul_add`/`f64.mul_add`, #3483).
     t.push(math_row("fma", 3, "llvm.fma", "fma"))
     t
 

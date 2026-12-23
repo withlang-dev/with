@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.110
+# The With Programming Language — Specification v7.111
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,11 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.111** — [D288](../meetings/2026-12-22-D288-comments.md),
+blessed by Eric 2026-12-22. [§29.16](029_lexical-and-binding-rules.md#2916-comments)
+defines a comment: `//` to the end of its line, no block comment, and which
+comments a tool reads; every other comment is prose. Implemented.
 
 **Changelog v7.110** — [D286](../meetings/2026-12-14-D286-interactive-session-semantics.md),
 blessed by Eric 2026-12-14. [§29.15](029_lexical-and-binding-rules.md#2915-scripts-top-level-statements),

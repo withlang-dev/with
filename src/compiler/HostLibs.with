@@ -1,19 +1,7 @@
 use compiler.Runtime
 
-// Where a Linux host keeps the libraries a program links (`-lGL`), and which
-// file `-l<name>` means there. One owner for the link and for `with get`.
-//
-// No distribution is named. The directories are the host's own answer: the
-// toolchain's LIBRARY_PATH, the dynamic loader's trusted directories (glibc's
-// ld.so searches them on every distribution; Debian adds its multiarch pair,
-// 64-bit Fedora/SUSE/Gentoo lib64) and every directory /etc/ld.so.conf names.
-// Those last include other architectures' libraries (SteamOS lists
-// /usr/lib32), and lld refuses an incompatible library rather than skipping
-// it as GNU ld does, so each candidate is checked against the target machine.
-
 fn host_lib_multiarch(arch: &str): if arch == "aarch64": "aarch64-linux-gnu" else: "x86_64-linux-gnu"
 
-// ELF e_machine: EM_AARCH64, EM_X86_64.
 fn host_lib_elf_machine(arch: &str): if arch == "aarch64": 183 else: 62
 
 fn host_lib_push_dir(dirs: List[str], dir: &str) -> List[str]:
@@ -36,8 +24,6 @@ fn host_lib_sorted(xs: List[str]):
             i -= 1
     out
 
-// The `include` operand's files: a path, or a `*` pattern in the final
-// component (`/etc/ld.so.conf.d/*.conf`), in name order as ldconfig reads them.
 fn host_lib_conf_includes(root: &str, pattern: &str) -> List[str]:
     let out: List[str] = []
     let path = if pattern.starts_with("/"): root ++ pattern else: root ++ "/etc/" ++ pattern
@@ -98,15 +84,11 @@ fn host_library_dirs(root: &str, arch: &str):
 fn host_lib_u16_le(data: &str, offset: i64) -> i64:
     if offset + 1 >= data.len(): -1 else: (data[offset] as i64) | ((data[offset + 1] as i64) << 8)
 
-// An ELF header at `offset` that names another machine. Text (a linker
-// script) and anything unreadable are not provably foreign: the linker reads
-// those and says what it finds.
 fn host_lib_elf_foreign(data: &str, offset: i64, arch: &str) -> bool:
     if offset + 20 > data.len(): return false
     if data[offset] != 0x7f or data[offset + 1] != 'E' or data[offset + 2] != 'L' or data[offset + 3] != 'F': return false
     data[offset + 4] != 2 or host_lib_u16_le(data, offset + 18) != host_lib_elf_machine(arch)
 
-// An ar header's decimal field, -1 when it is not one.
 fn host_lib_decimal(text: &str) -> i64:
     if text.len() == 0: return -1
     var value: i64 = 0
@@ -116,8 +98,6 @@ fn host_lib_decimal(text: &str) -> i64:
         value = value * 10 + (ch - '0') as i64
     value
 
-// An ar archive's first object member names another machine (the symbol
-// table "/", "/SYM64/" and the long-name table "//" carry no machine).
 fn host_lib_archive_foreign(data: &str, arch: &str) -> bool:
     var offset: i64 = 8
     var members = 0

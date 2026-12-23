@@ -1,33 +1,3 @@
-// CiContractDraft — D121 step 2 (§16.2b.15): the ownership facts a package's
-// own C source proves, and the facade draft and report drawn from them.
-//
-// The evidence is what the migrator already reads from every body
-// (CImport.with ci_body_ownership_evidence, beside D107's nullability
-// walkers); the proofs are a least fixed point over the corpus, in the
-// order the facts depend on each other:
-//   1. retention: a parameter is retained when the body stores it into a
-//      field or a global, or hands it to a callee that retains it; a callee
-//      outside the corpus retains what it is given unless it is a C library
-//      function known to read and keep nothing (the asymmetry rule);
-//   2. destruction: a parameter is destroyed when the body passes it to
-//      `free` (or a global the corpus initializes to `free`), or to a corpus
-//      destroyer at its destroyed position;
-//   3. returns: a function produces an owned pointer when every pointer it
-//      returns is a fresh allocation (an allocator, or a corpus producer) it
-//      never retained; it returns a borrow of parameter i when every pointer
-//      it returns is a part of that parameter's memory (the parameter, a
-//      field, an element, an offset), directly or through a corpus function
-//      proven to borrow from the argument.
-// Anything else is unproven and stays raw, with its reason. No name enters
-// any verdict: `xmlNewNode` and `xmlDocGetRootElement` both return
-// `xmlNodePtr`, and only their bodies tell them apart.
-//
-// The draft pairs producers and destroyers by representation: one resource
-// per pointer-to-record type that has at least one owned producer and
-// exactly one unary destroyer (the `drop`); a representation with producers
-// and no destroyer, or several candidates, is reported for the registry
-// (§16.2b.15 step 4), never guessed.
-
 use CiIR
 use CImport
 use CiGir
@@ -38,8 +8,6 @@ use std.string.StringBuilder
 use rt.rt_core
 
 
-// Per-draft/report caches built in one pass over `symbols` and torn down when
-// `facade_draft` / `facade_report` returns, eliminating O(N^2) symbol scans.
 var g_fd_idx_active: bool = false
 var g_fd_modeled_active: bool = false
 var g_fd_reprs: List[str] = []
@@ -103,8 +71,6 @@ fn fd_set_modeled_cache(modeled: &List[str]):
 fn fd_modeled_has(modeled: &List[str], rec: &str) -> bool:
     if g_fd_modeled_active: g_fd_modeled_set.contains(rec) else: modeled.contains(rec)
 
-// `R` for `*mut R` / `*const R` when R is a record; "" for anything else
-// (a pointer to a pointer, to a scalar, to `c_void`, a function pointer).
 fn fd_record_pointee(ty: &str) -> str:
     let t = ty.trim()
     var rest = ""
@@ -115,15 +81,9 @@ fn fd_record_pointee(ty: &str) -> str:
     if rest.starts_with("c_") or rest == "u8" or rest == "i8" or rest == "u16" or rest == "i16" or rest == "u32" or rest == "i32" or rest == "u64" or rest == "i64" or rest == "f32" or rest == "f64" or rest == "bool" or rest == "isize" or rest == "usize" or rest == "Unit": return ""
     rest
 
-// The With name of the resource over `R`: `xmlDoc` → `XmlDoc`, `z_stream_s`
-// → `ZStreamS`, `sqlite3` → `Sqlite3`; one that would equal the C name
-// takes `Handle` so the two never collide. Presentation only (§16.2b.2):
-// the project renames it as it likes.
 fn fd_resource_name(record: &str) -> str:
     facts_default_resource_name(record)
 
-// `<pos>=<val>` entries of a `call:` / `outcall:` / `rfcall:` argmap:
-// the argument at `pos`, or "".
 fn fd_argmap_at(argmap: &str, pos: i32) -> str:
     let head = f"{pos}="
     for entry in argmap.split(","):
@@ -134,16 +94,12 @@ fn fd_i32(text: &str):
     let v = parse(text)
     v
 
-// D187 (§16.2b.6): the parameters a "borrow:<i>" / "borrow:<i>,<j>"
-// verdict names, in order.
 fn fd_borrow_members(verdict: &str):
     let out: List[i32] = []
     for part in verdict.slice(7, verdict.len()).split(","):
         if part.len() > 0: out.push(fd_i32(part))
     out
 
-// The union of two borrow verdicts as one, "" when it would name more than
-// the two parameters the clause can state.
 fn fd_borrow_union(a: &str, b: &str) -> str:
     if not a.starts_with("borrow:") or not b.starts_with("borrow:"): return ""
     let members = fd_borrow_members(a)
@@ -156,17 +112,10 @@ fn fd_borrow_union(a: &str, b: &str) -> str:
         text = text ++ (if i > 0: "," else: "") ++ f"{members[i]}"
     text
 
-// A pointer to a C character type in the engine's spelling (`char`,
-// `unsigned char` such as libxml2's `xmlChar`, any constness).
 fn fd_is_char_pointer(ty: &str):
     ty == "*mut u8" or ty == "*const u8" or ty == "*mut i8" or ty == "*const i8" or ty == "*mut c_char" or ty == "*const c_char"
 
 impl CiProject:
-    // An allocator call: libc's, a global initialized to one, or a function
-    // of the package the library itself annotates `__attribute__((malloc))`
-    // (#3179/libpng: png_malloc_base, PNG_ALLOCATED, returns `void *`; the
-    // annotation was honoured only on a function returning a record, so
-    // every producer that casts its result stayed raw).
     fn fd_is_alloc_call(name: &str) -> bool:
         if ci_own_is_libc_allocator(name) or alloc_aliases.contains(name): return true
         let role = fd_field_role(name)
@@ -178,38 +127,17 @@ impl CiProject:
         let role = fd_field_role(name)
         role == "deallocator" or role == "reallocator"
 
-    // §16.2b.15: the role the registry states for the function-pointer
-    // field a `*Record.field` callee names: a call through an `allocator`
-    // returns a fresh allocation the caller owns, one through a
-    // `reallocator` consumes its argument and returns one, one through a
-    // `deallocator` destroys its argument. "" when none is stated; a role is
-    // never drawn from the field's name.
     fn fd_field_role(callee: &str) -> str:
         if not callee.starts_with("*") or not field_roles.contains(callee.slice(1, callee.len())): return ""
         facts_kind(field_roles.get(callee.slice(1, callee.len())).unwrap())
 
-    // D198 (#3206, Eric 2026-11-09): a proof about C is accepted only when
-    // the drafter can enumerate everything it depends on. A function-pointer
-    // field's callee is proven only when the field is written in exactly
-    // one place, that place names a package function, and the record never
-    // leaves what the drafter reads (no pointer to it passed to a function
-    // without a body here, none converted to another pointer type, no
-    // initializer that maps to no field, every unit read). Anything else
-    // is a registry fact, and the verdict says which condition failed, so
-    // the facts author knows what to state.
-    //
-    // One verdict per `Record.field`, `fn:<name>` or `why:<reason>`, and
-    // one per record under `Record.*` when the record itself escapes.
     mut fn fd_draw_fnptr_verdicts():
         if fnptr_verdicts_drawn: return
         fnptr_verdicts_drawn = true
         finalize_fnptr_evidence()
         let seen: HashMap[str, i32] = [:]
-        // Every writer of a field, in order, without repeats; `?` for a
-        // write that names no function.
         let writers: HashMap[str, str] = [:]
         let fields = []
-        // A record handed to a call: (record, callee, where).
         let handed = []
         for line in fnptr_evidence.split("\n"):
             if line.len() == 0 or seen.contains(line): continue
@@ -219,8 +147,6 @@ impl CiProject:
             if f[0] == "fw" and f.len() == 5 and f[2] == "*":
                 if not fnptr_verdicts.contains(record_key): fnptr_verdicts.insert(record_key, "why:an initializer of the record maps to no field, or a field's address is taken (" ++ f[4] ++ ")")
             else if f[0] == "fw" and f.len() == 5 and f[2] == "=":
-                // D211: a whole-record assignment writes every function-pointer
-                // field from a source no field write names.
                 if not fnptr_verdicts.contains(record_key): fnptr_verdicts.insert(record_key, "why:the record is assigned whole, which writes every field from a source the proofs do not follow (" ++ f[4] ++ ")")
             else if f[0] == "fw" and f.len() == 5:
                 let key = f[1] ++ "." ++ f[2]
@@ -233,11 +159,6 @@ impl CiProject:
                 handed.push(HandedRecord { record: f[1].to_owned(), callee: f[2].to_owned(), place: f[3].to_owned() })
             else if f[0] == "rc" and f.len() == 3:
                 if not fnptr_verdicts.contains(record_key): fnptr_verdicts.insert(record_key, "why:a pointer to the record is converted to another pointer type (" ++ f[2] ++ ")")
-        // D211: a record handed to a call through a field has not left what
-        // the proofs read once that field's set is closed. The verdicts are
-        // a fixed point: a record that leaves closes none of its fields,
-        // which can make another record leave. The set of closed fields
-        // only shrinks, so this ends.
         var changed = true
         while changed:
             changed = false
@@ -247,8 +168,6 @@ impl CiProject:
                 if h.callee.starts_with("*"):
                     let field = h.callee.slice(1, h.callee.len())
                     if fd_field_closed(writers, field): continue
-                    // D213: a call through a `callback` field lends the
-                    // record to the program's code, which writes no field.
                     if fd_field_role(h.callee) == "callback" and unread.len() == 0: continue
                     fnptr_verdicts.insert(record_key, "why:a pointer to the record is passed to a call through the function pointer field " ++ field ++ ", which the proofs do not close (" ++ h.place ++ ")")
                 else:
@@ -260,33 +179,24 @@ impl CiProject:
             let unread = fd_first_unread_writer(names)
             if unread == "?": fnptr_verdicts.insert(key, "why:a write of it is not a named function")
             else if unread.len() > 0: fnptr_verdicts.insert(key, "why:a write of it names " ++ unread ++ ", which the proofs cannot read")
-            // D211: several writers, each a named function of the package, are
-            // the set the field holds.
             else: fnptr_verdicts.insert(key, (if names.contains(", "): "fns:" else: "fn:") ++ names)
 
-    // The first writer in `names` the proofs cannot read (`?` for a write
-    // that names no function), or "" when every one is read.
     fn fd_first_unread_writer(names: &str) -> str:
         for name in names.split(", "):
             if name == "?" or not fd_reads_callee(name): return name.to_owned()
         ""
 
-    // Whether `Record.field`'s set is closed: its record has not left the
-    // proofs, and every write of it names a function they read.
     fn fd_field_closed(writers: &HashMap[str, str], field: &str) -> bool:
         let dot = field.rfind(".")
         if dot <= 0 or unread.len() > 0 or fnptr_verdicts.contains(field.slice(0, dot) ++ ".*"): return false
         writers.contains(field) and fd_first_unread_writer(writers.get(field).unwrap()).len() == 0
 
-    // A function whose body the proofs read (or `free`, which writes no
-    // field): a record passed to it has not left what the drafter sees.
     fn fd_reads_callee(name: &str) -> bool:
         if name == "?": return false
         if fd_is_free_call(name): return true
         let si = find_symbol(CiProjectSymbolKind.CIPS_FN, name)
         si >= 0 and fd_subject(si) and symbols[si].has_definition != 0
 
-    // The verdict of the field a `Record.field` callee names (D198).
     fn fd_fnptr_field_verdict(record_field: &str) -> str:
         if unread.len() > 0: return "why:a unit of the package could not be read"
         let dot = record_field.rfind(".")
@@ -296,60 +206,39 @@ impl CiProject:
         if fnptr_verdicts.contains(record_field): return with_str_clone_ref(fnptr_verdicts.get(record_field).unwrap())
         "why:the package never writes it (its value is the caller's)"
 
-    // The package functions a `*Record.field` callee is proven to hold
-    // (D198: one writer; D211: several), `, `-separated; "" when unproven.
     fn fd_fnptr_proven_callee(callee: &str) -> str:
         if not callee.starts_with("*"): return ""
         let verdict = fd_fnptr_field_verdict(callee.slice(1, callee.len()))
         if verdict.starts_with("fn:"): verdict.slice(3, verdict.len()) else if verdict.starts_with("fns:"): verdict.slice(4, verdict.len()) else: ""
 
-    // D211, the join: the member of the proven set that retains what is
-    // passed at `index`, or "" when none does.
     fn fd_fnptr_retaining_member(callee: &str, index: i32) -> str:
         for member in fd_fnptr_proven_callee(callee).split(", "):
             if member.len() > 0 and fd_callee_retains(member, index): return member.to_owned()
         ""
 
-    // What the report says of an unproven `*Record.field` callee.
     fn fd_fnptr_why(callee: &str) -> str:
         let record_field = callee.slice(1, callee.len())
         let verdict = fd_fnptr_field_verdict(record_field)
         "the function pointer field " ++ fd_field_of(record_field) ++ ", which no unit decides: " ++ verdict.slice(4, verdict.len())
 
-    // Whether what is passed to `callee` at `index` is retained there.
     fn fd_callee_retains(callee: &str, index: i32) -> bool:
-        // D198: through a function-pointer field, the one function it is
-        // proven to hold decides; an unproven field retains.
         if callee.starts_with("*"):
-            // D213: a `callback` field holds only what the program registered,
-            // and a call through it lends its arguments. That is checked
-            // against every unit, so one that could not be read leaves the
-            // field undecided.
             let role = fd_field_role(callee)
             if role == "callback" and unread.len() > 0: return true
             if role.len() > 0: return false
-            // D211: retained if any member of the set retains it.
             return fd_fnptr_proven_callee(callee).len() == 0 or fd_fnptr_retaining_member(callee, index).len() > 0
         if fd_is_free_call(callee) or fd_is_alloc_call(callee) or ci_own_is_libc_observer(callee): return false
         let si = find_symbol(CiProjectSymbolKind.CIPS_FN, callee)
         if si < 0: return true
-        // #3179: a callee that destroys the argument keeps nothing of it: a
-        // producer's error path (`if (!fill(p)) { thing_free(p); return
-        // NULL; }`, cJSON_Duplicate_rec) read as the local being retained.
         if index < symbols[si].param_destroys.len() and symbols[si].param_destroys[index] != 0: return false
-        // A callee no unit defines retains what it is given (the asymmetry
-        // rule), unless the introspection file says it takes nothing there.
         if symbols[si].has_definition == 0: return gir_param_transfer(symbols[si].gir, index) != "none"
         index < symbols[si].param_stores.len() and symbols[si].param_stores[index] != 0
 
-    // A sink's callee by name: the function a `*Record.field` is proven to hold (D198).
     fn fd_sink_callee(callee: &str, index: i32) -> str:
         if not callee.starts_with("*"): return callee.to_owned()
         let member = fd_fnptr_retaining_member(callee, index)
         if member.len() > 0: member else: callee.to_owned()
 
-    // `to f`, or for a proven `*Record.field`: `through the function
-    // pointer field F (only ever f) to f`.
     fn fd_sink_text(callee: &str, index: i32) -> str:
         let proven = fd_fnptr_proven_callee(callee)
         if proven.len() == 0: return "to " ++ callee
@@ -359,7 +248,6 @@ impl CiProject:
     fn fd_callee_destroys(callee: &str, index: i32) -> bool:
         if callee.starts_with("*"):
             if fd_is_free_call(callee): return true
-            // D211: destroyed only if every member of the set destroys it.
             let proven = fd_fnptr_proven_callee(callee)
             if proven.len() == 0: return false
             for member in proven.split(", "):
@@ -370,12 +258,6 @@ impl CiProject:
         if si < 0 or not fd_subject(si): return false
         index < symbols[si].param_destroys.len() and symbols[si].param_destroys[index] != 0
 
-    // The verdict for a local of `si`: "owned", "borrow:<i>", "null" (never
-    // assigned a pointer), or "unknown:<reason>".
-    // #3123: whether `callee` hands its caller a fresh allocation through
-    // the slot its parameter `index` points at: every `*param = value` in
-    // its body stores NULL or an allocation nothing else keeps, at least
-    // one stores an allocation, and the slot's address is not kept.
     fn fd_out_fresh(callee: &str, index: i32, depth: i32) -> bool:
         if depth > 8: return false
         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, callee)
@@ -391,9 +273,6 @@ impl CiProject:
             fresh = true
         fresh
 
-    // Whether `callee` frees what the slot its parameter `index` points at
-    // holds: a local loaded from the slot (`data = *datap`) reaches a
-    // destroyer.
     fn fd_slot_destroys(callee: &str, index: i32) -> bool:
         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, callee)
         if ci < 0 or not fd_subject(ci) or symbols[ci].has_definition == 0: return false
@@ -407,9 +286,6 @@ impl CiProject:
                 if parts.len() == 4 and fd_callee_destroys(parts[2], fd_i32(parts[3])): return true
         false
 
-    // `out_ctx` is the slot parameter whose stores are being judged
-    // (fd_out_fresh), -1 for a return: a local stored through that slot is
-    // what is handed over, and through any other it is stored.
     fn fd_local_verdict(si: i32, local: &str, depth: i32, out_ctx: i32) -> str:
         if depth > 8: return "unknown:a chain of locals too deep to follow"
         var verdict = "null"
@@ -435,24 +311,18 @@ impl CiProject:
                     return "unknown:local " ++ local ++ " is passed to " ++ parts[2] ++ ", which retains it"
             if parts[0] == "localsrc" and parts.len() >= 3:
                 let src = line.slice(("localsrc:" ++ local ++ ":").len(), line.len())
-                // A local assigned from itself or a part of itself (`ret =
-                // ret->next` walking a list) adds no source: its value is
-                // still whatever its other assignments gave it.
                 if src == "local:" ++ local or src == "field:local:" ++ local: continue
                 assigned = true
                 let v = fd_source_verdict(si, src, depth + 1, out_ctx)
                 if v == "null": continue
                 if verdict == "null": verdict = v
                 else if verdict != v:
-                    // D187: parts of two parameters on different paths
-                    // are a borrow from both.
                     let joined = fd_borrow_union(verdict, v)
                     if joined.len() == 0: return "unknown:local " ++ local ++ " has more than one source"
                     verdict = joined
         if not assigned: return "unknown:local " ++ local ++ " is never assigned"
         verdict
 
-    // The verdict for one <src> record (CImport.with ci_body_ownership_evidence).
     fn fd_source_verdict(si: i32, src: &str, depth: i32, out_ctx: i32) -> str:
         if src == "null": return "null"
         if src.starts_with("param:"): return "borrow:" ++ src.slice(6, src.len())
@@ -461,15 +331,10 @@ impl CiProject:
             let v = fd_local_verdict(si, src.slice(12, src.len()), depth, out_ctx)
             return if v.starts_with("borrow:"): v else if v.starts_with("unknown:"): v else: "unknown:a part of local " ++ src.slice(12, src.len()) ++ ", which is not a borrow"
         if src.starts_with("local:"): return fd_local_verdict(si, src.slice(6, src.len()), depth, out_ctx)
-        // #3172: a call through a function-pointer field has no body to
-        // read; which function the field holds is a registry fact.
         if src.starts_with("indirect:"):
-            // D198: the one function the field is proven to hold decides.
             if fd_is_alloc_call("*" ++ src.slice(9, src.len())): return "owned"
             let proven = fd_fnptr_proven_callee("*" ++ src.slice(9, src.len()))
             if proven.len() == 0: return "unknown:returns what " ++ fd_fnptr_why("*" ++ src.slice(9, src.len()))
-            // D211: a return is owned only if every member returns owned;
-            // members that answer differently decide nothing.
             var joined = ""
             for member in proven.split(", "):
                 let verdict = fd_source_verdict(si, "call:" ++ member ++ ":", depth + 1, out_ctx)
@@ -487,8 +352,6 @@ impl CiProject:
             if ci < 0 or not fd_subject(ci): return "unknown:" ++ callee ++ " is not defined in the package"
             if symbols[ci].owns_return != 0: return "owned"
             if symbols[ci].borrow_from.len() > 0:
-                // D187: a callee borrowing from multiple parameters borrows from
-                // what all of those arguments are.
                 var joined = ""
                 for origin in symbols[ci].borrow_from:
                     let arg = fd_argmap_at(argmap, origin)
@@ -499,8 +362,6 @@ impl CiProject:
                     joined = if joined.len() == 0: v else: fd_borrow_union(joined, v)
                     if joined.len() == 0: return "unknown:" ++ callee ++ " borrows from more than two parameters' arguments"
                 return joined
-            // A callee the returns pass has not reached yet has no reason
-            // of its own: say what its type says, never an empty `()`.
             let why = if symbols[ci].own_reason.len() > 0: with_str_clone_ref(symbols[ci].own_reason)
                 else if fd_record_pointee(symbols[ci].ret_ty).len() == 0: "returns no pointer to a record"
                 else: "its return is not proven"
@@ -508,24 +369,15 @@ impl CiProject:
         if src == "global": return "unknown:returns global state"
         "unknown:no single source"
 
-    // Whether any declaration of `si` carries the attribute `name`
-    // (`malloc`, `returns_nonnull`, or `nonnull` with its list).
-    // `__name__` is GCC's reserved spelling of `name` (libpng's
-    // `__attribute__((__malloc__))`): the same attribute.
     fn fd_has_attr(si: i32, name: &str) -> bool:
         let reserved = "__" ++ name ++ "__"
         for a in symbols[si].attrs.split(";"):
             if a == name or a.starts_with(name ++ "(") or a == reserved or a.starts_with(reserved ++ "("): return true
         false
 
-    // A function the proofs are about: one a unit defines, or one the
-    // package's introspection files declare facts for (D121 step 3), or one
-    // a registry resource names (a prebuilt package defines none here).
     fn fd_subject(si: i32) -> bool:
         symbols[si].kind == CiProjectSymbolKind.CIPS_FN and (symbols[si].has_definition != 0 or symbols[si].gir.len() > 0 or symbols[si].registry.len() > 0 or registry_value_fns.contains(symbols[si].name))
 
-    // The pointer parameters of `si`: how many, and the index of the one
-    // when there is exactly one (else -1).
     fn fd_sole_pointer_param(si: i32) -> i32:
         var count = 0
         var sole = -1
@@ -535,30 +387,22 @@ impl CiProject:
                 sole = pi as i32
         if count == 1: sole else: -1
 
-    // Parameter `pi` of `si` the introspection file says the callee takes
-    // (`transfer-ownership="full"`), a pointer to a record.
     fn fd_gir_takes(si: i32, pi: i32) -> bool:
         fd_param_is_pointer(si, pi) and fd_record_pointee(symbols[si].param_ty[pi]).len() > 0 and gir_param_transfer(symbols[si].gir, pi) == "full"
 
-    // The first modeled resource parameter the introspection file says the
-    // callee takes and the body does not destroy, else -1.
     fn fd_consumed_param(si: i32, modeled: &List[str]) -> i32:
         for pi in 0..symbols[si].param_ty.len():
             if symbols[si].param_destroys[pi] != 0: continue
             if fd_gir_takes(si, pi as i32) and modeled.contains(fd_record_pointee(symbols[si].param_ty[pi])): return pi as i32
-        // The registry's `consumes param N` (D121 step 4), below the file.
         let kind = facts_kind(symbols[si].registry)
         if kind.starts_with("consumes:"):
             let pi = fd_i32(kind.slice(9, kind.len()))
             if fd_param_is_pointer(si, pi) and symbols[si].param_destroys[pi] == 0 and modeled.contains(fd_record_pointee(symbols[si].param_ty[pi])): return pi
         -1
 
-    // Why `si` consumes the parameter `fd_consumed_param` found.
     fn fd_consumed_reason(si: i32, pi: i32) -> str:
         if fd_gir_takes(si, pi): "annotation: gir transfer-ownership=\"full\", the callee takes it" else: "registry: " ++ facts_cite(symbols[si].registry)
 
-    // Why `si` destroys its parameter: the body's proof, the introspection
-    // file naming it the record's destroyer, or the registry's fact.
     fn fd_destroy_reason(si: i32, what: &str) -> str:
         if symbols[si].gir.contains("dropby=gir"): return "annotation: the introspection file names it the record's free function"
         if symbols[si].registry.contains("|by=registry"): return "registry: " ++ facts_cite(symbols[si].registry)
@@ -566,15 +410,6 @@ impl CiProject:
         let named_by_registry = facts_kind(symbols[si].registry) == "drop"
         "proof: frees " ++ what ++ (if named_by_file: "; the introspection file names it the record's free function" else if named_by_registry: "; the registry names it the drop: " ++ facts_cite(symbols[si].registry) else: "")
 
-    // §31.7: what the package's source proves against a grant a person
-    // might state, one fact a line: `<fn>\t<fact>\t<param>\t<proof>`. The
-    // fact is `stores` (the function keeps the parameter past the call),
-    // `frees` (it destroys it) or `returns-part` (every pointer it returns
-    // is a part of the parameter). Only what a body shows is written: a
-    // proof that stopped at a callee no unit defines, at a function-pointer
-    // field no unit decides or at a chain too deep is weaker than a grant
-    // and contradicts nothing; an annotation and a registry line are not
-    // proofs.
     fn facade_proofs() -> str:
         let out = StringBuilder.new()
         var si = -1
@@ -595,9 +430,7 @@ impl CiProject:
                 if why.ends_with("stored in a field") or why.ends_with("stored in a global") or why.ends_with("stored") or why.contains("stored through local "): out.push_str(f"{symbol.name}\tstores\t{pi}\t{why}\n")
             if symbol.borrow_from.len() > 0 and symbol.own_reason.starts_with("proof: "):
                 for origin in symbol.borrow_from: out.push_str(f"{symbol.name}\treturns-part\t{origin}\t{symbol.own_reason.slice(7, symbol.own_reason.len())}\n")
-            // §31.8.6: the third column is the global, not a parameter.
             for assigned in symbol.assigned_globals: out.push_str(f"{symbol.name}\tassigns\t{assigned}\tthe body of {symbol.name} assigns {assigned}\n")
-            // §31.4, §31.8.4 (#3890): proven invalidators with (file:line) evidence.
             let inv_param_seen: HashMap[str, i32] = [:]
             for invp in symbol.invalidates_params:
                 let tab = invp.find("\t")
@@ -618,14 +451,6 @@ impl CiProject:
                 if inv_glob_seen.contains(gname): continue
                 inv_glob_seen.insert(gname, 1)
                 out.push_str(f"{symbol.name}\tinvalidates-global\t{gname}\t{detail}\n")
-        // A function that reaches an assigner assigns (#3338). The walk goes
-        // from each assigner back through its callers, by name: functions a
-        // unit defines and static definitions (two units' statics of one name
-        // are read as one, which can only add a line). A call through a
-        // pointer or to a function no unit defines is no edge: the proof
-        // stops there, which is weaker than a grant and contradicts nothing
-        // (§31.7).
-        // `name<TAB>global` and `caller<TAB>callee`, as the facts are written.
         let assigners = []
         let glob_invalidators = []
         let edges = []
@@ -655,8 +480,6 @@ impl CiProject:
                     let detail = invg.slice(tab + 1, invg.len())
                     glob_invalidators.push(f"{name}\t{gname}\t{detail}")
             for callee in static_callees[sti]: edges.push(f"{name}\t{callee}")
-        // §31.8.5 (#3891): record the closed-world `runs no threads` proof
-        // outcome (proven or first failing rule).
         if threads_proven:
             out.push_str(f"*\truns-no-threads\t0\tclosed-world check over {threads_unit_count} C unit(s) (§31.8.5)\n")
         else if threads_proof_failure.len() > 0:
@@ -698,7 +521,6 @@ impl CiProject:
                     if ci < 0 or symbols[ci].has_definition == 0 or said.contains(key): continue
                     said.insert(key, 1)
                     out.push_str(f"{caller}\tassigns\t{assigned}\t{caller} reaches {assigner}, whose body assigns {assigned}\n")
-        // §31.4, §31.8.4 (#3890): propagate global/domain invalidators back through callers.
         for triple in glob_invalidators:
             let parts = triple.split("\t")
             if parts.len() < 3: continue
@@ -726,7 +548,6 @@ impl CiProject:
                     out.push_str(f"{caller}\tinvalidates-global\t{gname}\t{caller} reaches {inv_fn} ({detail})\n")
         out.to_str()
 
-    // What the registry says about `si`, for the report.
     fn fd_registry_summary(si: i32) -> str:
         let r = symbols[si].registry
         var parts = ""
@@ -740,24 +561,18 @@ impl CiProject:
         if parts.len() == 0: return ""
         " [registry: " ++ parts ++ "]"
 
-    // D121 step 6: the registry's presentation facts for `si` (CiFacts.with
-    // `presentation`): the function F a `text return` is freed by, or "".
     fn fd_registry_text_return(si: i32) -> str:
         for line in symbols[si].registry_more.split("\n"):
             let kind = facts_kind(line)
             if kind.starts_with("text_return:"): return kind.slice(12, kind.len())
         ""
 
-    // Whether the registry states `what` (`nullable` or `text_param`) of
-    // parameter `pi`.
     fn fd_registry_names_param(si: i32, what: &str, pi: i32) -> bool:
         for line in symbols[si].registry_more.split("\n"):
             let kind = facts_kind(line)
             if kind.starts_with(what ++ ":") and fd_i32(kind.slice(what.len() + 1, kind.len())) == pi: return true
         false
 
-    // The registry's presentation clauses for `si`, each with its citation,
-    // in the draft's spelling.
     fn fd_registry_presentation_lines(si: i32) -> str:
         var out = fd_value_record_lines(si)
         if fd_registry_text_return(si).len() == 0 and fd_returns_literal_text(si, 0):
@@ -771,19 +586,12 @@ impl CiProject:
             out = out ++ "        " ++ clause ++ "    // registry: " ++ facts_cite(line) ++ "\n"
         out
 
-    // Why parameter `pi` of `si` counts as retained: the store itself, or
-    // the first callee that retains what it is given, followed to where the
-    // proof stops (a store, or a callee no unit defines).
-    // One call of the chain a retained parameter travels, before `rest`.
     fn fd_retain_hop(callee: &str, param: &str, rest: &str, depth: i32) -> str:
         if depth < 6: return "passed " ++ callee ++ " at param " ++ param ++ ", " ++ rest
         if depth == 6: return "passed " ++ callee ++ " at param " ++ param ++ ", and on through further calls: " ++ rest
         with_str_clone_ref(rest)
 
     fn fd_retain_sink_reason(callee: &str, pos_str: &str, depth: i32, places: bool) -> str:
-        // #3174: a sink through a function-pointer field (glfw's platform
-        // dispatch) is said as such; which function the field holds is
-        // a registry fact, not a missing unit.
         if callee.starts_with("*") and fd_fnptr_proven_callee(callee).len() == 0:
             return "passed through " ++ fd_fnptr_why(callee)
         let pos = fd_i32(pos_str)
@@ -792,17 +600,9 @@ impl CiProject:
             return "passed to " ++ callee ++ ", which no unit defines"
         fd_retain_hop(fd_sink_text(callee, pos), pos_str, fd_retain_reason(ci, pos, depth + 1, places), depth)
 
-    // `places`: the report names the place a store assigned; the proofs
-    // file (contract-proofs.txt), which stated contracts are held against,
-    // keeps the kind of store alone.
     fn fd_retain_reason(si: i32, pi: i32, depth: i32, places: bool) -> str:
-        // #3174: a long chain is followed to its end; past the sixth call
-        // the calls between are not listed, and the store that ends the
-        // chain is. Only a recursion the walk cannot unwind has no end.
         if depth > 48: return "calls that return to themselves, which the walk does not unwind"
         let sinks = if pi < symbols[si].param_sinks.len(): with_str_clone_ref(symbols[si].param_sinks[pi]) else: ""
-        // #3175: say where, so a reader can tell a registration from a
-        // scratch slot the function restores or overwrites.
         var place = ""
         for at in symbols[si].own_evidence.split("\n"):
             if places and place.len() == 0 and at.starts_with(f"paramstoreat:{pi}:"): place = ", `" ++ at.slice(f"paramstoreat:{pi}:".len(), at.len()) ++ "`"
@@ -810,8 +610,6 @@ impl CiProject:
         if sinks.contains("global;"): return "stored in a global" ++ place
         for line in symbols[si].own_evidence.split("\n"):
             if line == f"paramstore:{pi}":
-                // Handed to a call the walk cannot name: kept for all the
-                // proofs know, and no proof of a store.
                 for other in symbols[si].own_evidence.split("\n"):
                     if place.len() == 0 and other.starts_with(f"paramunnamed:{pi}:"): return if places: "passed to a call through `" ++ other.slice(f"paramunnamed:{pi}:".len(), other.len()) ++ "`, which the proofs cannot name" else: "passed to a call the proofs cannot name"
                 return if place.len() > 0: "stored in" ++ place.slice(1, place.len()) else: "stored"
@@ -829,20 +627,11 @@ impl CiProject:
             let parts = line.split(":")
             if parts.len() != 4 or fd_local_alias_param(si, parts[1]) != pi or not fd_callee_retains(parts[2], fd_i32(parts[3])): continue
             return fd_retain_sink_reason(parts[2], parts[3], depth, places)
-        // #3175: a parameter returned through an out-parameter (public fn,
-        // or passed a non-local slot by this caller).
         let out_why = fd_out_param_return_reason(si, pi)
         if out_why.len() > 0: return out_why
-        // #3374: last, so a store the bodies do show is the one reported.
-        // Whether the frame's record outlives the call is not followed:
-        // weaker than a grant, and it contradicts nothing (§31.7).
         if sinks.contains("frame;"): return "held in a record of the function's own frame, which is not followed"
         "retained by evidence the report cannot restate"
 
-    // D198 (§16.2b.5): the records with identity. Some function produces,
-    // destroys or retains a pointer to one (zlib's `deflateInit` keeps the
-    // `z_stream`'s address), so a pointer to it is that resource, never a
-    // value record, whatever a signature looks like.
     mut fn fd_draw_identity_records():
         let found = []
         var si: i32 = -1
@@ -859,16 +648,6 @@ impl CiProject:
         for record in found:
             if record.len() > 0: identity_records.insert(record, true)
 
-    // D198 (§16.2b.5): the value-record clause the proofs give parameter
-    // `pi` of `si`, or "". Stated only when everything it depends on is
-    // read: the record is flat (no pointer inside it, so the callee cannot
-    // leave it through its own fields) and complete in a header the
-    // package installs, and
-    // has no identity; the body keeps no pointer to it or into it, touches
-    // only the one record (no index, no arithmetic, no part's address, no
-    // copy of the pointer), and passes it on only to functions of the
-    // package the same holds for. `const T *` is `reads`; `T *` written
-    // and never read is `fills`; any other `T *` is `updates`.
     fn fd_value_record_word(si: i32, pi: i32, depth: i32) -> str:
         if depth > 6 or unread.len() > 0 or symbols[si].has_definition == 0 or pi >= symbols[si].param_ty.len(): return ""
         let p = with_str_clone_ref(symbols[si].param_ty[pi])
@@ -896,9 +675,6 @@ impl CiProject:
         if is_const: return if writes: "" else: "reads"
         if writes and not reads: "fills" else: "updates"
 
-    // Why parameter `pi` of `si`, a pointer to a record, is no value record
-    // the proofs can state ("" when it is one, or is no record pointer):
-    // fd_value_record_word's conditions, in its order, for the report.
     fn fd_value_record_why(si: i32, pi: i32, depth: i32) -> str:
         let p = with_str_clone_ref(symbols[si].param_ty[pi])
         let record = fd_record_pointee(p)
@@ -918,9 +694,6 @@ impl CiProject:
         if p.starts_with("*const "): return "the body writes through a `const` pointer"
         "the proofs do not cover it"
 
-    // The report's verdict with value records said as such: an operation
-    // presented over them alone names its clauses; one left raw for a
-    // record pointer says why that pointer is no value record.
     fn fd_value_record_verdict(si: i32, verdict: &str, modeled: &List[str]) -> str:
         if verdict.starts_with("lend (proof:") and not fd_takes_modeled_resource(si, modeled):
             let clauses = fd_value_record_lines(si)
@@ -939,7 +712,6 @@ impl CiProject:
             return if why.len() > 0: verdict ++ f"; param {pi} is no value record: " ++ why else: verdict.to_owned()
         verdict.to_owned()
 
-    // The value-record clauses of `si`, one line each with its proof.
     fn fd_value_record_lines(si: i32) -> str:
         var out = ""
         var pi: i32 = -1
@@ -951,30 +723,18 @@ impl CiProject:
             out = out ++ "        " ++ word ++ f" param {pi}    // proof: " ++ proof ++ "\n"
         out
 
-    // Whether some parameter of `si` receives a modeled resource.
     fn fd_takes_modeled_resource(si: i32, modeled: &List[str]) -> bool:
         for p in symbols[si].param_ty:
             let record = fd_record_pointee(p)
             if record.len() > 0 and fd_modeled_has(modeled, record): return true
         false
 
-    // Whether parameter `pi` of `si` is one the facade language presents
-    // without a clause the draft does not write (SemaContract.with
-    // facade_op_raw_beyond): a value, a `const char *` (§16.3c), a text
-    // parameter the registry states, or a pointer to a modeled record (a
-    // borrow of that resource). A callback, a pointer to a pointer, an
-    // array or a pointer to an unmodeled record leaves the call raw.
-    // #3178 (§16.2b.9): a function-pointer parameter the body only calls or
-    // tests for NULL, on a function with no `void *` to carry userdata: the
-    // bare `callback param N`. With a `void *` the pairing is the contract,
-    // and that is stated, never drawn.
     fn fd_called_only_callback(si: i32, pi: i32) -> bool:
         if symbols[si].has_definition == 0 or symbols[si].unanalyzable != 0 or pi >= symbols[si].param_called_only.len() or symbols[si].param_called_only[pi] == 0: return false
         for p in symbols[si].param_ty:
             if p == "*mut c_void" or p == "*const c_void": return false
         true
 
-    // The `callback param N` lines of a function's item, each with its proof.
     fn fd_callback_lines(si: i32) -> str:
         var out = ""
         var pi = 0
@@ -1000,21 +760,14 @@ impl CiProject:
     fn fd_param_presentable(si: i32, pi: i32, modeled: &List[str]) -> bool:
         let p = with_str_clone_ref(symbols[si].param_ty[pi])
         if fd_called_only_callback(si, pi) or fd_registry_names_param(si, "callback", pi): return true
-        // D198: a record passed by value that holds a pointer is raw until
-        // a contract models it. A clause on such a function is refused by
-        // the compiler (raylib's DrawMeshInstanced: `Mesh` by value beside
-        // a record pointer the proofs could describe).
         if pointer_records.contains(p) and not fd_modeled_has(modeled, p): return false
         if not (p.starts_with("*") or p.starts_with("&") or p.starts_with("[") or p.starts_with("fn(") or p.starts_with("extern") or p.starts_with("unsafe ") or p.starts_with("Option[")): return true
         if p == "*const i8" or p == "*const c_char": return true
         if fd_is_char_pointer(p) and fd_registry_names_param(si, "text_param", pi): return true
-        // D198 (§16.2b.5): a value record the proofs can describe.
         if fd_value_record_word(si, pi, 0).len() > 0: return true
         let rec = fd_record_pointee(p)
         rec.len() > 0 and fd_modeled_has(modeled, rec) and not fd_is_ambiguous_record(rec)
 
-    // The first parameter of `si` the facade language cannot present, or
-    // -1 (`repr_param` is the resource's own, handed by the rendering).
     fn fd_unpresentable_param(si: i32, repr_param: i32, modeled: &List[str]) -> i32:
         if registry_value_fns.contains(symbols[si].name): return -1
         for pi in 0..symbols[si].param_ty.len():
@@ -1022,9 +775,6 @@ impl CiProject:
             if not fd_param_presentable(si, pi as i32, modeled): return pi as i32
         -1
 
-    // Whether the draft can state `si` as an item whose return the clause
-    // covers (`skip_return`) or whose return must be a value, with every
-    // other parameter presentable: the renderer's "still a raw call" rule.
     fn fd_presentable(si: i32, repr_param: i32, skip_return: bool, modeled: &List[str]) -> bool:
         if symbols[si].variadic != 0: return false
         if not skip_return and symbols[si].ret_ty.starts_with("*") and not (fd_is_char_pointer(symbols[si].ret_ty) and fd_registry_text_return(si).len() > 0): return false
@@ -1033,7 +783,6 @@ impl CiProject:
     fn fd_retains_verdict(si: i32, pi: i32) -> str:
         f"raw: retains param {pi} (" ++ fd_retain_reason(si, pi, 0, true) ++ "); its lifetime contract is not proven"
 
-    // What the introspection file says about `si`, for the report.
     fn fd_gir_summary(si: i32) -> str:
         let g = symbols[si].gir
         if g.len() == 0: return ""
@@ -1047,8 +796,6 @@ impl CiProject:
             let t = gir_param_transfer(g, pi as i32)
             if t == "full" or t == "container": parts = parts ++ (if parts.len() > 0: ", " else: "") ++ f"param {pi} transfer " ++ t
         if g.contains("drop=1"): parts = parts ++ (if parts.len() > 0: ", " else: "") ++ "a record's free function"
-        // A proof and the file disagreeing is worth a loud line: one of
-        // them is wrong, and the proof stands (§16.2b.2).
         if symbols[si].borrow_from.len() > 0 and ret == "full" and not symbols[si].own_reason.starts_with("annotation:"): parts = parts ++ "; DISAGREES: the proof returns a borrow"
         if symbols[si].owns_return != 0 and ret == "none" and not symbols[si].own_reason.starts_with("annotation:"): parts = parts ++ "; DISAGREES: the proof returns a fresh allocation"
         if parts.len() == 0: "" else: " [gir: " ++ parts ++ "]"
@@ -1063,11 +810,6 @@ impl CiProject:
             if symbols[si].param_destroys[pi] != 0: return true
         false
 
-    // #3127 (§16.2b.8): a function returns static text when every `return`
-    // of its body is a string literal, or a call of a function of the
-    // package that returns static text. The proof depends on the body
-    // alone (D198): a literal is not the caller's, not allocated, never
-    // freed and never written.
     fn fd_returns_literal_text(si: i32, depth: i32) -> bool:
         if depth > 8 or not fd_is_char_pointer(symbols[si].ret_ty) or not fd_subject(si): return false
         var returns = 0
@@ -1083,11 +825,6 @@ impl CiProject:
             if callee < 0 or callee == si or not fd_returns_literal_text(callee, depth + 1): return false
         returns > 0
 
-    // #3127 (§16.2b.7): a function returns its own static buffer when every
-    // `return` of its body is one of its `static` arrays, or a call of a
-    // function of the package that does. The storage lives as long as the
-    // program and each call rewrites it: the text is a view of the
-    // library's domain, never `static` (which is immutable, §16.2b.6).
     fn fd_returns_own_static_buffer(si: i32, depth: i32) -> bool:
         if depth > 8 or not fd_is_char_pointer(symbols[si].ret_ty) or not fd_subject(si): return false
         var returns = 0
@@ -1096,31 +833,13 @@ impl CiProject:
             if not line.starts_with("ret:"): continue
             returns = returns + 1
             let src = line.slice(4, line.len())
-            // Its own array only: a function that returns another's buffer
-            // is not that buffer's writer, and stays raw.
             if not (src.starts_with("local:") and symbols[si].own_evidence.contains("localstatic:" ++ src.slice(6, src.len()) ++ "\n")): return false
             own = own + 1
 
         returns > 0 and own == returns
 
-    // How a function with no record-pointer return is presented: a
-    // destroyer, a value-only call, a lend (every pointer parameter is a
-    // modeled resource it reads and keeps), or `raw:` with the reason.
     fn fd_lend_verdict(si: i32, modeled: &List[str]) -> str:
-        // A variadic call stays raw until its cases are stated (§16.2b.5):
-        // the draft has none of its own to state, and the report said
-        // `lend ... presented safely` of a printf-style function. The
-        // registry may state them (`variadic param V selected by param
-        // S:` and its `case` lines); the function is then judged like any
-        // other and carries them.
         if symbols[si].variadic != 0 and not symbols[si].registry_more.contains("variadic:"): return "raw: variadic: the arguments after the fixed ones are an unmodeled contract; a facade states them as cases (§16.2b.5)"
-        // A character pointer the registry says is new text the caller owns
-        // (`text return, owned, freed by F`) is presented; any other pointer
-        // to no record stays raw.
-        // §31.4: a pointer return is inert. Beside a pointer parameter the
-        // function stays raw for the parameter, and the draft states no item
-        // whose return it cannot describe; with none, the call is safe as
-        // imported and what it returns is a raw pointer.
         let raw_return = symbols[si].ret_ty.starts_with("*") and not (fd_is_char_pointer(symbols[si].ret_ty) and fd_registry_text_return(si).len() > 0) and not fd_returns_literal_text(si, 0) and not fd_returns_own_static_buffer(si, 0)
         if raw_return:
             for p in symbols[si].param_ty:
@@ -1139,17 +858,11 @@ impl CiProject:
             else if unmodeled.len() == 0 and not fd_param_presentable(si, pi as i32, modeled):
                 unmodeled = p
                 unmodeled_at = pi as i32
-        // A `destroys` item hands the resource as the first parameter
-        // (§16.2b.13); a destroyer of a later one is not stated.
         if destroyed > 0: return f"raw: destroys param {destroyed}, which is not its first parameter (§16.2b.13)"
         if destroyed == 0 and unmodeled.len() > 0: return "raw: destroys param 0, but parameter of " ++ fd_unmodeled_text(si, unmodeled_at, unmodeled)
         if destroyed >= 0: return f"destroyer, param {destroyed} (" ++ fd_destroy_reason(si, "it") ++ ")"
-        // A retained parameter the introspection file says the callee
-        // takes is consumed: the caller hands it over (§16.2b.15 item 2).
         let consumed = fd_consumed_param(si, modeled)
         if consumed >= 0 and (retained < 0 or retained == consumed): return f"consumes param {consumed} (" ++ fd_consumed_reason(si, consumed) ++ ")"
-        // The registry may state a lend the proofs could not reach (a
-        // retention the body only appears to make, an unmodeled type).
         if facts_kind(symbols[si].registry) == "lend" and pointer_params > 0: return "lend (registry: " ++ facts_cite(symbols[si].registry) ++ ")"
         if retained >= 0: return fd_retains_verdict(si, retained)
         if unmodeled.len() > 0: return "raw: parameter of " ++ fd_unmodeled_text(si, unmodeled_at, unmodeled)
@@ -1157,15 +870,11 @@ impl CiProject:
         if pointer_params == 0: return "value-only call"
         "lend (proof: reads its resource parameters, keeps nothing)"
 
-    // How a parameter type the contract language cannot present is named.
-    // #3178: for a callback or an array it says which parameter, and the
-    // clause that would describe it.
     fn fd_unmodeled_text(si: i32, pi: i32, ty: &str) -> str:
         if ty.starts_with("*"): return "unmodeled pointer type " ++ ty
         if pointer_records.contains(ty): return "a record passed by value that holds a pointer and no contract models: " ++ ty
         let what = "a callback or array type the facade does not describe: " ++ ty ++ f" (param {pi})"
         if not ty.contains("fn("): return what ++ "; a fixed array has no clause yet"
-        // The `void *` that carries a callback's userdata, when there is one.
         var userdata = -1
         var at = 0
         for p in symbols[si].param_ty:
@@ -1177,7 +886,6 @@ impl CiProject:
     fn fd_is_lend(si: i32, modeled: &List[str]) -> bool:
         symbols[si].header_declared != 0 and symbols[si].owns_return == 0 and symbols[si].borrow_from.len() == 0 and fd_record_pointee(symbols[si].ret_ty).len() == 0 and fd_lend_verdict(si, modeled).starts_with("lend")
 
-    // The clause's origin spelling: `param N`, or `params N, M` (D187).
     fn fd_borrow_origin_text(si: i32) -> str:
         let origins = &symbols[si].borrow_from
         if origins.len() <= 1: return f"param {origins[0]}"
@@ -1200,16 +908,6 @@ impl CiProject:
         if src.starts_with("field:local:"): return "a part of " ++ src.slice(12, src.len())
         src.to_owned()
 
-    // The pointer parameter a local stands for: every assignment to the
-    // local is that parameter (`gz_statep state = (gz_statep)file`), else -1.
-    // #3195: a local that walks from the parameter (`cur = t; while (cur) {
-    // next = cur->next; free(cur); cur = next; }`, cJSON_Delete) stands for
-    // it at the first destroying sink. A source that is a part of the local
-    // itself, or a local made only of such parts, recorded after that sink
-    // keeps the alias (the first iteration frees the parameter); one
-    // recorded before it (`cur = cur->next; free(cur)`) breaks it. The
-    // evidence is in source order; a for statement's increment is recorded
-    // after its body (ci_own_walk).
     fn fd_local_alias_param(si: i32, local: &str) -> i32:
         var alias = -1
         var destroyed_seen = false
@@ -1229,8 +927,6 @@ impl CiProject:
         if alias >= 0 and (alias >= symbols[si].param_ty.len() or not symbols[si].param_ty[alias].starts_with("*")): return -1
         alias
 
-    // `src` is a part of `local` (`cur->next`), or a local whose every
-    // source is such a part (`next = cur->next`).
     fn fd_src_is_part_of_local(si: i32, src: &str, local: &str) -> bool:
         if src == "field:local:" ++ local: return true
         if not src.starts_with("local:"): return false
@@ -1246,9 +942,6 @@ impl CiProject:
     fn fd_param_is_pointer(si: i32, pi: i32) -> bool:
         pi >= 0 and pi < symbols[si].param_ty.len() and symbols[si].param_ty[pi].starts_with("*")
 
-    // A parameter is destroyed when the body passes it, or a local that
-    // stands for it, to a destroyer at its destroyed position: to a fixed
-    // point over the corpus.
     mut fn fd_propagate_destruction():
         let n = symbols.len()
         let sink_fns = []
@@ -1291,8 +984,6 @@ impl CiProject:
                     let is_sink = line.starts_with("localsink:")
                     let parts = line.split(":")
                     if parts.len() != 4: continue
-                    // Check callee destruction before scanning local aliases:
-                    // almost all callees are non-destroyers.
                     let destroys = if is_sink: fd_callee_destroys(parts[2], fd_i32(parts[3])) else: fd_slot_destroys(parts[2], fd_i32(parts[3]))
                     if not destroys: continue
                     let pi = fd_local_alias_param(si, parts[1])
@@ -1300,10 +991,6 @@ impl CiProject:
                     symbols[si].param_destroys[pi] = 1
                     changed = true
 
-    // #3175: whether `callee`'s parameter `slot` is a pure direct write-only
-    // out-return slot (never stored, never read via `*slot`, only written via
-    // `*slot = ...` or forwarded to another pure out-return slot). Passing
-    // `&local` to such a slot does not retain `local` on its own.
     fn fd_out_slot_safe_for_addr(callee: &str, slot: i32, depth: i32) -> bool:
         if depth > 8: return false
         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, callee)
@@ -1327,9 +1014,6 @@ impl CiProject:
                 if not fd_out_slot_safe_for_addr(kv[0], fd_i32(kv[1]), depth + 1): return false
         true
 
-    // #3175: report reason when `pi` is refused because it is returned through
-    // an out-parameter (public function, or passed to a callee with a non-local
-    // slot).
     fn fd_out_param_return_reason(si: i32, pi: i32) -> str:
         if symbols[si].header_declared != 0 and pi < symbols[si].param_out_returns.len() and symbols[si].param_out_returns[pi].len() > 0:
             let first = symbols[si].param_out_returns[pi].split(";")[0]
@@ -1359,13 +1043,9 @@ impl CiProject:
                         return "passed to " ++ callee ++ f" at param {p_idx}, returned through out-parameter param {slot_idx} into a non-local place"
         ""
 
-    // D121: the corpus-wide ownership proofs, drawn once after every unit
-    // is scanned. Each phase is a monotone fixed point; the order of units
-    // §31.8.5 (#3891): closed-world 6-rule proof for `runs no threads`.
     mut fn resolve_threads_proof():
         threads_proven = false
         threads_proof_failure = ""
-        // Rule 1: every unit of the build was read.
         if threads_parse_failed_unit.len() > 0:
             threads_proof_failure = f"unit could not be parsed: {threads_parse_failed_unit} (§31.8.5 rule 1)"
             return
@@ -1375,11 +1055,9 @@ impl CiProject:
         if threads_unit_count <= 0:
             threads_proof_failure = "no C units were read (§31.8.5 rule 1)"
             return
-        // Rules 3, 4, 5, 6: direct AST/pragma failures.
         if threads_direct_failure.len() > 0:
             threads_proof_failure = threads_direct_failure.to_owned()
             return
-        // Rule 2: every outside function called or address-taken is known synchronous.
         for ref_entry in threads_fn_refs:
             let tab = ref_entry.find("\t")
             if tab <= 0: continue
@@ -1391,17 +1069,10 @@ impl CiProject:
             return
         threads_proven = true
 
-    // never enters. Retention and destruction are facts about pointer
-    // parameters, reached directly or through a local that stands for one.
     mut fn resolve_ownership():
-        // D198: which function-pointer fields have a proven callee.
         fd_draw_fnptr_verdicts()
         fd_resolve_retention_and_destruction(false)
         resolve_ownership_after_retention(false)
-        // #3124 (Eric's ruling, 2026-11-25): prove exclusively owned sub-record
-        // fields `R.F -> S` under all four conditions. When any are proven,
-        // re-run retention and returns with stores of a resource pointer into
-        // its own proven `R.F` exempted.
         let proven_owned = fd_prove_owned_fields_3124()
         if proven_owned.len() > 0:
             owned_subrecord_fields = proven_owned
@@ -1417,10 +1088,7 @@ impl CiProject:
                 symbols[si].own_reason = ""
             fd_resolve_retention_and_destruction(true)
             resolve_ownership_after_retention(true)
-        // §31.8.5 (#3891): closed-world `runs no threads` proof.
         resolve_threads_proof()
-        // WITH_DEBUG_MIGRATE_CONTRACT=1: every definition's evidence and
-        // verdicts, for reading a verdict back to the line that gave it.
         if with_getenv_str("WITH_DEBUG_MIGRATE_CONTRACT").len() > 0:
             let n = symbols.len()
             for si in 0..n:
@@ -1448,21 +1116,14 @@ impl CiProject:
     mut fn fd_resolve_retention_and_destruction(skip_destruction: bool):
         let n = symbols.len()
         let use_3124 = owned_subrecord_fields.len() > 0
-        // #3175: per-function local-to-param and param-to-param alias sets,
-        // updated by `localsrc:` and by direct `*out = p` out-parameter calls.
         var local_params: HashMap[str, str] = [:]
         var local_derived: HashMap[str, str] = [:]
         var param_aliases: HashMap[str, str] = [:]
-        // 1. Retention and direct out-parameter returns (`*out = p`).
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
             let count = symbols[si].param_sinks.len()
             for pi in 0..count:
                 if not fd_param_is_pointer(si as i32, pi as i32): continue
-                // A store into a record of the body's own frame (`frame;`)
-                // counts here: the record may be copied out or read by a
-                // callee, so a drawn contract keeps the parameter raw. It is
-                // no proof of a store (fd_retain_reason, #3374).
                 let has_global_or_frame = symbols[si].param_sinks[pi].contains("global;") or symbols[si].param_sinks[pi].contains("frame;")
                 let has_field = symbols[si].param_sinks[pi].contains("field;")
                 if has_global_or_frame or (has_field and not (use_3124 and fd_3124_param_stores_all_self_owned(si as i32, pi as i32))):
@@ -1504,15 +1165,7 @@ impl CiProject:
                     if pi >= 0 and not (use_3124 and fd_3124_local_stores_all_self_owned(si as i32, loc)):
                         symbols[si].param_stores[pi] = 1
         fd_propagate_retention_with_out(local_params, local_derived, param_aliases)
-        // 2. Destruction: the bodies' proofs first; then the introspection
-        // file's `free-function` seeds a unary pointer-parameter function
-        // no body proved (D121 step 3), and the fixed point reaches its
-        // callers.
         if not skip_destruction: fd_propagate_destruction()
-        // #3123 & #3175: the address of a local that stands for a parameter,
-        // passed to a callee neither proven to free what the slot holds nor
-        // a pure direct out-return slot (`*out = p`), is the store it always
-        // was. Judged here, once destruction and out-returns are known.
         var late_store = false
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
@@ -1530,9 +1183,6 @@ impl CiProject:
                         symbols[si].param_stores[pi] = 1
                         late_store = true
         if late_store: fd_propagate_retention_with_out(local_params, local_derived, param_aliases)
-        // #3175 (Eric's ruling, 2026-11-25): public functions that return a
-        // parameter through `*out = p` stay raw; internal callers above were
-        // judged by what they passed for the slot.
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32) or symbols[si].header_declared == 0: continue
             var pi: i32 = -1
@@ -1541,8 +1191,6 @@ impl CiProject:
                 if out_slots.len() > 0 and symbols[si].param_stores[pi] == 0:
                     symbols[si].param_stores[pi] = 1
 
-    // Retention and direct out-parameter returns (`*out = p`) to a joint
-    // fixed point over the corpus.
     mut fn fd_propagate_retention_with_out(mut local_params: HashMap[str, str], mut local_derived: HashMap[str, str], mut param_aliases: HashMap[str, str]):
         let n = symbols.len()
         let use_3124 = owned_subrecord_fields.len() > 0
@@ -1643,9 +1291,6 @@ impl CiProject:
                                 symbols[si].param_stores[pi] = 1
                                 changed = true
                     else if line.starts_with("localslot:"):
-                        // A local loaded from `*slot` (`x = *slot`) that is
-                        // stored or handed to a retaining callee means `slot`
-                        // itself retains what it points to.
                         let parts = line.split(":")
                         if parts.len() != 3: continue
                         let loc = parts[1]
@@ -1709,7 +1354,6 @@ impl CiProject:
                                         if symbols[si].param_stores[k] == 0:
                                             symbols[si].param_stores[k] = 1
                                             changed = true
-                // If param m is stored and param k flowed into `&param_m`, k is stored too.
                 if param_aliases.len() > 0:
                     for m in 0..count:
                         if symbols[si].param_stores[m] == 0: continue
@@ -1718,7 +1362,6 @@ impl CiProject:
                                 symbols[si].param_stores[k] = 1
                                 changed = true
 
-    // The seeds of destruction that are not body proofs, then returns.
     mut fn resolve_ownership_after_retention(skip_destruction_seeds: bool):
         let n = symbols.len()
         if not skip_destruction_seeds:
@@ -1729,9 +1372,6 @@ impl CiProject:
                 symbols[si].param_destroys[0] = 1
                 symbols[si].gir = symbols[si].gir ++ ";dropby=gir"
                 seeded = true
-            // The registry's `drop F` / `destroys F` on a resource: F destroys
-            // its parameter of that record (D121 step 4), where nothing above
-            // proved it.
             for si in 0..n:
                 let kind = facts_kind(symbols[si].registry)
                 if not fd_subject(si as i32) or not (kind == "drop" or kind == "destroys"): continue
@@ -1743,7 +1383,6 @@ impl CiProject:
                     seeded = true
                     break
             if seeded: fd_propagate_destruction()
-        // 3. Returns.
         let ret_fns = []
         for si in 0..n:
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
@@ -1773,31 +1412,17 @@ impl CiProject:
                         verdict = v
                         reason = "returns " ++ fd_src_text(src)
                     else if verdict != v:
-                        // D187 (§16.2b.6): a part of one parameter on one
-                        // path and of another on another is a borrow from
-                        // both, `returns borrow R from params N, M`.
                         let joined = fd_borrow_union(verdict, v)
                         if joined.len() == 0:
                             verdict = "unknown:returns " ++ fd_src_text(src) ++ " and " ++ reason.slice(8, reason.len())
                             break
-                        // A return naming an origin already named adds
-                        // nothing to the reason.
                         if joined != verdict: reason = reason ++ " and " ++ fd_src_text(src)
                         verdict = joined
                 if returns == 0: verdict = "unknown:no return statement in the body"
                 if verdict == "null": verdict = "unknown:returns only NULL"
-                // D121 step 3 (§16.2b.15): what the body does not prove, an
-                // annotation the library ships may state — `malloc` says the
-                // return is a fresh allocation the caller owns. Below a proof,
-                // above the registry; a proof that contradicts it (a part of
-                // a parameter is returned) wins.
                 if verdict.starts_with("unknown:") and fd_has_attr(si, "malloc"):
                     verdict = "owned"
                     reason = "annotation: __attribute__((malloc)), the return is a fresh allocation the caller owns"
-                // The introspection file's transfer on the return: `full`
-                // is the caller's; `none` is a borrow, of the instance
-                // parameter when the function is a method, else of its
-                // one pointer parameter (D134: one origin per call).
                 let gir = symbols[si].gir
                 if verdict.starts_with("unknown:") and gir.len() > 0:
                     let transfer = gir_fact(gir, "ret")
@@ -1812,8 +1437,6 @@ impl CiProject:
                             reason = "annotation: gir transfer-ownership=\"none\", " ++ (if inst >= 0: "a part of the instance parameter" else: "a part of its one pointer parameter")
                         else: verdict = "unknown:gir transfer-ownership=\"none\" names no single origin parameter"
                     else if transfer == "container": verdict = "unknown:gir transfer-ownership=\"container\": the caller owns the container and not its elements, which the facade language does not state"
-                // The registry's `from F` / `returns borrow R from param N`
-                // (D121 step 4), where nothing above settled the return.
                 let registry = symbols[si].registry
                 if verdict.starts_with("unknown:") and registry.len() > 0:
                     let kind = facts_kind(registry)
@@ -1836,21 +1459,6 @@ impl CiProject:
                     changed = true
                 else: symbols[si].own_reason = verdict.slice(8, verdict.len()).to_owned()
 
-    // The pointer-to-record representations the corpus produces or
-    // destroys, in first-seen order of the symbol table.
-    // #3173 (§16.2b.3, D198): an in-place resource is proposed only from a
-    // proof over the source, never from a name. The record is one the
-    // caller allocates: a header the package installs defines it, and no
-    // function produces or destroys a pointer to it. Its init function is
-    // handed the record and gives one of its fields a fresh allocation
-    // nothing else keeps; its end function hands that same field to a
-    // destroyer. Exactly one of each, over one field: two init functions
-    // or two end functions are two resources over one record
-    // (inflateInit/inflateEnd and deflateInit/deflateEnd over a z_stream),
-    // which a contract states.
-    //
-    // Whether local `local` of `si` is a fresh allocation whose only store
-    // is into field `field` of the record parameter `pi` names.
     fn fd_local_fresh_for_field(si: i32, local: &str, pi: i32, field: &str) -> bool:
         var stores = 0
         var field_stores = 0
@@ -1871,8 +1479,6 @@ impl CiProject:
                 fresh = true
         fresh and stores == field_stores and field_stores > 0
 
-    // The fields of the record parameter `pi` of `si` names that the body
-    // gives a fresh allocation (`want_init`), or hands to a destroyer.
     fn fd_inplace_fields(si: i32, pi: i32, want_init: bool) -> List[str]:
         let out = []
         let head = if want_init: f"fieldset:{pi}:" else: f"fieldsink:{pi}:"
@@ -1883,8 +1489,6 @@ impl CiProject:
             if not want_init:
                 if parts.len() == 3 and fd_callee_destroys(parts[1], fd_i32(parts[2])): out.push(parts[0].to_owned())
                 continue
-            // Every value the field is given here is NULL or the one fresh
-            // local; at least one is the local.
             var fresh = false
             var other = false
             let field_head = head ++ parts[0] ++ ":"
@@ -1893,14 +1497,11 @@ impl CiProject:
                 let src = given.slice(field_head.len(), given.len())
                 if src == "null": continue
                 if src.starts_with("local:") and fd_local_fresh_for_field(si, src.slice(6, src.len()), pi, parts[0]): fresh = true
-                // `p->state = alloc(...)`: the call's result goes nowhere else.
                 else if (src.starts_with("call:") or src.starts_with("indirect:")) and fd_source_verdict(si, src, 1, -1) == "owned": fresh = true
                 else: other = true
             if fresh and not other: out.push(parts[0].to_owned())
         out
 
-    // Builds one-pass lookup tables over `symbols` for `facade_draft` and
-    // `facade_report`, eliminating repeated O(|symbols|) scans per function/record.
     fn fd_begin_draft_index():
         fd_end_draft_index()
         let reg_val_res_set: HashMap[str, bool] = [:]
@@ -1954,7 +1555,6 @@ impl CiProject:
                                     for field in fd_inplace_fields(si as i32, pi, false):
                                         fd_map_push_str(g_fd_inplace_ends, rec, f"{si}:{pi}:" ++ field)
                         pi += 1
-        // Precompute drop_of for every record that has unary destroyers.
         for (rec, unary) in g_fd_destroyers_unary:
             var drop_si = -1
             if unary.len() == 1:
@@ -1978,7 +1578,6 @@ impl CiProject:
                         named = si
                 drop_si = named
             if drop_si >= 0: g_fd_drop_of.insert(rec.to_owned(), drop_si)
-        // Precompute ambiguous_records (same condition as fd_is_ambiguous_record).
         let amb_first: HashMap[str, str] = [:]
         let amb_count: HashMap[str, i32] = [:]
         for (rec, _) in g_fd_drop_of:
@@ -1993,7 +1592,6 @@ impl CiProject:
                     amb_count.insert(rec.to_owned(), prev + 1)
         for (rec, cnt) in amb_count:
             if cnt > 1: g_fd_ambiguous.insert(rec.to_owned(), true)
-        // Precompute inplace functions/pairs/records when every unit was read.
         if unread.len() == 0 and has_inst_ptr:
             let seen_ip: HashMap[str, bool] = [:]
             for symbol in symbols:
@@ -2019,7 +1617,6 @@ impl CiProject:
                     g_fd_inplace_funcs.insert(rec.to_owned(), [x for x in pair])
                     g_fd_inplace_fields.insert(rec.to_owned(), field.to_owned())
                     let status = fd_inplace_status(pair[0], field)
-                    // Inline end_accepts_null check against `pair` + `field`.
                     var end_callee = ""
                     let fhead = f"fieldsink:{pair[3]}:" ++ field ++ ":"
                     for line in symbols[pair[2]].own_evidence.split("\n"):
@@ -2036,8 +1633,6 @@ impl CiProject:
                         if not g_fd_inplace_role_by_si.contains(pair[2]): g_fd_inplace_role_by_si.insert(pair[2], "end:" ++ rec)
         g_fd_idx_active = true
 
-    // `si:pi:field` for every function that is an init (`want_init`) or an
-    // end of an in-place `record`.
     fn fd_inplace_candidates(record: &str, want_init: bool) -> List[str]:
         if g_fd_idx_active:
             let found = if want_init: g_fd_inplace_inits.get(record) else: g_fd_inplace_ends.get(record)
@@ -2056,9 +1651,6 @@ impl CiProject:
                 pi += 1
         out
 
-    // The init and end functions of `record` when exactly one of each is
-    // proven over one field, as `[init si, init pi, end si, end pi]`; an
-    // empty list otherwise.
     fn fd_inplace_functions(record: &str) -> List[i32]:
         if g_fd_idx_active:
             return match g_fd_inplace_funcs.get(record):
@@ -2070,15 +1662,9 @@ impl CiProject:
         if inits.len() != 1 or ends.len() != 1: return []
         let i = inits[0].split(":")
         let e = ends[0].split(":")
-        // The init is handed the record first (`init f(self)`), the end
-        // takes it alone, and both name the one field.
         if i[2] != e[2] or fd_i32(i[1]) != 0 or fd_i32(e[1]) != 0 or symbols[fd_i32(e[0])].param_ty.len() != 1: return []
         [fd_i32(i[0]), fd_i32(i[1]), fd_i32(e[0]), fd_i32(e[1])]
 
-    // What the init function `si` returns once it has filled `field`:
-    // `void` when it returns nothing, the constant's name when the body
-    // proves one (CImport.with ci_init_shape_evidence), `literal:<K>` when the
-    // proven constant has no name, and "" when nothing is proven.
     fn fd_inplace_status(si: i32, field: &str) -> str:
         if symbols[si].ret_ty == "Unit" or symbols[si].ret_ty == "void" or symbols[si].ret_ty.len() == 0: return "void"
         for line in symbols[si].own_evidence.split("\n"):
@@ -2086,9 +1672,6 @@ impl CiProject:
             if parts.len() == 5 and parts[0] == "initshape" and parts[1] == "0" and parts[2] == field: return if parts[4].len() > 0: parts[4].to_owned() else: "literal:" ++ parts[3]
         ""
 
-    // Why `si`, a proven init function of an in-place record, is still not
-    // drafted: its success status is unproven, or is a literal an `ok`
-    // clause cannot name. "" for any other function.
     fn fd_inplace_unstated_status(si: i32) -> str:
         if unread.len() > 0 or symbols[si].header_declared == 0 or symbols[si].param_ty.len() == 0 or not symbols[si].param_ty[0].starts_with("*mut "): return ""
         let record = symbols[si].param_ty[0].slice(5, symbols[si].param_ty[0].len())
@@ -2098,13 +1681,9 @@ impl CiProject:
         let status = fd_inplace_status(si, field)
         let proven = "an in-place initializer of " ++ record ++ " (gives its " ++ field ++ " field a fresh allocation, which " ++ symbols[pair[2]].name ++ " frees)"
         if status.len() == 0: return proven ++ ", but the status it returns on success is not proven; a contract states the resource with 'init " ++ symbols[si].name ++ "(self)', 'drop " ++ symbols[pair[2]].name ++ "' and 'ok <CONST>' (§16.2b.4)"
-        // D226 (A): an init that can report success with the allocation
-        // failed is no proof, unless the destroyer accepts a null pointer.
         if not fd_inplace_end_accepts_null(record): return proven ++ ", but it can report success after its allocation failed, and " ++ symbols[pair[2]].name ++ " hands the field to " ++ fd_inplace_end_callee(record) ++ ", which is not known to accept NULL; a contract states the resource"
         ""
 
-    // The function the end of an in-place `record` hands the shared field
-    // to, or "".
     fn fd_inplace_end_callee(record: &str) -> str:
         let pair = fd_inplace_functions(record)
         if pair.len() != 4: return ""
@@ -2115,16 +1694,10 @@ impl CiProject:
                 if parts.len() == 2: return parts[0].to_owned()
         ""
 
-    // Whether that function accepts a null pointer: C's `free` does
-    // nothing for one (C17 7.22.3.3), and so does a name the proofs found
-    // to be `free` itself. Nothing else is assumed to.
     fn fd_inplace_end_accepts_null(record: &str) -> bool:
         let callee = fd_inplace_end_callee(record)
         callee.len() > 0 and (ci_own_is_libc_free(callee) or free_aliases.contains(callee))
 
-    // What the proofs found of an in-place resource in `si` when no pair
-    // was drafted: it fills or frees a field of a caller-allocated record,
-    // and how many functions do each. "" when it does neither.
     fn fd_inplace_partial(si: i32) -> str:
         if installed_pointer_records.len() == 0 or symbols[si].header_declared == 0 or symbols[si].has_definition == 0: return ""
         let ev = symbols[si].own_evidence
@@ -2141,10 +1714,6 @@ impl CiProject:
             pi += 1
         ""
 
-    // The proven pair for `record`, or an empty list. A status-returning
-    // init is one only with its success status proven and named: without
-    // `ok` the resource would be live after a failed init, and its end
-    // function would run on storage the init never filled.
     fn fd_inplace_pair(record: &str) -> List[i32]:
         if g_fd_idx_active:
             return match g_fd_inplace_pairs.get(record):
@@ -2156,7 +1725,6 @@ impl CiProject:
         if status.len() == 0 or not fd_inplace_end_accepts_null(record): return []
         pair
 
-    // The field an in-place `record`'s proven pair shares.
     fn fd_inplace_field(record: &str) -> str:
         if g_fd_idx_active:
             match g_fd_inplace_fields.get(record):
@@ -2165,11 +1733,6 @@ impl CiProject:
         let inits = fd_inplace_candidates(record, true)
         if inits.len() != 1: "" else: inits[0].split(":")[2].to_owned()
 
-    // §16.2b.3: a field of an in-place resource's record is read through
-    // the resource, so an operation presented under a field's name is a
-    // contract error. The presented name is a shortening of the C name, so
-    // an operation whose C name ends in a field's name (case and
-    // underscores apart) may clash; the draft leaves it raw and says so.
     fn fd_inplace_field_clash(si: i32, inplace: &List[str]) -> str:
         if inplace.len() == 0: return ""
         let cname = symbols[si].name.to_lower().replace("_", "")
@@ -2180,8 +1743,6 @@ impl CiProject:
                 if field.len() > 0 and cname.ends_with(field.to_lower().replace("_", "")): return field.to_owned()
         ""
 
-    // The records proven in-place resources, in the order the functions
-    // that take them are declared.
     fn fd_inplace_records() -> List[str]:
         if g_fd_idx_active: return [with_str_clone_ref(r) for r in g_fd_inplace_records]
         let out = []
@@ -2196,8 +1757,6 @@ impl CiProject:
                 if fd_inplace_pair(record).len() == 4: out.push(record.to_owned())
         out
 
-    // `init:<record>` or `end:<record>` when `si` is the proven init or
-    // end function of an in-place record; "" otherwise.
     fn fd_inplace_role(si: i32, inplace: &List[str]) -> str:
         if inplace.len() == 0: return ""
         if g_fd_idx_active: return g_fd_inplace_role_by_si.get(si).cloned() ?? ""
@@ -2231,12 +1790,6 @@ impl CiProject:
             if symbols[si].kind == CiProjectSymbolKind.CIPS_FN and fd_subject(si as i32) and symbols[si].header_declared != 0 and symbols[si].owns_return != 0 and not registry_value_res_fns.contains(symbols[si].name) and fd_record_pointee(symbols[si].ret_ty) == record and fd_copy_source_param(si as i32) < 0: out.push(si as i32)
         out
 
-    // The parameter through which a producer is handed another of the
-    // record it returns (a copy: `dup`), or -1. A fresh allocation is
-    // proven; that the copy shares nothing with its source is not, and a
-    // resource that depends on one of its own type is not modeled
-    // (§16.2b.6), so the draft leaves it raw for a contract to state
-    // `independent`.
     fn fd_copy_source_param(si: i32) -> i32:
         let record = fd_record_pointee(symbols[si].ret_ty)
         if record.len() == 0: return -1
@@ -2246,8 +1799,6 @@ impl CiProject:
             pi += 1
         -1
 
-    // The functions destroying a parameter of `record`; `unary` keeps those
-    // whose only parameter it is.
     fn fd_destroyers_of(record: &str, unary: bool) -> List[i32]:
         if g_fd_idx_active:
             let found = if unary: g_fd_destroyers_unary.get(record) else: g_fd_destroyers_nonunary.get(record)
@@ -2265,9 +1816,6 @@ impl CiProject:
                     break
         out
 
-    // The `drop` of `record`: its one unary destroyer, or among several the
-    // one the introspection file names as the record's free function
-    // (D121 step 3); -1 when neither settles it (the registry's question).
     fn fd_drop_of(record: &str) -> i32:
         if g_fd_idx_active: return g_fd_drop_of.get(record).copied() ?? -1
         let unary = fd_destroyers_of(record, true)
@@ -2278,22 +1826,15 @@ impl CiProject:
             if named >= 0: return -1
             named = si
         if named >= 0: return named
-        // The registry's `drop F` (D121 step 4), below the file.
         for si in unary:
             if facts_kind(symbols[si].registry) != "drop": continue
             if named >= 0: return -1
             named = si
         named
 
-    // A representation someone can own: a producer and a drop.
     fn fd_owned_record(record: &str) -> bool:
         fd_producers_of(record).len() > 0 and fd_drop_of(record) >= 0
 
-    // The declared functions proven to return a borrow of `record` from a
-    // modeled record (`origins`), retaining nothing. A borrowed value's
-    // origin is bound per call (D134), so a borrow of a node from a node
-    // (`xmlFirstElementChild`) is one candidate, its origin whatever the
-    // caller holds.
     fn fd_borrow_candidates_from(record: &str, origins: &List[str]) -> List[i32]:
         let out: List[i32] = []
         if g_fd_idx_active:
@@ -2312,12 +1853,6 @@ impl CiProject:
         for si in 0..symbols.len():
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32) or symbols[si].header_declared == 0 or symbols[si].borrow_from.len() == 0: continue
             if fd_record_pointee(symbols[si].ret_ty) != record or fd_retains_any(si as i32): continue
-            // A resource wraps `*mut R` (§16.2b.13), and `returns borrow R`
-            // is refused for a function that returns `*const R`: the pointer
-            // is not the resource's representation. Proving the borrow does
-            // not make the clause one the checker accepts (libgit2's
-            // git_tree_entry_byindex, git_commit_author: a facade written
-            // from a source build did not compile).
             if not symbols[si].ret_ty.trim().starts_with("*mut "): continue
             var all_modeled = true
             for origin in symbols[si].borrow_from:
@@ -2328,17 +1863,12 @@ impl CiProject:
             if fd_presentable(si as i32, -1, true, origins): out.push(si as i32)
         out
 
-    // The producers of `record` the draft can state as `from F`: owned
-    // return, every parameter presentable over `modeled`.
     fn fd_presentable_producers_of(record: &str, modeled: &List[str]) -> List[i32]:
         let out: List[i32] = []
         for si in fd_producers_of(record):
             if fd_presentable(si, -1, true, modeled): out.push(si)
         out
 
-    // The `destroys F` items of `record` the draft can state: the record is
-    // F's first parameter (§16.2b.13), the return a value, the rest
-    // presentable.
     fn fd_presentable_destroyers_of(record: &str, unary: bool, modeled: &List[str]) -> List[i32]:
         let out: List[i32] = []
         for si in fd_destroyers_of(record, unary):
@@ -2348,13 +1878,6 @@ impl CiProject:
     fn fd_borrow_candidates(record: &str) -> List[i32]:
         fd_borrow_candidates_from(record, fd_modeled_records())
 
-    // The representations the draft can model: one unary destroyer, and
-    // either a producer (an owned resource) or a proven borrow of it from a
-    // modeled resource (a borrowed-only resource, libxml2's node shape): a
-    // fixed point from the owned ones, so a chain of borrows reaches an
-    // owner and a record borrowed only from itself is not a resource. A
-    // representation the corpus destroys and never produces or lends is
-    // not a resource here.
     fn fd_modeled_records() -> List[str]:
         let out: List[str] = []
         let all = fd_representations()
@@ -2366,8 +1889,6 @@ impl CiProject:
                 if fd_presentable_producers_of(record, out).len() > 0 or fd_borrow_candidates_from(record, out).len() > 0:
                     out.push(record)
                     changed = true
-        // #3173: an in-place resource's record is modeled too: an operation
-        // that takes a pointer to it lends that resource.
         for record in fd_inplace_records():
             if not out.contains(record): out.push(record)
         for record in registry_value_records:
@@ -2383,10 +1904,6 @@ impl CiProject:
             found = rname.to_owned()
         if found.len() > 0: found else: fd_resource_name(record)
 
-    // #3123: every typedef of `void` is one representation to the checker
-    // (`*mut c_void`), so an operation on a handle of one names its resource:
-    // the `of` line for the first parameter the header spells through a
-    // modeled void typedef, "" when there is none.
     fn fd_void_typedef_of(si: i32, modeled: &List[str]) -> str:
         for p in symbols[si].param_ty:
             let pointee = fd_record_pointee(p)
@@ -2394,10 +1911,7 @@ impl CiProject:
                 return "        of " ++ fd_named_resource(pointee) ++ "    // the header spells the parameter `" ++ pointee ++ " *`\n"
         ""
 
-    // The facade draft: what the proofs establish, every clause with its
-    // proof beside it.
     mut fn facade_draft(name: &str) -> str:
-        // D198: which records have identity, before any parameter is judged.
         fd_draw_identity_records()
         fd_begin_draft_index()
         let modeled = fd_modeled_records()
@@ -2407,9 +1921,6 @@ impl CiProject:
         presented = []
         let text = StringBuilder.new()
         text.push_str("// Facade draft for " ++ name ++ ", proven from the package's own source (§16.2b.15, D121).\n// Every clause records its proof; a project may override any single fact.\n")
-        // §16.2b.15: the roles the registry states for function-pointer
-        // fields; a proof below that says "a fresh allocation" or "frees"
-        // over a call through one rests on these.
         if field_role_text.len() > 0: text.push_str("// Function-pointer fields, as the registry states them:\n" ++ field_role_text)
         let contract_ident = name.replace("-", "_")
         let header = "contract " ++ contract_ident ++ (if registry_error_name.len() > 0: " error " ++ registry_error_name else: "") ++ ":\n"
@@ -2420,8 +1931,6 @@ impl CiProject:
         draft_name = name
         let inplace = fd_inplace_records()
         for record in modeled:
-            // #3173: the record itself, in storage With provides, between
-            // its proven init and end.
             if inplace.contains(record):
                 if registry_value_records.contains(record): continue
                 let pair = fd_inplace_pair(record)
@@ -2449,12 +1958,6 @@ impl CiProject:
             for si in fd_presentable_destroyers_of(record, false, modeled):
                 presented.push(si)
                 text.push_str("        destroys " ++ symbols[si].name ++ "    // " ++ fd_destroy_reason(si, "its " ++ record ++ " parameter") ++ "\n")
-        // Borrows: a function that retains a pointer argument is not a lend
-        // (fd_borrow_candidates). A borrowed value's origin is bound at each
-        // call (D134, §16.2b.6), so one representation may be borrowed from
-        // several origins.
-        // Each fn block carries the registry's presentation facts for its
-        // function (D121 step 6); `blocks` keeps one block per function.
         let blocks: HashMap[i32, bool] = [:]
         for record in modeled:
             let candidates = fd_borrow_candidates_from(record, modeled)
@@ -2463,14 +1966,9 @@ impl CiProject:
                 presented.push(si)
                 blocks.insert(si, true)
                 text.push_str("    fn " ++ symbols[si].name ++ "\n        returns borrow " ++ fd_named_resource(record) ++ " from " ++ fd_borrow_origin_text(si) ++ "    // " ++ symbols[si].own_reason ++ "\n" ++ fd_registry_presentation_lines(si))
-        // Lends are the default (§16.2b.5); stating each records the proof
-        // and presents the operation on its resource.
         for si in 0..symbols.len():
             if symbols[si].kind != CiProjectSymbolKind.CIPS_FN or not fd_subject(si as i32): continue
-            // #3173: an in-place resource's init and end are its clauses.
             if fd_inplace_role(si as i32, inplace).len() > 0 or fd_inplace_field_clash(si as i32, inplace).len() > 0: continue
-            // D198: an operation the registry states on a by-value resource
-            // is that resource's; its block is the registry's.
             if reg_val_fns_set.contains(symbols[si].name):
                 if symbols[si].header_declared != 0: presented.push(si as i32)
                 continue
@@ -2481,13 +1979,9 @@ impl CiProject:
             if no_rec_ret and verdict.starts_with("lend"):
                 presented.push(si as i32)
                 blocks.insert(si as i32, true)
-                // D198: an operation over value records alone lends no
-                // resource; its clauses are its item.
                 let lends = fd_takes_modeled_resource(si as i32, modeled)
                 text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ fd_void_typedef_of(si as i32, modeled) ++ (if lends: "        lend    // " ++ verdict.slice(verdict.find("(") + 1, verdict.len() - 1) ++ "\n" else: "") ++ cb_lines ++ fd_registry_presentation_lines(si as i32))
             else if cb_lines.len() > 0 and verdict == "value-only call":
-                // #3178: a call that takes only values and a callback it
-                // proves it only calls. The clause is its whole item.
                 presented.push(si as i32)
                 blocks.insert(si as i32, true)
                 text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ cb_lines)
@@ -2497,23 +1991,13 @@ impl CiProject:
                 let consumed = fd_consumed_param(si as i32, modeled)
                 text.push_str("    fn " ++ symbols[si].name ++ f"\n        consumes param {consumed}    // " ++ fd_consumed_reason(si as i32, consumed) ++ "\n" ++ fd_registry_presentation_lines(si as i32))
             else if verdict == "value-only call" and (fd_returns_literal_text(si as i32, 0) or fd_returns_own_static_buffer(si as i32, 0) or symbols[si].registry_more.len() > 0):
-                // #3127 / #3158: a value-only call that returns static text or
-                // carries registry presentation clauses (e.g. a stateless global
-                // callback setter) emits its presentation lines.
                 presented.push(si as i32)
                 blocks.insert(si as i32, true)
                 text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ fd_registry_presentation_lines(si as i32))
-        // A producer or a destroyer has no fn block above; the registry's
-        // presentation facts on one (`xmlReadFile`'s nullable encoding) get
-        // their own.
         for si in presented:
             if blocks.contains(si) or symbols[si].registry_more.len() == 0: continue
             blocks.insert(si, true)
             text.push_str("    fn " ++ symbols[si].name ++ "\n" ++ fd_registry_presentation_lines(si))
-        // #3127: a function presented as a view of the library's own static
-        // buffer needs the domain that view borrows from declared.
-        // Each is a domain of its own, written only by its function: a
-        // static array of a body is named nowhere else.
         var rendered = text.to_str()
         var domains = ""
         for line in rendered.split("\n"):
@@ -2526,8 +2010,6 @@ impl CiProject:
         fd_end_draft_index()
         rendered ++ registry_value_text
 
-    // One line per function: how the draft presents it, or why it stays
-    // raw; a summary first.
     fn facade_report(name: &str) -> str:
         fd_begin_draft_index()
         let modeled = fd_modeled_records()
@@ -2554,8 +2036,6 @@ impl CiProject:
             let unstated = fd_inplace_unstated_status(si as i32)
             let field_clash = if inplace_role.len() == 0: fd_inplace_field_clash(si as i32, inplace) else: ""
             if reg_val_fns_set.contains(symbols[si].name):
-                // The registry's by-value resource names this function: its
-                // stanza presents it, whatever the draft's own proof found.
                 verdict = "stated by the registry's resource"
             else if unstated.len() > 0:
                 verdict = "raw: " ++ unstated
@@ -2573,17 +2053,12 @@ impl CiProject:
                 verdict = "raw: owned producer of " ++ fd_resource_name(ret) ++ f", but param {unpresentable} is " ++ symbols[si].param_ty[unpresentable] ++ ", which the facade does not describe"
             else if symbols[si].owns_return != 0 and fd_modeled_has(modeled, ret):
                 verdict = "owned producer of " ++ fd_resource_name(ret) ++ " (" ++ symbols[si].own_reason ++ ")"
-                // The proofs' unproven retention of a parameter, which a
-                // registry producer's fact covers, is still said.
                 if symbols[si].own_reason.starts_with("registry:") and fd_retains_any(si as i32):
                     for pi in 0..symbols[si].param_stores.len():
                         if symbols[si].param_stores[pi] != 0:
                             verdict = verdict ++ f"; the proofs could not clear param {pi} (" ++ fd_retain_reason(si as i32, pi as i32, 0, true) ++ ")"
                             break
             else if symbols[si].owns_return != 0:
-                // #3176: with a drop proven, the gap is elsewhere: a
-                // parameter the facade does not describe (curl_mime_init's
-                // `CURL *`), said as such; the drop message was a lie.
                 let dropped_by = if ret.len() > 0: fd_drop_of(ret) else: -1
                 let undescribed = if dropped_by >= 0: fd_unpresentable_param(si as i32, -1, modeled) else: -1
                 if undescribed >= 0: verdict = "raw: owned " ++ symbols[si].ret_ty ++ " (" ++ symbols[si].own_reason ++ f"), dropped by " ++ symbols[dropped_by].name ++ f", but param {undescribed} is " ++ symbols[si].param_ty[undescribed] ++ ", which the facade does not describe"
@@ -2595,16 +2070,10 @@ impl CiProject:
                     if symbols[si].param_stores[pi] != 0:
                         retained = pi as i32
                         break
-                // Retained, and the introspection file says the callee
-                // takes it: consumed (the lend verdict's rule).
                 let consumed = fd_consumed_param(si as i32, modeled)
                 if ret.len() == 0 and consumed == retained: verdict = fd_lend_verdict(si as i32, modeled)
                 else: verdict = fd_retains_verdict(si as i32, retained)
             else if symbols[si].borrow_from.len() > 0 and (fd_destroys_any(si as i32) or fd_retains_any(si as i32)):
-                // A borrow of what it also frees or keeps (libxml2's
-                // xmlTextMerge returns one node and frees the other): never
-                // presented (fd_borrow_candidates_from), and said so, not
-                // counted as a borrow.
                 let frees = fd_destroys_any(si as i32)
                 let marks = if frees: &symbols[si].param_destroys else: &symbols[si].param_stores
                 var held = 0
@@ -2624,46 +2093,31 @@ impl CiProject:
             else if ret.len() > 0:
                 verdict = "raw: returns " ++ symbols[si].ret_ty ++ " unproven: " ++ symbols[si].own_reason
             else: verdict = fd_lend_verdict(si as i32, modeled)
-            // D198: an operation over value records says so, and one left raw
-            // for a record pointer says why it is no value record.
             verdict = fd_value_record_verdict(si as i32, verdict, modeled)
             if verdict.starts_with("raw:"): raw = raw + 1 else: safe = safe + 1
-            // The annotations the library ships, for the reader: nullability
-            // ones are header facts c_import reads directly (§16.2b.8).
             let attrs = symbols[si].attrs
             if attrs.len() > 0: verdict = verdict ++ " [attributes: " ++ attrs.replace(";", " ").trim() ++ "]"
             verdict = verdict ++ fd_gir_summary(si as i32) ++ fd_registry_summary(si as i32)
-            // #3173: what was found of an in-place resource when none is drafted.
             let partial = if verdict.starts_with("raw:"): fd_inplace_partial(si as i32) else: ""
             lines.push_str("  " ++ fname ++ ": " ++ verdict ++ (if partial.len() > 0: " [in place: " ++ partial ++ "]" else: "") ++ "\n")
         let head = StringBuilder.new()
         head.push_str("facade " ++ name ++ f": {total} functions, {safe} presented safely, {raw} raw" ++ (if internal > 0: f"; {internal} internal (no prototype declares them)" else: "") ++ "\n")
-        // A registry line is never dropped without a word: a presentation
-        // fact (`text param`, `nullable param`, `text return`) is written
-        // into a function's block, and a function nothing else presents has
-        // none.
         let presented_names: HashMap[str, bool] = [:]
         for si in presented: presented_names.insert(with_str_clone_ref(symbols[si].name), true)
         for symbol in symbols:
             if symbol.kind != CiProjectSymbolKind.CIPS_FN or symbol.registry_more.len() == 0 or presented_names.contains(symbol.name): continue
             head.push_str("  " ++ symbol.name ++ ": the registry's presentation lines are not applied: nothing presents the function (the registry states `lend`, or what it does with its pointers)\n")
-        // A stated fact that was not applied is said here, not only beside
-        // its clause.
         head.push_str(facts_not_applied)
         for record in fd_representations():
             if fd_modeled_has(modeled, record): continue
             let producers = fd_producers_of(record).len()
             let unary = fd_destroyers_of(record, true).len()
-            // #3176: each line says what a person would state. The record's
-            // destroyers are named: they are what the proofs do know.
             var drops = ""
             for only in [true, false]:
                 for di in fd_destroyers_of(record, only): drops = drops ++ (if drops.len() > 0: ", " else: "") ++ symbols[di].name
             if producers == 0: head.push_str("  " ++ record ++ ": destroyed but never produced here; no resource (destroyed by " ++ drops ++ "; a contract states 'resource <Name> wraps *mut " ++ record ++ "' with 'from <fn>' naming what produces it, or, where the caller allocates the record and a function fills it, 'resource <Name> wraps " ++ record ++ "' with 'init <fn>(self)' (§16.2b.3))\n")
             else if unary == 0: head.push_str("  " ++ record ++ f": {producers} producer(s) and no unary destroyer in the package; a registry fact names the drop\n")
             else if unary == 1:
-                // #3176: produced and dropped, yet not a resource: every
-                // producer takes a parameter the facade does not describe.
                 let first = fd_producers_of(record)[0]
                 let bad = fd_unpresentable_param(first, -1, modeled)
                 let why = if bad >= 0: f"param {bad} of " ++ symbols[first].name ++ " is " ++ symbols[first].param_ty[bad] else: "its producers are not presentable"
@@ -2675,9 +2129,6 @@ impl CiProject:
         fd_end_draft_index()
         head.to_str() ++ lines.to_str()
 
-    // #3124 (Eric's ruling, 2026-11-25): proof of exclusively owned sub-record
-    // fields `R.F -> S` and exemption of stores of a resource's pointer into its
-    // own proven `R.F`.
     fn fd_3124_fn_destroys_rf_on_root(si: i32, root: &str, rf: &str) -> bool:
         let ev = symbols[si].own_evidence
         let sink_head = "rfsink:" ++ rf ++ ":" ++ root ++ ":"
@@ -2727,9 +2178,6 @@ impl CiProject:
                 if sp.len() == 4 and fd_callee_retains(sp[2], fd_i32(sp[3])) and not fd_callee_destroys(sp[2], fd_i32(sp[3])): return false
         saw_src and saw_load
 
-    // Whether `loc` in `si` is a freshly allocated local (used for Condition 4's
-    // constructor check, allowing `loc` to be stored into its own `rf` before
-    // `owned_subrecord_fields` is applied).
     fn fd_3124_local_is_fresh_alloc(si: i32, loc: &str, rf: &str) -> bool:
         let ev = symbols[si].own_evidence
         var saw_owned = false
@@ -2751,9 +2199,6 @@ impl CiProject:
                 if line.starts_with("localstoreinto:" ++ loc ++ ":local:" ++ loc ++ ":" ++ rf ++ ":"): self_stores += 1
         saw_owned and stores == self_stores
 
-    // Whether local `loc` in `si` comes exclusively from a proven owned field
-    // `R.F` of `want_root` (either loaded via `rfload`, or freshly allocated and
-    // assigned into `R.F` of `want_root`).
     fn fd_3124_local_from_rf_of(si: i32, loc: &str, want_root: &str) -> bool:
         let ev = symbols[si].own_evidence
         var matched_rf = ""
@@ -2785,8 +2230,6 @@ impl CiProject:
             return false
         saw_src
 
-    // Split `<root>:<tail>` where `<root>` may contain one colon (`param:<i>`
-    // or `local:<name>`). Returns `(rest, "")` when there is no delimiter.
     fn fd_3124_split_root(rest: &str) -> (str, str):
         let c1 = rest.find(":")
         if c1 < 0: return (rest.to_owned(), "")
@@ -2797,7 +2240,6 @@ impl CiProject:
             return (rest.slice(0, c1 + 1 + c2).to_owned(), rem.slice(c2 + 1, rem.len()).to_owned())
         (rest.slice(0, c1).to_owned(), rest.slice(c1 + 1, rest.len()).to_owned())
 
-    // Split `<lhs_root>:<via_rf>[:...]` into `(lhs_root, via_rf)`.
     fn fd_3124_split_root_via(rest: &str) -> (str, str):
         let (lhs_root, tail) = fd_3124_split_root(rest)
         if tail.len() == 0: return (lhs_root, "")
@@ -2821,22 +2263,15 @@ impl CiProject:
                 if ok: exempt += 1
         total > 0 and exempt == total
 
-    // Whether EVERY direct store of `param:pi` in `si` targets a proven owned
-    // sub-record field `R.F` of `param:pi`.
     fn fd_3124_param_stores_all_self_owned(si: i32, pi: i32) -> bool:
         if symbols[si].own_evidence.contains(f"paramunnamed:{pi}:"): return false
         fd_3124_stores_all_self_owned(si, f"paramstore:{pi}", f"paramstoreinto:{pi}:", f"param:{pi}", "")
 
-    // Whether EVERY direct store of `local:loc` in `si` targets a proven owned
-    // sub-record field `R.F` of `loc` itself (or of the parameter `loc` aliases).
     fn fd_3124_local_stores_all_self_owned(si: i32, loc: &str) -> bool:
         let alias_pi = fd_local_alias_param(si, loc)
         let alt_root = if alias_pi >= 0: f"param:{alias_pi}" else: ""
         fd_3124_stores_all_self_owned(si, "localstore:" ++ loc, "localstoreinto:" ++ loc ++ ":", "local:" ++ loc, alt_root)
 
-    // If helper `gi` retains `src_pi` ONLY by storing it into `param:dst_pi`
-    // (directly or transitively through another such helper), returns `dst_pi`;
-    // otherwise returns -1.
     fn fd_3124_helper_dst_param(gi: i32, src_pi: i32, depth: i32) -> i32:
         if depth > 8 or gi < 0 or symbols[gi].has_definition == 0: return -1
         if src_pi < 0 or src_pi >= symbols[gi].param_stores.len(): return -1
@@ -2891,9 +2326,6 @@ impl CiProject:
             if matched == 0: return -1
         dst
 
-    // Whether EVERY call in `si` to `callee` passing `want_arg` (`p<i>` or
-    // `l<loc>`) at `pos` passes a proven owned sub-record `R.F` of `want_root`
-    // (`param:<i>` or `local:<loc>`) at the helper's `dst_pos`.
     fn fd_3124_call_sink_is_self_owned(si: i32, want_arg: &str, want_root: &str, alt_root: &str, callee: &str, pos: i32) -> bool:
         if callee.starts_with("*"): return false
         let ci = find_symbol(CiProjectSymbolKind.CIPS_FN, callee)
@@ -2932,9 +2364,6 @@ impl CiProject:
         let alt_root = if alias_pi >= 0: f"param:{alias_pi}" else: ""
         fd_3124_call_sink_is_self_owned(si, "l" ++ loc, "local:" ++ loc, alt_root, callee, pos)
 
-    // #3124: return the set of `R.F` fields proven to satisfy Conditions 2, 3,
-    // and 4 across the corpus (every unit read, destroyed by R's destroyer,
-    // never escaping, exclusively owned and destroyed on overwrite).
     fn fd_prove_owned_fields_3124() -> HashMap[str, bool]:
         let proven: HashMap[str, bool] = [:]
         if unread.len() > 0: return proven
@@ -2953,7 +2382,6 @@ impl CiProject:
                     rf_seen.insert(rf.to_owned(), true)
                     all_rfs.push(rf.to_owned())
         if all_rfs.len() == 0: return proven
-        // Condition 2: fixed point of functions destroying `R.F` of parameter `pi`.
         var destroys_rf: HashMap[str, bool] = [:]
         var slot_destroys_rf: HashMap[str, bool] = [:]
         var destroys_rf_by_param: HashMap[str, List[str]] = [:]
@@ -2985,8 +2413,6 @@ impl CiProject:
                     rf_prop_ev_lines.push(kept)
                     rf_prop_slot_ev.push(sinks_only)
             if not ev.contains("rf"): continue
-            // Single pass over `ev` to find only the `rf` names this function
-            // actually touches (instead of scanning all `all_rfs` per function).
             let fn_destroy_rfs = []
             let fn_destroy_rf_seen: HashMap[str, bool] = [:]
             let fn_cond_rf_seen: HashMap[str, bool] = [:]
@@ -3084,7 +2510,6 @@ impl CiProject:
                             let src_key = f"{ci}:{fd_i32(osp[3])}"
                             if not destroys_rf_by_param.contains(src_key): continue
                             if fd_3124_propagate_rf_indexed(slot_destroys_rf, slot_destroys_rf_by_param, f"{si}:{slot}", destroys_rf_by_param, src_key): dchanged = true
-        // Pre-index public unary destroyers by record and void-typedef destroyers once.
         var unary_destroyers_by_rec: HashMap[str, List[i32]] = [:]
         let void_typedef_destroyers = []
         for si in 0..n:
@@ -3098,7 +2523,6 @@ impl CiProject:
             let dot = rf.find(".")
             if dot <= 0: continue
             let rec = rf.slice(0, dot)
-            // Condition 2: every public unary destroyer of `rec` destroys `rf`.
             let destroyers: List[i32] = match unary_destroyers_by_rec.get(rec):
                 Some(v) => [x for x in v]
                 None => []
@@ -3113,7 +2537,6 @@ impl CiProject:
                     c2_ok = false
                     break
             if not c2_ok: continue
-            // Conditions 3 (no escape) & 4 (exclusivity).
             var ok = true
             let cand_fns: List[i32] = match rf_fns.get(rf):
                 Some(v) => [x for x in v]
@@ -3222,18 +2645,13 @@ impl CiProject:
             if ok: proven.insert(rf.to_owned(), true)
         proven
 
-// The field of a `Record.field` (or `*Record.field`) callee.
-// A pointer to `record` handed to `callee` (`*Record.field` for a call
-// through a function-pointer field, `?` for another indirect call).
 type HandedRecord { record: str, callee: str, place: str }
 
-// The contract line of a `case:<K>:<what the argument is>` fact.
 fn fd_case_clause(kind: &str):
     let rest = kind.slice(5, kind.len())
     let colon = rest.find(":")
     "    case " ++ rest.slice(0, colon) ++ ": " ++ rest.slice(colon + 1, rest.len())
 
-// Whether the `, `-separated list has `name`.
 fn fd_name_list_has(names: &str, name: &str) -> bool:
     for one in names.split(", "):
         if one == name: return true

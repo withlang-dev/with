@@ -1,14 +1,3 @@
-// Wave 1 foundations: unified intern pool.
-//
-// InternPool is a counted handle over a heap-allocated state block (#2449).
-// Every handle is a holder: `clone()` makes another, dropping one releases
-// it, and the release that finds no other holder frees the symbols, the
-// maps and the string arena. Interning through any handle is visible
-// through every other (the pool is append-only, so sharing is benign); a
-// function that only reads or interns takes `&InternPool`, a type that
-// keeps a handle stores a clone, and one owner per compilation holds the
-// original. Nothing leaks: the last handle out frees the block.
-
 use compiler.foundation.Ids.TypeId
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Types
@@ -30,16 +19,7 @@ fn intern_debug_init(msg: &str):
 
 type ValueId = i32
 
-// ── String arena ──────────────────────────────────────────────────
-// Append-only page chain for interned string data. Pages are never
-// freed or moved while the pool lives, so pointers into the arena are
-// stable for the pool's lifetime; the arena's drop frees them. Every
-// string sits at least INTERN_PAGE_LEAD bytes into its page: a str whose
-// payload started a page would read as an owned allocation to the
-// runtime's holder count (rt_payload_start_is_owned), and its copies
-// would then retain and release the page itself.
-
-const INTERN_PAGE_SIZE = 1048576  // 1MB per page
+const INTERN_PAGE_SIZE = 1048576
 const INTERN_PAGE_LEAD = 16
 
 type InternStringArena {
@@ -78,8 +58,6 @@ impl InternStringArena:
         let raw: [2]i64 = [dest as i64, len]
         let p = &raw as *const str
         unsafe *p
-
-// ── InternPool ────────────────────────────────────────────────────
 
 type InternPoolState {
     holders: i64,
@@ -136,8 +114,6 @@ impl Drop for InternPool:
         with_free(st as *mut u8)
 
 impl InternPool:
-    // Another holder of the same pool: a type that keeps the handle stores
-    // this; a function that only reads takes `&InternPool`.
     fn clone() -> InternPool:
         let st = state
         st.holders = st.holders + 1
@@ -146,9 +122,6 @@ impl InternPool:
     fn holders() -> i64:
         state.holders
 
-    // #2523: one pool per compilation. A phase handed this compilation's
-    // pool hands the same one back; a different one would lose every symbol
-    // interned since.
     fn require_same_storage(other: &InternPool, context: &str):
         if state != other.state:
             with_eprint("BUG: mismatched InternPool storage at " ++ context)
@@ -160,9 +133,6 @@ impl InternPool:
         if existing.is_some():
             return existing.unwrap() as Symbol
 
-        // symbol_map is authoritative: every symbol_texts entry is inserted
-        // into symbol_map at this same site, so a map miss means the symbol is
-        // new. (No linear-scan fallback — it never matched over a full compile.)
         let id = st.symbol_texts.len() as i32
         let owned = st.strings.store(s)
         st.symbol_map.insert(with_str_clone_ref(owned), id)
@@ -220,12 +190,9 @@ impl InternPool:
     fn value_count() -> i32:
         (state.value_keys.len() - 1) as i32
 
-    // Legacy compatibility entrypoints used throughout current parser/sema/codegen.
     fn intern(s: &str) -> Symbol:
         intern_str(s)
 
-    // The symbol for a text that is already interned, or 0: the on-demand
-    // interface merge asks whether the source could spell a name at all.
     fn lookup_symbol(s: &str) -> Symbol:
         let existing = state.symbol_map.get(s)
         if existing.is_some(): existing.unwrap() as Symbol else: 0

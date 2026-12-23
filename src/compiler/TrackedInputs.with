@@ -54,10 +54,6 @@ fn tracked_input_merge_unique(left: List[str], right: &List[str]):
     out
 
 fn tracked_dirname(path: &str) -> str:
-    // Separator-agnostic: a native Windows source path is '\'-separated, so a
-    // '/'-only split returns "" and the embed target resolves against the cwd
-    // instead of the source's directory (#801). Matches the '\'-aware sibling
-    // helpers below.
     var last_slash = -1
     for i in 0..path.len():
         let b = path[i]
@@ -90,18 +86,11 @@ fn tracked_inside_root(path: &str, root: &str) -> bool:
         return true
     if path == root:
         return true
-    // Root "." contains every relative path (normalization strips the "./"
-    // prefix from the path, so the prefix comparison below would miss).
     if root == "." and path.len() > 0 and path[0] != 47:
         return true
     let prefix = if root.ends_with("/"): with_str_clone_ref(root) else: root ++ "/"
     path.starts_with(prefix)
 
-// Lexically collapse '.' and '..' segments so containment is checked against
-// the path a read would actually touch (#585). A '..' that would climb above
-// the start of a relative path is kept (it escapes the resolution base and the
-// caller's containment/parent-segment checks reject it); on an absolute path a
-// leading '..' is dropped (cannot go above '/').
 fn tracked_normalize_path(path: &str) -> str:
     if path.len() == 0:
         return with_str_clone_ref(path)
@@ -111,13 +100,8 @@ fn tracked_normalize_path(path: &str) -> str:
     var start = 0
     for i in 0..(path.len() + 1):
         let at_end = i == path.len()
-        // Split on both '/' and '\' so a '\'-separated Windows path normalizes
-        // to the same '/'-form the containment checks expect (#801).
         if at_end or path[i] == 47 or path[i] == 92:
             if i > start:
-                // Flat decision (no inner chain ending in else-if): the seed
-                // compiler predates the #629 dangling-else fix and miscompiles
-                // that shape — the ordinary-segment push became dead code.
                 let part = path.slice(start, i)
                 var keep = true
                 if part == ".":
@@ -154,19 +138,8 @@ fn tracked_embed_resolve(source_path: &str, raw_path: &str):
     tracked_resolve_source_relative(source_path, raw_path)
 
 fn tracked_embed_read(source_path: &str, raw_path: &str, package_root: &str) -> TrackedReadResult:
-    // #585: resolve relative to the source file, NORMALIZE, then enforce that
-    // the normalized path stays inside the authorized root — so an internal
-    // '..' that resolves back inside the package (src/main.with embedding
-    // ../resources/x) is legal, while true escapes are still rejected. After
-    // normalization an in-root path has no remaining parent segments; any
-    // leftover '..' (or a rootless path with parent segments) escapes.
     var resolved = tracked_normalize_path(tracked_embed_resolve(source_path, raw_path))
     let root = tracked_normalize_path(tracked_authorized_root(source_path, package_root))
-    // The project root is absolute (with.toml discovery absolutizes it) while a
-    // CLI-relative source path resolves to a relative embed path; anchor the
-    // relative path to the working directory so containment compares like with
-    // like. Leading '..' segments collapse against the cwd here, turning a true
-    // escape into an absolute path outside the root.
     if root.len() > 0 and tracked_path_is_absolute(root) and not tracked_path_is_absolute(resolved):
         let cwd = runtime_cwd()
         if cwd.len() > 0:
@@ -176,8 +149,6 @@ fn tracked_embed_read(source_path: &str, raw_path: &str, package_root: &str) -> 
         return tracked_read_error(resolved, "embed_file: '" ++ resolved ++ "' is outside the package root '" ++ display_root ++ "'; embed_file reads only tracked inputs inside the package (broader access requires an explicit build capability)")
     if runtime_file_exists(resolved) == 0:
         return tracked_read_error(resolved, "embed_file: could not read '" ++ resolved ++ "'")
-    // #1028: a directory exists and reads as ""; embedding that is a typo
-    // the program would never see.
     if runtime_is_dir(resolved) != 0:
         return tracked_read_error(resolved, "embed_file: '" ++ resolved ++ "' is a directory; embed_file embeds one file")
     tracked_read_ok(resolved, runtime_read_file(resolved))

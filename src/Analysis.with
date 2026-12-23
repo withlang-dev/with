@@ -1,7 +1,3 @@
-// Compiler-integrated analysis over live Sema and MIR state. This is the
-// semantic source of truth behind `with analyze`; standalone repository tools
-// should call this surface rather than reconstruct compiler facts from text.
-
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use AnalysisTypes
@@ -31,15 +27,9 @@ type CompilerAnalysisResult {
     report: AnalysisReport,
 }
 
-// The line starts of the text a location was last asked in. Every fact of a
-// file asks in the same text, and counting its newlines from the start per
-// fact was quadratic: `analyze src/main.with facts` (pub-lint-check) ran for
-// minutes. The same buffer compares by pointer, so the check costs nothing.
 var g_analysis_line_text: str = ""
 var g_analysis_line_starts: List[isize] = [0]
 
-// The line holding `offset` (an index into the line starts), the offset
-// clamped to the text: an end offset sits one past the last byte (#1014).
 fn analysis_line_slot(source: &str, offset: i32) -> isize:
     if source != g_analysis_line_text:
         g_analysis_line_text = source
@@ -77,8 +67,6 @@ fn analysis_sig_path(sema: &Sema, sym: i32, fallback: &str) -> str:
     if found.is_some(): return with_str_clone_ref(found.unwrap())
     let spec = sema.specialization_source_paths.get(sym)
     if spec.is_some(): return with_str_clone_ref(spec.unwrap())
-    // Generated specialization names have no source-path entry. Sema's
-    // canonical declaration still owns their source identity.
     let decl = sema.receiver_decl_node_for_sig(sema.get_sig(sym))
     let di = if decl > 0: sema.find_decl_index(decl) else: -1
     if di >= 0: return sema.decl_source_path_for_index(di)
@@ -209,9 +197,6 @@ fn analysis_extension_registration_index(sema: &Sema, owner: i32, method: i32, f
             return (count + ti) as i32
     -1
 
-// Canonical declaration -> semantic method identity -> registry provenance.
-// This is intentionally derived from live Sema tables, not source spelling, so
-// it catches parser/collector/lookup drift before a method call reaches checking.
 fn analysis_collect_method_registrations(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
     for di in 0..sema.ast.decl_count():
         let node = sema.ast.get_decl(di)
@@ -229,9 +214,6 @@ fn analysis_collect_method_registrations(mut report: AnalysisReport, sema: &Sema
         let trait_impl = impl_node != 0 and sema.ast.get_data2(impl_node as NodeId) != 0
         let extension = sema.method_decl_is_extension(node) != 0
         let generic = sema.generic_fn_nodes.contains(effective)
-        // The registries key a method by its owner's declaration key: the
-        // name, or the declaration's identity symbol when more than one
-        // file declares the name (#1457). Read that key; never rebuild it.
         let owner_key = sema.method_decl_owner_key_symbol(node, parsed)
         let key = sema_pair_key(owner_key, method)
         var exact = false
@@ -281,9 +263,6 @@ fn analysis_collect_method_registrations(mut report: AnalysisReport, sema: &Sema
         fact = analysis_with_node_location(fact, sema, node, fact_path, fact_source)
         report.add(fact)
 
-// Trait methods live in the trait declaration's compact extra-data table, not
-// in AstPool.decls as independent FN_DECL nodes. Emit them explicitly so tools
-// see the complete receiver surface, including associated/static contracts.
 fn analysis_collect_trait_declarations(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
     for di in 0..sema.ast.decl_count():
         let trait_node = sema.ast.get_decl(di)
@@ -353,8 +332,6 @@ fn analysis_collect_types(mut report: AnalysisReport, sema: &Sema):
         fact.symbol = if kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM or kind == TypeKind.TY_ALIAS: d0 else: 0
         fact.name = with_str_clone_ref(type_name)
         fact.detail = f"kind={kind} d0={d0} d1={d1} d2={d2}"
-        // #2211 / #751: a declared type names its declaration node by tid
-        // identity (including aliases via type_decl_tids), never by short name.
         let decl_node = sema.type_decl_nodes_by_tid.get(tid as i32) ?? (decl_by_tid.get(tid as i32) ?? 0)
         if decl_node != 0:
             fact.node = decl_node
@@ -502,8 +479,6 @@ fn analysis_ast_children(sema: &Sema, node: i32) -> List[AnalysisAstChild]:
 
 fn analysis_node_subject(sema: &Sema, node: i32, fallback_path: &str, fallback_source: &str):
     let result = []
-    // The parser owns a node's source identity. A diagnostic may itself
-    // have the wrong primary file; it cannot redefine the node's source.
     let file = sema.ast.file(node as NodeId)
     let exact_source = sema.source_text_for_file_id(file)
     let source = if exact_source.len() > 0: exact_source else: with_str_clone_ref(fallback_source)
@@ -600,8 +575,6 @@ fn analysis_collect_signatures(mut report: AnalysisReport, sema: &Sema, source_p
             param.flags = (sema.sig_param_uses_value_ref_abi(si as i32, pi) != 0) as i32
             param.path = with_str_clone_ref(sig.path)
             param.name = with_str_clone_ref(name)
-            // The declared type's span (D172: a `&T` parameter whose body
-            // writes it is a `mut p: T` one, rewritten at this span).
             var declared_ref = false
             if decl > 0:
                 let meta = sema.ast.find_fn_meta(decl as NodeId)
@@ -665,8 +638,6 @@ fn analysis_global_location(fact: AnalysisFact, sema: &Sema, node: i32, source_p
         located.source_file = sema.ast.file(node as NodeId) as i32
     located
 
-// Read the kept graph and traversal decisions; do not expand dispatchers or
-// resolve names again in the inspector, which would hide a missing edge.
 fn analysis_collect_global_effects(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
     for wi in 0..sema.global_write_records.len() / 5:
         let at = wi * 5
@@ -759,11 +730,6 @@ fn analysis_collect_specializations(mut report: AnalysisReport, sema: &Sema, sou
         fact.detail = parts.join("")
         report.add(fact)
 
-// #2211: every resolved name use Sema recorded (a global read, a function
-// taken as a value, a type name): `path` is the referencing module, `detail`
-// names the declaration's module and package, so a lint can ask whether
-// anything outside a declaration's package names it. Calls and method
-// resolutions are their own facts (join them by sig and owner.method).
 fn analysis_collect_name_references(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
     for i in 0..sema.name_use_nodes.len():
         var fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.Reference)
@@ -795,11 +761,6 @@ fn analysis_collect_resolved_calls(mut report: AnalysisReport, sema: &Sema, sour
         fact = analysis_with_node_location(fact, sema, node, source_path, source_text)
         report.add(fact)
 
-// Tool Gap #2 — production method-resolution decisions, one fact per checked
-// method call: receiver type, owner, method, inherent-vs-extension source,
-// candidate/visibility counts, and the selected signature/function. The
-// verdict text names the rejection reason for misses so lookup failures are
-// diagnosable without re-deriving resolution from source.
 fn analysis_collect_method_resolutions(mut report: AnalysisReport, sema: &Sema, source_path: &str, source_text: &str):
     for i in 0..sema.mres_nodes.len():
         let owner = sema.mres_owner_syms[i]
@@ -811,11 +772,6 @@ fn analysis_collect_method_resolutions(mut report: AnalysisReport, sema: &Sema, 
         let visible = sema.mres_cands_visible[i]
         let inherent = (flags & 1) != 0
         let via_extension = (flags & 2) != 0
-        // The recorder captured the direct owner-registry probe; builtin,
-        // generic, and trait-routed methods resolve later. Join against the
-        // final resolved-call sidecar so the verdict reflects the selection
-        // the program actually got, and keep the probe fields as the
-        // inherent/extension diagnostics.
         let mres_node = sema.mres_nodes[i]
         let final_sig_opt = sema.resolved_call_sigs.get(mres_node)
         let final_sig = if final_sig_opt.is_some(): final_sig_opt.unwrap() else: sig
@@ -830,11 +786,6 @@ fn analysis_collect_method_resolutions(mut report: AnalysisReport, sema: &Sema, 
         else if (flags & 8) != 0:
             "candidates-not-visible"
         else:
-            // The compile succeeded, so a miss in both the registry probe and
-            // the resolved-call sidecar means the method resolved through a
-            // surface outside the signature registry (builtin containers,
-            // trait dispatch, deref chains, language machinery like
-            // scope.track) — not an unknown method.
             "outside-registry"
         var fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.MethodResolution)
         fact.id = i as i32
@@ -1076,9 +1027,6 @@ fn analysis_audit_effects(mut report: AnalysisReport, sema: &Sema):
         if caller_sig < 0 or callee_sig < 0 or caller_pi < 0 or callee_pi < 0:
             report.fail("effect edge contains a negative signature or parameter")
             continue
-        // #927: the same transfer the fixpoint applies — projection edges demote
-        // consume/escape to write (D17) — so the audit checks the rule, not a
-        // stronger restatement of it.
         let callee_ty = sema.sig_param_type(callee_sig, callee_pi)
         let callee_is_copy = if callee_ty > 0: sema.is_copy_frozen(callee_ty as TypeId) else: 1
         let propagated = sema.effect_edge_transfer(caller_sig, caller_pi, callee_sig, callee_pi, projection, callee_is_copy)
@@ -1086,10 +1034,6 @@ fn analysis_audit_effects(mut report: AnalysisReport, sema: &Sema):
         if (caller & propagated) != propagated:
             report.fail(f"effect edge {sema.pool_resolve(sema.sig_names[caller_sig])} param {caller_pi} -> {sema.pool_resolve(sema.sig_names[callee_sig])} param {callee_pi} is not at fixpoint: the caller has {caller}, the callee gives {propagated} (sig {caller_sig} -> {callee_sig}, projection {projection})")
 
-// audit:pool — structural integrity of the parser/pool tier: parallel SoA
-// columns, stride tables, map/vec mirrors, and the cross-module positional
-// seams (#660/#661/#664 class). The census found ~57 parallel families with
-// 3 guarded; this guards the highest-risk ones generically.
 fn analysis_audit_pool(mut report: AnalysisReport, sema: &Sema):
     let ast = sema.ast
     let n = ast.node_count() as i64
@@ -1128,17 +1072,12 @@ fn analysis_audit_pool(mut report: AnalysisReport, sema: &Sema):
                 report.fail(f"pool: fn_meta_map[{fn_node}] points at {mapped.unwrap()}, record lives at {fni}")
         fni = fni + 7
 
-    // Map/vec mirror integrity: a pool clone that copies one side but not
-    // the other silently breaks either the discriminator or fixpoint
-    // determinism (#660 clone-carry seam).
     if ast.state.pattern_binding_pairs.len() != ast.state.pattern_binding_keys.len():
         report.fail(f"pool: pattern_binding mirror diverged (vec={ast.state.pattern_binding_pairs.len()} map={ast.state.pattern_binding_keys.len()})")
     for pbi in 0..ast.state.pattern_binding_pairs.len():
         if not ast.state.pattern_binding_keys.contains(ast.state.pattern_binding_pairs[pbi]):
             report.fail(f"pool: pattern_binding pair[{pbi}] missing from key map")
 
-    // Sema scope-stack family: 9 members, all pushed by scope_insert_at.
-    // A partial save/swap/restore (the #664 bug) diverges these lengths.
     let binds = sema.bind_names.len()
     if sema.bind_types.len() != binds or sema.bind_muts.len() != binds or sema.bind_states.len() != binds or sema.bind_is_task.len() != binds or sema.bind_task_used.len() != binds or sema.bind_is_scoped_task.len() != binds or sema.bind_is_view_bound.len() != binds or sema.bind_provenance.len() != binds:
         report.fail("families: bind_* scope-stack lengths diverge (partial environment swap)")
@@ -1151,7 +1090,6 @@ fn analysis_audit_pool(mut report: AnalysisReport, sema: &Sema):
     if sema.dyn_impl_flat_method_names.len() != sema.dyn_impl_flat_sigs.len() or sema.dyn_impl_flat_sigs.len() != sema.dyn_impl_flat_mono_syms.len():
         report.fail("families: dyn_impl flat rows diverged")
 
-    // The #661 seam: decl-source attribution tables must mirror ast.decls.
     if sema.decl_source_paths.len() > 0 and sema.decl_source_paths.len() != ast.decl_count():
         report.fail(f"families: decl_source tables ({sema.decl_source_paths.len()}) diverge from ast.decls ({ast.decl_count()})")
     if sema.decl_source_paths.len() != sema.decl_source_file_ids.len():
@@ -1159,11 +1097,6 @@ fn analysis_audit_pool(mut report: AnalysisReport, sema: &Sema):
 
     report.note(f"pool-audit: nodes={ast.node_count()} fn_meta={ast.state.fn_meta.len() / 7} for_meta={ast.state.for_meta.len() / 3} pattern-bindings={ast.state.pattern_binding_pairs.len()} decls={ast.decl_count()}")
 
-// #692: the type table is well formed and every typed expression names a
-// type in it. A generic instance's argument vector once was read from a
-// type that is not an instance: the garbage depended on the table's layout
-// and typed a literal as a sub-byte integer, and no audit said so. A slot
-// read under the wrong kind shows here as a range that leaves the table.
 fn analysis_audit_type_table(mut report: AnalysisReport, sema: &Sema, node_count: i32):
     let types = sema.type_kinds.len()
     if sema.type_d0.len() != types or sema.type_d1.len() != types or sema.type_d2.len() != types:
@@ -1178,9 +1111,6 @@ fn analysis_audit_type_table(mut report: AnalysisReport, sema: &Sema, node_count
         if tid < 0 or tid >= types: report.fail(f"typed expression {node}: type {tid} is not a type id (types={types})")
     report.note(f"types={types} typed-expressions={typed}")
 
-// The generic instances of a type table whose argument vector is not one:
-// a range that leaves `extra`, or an argument that is no type id. The
-// columns are the table's (kind, d1 = the vector's start, d2 = its length).
 fn analysis_generic_instance_violations(kinds: &List[i32], starts: &List[i32], counts: &List[i32], extra: &List[i32]):
     let found = []
     let types = kinds.len()
@@ -1217,8 +1147,6 @@ fn analysis_audit_storage(mut report: AnalysisReport, sema: &Sema):
             resolved_args = resolved_args + 1
             let arg_node = sema.call_resolved_args_data[(start + ai)]
             if arg_node < 0:
-                // Sema encodes a resolved implicit binding as -symbol; MIR
-                // lowers it as a local variable rather than an AST node.
                 let implicit_sym = -(arg_node as i64)
                 if implicit_sym > sema.pool.symbol_count() as i64:
                     report.fail(f"resolved call {node} arg {ai}: implicit symbol {implicit_sym} is out of range")
@@ -1363,9 +1291,6 @@ fn analysis_audit_frozen_calls(mut report: AnalysisReport, sema: &Sema, mir_mod:
             report.add(fact)
             report.fail("frozen phase " ++ sema.pool_resolve(body.fn_sym) ++ " -> " ++ callee ++ ": mutable Sema re-entry")
 
-// #692: a MIR local's type is a type of the table. An error type (0) that
-// reaches a lowered body, or a slot read as a type id that is none, is a
-// type Sema never gave: the garbage class, which shows as a range.
 fn analysis_mir_local_type_violations(label: &str, local_types: &List[i32], types: isize):
     let found = []
     var li = 0
@@ -1379,9 +1304,6 @@ fn analysis_audit_mir(mut report: AnalysisReport, mir_mod: &MirModule, pool: &In
     let err = validate_all_mir_module(mir_mod)
     if err.len() > 0:
         report.fail(mir_name_fn_syms(err, pool))
-    // #719 class: reading a local after StorageDead / after its reset-on-move
-    // blank. Guards ordinary bodies here; the synthesized const initializers are
-    // checked where they are built (they never enter this module).
     for bi in 0..mir_mod.bodies.len():
         let body = &mir_mod.bodies[bi]
         if body.lowering_failed != 0:
@@ -1393,14 +1315,6 @@ fn analysis_audit_mir(mut report: AnalysisReport, mir_mod: &MirModule, pool: &In
         if uak.len() > 0:
             report.fail("use-after-kill: " ++ uak)
 
-// Return-consistency: two detectors for the silent-undef class (#653).
-// (1) A call terminator whose destination place carries a concrete non-void
-// type while the callee's finalized signature returns Unit — the caller
-// reads a value the callee never produces. Never-returning callees are
-// exempt: their destinations are typed but unreachable.
-// (2) A switchInt whose subject operand is Unit-typed — branching on a value
-// that cannot exist. This is how a wrongly Unit-inferred callee detonates at
-// its call sites (`if f(x):` lowers to a switch on the unit result).
 fn analysis_audit_return_consistency(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule):
     var mismatches = 0
     var checked = 0
@@ -1461,19 +1375,6 @@ fn analysis_audit_receivers(mut report: AnalysisReport, sema: &Sema):
         report.fail(f"receiver contracts: {errors} error(s)")
     report.note(sema.audit_receiver_projection_origins())
 
-// D7 source-surface completion. Receiver contract correctness and source
-// migration are separate invariants: an explicit receiver can have the right
-// mode while still violating the self-less surface.
-//
-// #727: the D7 trait carve-out is CONFORMING, not a violation — inside a
-// trait block, location cannot discriminate instance from associated
-// contracts, so a READ instance contract keeps its explicit `self: &Self`
-// ("Do not re-open this by flipping trait plain-fn to implicit-instance;
-// that makes associated contracts unspellable", decisions.md D7). Only the
-// unambiguous keyword forms synthesise in trait bodies, so an explicit
-// `mut self: Self` / `move self: Self` in a trait DECLARATION is still a
-// violation (it has a keyword spelling), as is every explicit self in
-// impls, extends, and top-level methods.
 fn analysis_audit_receiver_surface(mut report: AnalysisReport, sema: &Sema):
     analysis_audit_receivers(report, sema)
     var explicit = 0
@@ -1549,29 +1450,6 @@ fn analysis_audit_phase(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirMo
             report.fail(f"specialization {si}: no prelowered MIR body for mono={mono}")
     analysis_audit_frozen_calls(report, sema, mir_mod)
 
-// audit:pool-views (#1323). A pool view is a reference a function hands out
-// into an element of a growable container it does not own:
-// `InternPool.resolve_symbol` returns `&self.state.symbol_texts[sym]`, and the
-// container's next growth frees the buffer the view points into. Every
-// binding of such a view that is still read after anything that can grow the
-// container is a use-after-free inside the compiler (the release binary
-// segfaulted in `ct_generate_debug_derive` this way). The audit derives every
-// role from the live MIR and the live call graph, never from a name:
-//   pool field  F: the field in `<place>.F[i]` whose element some body
-//                  returns a `ref` to (through `copy` chains to `_0`);
-//   producer:      such a body, or one whose `_0` is the result of a call to
-//                  a producer (`InternPool.resolve`, `Sema.pool_resolve`, …);
-//   grower:        a body that passes a place ending in F as the receiver of a
-//                  `mut fn` / mutating container intrinsic (`symbol_texts.push`)
-//                  or assigns the whole field, plus every body that can reach
-//                  one over the MIR call graph;
-//   hit:           a local holding a producer's result (through `copy`
-//                  chains) that is read — or written through — after a call to
-//                  a grower with no reassignment in between, on any CFG path.
-// Out of scope, by design: a view stored into an aggregate or returned by a
-// builtin (`List.get`), and a view into a container the function owns (the
-// caller's `&List[str]` parameter) — those are not pool views.
-
 fn analysis_place_local(body: &MirBody, place: i32) -> i32:
     if place < 0 or place >= body.place_locals.len(): return -1
     body.place_locals[place]
@@ -1581,7 +1459,6 @@ fn analysis_operand_local(body: &MirBody, operand: i32) -> i32:
     if body.operand_kinds[operand] == OperandKind.OK_CONSTANT: return -1
     analysis_place_local(body, body.operand_d0[operand])
 
-// `_a = copy _b` with no projection on either side: the bare source local.
 fn analysis_rvalue_bare_copy_local(body: &MirBody, rv: i32) -> i32:
     if rv < 0 or rv >= body.rval_kinds.len() or body.rval_kinds[rv] != RvalueKind.RK_USE: return -1
     let operand = body.rval_d0[rv]
@@ -1590,7 +1467,6 @@ fn analysis_rvalue_bare_copy_local(body: &MirBody, rv: i32) -> i32:
     if place < 0 or place >= body.place_locals.len() or body.place_proj_counts[place] != 0: return -1
     body.place_locals[place]
 
-// The field token F of the innermost `<base>.F[i]` in a place, else -1.
 fn analysis_place_indexed_field(body: &MirBody, place: i32) -> i32:
     if place < 0 or place >= body.place_locals.len(): return -1
     let start = body.place_proj_starts[place]
@@ -1601,7 +1477,6 @@ fn analysis_place_indexed_field(body: &MirBody, place: i32) -> i32:
         j = j - 1
     -1
 
-// The field token when a place ends in `.F`, else -1.
 fn analysis_place_last_field(body: &MirBody, place: i32) -> i32:
     if place < 0 or place >= body.place_locals.len(): return -1
     let count = body.place_proj_counts[place]
@@ -1610,8 +1485,6 @@ fn analysis_place_last_field(body: &MirBody, place: i32) -> i32:
     if body.proj_kinds[last] != ProjKind.PK_FIELD: return -1
     body.proj_d0[last]
 
-// Callee of a call terminator: the `const fn` operand, else the recorded
-// contract (specialization mono, then signature symbol). 0 for indirect calls.
 fn analysis_call_callee_sym(body: &MirBody, sema: &Sema, bb: i32) -> i32:
     let fn_operand = body.term_data0(bb)
     if fn_operand >= 0 and fn_operand < body.operand_kinds.len() and body.operand_kinds[fn_operand] == OperandKind.OK_CONSTANT:
@@ -1633,7 +1506,6 @@ fn analysis_operand_list_locals(body: &MirBody, start: i32, count: i32, operands
             out.push(analysis_operand_local(body, operands[opi]))
     out
 
-// Every local an rvalue reads (as a bare operand or as the base of a place).
 fn analysis_rvalue_read_locals(body: &MirBody, rv: i32) -> List[i32]:
     let out: List[i32] = []
     if rv < 0 or rv >= body.rval_kinds.len(): return out
@@ -1664,7 +1536,6 @@ fn analysis_rvalue_read_locals(body: &MirBody, rv: i32) -> List[i32]:
             return analysis_operand_list_locals(body, body.call_arg_starts[d0], body.call_arg_counts[d0], body.call_arg_operands)
     out
 
-// Every local a terminator reads: the switch subject, the call arguments.
 fn analysis_term_read_locals(body: &MirBody, bb: i32) -> List[i32]:
     let out: List[i32] = []
     let kind = body.term_kind(bb)
@@ -1694,11 +1565,6 @@ fn analysis_term_successors(body: &MirBody, bb: i32):
         out.push(body.term_data2(bb))
     out
 
-// Per local: `origin` 0 = not a view; -1 = a direct `ref` into a pool field
-// element; >0 = the producer whose call result it holds. `field` is the pool
-// field token the view points into (a producer's is its own field). Bare
-// `copy` chains inherit both. With `any_field`, every indexed field counts
-// (producer discovery); otherwise only the known pool fields.
 type PoolViewOrigins { origin: List[i32], field: List[i32] }
 
 fn analysis_bare_place_local(body: &MirBody, place_id: i32) -> i32:
@@ -1745,9 +1611,6 @@ fn analysis_pool_view_locals(body: &MirBody, sema: &Sema, producers: &HashMap[i3
                 changed = true
     PoolViewOrigins { origin, field }
 
-// The pool fields a body grows directly: it mutates a place ending in the
-// field in place (receiver of a `mut fn`/`move fn`, or a mutating container
-// intrinsic) or assigns the whole field.
 fn analysis_body_grown_fields(body: &MirBody, sema: &Sema, fields: &HashMap[i32, i32, Minted]):
     let grown: List[i32] = []
     for bb in 0..body.block_count():
@@ -1780,7 +1643,6 @@ fn analysis_local_label(body: &MirBody, sema: &Sema, li: i32) -> str:
 
 fn analysis_audit_pool_views(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule, source_path: &str, source_text: &str):
     let bodies = mir_mod.bodies.len()
-    // 1. Producers and pool fields, to a fixpoint over wrapper chains.
     let fields: HashMap[i32, i32, Minted] = [:]
     let field_list: List[i32] = []
     let producers: HashMap[i32, i32, Minted] = [:]
@@ -1800,11 +1662,6 @@ fn analysis_audit_pool_views(mut report: AnalysisReport, sema: &Sema, mir_mod: &
                     field_list.push(views.field[0])
                 report.note("pool-views: producer " ++ sema.pool_resolve(body.fn_sym) ++ f" (field token {views.field[0]})" ++ (if views.origin[0] > 0: " via " ++ sema.pool_resolve(views.origin[0]) else: ""))
                 changed = true
-    // 2. Growers: direct mutators of a pool field, then everything that can
-    //    reach one over the live call graph, per field (forward fixpoint keyed
-    //    on (body, field); each entry remembers the direct grower it reaches,
-    //    for the report). Growing one pool never invalidates a view into
-    //    another.
     let reaches: HashMap[i64, i32, Minted] = [:]
     var direct = 0
     for bi in 0..bodies:
@@ -1830,11 +1687,6 @@ fn analysis_audit_pool_views(mut report: AnalysisReport, sema: &Sema, mir_mod: &
                     if reaches.contains(key) and not reaches.contains(sema_pair_key(body.fn_sym, field_list_item)):
                         reaches.insert(sema_pair_key(body.fn_sym, field_list_item), reaches.get(key).unwrap())
                         changed = true
-    // 3. Hits: forward dataflow per body. State per (block, local) is the
-    //    callee that poisoned the view (0 = clean); a call that reaches a
-    //    grower of the view's field poisons the local, a bare assignment to
-    //    it clears it, a read while poisoned is a violation. Union at joins;
-    //    smallest callee wins so the report is deterministic.
     var view_locals = 0
     var hits = 0
     let trace = with_getenv_str("WITH_ANALYZE_TRACE") == "pool-views"
@@ -1913,9 +1765,6 @@ fn analysis_audit_pool_views(mut report: AnalysisReport, sema: &Sema, mir_mod: &
                     if cur[li] != 0 and (have == 0 or cur[li] < have):
                         state[nb * locals + li] = cur[li]
                         grew = true
-                // An unvisited block is processed once even with a clean
-                // in-state (the first run of this pass queued only on growth
-                // and audited bb0 alone — silent over the planted defect).
                 if (grew or visited[nb] == 0) and queued[nb] == 0:
                     queued[nb] = 1
                     worklist.push(nb)
@@ -1938,9 +1787,6 @@ fn analysis_pool_view_hit(sema: &Sema, body: &MirBody, fn_name: &str, fn_path: &
         f":{analysis_line_for_offset(fn_source, span)} after a call to " ++ sema.pool_resolve(poisoner) ++ ", which reaches " ++
         sema.pool_resolve(grower) ++ " — own the text (`.clone()`) or finish with the view before the call"
 
-// move-sites (deep-debugging-tools.md): classify every recorded
-// plain-arg-to-owned-param site from the live Sema state. Semantic-snapshot
-// request — its primary use is partitioning an ERROR worklist.
 fn analysis_move_site_file_name(sema: &Sema, file_id: FileId, root_path: &str) -> str:
     let name = sema.source_name_for_file_id(file_id)
     if name.len() > 0: name else: with_str_clone_ref(root_path)
@@ -1972,8 +1818,6 @@ fn analysis_move_sites(sema: &Sema, source_path: &str):
         let loop_depth = sema.consume_call_sites[(i + 7)]
         let liveness = sema.consume_call_sites[(i + 8)]
         i = i + 9
-        // Mirror finalize_call_site_ownership: only OWNED params are transfer
-        // sites; share-place callees keep the caller's ownership.
         if sema.sig_param_uses_value_ref_abi(callee_sig, callee_pi) != 0:
             continue
         total = total + 1
@@ -1985,8 +1829,6 @@ fn analysis_move_sites(sema: &Sema, source_path: &str):
         let root = if root_sym != 0: with_str_clone_ref(sema.pool_resolve(root_sym)) else: "<rvalue>"
         let shape = analysis_move_site_shape(sema, arg_node)
         let spellable = if shape == "ident" or shape == "field": "yes" else: "no"
-        // In-loop sites are design-flagged regardless of textual liveness: a
-        // next-iteration use is not textually "after" the call.
         let live_text = if loop_depth > 0:
             design = design + 1
             "in-loop"
@@ -2004,24 +1846,6 @@ fn analysis_move_sites(sema: &Sema, source_path: &str):
         out = out ++ f"{file_name}:{line}:{col}\t{root}\t{shape}\t{spellable}\t{live_text}\t{loop_text}\t{callee}\t{callee_pi}\n"
     out ++ f"move-sites: {total} owned-param sites — {keyword} last-use (keyword), {design} design (live-after/in-loop), {unknown} unknown\n"
 
-// seam-sites (deep-debugging-tools.md): inventory the ownership-seam
-// classes behind the #691-flip double-free/leak family from live MIR facts,
-// before they detonate at runtime. Report-mode like move-sites: the output is
-// a burn-down worklist for migrator clients and the future #715/§15.6 gates;
-// it never fails the run. Classes:
-//   move-through-ref    OK_MOVE of a subplace behind a &T root — blanks a
-//                       place the borrow's owner still drops (the Zcu class).
-//   move-raw-deref      OK_MOVE through a raw-pointer root — blanks the
-//                       pointee behind the compiler's back (*sema_ptr class).
-//   copy-elem-drop      OK_COPY of a Drop, non-Copy value through an index
-//                       projection — an aliasing element copy; stored copies
-//                       double-free, locals leak (#715, BuildGraphTarget class).
-//   copy-view-drop      OK_COPY of a Drop, non-Copy value through a &T root —
-//                       an aliasing materialization (capability-record class).
-//   copy-raw-deref-drop OK_COPY of a Drop, non-Copy value through a raw
-//                       pointer root (Sema handoff class).
-//   escape-view-consume EFF_ESCAPE_VIEW recorded on a consuming (plain-T)
-//                       parameter — a returned view of a dying place (#718).
 fn analysis_seam_place_class(sema: &Sema, body: &MirBody, place_id: i32, is_move: i32) -> str:
     if place_id < 0 or place_id >= body.place_locals.len():
         return ""
@@ -2038,8 +1862,6 @@ fn analysis_seam_place_class(sema: &Sema, body: &MirBody, place_id: i32, is_move
         if body.proj_kinds[(proj_start + pi)] == ProjKind.PK_INDEX:
             has_index = 1
     if is_move != 0:
-        // A whole `_k.*` move is the reborrow-materialize shape; only a
-        // SUBPLACE move behind the ref blanks another owner's storage.
         if deref_root and proj_count > 1 and root_kind == TypeKind.TY_REF:
             return "move-through-ref"
         if deref_root and root_kind == TypeKind.TY_PTR:
@@ -2058,19 +1880,8 @@ fn analysis_seam_place_class(sema: &Sema, body: &MirBody, place_id: i32, is_move
         return "copy-raw-deref-drop"
     ""
 
-// Emit one row per SITE (statement or terminator), so every finding carries a
-// source location and the context that consumes the operand. A migrator client
-// needs both: the location to edit, and the context to choose the fix
-// (`store` = the copy is retained -> clone/view; `read` = transient -> view).
-// Pure classification of one operand use; the caller owns accumulation so
-// nothing mutates through a borrow (the very class this tool reports).
 type SeamRow { ok: i32, class_idx: i32, key: str, row: str, actionable: i32 }
 
-// A copy only matters when the COPY is retained — stored, aggregated, or
-// handed to a consuming callee — because only then does a second owner drop
-// it. A copy consumed as an operand of a non-storing rvalue (a length read, a
-// comparison) never drops, so it is observed, not actionable. Moves are always
-// actionable: they blank a place another owner still drops.
 fn analysis_seam_context_is_actionable(context: &str, is_move: i32) -> i32:
     if is_move != 0:
         return 1
@@ -2106,16 +1917,6 @@ fn analysis_seam_row(sema: &Sema, body: &MirBody, fn_name: &str, path: &str, spa
         actionable,
     }
 
-// The retention class (#715 / BuildGraphTarget / capability-record shape):
-// a Drop, non-Copy value is READ out of a container the function does not own
-// (receiver rooted in a borrow, a raw pointer, or a `self` field), and the
-// result is then RETAINED — pushed into another container or stored into an
-// aggregate. Both owners later free the same buffers.
-//
-// The copy is laundered through the accessor's RETURN VALUE, so it carries no
-// place projection; keying on projections (as the place classifier does) misses
-// it entirely. This walk keys on the call destination instead, then proves
-// retention with a second pass over the same body.
 fn analysis_seam_place_is_unowned_root(sema: &Sema, body: &MirBody, place_id: i32) -> bool:
     if place_id < 0 or place_id >= body.place_locals.len():
         return false
@@ -2125,7 +1926,6 @@ fn analysis_seam_place_is_unowned_root(sema: &Sema, body: &MirBody, place_id: i3
     let proj_count = body.place_proj_counts[place_id]
     let root_ty = body.local_type_ids[local]
     let root_kind = if root_ty > 0: sema.get_type_kind(sema.resolve_alias(root_ty as TypeId)) else: TypeKind.TY_ERR
-    // A borrowed/raw root, or any projection off local 0 (`self`/first param).
     if root_kind == TypeKind.TY_REF or root_kind == TypeKind.TY_PTR:
         return true
     if local == 1 and proj_count > 0:
@@ -2137,7 +1937,6 @@ fn analysis_seam_retention_rows(sema: &Sema, body: &MirBody, fn_name: &str, path
     let candidate_locals: List[i32] = []
     let candidate_spans: List[i32] = []
     let candidate_types: List[i32] = []
-    // Pass 1: calls whose result is a Drop non-Copy value read from an unowned container.
     for bb in 0..body.block_count():
         if body.term_kind(bb) != TermKind.TK_CALL:
             continue
@@ -2150,11 +1949,6 @@ fn analysis_seam_retention_rows(sema: &Sema, body: &MirBody, fn_name: &str, path
         let args_id = body.term_data1(bb)
         if args_id < 0 or args_id >= body.call_arg_starts.len():
             continue
-        // Only a BUILTIN container accessor returns a bitwise element copy that
-        // aliases the receiver's interior. A user callee returning a Drop value
-        // built it (clone/constructor) — flagging those reports every correct
-        // `clone_str_vec(&self.field)` as a bug. (A user fn that hands back a
-        // view is caught by the escape-view class instead.)
         if body.call_sig_index(args_id) >= 0:
             continue
         let start = body.call_arg_starts[args_id]
@@ -2173,7 +1967,6 @@ fn analysis_seam_retention_rows(sema: &Sema, body: &MirBody, fn_name: &str, path
         candidate_types.push(dest_ty)
     if candidate_locals.len() == 0:
         return rows
-    // Pass 2: is a candidate retained (aggregate field, or an owned call arg)?
     for ci in 0..candidate_locals.len():
         let want = candidate_locals[ci]
         var retained_by = ""
@@ -2247,8 +2040,6 @@ fn analysis_seam_sites(sema: &Sema, mir_mod: &MirModule, source_path: &str, sour
         for ret_row in ret_rows:
             report_lines.push(with_str_clone_ref(ret_row))
             counts[5] = counts[5] + 1
-        // Statements: an operand inside an aggregate or a plain assign is
-        // RETAINED by the destination; anything else is a transient read.
         for si in 0..body.stmt_kinds.len():
             if body.stmt_kinds[si] != StmtKind.Assign:
                 continue
@@ -2277,7 +2068,6 @@ fn analysis_seam_sites(sema: &Sema, mir_mod: &MirModule, source_path: &str, sour
                 contexts.push("read")
             for pi in 0..pending.len():
                 analysis_record_seam_row(seen, counts, report_lines, analysis_seam_row(sema, body, fn_name, fn_path, span, pending[pi], contexts[pi]))
-        // Call arguments: retained when the callee consumes them.
         for bb in 0..body.block_count():
             if body.term_kind(bb) != TermKind.TK_CALL:
                 continue
@@ -2293,19 +2083,13 @@ fn analysis_seam_sites(sema: &Sema, mir_mod: &MirModule, source_path: &str, sour
                 if opi < 0 or opi >= body.call_arg_operands.len():
                     continue
                 var context = "call-arg"
-                // Builtin callee (no signature): its receiver is still a place,
-                // not a copy — but its real arguments (List.push's element) do
-                // retain, so only the receiver slot is exempt.
                 if sig < 0 and ai == 0:
                     continue
                 if sig >= 0 and ai < sema.sig_get_param_count(sig):
-                    // Receiver slot: compiler-modeled place passing, not a copy.
                     if ai == 0 and sema.sig_receiver_mode(sig) != ReceiverMode.None:
                         continue
                     let pty = sema.sig_param_type(sig, ai)
                     let pkind = if pty > 0: sema.get_type_kind(sema.resolve_alias(pty as TypeId)) else: TypeKind.TY_ERR
-                    // A view passed to a BORROWED parameter is not a seam: the
-                    // callee never retains it. Only owned params retain.
                     if pkind == TypeKind.TY_REF or pkind == TypeKind.TY_PTR:
                         continue
                     context = "call-arg-owned"
@@ -2326,25 +2110,14 @@ fn analysis_seam_sites(sema: &Sema, mir_mod: &MirModule, source_path: &str, sour
             let param_kind = if param_ty > 0: sema.get_type_kind(sema.resolve_alias(param_ty as TypeId)) else: TypeKind.TY_ERR
             if param_kind == TypeKind.TY_REF or param_kind == TypeKind.TY_PTR:
                 continue
-            // Receiver slots use compiler-modeled place passing, not a dying copy.
             if pi == 0 and sema.sig_receiver_mode(si) != ReceiverMode.None:
                 continue
             escapes = escapes + 1
             out = out ++ sema.pool_resolve(sema.sig_names[si]) ++ "\tescape-view-consume\tparam " ++ f"{pi}" ++ "\t" ++ sema.type_name(param_ty) ++ "\n"
-    // ACTIONABLE is the number that matters: a copy is only a latent
-    // double-free when the copy is retained (stored/aggregated/consumed by a
-    // callee). Read-position copies are operands that never drop — reported
-    // as observed so the inventory does not cry wolf. escape-view-consume is
-    // always actionable.
     let actionable = counts[6] + escapes
     let total = moves_ref + moves_raw + copies_elem + copies_view + copies_raw + escapes
     out ++ f"seam-sites: {total} findings ({actionable} actionable, {total - actionable} observed) — move-through-ref={moves_ref} move-raw-deref={moves_raw} copy-elem-drop={copies_elem} copy-view-drop={copies_view} copy-raw-deref-drop={copies_raw} retained-unowned-copy={retained} escape-view-consume={escapes}\n"
 
-// explain:effect (deep-debugging-tools.md): walk the first-setter
-// provenance chain for each ownership-forcing bit of a parameter, from the
-// queried signature down to the direct seed. Packing lives in Sema
-// (effect_prov_key / effect_prov_val_*) — the encoder and this decoder share
-// one definition.
 fn analysis_explain_effect_chain(sema: &Sema, sig: isize, pi: i32, bit_idx: i32, source_path: &str) -> str:
     var out = ""
     var cur_sig = sig
@@ -2399,10 +2172,6 @@ fn analysis_explain_effect(sema: &Sema, target: &str, source_path: &str):
             let eff = sema.sig_param_effect(si, pi)
             let raw = if (eff & EFF_RAW_PTR_VALIDITY) != 0: "raw_ptr_validity" else: "none"
             out = out ++ f"  sig={si} param[{pi}] eff=[" ++ sema_effect_bits_text(eff) ++ f"] internal=[{raw}]\n"
-            // The returned view's origins (§21.1): which parameters it may
-            // view, and which of those it views only through what they
-            // view, never their own storage (a call keeps such an
-            // argument's place out of the result's origins).
             if (eff & EFF_ESCAPE_VIEW) != 0:
                 out = out ++ "  escape_view: origins=[" ++ analysis_param_mask_text(sema.sig_param_view_origin(si, pi), pc) ++ "] through=[" ++ analysis_param_mask_text(sema.sig_param_view_through(si, pi), pc) ++ "]\n"
             if (eff & EFF_CONSUME) != 0:
@@ -2417,7 +2186,6 @@ fn analysis_explain_effect(sema: &Sema, target: &str, source_path: &str):
         out = out ++ "  (no signature matched; use the exact finalized name, e.g. Type.method)\n"
     out
 
-// `fn` names the function or any of its specializations (`f__sema__…`).
 fn analysis_origin_fn_matches(sema: &Sema, sym: i32, fn_name: &str):
     let name = sema.pool_resolve(sym)
     name == fn_name or name.starts_with(fn_name ++ "__sema__")
@@ -2427,11 +2195,6 @@ fn analysis_origin_where(sema: &Sema, file: FileId, node: i32, source_path: &str
     let text = sema.source_text_for_file_id(file)
     f"{analysis_move_site_file_name(sema, file, source_path)}:{analysis_line_for_offset(text, sema.ast.get_start(node as NodeId))}"
 
-// explain:origin:<fn>[:<binding>] — the view origins Sema recorded: per
-// parameter of <fn>, whether a returned view may come from it and whether
-// from its own storage, with the node that first made each so; per view
-// binding, each time its origins were set or merged (bind, store, loop)
-// with its parameter origins, storage origins and local dependencies.
 fn analysis_explain_origin(sema: &Sema, target: &str, source_path: &str):
     var fn_name = with_str_clone_ref(target)
     var want = ""
@@ -2441,7 +2204,6 @@ fn analysis_explain_origin(sema: &Sema, target: &str, source_path: &str):
         want = analysis_slice(target, colon + 1, target.len())
     var out = f"explain:origin {target}\n"
     var found = 0
-    // A body Sema checks more than once records each fact again: print one.
     let seen: List[str] = []
     for si in 0..sema.sig_names.len():
         if not analysis_origin_fn_matches(sema, sema.sig_names[si], fn_name): continue
@@ -2721,8 +2483,6 @@ fn analysis_pub_lint_source_text(mut cache: HashMap[str, str], sema: &Sema, path
     cache.insert(with_str_clone_ref(path), with_str_clone_ref(text))
     text
 
-// D100 unused-`pub` lint directly over live analysis facts (exact parity with
-// tools/pub_lint.with, with no TSV round-trip and no second parse/sema).
 fn analysis_run_pub_lint(mut report: AnalysisReport, sema: &Sema) -> str:
     var used_outside: HashMap[str, i32] = [:]
     let decl_paths = List[str].with_capacity(0)
@@ -2864,7 +2624,6 @@ fn analysis_execute_subrequest(mut report: AnalysisReport, sema: &Sema, mir_mod:
             needs_codegen = true
             codegen_query = "matrix:" ++ query
     else if request.starts_with("select:") and (request.contains("stage=codegen") or request.contains("kind=operator") or request.contains("kind=codegen-argument")):
-        // Codegen facts exist only once the backend runs with the query.
         needs_codegen = true
         codegen_query = analysis_slice(request, 7, request.len())
     else if request.starts_with("explain:call:"):
@@ -2932,8 +2691,6 @@ fn compiler_analysis_run(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, so
     if request == "ceremony-sites":
         return CompilerAnalysisResult { text: sema.ceremony_census_text(), status: 0, needs_codegen: false, codegen_query: "", report }
     analysis_collect_sema(report, sema, source_path, source_text)
-    // The frontend moved the diagnostics out of Sema. Read the current
-    // owner's list, including when compilation failed before MIR (#1945).
     analysis_collect_diagnostics(report, sema, diagnostics)
     analysis_collect_requested_node(report, sema, request, source_path, source_text)
     analysis_collect_mir(report, mir_mod, sema, pool, source_path, source_text)
@@ -2975,8 +2732,6 @@ fn compiler_analysis_run(sema: &Sema, mir_mod: &MirModule, pool: &InternPool, so
         status = 1
     CompilerAnalysisResult { text, status, needs_codegen, codegen_query, report }
 
-// The parameter indices a view-origin mask names (explain:effect's
-// escape_view line); a receiver is index 0.
 fn analysis_param_mask_text(mask: i32, param_count: i32) -> str:
     if mask < 0:
         return "all"

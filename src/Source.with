@@ -1,7 +1,3 @@
-// Wave 1 foundations: source text + line mapping.
-//
-// Root `Source` now follows the foundation implementation shape.
-
 use rt.rt_core
 use Span
 use compiler.foundation.Ids.FileId
@@ -14,11 +10,10 @@ type Source {
 }
 
 type SourceLocation {
-    line: i32, // 0-based
-    col: i32, // 0-based byte column
+    line: i32,
+    col: i32,
 }
 
-// Keep historical alias name for callers/tests.
 type Location = SourceLocation
 
 fn Source.from_string(path: &str, text: &str, file_id: FileId) -> Source:
@@ -85,5 +80,4 @@ fn source_compute_line_offsets(text: &str):
 
 impl Source:
     fn deinit():
-        // No-op in current runtime model.
         return

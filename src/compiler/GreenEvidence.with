@@ -1,10 +1,3 @@
-// A green belongs to the sources (2026-09-20-D49-green-evidence-is-keyed-on-what-was-tested-git-tree-pinned.md D49). `:last-green`
-// publishes, keyed on what a battery tested — the git tree, the pinned seed
-// that seeded the stage chain, the host — one line per identity in
-// $WITH_GREEN_DIR, else ~/.local/with-green/green.tsv (build/retention.with
-// writes it and reads it with the same rules). The driver's `:install-user`
-// gate asks here whether the sources it is about to install already passed.
-
 use compiler.Runtime
 use BuildGraphSupport
 use BuildGraphOps
@@ -13,12 +6,10 @@ use rt.rt_core
 
 fn green_join(dir: &str, name: &str) -> str: if dir.ends_with("/"): dir ++ name else: dir ++ "/" ++ name
 
-// The green store: $WITH_GREEN_DIR, else ~/.local/with-green.
 fn green_store_dir() -> str:
     let explicit = runtime_getenv("WITH_GREEN_DIR")
     if explicit.len() > 0: explicit else: runtime_getenv("HOME") ++ "/.local/with-green"
 
-// What git prints for `args` run in `root`, or "" when git fails.
 fn green_git_output(root: &str, args: &List[str], label: &str) -> str:
     let dir = green_join(root, "out/command/install-gate")
     if runtime_mkdir_p(dir) != 0: return ""
@@ -62,8 +53,6 @@ fn green_identity_inputs(top_level: &str, bench_level: &str):
         kept = kept ++ line ++ "\n"
     kept
 
-// The identity of the inputs as committed: the git object name of the
-// filtered listing, or "" when git fails.
 fn green_inputs_identity(root: &str) -> str:
     let top_args: List[str] = []
     top_args.push("ls-tree")
@@ -95,7 +84,6 @@ fn green_status_is_not_input(status_line: &str) -> bool:
     if path.starts_with("docs/") or path == "benchmarks/goose" or path.starts_with("benchmarks/goose/") or (path.ends_with(".md") and not path.contains("/")): return true
     status_line.starts_with("?? ") and path.starts_with("examples/")
 
-// Every build input is as committed, and nothing untracked could be one.
 fn green_worktree_is_clean(root: &str) -> bool:
     let dir = green_join(root, "out/command/install-gate")
     if runtime_mkdir_p(dir) != 0: return false

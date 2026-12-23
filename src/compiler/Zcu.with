@@ -49,9 +49,6 @@ fn zcu_debug_pool_flow_enabled() -> bool:
         return false
     true
 
-// A session can lend its previous ordered Clang translations to a fresh
-// compilation. This is separate from the per-invocation duplicate guard:
-// a hit still needs to inject declarations into the new AST.
 type SessionHeaderEntry {
     key: str,
     translation: str,
@@ -98,10 +95,6 @@ fn session_header_clone(h: &SessionHeader) -> SessionHeader:
         entries: copied, hits: h.hits, loads: h.loads,
     }
 
-// Zig Compilation Unit (ZCU) state for the With compiler.
-//
-// This is the canonical per-compilation owner of interned semantic state,
-// diagnostics, and source/import context.
 type Zcu {
     pool: InternPool,
     diagnostics: DiagnosticList,
@@ -109,11 +102,6 @@ type Zcu {
     imported_std_identities: List[str],
     imported_std_files: List[str],
     import_conflicts: List[str],
-    // #682-inc1: pool decl count (and its non-use subset) of the pre-expanded
-    // prelude closure prefix — [use decl, closure decls...] parsed BEFORE the
-    // user source so the prefix's node/intern/file ids are deterministic for
-    // a given compiler fingerprint + prelude mode. 0 = no prefix (non-prelude
-    // modes and secondary frontend entries keep the legacy order).
     prelude_prefix_decls: i32,
     prelude_prefix_non_use: i32,
     prelude_iface_merged: bool,
@@ -125,7 +113,7 @@ type Zcu {
     prelude_resolve_cache: ResolvePreludeCache,
     decl_source_paths: List[str],
     decl_source_file_ids: List[FileId],
-    decl_is_c_import: List[i32],   // 0, or 1 + the offset of the importing `use c_import` (Sema.decl_is_c_import)
+    decl_is_c_import: List[i32],
     c_import_omitted_symbols: HashMap[str, str],
     c_import_cache_keys: List[str],
     c_import_cache_values: List[str],
@@ -144,7 +132,6 @@ type Zcu {
     pending_warnings: List[str],
     last_resolved: ResolveResult,
     resolved_root_path: str,
-    // Wave 5 canonical typed sidecars from the latest semantic pass.
     last_typed_dump: str,
     typed_pool_identity: i64,
     last_sema: Sema,
@@ -152,53 +139,26 @@ type Zcu {
     last_mir_dump: str,
     last_async_mir_module: AsyncMirModule,
     last_async_mir_dump: str,
-    // #650: how many codegen-unit objects the last backend emit produced
-    // (1 = single canonical object; K > 1 adds <obj>.u1.o .. .u{K-1}.o).
     last_codegen_unit_count: i32,
     last_link_lib_names: List[str],
     tracked_input_paths: List[str],
-    // D39: module prefixes of the `--link-bundle` manifests — codegen
-    // declares (never defines) the functions of these modules, exactly as
-    // for the compiler's embedded bundles (Codegen.bundle_prefixes).
     link_bundle_prefixes: List[str],
-    // D38 batch C3: `--bundle-corpus <rel>` of a bundle build — codegen
-    // owns (defines) every module under it (Codegen.bundle_corpus); "".
     bundle_corpus: str,
-    // D39: a .wi root compile — the interface emitter and the fingerprint
-    // read Sema's full tables, so every interface declaration is collected.
     interface_eager: bool,
-    // D30 step 3: runtime modules refused as source this compile, once each.
     refused_runtime_sources: List[str],
-    // The symbols the source names — the on-demand interface merge's S —
-    // and the interface sections whose declarations wait for it.
     iface_mentioned: HashMap[i32, i32, Minted],
     pending_iface_paths: List[str],
     pending_iface_texts: List[str],
-    import_path_memo: HashMap[str, str],   // "name|dir" → resolved module path (the sections' 937 use lines name ~35 modules)
-    // The owned globals the last bundle build could not fold to data
-    // (Codegen.bundle_unlowered_globals), for the interface emitter.
+    import_path_memo: HashMap[str, str],
     last_bundle_unlowered_globals: List[str],
-    // D138: the non-corpus modules the last bundle object carries copies
-    // of (Codegen.bundle_carried_paths), for the manifest's `carried` lines.
     last_bundle_carried_paths: List[str],
     session_guarded_functions: List[str],
     session_imported_data: List[str],
     project_config: ProjectConfig,
     trace_c_import_cache: bool,
-    // Analysis commands preserve diagnostics but may continue past preliminary
-    // semantic errors to produce a partial final-Sema fact snapshot.
     analysis_partial_semantics: i32,
-    // #727: migration tools (`fix-ceremony`, `migrate-receivers`) read legacy
-    // files before rewriting explicit `self` parameters; normal compilation
-    // keeps this 0 and refuses them.
     allow_legacy_explicit_self: i32,
-    // D278: the retired `u` regex flag is recorded for `with fix-ceremony`
-    // (ceremony_regex_u_paths) instead of refused.
     allow_retired_regex_u: i32,
-    // No-silent-fallbacks guard: set only when compile_source_frontend_mode
-    // ran sema to completion. Success verdicts (check_pool) require this
-    // POSITIVE evidence — a pipeline that stops before sema must never map
-    // to exit 0, whatever state produced the stop.
     frontend_sema_completed: i32,
     record_local_uses: bool,
     session_prior_end: i32,
@@ -222,8 +182,6 @@ fn Zcu.init -> Zcu:
     zcu_debug_init("Zcu.init:sema_seed")
     Zcu {
         pool,
-        // Zcu owns the active diagnostic list. The placeholder snapshot has an
-        // independent empty list so neither field aliases or moves from the other.
         diagnostics,
         imported_paths: zcu_new_list_str(),
         imported_std_identities: zcu_new_list_str(),
@@ -318,9 +276,6 @@ impl Zcu:
         c_import_omitted_symbols = [:]
         next_file_id = 1
 
-    // #592: import dedup compares CANONICAL keys, so different spellings of the
-    // same file (root vs import-resolved, ./-prefixed, absolute, via ..) collapse
-    // to one import and the loader never parses a file twice.
     fn has_imported_path(path: &str) -> bool:
         let key = resolve_canonical_module_key(path)
         for i in 0..imported_paths.len():
@@ -328,26 +283,12 @@ impl Zcu:
                 return true
         false
 
-    // A `std` module has ONE source in a compilation. Its identity is the
-    // canonical module path (`<embedded-std>/std/engines/pcre2/defs.with`, the spelling
-    // every checkout's lib/std tree maps to); two different files under
-    // that identity are two module instances of one source — two sets of
-    // globals, two copies of every function — and the program that mixes
-    // them panics (pcre2test over a migrated tree, with the prelude's
-    // std.regex reaching the checked-in lib/std/engines/pcre2). Recorded here, emitted
-    // once the graph is loaded (Frontend check_internal_imports_frontend).
     mut fn add_imported_path(path: &str) -> Unit:
         let key = resolve_canonical_module_key(path)
         imported_paths.push(zcu_owned_text(key))
         let identity = codegen_canonical_module_path(path)
-        // WITH_DEBUG_IMPORTS=1: every module the loader registers, with the
-        // key it dedups on and the identity a std module is one source under.
         if runtime_getenv("WITH_DEBUG_IMPORTS").len() > 0:
             eprint("[imports] " ++ path ++ "\n  key " ++ key ++ "\n  identity " ++ identity)
-        // Only two files on disk conflict: a tree file beside its embedded
-        // spelling (`<embedded-std>/...`, the interface or embedded copy of
-        // the same module) is one module, the way a stage compiler resolves
-        // its own std from the tree (Resolve resolve_own_tree_candidate).
         if not identity.starts_with("<embedded-std>/") or key.starts_with("<"): return
         for i in 0..imported_std_identities.len():
             if imported_std_identities[i] == identity:
@@ -373,17 +314,12 @@ impl Zcu:
             decl_source_file_ids.push(file_id)
             decl_is_c_import.push(0)
 
-    // D100 (§18.4): each declaration path's package, for Sema's visibility
-    // rule; computed here, where with.toml can be probed (Sema reads no
-    // files).
     fn package_key_map() -> HashMap[str, str]:
         let out = HashMap[str, str].new()
         for path in decl_source_paths:
             if not out.contains(path): out.insert(path, zcu_package_key(path))
         out
 
-    // Each source file's package, as a number: files of one package share
-    // it, and none is 0 (§18.3; AstPool.resolve_receiver_field_names).
     fn file_package_ids() -> HashMap[i32, i32, Minted]:
         let out: HashMap[i32, i32, Minted] = [:]
         let ids: HashMap[str, i32] = HashMap.new()
@@ -410,9 +346,6 @@ impl Zcu:
             decl_source_file_ids.push(file_id)
             decl_is_c_import.push(1)
 
-    // `decl_index` is a declaration the compiler made for something
-    // declaration `like` already declares: it has that declaration's module,
-    // file and c_import origin.
     mut fn adopt_decl_origin(decl_index: i32, like: i32):
         decl_source_paths[decl_index] = zcu_owned_text(decl_source_paths[like])
         decl_source_file_ids[decl_index] = decl_source_file_ids[like]
@@ -467,20 +400,10 @@ impl Zcu:
                 return i as i32
         -1
 
-    // Borrows: rendering only reads. Consuming it made the caller copy an
-    // element out of self.diagnostics.items — an aliasing bit-copy whose
-    // drop freed the stored diagnostic's label/note buffers (#715 class,
-    // reproduced as a DOUBLE FREE under --debug-alloc).
     fn render_diag_frontend(diag: &Diagnostic):
         let source = source_for_file_id_frontend(diag.primary.file)
         render_diag_frontend_with(diag, source)
 
-    // Renders against a caller-supplied primary Source so diagnostic loops
-    // can reuse one Source per file. Building a fresh Source per diagnostic
-    // clones the whole file text and recomputes its line-offset table —
-    // quadratic on a warning/error flood over a large file (#747: the
-    // migrate fix-it pass spent minutes here on the emitted compiler C).
-    // CLI-mapped diagnostics resolve their own source and ignore `source`.
     fn render_diag_frontend_with(diag: &Diagnostic, source: &Source):
         let map_idx = cli_diag_mapping_index(diag.primary.start)
         if map_idx >= 0:
@@ -488,14 +411,10 @@ impl Zcu:
             let mapped = Source.from_string(cli_diag_source_names[map_idx], cli_diag_source_texts[map_idx], FileId(0))
             diag.render_at_offset(mapped, gen_start as i32)
             return
-        // #670: labels can point into other files (e.g. E0921's concurrency
-        // evidence in the std prelude); resolve each one against its own file.
         let label_paths: List[str] = []
         let label_texts: List[str] = []
         for li in 0..diag.labels.len():
             let lab_file = diag.labels[li].span.file
-            // File 0 is the root source, and is a cross-file label when the
-            // primary belongs to an imported module.
             if lab_file != diag.primary.file:
                 var lab_source = source_for_file_id_frontend(lab_file)
                 label_paths.push(move lab_source.path)
@@ -508,10 +427,6 @@ impl Zcu:
     fn source_for_file_id_frontend(file_id: FileId) -> Source:
         if file_id == FileId(0):
             return Source.from_string(current_source_path, current_source_text, FileId(0))
-        // #661: consult the unconditional file registry FIRST. Gating it
-        // behind the per-decl tables meant a module whose parse produced
-        // zero decls was unfindable, and its errors rendered against the
-        // ROOT module's text — phantom carets at root EOF.
         for si in 0..source_text_file_ids.len():
             if source_text_file_ids[si] == file_id:
                 return Source.from_string(source_text_names[si], source_texts[si], file_id)
@@ -528,8 +443,6 @@ impl Zcu:
         Source.from_string(current_source_path, current_source_text, FileId(0))
 
     fn render_all_diagnostics_frontend():
-        // One Source per file, not per diagnostic (#747; see
-        // render_diag_frontend_with).
         var cached_file = FileId(-2147483648)
         var cached_source = Source.from_string("", "", FileId(0))
         for i in 0..diagnostics.items.len():
@@ -567,8 +480,6 @@ impl Zcu:
     mut fn capture_pending_warnings():
         reset_pending_warnings()
 
-    // A named import root (Compilation.set_import_root_dir) is where a `use`
-    // falls back to, in place of the entry's own directory.
     mut fn set_current_source(dir: &str, path: &str, text: &str):
         source_dir = if import_root_dir.len() > 0: import_root_dir else: dir
         current_source_path = with_str_clone_ref(path)
@@ -601,10 +512,6 @@ impl Zcu:
         source_text_file_ids.push(file_id)
         source_text_names.push(zcu_owned_text(name))
         source_texts.push(zcu_owned_text(text))
-        // A source the compilation read from disk is an input of what it
-        // builds: a module reached through `use` (a fetched package's
-        // contract among them) must make the target stale when it changes.
-        // A name that is no file (an embedded std module) is skipped there.
         record_frontend_tracked_input(name)
 
     mut fn clear_stage_outputs():
@@ -612,9 +519,6 @@ impl Zcu:
         resolved_root_path = ""
         last_typed_dump = ""
         typed_pool_identity = 0
-        // Reset the active diagnostics and the placeholder snapshot independently.
-        // Moving one list into both roles leaves the active List as a reset sentinel,
-        // which is not a reusable empty List (its element-size metadata is zero).
         diagnostics = DiagnosticList.init()
         last_sema = Sema.placeholder(pool, DiagnosticList.init(), AstPool.new())
         last_mir_module = MirModule.init()
@@ -648,9 +552,6 @@ impl Zcu:
     mut fn set_pending_warnings(warnings: List[str]):
         pending_warnings = warnings
 
-    // #2523: the pools a backend run borrows are this compilation's. A Sema
-    // that has checked the program interned into the same pool and typed
-    // the same tree; a blank one (between a take and its return) holds none.
     fn verify_backend_pools(tree: &AstPool):
         if last_sema.pool.symbol_count() > 0: pool.require_same_storage(last_sema.pool, "Zcu.backend_intern")
         if last_sema.ast.decl_count() > 0: last_sema.ast.require_same_storage(tree, "Zcu.backend_ast")
@@ -663,15 +564,9 @@ impl Zcu:
     mut fn sync_from_sema(sema: Sema):
         if zcu_debug_pool_flow_enabled():
             runtime_eprint(f"[zcu] sync_from_sema:before zcu.pool={pool.symbol_count()} sema.pool={sema.pool.symbol_count()} sema.ast.decls={sema.ast.decl_count()}")
-        // Sema interned into this compilation's own pool (#2523): there is
-        // nothing to take back.
         pool.require_same_storage(sema.pool, "Zcu.sync_from_sema")
         let tracked_paths = move self.tracked_input_paths
         tracked_input_paths = tracked_input_merge_unique(tracked_paths, sema.tracked_input_paths)
-        // Callers move sema.diags into Zcu.diagnostics before syncing. The moved
-        // field is an all-zero reset sentinel, not a reusable List: pushing a
-        // later comptime/action diagnostic would allocate zero bytes and leave
-        // stale allocator contents to be dropped as a Diagnostic (#743).
         sema.diags = DiagnosticList.init()
         last_sema = sema
         if zcu_debug_pool_flow_enabled():
@@ -759,8 +654,6 @@ impl Zcu:
         let empty = zcu_new_list_str()
         last_link_lib_names = empty
 
-    // The link library names of the last resolve, read from this Zcu's own
-    // pool and result (D172, §3.2: not passed to a `mut` method on `self`).
     mut fn capture_last_link_lib_names():
         reset_last_link_lib_names()
         for li in 0..last_resolved.link_libs.len():
@@ -777,15 +670,9 @@ impl Zcu:
     fn render_current_diagnostics():
         render_all_diagnostics_frontend()
 
-// D100 (§18.4): the package a module belongs to. The standard library is
-// one package; otherwise the nearest directory holding a `with.toml`; a file
-// outside any manifest belongs to the program's package, with the modules it
-// imports from its own tree.
 fn zcu_package_key(path: &str) -> str:
     if sema_tier_path_is_std_implementation(path): return "<std>"
     if path.starts_with("<embedded-rt>/"): return "<runtime>"
-    // A module a package bundle provides belongs to that bundle's package,
-    // whether or not the package's source is on disk.
     let bundled = bundle_interface_package(path)
     if bundled.len() > 0: return "package:" ++ bundled
     var dir = zcu_parent_dir(path)
@@ -796,7 +683,6 @@ fn zcu_package_key(path: &str) -> str:
         dir = zcu_parent_dir(dir)
     "<program>"
 
-// The directory of a path ("" for a bare name, "/" for a file at the root).
 fn zcu_parent_dir(path: &str) -> str:
     var cut = -1
     for i in 0..path.len():
