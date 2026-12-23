@@ -12,7 +12,7 @@ use compiler.Compilation
 use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
-use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, SessionExecContext, SessionPresentation}
+use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
 use compiler.Runtime
 use std.internal.str_abi
@@ -319,6 +319,10 @@ impl SessionCode:
         if address == 0: return (-1, "the cell root did not load")
         (session_run_cell_root(address, context, shown), "")
 
+    mut fn dispose() -> str:
+        var ended = move self.orc
+        orc_session_dispose(ended)
+
     mut fn reset() -> str:
         flags = []
         let unloaded = orc_candidate_abort(orc, library)
@@ -335,10 +339,12 @@ type SessionRun {
     diagnostics: List[Diagnostic],
     caught: i32,
     shown: SessionPresentation,
+    output: str,
+    error_output: str,
 }
 
 fn session_run_stopped(phase: &str, message: &str, diagnostics: List[Diagnostic]) -> SessionRun:
-    SessionRun { ok: false, phase: phase ++ "", message: message ++ "", diagnostics, caught: 0, shown: session_presentation(0) }
+    SessionRun { ok: false, phase: phase ++ "", message: message ++ "", diagnostics, caught: 0, shown: session_presentation(0), output: "", error_output: "" }
 
 type Session {
     compiler: SessionCompiler,
@@ -347,7 +353,15 @@ type Session {
     dir: str,
     submitted: i64,
     shown_limit: i64,
+    capture: str,
 }
+
+fn session_unopened(opt_level: i32) -> Session:
+    let names = InternPool.init()
+    let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
+    let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [] }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "" }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -355,7 +369,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608 }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "" }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun: run_cell(text, false)
@@ -376,9 +390,27 @@ impl Session:
         code.note_flags(unit, checked)
         var shown = session_presentation(shown_limit)
         var caught = 0
+        let captured = capture.len() > 0 and entry.len() > 0
+        let printed = f"{capture}{submitted}.stdout"
+        let complained = f"{capture}{submitted}.stderr"
         if entry.len() > 0:
+            if captured and session_stdio_capture_begin(printed, complained, true) != 0: return session_run_stopped("execute", "the cell's output cannot be captured", [])
             let (unwound, unable) = code.run_shown(entry, shown)
+            if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
             if unable.len() > 0: return session_run_stopped("link", unable, [])
             caught = unwound
         compiler.commit_ran(checked, comp, code.set_storages())
-        SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown }
+        let output = if captured: runtime_read_file(printed) else: ""
+        let error_output = if captured: runtime_read_file(complained) else: ""
+        SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }
+
+    mut fn reset() -> str:
+        let released = close()
+        compiler.reset(comp)
+        let unloaded = code.reset()
+        if released.ok: unloaded else: released.message ++ ""
+
+    mut fn dispose() -> str:
+        let released = close()
+        let unloaded = code.dispose()
+        if released.ok: unloaded else: released.message ++ ""
