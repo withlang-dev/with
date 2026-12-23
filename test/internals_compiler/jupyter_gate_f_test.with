@@ -159,7 +159,7 @@ fn jupyter_gate_f_cli_main() -> bool:
     let spec = installed_dir ++ "/kernel.json"
     if runtime_read_file(spec) != kjson_text: return false
     let noise = "{\"language\":\"with\",\"display_name\":\"With\",\"interrupt_mode\":\"message\",\"metadata\":{\"noise\":[\"kernel\",\"{connection_file}\"]},"
-    let exe = jup_json_quote(self_exe.replace("\\", "/"))
+    let exe = jup_json_quote(with_self_exe().replace("\\", "/"))
     let valid = "[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\"]"
     for argv in ["[]", "{}", "[0]", "[\"with\",\"kernel\",\"-f\",\"{connection_file}\"]", "[" ++ jup_json_quote(sibling_json) ++ ",\"kernel\",\"-f\",\"{connection_file}\"]", "[" ++ exe ++ ",\"kernel\",\"-f\",\"wrong\"]", "[" ++ exe ++ ",\"kernel\",\"-f\",\"{connection_file}\",\"-f\",\"other\"]", valid ++ ",\"argv\":[]"]:
         let bad = noise ++ "\"argv\":" ++ argv ++ "}"
