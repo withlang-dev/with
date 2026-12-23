@@ -45,12 +45,10 @@ use compiler.SessionEngine
 use compiler.SessionEngineGate
 use compiler.JupyterProtocol
 use compiler.JupyterSemantic
-use compiler.JupyterDebugger
 use compiler.JupyterKernel
 use compiler.JupyterCli
 use compiler.JupyterProtocolGate
 use compiler.JupyterGateD1
-use compiler.JupyterGateD2
 use compiler.JupyterGateF
 use compiler.FrameworkStubs
 use compiler.WindowsImportLibs
@@ -1095,8 +1093,6 @@ fn run_cli(full_argc: i32) -> i32:
         return jupyter_kernel_cli_main(argc)
     if cli_command(argc) == "notebook":
         return jupyter_notebook_cli_main(argc)
-    if cli_command(argc) == "__jupyter-gate-d2":
-        return (not jupyter_gate_d2_cli_main()) as i32
     if cli_command(argc) == "__jupyter-gate-c6":
         return (not jupyter_gate_c6_cli_main()) as i32
     if cli_command(argc) == "__jupyter-poison-probe":
@@ -6415,12 +6411,6 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
     if created.1.len() > 0:
         with_eprint("error: repl session init failed: " ++ created.1)
         return 1
-    var dbg = jupyter_dbg_new(eng.session_id, 1024)
-    if dbg.mirror_dir.len() == 0:
-        with_eprint("cannot create private REPL source directory")
-        let issue = session_engine_dispose(eng)
-        if issue.len() > 0: with_eprint(issue)
-        return 1
     with_write("With REPL\n")
     print_repl_help()
     var pending_line = ""
@@ -6435,14 +6425,12 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             line = with_read_line_stdin()
             if line.len() == 0:
                 with_write("\n")
-                jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return exit_status
         let trimmed = line.trim()
         if trimmed.len() == 0:
             continue
         if trimmed == ":quit" or trimmed == ":exit":
-            jupyter_dbg_close(dbg)
             let _d = session_engine_dispose(eng)
             return exit_status
         if trimmed == ":help":
@@ -6454,7 +6442,6 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             if reset.1.len() > 0:
                 with_eprint(reset.1)
                 continue
-            jupyter_dbg_reset(dbg)
             exit_status = 0
             with_write("session reset\n")
             continue
@@ -6487,7 +6474,7 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
         let cmd = jupyter_parse_command(entry)
         if cmd.is_command and not cmd.timed():
             var site = sess_diagnostic("session", 1, 1)
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, entry, site)
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(eng, cmd, entry, site)
             if ok_c:
                 exit_status = 0
                 if pl_c.len() > 0:
@@ -6497,37 +6484,19 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 if em_c.len() > 0: with_eprint(em_c)
             continue
 
-        let program = if cmd.timed(): cmd.source_operand else: entry
-        let (next_engine, res, timing) = jupyter_submit_source(eng, entry, true, true, cmd)
+        let (next_engine, res, timing) = jupyter_submit_source(eng, entry, true, cmd)
         eng = next_engine
-        if res.ok:
-            exit_status = 0
-            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)
-            if mp.len() == 0:
-                with_eprint("entry executed but could not save private source mirror")
-                jupyter_dbg_close(dbg)
-                let issue = session_engine_dispose(eng)
-                if issue.len() > 0: with_eprint(issue)
-                return 1
-            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, program.trim(), 0, "completed", jupyter_dbg_snapshot_slots(eng), true)
-        let expired = session_trim_recording(eng, dbg.source_refs)
-        if expired.len() > 0:
-            with_eprint(expired)
-            jupyter_dbg_close(dbg)
-            return 1
-        jup_dbg_sync_sources(dbg, eng)
+        if res.ok: exit_status = 0
         jup_emit_terminal_output(res)
         if timing.len() > 0: with_write(timing)
         if not res.ok:
             if res.error_message.len() > 0:
                 with_eprint(res.error_message)
             if res.error_kind == SESS_ERR_POISONED or eng.state != SESSION_STATE_READY:
-                jupyter_dbg_close(dbg)
                 let _d = session_engine_dispose(eng)
                 return 1
             if not res.caught_unwind:
                 exit_status = 1
-    jupyter_dbg_close(dbg)
     let _d = session_engine_dispose(eng)
     exit_status
 

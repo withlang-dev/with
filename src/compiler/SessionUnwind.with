@@ -28,7 +28,6 @@ let TT_EV_CLEANUP_EXIT: i32 = 6
 let TT_EV_CONTAIN_ENTER: i32 = 7
 let TT_EV_CONTAIN_EXIT: i32 = 8
 let TT_EV_CATCH: i32 = 9
-let TT_EV_POISON: i32 = 10
 let TT_EV_RETIRE: i32 = 11
 
 let WITH_ITANIUM_EXN_CLASS: u64 = 0x5749544853455353
@@ -348,18 +347,6 @@ fn session_panic_classify(ctx: &SessionExecContext) -> i32:
     if session_unwinding(ctx): return SESSION_FAIL_DOUBLE_PANIC
     if session_is_contained(ctx): return SESSION_FAIL_CONTAINED_PANIC
     SESSION_FAIL_PANIC
-
-fn session_cleanup_enter(ctx_addr: i64):
-    if ctx_addr == 0: return
-    unsafe:
-        let ctx = ctx_addr as *mut SessionExecContext
-        (*ctx).cleanup_depth = (*ctx).cleanup_depth + 1
-
-fn session_cleanup_exit(ctx_addr: i64):
-    if ctx_addr == 0: return
-    unsafe:
-        let ctx = ctx_addr as *mut SessionExecContext
-        if (*ctx).cleanup_depth > 0: (*ctx).cleanup_depth = (*ctx).cleanup_depth - 1
 
 var g_engine_lock: Atomic[i32]
 
@@ -1358,11 +1345,6 @@ fn session_clock_expired() -> bool:
     let start = g_session_running_since.load(.Acquire)
     start > 0 and (with_clock_nanos() - start) / 1000000 >= g_session_execution_ms
 
-fn session_set_dbg_poll_hook(fn_addr: i64, ctx: i64):
-    if fn_addr == 0: session_clear_debug_frames()
-    g_sess_dbg_poll_fn = fn_addr
-    g_sess_dbg_poll_ctx = ctx
-
 var g_session_watch_fn: i64 = 0
 var g_session_watch_ctx: i64 = 0
 
@@ -1493,14 +1475,6 @@ fn session_select_debug_stack():
             g_sess_dbg_depth = g_sess_dbg_sites.len32()
             g_sess_dbg_collecting = resumed.collecting
             break
-
-fn session_clear_debug_frames():
-    g_sess_dbg_task = 0
-    g_sess_dbg_depth = 0
-    g_sess_dbg_collecting = false
-    g_sess_dbg_sites = []
-    g_sess_dbg_results = []
-    g_sess_dbg_locals = []
 
 fn session_rt_dbg_clear_scope():
     while g_sess_dbg_locals.len() > 0:
@@ -3810,8 +3784,6 @@ let SESS_SLOT_UNINIT: i32 = 0
 let SESS_SLOT_LIVE: i32 = 1
 let SESS_SLOT_MOVED: i32 = 2
 let SESS_SLOT_DROPPED: i32 = 3
-let SESS_SLOT_VIEW_ENDED: i32 = 4
-
 var g_sess_slot_addrs: [256]i64 = [0; 256]
 var g_sess_slot_bases: [256]i64 = [0; 256]
 var g_sess_slot_sizes: [256]i64 = [0; 256]
@@ -3999,3 +3971,4 @@ type SessionMatResult {
     compile_error: bool,
     err: str,
 }
+

@@ -5450,12 +5450,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     jupyter_gates = jupyter_gates.dep("build")
     out = out.add_target(jupyter_gates)
 
-    var jupyter_debugger_gate = test_lane(.Action, "jupyter-debugger-gate", "").output("out/test-graph/jupyter-debugger-gate")
-    jupyter_debugger_gate.action = run_jupyter_debugger_gate_action
-    jupyter_debugger_gate = jupyter_debugger_gate.input(release_compiler_bin("with"))
-    jupyter_debugger_gate = jupyter_debugger_gate.dep("build")
-    out = out.add_target(jupyter_debugger_gate)
-
     var cli_selfhost_one_liner_tests = test_lane(.Action, "cli-selfhost-one-liner-tests", "").output("out/test-graph/cli-selfhost-one-liner-tests")
     cli_selfhost_one_liner_tests = cli_selfhost_one_liner_tests.allow_parallel()
     cli_selfhost_one_liner_tests.action = run_cli_selfhost_one_liner_action

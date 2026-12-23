@@ -34,14 +34,12 @@ fn jup_d1_step(mut k: JupyterKernel, n: i32):
 fn jup_gate_limit_values(l: &JupyterLimits) -> List[i64]:
     [l.compiler_bytes, l.runtime_bytes, l.jit_bytes, l.heap_bytes, l.tasks,
         l.frame_bytes, l.message_bytes, l.frames, l.output_bytes, l.queue_bytes,
-        l.history_entries, l.history_bytes, l.recording_bytes, l.recording_events,
-        l.recording_ms, l.checkpoint_events, l.execution_ms, l.interrupt_grace_ms, l.shutdown_ms]
+        l.history_entries, l.history_bytes, l.execution_ms, l.interrupt_grace_ms, l.shutdown_ms]
 
 fn jup_gate_limit_matrix() -> bool:
     let names = ["compiler-bytes", "runtime-bytes", "jit-bytes", "heap-bytes", "tasks",
         "frame-bytes", "message-bytes", "frames", "output-bytes", "queue-bytes",
-        "history-entries", "history-bytes", "recording-bytes", "recording-events",
-        "recording-ms", "checkpoint-events", "execution-ms", "interrupt-grace-ms", "shutdown-ms"]
+        "history-entries", "history-bytes", "execution-ms", "interrupt-grace-ms", "shutdown-ms"]
     let defaults: List[i64] = [2147483648, 2147483648, 536870912, 1073741824, 1024,
         67108864, 134217728, 256, 8388608, 16777216, 1000, 67108864, 268435456,
         100000, 1800000, 1024, 0, 2000, 5000]

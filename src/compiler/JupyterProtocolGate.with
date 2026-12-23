@@ -132,10 +132,7 @@ fn jup_gate_request_fields() -> str:
         ("history_request", "{\"hist_access_type\":\"all\"}", "hist_access_type"),
         ("history_request", "{\"hist_access_type\":\"search\",\"pattern\":7}", "pattern"),
         ("shutdown_request", "{\"restart\":\"false\"}", "restart"),
-        ("input_reply", "{\"value\":1}", "value"),
-        ("debug_request", "{\"seq\":1.0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
-        ("debug_request", "{\"seq\":0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
-        ("debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"\"}", "command")]:
+        ("input_reply", "{\"value\":1}", "value")]:
         let rejected = jup_gate_request(kind, input)
         if rejected.0 or not rejected.2.contains("content/" ++ field):
             return "invalid " ++ kind ++ " field " ++ field ++ " accepted or misidentified: " ++ rejected.2

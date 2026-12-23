@@ -11763,11 +11763,6 @@ fn bs_check_lsp_memory_flat(ctx: &ActionCtx, compiler_path: &str) -> i32:
 pub fn run_jupyter_gates_action(ctx: ActionCtx) -> i32:
     jupyter_gates_run(ctx, ["__d285-gate-a4", "__jupyter-session-gate", "__jupyter-protocol-gate", "__jupyter-gate-c6", "__jupyter-gate-d1", "orc-agreement", "__jupyter-watch-f"])
 
-/// The debugger and time-travel gate. It is outside the engine's scope
-/// (D290), so no battery depends on it.
-pub fn run_jupyter_debugger_gate_action(ctx: ActionCtx) -> i32:
-    jupyter_gates_run(ctx, ["__jupyter-gate-d2"])
-
 fn jupyter_gates_run(ctx: ActionCtx, labels: List[str]) -> i32:
     let inputs = ctx.inputs()
     if inputs.len() == 0:
