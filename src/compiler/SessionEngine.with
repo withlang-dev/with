@@ -1556,6 +1556,21 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     session.compiler.label = f"cell [{exec_cnt}]"
     session.exe = eng.self_exe ++ ""
     var ran = session.submit_under(source, eng.exec_ctx)
+    var notes = ""
+    if ran.phase == "check" and ran.diagnostics.len() > 0:
+        for label in &ran.diagnostics[0].labels:
+            let from = session.submission_of(label.span.file as i32)
+            let elsewhere = if from == sub_id: exec_cnt else: session_exec_count_of(eng, from)
+            if elsewhere <= 0: continue
+            var written = source ++ ""
+            for entry in &eng.submissions:
+                if entry.submission_id == from: written = entry.source ++ ""
+            let line = if label.span.end > label.span.start: f", line {session_line_column(written, label.span.start).0}" else: ""
+            notes ++= f"\n  cell [{elsewhere}]{line}: " ++ label.message
+        for help in &ran.diagnostics[0].helps: notes ++= "\n  help: " ++ help
+    let stale = []
+    for (caller, callee, file) in &session.pinned:
+        stale.push(f"{caller} (cell [{session_exec_count_of(eng, session.submission_of(file))}]) still calls the earlier {callee}")
     eng.orc = session.code.jit()
     g_session_states[eng.session_slot].put(session)
     eng.state = SESSION_STATE_READY
@@ -1569,7 +1584,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         if ran.diagnostics.len() > 0:
             let (line, column) = session_line_column(source, ran.diagnostics[0].primary.start)
             diagnostic = sess_diagnostic("sema", line, column)
-            message = f"cell [{exec_cnt}], line {line}: " ++ ran.message
+            message = f"cell [{exec_cnt}], line {line}: " ++ ran.message ++ notes
     else if ran.phase == "execute":
         diagnostic = sess_statement_diagnostic("execute", source, eng.exec_ctx.fault_caller)
         var location = f"cell [{exec_cnt}]"
@@ -1609,7 +1624,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     (eng, SessionSubmitResult {
         diagnostic,
         ok: ran.ok, submission_id: sub_id, exec_count: exec_cnt, published_revision: eng.revision,
-        error_kind: kind, error_message: message, stale_callers: [], caught_unwind: ran.caught != 0,
+        error_kind: kind, error_message: message, stale_callers: stale, caught_unwind: ran.caught != 0,
         output, stderr_output, exec_result: displayed, presentation: ran.into_shown(),
     })
 

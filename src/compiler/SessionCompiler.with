@@ -207,6 +207,8 @@ impl SessionCompiler:
             named.push(SessionNamed { line, lines: source.split("\n").len32(), kind: if kind == NodeKind.NK_FN_DECL: "fn" else: "type", name: spelled ++ "", spelling: "", source, mutable: false, moved: false, unset: false, file, tid: 0, storage: 0 })
         named
 
+    fn stale_callers(first: i32) -> List[(str, str, i32)]: committed.session_stale_callers(first)
+
     mut fn reset(mut comp: Compilation):
         committed = sema_fork(opened, opened.ast.fork())
         comp.zcu.session_forget()
@@ -568,6 +570,7 @@ type Session {
     files: List[(i32, i64)],
     drove: i64,
     exe: str,
+    pinned: List[(str, str, i32)],
 }
 
 fn session_unopened(opt_level: i32) -> Session:
@@ -575,7 +578,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "" }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [] }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -583,7 +586,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "" }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [] }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
@@ -621,6 +624,7 @@ impl Session:
     mut fn run_cell(text: &str, release: bool, mut held: SessionExecContext) -> SessionRun:
         submitted += 1
         files.push((SESSION_FIRST_FILE + compiler.cells, submitted))
+        pinned = []
         let (checked, report) = if release: compiler.check_release(comp) else: compiler.check(text, comp)
         if not report.ok:
             let message = if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the cell was refused"
@@ -654,6 +658,7 @@ impl Session:
             if unable.len() > 0: return session_run_stopped("link", unable, [])
             caught = unwound
         compiler.commit_ran(checked, comp, code.set_storages())
+        pinned = compiler.stale_callers(report.first_decl)
         let output = if captured: runtime_read_file(printed) else: ""
         let error_output = if captured: runtime_read_file(complained) else: ""
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }

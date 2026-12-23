@@ -1,0 +1,169 @@
+//! expect-stdout: -O1 frame and submissions
+//! expect-stdout: -O1 values
+//! expect-stdout: -O1 positions
+//! expect-stdout: -O1 edits
+//! expect-stdout: -O1 results
+//! expect-stdout: -O1 moves and drops
+//! expect-stdout: -O1 consuming arguments
+//! expect-stdout: -O1 cleanup on a stopped cell
+//! expect-stdout: -O1 views
+//! expect-stdout: -O2 frame and submissions
+//! expect-stdout: -O2 values
+//! expect-stdout: -O2 positions
+//! expect-stdout: -O2 edits
+//! expect-stdout: -O2 results
+//! expect-stdout: -O2 moves and drops
+//! expect-stdout: -O2 consuming arguments
+//! expect-stdout: -O2 cleanup on a stopped cell
+//! expect-stdout: -O2 views
+
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn shows(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.exec_result == wanted, f"{cell} showed {result.exec_result}, not {wanted}")
+
+fn prints(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.output.replace("\r\n", "\n").trim() == wanted, f"{cell} printed {result.output}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_COMPILE, f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+    result
+
+fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_PANIC and result.caught_unwind, f"{cell} did not stop on a panic: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{cell} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+
+    let first = accepted(eng, "var x: i64 = 10")
+    let second = accepted(eng, "x += 5")
+    let third = accepted(eng, "x *= 2")
+    shows(eng, "x", "30")
+    assert(first.submission_id == 1 and second.submission_id == 2 and third.submission_id == 3 and eng.submissions.len() == 4)
+    print(f"-O{opt} frame and submissions")
+
+    for cell in [
+        "let title = \"original eager literal\"",
+        "let previous_title = title",
+        "let title = \"new\" ++ \" title\"",
+        "assert(previous_title == \"original eager literal\")",
+        "assert(title == \"new title\")",
+        "let names = [\"Alpha\", \"Beta\"]",
+        "let names_copy = names",
+        "let names = 0",
+        "assert(names_copy[0] == \"Alpha\")",
+        "let names_copy = 0",
+        "type Boxed { v: i64 }\nlet b = Boxed { v: 7 }",
+        "let b2 = b\nassert(b2.v == 7)",
+        "let word = \"north\"",
+        "let second = word",
+        "assert(word == second and second == \"north\")",
+        "type Wide { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, last: i64 }\nlet wide = Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, last: 9 }",
+        "assert(wide.last == 9 and wide.a == 1)",
+        "let first_label = 1",
+        "let first_label = \"label \" ++ f\"{first_label}\"",
+        "assert(first_label == \"label 1\")",
+        "var samples = [2, 4, 6]",
+        "assert(samples[1] == 4)",
+        "samples.push(8)",
+        "assert(samples.len() == 4 and samples[3] == 8)",
+    ]: accepted(eng, cell)
+    print(f"-O{opt} values")
+
+    for (cell, line, column) in [
+        ("\nuse absent_sibling.*", 2, 1),
+        ("\nlet z =", 2, 8),
+        ("\nlet value = missing_name", 2, 13),
+        ("let y: i64 = \"no\"", 1, 1),
+        ("fn oops(x: i64) -> i64:\n    x + missing", 2, 9),
+        ("let v = 100\nv + missing", 2, 5),
+        ("let city = \"東京\" ++ missing", 1, 20),
+        ("let caf = 7\nprint(f\"{caf + }\")", 2, 16),
+        ("let price = 25\nprint(f\"{price × 4}\")", 2, 16),
+        ("let price = 25\nprint(f\"{price 123}\")", 2, 16),
+        ("let price = 25\nprint(f\"{price extra:04d}\")", 2, 16),
+        ("let caf = 7\nprint(f\"{café}\")", 2, 13),
+        ("print(42)\nprint(🌍)", 2, 7),
+    ]:
+        let number = eng.next_submission_id
+        let failure = refused(eng, cell, "")
+        let at = &failure.diagnostic
+        assert(at.line == line and at.column == column and failure.submission_id == number, f"{cell} was placed at {at.line}:{at.column}: {failure.error_message}")
+        assert(not failure.error_message.contains(eng.work_dir), "the message names a private path: " ++ failure.error_message)
+    print(f"-O{opt} positions")
+
+    for edit in ["let café = 42", "let π = 42", "let 東京 = 42", "let 🐈 = 42", "print(“hello”)", "print(7 − 3)", "print(6 × 7)", "print(2 ≤ 3)", "print([1，2])", "﻿print(42)", "print(42)​", "print(42) — answer", "…", "print(f\"{samples.len() extra}\")"]:
+        let failure = refused(eng, "samples.push(99)\n" ++ edit, "")
+        assert(failure.diagnostic.line == 2, f"{edit} was placed on line {failure.diagnostic.line}")
+    accepted(eng, "assert(samples.len() == 4)\nassert(f\"東京 {samples[0] * 21}\" == \"東京 42\")")
+    print(f"-O{opt} edits")
+
+    shows(eng, "(if true: 42 else: 0)", "42")
+    let unit = accepted(eng, "print(\"unit\")")
+    assert(unit.exec_result.len() == 0 and unit.output == "unit\n")
+    print(f"-O{opt} results")
+
+    for cell in ["let ticket = \"checked payload\"", "let transferred = move ticket", "assert(transferred == \"checked payload\")"]: accepted(eng, cell)
+    let reused = refused(eng, "print(ticket)", "moved")
+    assert(reused.error_message.contains("cell ["), "the refusal does not say which cell moved it: " ++ reused.error_message)
+    accepted(eng, "type OwnedBox { v: i64 }\nimpl Drop for OwnedBox:\n    move fn drop():\n        print(f\"dropped {v}\")\nlet owned = OwnedBox { v: 7 }")
+    for read in ["assert(owned.v == 7)", "fn box_value(box: &OwnedBox) -> i64: box.v\nassert(box_value(&owned) == 7)", "assert(box_value(owned) == 7)"]: prints(eng, read, "")
+    prints(eng, "fn discard(box: OwnedBox): return\ndiscard(move owned)", "dropped 7")
+    refused(eng, "let owned2 = owned", "moved")
+    prints(eng, "let owned = OwnedBox { v: 9 }", "")
+    prints(eng, "let owned = OwnedBox { v: 11 }", "dropped 9")
+    print(f"-O{opt} moves and drops")
+
+    prints(eng, "type Item { v: i64 }\nimpl Drop for Item:\n    move fn drop():\n        print(v)\nlet former = Item { v: 41 }", "")
+    prints(eng, "fn next_item(old: Item) -> Item:\n    Item { v: old.v + 1 }\nlet former = next_item(move former)", "41")
+    prints(eng, "assert(former.v == 42)", "")
+    stopped(eng, "fn fail_item(old: Item) -> Item:\n    let values = [1]\n    Item { v: values[old.v] }\nlet former = fail_item(move former)", "42")
+    refused(eng, "print(former.v)", "")
+    prints(eng, "type Other { former: i64 }\nlet other = Other { former: 50 }\nassert(other.former == 50)\nprint(\"former\")", "former")
+    refused(eng, "print(other.former)\nprint(former.v)\nlet former = 50", "")
+    prints(eng, "let former = 50\nassert(former == 50)", "")
+    print(f"-O{opt} consuming arguments")
+
+    for (cell, printed) in [
+        ("fn by_let(old: Item) -> i64:\n    let entries = [42]\n    let next = Item { v: entries[old.v] }\n    next.v\nby_let(Item { v: 7 })", "7"),
+        ("fn take_items(lhs: Item, rhs: Item) -> i64:\n    lhs.v + rhs.v\nfn by_arg(old: Item) -> i64:\n    let entries = [42]\n    take_items(Item { v: 8 }, Item { v: entries[old.v] })\nby_arg(Item { v: 7 })", "8\n7"),
+        ("fn by_scalar(i: i64) -> i64:\n    let entries = [42]\n    defer: print(\"cleanup\")\n    entries[i]\nby_scalar(7)", "cleanup"),
+        ("fn by_inner(old: Item) -> i64:\n    let entries = [42]\n    defer: print(\"cleanup\")\n    let next = Item { v: entries[old.v] }\n    next.v\nby_inner(Item { v: 7 })", "cleanup\n7"),
+    ]: stopped(eng, cell, printed)
+    let built = accepted(eng, "by_let(Item { v: 0 })")
+    assert(built.exec_result == "42" and built.output.replace("\r\n", "\n").trim() == "42\n0", f"got {built.exec_result} and {built.output}")
+    print(f"-O{opt} cleanup on a stopped cell")
+
+    accepted(eng, "let view_x: &i64 = &x")
+    refused(eng, "let k = view_x", "view")
+    shows(eng, "x", "30")
+    print(f"-O{opt} views")
+
+    assert(session_engine_dispose(eng).len() == 0)
+
+fn main:
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

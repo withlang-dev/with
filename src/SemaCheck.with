@@ -12658,7 +12658,11 @@ impl Sema:
                 if session_frame_unset.contains(sym):
                     emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell stopped before `{pool_resolve(sym)}` had a value, or after giving it away; bind it again with `let`, or assign to it")
                 else if session_frame_moved.contains(sym):
-                    emit_error_with_help("use of moved value", node, f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
+                    let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
+                    let mover = session_frame_moved.get(sym) ?? 0
+                    if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
+                    moved.add_help(f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
+                    if suppress_errors == 0: diags.emit(moved)
                 else if discard_lets.contains(sym):
                     let name = pool_resolve(sym)
                     let line = node_line(discard_lets.get(sym) ?? 0)

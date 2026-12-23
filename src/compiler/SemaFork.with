@@ -30,6 +30,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_view_bindings: s.session_view_bindings,
         session_file_labels: s.session_file_labels,
         session_fn_abis: s.session_fn_abis,
+        session_cell_retyped: s.session_cell_retyped,
         session_first_decl: s.session_first_decl,
         session_emitted: [:],
         session_interface_rest_texts: s.session_interface_rest_texts,
