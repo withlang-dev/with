@@ -3023,9 +3023,11 @@ fn session_emit_root_invoke(ctx: i64, m: i64, b: i64, cell_entry: &str, ok: i64,
     wl_position_at_end(b, ok)
     wl_build_store(b, status, wl_const_int_to_ptr(wl_const_int(wl_i64_type(ctx), status_addr, 0), ptr_ty))
 
-fn session_run_cell_root(root: u64, mut context: SessionExecContext) -> i32:
+fn session_run_cell_root(root: u64, mut context: SessionExecContext, mut shown: SessionPresentation) -> i32:
     let earlier_context = g_active_session_ctx
     let earlier_cookie = g_session_root_cookie
+    let earlier_shown = g_session_presentation
+    g_session_presentation = (&raw mut shown) as i64
     g_active_session_ctx = (&raw mut context) as i64
     g_session_root_cookie = context.root_cookie
     let caught = session_invoke_root(root)
@@ -3034,6 +3036,7 @@ fn session_run_cell_root(root: u64, mut context: SessionExecContext) -> i32:
         context.native_eh_depth = 0
     g_active_session_ctx = earlier_context
     g_session_root_cookie = earlier_cookie
+    g_session_presentation = earlier_shown
     caught
 
 fn session_build_cell_root_obj(opt_level: i32, cell_entry: &str, argv_addr: i64 = 0, status_addr: i64 = 0, root_name: &str = "__with_orc_cell_root") -> (i64, str):

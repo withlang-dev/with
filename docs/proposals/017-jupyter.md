@@ -471,7 +471,22 @@ Each step names what proves it.
    those IDs.
 3. **Session frame as a storage class** (§3.2), behind the existing engine
    API. *Proof: the ownership checks of the session gate, unchanged.*
-4. **One compilation per cell on the session compiler** (§3.1). Remove the
+4. **One compilation per cell on the session compiler** (§3.1). *In progress.
+   Built so far, each with an internals test: a cell runs under the
+   session's unwind root and a panic is caught (`session_cell_panic_test`);
+   the frame's record is corrected after every run (§3.2); a cell's final
+   expression is shown (`session_cell_result_test`). The shown result takes
+   a second check of the cell: the first gives the expression's type, from
+   which the presentation is chosen by the old engine's rules (`Present`, a
+   table for a list of records, `Display`, `Debug`, public fields, plain
+   interpolation, or a refusal), and the second checks the cell with that
+   expression passed to a small generated function. That one generated
+   function is the only source text the session compiler writes; moving the
+   choice into Sema would remove it and the second check. Not built: the
+   engine API on top of this (submission records, `%reset`, `%get`, limits,
+   diagnostics with positions, output capture, interrupts, tasks), the
+   catalog for completion and inspection, and the removal of the old
+   engine.* Remove the
    probes and the text synthesis. *Proof: the full session gate, the
    protocol gate and the ORC agreement run; the latency table of §2
    re-measured against the 170 ms bar.*
