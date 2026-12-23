@@ -15,6 +15,8 @@ use compiler.OrcSession.*
 use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_meter_refused, session_meter_issue, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
 use compiler.Runtime
+use compiler.Link.link_stage_undefined_symbols_for_object
+use TargetSpec.target_spec_resolved_name
 use std.internal.str_abi
 
 const SESSION_FIRST_FILE: i32 = 1048576
@@ -307,6 +309,7 @@ type SessionCode {
     context: SessionExecContext,
     opt_level: i32,
     roots: i64,
+    natives: List[str],
     flags: List[(i32, u64)],
     slots: List[(i32, u64)],
 }
@@ -314,12 +317,12 @@ type SessionCode {
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [] }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [] }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [] }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [] }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [] }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [] }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -341,6 +344,30 @@ impl SessionCode:
         (added.2, added.3)
 
     fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
+
+    mut fn bind_foreign(object: &str, checked: &Sema) -> str:
+        let undefined = link_stage_undefined_symbols_for_object(object)
+        if undefined == "<probe-failed>": return "cannot read the undefined symbols of " ++ object
+        let target = target_spec_resolved_name()
+        let wanted = []
+        for raw in undefined.split("\n"):
+            let name = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
+            if name.len() == 0 or name.starts_with("__with_") or orc.approved_names.contains(name) or natives.contains(name): continue
+            wanted.push(name ++ "")
+        if wanted.len() == 0: return ""
+        let declared = checked.session_foreign_names()
+        let names = []
+        let addresses = List[u64].new()
+        for name in &wanted:
+            if not declared.contains(name): continue
+            let address = orc_system_address(target, name)
+            if address == 0: return f"the cell needs `{name}`, which neither the session's runtime nor the system C library defines; a C library is named with `link:` on its `c_import`"
+            names.push(name ++ "")
+            addresses.push(address)
+        let undefined_still = orc_define_absolute_symbols(orc.lljit, library.dylib_handle, names, addresses)
+        if undefined_still.len() > 0: return undefined_still
+        for name in names: natives.push(name)
+        ""
 
     fn jit() -> OrcSession: orc
 
@@ -450,7 +477,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let names = InternPool.init()
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
-    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [] }
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [] }
     Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0 }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [] }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
@@ -483,6 +510,8 @@ impl Session:
         if not compiler.emit(checked, report.first_decl, comp, object): return session_run_stopped("compile", "the cell did not compile to an object", [])
         if session_meter_refused(): return session_run_stopped("limit", session_meter_issue(), [])
         let entry = comp.zcu.session_entry_symbol ++ ""
+        let unbound = code.bind_foreign(object, checked)
+        if unbound.len() > 0: return session_run_stopped("link", unbound, [])
         let (unit, unloaded) = code.load(object, code.exports(entry, checked))
         if unit == 0: return session_run_stopped(if unloaded.starts_with("ResourceLimit("): "limit" else: "link", unloaded, [])
         code.note_flags(unit, checked)

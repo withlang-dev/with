@@ -666,8 +666,8 @@ impl Sema:
 
         publish_trait_contract_returns_range(start_di, end_di)
 
-    mut fn collect_declarations_finalize():
-        collect_c_facades()
+    mut fn collect_declarations_finalize(first: i32 = 0):
+        collect_c_facades(first)
         check_trait_default_method_bodies()
 
     mut fn collect_declarations():

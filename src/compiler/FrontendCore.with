@@ -396,6 +396,8 @@ impl Sema:
 
     mut fn session_take_interface_rest() -> (List[str], List[str]): (move self.session_interface_rest_paths, move self.session_interface_rest_texts)
 
+    mut fn session_take_c_import_keys() -> List[str]: move self.session_c_import_keys
+
 impl Zcu:
     mut fn take_interface_rest() -> (List[str], List[str]): (move self.interface_rest_paths, move self.interface_rest_texts)
 
@@ -465,6 +467,21 @@ impl Zcu:
             let (unread_paths, unread_texts) = take_interface_rest()
             sema.session_interface_rest_paths = unread_paths
             sema.session_interface_rest_texts = unread_texts
+        let held_keys = move self.c_import_cache_keys
+        let held_values = move self.c_import_cache_values
+        c_import_cache_keys = sema.session_take_c_import_keys()
+        c_import_cache_values = []
+        for _ in &c_import_cache_keys: c_import_cache_values.push("held")
+        let translated = []
+        for (at, name) in sema.source_text_names.enumerate():
+            if name.starts_with("<c_import "): translated.push(sema.source_texts[at] ++ "")
+        tree = expand_c_imports_frontend(tree, first, translated)
+        tree = inject_toolchain_facades_frontend(tree, first)
+        tree = apply_convention_profiles_frontend(tree, first)
+        tree = render_c_facades_frontend(tree, first)
+        sema.session_c_import_keys = move self.c_import_cache_keys
+        c_import_cache_keys = held_keys
+        c_import_cache_values = held_values
         displace_session_imports(tree, root_path, first)
 
         sema.decl_source_paths = move self.decl_source_paths

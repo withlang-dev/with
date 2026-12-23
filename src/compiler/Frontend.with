@@ -101,7 +101,7 @@ impl Zcu:
         true
 
 impl Zcu:
-    mut fn expand_c_imports_frontend(pool: AstPool) -> AstPool:
+    mut fn expand_c_imports_frontend(pool: AstPool, first: i32 = 0, earlier: &List[str] = []) -> AstPool:
         var out = pool
         let ordered: List[i32] = []
         let ordered_paths = frontend_new_list_str()
@@ -112,7 +112,7 @@ impl Zcu:
         var has_c_import = 0
         var c_import_count = 0
         var c_void_declared = false
-        for i in 0..base_count:
+        for i in first..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) == NodeKind.NK_C_IMPORT:
                 has_c_import = 1
@@ -123,6 +123,7 @@ impl Zcu:
         frontend_cimport_lock()
         with_cimport_reset_names()
         ci_reset_macro_consts()
+        for translation in earlier: ci_mark_cached_names(translation)
 
         let _resource_dir = ensure_clang_resource_dir()
         record_frontend_tracked_input(ensure_clang_resource_identity_file())
@@ -139,7 +140,7 @@ impl Zcu:
 
         let ci_resolved = frontend_new_list_str()
         let ci_keys = frontend_new_list_str()
-        for i in 0..base_count:
+        for i in first..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_C_IMPORT: continue
             let header_sym = out.get_data0(decl)
@@ -170,7 +171,7 @@ impl Zcu:
 
         for i in 0..base_count:
             let decl = out.get_decl(i)
-            if out.kind(decl) != NodeKind.NK_C_IMPORT:
+            if i < first or out.kind(decl) != NodeKind.NK_C_IMPORT:
                 ordered.push(decl as i32)
                 ordered_paths.push(frontend_owned_text(decl_source_path_frontend(i)))
                 ordered_file_ids.push(decl_source_file_id_frontend(i))
@@ -384,9 +385,9 @@ impl Zcu:
         while out.decl_count() > 0:
             out.state.decls.pop()
         for oi in 0..ordered.len():
-            if ordered_ci[oi] != 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]) and frontend_list_contains_i32(written_methods, out.get_data0((*ordered[oi]) as NodeId)):
+            if oi >= first and ordered_ci[oi] != 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]) and frontend_list_contains_i32(written_methods, out.get_data0((*ordered[oi]) as NodeId)):
                 continue
-            if ordered_ci[oi] != 0 and out.kind((*ordered[oi]) as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2((*ordered[oi]) as NodeId)) == TypeDeclKind.Opaque:
+            if oi >= first and ordered_ci[oi] != 0 and out.kind((*ordered[oi]) as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2((*ordered[oi]) as NodeId)) == TypeDeclKind.Opaque:
                 let key = ((out.get_data0((*ordered[oi]) as NodeId) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
                 if concrete_ci_types.contains(key):
                     continue
@@ -517,8 +518,8 @@ impl Zcu:
             add_resolved_import_edge_frontend(imp_mid, complex_mid, "std.complex")
         out
 
-    mut fn inject_toolchain_facades_frontend(pool: AstPool) -> AstPool:
-        let out = project_owned_annotations_frontend(pool)
+    mut fn inject_toolchain_facades_frontend(pool: AstPool, first: i32 = 0) -> AstPool:
+        let out = project_owned_annotations_frontend(pool, first)
         var claimed = frontend_new_list_str()
         var owner: i32 = -1
         for i in 0..out.decl_count():
@@ -530,7 +531,7 @@ impl Zcu:
                 continue
             if i >= decl_is_c_import.len() or decl_is_c_import[i] == 0:
                 continue
-            if (kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_FN_DECL) and owner < 0:
+            if (kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_FN_DECL) and owner < 0 and i >= first:
                 owner = i
         if owner < 0:
             return out
@@ -553,9 +554,9 @@ impl Zcu:
         append_decl_source_paths(out.decl_count() - before, decl_source_path_frontend(owner), file_id)
         out
 
-    mut fn project_owned_annotations_frontend(pool: AstPool) -> AstPool:
+    mut fn project_owned_annotations_frontend(pool: AstPool, first: i32) -> AstPool:
         var out = pool
-        for i in 0..out.decl_count():
+        for i in first..out.decl_count():
             let decl = out.get_decl(i) as i32
             if out.kind(decl as NodeId) != NodeKind.NK_C_IMPORT:
                 continue
@@ -619,10 +620,10 @@ impl Zcu:
                         claimed.push(frontend_owned_text(self.pool.resolve((pool.get_extra(pool.get_data1(clause as NodeId))) as Symbol)))
         claimed
 
-    mut fn apply_convention_profiles_frontend(pool: AstPool) -> AstPool:
+    mut fn apply_convention_profiles_frontend(pool: AstPool, first: i32 = 0) -> AstPool:
         var out = pool
         let base_count = out.decl_count()
-        for i in 0..base_count:
+        for i in first..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
@@ -644,10 +645,10 @@ impl Zcu:
                 out = facade_profile_apply(out, self.pool, decl_is_c_import, decl as i32, item, profile)
         out
 
-    fn merge_fetched_facades_frontend(pool: AstPool) -> AstPool:
+    fn merge_fetched_facades_frontend(pool: AstPool, first: i32) -> AstPool:
         let out = pool
         let count = out.decl_count()
-        for i in 0..count:
+        for i in first..count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT or not frontend_path_is_fetched_facade(decl_source_path_frontend(i)): continue
             let name = out.get_data0(decl)
@@ -689,10 +690,10 @@ impl Zcu:
             for block in project_blocks: out.set_data2(block as NodeId, 0)
         out
 
-    mut fn render_c_facades_frontend(pool: AstPool) -> AstPool:
-        var out = merge_fetched_facades_frontend(pool)
+    mut fn render_c_facades_frontend(pool: AstPool, first: i32 = 0) -> AstPool:
+        var out = merge_fetched_facades_frontend(pool, first)
         let base_count = out.decl_count()
-        for i in 0..base_count:
+        for i in first..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
@@ -703,9 +704,9 @@ impl Zcu:
                 out = facade_render_alias_producer(out, self.pool, decl as i32, presented[pi], presented[pi + 1])
                 pi = pi + 2
             if aliases.len() > 0:
-                let first = out.decl_count()
+                let spliced = out.decl_count()
                 out = splice_facade_text_frontend(out, aliases, "<facade " ++ facade_name ++ " presentations>", i)
-                for k in 0..origins.len(): adopt_decl_origin((first + k) as i32, origins[k])
+                for k in 0..origins.len(): adopt_decl_origin((spliced + k) as i32, origins[k])
             let text = facade_render_block(out, self.pool, decl as i32, decl_is_c_import)
             if text.len() == 0:
                 continue

@@ -25,6 +25,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_frame_unset: s.session_frame_unset,
         session_imported_paths: s.session_imported_paths,
         session_interface_rest_paths: s.session_interface_rest_paths,
+        session_c_import_keys: s.session_c_import_keys,
         session_interface_rest_texts: s.session_interface_rest_texts,
         session_frame_moved: s.session_frame_moved,
         session_cell_moves: s.session_cell_moves,

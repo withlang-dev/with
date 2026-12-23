@@ -889,6 +889,13 @@ fn orc_engine_runtime_library(target: &str, name: &str) -> str:
     if target.starts_with("linux_"): return if math: "libm.so.6" else: "libc.so.6"
     ""
 
+fn orc_system_address(target: &str, name: &str) -> u64:
+    let libraries = if target.starts_with("darwin_"): ["/usr/lib/libSystem.B.dylib"] else if target.starts_with("linux_"): ["libc.so.6", "libm.so.6"] else: []
+    for library in libraries:
+        let address = orc_runtime_address(name, library)
+        if address != 0: return address
+    0
+
 fn orc_runtime_address(name: &str, library: &str) -> u64:
     if library.len() == 0: return 0
     let o = wl_search_symbol("dlopen")

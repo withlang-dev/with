@@ -140,7 +140,7 @@ impl Zcu:
                 session_planned_bodies += 1
         (plan, fresh)
 
-    fn session_cell_wrote(di: i32) -> bool: di < decl_source_paths.len() and decl_source_paths[di] == current_source_path
+    fn session_cell_wrote(di: i32) -> bool: di < decl_source_paths.len() and decl_source_paths[di] == current_source_path and (di >= decl_is_c_import.len() or decl_is_c_import[di] == 0)
 
     fn session_cell_roots(pool: &AstPool) -> List[i32]:
         let roots = []

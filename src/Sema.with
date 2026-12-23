@@ -740,6 +740,7 @@ type Sema {
     session_frame_unset: HashMap[i32, i32, Minted],
     session_imported_paths: List[str],
     session_interface_rest_paths: List[str],
+    session_c_import_keys: List[str],
     session_interface_rest_texts: List[str],
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
@@ -2821,6 +2822,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_frame_unset: sema_new_map_i32_i32(),
         session_imported_paths: [],
         session_interface_rest_paths: [],
+        session_c_import_keys: [],
         session_interface_rest_texts: [],
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
@@ -10368,11 +10370,19 @@ impl Sema:
         prepare_for_comptime_transform()
         check_prepared()
 
+    fn session_foreign_names() -> HashMap[str, bool]:
+        let names: HashMap[str, bool] = [:]
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) == NodeKind.NK_EXTERN_FN or ast.kind(decl) == NodeKind.NK_EXTERN_VAR: names.insert(pool_resolve(ast.get_data0(decl)) ++ "", true)
+        names
+
     mut fn check_appended(first: i32):
         let count = ast.decl_count()
+        register_c_import_modules()
         compute_method_origins_range(first, count)
         collect_declarations_range(first, count)
-        collect_declarations_finalize()
+        collect_declarations_finalize(first)
         validate_collected()
         check_prepared()
 
