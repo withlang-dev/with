@@ -1148,11 +1148,11 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
 impl Codegen:
     move fn deinit():
         dispose_builders()
+        wl_dispose_target_machine(target_machine)
         if llmod != 0:
             wl_module_dispose(llmod)
         if context != 0:
             wl_context_dispose(context)
-        wl_dispose_target_machine(target_machine)
 
     mut fn dispose_builders():
         if di_builder != 0:
