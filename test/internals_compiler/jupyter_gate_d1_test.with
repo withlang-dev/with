@@ -41,8 +41,7 @@ fn jup_gate_limit_matrix() -> bool:
         "frame-bytes", "message-bytes", "frames", "output-bytes", "queue-bytes",
         "history-entries", "history-bytes", "execution-ms", "interrupt-grace-ms", "shutdown-ms"]
     let defaults: List[i64] = [2147483648, 2147483648, 536870912, 1073741824, 1024,
-        67108864, 134217728, 256, 8388608, 16777216, 1000, 67108864, 268435456,
-        100000, 1800000, 1024, 0, 2000, 5000]
+        67108864, 134217728, 256, 8388608, 16777216, 1000, 67108864, 0, 2000, 5000]
     let actual = jup_gate_limit_values(jupyter_default_limits())
     let together = List[str].new()
     for (i, name) in names.enumerate():

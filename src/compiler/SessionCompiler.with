@@ -16,6 +16,7 @@ use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes}
 use compiler.Runtime
 use compiler.Link.link_stage_undefined_symbols_for_object
+use compiler.SessionNative.{session_is_library_path, session_named_archive, session_link_named, session_select_archive_members}
 use TargetSpec.target_spec_resolved_name
 use std.internal.str_abi
 
@@ -323,6 +324,7 @@ type SessionCode {
     opt_level: i32,
     roots: i64,
     natives: List[str],
+    loaded: List[str],
     drive_root: u64,
     flags: List[(i32, u64)],
     slots: List[(i32, u64)],
@@ -332,18 +334,18 @@ type SessionCode {
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0, families: [] }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0, families: [] }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0, families: [] }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
 
 impl SessionCode:
-    mut fn load(object: &str, exports: &List[str]) -> (i64, str):
+    mut fn load(object: &str, exports: &List[str], members: &List[i64]) -> (i64, str):
         let bytes = runtime_read_file(object)
         if bytes.len() == 0: return (0, "no object at " ++ object)
         let over = orc_check_jit_space(orc, orc_page_round(bytes.len()))
@@ -353,36 +355,81 @@ impl SessionCode:
             let raw = str_copy_bytes(bytes)
             buffer = wl_mem_buf_copy_from_bytes(raw as i64, bytes.len(), object)
             str_free_bytes(raw)
-        let added = orc_candidate_add_object_group(orc, library, buffer, exports, [])
+        let added = orc_candidate_add_object_group(orc, library, buffer, exports, members)
         orc = added.0
         library = added.1
         (added.2, added.3)
 
     fn address(unit: i64, name: &str) -> u64: orc_unit_lookup_export(orc, unit, name)
 
-    mut fn bind_foreign(object: &str, checked: &Sema) -> str:
+    fn bare(target: &str, raw: &str) -> str:
+        if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) ++ "" else: raw ++ ""
+
+    fn unbound(name: &str) -> bool:
+        name.len() > 0 and not name.starts_with("__with_") and not orc.approved_names.contains(name) and not natives.contains(name)
+
+    mut fn bind_foreign(object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str]) -> (List[i64], str):
         let undefined = link_stage_undefined_symbols_for_object(object)
-        if undefined == "<probe-failed>": return "cannot read the undefined symbols of " ++ object
+        if undefined == "<probe-failed>": return ([], "cannot read the undefined symbols of " ++ object)
         let target = target_spec_resolved_name()
-        let wanted = []
-        for raw in undefined.split("\n"):
-            let name = if target.starts_with("darwin_") and raw.starts_with("_"): raw.slice(1, raw.len()) else: raw
-            if name.len() == 0 or name.starts_with("__with_") or orc.approved_names.contains(name) or natives.contains(name): continue
-            wanted.push(name ++ "")
-        if wanted.len() == 0: return ""
         let declared = checked.session_foreign_names()
+        let foreign = []
+        for raw in undefined.split("\n"):
+            let name = bare(target, raw)
+            if unbound(name) and declared.contains(name): foreign.push(name)
+        if foreign.len() == 0: return ([], "")
+        var shared = OrcNativePaths { paths: [], packages: [] }
+        var archives = OrcNativePaths { paths: [], packages: [] }
+        let named = []
+        for library in &checked.session_link_libs:
+            if library.ends_with(".a"): orc_native_path(archives, library, false)
+            else if session_is_library_path(library): orc_native_path(shared, library, false)
+            else:
+                let archive = session_named_archive(search, library)
+                if archive.len() > 0: orc_native_path(archives, archive, false) else: named.push(library ++ "")
+        if named.len() > 0:
+            let (linked, unlinked) = session_link_named(exe, dir, search, named)
+            if unlinked.len() > 0: return ([], unlinked)
+            orc_native_path(shared, linked, false)
+        let opened = orc_open_native_libraries(orc, library, shared.paths, foreign, object)
+        orc = opened.0
+        if opened.1.len() > 0: return ([], opened.1)
+        let (members, unselected) = session_select_archive_members(archives, object, target, orc.approved_names, orc, library.dylib_handle, shared)
+        if unselected.len() > 0: return ([], unselected)
+        let defined = []
+        for member in &members:
+            for raw in &member.definitions: defined.push(bare(target, raw))
+        let fresh = []
+        for member in &members:
+            if loaded.contains(member.name): continue
+            fresh.push(member.name ++ "")
+            for raw in member.imports.split("\n"):
+                let name = bare(target, raw)
+                if unbound(name) and not foreign.contains(name): foreign.push(name)
         let names = []
         let addresses = List[u64].new()
-        for name in &wanted:
-            if not declared.contains(name): continue
-            let address = orc_system_address(target, name)
-            if address == 0: return f"the cell needs `{name}`, which neither the session's runtime nor the system C library defines; a C library is named with `link:` on its `c_import`"
+        for name in &foreign:
+            if defined.contains(name): continue
+            let (found, _, conflict) = orc_native_provider(orc, library.dylib_handle, shared, name, false)
+            if conflict.len() > 0: return ([], f"`{name}`: " ++ conflict)
+            let address = if found != 0: found else: orc_system_address(target, name)
+            if address == 0:
+                let places = if checked.session_link_libs.len() > 0: checked.session_link_libs.join(", ") ++ " or the system C library" else: "the system C library"
+                return ([], f"the cell needs `{name}`, which {places} does not define; a C library is named with `link:` on its `c_import`")
             names.push(name ++ "")
             addresses.push(address)
         let undefined_still = orc_define_absolute_symbols(orc.lljit, library.dylib_handle, names, addresses)
-        if undefined_still.len() > 0: return undefined_still
+        if undefined_still.len() > 0: return ([], undefined_still)
         for name in names: natives.push(name)
-        ""
+        let buffers = List[i64].new()
+        for member in &members:
+            if not fresh.contains(member.name): continue
+            loaded.push(member.name ++ "")
+            unsafe:
+                let raw = str_copy_bytes(member.data)
+                buffers.push(wl_mem_buf_copy_from_bytes(raw as i64, member.data.len(), member.name))
+                str_free_bytes(raw)
+        (buffers, "")
 
     fn jit() -> OrcSession: orc
 
@@ -485,6 +532,7 @@ impl SessionCode:
         flags = []
         slots = []
         natives = []
+        loaded = []
         drive_root = 0
         families = []
         let unloaded = orc_candidate_abort(orc, library)
@@ -523,14 +571,15 @@ type Session {
     capture: str,
     files: List[(i32, i64)],
     drove: i64,
+    exe: str,
 }
 
 fn session_unopened(opt_level: i32) -> Session:
     let names = InternPool.init()
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
-    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], drive_root: 0, families: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0 }
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "" }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -538,7 +587,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0 }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "" }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
@@ -584,11 +633,11 @@ impl Session:
         if not compiler.emit(checked, report.first_decl, comp, object): return session_run_stopped("compile", "the cell did not compile to an object", [])
         if session_meter_refused(): return session_run_stopped("limit", session_meter_issue(), [])
         let entry = comp.zcu.session_entry_symbol ++ ""
-        let unbound = code.bind_foreign(object, checked)
+        let (members, unbound) = code.bind_foreign(object, checked, exe, dir, comp.zcu.project_config.link_search_paths)
         if unbound.len() > 0: return session_run_stopped("link", unbound, [])
         let exported = code.exports(entry, checked)
         for (_, stub) in &comp.zcu.session_cell_stubs: exported.push(stub ++ "$slot")
-        let (unit, unloaded) = code.load(object, exported)
+        let (unit, unloaded) = code.load(object, exported, members)
         if unit == 0: return session_run_stopped(if unloaded.starts_with("ResourceLimit("): "limit" else: "link", unloaded, [])
         code.note_flags(unit, checked)
         code.follow(unit, comp.zcu.session_cell_stubs, checked)

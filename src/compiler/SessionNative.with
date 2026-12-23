@@ -1,0 +1,144 @@
+use compiler.OrcSession.*
+use compiler.BundleInterfaces.bundle_text_sha256
+use compiler.Link.link_stage_lib_args
+use compiler.Link.LinkArchiveMember
+use compiler.Link.link_stage_scan_archive
+use compiler.Link.link_stage_undefined_symbols_for_object
+use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
+use TargetSpec.*
+use compiler.Runtime
+
+fn session_named_archive(paths: &List[str], name: &str) -> str:
+    for dir in paths:
+        let path = dir ++ "/lib" ++ name ++ ".a"
+        if runtime_file_exists(path) != 0: return path
+    ""
+
+fn session_is_library_path(lib: &str) -> bool:
+    if lib.starts_with("-") or not lib.contains("/"): return false
+    lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
+
+fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str) -> str:
+    let image = runtime_read_file(output)
+    if image.len() == 0: return "empty native link output: " ++ output
+    for lib in &session.native_libraries:
+        if lib.path != path: continue
+        if lib.digest != bundle_text_sha256(image) or image != runtime_read_file(path):
+            return "changed native library still in use: " ++ path
+        if runtime_remove_file(output) != 0: return "cannot release native link output: " ++ output
+        return ""
+    if runtime_rename(output, path) != 0: return "cannot retain native library: " ++ path
+    ""
+
+fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: &str, runtime_names: &List[str], session: &OrcSession, jd: i64, shared: &OrcNativePaths) -> (List[LinkArchiveMember], str):
+    if paths.paths.len() == 0: return ([], "")
+    let all = List[LinkArchiveMember].new()
+    let selected = List[bool].new()
+    let packages = List[bool].new()
+    for path in &paths.paths:
+        let bytes = runtime_read_file(path)
+        let (status, members) = link_stage_scan_archive(bytes, true)
+        if status == "<not-archive>" or status == "<probe-failed>" or members.len() == 0:
+            return ([], f"{target}: missing or malformed static archive {path} required by {object}")
+        for member in members:
+            all.push(LinkArchiveMember { name: path ++ "(" ++ member.name ++ ")", data: member.data, definitions: member.definitions, imports: member.imports })
+            selected.push(false)
+            packages.push(paths.packages.contains(path))
+    let imports = link_stage_undefined_symbols_for_object(object)
+    if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
+    let needed = List[str].new()
+    let requirers = List[str].new()
+    for imp in imports.split("\n"):
+        if imp.len() > 0 and not needed.contains(imp):
+            needed.push(imp ++ "")
+            requirers.push(object ++ "")
+    var cursor: isize = 0
+    while cursor < needed.len():
+        let symbol = needed[cursor] ++ ""
+        let requirer = requirers[cursor] ++ ""
+        cursor += 1
+        if symbol.len() == 0: continue
+        var provider: isize = -1
+        let name = if target.starts_with("darwin_") and symbol.starts_with("_"): symbol.slice(1, symbol.len()) else: symbol
+        for package in [false, true]:
+            for (index, member) in all.enumerate():
+                if packages[index] != package or not member.definitions.contains(symbol): continue
+                if provider >= 0:
+                    return ([], f"{object} -> {symbol} on {target}: ambiguous archive providers {all[provider].name} and {member.name}")
+                provider = index
+            if provider >= 0: break
+            if not package and paths.packages.len() > 0:
+                let (addr, _, problem) = orc_native_provider(session, jd, shared, name, false)
+                if problem.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ problem)
+                if addr != 0: break
+        if provider < 0:
+            if requirer != object and not session.approved_names.contains(name) and not runtime_names.contains(name) and
+                not name.starts_with("__with_") and not name.starts_with("llvm.") and not name.starts_with("_GLOBAL_OFFSET_TABLE_") and not name.starts_with("."):
+                let (sa, _, se) = orc_native_provider(session, jd, shared, name, false)
+                if se.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se)
+                if sa == 0:
+                    let (sb, _, se2) = orc_native_provider(session, jd, shared, name, true)
+                    if se2.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se2)
+                    if sb == 0:
+                        return ([], f"{object} -> {symbol} on {target}: unresolved transitive prerequisite required by {requirer}")
+            continue
+        if selected[provider]: continue
+        let member = &all[provider]
+        for definition in &member.definitions:
+            let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
+            if normalized.starts_with("__with_mod_") or normalized.starts_with("__with_sess_") or runtime_names.contains(normalized):
+                return ([], f"{object} -> {symbol} on {target}: {member.name} conflicts with reserved import {definition}")
+            for package in [false, true]:
+                if package and not packages[provider]: break
+                let (addr, origin, issue) = orc_native_provider(session, jd, shared, normalized, package)
+                if issue.len() > 0: return ([], f"{object} -> {definition} on {target}: " ++ issue)
+                if addr != 0:
+                    return ([], f"{object} -> {definition} on {target}: ambiguous archive {member.name} and {origin}")
+        selected[provider] = true
+        for dep in member.imports.split("\n"):
+            if dep.len() > 0 and not needed.contains(dep):
+                needed.push(dep ++ "")
+                requirers.push(member.name ++ "")
+    let out = List[LinkArchiveMember].new()
+    var index: isize = 0
+    for member in all:
+        if selected[index]: out.push(member)
+        index += 1
+    (out, "")
+
+fn session_link_named(exe: &str, dir: &str, search: &List[str], names: &List[str]) -> (str, str):
+    let mac = target_spec_os() == "Macos"
+    let suffix = if mac: ".dylib" else: ".so"
+    let passed = []
+    if mac:
+        for word in ["-dylib", "-arch", if target_spec_arch() == "aarch64": "arm64" else: "x86_64", "-platform_version", "macos", "14.0", "14.0"]: passed.push(word ++ "")
+        let sdk = runtime_getenv("SDKROOT")
+        if sdk.len() > 0:
+            passed.push("-syslibroot")
+            passed.push(sdk ++ "")
+        for place in search: passed.push("-L" ++ place)
+        for name in names:
+            if name.starts_with("-"): passed.push(name ++ "")
+            else:
+                for word in link_stage_lib_args(name, 1): passed.push(word)
+        if sdk.len() > 0: passed.push("-lSystem")
+    else:
+        passed.push("-shared")
+        passed.push("--no-as-needed")
+        let sysroot = embedded_linux_sysroot_dir()
+        if sysroot.len() > 0: passed.push("-L" ++ sysroot ++ "/usr/lib")
+        for place in ["/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib"]:
+            if runtime_is_dir(place) != 0: passed.push("-L" ++ place)
+        for place in search: passed.push("-L" ++ place)
+        for name in names: passed.push(if name.starts_with("-"): name ++ "" else: "-l" ++ name)
+    var packed = exe ++ "\0__ld\0-flavor\0" ++ (if mac: "darwin" else: "gnu") ++ "\0"
+    for word in &passed: packed ++= word ++ "\0"
+    let linked = dir ++ "/dep_" ++ bundle_text_sha256(packed) ++ suffix
+    if runtime_file_exists(linked) != 0: return (linked, "")
+    if mac: packed ++= "-install_name\0" ++ linked ++ "\0"
+    packed ++= "-o\0" ++ linked ++ "\0"
+    let complaints = linked ++ ".err"
+    let status = runtime_exec_argv_capture(packed, linked ++ ".out", complaints, 60000)
+    if status != 0 or runtime_file_exists(linked) == 0:
+        return ("", f"the linker could not link {names.join(\", \")} (exit {status}): " ++ runtime_read_file(complaints).trim())
+    (linked, "")

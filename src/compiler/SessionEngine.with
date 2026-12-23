@@ -9,7 +9,8 @@ use compiler.OrcSession.*
 use compiler.SessionUnwind.*
 use compiler.SessionAdmission.*
 use compiler.SessionCompiler.{Session, SessionRun, SessionNamed, session_open, session_unopened}
-use compiler.AbiStamp.compiler_abi_sha
+use compiler.SessionNative.*
+use compiler.AbiStamp.{compiler_abi_sha, abi_identity_refuses_bundle}
 use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.LldDriver.*
 use compiler.Link.link_stage_lib_args
@@ -1553,6 +1554,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     session.shown_limit = eng.presentation_limit
     session.code.orc.jit_bytes_limit = eng.orc.jit_bytes_limit
     session.compiler.label = f"cell [{exec_cnt}]"
+    session.exe = eng.self_exe ++ ""
     var ran = session.submit_under(source, eng.exec_ctx)
     eng.orc = session.code.jit()
     g_session_states[eng.session_slot].put(session)
@@ -1762,7 +1764,7 @@ fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[
     let m = session_parse_proof_manifest(mf)
     if not m.valid: return path ++ m.error
     if m.store_name != name or m.store_object_sha != digest: return path ++ "store name or object digest mismatch"
-    if m.target != target or m.abi_sha != compiler_abi_sha(): return path ++ "target or ABI mismatch"
+    if m.target != target or abi_identity_refuses_bundle(compiler_abi_sha(), m.abi_sha): return path ++ "target or ABI mismatch"
     if m.interface_sha.len() == 0 or m.interface_sha != bundle_text_sha256(embedded_bundle_interface_text(owner)):
         return path ++ "interface digest mismatch"
     let drift = link_stage_bundle_import_drift(name, mf)
@@ -1869,104 +1871,6 @@ fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandid
             addresses.push(addr)
     if names.len() == 0: return ""
     orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
-
-fn session_named_archive(paths: &List[str], name: &str) -> str:
-    for dir in paths:
-        let path = dir ++ "/lib" ++ name ++ ".a"
-        if runtime_file_exists(path) != 0: return path
-    ""
-
-fn session_is_library_path(lib: &str) -> bool:
-    if lib.starts_with("-") or not lib.contains("/"): return false
-    lib.ends_with(".so") or lib.contains(".so.") or lib.ends_with(".dylib")
-
-fn session_retain_linked_library(session: &OrcSession, output: &str, path: &str) -> str:
-    let image = runtime_read_file(output)
-    if image.len() == 0: return "empty native link output: " ++ output
-    for lib in &session.native_libraries:
-        if lib.path != path: continue
-        if lib.digest != bundle_text_sha256(image) or image != runtime_read_file(path):
-            return "changed native library still in use: " ++ path
-        if runtime_remove_file(output) != 0: return "cannot release native link output: " ++ output
-        return ""
-    if runtime_rename(output, path) != 0: return "cannot retain native library: " ++ path
-    ""
-
-fn session_select_archive_members(paths: &OrcNativePaths, object: &str, target: &str, runtime_names: &List[str], session: &OrcSession, jd: i64, shared: &OrcNativePaths) -> (List[LinkArchiveMember], str):
-    if paths.paths.len() == 0: return ([], "")
-    let all = List[LinkArchiveMember].new()
-    let selected = List[bool].new()
-    let packages = List[bool].new()
-    for path in &paths.paths:
-        let bytes = runtime_read_file(path)
-        let (status, members) = link_stage_scan_archive(bytes, true)
-        if status == "<not-archive>" or status == "<probe-failed>" or members.len() == 0:
-            return ([], f"{target}: missing or malformed static archive {path} required by {object}")
-        for member in members:
-            all.push(LinkArchiveMember { name: path ++ "(" ++ member.name ++ ")", data: member.data, definitions: member.definitions, imports: member.imports })
-            selected.push(false)
-            packages.push(paths.packages.contains(path))
-    let imports = link_stage_undefined_symbols_for_object(object)
-    if imports == "<probe-failed>": return ([], "cannot read undefined symbols of " ++ object)
-    let needed = List[str].new()
-    let requirers = List[str].new()
-    for imp in imports.split("\n"):
-        if imp.len() > 0 and not needed.contains(imp):
-            needed.push(imp ++ "")
-            requirers.push(object ++ "")
-    var cursor: isize = 0
-    while cursor < needed.len():
-        let symbol = needed[cursor] ++ ""
-        let requirer = requirers[cursor] ++ ""
-        cursor += 1
-        if symbol.len() == 0: continue
-        var provider: isize = -1
-        let name = if target.starts_with("darwin_") and symbol.starts_with("_"): symbol.slice(1, symbol.len()) else: symbol
-        for package in [false, true]:
-            for (index, member) in all.enumerate():
-                if packages[index] != package or not member.definitions.contains(symbol): continue
-                if provider >= 0:
-                    return ([], f"{object} -> {symbol} on {target}: ambiguous archive providers {all[provider].name} and {member.name}")
-                provider = index
-            if provider >= 0: break
-            if not package and paths.packages.len() > 0:
-                let (addr, _, problem) = orc_native_provider(session, jd, shared, name, false)
-                if problem.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ problem)
-                if addr != 0: break
-        if provider < 0:
-            if requirer != object and not session.approved_names.contains(name) and not runtime_names.contains(name) and
-                not name.starts_with("__with_") and not name.starts_with("llvm.") and not name.starts_with("_GLOBAL_OFFSET_TABLE_") and not name.starts_with("."):
-                let (sa, _, se) = orc_native_provider(session, jd, shared, name, false)
-                if se.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se)
-                if sa == 0:
-                    let (sb, _, se2) = orc_native_provider(session, jd, shared, name, true)
-                    if se2.len() > 0: return ([], f"{object} -> {symbol} on {target}: " ++ se2)
-                    if sb == 0:
-                        return ([], f"{object} -> {symbol} on {target}: unresolved transitive prerequisite required by {requirer}")
-            continue
-        if selected[provider]: continue
-        let member = &all[provider]
-        for definition in &member.definitions:
-            let normalized = if target.starts_with("darwin_") and definition.starts_with("_"): definition.slice(1, definition.len()) else: definition
-            if normalized.starts_with("__with_mod_") or normalized.starts_with("__with_sess_") or runtime_names.contains(normalized):
-                return ([], f"{object} -> {symbol} on {target}: {member.name} conflicts with reserved import {definition}")
-            for package in [false, true]:
-                if package and not packages[provider]: break
-                let (addr, origin, issue) = orc_native_provider(session, jd, shared, normalized, package)
-                if issue.len() > 0: return ([], f"{object} -> {definition} on {target}: " ++ issue)
-                if addr != 0:
-                    return ([], f"{object} -> {definition} on {target}: ambiguous archive {member.name} and {origin}")
-        selected[provider] = true
-        for dep in member.imports.split("\n"):
-            if dep.len() > 0 and not needed.contains(dep):
-                needed.push(dep ++ "")
-                requirers.push(member.name ++ "")
-    let out = List[LinkArchiveMember].new()
-    var index: isize = 0
-    for member in all:
-        if selected[index]: out.push(member)
-        index += 1
-    (out, "")
 
 fn session_native_members(session: &OrcSession, jd: i64, shared: &OrcNativePaths, archives: &OrcNativePaths, obj_path: &str, target: &str, fixed: &List[str], providers: &List[i32], manifest: &str) -> (List[LinkArchiveMember], bool, str):
     let (members, issue) = session_select_archive_members(archives, obj_path, target, fixed, session, jd, shared)
