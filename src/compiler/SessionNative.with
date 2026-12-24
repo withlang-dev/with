@@ -124,10 +124,12 @@ fn session_link_named(exe: &str, dir: &str, search: &List[str], names: &List[str
             passed.push("-syslibroot")
             passed.push(sdk ++ "")
         for place in search: passed.push("-L" ++ place)
+        var operand = false
         for name in names:
-            if name.starts_with("-"): passed.push(name ++ "")
+            if operand or name.starts_with("-"): passed.push(name ++ "")
             else:
                 for word in link_stage_lib_args(name, 1): passed.push(word)
+            operand = name == "-framework" or name == "-weak_framework"
         if sdk.len() > 0: passed.push("-lSystem")
     else:
         passed.push("-shared")

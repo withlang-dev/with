@@ -385,7 +385,7 @@ impl SessionCode:
             loaded.push(stored)
         (buffers, "")
 
-    mut fn bind_foreign(held: i64, object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str], packaged: &List[str]) -> (List[i64], str):
+    mut fn bind_foreign(held: i64, object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str], packaged: &List[str], arguments: &List[str]) -> (List[i64], str):
         let target = target_spec_resolved_name()
         let undefined = link_stage_undefined_symbols_of(with_str_from_bytes(wl_mem_buf_start(held) as *const u8, wl_mem_buf_size(held)), target)
         if undefined == "<probe-failed>": return ([], "cannot read the undefined symbols of " ++ object)
@@ -410,7 +410,8 @@ impl SessionCode:
             else:
                 let archive = session_named_archive(search, library)
                 if archive.len() > 0: orc_native_path(archives, archive, true) else if not named.contains(library): named.push(library ++ "")
-        if named.len() > 0:
+        if named.len() > 0 or arguments.len() > 0:
+            for argument in arguments: named.push(argument ++ "")
             let (linked, unlinked) = session_link_named(exe, dir, search, named)
             if unlinked.len() > 0: return ([], unlinked)
             orc_native_path(shared, linked, false)
@@ -713,9 +714,10 @@ impl Session:
         let packaged = []
         for library in &comp.zcu.project_config.link_libs: packaged.push(library ++ "")
         for library in &comp.zcu.project_config.dep_link_libs: packaged.push(library ++ "")
+        let arguments = []
         for library in &comp.zcu.project_config.dep_link_args:
-            if library.ends_with(".a") or session_is_library_path(library): packaged.push(library ++ "")
-        let (members, unbound) = code.bind_foreign(object, named, checked, exe, dir, comp.zcu.project_config.link_search_paths, packaged)
+            if library.ends_with(".a") or session_is_library_path(library): packaged.push(library ++ "") else: arguments.push(library ++ "")
+        let (members, unbound) = code.bind_foreign(object, named, checked, exe, dir, comp.zcu.project_config.link_search_paths, packaged, arguments)
         if unbound.len() > 0:
             wl_mem_buf_dispose(object)
             for engine in &engines: wl_mem_buf_dispose(engine)
