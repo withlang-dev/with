@@ -902,12 +902,14 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     comp.bundle_manifest_path = with_str_clone_ref(mf_path)
     let pool = if live_stdio: comp.compile_entry_source_text(src_path, src) else: comp.compile_test_entry(src_path, src, include_paths, defines, link_libs)
     let emitted = comp.finish_entry_object(pool, src_path, obj_path, true)
+    var compile_errors = ""
     if cap_comp == 0:
-        let _ce_comp = session_stdio_capture_end()
+        session_stdio_capture_end()
+        compile_errors = session_stdio_captured(out_log, err_log).1
     runtime_setenv("WITH_SESSION_UNWIND", prev_su)
     g_sess_inproc_compile_count = g_sess_inproc_compile_count + 1
     if emitted.len() == 0:
-        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: runtime_read_file(err_log) }
+        return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: compile_errors }
     if live_stdio: comp.print_warnings()
     let materializing = with_clock_nanos()
     orc_finish_phase(session.attempt, materializing)
@@ -1336,8 +1338,7 @@ fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_s
     let closed = with_libc_close(fd)
     with_free(arg as *mut c_void)
     session = mat.session
-    let cap_out = if live_stdio: "" else: runtime_read_file(work_dir ++ "/orc_agree.stdout.cap")
-    let cap_err = if live_stdio: "" else: runtime_read_file(work_dir ++ "/orc_agree.stderr.cap")
+    let (cap_out, cap_err) = if live_stdio: ("", "") else: session_stdio_captured(work_dir ++ "/orc_agree.stdout.cap", work_dir ++ "/orc_agree.stderr.cap")
     let dispose_error = orc_session_dispose(session)
     if closed != 0: return (false, -1, "", "", "guest termination channel close failed", false)
     if not mat.ok:

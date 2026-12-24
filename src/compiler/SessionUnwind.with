@@ -1984,7 +1984,7 @@ fn session_win_restore_fd(saved: i64, dest: i32) -> bool:
         let close_fd: extern "C" fn(i32) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i32) -> i32)
         close_fd(saved as i32) == 0 and restored
 
-fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = false) -> i32:
+fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = false, unlinked: bool = false) -> i32:
     if g_session_pipes != 0:
         unsafe:
             return session_pipe_scope(*(g_session_pipes as *mut SessionPipes), out_path, err_path, user)
@@ -2024,8 +2024,8 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = fals
         let ep = str_copy_bytes(err_path)
         let fd_out = f_creat(op, 0o644)
         let fd_err = f_creat(ep, 0o644)
-        g_su_cap_kept_out = if fd_out >= 0: with_libc_open(op as *const c_char, 0, 0) else: -1
-        g_su_cap_kept_err = if fd_err >= 0: with_libc_open(ep as *const c_char, 0, 0) else: -1
+        g_su_cap_kept_out = if unlinked and fd_out >= 0 and fd_err >= 0: with_libc_open(op as *const c_char, 0, 0) else: -1
+        g_su_cap_kept_err = if unlinked and fd_out >= 0 and fd_err >= 0: with_libc_open(ep as *const c_char, 0, 0) else: -1
         if g_su_cap_kept_out >= 0: with_libc_unlink(op as *const c_char)
         if g_su_cap_kept_err >= 0: with_libc_unlink(ep as *const c_char)
         str_free_bytes(op)

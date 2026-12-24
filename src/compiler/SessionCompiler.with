@@ -674,7 +674,7 @@ impl Session:
         let captured = capture.len() > 0
         let printed = f"{capture}-tasks.stdout"
         let complained = f"{capture}-tasks.stderr"
-        if captured and session_stdio_capture_begin(printed, complained, true) != 0: return session_run_stopped("execute", "a task's output cannot be captured", [])
+        if captured and session_stdio_capture_begin(printed, complained, true, true) != 0: return session_run_stopped("execute", "a task's output cannot be captured", [])
         let (caught, origin, unable) = code.drive(budget_ns, everyone, shown, held)
         drove = origin
         if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "a task's output cannot be restored", [])
@@ -735,7 +735,7 @@ impl Session:
         let captured = capture.len() > 0 and entry.len() > 0
         let printed = f"{capture}{submitted}.stdout"
         let complained = f"{capture}{submitted}.stderr"
-        if captured and session_stdio_capture_begin(printed, complained, true) != 0: return session_run_stopped("execute", "the cell's output cannot be captured", [])
+        if captured and session_stdio_capture_begin(printed, complained, true, true) != 0: return session_run_stopped("execute", "the cell's output cannot be captured", [])
         code.note_flags(unit, checked)
         let before = code.families_now()
         let repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
