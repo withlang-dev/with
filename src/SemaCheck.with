@@ -4099,7 +4099,14 @@ impl Sema:
             let s = stmts[si]
             if ast.kind(s as NodeId) == NodeKind.NK_LET_BINDING and script_slot_types.contains(ast.get_data0(s as NodeId)):
                 init_index.insert(ast.get_data0(s as NodeId), si as i32)
-        if init_index.len() == 0: return
+        let unset = sema_new_map_i32_i32()
+        for slot in &script_slot_syms:
+            if session_frame_unset.contains(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
+        for (si, s) in stmts.enumerate():
+            if ast.kind(s as NodeId) != NodeKind.NK_ASSIGN or ast.kind(ast.get_data0(s as NodeId) as NodeId) != NodeKind.NK_IDENT: continue
+            let assigned = ast.get_data0(ast.get_data0(s as NodeId) as NodeId)
+            if (unset.get(assigned) ?? -1) == stmts.len32(): unset.insert(assigned, si as i32)
+        if init_index.len() == 0 and unset.len() == 0: return
         let main_sig = get_sig(fn_decl_semantic_symbol_at(main_decl, main_sym, main_di))
         let index = global_call_index()
         for si in 0..stmts.len():
@@ -4136,10 +4143,15 @@ impl Sema:
                 let rbody: i32 = script_capture_records[ri * 4]
                 let rsym: i32 = script_capture_records[ri * 4 + 1]
                 let rnode: i32 = script_capture_records[ri * 4 + 2]
-                let k: i32 = init_index.get(rsym) ?? -1
+                let k: i32 = init_index.get(rsym) ?? unset.get(rsym) ?? -1
                 if k < 0 or k <= si as i32 or not seen.contains(rbody): continue
                 let gname = with_str_clone_ref(pool_resolve(rsym))
                 let file = FileId(script_capture_records[ri * 4 + 3])
+                if unset.contains(rsym):
+                    let empty = Diagnostic.err(f"`{gname}` has no value, and this cell reaches a function that reads it", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
+                    empty.add_help(f"an earlier cell stopped before `{gname}` had a value, or after giving it away; bind it again with `let`, or assign to it, before the call")
+                    diags.emit(empty)
+                    return
                 let diag = Diagnostic.err("`" ++ gname ++ "` is read before its statement has run: a script's top-level binding is assigned where it stands (§29.15, D184)", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
                 diag.add_note("the statement that assigns it comes later in the file: move the read after it, or the binding before the statement that reaches this read")
                 diags.emit(diag)
@@ -27434,7 +27446,10 @@ impl Sema:
             arg_nodes.push(session_row_texts(plan.fields, at))
             arg_types.push(0)
             arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, [arg_nodes.len32() - 1], arg_types, arg_nodes, node)
-        store_resolved_call_args(node, arg_nodes)
+        let passed = ast.extra_len()
+        for argument in &arg_nodes: ast.add_extra(argument)
+        ast.set_data1(node as NodeId, passed)
+        ast.set_data2(node as NodeId, arg_nodes.len32())
         ast.set_data0(ast.get_data0(node as NodeId) as NodeId, fn_sym)
         resolved_generic_call_nodes.insert(node, fn_node)
         note_call_callee(node, CallCalleeKind.Generic)

@@ -64,7 +64,8 @@ fn __with_show_debug[T](__with_cell_val: &T): unsafe { __with_sess_result(1, __w
 fn __with_show_record[T](__with_cell_val: &T, spelling: &str, only: bool, names: &str, cells: fn(&T) -> List[str]):
     let shown = cells(__with_cell_val)
     var text = spelling ++ \" { \"
-    for (at, name) in names.split(\",\").enumerate():
+    let listed = names.split(\",\")
+    for (at, name) in listed.enumerate():
         if at > 0: text ++= \", \"
         text ++= name ++ \": \" ++ shown[at]
     text ++= \" }\"
@@ -75,7 +76,8 @@ fn __with_show_present[T](__with_cell_val: &T):
     unsafe { __with_sess_result(2, json) }
 fn __with_show_table[T](rows: &List[T], names: &str, cells: fn(&T) -> List[str]):
     let columns = List[str].new()
-    for name in names.split(\",\"): columns.push(name ++ \"\")
+    let listed = names.split(\",\")
+    for name in &listed: columns.push(name ++ \"\")
     let shown = List[List[str]].new()
     let total = rows.len()
     let limit = if total < __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS: total else: __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS
@@ -112,6 +114,25 @@ fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler,
     committed.session_interface_rest_texts = unread_texts
     let pristine = sema_fork(committed, committed.ast.fork())
     (SessionCompiler { committed, opened: pristine, path: path ++ "", cells: 0, label: "" }, opened)
+
+fn session_follow_generics(checked: Sema, first: i32) -> Sema:
+    let wanted = checked.session_generic_followers(first)
+    if wanted.len() == 0: return checked
+    var all = session_trial(checked)
+    for (template, earlier) in &wanted: all.session_follow_instance(template, earlier)
+    if not all.diags.has_errors(): return all
+    var kept = checked
+    for (template, earlier) in &wanted:
+        var one = session_trial(kept)
+        one.session_follow_instance(template, earlier)
+        if not one.diags.has_errors(): kept = one
+    kept
+
+fn session_trial(checked: &Sema) -> Sema:
+    var trial = sema_fork(checked, checked.ast.fork())
+    trial.session_tasks_live = checked.session_tasks_live
+    trial.session_needs_notebook = checked.session_needs_notebook
+    trial
 
 fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPool) -> (AstPool, DiagnosticList):
     var lexer = Lexer.init(text, file)
@@ -222,6 +243,7 @@ impl SessionCompiler:
         sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
         sema.session_begin_cell(first, frame_node, file, release)
         if not sema.diags.has_errors(): sema.check_appended(first)
+        if not sema.diags.has_errors(): sema = session_follow_generics(sema, first)
         if not sema.diags.has_errors(): sema.session_settle_cell(first)
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])
@@ -246,7 +268,7 @@ impl SessionCompiler:
         if comp.zcu.session_cell >= 0: comp.zcu.session_commit_cell()
 
 type SessionFnFamily {
-    sym: i32,
+    name: str,
     abi: str,
     slots: List[u64],
 }
@@ -427,19 +449,21 @@ impl SessionCode:
         var ended = move self.orc
         orc_session_dispose(ended)
 
-    fn family_of(sym: i32) -> isize:
+    fn family_of(name: &str) -> isize:
         for (at, family) in families.enumerate():
-            if family.sym == sym: return at
+            if family.name == name: return at
         -1
 
     mut fn follow(unit: i64, stubs: &List[(i32, str)], checked: &Sema):
         for (sym, name) in stubs:
             let slot = orc_unit_lookup_export(orc, unit, name ++ "$slot")
             if slot == 0: continue
-            let abi = checked.session_fn_abis.get(sym) ?? ""
-            let at = family_of(sym)
+            let instance = checked.session_instance_family(sym)
+            let family = if instance.len() > 0: instance else: checked.pool_resolve(sym) ++ ""
+            let abi = if instance.len() > 0: checked.session_instance_abi(sym) else: checked.session_fn_abis.get(sym) ?? ""
+            let at = family_of(family)
             if at < 0:
-                families.push(SessionFnFamily { sym, abi: abi ++ "", slots: [slot] })
+                families.push(SessionFnFamily { name: family, abi: abi ++ "", slots: [slot] })
             else if families[at].abi == abi:
                 let body = unsafe { *(slot as *const u64) }
                 for earlier in &families[at].slots: unsafe { *(earlier as *mut u64) = body }

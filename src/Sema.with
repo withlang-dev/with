@@ -10473,9 +10473,83 @@ impl Sema:
         if di < decl_source_file_ids.len() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: return true
         session_emitted.contains(pool_resolve(fn_sym))
 
+    fn session_instance_family(mono: i32) -> str:
+        if session_frame_node <= 0: return ""
+        let at = concrete_specialization_by_sym.get(mono) ?? -1
+        if at < 0: return ""
+        let template = concrete_specialization_nodes[at]
+        if ast.file(template as NodeId) as i32 < SESSION_CELL_FILES: return ""
+        var family = pool_resolve(fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))) ++ "$family"
+        let start = concrete_specialization_subst_starts[at]
+        for i in 0..concrete_specialization_subst_counts[at]: family ++= f":{resolve_alias(concrete_specialization_subst_types[start + i] as TypeId) as i32}"
+        family
+
+    fn session_instance_abi(mono: i32) -> str:
+        let at = concrete_specialization_by_sym.get(mono) ?? -1
+        if at < 0: "" else: session_sig_shape(concrete_specialization_sigs[at], concrete_specialization_nodes[at])
+
+    fn session_generic_followers(first: i32) -> List[(i32, i32)]:
+        let found = []
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di) as i32
+            if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL: continue
+            let meta = ast.find_fn_meta(decl as NodeId)
+            if meta < 0 or ast.fn_meta_tp_count(meta) == 0: continue
+            let named = fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di)
+            let settled = []
+            for (at, template) in concrete_specialization_nodes.enumerate():
+                if template == decl: settled.push(session_instance_family(concrete_specialization_syms[at]))
+            let base = found.len()
+            let families = []
+            for (at, template) in concrete_specialization_nodes.enumerate():
+                if template == decl or concrete_specialization_subst_counts[at] != ast.fn_meta_tp_count(meta) as isize: continue
+                let family = session_instance_family(concrete_specialization_syms[at])
+                if family.len() == 0 or settled.contains(family) or fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId)) != named: continue
+                var known = -1
+                for (k, name) in families.enumerate():
+                    if name == family: known = k
+                if known >= 0: found[base + known] = (decl, concrete_specialization_syms[at])
+                else:
+                    families.push(family)
+                    found.push((decl, concrete_specialization_syms[at]))
+        found
+
+    mut fn session_follow_instance(template: i32, instance_of: i32):
+        let earlier = concrete_specialization_by_sym.get(instance_of) ?? -1
+        if earlier < 0: return
+        let meta = ast.find_fn_meta(template as NodeId)
+        let tp_start = ast.fn_meta_tp_start(meta)
+        let tp_count = ast.fn_meta_tp_count(meta)
+        let tp_syms = []
+        let types = []
+        var pos = tp_start
+        let start = concrete_specialization_subst_starts[earlier]
+        for ti in 0..tp_count:
+            tp_syms.push(ast.get_extra(pos))
+            types.push(concrete_specialization_subst_types[start + ti])
+            pos += 2 + ast.get_extra(pos + 1)
+        let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_types = sema_clone_i32_list(generic_subst_type_ids)
+        generic_subst_param_syms = sema_clone_i32_list(tp_syms)
+        generic_subst_type_ids = sema_clone_i32_list(types)
+        let named = fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))
+        let instance = generic_specialization_key(named, template, tp_start, tp_count)
+        generic_subst_param_syms = saved_syms
+        generic_subst_type_ids = saved_types
+        if generic_specialization_cache.contains(instance): return
+        let mono = pool_intern(f"{pool_resolve(named)}__sema__{instance}")
+        let concrete = []
+        for _ in 0..ast.fn_meta_param_count(meta): concrete.push(0)
+        let sig = check_fn_body_concrete(template, tp_syms, types, mono, concrete, template)
+        if sig >= 0: generic_specialization_cache.insert(sema_owned_text(instance), sig_return_type(sig))
+
     fn session_fn_abi(sym: i32, decl: i32) -> str:
         let sig: i32 = sig_lookup.get(sym) ?? -1
-        if sig < 0: return ""
+        let meta = ast.find_fn_meta(decl as NodeId)
+        if sig < 0: return if meta >= 0 and ast.fn_meta_tp_count(meta) > 0: f"generic|{ast.fn_meta_flags(meta)}|{ast.fn_meta_tp_count(meta)}|{ast.fn_meta_param_count(meta)}" else: ""
+        session_sig_shape(sig, decl)
+
+    fn session_sig_shape(sig: i32, decl: i32) -> str:
         let meta = ast.find_fn_meta(decl as NodeId)
         var shape = f"{if meta >= 0: ast.fn_meta_flags(meta) else: 0}|{resolve_alias(sig_return_type(sig) as TypeId) as i32}|"
         for at in 0..sig_get_param_count(sig):

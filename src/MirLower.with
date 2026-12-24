@@ -6566,7 +6566,7 @@ impl MirBuilder:
         if sema.session_frame_node > 0 and (sema.session_frame_live.contains(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
-            session_note_set(local_id, (rhs_expr != 0) as i64)
+            session_note_set(local_id, 1)
             bind_local(name_sym, local_id)
             return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
@@ -14820,7 +14820,8 @@ impl MirBuilder:
         lower_call_with_arg_nodes_recv(fn_op, callee_sym, -1, arg_nodes, ret_ty, node, call_node)
 
     mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
-        let local = lookup_local(sym)
+        let known = lookup_local(sym)
+        let local = if known < 0 and lookup_alias_place(sym) < 0 and sema.session_frame_node > 0: ensure_global_local(sym) else: known
         if local >= 0:
             let ty = local_type(local)
             if sema.type_needs_drop_frozen(ty) == 0 or sema.is_copy_frozen(ty as TypeId) == 0 or sema.closure_capture_by_place(node, index):
