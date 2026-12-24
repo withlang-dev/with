@@ -10848,8 +10848,20 @@ impl Sema:
 
     fn session_live_bindings() -> List[i32]:
         let live = []
-        for sym in &script_slot_syms:
-            if session_frame_live.contains(sym): live.push(sym)
+        var after = 0
+        var found = true
+        while found:
+            var next = 0
+            var next_sym = 0
+            for sym in &script_slot_syms:
+                let binding = session_frame_live.get(sym) ?? 0
+                if binding > after and (next == 0 or binding < next):
+                    next = binding
+                    next_sym = sym
+            found = next != 0
+            if found:
+                live.push(next_sym)
+                after = next
         live
 
     mut fn check_prepared():
