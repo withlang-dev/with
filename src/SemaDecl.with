@@ -932,6 +932,12 @@ impl Sema:
         for fi in 0..field_count:
             if field_slot_is_pub(ast.get_extra(align_base + fi)): pub_field_keys.insert(sema_field_key(node, field_names[fi]))
 
+    mut fn extend_decl_index():
+        for di in decl_index_by_node_count..ast.decl_count():
+            let node = ast.get_decl(di) as i32
+            if not decl_index_by_node.contains(node): decl_index_by_node.insert(node, di)
+        decl_index_by_node_count = ast.decl_count() as i32
+
     fn find_decl_index(node: i32) -> i32:
         if decl_index_by_node.contains(node):
             return decl_index_by_node.get(node).unwrap()
