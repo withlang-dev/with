@@ -54,6 +54,10 @@ type SessionNamed {
     file: i32,
     tid: i32,
     storage: i32,
+    generation: i32,
+    moved_file: i32,
+    version: i32,
+    returns: str,
 }
 
 impl SessionCellReport:
@@ -164,7 +168,8 @@ impl SessionCompiler:
             let binding = committed.session_frame_live.get(sym) ?? 0
             let spelled = committed.pool_resolve(sym)
             if binding == 0 or spelled.contains("$"): continue
-            named.push(SessionNamed { line: 0, lines: 0, kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_frame_moved.contains(sym), unset: committed.session_frame_unset.contains(sym), file: committed.ast.file(binding as NodeId) as i32, tid: committed.script_slot_types.get(sym) ?? 0, storage: committed.session_frame_storage.get(sym) ?? 0 })
+            let mover = committed.session_frame_moved.get(sym) ?? 0
+            named.push(SessionNamed { line: committed.node_line(binding), lines: 0, kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_frame_moved.contains(sym), unset: committed.session_frame_unset.contains(sym), file: committed.ast.file(binding as NodeId) as i32, tid: committed.script_slot_types.get(sym) ?? 0, storage: committed.session_frame_storage.get(sym) ?? 0, generation: committed.session_generations.get(sym) ?? 1, moved_file: if mover > 0: committed.ast.file(mover as NodeId) as i32 else: 0, version: 1, returns: "" })
         for di in opened.ast.decl_count()..committed.ast.decl_count():
             let file = committed.decl_source_file_ids[di] as i32
             if file < SESSION_FIRST_FILE or committed.superseded_decls.contains(di): continue
@@ -178,7 +183,15 @@ impl SessionCompiler:
             let to = committed.ast.get_end(decl)
             let source = if from >= 0 and to <= text.len32() and from < to: text.slice(from, to) else: ""
             let line = if source.len() > 0: text.slice(0, from).split("\n").len32() else: 0
-            named.push(SessionNamed { line, lines: source.split("\n").len32(), kind: if kind == NodeKind.NK_FN_DECL: "fn" else: "type", name: spelled ++ "", spelling: "", source, mutable: false, moved: false, unset: false, file, tid: 0, storage: 0 })
+            var version = 0
+            for earlier in opened.ast.decl_count()..di + 1:
+                let other = committed.ast.get_decl(earlier)
+                if committed.ast.kind(other) == kind and committed.ast.get_data0(other) == committed.ast.get_data0(decl): version += 1
+            var returns = ""
+            if kind == NodeKind.NK_FN_DECL:
+                let sig = committed.get_sig(committed.fn_decl_semantic_symbol_at(decl as i32, committed.ast.get_data0(decl), di))
+                if sig >= 0: returns = committed.type_name(committed.sig_return_type(sig))
+            named.push(SessionNamed { line, lines: source.split("\n").len32(), kind: if kind == NodeKind.NK_FN_DECL: "fn" else: "type", name: spelled ++ "", spelling: "", source, mutable: false, moved: false, unset: false, file, tid: 0, storage: 0, generation: 1, moved_file: 0, version, returns })
         named
 
     fn stale_callers(first: i32) -> List[(str, str, i32)]: committed.session_stale_callers(first)
@@ -599,6 +612,9 @@ type Session {
     ended_output: str,
     ended_errors: str,
     refused_in: str,
+    checked_ns: i64,
+    loaded_ns: i64,
+    ran_ns: i64,
 }
 
 fn session_unopened(opt_level: i32) -> Session:
@@ -606,7 +622,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "" }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "", checked_ns: 0, loaded_ns: 0, ran_ns: 0 }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -614,14 +630,16 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "" }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "", checked_ns: 0, loaded_ns: 0, ran_ns: 0 }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
         var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
         run_cell(text, false, own)
 
-    mut fn submit_under(text: &str, mut held: SessionExecContext) -> SessionRun: run_cell(text, false, held)
+    mut fn submit_under(text: &str, mut held: SessionExecContext) -> SessionRun:
+        if held.submission_id > 0: submitted = held.submission_id - 1
+        run_cell(text, false, held)
 
     mut fn close() -> SessionRun:
         var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
@@ -655,15 +673,21 @@ impl Session:
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "a task stopped before its end", diagnostics: [], caught, shown, output, error_output }
 
     mut fn run_cell(text: &str, release: bool, mut held: SessionExecContext) -> SessionRun:
-        submitted += 1
+        if not release: submitted += 1
         files.push((SESSION_FIRST_FILE + compiler.cells, submitted))
         pinned = []
+        let began = with_clock_nanos()
+        checked_ns = 0
+        loaded_ns = 0
+        ran_ns = 0
         let (checked, report) = if release: compiler.check_release(comp) else: compiler.check(text, comp)
         refused_in = if report.ok: "" else: report.phase ++ ""
         if not report.ok:
             let message = if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the cell was refused"
             return session_run_stopped("check", message, report.into_diagnostics())
         let object = compiler.emit(checked, report.first_decl, comp)
+        let compiled = with_clock_nanos()
+        checked_ns = compiled - began
         if object == 0: return session_run_stopped("compile", "the cell did not compile to an object", [])
         if session_meter_refused():
             wl_mem_buf_dispose(object)
@@ -694,6 +718,8 @@ impl Session:
         if unit == 0:
             code.forget_after(bound)
             return session_run_stopped(if unloaded.starts_with("ResourceLimit("): "limit" else: "link", unloaded, [])
+        let loaded = with_clock_nanos()
+        loaded_ns = loaded - compiled
         var shown = session_presentation(shown_limit)
         var caught = 0
         let captured = capture.len() > 0 and entry.len() > 0
@@ -707,6 +733,7 @@ impl Session:
             session_tasks_started_by(held.submission_id)
             session_statement_cb(0)
             let (unwound, unable) = code.run_under(entry, shown, held)
+            ran_ns = with_clock_nanos() - loaded
             if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
             if unable.len() > 0:
                 code.unfollow(repointed, before)

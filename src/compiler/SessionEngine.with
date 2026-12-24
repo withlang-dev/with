@@ -656,13 +656,13 @@ fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
         if entry.kind == "binding":
             let state = if entry.unset: SESS_SLOT_UNINIT else if entry.moved: SESS_SLOT_MOVED else: SESS_SLOT_LIVE
             var preview = List[SessionPreviewPart].new()
-            sess_preview_layout(session.compiler.committed, eng.work_dir ++ "/notebook.with", entry.tid, preview)
+            sess_preview_layout(session.compiler.committed, session.compiler.path, entry.tid, preview)
             let byte_size = if preview.len() > 0: preview[0].size else: 0
             let storage_addr = session.code.slot_address(entry.storage) as i64
             eng.slots.push(SessionSlot {
-                storage: [], preview, name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "",
+                storage: [], preview, name: entry.name ++ "", generation: entry.generation, type_str: entry.spelling ++ "",
                 is_mut: entry.mutable, state,
-                origin_submission_id: submission, origin_exec_count: 0, origin_line: 0, moved_submission_id: 0, moved_line: 0,
+                origin_submission_id: submission, origin_exec_count: if submission == running: count else: session_exec_count_of(eng, submission), origin_line: entry.line, moved_submission_id: if entry.moved_file != 0: session.submission_of(entry.moved_file) else: 0, moved_line: 0,
                 storage_addr, byte_size, active: true,
             })
         else if entry.kind == "fn":
@@ -673,14 +673,14 @@ fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
             let params_sig = if open >= 0 and close > open: header.slice(open + 1, close) ++ "" else: ""
             let after = if arrow >= 0: header.slice(arrow + 4, header.len()).trim() ++ "" else: ""
             let ends = after.find(":")
-            let ret_type = if arrow < 0: "Unit" else if ends >= 0: after.slice(0, ends).trim() ++ "" else: after
+            let ret_type = if entry.returns.len() > 0: entry.returns ++ "" else if arrow < 0: "Unit" else if ends >= 0: after.slice(0, ends).trim() ++ "" else: after
             eng.functions.push(SessionFnDecl {
-                source_name: entry.name ++ "", source_count: if submission == running: count else: session_exec_count_of(eng, submission), fn_id: eng.functions.len(), dispatch_id: -1, name: entry.name ++ "", version: 1,
+                source_name: entry.name ++ "", source_count: if submission == running: count else: session_exec_count_of(eng, submission), fn_id: eng.functions.len(), dispatch_id: -1, name: entry.name ++ "", version: entry.version,
                 params_sig, ret_type, raw_text: entry.source ++ "",
                 impl_addr: 0, unit_id: 0, submission_id: submission, exec_count: 0, decl_line: entry.line, active: true, stale: false,
             })
         else:
-            eng.types.push(SessionTypeDecl { name: entry.name ++ "", version: 1, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
+            eng.types.push(SessionTypeDecl { name: entry.name ++ "", version: entry.version, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
     g_session_states[eng.session_slot].put(session)
 
 fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64) -> (SessionEngine, SessionSubmitResult):
@@ -726,6 +726,9 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     for (caller, callee, file) in &session.pinned:
         stale.push(f"{caller} (cell [{session_exec_count_of(eng, session.submission_of(file))}]) still calls the earlier {callee}")
     eng.orc = session.code.jit()
+    eng.orc.attempt.compile_ns = session.checked_ns
+    eng.orc.attempt.materialize_ns = session.loaded_ns
+    eng.orc.attempt.execute_ns = session.ran_ns
     g_session_states[eng.session_slot].put(session)
     eng.state = SESSION_STATE_READY
     session_refresh_catalog(eng, sub_id, exec_cnt)
