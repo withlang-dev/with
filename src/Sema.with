@@ -10619,12 +10619,23 @@ impl Sema:
 
     fn session_decl_mentions(di: i32, sym: i32) -> bool:
         if di <= 0: return false
+        let spelled = pool_resolve(sym)
+        let dot = spelled.rfind(".")
+        let member = if dot >= 0: pool_lookup_symbol(spelled.slice(dot + 1, spelled.len())) else: sym
         for node in ast.get_decl(di - 1) as i32 + 1..ast.get_decl(di) as i32:
-            if ast.kind(node as NodeId) == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true
+            let kind = ast.kind(node as NodeId)
+            if kind == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true
+            if kind == NodeKind.NK_FIELD_ACCESS and member != 0 and ast.get_data1(node as NodeId) == member: return true
         false
 
     mut fn session_still_called(holder: i32) -> bool:
+        var walked = []
+        session_called_past(holder, walked)
+
+    mut fn session_called_past(holder: i32, mut walked: List[i32]) -> bool:
         if session_tasks_live: return true
+        if walked.contains(holder): return false
+        walked.push(holder)
         let held = ast.get_decl(holder)
         let sym = fn_decl_semantic_symbol_at(held as i32, ast.get_data0(held), holder)
         var replaced_by = holder
@@ -10632,15 +10643,17 @@ impl Sema:
             let later = ast.get_decl(di)
             if replaced_by == holder and ast.kind(later) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di) == sym: replaced_by = di
         if replaced_by == holder or (session_decl_abis.get(holder) ?? "") == (session_decl_abis.get(replaced_by) ?? ""): return false
-        for di in holder + 1..replaced_by:
+        let written_in = decl_source_file_ids[holder]
+        for di in 1..replaced_by:
+            if di == holder or (di < holder and decl_source_file_ids[di] != written_in): continue
             if ast.kind(ast.get_decl(di)) != NodeKind.NK_FN_DECL or not session_decl_mentions(di, ast.get_data0(held)): continue
-            if not superseded_decls.contains(di) or session_still_called(di): return true
+            if not superseded_decls.contains(di) or session_called_past(di, walked): return true
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for slot in &slots:
             let binding = session_frame_live.get(slot) ?? 0
-            if binding <= held as i32 or binding >= ast.get_decl(replaced_by) as i32: continue
-            if type_holds_callable(script_slot_types.get(slot) ?? 0, 0): return true
+            if binding == 0 or not type_holds_callable(script_slot_types.get(slot) ?? 0, 0): continue
+            if binding > held as i32 or (script_slot_muts.get(slot) ?? 0) != 0: return true
         false
 
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
