@@ -410,12 +410,14 @@ impl SessionCode:
             else:
                 let archive = if target.starts_with("linux_"): session_named_archive(search, library) else: ""
                 if archive.len() > 0: orc_native_path(archives, archive, true) else if not named.contains(library): named.push(library ++ "")
+        var reachable = OrcNativePaths { paths: [], packages: [] }
+        for path in &shared.paths: orc_native_path(reachable, path, shared.packages.contains(path))
         if named.len() > 0 or arguments.len() > 0:
             for argument in arguments: named.push(argument ++ "")
             let (linked, unlinked) = session_link_named(exe, dir, search, named)
             if unlinked.len() > 0: return ([], unlinked)
-            orc_native_path(shared, linked, false)
-        let opened = orc_open_native_libraries(orc, library, shared.paths, foreign, object)
+            orc_native_path(reachable, linked, false)
+        let opened = orc_open_native_libraries(orc, library, reachable.paths, foreign, object)
         orc = opened.0
         if opened.1.len() > 0: return ([], opened.1)
         let (members, unselected) = session_select_archive_members(archives, object, undefined, target, orc.approved_names, orc, library.dylib_handle, shared)
@@ -434,7 +436,7 @@ impl SessionCode:
         let addresses = List[u64].new()
         for name in &foreign:
             if defined.contains(name): continue
-            let (found, _, conflict) = orc_native_provider(orc, library.dylib_handle, shared, name, false)
+            let (found, _, conflict) = orc_native_provider(orc, library.dylib_handle, reachable, name, false)
             if conflict.len() > 0: return ([], f"`{name}`: " ++ conflict)
             let address = if found != 0: found else: orc_system_address(target, name)
             if address == 0:
