@@ -28,6 +28,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_c_import_keys: s.session_c_import_keys,
         session_link_libs: s.session_link_libs,
         session_view_bindings: s.session_view_bindings,
+        session_revived: s.session_revived,
         session_global_nodes: s.session_global_nodes,
         session_file_labels: s.session_file_labels,
         session_fn_abis: s.session_fn_abis,

@@ -262,7 +262,14 @@ fn jup_gate_pressure():
     let bytes = jzmtp_bytes_from_str("b".repeat(131072))
     let packet = jzmtp_encode_frame(bytes, false, false)
     var n = 0
-    while n < 512 and jzmtp_send_all(slow_fd, packet): n += 1
+    var refused = 0
+    while n < 512 and refused < 3:
+        if jzmtp_send_all(slow_fd, packet):
+            n += 1
+            refused = 0
+        else:
+            refused += 1
+            with_nanosleep(20000000)
     assert(n < 512 and set_timeout(slow_fd, 750) == 0)
     let start = with_clock_nanos()
     publisher.publish([[1], bytes])

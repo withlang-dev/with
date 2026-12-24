@@ -744,6 +744,7 @@ type Sema {
     session_c_import_keys: List[str],
     session_link_libs: List[str],
     session_view_bindings: HashMap[i32, i32, Minted],
+    session_revived: HashMap[i32, i32, Minted],
     session_global_nodes: HashMap[i32, i32, Minted],
     session_file_labels: HashMap[i32, str, Minted],
     session_fn_abis: HashMap[i32, str, Minted],
@@ -2840,6 +2841,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_c_import_keys: [],
         session_link_libs: [],
         session_view_bindings: sema_new_map_i32_i32(),
+        session_revived: sema_new_map_i32_i32(),
         session_global_nodes: sema_new_map_i32_i32(),
         session_file_labels: sema_new_map_i32_str(),
         session_fn_abis: sema_new_map_i32_str(),
@@ -10757,7 +10759,9 @@ impl Sema:
         for sym in &session_cell_revives: revives.push(sym)
         session_cell_moves = []
         session_cell_revives = []
+        session_revived = sema_new_map_i32_i32()
         for sym in &revives:
+            if session_frame_moved.contains(sym): session_revived.insert(sym, 1)
             session_frame_moved.remove(sym)
             session_frame_unset.remove(sym)
         for sym in &moves:
