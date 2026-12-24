@@ -18494,6 +18494,7 @@ fn mir_fn_is_always_reached(sema: &Sema, ast_pool: &AstPool, decl: i32, fn_sym: 
 fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule, export_roots: &List[i32]) -> HashMap[i32, i32, Minted]:
     let unreached = sema_new_map_i32_i32()
     let impl_spans = mir_trait_impl_spans(ast_pool)
+    let cell_first = if sema.session_frame_node > 0: sema.session_first_decl else: 0
     var has_main = false
     for di in 0..ast_pool.decl_count():
         let decl = ast_pool.get_decl(di)
@@ -18512,6 +18513,7 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
     for sym in mir_mod.body_fn_syms:
         if not unreached.contains(sym): pending.push(sym)
     for di in sema.global_init_order:
+        if di < cell_first: continue
         let decl = ast_pool.get_decl(di)
         let value = ast_pool.get_data1(decl)
         let tid = sema.typed_binding_types.get(decl as i32) ?? 0
@@ -20069,6 +20071,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
     let initialized = []
     if on_demand:
         for di in sema.global_init_order:
+            if di < sema.session_first_decl: continue
             let decl = ast_pool.get_decl(di)
             let value = ast_pool.get_data1(decl)
             let tid = sema.typed_binding_types.get(decl as i32) ?? 0
