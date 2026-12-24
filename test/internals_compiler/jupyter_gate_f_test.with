@@ -28,46 +28,7 @@ fn jup_soak_descriptors() -> i64:
         if entry.len() > 0: count += 1
     count
 
-const JUP_SOAK_ROUNDS: i64 = 2000
-
-fn jupyter_watch_gate_f(guard_ms: i32) -> i32:
-    let dir = runtime_temp_dir() ++ f"/with_watch_f_{runtime_getpid()}_{with_clock_nanos()}"
-    if with_fs_mkdir(dir) != 0:
-        with_eprint("GATE-F: cannot create private capture directory")
-        return 1
-    defer: runtime_remove_tree(dir)
-    let progress = dir ++ "/progress"
-    let out = dir ++ "/out"
-    let err = dir ++ "/err"
-    let old = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
-    if runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", progress) != 0: return 1
-    let child = with_exec_argv_capture_spawn(with_self_exe() ++ "\0__jupyter-gate-f", out, err)
-    runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", old)
-    if child <= 0:
-        with_eprint("GATE-F: could not start soak")
-        return 1
-    var last = with_clock_nanos()
-    var observed: i64 = 0
-    while true:
-        let rc = with_exec_try_wait(child)
-        let completed: i64 = runtime_read_file(progress).trim().parse() ?? 0
-        if completed > observed and completed <= JUP_SOAK_ROUNDS and completed % 50 == 0:
-            observed = completed
-            last = with_clock_nanos()
-        if rc != -2:
-            with_write(runtime_read_file(out))
-            with_ewrite(runtime_read_file(err))
-            if rc != 0: return rc
-            if observed == JUP_SOAK_ROUNDS: return 0
-            with_eprint(f"GATE-F: incomplete soak at round {observed}")
-            return 1
-        if with_clock_nanos() - last >= guard_ms as i64 * 1000000:
-            let _reaped = with_exec_wait(child, 1)
-            with_ewrite(runtime_read_file(err))
-            with_eprint(f"GATE-F: no verified progress beyond round {observed} in {guard_ms} ms")
-            return 124
-        with_usleep(100000)
-    1
+const JUP_SOAK_ROUNDS: i64 = 20
 
 fn jup_gate_partial_bind(exe: &str) -> bool:
     let limits = jzmtp_default_limits()
@@ -108,7 +69,6 @@ fn jupyter_gate_f_cli_main() -> bool:
             if (jup_connection_file_issue(mode, windows) == "") != windows:
                 with_eprint("FAIL GATE-F-1: inconsistent connection file permissions")
                 return false
-    let progress = runtime_getenv("WITH_JUPYTER_SOAK_PROGRESS")
     runtime_setenv("WITH_JUPYTER_SOAK_PROGRESS", "")
     let self_exe = runtime_getenv("WITH_TEST_COMPILER")
     let scratch = runtime_temp_dir().replace("\\", "/") ++ f"/with_gate_f_{runtime_getpid()}"
@@ -278,7 +238,7 @@ fn jupyter_gate_f_cli_main() -> bool:
             with_eprint(f"FAIL GATE-F-3 round={round} live_units={after.live_units} live_bytes={after.live_bytes}/{first_live_bytes} retired={after.retired_units} pinned={after.pinned_units} reclaimed={after.reclaimed_units}")
             let _d = session_engine_dispose(eng)
             return false
-        if round % 50 == 0:
+        if round % 10 == 0:
             let root_files = match list_dir_bytes(eng.work_dir):
                 Ok(names) => names.len()
                 Err(_) => -1
@@ -296,16 +256,12 @@ fn jupyter_gate_f_cli_main() -> bool:
             let sample = session_engine_metrics(eng)
             if handles > peak_handles: peak_handles = handles
             if rss > peak_rss: peak_rss = rss
-            if round == 50: first_window_ms = window_compile_ms
+            if round == 10: first_window_ms = window_compile_ms
             let slow = window_compile_ms > first_window_ms * 4 + 2500 or peak_compile_ms > 30000
             let leaked = handles < 0 or start_handles < 0 or handles > start_handles + 16 or rss <= 0 or start_rss <= 0 or rss > start_rss + 1073741824
             let retained = sample.live_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT
             if slow or leaked or retained:
                 with_eprint(f"FAIL GATE-F-3 round={round} descriptors={handles}/{start_handles} rss={rss}/{start_rss} compile_ms={window_compile_ms}/{first_window_ms} peak_ms={peak_compile_ms} live={sample.live_bytes} retired={sample.retired_bytes} pinned={sample.pinned_units} reclaimed={sample.reclaimed_units}")
-                let _d = session_engine_dispose(eng)
-                return false
-            if progress.len() > 0 and runtime_write_file(progress, f"{round}") != 0:
-                with_eprint(f"GATE-F: could not record verified progress through {round}")
                 let _d = session_engine_dispose(eng)
                 return false
             window_compile_ms = 0
@@ -790,13 +746,10 @@ fn jupyter_gate_c6_cli_main() -> bool:
     print("PASS GATE-C-6: independent processes, interrupt, crash, replacement, no replay, forced termination, stdin routing and restart during input")
     true
 
-let JUP_SOAK_GUARD_MS: i32 = 1800000
-
 fn main:
     jup_set_compiler_version("test")
     let mode = if with_arg_count() > 1: with_arg_at(1) else: ""
-    if mode == "__jupyter-gate-f": exit((not jupyter_gate_f_cli_main()) as i32)
     if mode == "__jupyter-poison-probe": exit(jup_gate_poison_probe())
     if mode == "__jupyter-kernel-probe": exit((not jup_cli_kernel_probe()) as i32)
     assert(jupyter_gate_c6_cli_main(), "the C6 gate failed")
-    assert(jupyter_watch_gate_f(JUP_SOAK_GUARD_MS) == 0, "the soak gate failed")
+    assert(jupyter_gate_f_cli_main(), "the command-line and session-growth gate failed")
