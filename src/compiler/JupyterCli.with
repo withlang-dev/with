@@ -64,10 +64,7 @@ fn jup_cli_kernel_json(self_exe: &str) -> str:
     "  \"argv\": [" ++ jup_json_quote(exe_norm) ++ ", \"kernel\", \"-f\", \"{connection_file}\"],\n" ++
     "  \"display_name\": \"With\",\n" ++
     "  \"language\": \"with\",\n" ++
-    "  \"interrupt_mode\": \"message\",\n" ++
-    "  \"metadata\": {\n" ++
-    "    \"debugger\": true\n" ++
-    "  }\n" ++
+    "  \"interrupt_mode\": \"message\"\n" ++
     "}\n"
 
 fn jup_cli_argv[T](read: fn(str) -> T, text: &str) -> List[str]:
@@ -498,7 +495,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
     let src = runtime_read_file(arg)
     let cells = jupyter_notebook_split_cells(src)
     let cwd = runtime_getcwd()
-    let self_exe = with_arg_at(0)
+    let self_exe = with_self_exe()
     let created = session_engine_create(self_exe, cwd, 1)
     var eng = created.0
     if created.1.len() > 0:
