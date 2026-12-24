@@ -77,30 +77,26 @@ text to a shown value, fastest of seven runs in one warm session:
 
 | Cell | Whole cell | Check | Lower and generate |
 |---|---|---|---|
-| `x + 1` after 1 definition | 78 ms | 12 ms | 66 ms |
-| `let y = x + 1`, nothing shown | 80 ms | 12 ms | 67 ms |
-| `x + 1` after 50 function definitions | 84 ms | 13 ms | 70 ms |
-| `x + 1` after 200 function definitions | 92 ms | 15 ms | 78 ms |
-| A call into an earlier function | 90 ms | 15 ms | 76 ms |
-| A record declared and shown by its fields | 107 ms | 17 ms | 94 ms |
-| Opening the session | 372 ms | | |
-| The first cell | 109 ms | | |
-| One cell that defines 50 functions | 106 ms | | |
+| `x + 1` after 1 definition | 70 ms | 13 ms | 58 ms |
+| `let y = x + 1`, nothing shown | 71 ms | 13 ms | 60 ms |
+| `x + 1` after 50 function definitions | 75 ms | 14 ms | 61 ms |
+| `x + 1` after 200 function definitions | 86 ms | 16 ms | 71 ms |
+| A call into an earlier function | 87 ms | 16 ms | 69 ms |
+| A record declared and shown by its fields | 101 ms | 17 ms | 86 ms |
+| Opening the session | 388 ms | | |
+| The first cell | 97 ms | | |
+| One cell that defines 50 functions | 96 ms | | |
 
-A shown value costs one check. The 66 ms of lowering and generation for a
-one-line cell is not the cell: a profile of one such cell shows 40 ms
-lowering about 616 standard-library bodies that no cell has reached yet and
-38 ms generating code for the ones a conservative reachability keeps, and
-both are discarded when the object is trimmed. Earlier cells' code and
-standard-library code already loaded are not lowered again. Lowering a
-standard-library body only when a cell first reaches it is the next step
-(§6, step 7) and would bring a small cell to roughly 20 ms.
-
-Two facts follow. The cost is a fixed floor, not growth with session size
-(at least for small functions; large type definitions were not measured).
-And the session, which has already loaded everything, is twice as slow as
-compiling and linking the same program from nothing. The floor comes from
-running several whole compilations per cell (§5.2).
+A shown value costs one check. Earlier cells' code and library code already
+loaded are not lowered again, and a plain library function is lowered only
+when a lowered body refers to it. The 58 ms of lowering and generation for
+a one-line cell is still mostly not the cell: a profile shows about 31 ms
+lowering some 268 bodies no cell has reached (instances of generic
+functions and methods of trait impls, which the reachability rule keeps
+because code generation may refer to them without the MIR saying so) and
+about as much generating code for them before the object is trimmed.
+Lowering those on first use as well is step 7 of §6 and would bring a small
+cell to roughly 20 ms.
 
 **Target.** A trivial cell costs less than a from-scratch `with check` of
 the same source, because the session has already paid for the standard
@@ -542,9 +538,10 @@ Each step names what proves it.
    functions, methods and trait impls. *Proof: `session_fn_replace_test`,
    `session_gate_stored_functions_test`, `session_gate_generics_test`,
    `session_gate_closures_test`.*
-7. **Lower a standard-library body when a cell first reaches it. Not
-   built.** Today every checked body not yet loaded is lowered again in each
-   cell and trimmed from the object (§2). *Proof: the table of §2 again.*
+7. **Lower every library body only when a cell first reaches it. Partly
+   built.** Plain functions are; instances of generic functions and methods
+   of trait impls not yet loaded are still lowered in each cell and trimmed
+   from the object (§2). *Proof: the table of §2 again.*
 8. **Direct calls with invalidation** (§3.4), if a call-heavy benchmark
    across cells justifies it. Not built; every call to a session function
    goes through its stub.
@@ -561,7 +558,7 @@ Each step names what proves it.
    it started (Julia's rule)? *Ruled (D291): the new `f`. A frame already
    inside the old version finishes it (D286).*
 2. **The performance target** in §2. *The first bar (170 ms) is met: a
-   small warm cell is 78 to 92 ms. The next is set by step 7 of §6.*
+   small warm cell is 70 to 87 ms. The next is set by step 7 of §6.*
 3. **The existing debugger and time-travel code.** *Ruled (D290): removed
    when the old engine is deleted; the old engine is deleted once the
    session compiler is behind the engine API.*
