@@ -1,0 +1,25 @@
+//! expect-stdout: a typed tuple pattern binds across cells: 3
+//! expect-stdout: a record pattern binds across cells: 20
+//! expect-stdout: a nested pattern binds across cells: 6
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn shown(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "stopped in " ++ ran.phase ++ ": " ++ ran.message
+
+fn main:
+    let dir = runtime_temp_dir() ++ f"/with-session-patterns-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    shown(session, "let (a, b): (i64, i64) = (1, 2)\n")
+    print("a typed tuple pattern binds across cells: " ++ shown(session, "a + b\n"))
+    shown(session, "type Point { x: i64, y: i64 }\nlet p = Point { x: 4, y: 5 }\nlet Point { x, y } = p\n")
+    print("a record pattern binds across cells: " ++ shown(session, "x * y\n"))
+    shown(session, "let (first, (second, third)) = (1, (2, 3))\n")
+    print("a nested pattern binds across cells: " ++ shown(session, "first + second + third\n"))
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
