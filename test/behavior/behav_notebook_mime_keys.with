@@ -1,0 +1,16 @@
+//! expect-stdout: ok
+
+use std.notebook.*
+use std.json
+
+fn accepted(key: &str) -> bool:
+    var bundle = mime_text("x")
+    bundle.insert(key ++ "", Json.String("x"))
+    validate_mime_bundle(bundle, "").0
+
+fn main:
+    for key in ["application/vnd.shop$item", "application/a&b", "application/vnd.a-b+json", "text/x_y.z", "a/b!c#d^e"]:
+        assert(accepted(key), "refused " ++ key)
+    for key in ["text/a b", "text/a=b", "text/a:b", "text/a;b", "text/a,b", "text/a\"b", "text//b", "/b", "text/", "text"]:
+        assert(not accepted(key), "accepted " ++ key)
+    print("ok")
