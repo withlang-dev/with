@@ -54,92 +54,38 @@ type SessionNamed {
 impl SessionCellReport:
     move fn into_diagnostics() -> List[Diagnostic]: diagnostics
 
-type SessionResultPlan {
-    shown: bool,
-    present: bool,
-    display: bool,
-    debug: bool,
-    fields_only: bool,
-    spelling: str,
-    fields: List[str],
-    columns: List[str],
-    refusal: str,
-}
-
-fn session_shown_fields(mut sema: Sema, id: i32, path: &str, node: i32, mut effect: str) -> List[str]:
-    let fields = []
-    if sema.type_reflection_struct_base(id) == 0 or sema.type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct: return fields
-    for i in 0..sema.type_reflection_field_count(id):
-        let field = sema.type_reflection_field_name(id, i)
-        if sema.private_field_origin(id, field, path).len() > 0: continue
-        let through = sema.implicit_interpolant_issue(sema.type_reflection_field_type(id, i), node)
-        if through.len() > 0:
-            effect = sema.type_name(id) ++ "." ++ sema.pool_resolve(field) ++ " -> " ++ through
-            return []
-        fields.push(sema.pool_resolve(field) ++ "")
-    fields
-
-fn session_imports_notebook(sema: &Sema) -> bool:
-    for (at, full) in sema.ns_fulls.enumerate():
-        if sema.ns_modules[at] == 0 and full == "std.notebook" and sema.ns_names[at] != "__with_nb_result": return true
-    let start = sema.module_import_starts[0]
-    for at in start..start + sema.module_import_counts[0]:
-        if sema.module_import_paths[at].starts_with("std.notebook") and sema.module_import_selected[at].len() > 0: return true
-    false
-
-fn session_result_plan(mut sema: Sema, tid: i32, path: &str, node: i32) -> SessionResultPlan:
-    let id = sema.resolve_alias(tid as TypeId) as i32
-    var plan = SessionResultPlan { shown: false, present: false, display: false, debug: false, fields_only: false, spelling: sema.type_name(tid), fields: [], columns: [], refusal: "" }
-    if plan.spelling == "Unit" or plan.spelling == "Never" or sema.type_is_awaitable_task(tid): return plan
-    plan.shown = true
-    plan.present = session_imports_notebook(sema) and sema.type_implements_trait(id, sema.pool_lookup_symbol("Present"))
-    plan.display = sema.type_implements_trait(id, sema.syms.display_trait)
-    plan.debug = sema.type_implements_trait(id, sema.syms.debug_trait)
-    var effect = if plan.present: sema.implicit_renderer_issue(id, "present") else: ""
-    if effect.len() == 0:
-        if plan.display: effect = sema.implicit_renderer_issue(id, "to_str")
-        else if plan.debug: effect = sema.implicit_renderer_issue(id, "debug_str")
-    if effect.len() > 0 and not plan.present and (plan.display or plan.debug) and sema.std_generic_of(id) == StdGeneric.None:
-        var through = ""
-        let fields = session_shown_fields(sema, id, path, node, through)
-        if fields.len() > 0 and through.len() == 0:
-            plan.fields = fields
-            plan.fields_only = true
-            plan.display = false
-            plan.debug = false
-            return plan
-    if effect.len() == 0 and not plan.present:
-        if sema.std_generic_of(id) == StdGeneric.List: plan.columns = session_shown_fields(sema, sema.get_generic_inst_arg(id, 0), path, node, effect)
-        else if not plan.display and not plan.debug and sema.std_generic_of(id) == StdGeneric.None: plan.fields = session_shown_fields(sema, id, path, node, effect)
-        if effect.len() == 0 and not plan.display and not plan.debug and plan.columns.len() == 0 and plan.fields.len() == 0: effect = sema.implicit_interpolant_issue(id, node)
-    if effect.len() > 0: plan.refusal = "cannot implicitly present " ++ plan.spelling ++ " through " ++ effect ++ ". Use an explicit display call to authorize the operation."
-    plan
-
-fn session_result_helper(plan: &SessionResultPlan, name: &str) -> str:
-    let opening = "fn " ++ name ++ "[T](__with_cell_val: &T):\n"
-    if plan.present: return "use std.notebook as __with_nb_result\n" ++ opening ++ "    let __json = __with_nb_result.checked_presentation_json(__with_cell_val)\n    unsafe { __with_sess_result(2, __json) }\n"
-    if plan.columns.len() > 0:
-        var names = ""
-        var cells = ""
-        for (i, column) in plan.columns.enumerate():
-            if i != 0:
-                names ++= ", "
-                cells ++= ", "
-            names ++= "\"" ++ column ++ "\""
-            cells ++= "f\"{__tbl_row." ++ column ++ "}\""
-        return "use std.notebook as __with_nb_result\n" ++ opening ++ "    let __tbl_cols = [" ++ names ++ "]\n    let __tbl_rows = List[List[str]].new()\n    let __tbl_total = __with_cell_val.len()\n    let __tbl_limit = __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS\n    let __tbl_shown = if __tbl_total < __tbl_limit: __tbl_total else: __tbl_limit\n    for __tbl_i in 0..__tbl_shown:\n        let __tbl_row = &__with_cell_val[__tbl_i]\n        __tbl_rows.push([" ++ cells ++ "])\n    var __bundle = __with_nb_result.present_table_preview(__tbl_cols, __tbl_rows, __tbl_total)\n    let __json = __with_nb_result.checked_mime_bundle_json(__bundle)\n    unsafe { __with_sess_result(2, __json) }\n"
-    var body = ""
-    if plan.display: body = "    let __text = __with_cell_val.to_str()\n"
-    else if plan.debug: body = "    let __text = __with_cell_val.debug_str()\n"
-    else if plan.fields.len() > 0:
-        body = "    var __text = \"" ++ plan.spelling ++ " { \"\n"
-        for (i, field) in plan.fields.enumerate():
-            if i > 0: body ++= "    __text ++= \", \"\n"
-            body ++= "    __text ++= \"" ++ field ++ ": \" ++ f\"{__with_cell_val." ++ field ++ "}\"\n"
-        body ++= "    __text ++= \" }\"\n"
-        if plan.fields_only: body ++= "    __text ++= \" [public fields only, use explicit display to run the formatter]\"\n"
-    else: body = "    let __text = f\"{__with_cell_val}\"\n"
-    opening ++ body ++ "    unsafe { __with_sess_result(1, __text) }\n"
+const SESSION_OPENING = "extern fn __with_sess_result(kind: i32, value: &str)
+extern fn __with_cell_trace(d: i64)
+fn __with_cell_show[T](__with_cell_val: &T): return
+fn __with_show_text[T](__with_cell_val: &T) -> str: f\"{__with_cell_val}\"
+fn __with_show_plain[T](__with_cell_val: &T): unsafe { __with_sess_result(1, f\"{__with_cell_val}\") }
+fn __with_show_display[T](__with_cell_val: &T): unsafe { __with_sess_result(1, __with_cell_val.to_str()) }
+fn __with_show_debug[T](__with_cell_val: &T): unsafe { __with_sess_result(1, __with_cell_val.debug_str()) }
+fn __with_show_record[T](__with_cell_val: &T, spelling: &str, only: bool, names: &str, cells: fn(&T) -> List[str]):
+    let shown = cells(__with_cell_val)
+    var text = spelling ++ \" { \"
+    for (at, name) in names.split(\",\").enumerate():
+        if at > 0: text ++= \", \"
+        text ++= name ++ \": \" ++ shown[at]
+    text ++= \" }\"
+    if only: text ++= \" [public fields only, use explicit display to run the formatter]\"
+    unsafe { __with_sess_result(1, text) }
+fn __with_show_present[T](__with_cell_val: &T):
+    let json = __with_nb_result.checked_presentation_json(__with_cell_val)
+    unsafe { __with_sess_result(2, json) }
+fn __with_show_table[T](rows: &List[T], names: &str, cells: fn(&T) -> List[str]):
+    let columns = List[str].new()
+    for name in names.split(\",\"): columns.push(name ++ \"\")
+    let shown = List[List[str]].new()
+    let total = rows.len()
+    let limit = if total < __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS: total else: __with_nb_result.NOTEBOOK_TABLE_MAX_ROWS
+    for at in 0..limit: shown.push(cells(rows[at]))
+    var bundle = __with_nb_result.present_table_preview(columns, shown, total)
+    let json = __with_nb_result.checked_mime_bundle_json(bundle)
+    unsafe { __with_sess_result(2, json) }
+fn main:
+    return
+"
 
 fn session_result_node(tree: &AstPool, main_sym: i32, first: i32) -> i32:
     for di in first..tree.decl_count():
@@ -158,7 +104,7 @@ fn session_result_node(tree: &AstPool, main_sym: i32, first: i32) -> i32:
 
 fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler, bool):
     comp.zcu.interface_rest_kept = true
-    let pool = comp.compile_entry_source_text(path, "extern fn __with_sess_result(kind: i32, value: &str)\nextern fn __with_cell_trace(d: i64)\nfn main:\n    return\n")
+    let pool = comp.compile_entry_source_text(path, SESSION_OPENING)
     let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
     var committed = comp.zcu.take_last_sema()
     let (unread_paths, unread_texts) = comp.zcu.take_interface_rest()
@@ -214,39 +160,12 @@ impl SessionCompiler:
         comp.zcu.session_forget()
 
     mut fn check_unit(text: &str, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
-        var (sema, report) = check_cell(text, "", "", comp, release)
-        if not report.ok or release or text.trim().ends_with(";"): return (sema, report)
-        let main_sym = sema.pool.intern("main") as i32
-        let body = session_result_node(sema.ast, main_sym, report.first_decl)
-        if body == 0: return (sema, report)
-        var value = sema.ast.get_data2(body as NodeId)
-        for di in report.first_decl..sema.ast.decl_count():
-            let later = sema.ast.get_decl(di)
-            if sema.ast.file(later) as i32 == sema.ast.file(value as NodeId) as i32 and sema.ast.get_data0(later) != main_sym and sema.ast.get_start(later) > sema.ast.get_start(value as NodeId): return (sema, report)
-        var tid: i32 = sema.typed_expr_types.get(value) ?? 0
-        let branches = sema.ast.kind(value as NodeId) == NodeKind.NK_IF_EXPR or sema.ast.kind(value as NodeId) == NodeKind.NK_MATCH
-        if tid == 0 or branches:
-            let probe = f"__with_cell_probe_{cells}"
-            let (probed, answered) = check_cell(text, "fn " ++ probe ++ "[T](__with_cell_val: &T): return\n", probe, comp, release)
-            if not answered.ok: return (sema, report)
-            let call = probed.ast.get_data2(session_result_node(probed.ast, main_sym, answered.first_decl) as NodeId)
-            value = probed.ast.get_extra(probed.ast.get_data1(call as NodeId))
-            tid = probed.typed_expr_types.get(value) ?? 0
-            if tid == 0: return (sema, report)
-            sema = probed
-            report = answered
-        let plan = session_result_plan(sema, tid, path, value)
-        if plan.refusal.len() > 0:
-            let refused = Diagnostic.err(plan.refusal, sema.diagnostic_node_span(value))
-            sema.diags.emit(refused)
-            report.ok = false
-            report.diagnostics.push(refused)
-            return (sema, report)
-        if not plan.shown: return (sema, report)
-        let helper = f"__with_cell_show_{cells}"
-        check_cell(text, session_result_helper(plan, helper), helper, comp, release)
+        let shows = not release and not text.trim().ends_with(";")
+        let (sema, report) = check_cell(text, shows, false, comp, release)
+        if not sema.session_needs_notebook: return (sema, report)
+        check_cell(text, shows, true, comp, release)
 
-    mut fn check_cell(text: &str, helper_text: &str, helper: &str, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
+    mut fn check_cell(text: &str, shows: bool, notebook: bool, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
         let first = committed.ast.decl_count()
         let frame_node = committed.ast.node_count() as i32
         let file = FileId(SESSION_FIRST_FILE + cells)
@@ -255,21 +174,33 @@ impl SessionCompiler:
         if parsed.has_errors():
             return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, diagnostics: parsed.items })
         let written = grown.decl_count()
+        let main_sym = committed.pool.intern("main") as i32
+        let body = if shows: session_result_node(grown, main_sym, first) else: 0
+        var result_call = 0
+        if body != 0:
+            let value = grown.get_data2(body as NodeId)
+            var last = true
+            for di in first..written:
+                let later = grown.get_decl(di)
+                if grown.get_data0(later) != main_sym and grown.get_start(later) > grown.get_start(value as NodeId): last = false
+            if last:
+                grown.set_current_file_id(file)
+                let callee = grown.add_node(NodeKind.NK_IDENT, grown.get_start(value as NodeId), grown.get_start(value as NodeId), committed.pool.intern("__with_cell_show") as i32, 0, 0)
+                let arguments = grown.add_extra(value)
+                result_call = grown.add_node(NodeKind.NK_CALL, grown.get_start(value as NodeId), grown.get_end(value as NodeId), callee as i32, arguments, 1) as i32
+                grown.set_data2(body as NodeId, result_call)
+        let helper_text = if notebook: "use std.notebook as __with_nb_result\n" else: ""
         let helper_file = FileId(SESSION_FIRST_FILE + cells)
         if helper_text.len() > 0:
             cells += 1
-            let body = session_result_node(grown, committed.pool.intern("main") as i32, first)
             var lexer = Lexer.init(helper_text, helper_file)
             var parser = Parser.init_with_pool(lexer.tokenize(), helper_text, helper_file, committed.pool, DiagnosticList.init(), grown)
             grown = parser.parse_module()
             let unparsed = parser.take_diags()
             if unparsed.has_errors(): return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, diagnostics: unparsed.items })
-            let value = grown.get_data2(body as NodeId)
-            let callee = grown.add_node(NodeKind.NK_IDENT, grown.get_start(value as NodeId), grown.get_start(value as NodeId), committed.pool.intern(helper) as i32, 0, 0)
-            let arguments = grown.extra_len()
-            grown.add_extra(value)
-            grown.set_data2(body as NodeId, grown.add_node(NodeKind.NK_CALL, grown.get_start(value as NodeId), grown.get_end(value as NodeId), callee as i32, arguments, 1) as i32)
         var sema = sema_fork(committed, grown)
+        sema.session_result_call = result_call
+        sema.session_result_body = if result_call != 0: body else: 0
         sema.session_tasks_live = session_tasks_pending()
         if label.len() > 0:
             sema.session_file_labels.insert(file as i32, label ++ "")

@@ -63,7 +63,7 @@ fn exercise(exe: &str, opt: i32):
     accepted(eng, "let answer = saved_task.await\nassert(answer == 50)")
     print(f"-O{opt} a task kept across a redefinition")
 
-    stopped(eng, "fn run_scope():\n    defer: print(2)\n    async scope s =>:\n        let xs = [1]\n        xs[99]\nrun_scope()", "2")
+    stopped(eng, "fn run_scope():\n    defer: print(2)\n    async scope s =>:\n        let xs = [1]\n        print(xs[99])\nrun_scope()", "2")
     shows(eng, "40 + 2", "42")
     print(f"-O{opt} a scope that stops")
 

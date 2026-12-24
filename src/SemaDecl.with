@@ -2925,7 +2925,7 @@ impl Sema:
         if ast.is_const_decl_node(node as NodeId):
             const_global_syms.insert(name, 1)
             if flags / 16 == 0:
-                if untyped_const_decls.contains(name): untyped_const_alt_decls.push(node)
+                if untyped_const_decls.contains(name) and not (session_frame_node > 0 and node >= session_frame_node and untyped_const_decls.get(name).unwrap() < session_frame_node): untyped_const_alt_decls.push(node)
                 else: untyped_const_decls.insert(name, node)
         typed_binding_types.insert(node, bind_ty as i32)
         typed_binding_names.insert(node, name)

@@ -744,11 +744,16 @@ type Sema {
     session_c_import_keys: List[str],
     session_link_libs: List[str],
     session_view_bindings: HashMap[i32, i32, Minted],
+    session_global_nodes: HashMap[i32, i32, Minted],
     session_file_labels: HashMap[i32, str, Minted],
     session_fn_abis: HashMap[i32, str, Minted],
     session_cell_retyped: List[i32],
     session_decl_abis: HashMap[i32, str, Minted],
     session_tasks_live: bool,
+    session_result_call: i32,
+    session_result_body: i32,
+    session_result_typing: bool,
+    session_needs_notebook: bool,
     session_first_decl: i32,
     session_emitted: HashMap[str, i32],
     session_interface_rest_texts: List[str],
@@ -2835,11 +2840,16 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_c_import_keys: [],
         session_link_libs: [],
         session_view_bindings: sema_new_map_i32_i32(),
+        session_global_nodes: sema_new_map_i32_i32(),
         session_file_labels: sema_new_map_i32_str(),
         session_fn_abis: sema_new_map_i32_str(),
         session_cell_retyped: [],
         session_decl_abis: sema_new_map_i32_str(),
         session_tasks_live: false,
+        session_result_call: 0,
+        session_result_body: 0,
+        session_result_typing: false,
+        session_needs_notebook: false,
         session_first_decl: 0,
         session_emitted: [:],
         session_interface_rest_texts: [],
@@ -7737,7 +7747,10 @@ impl Sema:
                 global_value_decl_kinds.insert(sym, decl_kind)
             return
         let existing_opt = scope_name_map.get(sym)
-        if not existing_opt.is_some():
+        let replaces_earlier_cell = session_frame_node > 0 and node >= session_frame_node and existing_opt.is_some() and (session_global_nodes.get(sym) ?? node) < session_frame_node
+        if session_frame_node > 0: session_global_nodes.insert(sym, node)
+        if replaces_earlier_cell: scope_name_map.remove(sym)
+        if replaces_earlier_cell or not existing_opt.is_some():
             global_value_decl_bindings.insert(sym, bind_names.len())
             scope_insert_at(sym, tid, is_mut)
             global_value_decl_kinds.insert(sym, decl_kind)
