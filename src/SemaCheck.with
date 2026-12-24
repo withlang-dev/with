@@ -5695,7 +5695,7 @@ impl Sema:
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
             let latest = ast.script_binding_node(sym)
-            let binding = if cell_main: session_frame_live.get(sym) ?? 0 else: latest
+            let binding = if cell_main or (session_frame_node > 0 and latest < session_frame_node): session_frame_live.get(sym) ?? 0 else: latest
             if binding == 0 or (cell_main and binding >= session_frame_node): continue
             if session_frame_node > 0 and binding < session_frame_node and not session_frame_live.contains(sym): continue
             if scope_name_map.contains(sym): continue

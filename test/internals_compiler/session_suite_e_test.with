@@ -7,6 +7,7 @@
 //! expect-stdout: a rebinding that ran before a later panic: 2, assignment accepted, 9
 //! expect-stdout: a var declaration the cell returned before: 41, assignment refused, 41
 //! expect-stdout: a rebinding and a panic on one line: 4, assignment accepted, 6
+//! expect-stdout: after a change of type that never ran: 41 directly, 41 through a new function
 //! expect-stdout: ran ok=true output=[made]
 //! expect-stdout: ran ok=true output=[has a]
 //! expect-stdout: drop b
