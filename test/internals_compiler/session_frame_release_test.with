@@ -8,7 +8,7 @@
 //! expect-stdout: first is now 5
 //! expect-stdout: close
 
-// docs/proposals/017-jupyter.md §3.2: a frame binding outlives its cell and
+// 017-jupyter.md §3.2: a frame binding outlives its cell and
 // is released by the session, never left behind. The release unit drops
 // every live binding, latest first, once each. After a reset the names are
 // gone and may be bound again at another type; the close after it has only

@@ -7,7 +7,7 @@
 //! expect-stdout: one: area 12, counter 3
 //! expect-stdout: cell 3 returned 42
 
-// docs/proposals/017-jupyter.md §3: one cell carried end to end on the
+// 017-jupyter.md §3: one cell carried end to end on the
 // session compiler. A cell is checked on a fork of the committed state,
 // compiled to an object that defines only what no earlier cell defined, and
 // loaded into the session's one JIT library, where its references to

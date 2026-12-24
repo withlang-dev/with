@@ -9,7 +9,7 @@
 //! expect-stdout:   missing field 'z' in struct literal
 //! expect-stdout: cell 6 ok=true diagnostics=0 decls+1
 
-// docs/proposals/017-jupyter.md §3.1: a session is one checked Sema that
+// 017-jupyter.md §3.1: a session is one checked Sema that
 // grows by a cell at a time. A cell sees every earlier cell's types,
 // generics, trait implementations and globals without their being checked
 // again; a rejected cell leaves the committed state untouched; a later

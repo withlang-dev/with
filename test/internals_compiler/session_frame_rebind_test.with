@@ -24,7 +24,7 @@
 //! expect-stdout: close
 //! expect-stdout: drop k
 
-// docs/proposals/017-jupyter.md §3.2: a later cell may bind a frame binding's
+// 017-jupyter.md §3.2: a later cell may bind a frame binding's
 // name again (§29.8, D286). The initializer sees the earlier value, which is
 // dropped once, after the new one is made, unless the initializer moved it.
 // A binding of the same type keeps its storage, so a function that uses it

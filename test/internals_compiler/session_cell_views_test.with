@@ -3,7 +3,7 @@
 //! expect-stdout: three: 3 names, title notes
 //! expect-stdout: four: head again a
 
-// docs/proposals/017-jupyter.md §3.2: a top-level view is the cell's local.
+// 017-jupyter.md §3.2: a top-level view is the cell's local.
 // What it borrows belongs to the frame and may be changed by any later
 // cell, so the view ends with its cell and a later use says so (D286). The
 // values themselves, a str among them, stay.

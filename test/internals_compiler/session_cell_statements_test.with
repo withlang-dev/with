@@ -3,7 +3,7 @@
 //! expect-stdout: three: total 16, more 3
 //! expect-stdout: four: report 32, more 3, second b
 
-// docs/proposals/017-jupyter.md §3.2: a cell's top-level statements run
+// 017-jupyter.md §3.2: a cell's top-level statements run
 // once, and its top-level bindings are the session frame's. They outlive the
 // cell, later cells read and assign them, and a function declared in any
 // cell reaches them (D286, on D184's script bindings).

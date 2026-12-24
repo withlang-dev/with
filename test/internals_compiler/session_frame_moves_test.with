@@ -9,7 +9,7 @@
 //! expect-stdout: close
 //! expect-stdout: drop c
 
-// docs/proposals/017-jupyter.md §3.2: a frame binding follows the move rules
+// 017-jupyter.md §3.2: a frame binding follows the move rules
 // of a local (D286). A later cell's statements may move it; a use after
 // that is refused; an assignment gives it a value again without dropping
 // what is no longer there. A binding a function uses cannot be moved while
