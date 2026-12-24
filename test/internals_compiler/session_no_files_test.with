@@ -1,0 +1,42 @@
+//! expect-stdout: nine cells ran and the session directory held the same files after each
+
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+use std.fs
+
+fn held(dir: &str) -> str:
+    var names = ""
+    let listed = fs.list_dir_text(dir).unwrap()
+    for entry in listed.split("\n"):
+        if entry.len() == 0 or entry == "." or entry == "..": continue
+        let path = dir ++ "/" ++ entry
+        names ++= path ++ "\n"
+        if runtime_is_dir(path): names ++= held(path)
+    names
+
+fn main:
+    comptime_workspace_native_register()
+    var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(issue.len() == 0, issue)
+    let before = held(eng.work_dir)
+    let cells = [
+        "let words = [\"one\", \"two\"]",
+        "fn longest(given: &List[str]) -> isize:\n    var most = 0\n    for word in given:\n        if word.len() > most: most = word.len()\n    most",
+        "print(longest(words))",
+        "words.len()",
+        "type Point { x: i64, y: i64 }\nPoint { x: 3, y: 4 }",
+        "use c_import(\"stdlib.h\")\nabs(-7)",
+        "async fn later() -> i64: 41\nlater().await + 1",
+        "let short = [1]\nprint(short[9])",
+        "fn longest(given: &List[str]) -> isize: 0\nlongest(words)",
+    ]
+    for cell in &cells:
+        let (next, result) = session_engine_submit(eng, cell, true)
+        eng = next
+        assert(result.ok or result.error_kind == SESS_ERR_PANIC, cell ++ " -> " ++ result.error_message)
+        let after = held(eng.work_dir)
+        assert(after == before, f"after {cell} the session directory held:\n{after}\nit began with:\n{before}")
+    assert(session_engine_dispose(eng).len() == 0)
+    print("nine cells ran and the session directory held the same files after each")

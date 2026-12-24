@@ -1914,6 +1914,8 @@ fn session_rt_result(kind: i32, value: &str):
 var g_su_cap_active: i32 = 0
 var g_su_cap_saved_out: i64 = -1
 var g_su_cap_saved_err: i64 = -1
+var g_su_cap_kept_out: i32 = -1
+var g_su_cap_kept_err: i32 = -1
 var g_session_saved_stderr: Atomic[i64]
 
 type SessionStreams {
@@ -2225,6 +2227,10 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = fals
         let ep = str_copy_bytes(err_path)
         let fd_out = f_creat(op, 0o644)
         let fd_err = f_creat(ep, 0o644)
+        g_su_cap_kept_out = if fd_out >= 0: with_libc_open(op as *const c_char, 0, 0) else: -1
+        g_su_cap_kept_err = if fd_err >= 0: with_libc_open(ep as *const c_char, 0, 0) else: -1
+        if g_su_cap_kept_out >= 0: with_libc_unlink(op as *const c_char)
+        if g_su_cap_kept_err >= 0: with_libc_unlink(ep as *const c_char)
         str_free_bytes(op)
         str_free_bytes(ep)
         if fd_out < 0 or fd_err < 0:
@@ -2241,6 +2247,26 @@ fn session_stdio_capture_begin(out_path: &str, err_path: &str, user: bool = fals
         g_su_cap_saved_out = sout as i64
         g_su_cap_active = 1
     0
+
+fn session_kept_text(kept: i32) -> str:
+    if kept < 0: return ""
+    var text = ""
+    var chunk: [16384]u8 = [0; 16384]
+    var got = with_libc_read(kept, (&raw mut chunk) as *mut u8, 16384)
+    while got > 0:
+        text ++= with_str_from_bytes((&raw const chunk) as *const u8, got)
+        got = with_libc_read(kept, (&raw mut chunk) as *mut u8, 16384)
+    with_libc_close(kept)
+    text
+
+fn session_stdio_captured(out_path: &str, err_path: &str) -> (str, str):
+    let out_kept = g_su_cap_kept_out
+    let err_kept = g_su_cap_kept_err
+    g_su_cap_kept_out = -1
+    g_su_cap_kept_err = -1
+    let printed = if out_kept >= 0: session_kept_text(out_kept) else: runtime_read_file(out_path)
+    let complained = if err_kept >= 0: session_kept_text(err_kept) else: runtime_read_file(err_path)
+    (printed, complained)
 
 fn session_stdio_capture_end() -> i32:
     if g_session_pipes != 0:
