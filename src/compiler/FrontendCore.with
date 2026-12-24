@@ -417,6 +417,23 @@ impl Zcu:
             if di < first or holder == path or path == root_path: continue
             if frontend_fn_decl_is_c_export(tree, pool, decl) or codegen_is_runtime_abi_symbol(pool.resolve(name as Symbol)): continue
             frontend_displace_fn_decl(tree, pool, decl, path)
+        let held: HashMap[i32, str, Minted] = [:]
+        for di in 0..tree.decl_count():
+            let decl = tree.get_decl(di) as i32
+            let kind = tree.kind(decl as NodeId)
+            if kind != NodeKind.NK_LET_DECL and kind != NodeKind.NK_EXTERN_VAR: continue
+            if kind == NodeKind.NK_LET_DECL and tree.let_decl_is_interface_provided(decl as NodeId): continue
+            let unit = if di < decl_is_c_import.len(): decl_is_c_import[di] else: 0
+            if kind == NodeKind.NK_EXTERN_VAR and unit == 0: continue
+            let path = decl_source_path_frontend(di)
+            let owner = if unit != 0: path ++ f"/c_import{unit}" else: path
+            let name = tree.get_data0(decl as NodeId)
+            let holder = held.get(name) ?? ""
+            if holder.len() == 0:
+                held.insert(name, frontend_owned_text(owner))
+                continue
+            if di < first or holder == owner or kind == NodeKind.NK_EXTERN_VAR or (unit == 0 and path == root_path): continue
+            frontend_displace_fn_decl(tree, pool, decl, owner)
 
     mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, opened_decls: i32, first: i32, frame_node: i32) -> Sema:
         var sema = checked
