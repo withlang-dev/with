@@ -276,9 +276,7 @@ each run under the debug allocator with no leak and no double free):*
 - *Not done after a failed cell: a binding the cell would have moved and did
   not reach stays refused, since a partial move cannot be told from none
   (when its value is released is not tested); a name bound twice in the
-  failed cell with a change of type loses the first value's name. Not done
-  at all: stored function values and suspended tasks as blockers; tasks kept
-  in the frame.*
+  failed cell with a change of type loses the first value's name.*
 
 ### 3.3 Materialization
 
