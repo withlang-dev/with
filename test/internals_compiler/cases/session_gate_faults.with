@@ -1,0 +1,66 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn shows(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.exec_result == wanted, f"{cell} showed {result.exec_result}, not {wanted}")
+
+fn prints(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.output.replace("\r\n", "\n").trim() == wanted, f"{cell} printed {result.output}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and (result.error_kind == SESS_ERR_COMPILE or result.error_kind == SESS_ERR_OWNERSHIP), f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+    result
+
+fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_PANIC and result.caught_unwind, f"{cell} did not stop on a panic: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{cell} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+
+    let defined = accepted(eng, "fn fault(n: i64) -> i64:\n    if n == 0:\n        panic(\"fault\")\n    n + 1")
+    accepted(eng, "fn outer(n: i64) -> i64: fault(n)")
+    let through = ran(eng, "\nouter(0)")
+    assert(not through.ok and through.error_kind == SESS_ERR_PANIC and through.caught_unwind, through.error_message)
+    assert(through.diagnostic.phase == "execute" and through.diagnostic.line == 2 and through.diagnostic.column == 1, f"line {through.diagnostic.line} column {through.diagnostic.column}: {through.error_message}")
+    assert(through.diagnostic.related_line == 3 and through.error_message.contains("fault (cell [1], line 3)"), through.error_message)
+    assert(not through.stderr_output.contains("/tree/cell/"), through.stderr_output)
+    print(f"-O{opt} a failure names its statement and the function it was in")
+
+    let nested = ran(eng, "\nif true:\n    panic(\"nested\")")
+    assert(not nested.ok and nested.error_kind == SESS_ERR_PANIC and nested.error_message.contains("nested"), nested.error_message)
+    assert(nested.diagnostic.line == 3 and nested.diagnostic.column == 5 and nested.diagnostic.related_line == 0, f"line {nested.diagnostic.line} column {nested.diagnostic.column}: {nested.error_message}")
+    shows(eng, "outer(41)", "42")
+    print(f"-O{opt} a failure in the cell names its own line")
+
+    for cell in ["async fn earlier_task() -> i64:\n    panic(\"old task\")", "let earlier_handle = earlier_task()", "async fn earlier_task() -> i64:\n    42"]: accepted(eng, cell)
+    shows(eng, "earlier_handle.await", "42")
+    shows(eng, "earlier_task().await", "42")
+    print(f"-O{opt} a task started before a redefinition runs the new body")
+
+    assert(session_engine_dispose(eng).len() == 0)
+
+pub fn run_session_gate_faults():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

@@ -1,0 +1,107 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use compiler.SessionUnwind.{g_orc_cell_poll_ticks, g_orc_cell_interrupt_at}
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn shows(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.exec_result == wanted, f"{cell} showed {result.exec_result}, not {wanted}")
+
+fn prints(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.output.replace("\r\n", "\n").trim() == wanted, f"{cell} printed {result.output}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and (result.error_kind == SESS_ERR_COMPILE or result.error_kind == SESS_ERR_OWNERSHIP), f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+    result
+
+fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_PANIC and result.caught_unwind, f"{cell} did not stop on a panic: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{cell} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+
+    accepted(eng, "async fn deliver(x: i64) -> i64:\n    x * 2")
+    accepted(eng, "let saved_task = deliver(25)")
+    accepted(eng, "assert(10 + 20 == 30)")
+    accepted(eng, "fn deliver(x: i64) -> i64:\n    x * 3")
+    accepted(eng, "assert(deliver(25) == 75)")
+    accepted(eng, "let answer = saved_task.await\nassert(answer == 50)")
+    print(f"-O{opt} a task kept across a redefinition")
+
+    stopped(eng, "fn run_scope():\n    defer: print(2)\n    async scope s =>:\n        let xs = [1]\n        print(xs[99])\nrun_scope()", "2")
+    shows(eng, "40 + 2", "42")
+    print(f"-O{opt} a scope that stops")
+
+    g_orc_cell_poll_ticks = 0
+    g_orc_cell_interrupt_at = 20
+    let cut = ran(eng, "async fn interrupted_leaf() -> i64:\n    defer: print(2)\n    var turn = 0\n    while turn < 100:\n        turn += 1\n    40\nasync fn interrupted_parent() -> i64:\n    defer: print(3)\n    interrupted_leaf().await + 1\nasync fn interrupted_outer() -> i64:\n    defer: print(4)\n    interrupted_parent().await + 1\ninterrupted_outer().await")
+    g_orc_cell_interrupt_at = 0
+    assert(not cut.ok and cut.error_kind == SESS_ERR_INTERRUPTED and cut.output.replace("\r\n", "\n").trim() == "2\n3\n4", f"{cut.error_kind} {cut.error_message} printed {cut.output}")
+    let healthy = accepted(eng, "interrupted_outer().await")
+    assert(healthy.exec_result == "42" and healthy.output.replace("\r\n", "\n").trim() == "2\n3\n4", healthy.output)
+    print(f"-O{opt} an interrupt through three tasks")
+
+    for cell in [
+        "async fn versioned_task(n: i64) -> i64:\n    n + 1",
+        "let saved_async = versioned_task",
+        "fn start_version(n: i64) -> Task[i64]: versioned_task(n)",
+        "saved_async(41).await",
+        "start_version(41).await",
+        "let already_started = saved_async(41)",
+        "async fn versioned_task(n: i64) -> i64:\n    n + 2",
+        "saved_async(40).await",
+        "start_version(40).await",
+        "versioned_task(40).await",
+    ]:
+        let result = accepted(eng, cell)
+        assert(not cell.ends_with(".await") or result.exec_result == "42", f"{cell} showed {result.exec_result}")
+    print(f"-O{opt} tasks and replacement")
+
+    accepted(eng, "var count = 0")
+    let unknown = refused(eng, "fn helper(n: i64) -> i64:\n    n + 1\ncount = helper(1)\nprint(missing)", "undefined variable")
+    assert(unknown.diagnostic.line == 4 and unknown.diagnostic.column == 7, f"placed at {unknown.diagnostic.line}:{unknown.diagnostic.column}")
+    shows(eng, "count", "0")
+    refused(eng, "helper(1)", "")
+    print(f"-O{opt} undefined names")
+
+    for _ in 0..2:
+        prints(eng, "let a = 10\nlet b = 20\nlet a = a + 20\nprint(a + b)", "50")
+        shows(eng, "a + b", "50")
+    refused(eng, "let b = 1\nif true:\n    let b = b + 2\n    print(b)", "shadowing is not allowed")
+    shows(eng, "a + b", "50")
+    print(f"-O{opt} rebinding in one cell")
+
+    accepted(eng, "%reset")
+    refused(eng, "a + b", "")
+    var named = 0
+    for slot in &eng.slots:
+        if slot.active: named += 1
+    assert(named == 0 and eng.functions.len() == 0, "reset left names behind")
+    shows(eng, "1 + 1", "2")
+    print(f"-O{opt} reset")
+
+    assert(session_engine_dispose(eng).len() == 0)
+
+pub fn run_session_gate_tasks():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

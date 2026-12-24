@@ -1,0 +1,30 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+pub fn run_session_drop_hazards():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+
+    accepted(eng, "type Quiet { v: i64 }\nimpl Drop for Quiet:\n    move fn drop():\n        print(f\"dropped \{v}\")")
+    accepted(eng, "let still = Quiet { v: 0 }")
+    print("a value of all zero bytes is dropped when its name is bound again: " ++ accepted(eng, "let still = 3").output.trim())
+    accepted(eng, "var moving = Quiet { v: 0 }")
+    print("a value of all zero bytes is dropped when it is assigned over: " ++ accepted(eng, "moving = Quiet { v: 4 }").output.trim())
+
+    accepted(eng, "type Boom { v: i64 }\nimpl Drop for Boom:\n    move fn drop():\n        if v == 1: panic(\"boom\")\nfn eat(b: Boom): return\nvar fragile = Boom { v: 5 }")
+    accepted(eng, "eat(move fragile)")
+    let failed = ran(eng, "fragile = Boom { v: 1 }\nfragile = Boom { v: 2 }")
+    let after = ran(eng, "fragile = Boom { v: 7 }\nfragile.v")
+    print(f"the destructor that panicked ran once: {failed.error_kind} then {if after.ok: after.exec_result else: after.error_kind} with [{after.output.trim()}]")
+
+    session_engine_dispose(eng)

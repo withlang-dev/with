@@ -1,0 +1,36 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+pub fn run_session_failed_load():
+    let dir = runtime_temp_dir() ++ f"/with-session-failed-load-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    assert(session.submit("let text = \"a1b22\"\n").ok)
+    let room = session.code.orc.jit_bytes_limit
+    session.code.orc.jit_bytes_limit = 1
+    let refused = session.submit("text =~ /[0-9]+/\n")
+    print(f"with no room left the cell stopped in {refused.phase}")
+    session.code.orc.jit_bytes_limit = room
+    let again = session.submit("text =~ /[0-9]+/\n")
+    print(if again.ok: f"the same cell then shows {again.shown.value}" else: f"the same cell then stopped in {again.phase}: {again.message}")
+    let later = session.submit("text.split(\"b\").len()\n")
+    print(if later.ok: f"a later cell shows {later.shown.value}" else: f"a later cell stopped in {later.phase}: {later.message}")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+
+    let other = runtime_temp_dir() ++ f"/with-session-failed-link-{runtime_getpid()}"
+    assert(runtime_mkdir_p(other) == 0)
+    assert(runtime_write_file(other ++ "/absent.h", "int absent_add(int a, int b);\n") == 0)
+    var (fresh, unopened) = session_open(other ++ "/notebook.with", other, 1)
+    assert(unopened.len() == 0, unopened)
+    assert(fresh.submit("let text = \"a1b22\"\n").ok)
+    let unlinked = fresh.submit(f"use c_import(\"{other}/absent.h\", link: \"review_absent_archive\")\nlet found = text =~ /[0-9]+/\nabsent_add(1, 2)\n")
+    print(f"a regex beside a C import with no library stopped in {unlinked.phase}")
+    let alone = fresh.submit("text =~ /[0-9]+/\n")
+    print(if alone.ok: f"the regex alone then shows {alone.shown.value}" else: f"the regex alone then stopped in {alone.phase}: {alone.message}")
+    let sum = fresh.submit("1 + 1\n")
+    print(if sum.ok: f"and arithmetic shows {sum.shown.value}" else: f"and arithmetic stopped in {sum.phase}")
+    assert(fresh.close().ok)
+    assert(runtime_remove_tree(other) == 0)

@@ -1,0 +1,50 @@
+// 017-jupyter.md §3.2: a top-level view is the cell's local.
+// What it borrows belongs to the frame and may be changed by any later
+// cell, so the view ends with its cell and a later use says so (D286). The
+// values themselves, a str among them, stay.
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+use Sema
+
+let PATH = "session_cell_views_test_cell.with"
+let CELL_1 = "var names = [\"a\", \"b\"]\nlet title = \"notes\"\nlet head = &names[0]\nprint(f\"one: head \{head}, title \{title}\")\n"
+let CELL_2 = "print(head)\n"
+let CELL_3 = "names.push(\"c\")\nprint(f\"three: \{names.len()} names, title \{title}\")\n"
+let CELL_4 = "let head = &names[0]\nprint(f\"four: head again \{head}\")\n"
+
+fn run(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, name: &str, checked: Sema, report: &SessionCellReport):
+    if not report.ok:
+        print(f"{name} rejected: {report.diagnostics[0].message}")
+        return
+    let object = session.emit(checked, report.first_decl, comp)
+    assert(object != 0, "the unit did not compile to an object")
+    let entry = comp.zcu.session_entry_symbol ++ ""
+    let (unit, problem) = code.load(object, [entry ++ ""], [])
+    assert(unit != 0, problem)
+    session.commit(checked, comp)
+    let address = code.address(unit, entry)
+    let enter: extern "C" fn() -> Unit = unsafe *(&address as *const u64 as *const extern "C" fn() -> Unit)
+    enter()
+
+fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCode, dir: &str, number: i32, text: &str):
+    let (checked, report) = session.check(text, comp)
+    run(session, comp, code, dir, f"cell {number}", checked, report)
+
+pub fn run_session_cell_views():
+    let dir = runtime_temp_dir() ++ f"/with-session-cell-views-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var comp = Compilation.init()
+    comp.configure(1, false, false, true)
+    var (session, opened) = session_compiler_open(comp, PATH)
+    assert(opened)
+    var (code, problem) = session_code_open(1)
+    assert(problem.len() == 0, problem)
+    cell(session, comp, code, dir, 1, CELL_1)
+    cell(session, comp, code, dir, 2, CELL_2)
+    cell(session, comp, code, dir, 3, CELL_3)
+    cell(session, comp, code, dir, 4, CELL_4)
+    let (closing, report) = session.check_release(comp)
+    run(session, comp, code, dir, "close", closing, report)
+    assert(runtime_remove_tree(dir) == 0)

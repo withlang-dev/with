@@ -1,0 +1,102 @@
+//! expect-stdout: PASS JIT-013: guarded, unguarded and unknown entries across nine engines including libspng -> zlib
+//! expect-stdout: PASS JIT-002/004/013: reviewed engine imports bound to the target C and math libraries
+//! expect-stdout: a caller written before the function it calls: refused, then 1
+//! expect-stdout: a function stored in an earlier variable: refused, then 4
+//! expect-stdout: a caller of a method: refused, then 10
+//! expect-stdout: a caller from an earlier cell: refused, then 42
+//! expect-stdout: a function stored before the body it now reaches: refused, then 62
+//! expect-stdout: a binding bound twice: generation 2, from submission 2 line 2, execution 2
+//! expect-stdout: a function with an inferred result, declared twice: -> isize, version 2
+//! expect-stdout: a moved binding: moved in submission 5
+//! expect-stdout: after a reset the next binding is from submission 7
+//! expect-stdout: the three phases were timed: true
+//! expect-stdout: callers left on the earlier version: 1, naming uses: true
+//! expect-stdout: cell 1: ok=true phase= message= shown=
+//! expect-stdout: cell 2: ok=true phase= message= shown=42
+//! expect-stdout: cell 3: ok=true phase= message= shown=
+//! expect-stdout: cell 4: ok=true phase= message= shown=2
+//! expect-stdout: cell 5: ok=true phase= message= shown=5
+//! expect-stdout: cell 6: ok=true phase= message= shown=
+//! expect-stdout: cell 7: ok=true phase= message= shown=10
+//! expect-stdout: cell 8: ok=true phase= message= shown=21
+//! expect-stdout: cell 9: ok=true phase= message= shown=
+//! expect-stdout: cell 10: ok=false phase=check message=`first` is a view, and a view ends with the cell that made it (§29.15, D286) shown=
+//! expect-stdout: cell 11: ok=true phase= message= shown=13
+//! expect-stdout: cell 12: ok=true phase= message= shown=
+//! expect-stdout: cell 13: ok=true phase= message= shown=8
+//! expect-stdout: cell 14: ok=false phase=check message=use of moved value shown=
+//! expect-stdout: cell 15: ok=true phase= message= shown=
+//! expect-stdout: cell 16: ok=false phase=execute message=the cell stopped before its end shown=
+//! expect-stdout: cell 17: ok=true phase= message= shown=2
+//! expect-stdout: cell 1 ok
+//! expect-stdout: cell 2 shows 5
+//! expect-stdout: cell 3 rejected: undefined variable
+//! expect-stdout: cell 4 shows -25
+//! expect-stdout: cell 5 shows 3
+//! expect-stdout: cell 6 shows 42
+//! expect-stdout: C stream 11
+//! expect-stdout: a pattern matched in a cell: true
+//! expect-stdout: a pattern from an earlier cell matched: true
+//! expect-stdout: a map kept across cells holds: 42
+//! expect-stdout: a function that uses the map returns: 43
+//! expect-stdout: one: root true
+//! expect-stdout: two: root true
+//! expect-stdout: three: 3
+//! expect-stdout: cell 4 rejected: import module not found: 'std.nothing_here'
+//! expect-stdout: cell 5 rejected: undefined variable
+//! expect-stdout: six: true
+//! expect-stdout: seven: true
+//! expect-stdout: eight: 12 15
+//! expect-stdout: nine: 18 true false
+//! expect-stdout: ten: true
+//! expect-stdout: twelve: 4
+//! expect-stdout: thirteen: true
+//! expect-stdout: fourteen: io
+//! expect-stdout: cell 1 refused: true
+//! expect-stdout: cell 2 shows 142
+//! expect-stdout: cell 3 shows 143
+//! expect-stdout: cell 4 shows 5
+//! expect-stdout: made
+//! expect-stdout: drop a
+//! expect-stdout: before
+//! expect-stdout: cell 2 unwound: 1
+//! expect-stdout: still here: keep
+//! expect-stdout: b is b
+//! expect-stdout: cell 5 rejected: use of moved value
+//! expect-stdout: cell 6 rejected: `c` has no value
+//! expect-stdout: cell 7 rejected: `missing` has no value
+//! expect-stdout: now c2 7
+//! expect-stdout: drop b
+//! expect-stdout: cell 9 unwound: 1
+//! expect-stdout: cell 10 rejected: `b` has no value
+//! expect-stdout: b again: b2
+//! expect-stdout: cell 12 unwound: 1
+//! expect-stdout: keep is still keep
+//! expect-stdout: cell 15 rejected: `late` has no value
+//! expect-stdout: cell 16 unwound: 1
+//! expect-stdout: cell 17 unwound: 1
+//! expect-stdout: close
+//! expect-stdout: drop b2
+//! expect-stdout: drop c2
+//! expect-stdout: drop keep
+
+use cases.session_bundle_admission.run_session_bundle_admission
+use cases.session_capture_holes.run_session_capture_holes
+use cases.session_catalog.run_session_catalog
+use cases.session_cell_async.run_session_cell_async
+use cases.session_cell_c_import.run_session_cell_c_import
+use cases.session_cell_engine.run_session_cell_engine
+use cases.session_cell_imports.run_session_cell_imports
+use cases.session_cell_link.run_session_cell_link
+use cases.session_cell_panic.run_session_cell_panic
+
+fn main:
+    run_session_bundle_admission()
+    run_session_capture_holes()
+    run_session_catalog()
+    run_session_cell_async()
+    run_session_cell_c_import()
+    run_session_cell_engine()
+    run_session_cell_imports()
+    run_session_cell_link()
+    run_session_cell_panic()

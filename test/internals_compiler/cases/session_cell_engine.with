@@ -1,0 +1,23 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn shown(mut eng: SessionEngine, cell: &str) -> str:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result.exec_result ++ ""
+
+pub fn run_session_cell_engine():
+    comptime_workspace_native_register()
+    var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(issue.len() == 0, issue)
+    print("a pattern matched in a cell: " ++ shown(eng, "\"ab12\" =~ /^[a-z]{2}\\d{2}$/"))
+    shown(eng, "fn keyed(text: &str) -> bool: text =~ /^key \\d+$/")
+    print("a pattern from an earlier cell matched: " ++ shown(eng, "keyed(\"key 42\") and not keyed(\"key x\")"))
+    shown(eng, "use std.collections.HashMap\nvar ages: HashMap[str, i64] = HashMap.new()\nages.insert(\"ada\", 42)")
+    print("a map kept across cells holds: " ++ shown(eng, "ages.get(\"ada\") ?? 0"))
+    shown(eng, "fn older(name: &str) -> i64: (ages.get(name) ?? 0) + 1")
+    print("a function that uses the map returns: " ++ shown(eng, "older(\"ada\")"))
+    assert(session_engine_dispose(eng).len() == 0)
