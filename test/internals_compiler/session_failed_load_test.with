@@ -1,0 +1,25 @@
+//! expect-stdout: with no room left the cell stopped in limit
+//! expect-stdout: the same cell then shows true
+//! expect-stdout: a later cell shows 2
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn main:
+    let dir = runtime_temp_dir() ++ f"/with-session-failed-load-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    assert(session.submit("let text = \"a1b22\"\n").ok)
+    let room = session.code.orc.jit_bytes_limit
+    session.code.orc.jit_bytes_limit = 1
+    let refused = session.submit("text =~ /[0-9]+/\n")
+    print(f"with no room left the cell stopped in {refused.phase}")
+    session.code.orc.jit_bytes_limit = room
+    let again = session.submit("text =~ /[0-9]+/\n")
+    print(if again.ok: f"the same cell then shows {again.shown.value}" else: f"the same cell then stopped in {again.phase}: {again.message}")
+    let later = session.submit("text.split(\"b\").len()\n")
+    print(if later.ok: f"a later cell shows {later.shown.value}" else: f"a later cell stopped in {later.phase}: {later.message}")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
