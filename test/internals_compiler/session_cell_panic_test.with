@@ -18,8 +18,8 @@
 //! expect-stdout: cell 16 unwound: 1
 //! expect-stdout: cell 17 unwound: 1
 //! expect-stdout: close
-//! expect-stdout: drop c2
 //! expect-stdout: drop b2
+//! expect-stdout: drop c2
 //! expect-stdout: drop keep
 
 use compiler.SessionCompiler

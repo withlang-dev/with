@@ -17,8 +17,8 @@
 //! expect-stdout: peek: b!
 //! expect-stdout: close
 //! expect-stdout: drop b!
-//! expect-stdout: drop a!!
 //! expect-stdout: drop t!!!
+//! expect-stdout: drop a!!
 
 use compiler.SessionCompiler
 use compiler.Compilation
