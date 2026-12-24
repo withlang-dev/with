@@ -919,3 +919,5 @@ fn jupyter_kernel_close(mut k: JupyterKernel) -> str:
     k.hb.close()
     session_engine_dispose(k.engine)
 
+
+

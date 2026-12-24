@@ -331,8 +331,6 @@ fn jupyter_complete(eng: &SessionEngine, code: &str, cursor_pos_cp: isize) -> (L
             for m in &matches:
                 if m == f.name: dup = true
             if not dup: matches.push(with_str_clone_ref(f.name))
-    for family in &eng.templates:
-        if family.name.starts_with(prefix) and not matches.contains(family.name): matches.push(family.name ++ "")
 
     for t in &eng.types:
         if t.active and t.name.starts_with(prefix):
@@ -511,9 +509,6 @@ fn jupyter_inspect(eng: &SessionEngine, code: &str, cursor_pos_cp: isize, detail
                 plain = plain ++ f" (exec_count={slot.origin_exec_count}, line={slot.origin_line})"
             return jup_inspection_result(plain)
 
-    for family in &eng.templates:
-        if family.name == ident:
-            return jup_inspection_result(f"{family.header}\nsubmission: #{family.submission_id}")
     for f in &eng.functions:
         if f.active and f.source_name == f.name and f.name == ident:
             let stale_tag = if f.stale: " [stale]" else: ""
@@ -602,16 +597,6 @@ impl JupHistory:
         while rows.len() > 0: ordered.push(rows.remove(rows.len() - 1))
         "{\"status\":\"ok\",\"history\":[" ++ ordered.join(",") ++ "]}"
 
-fn jupyter_classify_last_expr(source: &str) -> (bool, str):
-    let parsed = sess_parse_submission(source)
-    if not parsed.ok or not parsed.result_candidate: return (false, "")
-    if parsed.last_call == "display":
-        var shadowed = false
-        for f in &parsed.fns:
-            if f.name == parsed.last_call: shadowed = true
-        if not shadowed: return (false, "")
-    (true, with_str_clone_ref(parsed.stmts[parsed.stmts.len() - 1]))
-
 fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
     var site = sess_diagnostic("sema")
     jup_type_query(eng, expr, site)
@@ -619,17 +604,7 @@ fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
 fn jup_type_query(eng: &SessionEngine, expr: &str, mut diagnostic: SessionDiagnostic) -> (bool, str, str):
     let (syntax, t) = jup_source_syntax(expr, true)
     if syntax != "complete": return (false, "", "expected one expression")
-    let prefix = "let __with_query_type = ("
-    var query = sess_parse_submission(prefix ++ t ++ ")")
-    if not query.ok: return (false, "", query.parse_error)
-    if query.lets.len() != 1 or query.stmts.len() != 1 or query.fns.len() != 0 or query.types.len() != 0 or query.imports.len() != 0:
-        return (false, "", "expected one expression")
-    let (bindings, issue) = sess_resolve_bindings(eng, query, diagnostic)
-    if issue.len() != 0:
-        let mapped = jup_map_site(diagnostic, issue, "", prefix.len32())
-        return (false, "", mapped)
-    if bindings.len() != 1: return (false, "", "expression has no settled type")
-    (true, bindings[0].spelling ++ "", "")
+    session_engine_type_of(eng, t)
 
 fn jup_map_site(mut site: SessionDiagnostic, message: &str, before: &str, synthetic: i32 = 0) -> str:
     if site.line <= 0: return message ++ ""
@@ -720,7 +695,6 @@ fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: S
         let operation = if cmd.name == "%get": "get" else: "remove"
         let (ok, message) = session_package_exec(eng, root, operation, cmd.args)
         if not ok: return (eng, false, "", "PackageError", message)
-        if cmd.name == "%remove": session_remove_imports(eng, cmd.args[0])
         return (eng, true, f"manifest: {path}\n{message}", "", "")
 
     (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)
@@ -739,4 +713,7 @@ fn jupyter_mime_plain_text(mjson: &str) -> str:
         let (pok, ptxt) = jup_obj_get_str(obj, "text/plain")
         if pok: return ptxt
     with_str_clone_ref(mjson)
+
+
+
 

@@ -49,7 +49,6 @@ let SESSION_STATE_CLOSED: i32 = 3
 let SESSION_STATE_POISONED: i32 = 4
 
 let SESS_ERR_NONE: str = ""
-let SESS_RESUME_DECL: str = "extern fn __with_sess_resume_value(dispatch: i32, name: &str, kind: i32) -> i64\n"
 let SESS_ERR_COMPILE: str = "CompileError"
 let SESS_ERR_LINK: str = "LinkError"
 let SESS_ERR_OWNERSHIP: str = "OwnershipError"
@@ -136,112 +135,34 @@ type SessionStoragePart {
     end: isize,
 }
 
-fn sess_plain_bits(kind: i32) -> bool:
-    kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL
-
-fn sess_storage_layout(mut sema: Sema, tid: i32, offset: i64, mut parts: List[SessionStoragePart], root: bool = false) -> bool:
-    if tid <= 0: return false
-    let resolved = sema.resolve_alias(tid as TypeId)
-    let id = resolved as i32
-    let kind = sema.get_type_kind(resolved)
-    let size = sema.type_layout_size_of(id)
-    if size <= 0 or offset < 0: return false
-    if sess_plain_bits(kind) or kind == TypeKind.TY_STR:
-        let text = kind == TypeKind.TY_STR
-        if text and (size != sizeof[str]() or offset % alignof[str]() != 0): return false
-        parts.push(SessionStoragePart { kind: if text: .Text else: .Bits, offset, size, stride: 0, element: "", end: 0 })
-        return true
-    if kind == TypeKind.TY_ARRAY:
-        let elem = sema.get_type_d0(resolved)
-        let stride = sema.type_layout_size_of(elem)
-        if stride <= 0 or size % stride != 0 or size / stride != sema.get_type_d1(resolved): return false
-        if sess_plain_bits(sema.get_type_kind(sema.resolve_alias(elem as TypeId))):
-            parts.push(SessionStoragePart { kind: .Bits, offset, size, stride: 0, element: "", end: 0 })
-            return true
-        let index = parts.len()
-        parts.push(SessionStoragePart { kind: .Array, offset, size, stride, element: "", end: 0 })
-        if not sess_storage_layout(sema, elem, 0, parts): return false
-        parts[index].end = parts.len()
-        return true
-    if kind == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(id) == 1:
-        let elem = sema.get_generic_inst_arg(id, 0)
-        if sema.find_list_type_for(elem) == id:
-            if not sess_plain_bits(sema.get_type_kind(sema.resolve_alias(elem as TypeId))): return false
-            let stride = sema.type_layout_size_of(elem)
-            if stride <= 0 or size != sizeof[List[u8]]() or offset % alignof[List[u8]]() != 0: return false
-            let element = if root: sema.type_name(elem) else: ""
-            parts.push(SessionStoragePart { kind: .NumericList, offset, size, stride, element, end: 0 })
-            return true
-    if kind != TypeKind.TY_TUPLE and kind != TypeKind.TY_STRUCT and kind != TypeKind.TY_GENERIC_INST: return false
-    if sema.type_has_drop_impl(id) or sema.type_is_resource_tid(id): return false
-    if kind == TypeKind.TY_TUPLE:
-        for i in 0..sema.get_type_d1(resolved):
-            let elem = sema.type_extra[sema.get_type_d0(resolved) + i]
-            let at = sema.type_layout_tuple_elem_offset(id, i)
-            if not sess_storage_layout(sema, elem, offset + at, parts): return false
-        return true
-    if sema.type_reflection_struct_base(id) == 0 or sema.type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct:
-        return false
-    for i in 0..sema.type_reflection_field_count(id):
-        let field = sema.type_reflection_field_type(id, i)
-        let at = sema.logical_field_offset(id, i)
-        if not sess_storage_layout(sema, field, offset + at, parts): return false
-    true
-
 type SessionSlot {
     storage: List[SessionStoragePart],
     preview: List[SessionPreviewPart],
-    slot_id: i64,
     name: str,
     generation: i64,
     type_str: str,
-    type_deps: List[SessionTypeUse],
     is_mut: bool,
-    is_copy: bool,
-    callable: bool,
-    retains_code: bool,
-    needs_drop: bool,
-    is_view: bool,
-    is_task: bool,
     state: i32,
     origin_submission_id: i64,
     origin_exec_count: i64,
     origin_line: i32,
     moved_submission_id: i64,
-    moved_exec_count: i64,
     moved_line: i32,
     storage_addr: i64,
     byte_size: i64,
     active: bool,
 }
 
-type SessionCaptureDep {
-    slot_name: str,
-    spelling: str,
-    slot_id: i64,
-    requires_mut: bool,
-    decl_submission_id: i64,
-    decl_line: i32,
-}
-
 type SessionFnDecl {
     source_name: str,
     source_count: i64,
-    resume_points: List[SessionResumePoint],
     fn_id: i64,
     dispatch_id: i64,
     name: str,
     version: i64,
-    abi_sig: str,
-    abi_key: str,
     params_sig: str,
-    param_names: List[str],
-    param_types: List[str],
     ret_type: str,
-    is_async: bool,
-    body_source: str,
     raw_text: str,
-    impl_symbol: str,
     impl_addr: u64,
     unit_id: i64,
     submission_id: i64,
@@ -249,28 +170,15 @@ type SessionFnDecl {
     decl_line: i32,
     active: bool,
     stale: bool,
-    captures: List[SessionCaptureDep],
-    called_dispatch_ids: List[i64],
-    value_dispatch_ids: List[i64],
-    called_names: List[str],
-    type_deps: List[SessionTypeUse],
 }
 
 type SessionTypeDecl {
-    type_id: i64,
     name: str,
     version: i64,
     kind: str,
     source: str,
     submission_id: i64,
     active: bool,
-}
-
-type SessionImportDecl {
-    source: str,
-    package: str,
-    is_c_import: bool,
-    submission_id: i64,
 }
 
 type SessionSubmission {
@@ -283,19 +191,6 @@ type SessionSubmission {
     error_message: str,
     unit_id: i64,
     stale_callers: List[str],
-}
-
-type SessionCatalogSnapshot {
-    session_id: i64,
-    revision: i64,
-    slot_count: i64,
-    fn_count: i64,
-    type_count: i64,
-    import_count: i64,
-    submission_count: i64,
-    slot_names: List[str],
-    fn_names: List[str],
-    type_names: List[str],
 }
 
 type SessionDiagnostic {
@@ -342,34 +237,6 @@ fn sess_source_position(probe: &str, piece: &SessionSourcePiece, offset: isize) 
         if offsets.contains(line_start - piece.start): col -= piece.indent
     (row, if col < 1: 1 else: col)
 
-fn sess_probe_failure(mut site: SessionDiagnostic, probe: &str, pieces: &List[SessionSourcePiece], diags: &DiagnosticList, path: &str) -> str:
-    var text = ""
-    for d in &diags.items:
-        if d.severity != SEV_ERROR: continue
-        if d.primary.file as i32 != 0: return runtime_read_file(path)
-        let offset = d.primary.start as isize
-        var mapped = false
-        for piece in pieces:
-            if offset < piece.start or offset > piece.end: continue
-            let (row, col) = sess_source_position(probe, piece, offset)
-            if text.len() == 0: site = sess_diagnostic("sema", row, col)
-            else: text ++= "\n"
-            text ++= f"line {row}, column {col}: " ++ d.message
-            let end = d.primary.end as isize
-            if end > offset and end <= piece.end and end - offset <= 128:
-                let token = probe.slice(offset, end)
-                let quoted = "'" ++ token ++ "'"
-                if not token.contains("\n") and not token.contains(" ") and not d.message.contains(quoted):
-                    text ++= " " ++ quoted
-            for label in &d.labels:
-                if label.message.len() > 0: text ++= "\n" ++ label.message
-            for note in &d.notes: text ++= "\nnote: " ++ note
-            for help in &d.helps: text ++= "\nhelp: " ++ help
-            mapped = true
-            break
-        if not mapped: return runtime_read_file(path)
-    if text.len() == 0: runtime_read_file(path) else: text
-
 type SessionSubmitResult {
     diagnostic: SessionDiagnostic,
     ok: bool,
@@ -384,26 +251,6 @@ type SessionSubmitResult {
     stderr_output: str,
     exec_result: str,
     presentation: SessionPresentation,
-}
-
-type SessionSlotPin {
-    slot: i64,
-    unit: i64,
-}
-
-type SessionHandle { slot: i64, dispatch: i64 }
-type SessionDispatchPin { unit: i64, reason: str }
-type SessionCallbackPin {
-    id: i64,
-    function_id: i64,
-    unit_id: i64,
-    description: str,
-}
-
-type SessionRecordingPin {
-    submission: i64,
-    unit: i64,
-    active_functions: List[i64],
 }
 
 type SessionHeld {
@@ -429,37 +276,23 @@ type SessionEngine {
     session_id: i64,
     meter: i64,
     self_exe: str,
-    import_root: str,
     project_root: str,
-    header: SessionHeader,
     work_dir: str,
     opt_level: i32,
     state: i32,
     revision: i64,
     next_submission_id: i64,
     execution_count: i64,
-    next_fn_id: i64,
-    next_type_id: i64,
     orc: OrcSession,
     exec_ctx: SessionExecContext,
     slots: List[SessionSlot],
     functions: List[SessionFnDecl],
-    templates: List[SessionTemplate],
     types: List[SessionTypeDecl],
-    imports: List[SessionImportDecl],
     submissions: List[SessionSubmission],
     submission_limit: i64,
     presentation_limit: i64,
     submission_bytes_limit: i64,
     submission_bytes: i64,
-    last_unit_id: i64,
-    next_callback_id: i64,
-    pinned_callbacks: List[SessionCallbackPin],
-    slot_pins: List[SessionSlotPin],
-    handles: List[SessionHandle],
-    dispatch_pins: List[SessionDispatchPin],
-    native_units: List[i64],
-    recording_pins: List[SessionRecordingPin],
 }
 
 fn sess_native_scalar(ty: &str) -> bool:
@@ -468,433 +301,6 @@ fn sess_native_scalar(ty: &str) -> bool:
     t == "u8" or t == "u16" or t == "u32" or t == "u64" or t == "usize" or
     t == "f32" or t == "f64" or t == "bool" or t == "char" or t == "Unit"
 
-type SessionBindingFact {
-    storage: List[SessionStoragePart],
-    preview: List[SessionPreviewPart],
-    type_deps: List[SessionTypeUse],
-    spelling: str,
-    copy: bool,
-    view: bool,
-    task: bool,
-    callable: bool,
-    retains_code: bool,
-    needs_drop: bool,
-}
-
-type SessionTypeUse { type_id: i64, path: str }
-type SessionTypeWalk { visited: List[i32], uses: List[SessionTypeUse] }
-
-fn sess_nominal_id(eng: &SessionEngine, parsed: &ParsedSubmission, name: &str) -> i64:
-    for (index, t) in parsed.types.enumerate():
-        if t.name == name and (t.kind == "type" or t.kind == "enum"):
-            return eng.next_type_id + index
-    for t in &eng.types:
-        if t.active and t.name == name and (t.kind == "type" or t.kind == "enum"):
-            return t.type_id
-    0
-
-fn sess_note_type_use(mut walk: SessionTypeWalk, identity: i64, path: &str):
-    if identity == 0: return
-    for dep in &walk.uses:
-        if dep.type_id == identity: return
-    walk.uses.push(SessionTypeUse { type_id: identity, path: path ++ "" })
-
-fn sess_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, tid: i32, path: &str):
-    if tid <= 0 or (eng.types.len() == 0 and parsed.types.len() == 0): return
-    let ty = sema.resolve_alias(tid as TypeId)
-    let id = ty as i32
-    if id <= 0 or walk.visited.contains(id): return
-    walk.visited.push(id)
-    let kind = sema.get_type_kind(ty)
-    if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF or kind == TypeKind.TY_SLICE or kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_RANGE or kind == TypeKind.TY_VECTOR:
-        sess_type_uses(eng, parsed, sema, walk, sema.get_type_d0(ty), path)
-        return
-    if kind == TypeKind.TY_TUPLE or kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN:
-        let start = sema.get_type_d0(ty)
-        for i in 0..sema.get_type_d1(ty):
-            sess_type_uses(eng, parsed, sema, walk, sema.type_extra[start + i], f"{path}.{i}")
-        if kind != TypeKind.TY_TUPLE:
-            sess_type_uses(eng, parsed, sema, walk, sema.get_type_d2(ty), path ++ " result")
-        return
-    if kind != TypeKind.TY_STRUCT and kind != TypeKind.TY_ENUM and kind != TypeKind.TY_GENERIC_INST: return
-    let decl = sema.type_decl_node_of(id) as NodeId
-    let label = sema.pool_resolve(sema.get_type_d0(ty))
-    let trail = path ++ " -> " ++ label
-    let identity = if decl != 0 and sema.ast.file(decl) as i32 == 0: sess_nominal_id(eng, parsed, label) else: 0
-    sess_note_type_use(walk, identity, trail)
-    if kind == TypeKind.TY_GENERIC_INST:
-        for i in 0..sema.get_generic_inst_arg_count(id):
-            let argument = sema.get_generic_inst_arg(id, i)
-            sess_type_uses(eng, parsed, sema, walk, argument, trail)
-    if identity == 0: return
-    for i in 0..sema.type_reflection_field_count(id):
-        let field = sema.pool_resolve(sema.type_reflection_field_name(id, i)) ++ ""
-        let ty_field = sema.type_reflection_field_type(id, i)
-        sess_type_uses(eng, parsed, sema, walk, ty_field, trail ++ "." ++ field)
-    for i in 0..sema.type_reflection_variant_count(id):
-        let variant = sema.type_reflection_variant_name(id, i)
-        let args = sema.enum_variant_payload_types(id, variant)
-        for arg in &args:
-            sess_type_uses(eng, parsed, sema, walk, arg, trail ++ "." ++ sema.pool_resolve(variant))
-
-fn sess_impl_key(pool: &AstPool, intern: &InternPool, decl: NodeId, source: &str) -> str:
-    let target = pool.find_impl_target_type_node(decl)
-    let owner = if (target as i32) != 0: source.slice(pool.get_start(target), pool.get_end(target)) else: intern.resolve(pool.get_data0(decl) as Symbol)
-    let trait_sym = pool.get_data2(decl)
-    var trait_name = if trait_sym == 0: "" else: intern.resolve(trait_sym as Symbol)
-    let meta = pool.find_impl_trait_type_args(decl)
-    if meta >= 0:
-        let args = List[str].new()
-        for ai in 0..pool.impl_trait_type_args_count(meta):
-            let arg = pool.get_extra(pool.impl_trait_type_args_start(meta) + ai) as NodeId
-            args.push(source.slice(pool.get_start(arg), pool.get_end(arg)))
-        trait_name = trait_name ++ "[" ++ args.join(",") ++ "]"
-    trait_name ++ " for " ++ owner
-
-fn sess_method_origin(eng: &SessionEngine, parsed: &ParsedSubmission, sema: &Sema, mut walk: SessionTypeWalk, sig: i32):
-    if sig < 0 or sig >= sema.sig_names.len(): return
-    let decl = sema.fn_symbol_decl_node(sema.sig_names[sig])
-    if decl <= 0: return
-    let origin = sema.impl_node_for_method_decl(decl) as NodeId
-    if origin == 0 or sema.ast.file(origin) as i32 != 0: return
-    let name = sess_impl_key(sema.ast, sema.pool, origin, sema.source_text)
-    let trait_sym = sema.ast.get_data2(origin)
-    let label = if trait_sym == 0: "" else: sema.pool_resolve(trait_sym)
-    for (key, kind) in [(name, "impl"), (label, "trait")]:
-        let old = sess_find_active_type(eng.types, key, kind)
-        var id = if old >= 0: eng.types[old].type_id else: 0
-        for (i, t) in parsed.types.enumerate():
-            if t.kind == kind and t.name == key: id = eng.next_type_id + i
-        sess_note_type_use(walk, id, " -> " ++ key)
-
-fn sess_body_type_uses(eng: &SessionEngine, parsed: &ParsedSubmission, mut sema: Sema, mut walk: SessionTypeWalk, first: isize, end: isize):
-    if eng.types.len() == 0 and parsed.types.len() == 0: return
-    for ci in 0..sema.global_calls.len() / GLOBAL_CALL_STRIDE:
-        let base = ci * GLOBAL_CALL_STRIDE
-        let call = sema.global_calls[base + 1] as NodeId
-        if call == 0 or sema.ast.file(call) as i32 != 0: continue
-        let at = sema.ast.get_start(call)
-        if at < first or at >= end: continue
-        let start = sema.global_calls[base + 3]
-        for ti in start..(start + sema.global_calls[base + 4]):
-            sess_method_origin(eng, parsed, sema, walk, sema.global_call_targets[ti * GLOBAL_TARGET_STRIDE])
-    for n in 1..sema.ast.node_count():
-        let node = n as NodeId
-        if sema.ast.file(node) as i32 != 0: continue
-        let pos = sema.ast.get_start(node)
-        if pos < first or pos >= end: continue
-        let tid = sema.typed_expr_types.get(n) ?? 0
-        if tid > 0: sess_type_uses(eng, parsed, sema, walk, tid, "")
-        let binding = sema.typed_binding_types.get(n) ?? 0
-        if binding > 0: sess_type_uses(eng, parsed, sema, walk, binding, "")
-
-fn sess_line_of_offset(src: &str, offset: isize) -> i32:
-    var line: i32 = 1
-    var i: isize = 0
-    let lim = if offset < src.len(): offset else: src.len()
-    while i < lim:
-        if src.byte_at(i) == 10:
-            line = line + 1
-        i = i + 1
-    line
-
-type ParsedTopLet {
-    name: str,
-    stmt_index: isize,
-    pattern: bool,
-    is_mut: bool,
-    type_ann: str,
-    init_expr: str,
-    init_line: i32,
-    is_view: bool,
-    line: i32,
-    raw_text: str,
-}
-
-type ParsedTopFn {
-    name: str,
-    params_sig: str,
-    param_names: List[str],
-    param_types: List[str],
-    ret_type: str,
-    abi_sig: str,
-    is_async: bool,
-    body_source: str,
-    body_line: i32,
-    inline_body: bool,
-    statement_lines: List[i32],
-    statement_offsets: List[i32],
-    raw_text: str,
-    line: i32,
-}
-
-type ParsedTopType {
-    name: str,
-    kind: str,
-    raw_text: str,
-    line: i32,
-}
-
-type ParsedTopImport {
-    raw_text: str,
-    is_c_import: bool,
-    line: i32,
-}
-
-type SessionSpecialization {
-    name: str,
-    predicate: str,
-    params: str,
-    result: str,
-}
-
-type SessionTemplate {
-    submission_id: i64,
-    exec_count: i64,
-    name: str,
-    shape: str,
-    generation: i64,
-    raw_text: str,
-    header: str,
-    implementation: str,
-    args: str,
-    line: i32,
-    cases: List[SessionSpecialization],
-}
-
-fn sess_template(helper: &ParsedTopFn, header: &str) -> SessionTemplate:
-    let lexer = Lexer.init(helper.raw_text, 0)
-    let tokens = lexer.tokenize()
-    var renamed = ""
-    for (i, tag) in tokens.tags.enumerate():
-        if tag != TokenKind.TK_KW_FN as i32: continue
-        let pos = tokens.get_start(i + 1)
-        renamed = helper.raw_text.slice(0, pos) ++ "__with_sess_body_" ++ helper.raw_text.slice(pos, helper.raw_text.len())
-        break
-    SessionTemplate {
-        shape: sess_normalize_abi_sig(helper.param_types, helper.ret_type), generation: 0, submission_id: 0, exec_count: 0,
-        name: helper.name ++ "", raw_text: helper.raw_text ++ "", header: header ++ "",
-        implementation: renamed, args: helper.param_names.join(", "), line: helper.line, cases: [],
-    }
-
-fn sess_keep_cases(mut family: SessionTemplate, prior: &SessionTemplate):
-    family.generation = prior.generation
-    for entry in &prior.cases:
-        family.cases.push(SessionSpecialization {
-            name: entry.name ++ "", predicate: entry.predicate ++ "", params: entry.params ++ "", result: entry.result ++ "",
-        })
-
-fn sess_template_source(family: &SessionTemplate, include_body: bool = true) -> str:
-    if family.cases.len() == 0: return family.raw_text ++ "\n"
-    var code = if include_body: family.implementation ++ "\n" else: ""
-    code ++= family.header ++ ":\n"
-    for (i, entry) in family.cases.enumerate():
-        let branch = if i == 0: "comptime if" else: "else if"
-        code ++= f"    {branch} {entry.predicate}: {entry.name}({family.args})\n"
-    code ++ "    else: panic(\"session specialization absent from checked program\")\n"
-
-fn sess_specialization_predicate(sema: &Sema, i: isize) -> str:
-    let start = sema.concrete_specialization_subst_starts[i]
-    let count = sema.concrete_specialization_subst_counts[i]
-    let tests = List[str].new()
-    for pos in start..(start + count):
-        let param = sema.pool_resolve(sema.concrete_specialization_subst_syms[pos])
-        let ty = sema.type_name(sema.concrete_specialization_subst_types[pos])
-        tests.push(f"{param}.name() == \"{ty}\"")
-    tests.join(" and ")
-
-fn sess_specialize(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> str:
-    if parsed.templates.len() == 0 and eng.templates.len() == 0: return ""
-    let fresh = parsed.templates.len()
-    let retiring = List[str].new()
-    for (i, family) in parsed.templates.enumerate():
-        if sess_find_active_fn(eng.functions, family.name) >= 0: retiring.push(family.name ++ "")
-        parsed.templates[i].generation = eng.next_submission_id - 1
-        parsed.templates[i].submission_id = eng.next_submission_id - 1
-        parsed.templates[i].exec_count = eng.execution_count
-    for prior in &eng.templates:
-        var covered = false
-        for f in &parsed.fns:
-            if f.name == prior.name:
-                for c in &prior.cases: retiring.push(c.name ++ "")
-                covered = true
-        for (i, family) in parsed.templates.enumerate():
-            if family.name != prior.name: continue
-            if family.shape == prior.shape: sess_keep_cases(parsed.templates[i], prior)
-            else:
-                for c in &prior.cases: retiring.push(c.name ++ "")
-            covered = true
-            break
-        if covered: continue
-        var saved = SessionTemplate {
-            submission_id: prior.submission_id, exec_count: prior.exec_count,
-            shape: prior.shape ++ "", generation: prior.generation,
-            name: prior.name ++ "", raw_text: prior.raw_text ++ "", header: prior.header ++ "",
-            implementation: prior.implementation ++ "", args: prior.args ++ "", line: prior.line, cases: [],
-        }
-        sess_keep_cases(saved, prior)
-        parsed.templates.push(saved)
-    parsed.retiring = retiring
-    var locals = List[FrameLocal].new()
-    var probe = sess_probe_frame(eng, parsed, locals, true)
-    let first = probe.len32()
-    let storage = List[i32].new()
-    for local in &locals: storage.push(local.offset as i32)
-    let pieces = List[SessionSourcePiece].new()
-    for family in &parsed.templates:
-        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + family.raw_text.len(), line: family.line, indent: 0 })
-        probe ++= family.raw_text ++ "\n"
-    for f in &parsed.fns:
-        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + f.raw_text.len(), line: f.line, indent: 0 })
-        probe ++= f.raw_text ++ "\n"
-    for (i, stmt) in parsed.stmts.enumerate():
-        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + stmt.len(), line: parsed.stmt_lines[i], indent: 0 })
-        for pl in &parsed.lets:
-            if pl.stmt_index == i and not pl.is_view: storage.push(probe.len32())
-        probe ++= stmt ++ "\n"
-    var comp = session_compiler_with_header(eng, header, true)
-    comp.set_debug_info(false)
-    comp.set_statements_entry(true)
-    comp.zcu.session_prior_end = first
-    comp.zcu.session_storage_sites = storage
-    let errors = eng.work_dir ++ "/specialize.err"
-    if session_stdio_capture_begin(eng.work_dir ++ "/specialize.out", errors) != 0:
-        return "cannot capture specialization diagnostics"
-    let ast = comp.compile_entry_source_text(eng.work_dir ++ "/specialize.with", probe)
-    let checked = not comp.has_errors() and comp.zcu.frontend_sema_completed != 0
-    if session_stdio_capture_end() != 0: return "cannot restore specialization diagnostic streams"
-    if not checked: return "specialization check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors)
-    header = session_header_clone(comp.zcu.session_header)
-    header.probe = false
-    var sema = comp.zcu.take_last_sema()
-    for (fi, family) in parsed.templates.enumerate():
-        let template = sema.generic_fn_nodes.get(sema.pool_lookup_symbol(family.name)) ?? 0
-        if template == 0: return "missing generic declaration for " ++ family.name
-        let meta = ast.find_fn_meta(template as NodeId)
-        let already = if fi < fresh: 0 else: family.cases.len()
-        let additions = List[SessionSpecialization].new()
-        for (i, node) in sema.concrete_specialization_nodes.enumerate():
-            if node != template: continue
-            let sig = sema.concrete_specialization_sigs[i]
-            let predicate = sess_specialization_predicate(sema, i)
-            if predicate.len() == 0: return "empty substitution for " ++ family.name
-            var known = false
-            for c in &family.cases:
-                if c.predicate == predicate: known = true
-            for c in &additions:
-                if c.predicate == predicate: known = true
-            if known: continue
-            let params = List[str].new()
-            for pi in 0..ast.fn_meta_param_count(meta):
-                let mode = if sema.sig_param_is_mut(sig, pi): "mut " else: ""
-                let ty = sema.type_name(sema.sig_param_type(sig, pi))
-                params.push(f"{mode}arg{pi}: {ty}")
-            let suffix = family.cases.len() + additions.len()
-            additions.push(SessionSpecialization {
-                name: f"__with_sess_mono_{family.name}_{family.generation}_{suffix}", predicate, params: params.join(", "),
-                result: sema.type_name(sema.sig_return_type(sig)),
-            })
-        for entry in additions: parsed.templates[fi].cases.push(entry)
-        let expanded = &parsed.templates[fi]
-        parsed.template_source ++= sess_template_source(expanded)
-        for (i, entry) in expanded.cases.enumerate():
-            if i < already: continue
-            let args = List[str].new()
-            for pi in 0..ast.fn_meta_param_count(meta): args.push(f"arg{pi}")
-            let call = args.join(", ")
-            let wrapper = f"fn {entry.name}({entry.params}) -> {entry.result}: __with_sess_body_{expanded.name}({call})"
-            var generated = sess_parse_submission(wrapper)
-            if not generated.ok or generated.fns.len() != 1: return "cannot specialize " ++ expanded.name ++ ": " ++ generated.parse_error
-            var helper = generated.fns.remove(0)
-            helper.line = expanded.line
-            helper.body_line = expanded.line
-            parsed.fns.push(helper)
-    ""
-
-type ParsedSubmission {
-    retiring: List[str],
-    templates: List[SessionTemplate],
-    template_source: str,
-    ok: bool,
-    parse_error: str,
-    parse_position: (i32, i32),
-    imports: List[ParsedTopImport],
-    types: List[ParsedTopType],
-    fns: List[ParsedTopFn],
-    lets: List[ParsedTopLet],
-    stmts: List[str],
-    stmt_lines: List[i32],
-    nested_lines: List[i32],
-    result_candidate: bool,
-    last_call: str,
-    has_top_await: bool,
-}
-
-fn sess_normalize_abi_sig(param_types: &List[str], ret_type: &str) -> str:
-    var out = "("
-    var first = true
-    for pt in param_types:
-        if not first: out = out ++ ","
-        first = false
-        out = out ++ pt.trim()
-    let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
-    out ++ ")->" ++ rt
-
-fn sess_parse_fn_header(source: &str, item: &ModuleItem, pool: &AstPool, intern: &InternPool, line: i32) -> ParsedTopFn:
-    let decl = item.node
-    let name = intern.resolve(pool.get_data0(decl) as Symbol)
-    let meta = pool.find_fn_meta(decl)
-    let params = source.slice(item.params_start, item.params_end).trim()
-    let names = List[str].new()
-    let types = List[str].new()
-    var result = ""
-    if meta >= 0:
-        let start = pool.fn_meta_param_start(meta)
-        for pi in 0..pool.fn_meta_param_count(meta):
-            let sym = pool.fn_param_name(start, pi)
-            names.push(with_str_clone_ref(intern.resolve(sym as Symbol)))
-            let pt = pool.fn_param_type(start, pi) as NodeId
-            let mode = if fn_param_is_mut_self(pool.fn_param_flags(start, pi)) != 0: "mut " else: ""
-            let text = if pt != 0: source.slice(pool.get_start(pt), pool.get_end(pt)) else: ""
-            types.push(mode ++ text)
-        let ret = pool.fn_meta_ret(meta) as NodeId
-        if ret != 0: result = source.slice(pool.get_start(ret), pool.get_end(ret))
-    let body_line = sess_line_of_offset(source, item.body_start)
-    let body = pool.get_data1(decl) as NodeId
-    let inline_body = body != 0 and sess_line_of_offset(source, pool.get_start(body)) == body_line
-    let statement_lines = List[i32].new()
-    let statement_offsets = List[i32].new()
-    if inline_body: statement_lines.push(body_line)
-    for offset in &item.statement_offsets:
-        statement_offsets.push(offset - item.start)
-        let statement = sess_line_of_offset(source, offset)
-        if statement != body_line: statement_lines.push(statement)
-    ParsedTopFn {
-        name: with_str_clone_ref(name), params_sig: with_str_clone_ref(params),
-        param_names: names, param_types: types, ret_type: result, abi_sig: "",
-        is_async: (pool.get_data2(decl) & FnFlags.ASYNC) != 0,
-        body_source: source.slice(item.body_start, item.end), body_line, inline_body, statement_lines, statement_offsets,
-        raw_text: source.slice(item.start, item.end), line,
-    }
-
-fn sess_parse_top_let(source: &str, item: &ModuleItem, pool: &AstPool, intern: &InternPool, line: i32, stmt_index: isize) -> ParsedTopLet:
-    let decl = item.node
-    let flags = pool.get_data2(decl)
-    let value = pool.get_data1(decl) as NodeId
-    var annotation = ""
-    if flags / 2 > 0:
-        let ty = pool.get_extra(flags / 2 - 1) as NodeId
-        annotation = source.slice(pool.get_start(ty), pool.get_end(ty))
-    ParsedTopLet {
-        stmt_index, pattern: false,
-        name: with_str_clone_ref(intern.resolve(pool.get_data0(decl) as Symbol)),
-        is_mut: flags % 2 != 0,
-        type_ann: annotation,
-        init_expr: if value != 0: source.slice(pool.get_start(value), item.end) else: "",
-        init_line: if value != 0: sess_line_of_offset(source, pool.get_start(value)) else: line,
-        is_view: false, line, raw_text: source.slice(item.start, item.end),
-    }
-
 fn sess_result_candidate(pool: &AstPool, stmt: NodeId) -> bool:
     let k = pool.kind(stmt)
     if k == NodeKind.NK_LET_BINDING or k == NodeKind.NK_LET_ELSE or k == NodeKind.NK_TUPLE_DESTRUCTURE or k == NodeKind.NK_LET_PATTERN or k == NodeKind.NK_ASSIGN: return false
@@ -902,119 +308,17 @@ fn sess_result_candidate(pool: &AstPool, stmt: NodeId) -> bool:
     if k == NodeKind.NK_DEFER or k == NodeKind.NK_ERRDEFER or k == NodeKind.NK_LABEL or k == NodeKind.NK_GOTO: return false
     true
 
-fn sess_parse_submission(source: &str) -> ParsedSubmission:
-    let intern = InternPool.init()
-    let lexer = Lexer.init(source, 0)
-    let tokens = lexer.tokenize()
-    var parser = Parser.init(tokens, source, 0, intern, DiagnosticList.init())
-    parser.enable_statement_main_mode()
-    var items = List[ModuleItem].new()
-    let pool = parser.parse_module_items(items, true)
-    let diags = parser.take_diags()
-    if diags.has_errors():
-        var err_msg = "parse error"
-        var parse_position: (i32, i32) = (1, 1)
-        for d in &diags.items:
-            if d.severity != SEV_ERROR: continue
-            let piece = SessionSourcePiece { start: 0, end: source.len(), line: 1, indent: 0 }
-            parse_position = sess_source_position(source, piece, d.primary.start as isize)
-            err_msg = f"line {parse_position.0}, column {parse_position.1}: " ++ d.message
-            break
-        return ParsedSubmission {
-            retiring: [],
-            ok: false, parse_error: err_msg, parse_position, result_candidate: false, last_call: "",
-            imports: [], types: [], templates: [], template_source: "", fns: [], lets: [], stmts: [], stmt_lines: [], nested_lines: [], has_top_await: false,
-        }
-
-    let imports = List[ParsedTopImport].new()
-    let types = List[ParsedTopType].new()
-    let fns = List[ParsedTopFn].new()
-    let templates = List[SessionTemplate].new()
-    let lets = List[ParsedTopLet].new()
-    let stmts = List[str].new()
-    let stmt_lines = List[i32].new()
-    let nested_lines = List[i32].new()
-    var has_await = false
-
-    var result_candidate = false
-    var last_call = ""
-    for item in &items:
-        let ch = source.slice(item.start, item.end)
-        let ln = sess_line_of_offset(source, item.start)
-        let decl = item.node
-        let kind = pool.kind(decl)
-        result_candidate = item.statement and not item.terminated and sess_result_candidate(pool, decl)
-        last_call = ""
-        if item.statement:
-            if item.awaits: has_await = true
-            if kind == NodeKind.NK_LET_BINDING:
-                let pl = sess_parse_top_let(source, item, pool, intern, ln, stmts.len())
-                if pl.name != "_": lets.push(pl)
-            else if kind == NodeKind.NK_LET_ELSE:
-                lets.push(ParsedTopLet {
-                    name: "", stmt_index: stmts.len(), pattern: true,
-                    is_mut: pool.let_pattern_is_mut(decl as i32) != 0, type_ann: "",
-                    init_expr: "", init_line: ln, is_view: false, line: ln, raw_text: ch ++ "",
-                })
-            if result_candidate and kind == NodeKind.NK_CALL:
-                let callee = pool.get_data0(decl) as NodeId
-                if pool.kind(callee) == NodeKind.NK_IDENT:
-                    last_call = with_str_clone_ref(intern.resolve(pool.get_data0(callee) as Symbol))
-            stmts.push(ch)
-            stmt_lines.push(ln)
-            for offset in &item.statement_offsets:
-                let nested = sess_line_of_offset(source, offset)
-                if nested != ln: nested_lines.push(nested)
-        else if kind == NodeKind.NK_FN_DECL:
-            let helper = sess_parse_fn_header(source, item, pool, intern, ln)
-            let meta = pool.find_fn_meta(decl)
-            if meta >= 0 and pool.fn_meta_tp_count(meta) > 0:
-                templates.push(sess_template(helper, source.slice(item.start, item.body_start)))
-            else: fns.push(helper)
-        else if kind == NodeKind.NK_IMPL_DECL:
-            types.push(ParsedTopType {
-                name: sess_impl_key(pool, intern, decl, source), kind: "impl", raw_text: ch, line: ln,
-            })
-        else if kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_TRAIT_DECL or kind == NodeKind.NK_LET_DECL:
-            let name = intern.resolve(pool.get_data0(decl) as Symbol)
-            let label = if kind == NodeKind.NK_TRAIT_DECL: "trait" else if kind == NodeKind.NK_LET_DECL: "const" else if type_decl_is_enum(type_decl_sub_kind(pool.get_data2(decl))): "enum" else: "type"
-            types.push(ParsedTopType { name: with_str_clone_ref(name), kind: label, raw_text: ch, line: ln })
-        else:
-            imports.push(ParsedTopImport { raw_text: ch, is_c_import: kind == NodeKind.NK_C_IMPORT, line: ln })
-
-    ParsedSubmission {
-        retiring: [],
-        last_call,
-        ok: true, parse_error: "", parse_position: (0, 0),
-        imports, types, templates, template_source: "", fns, lets, stmts, stmt_lines, nested_lines, result_candidate, has_top_await: has_await,
-    }
-
 var g_sess_engine_seq: i64 = 0
-
-fn session_compiler_with_header(eng: &SessionEngine, header: &SessionHeader, probe: bool = false) -> Compilation:
-    var comp = Compilation.init()
-    comp.configure(eng.opt_level, false, false, true)
-    comp.set_import_root_dir(eng.import_root)
-    comp.zcu.session_header = session_header_clone(header)
-    comp.zcu.session_header.probe = probe
-    comp.zcu.session_header.origins = ""
-    comp
-
-fn session_compiler(eng: &SessionEngine) -> Compilation:
-    session_compiler_with_header(eng, eng.header, false)
 
 fn session_engine_closed(opt: i32) -> SessionEngine:
     SessionEngine {
         session_slot: -1,
-        session_id: 0, meter: 0, self_exe: "", import_root: "", project_root: "", work_dir: "",
-        header: session_header_empty(false),
+        session_id: 0, meter: 0, self_exe: "", project_root: "", work_dir: "",
         opt_level: opt, state: SESSION_STATE_CLOSED, revision: 0,
         next_submission_id: 1, execution_count: 0,
-        next_fn_id: 1, next_type_id: 1,
         orc: orc_session_empty(opt, ORC_DEFAULT_JIT_BYTES_LIMIT), exec_ctx: session_exec_context_new(0, 1, 1),
-        slots: [], functions: [], templates: [], types: [], imports: [], submissions: [], next_callback_id: 1, pinned_callbacks: [], slot_pins: [], recording_pins: [],
-        handles: [], dispatch_pins: [], native_units: [],
-        presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
+        slots: [], functions: [], types: [], submissions: [],
+        presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0,
     }
 
 fn session_project_root(start: &str, embedded: bool = false) -> str:
@@ -1032,8 +336,6 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
     let issue = session_unwind_capability()
     if issue.len() > 0: return (session_engine_closed(opt), issue)
     g_sess_engine_seq = g_sess_engine_seq + 1
-    if g_sess_engine_seq == 1:
-        session_rt_reset_tables()
     let sid = (runtime_getpid() as i64) * 1000 + g_sess_engine_seq
     let root = session_project_root(project_root, embedded)
     let wdir = if root.len() > 0:
@@ -1058,80 +360,30 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         session_slot: g_session_states.len() - 1,
         session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
-        import_root: if project_root.len() == 0: wdir ++ "" else: project_config_absolutize_path(project_root),
         project_root: root,
-        header: session_header_empty(true),
         work_dir: wdir,
         opt_level: opt,
         state: SESSION_STATE_READY,
         revision: 0,
         next_submission_id: 1,
         execution_count: 0,
-        next_fn_id: 1,
-        next_type_id: 1,
         orc,
         exec_ctx: session_exec_context_new(sid, 1, 1),
         slots: [],
         functions: [],
-        templates: [],
         types: [],
-        imports: [],
         submissions: [],
-        presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0, last_unit_id: 0,
-        next_callback_id: 1, pinned_callbacks: [],
-        slot_pins: [],
-        handles: [], dispatch_pins: [], native_units: [],
-        recording_pins: [],
+        presentation_limit: 8388608, submission_limit: 1000, submission_bytes_limit: 67108864, submission_bytes: 0,
     }
     (eng, "")
 
-fn session_engine_snapshot(eng: &SessionEngine) -> SessionCatalogSnapshot:
-    let sn = List[str].new()
-    for s in &eng.slots:
-        if s.active: sn.push(with_str_clone_ref(s.name))
-    let fn_names = List[str].new()
-    for f in &eng.functions:
-        if f.active and f.name == f.source_name: fn_names.push(with_str_clone_ref(f.name))
-    for family in &eng.templates: fn_names.push(family.name ++ "")
-    let tn = List[str].new()
-    for t in &eng.types:
-        if t.active: tn.push(with_str_clone_ref(t.name))
-    SessionCatalogSnapshot {
-        session_id: eng.session_id,
-        revision: eng.revision,
-        slot_count: sn.len(),
-        fn_count: fn_names.len(),
-        type_count: tn.len(),
-        import_count: eng.imports.len(),
-        submission_count: eng.submissions.len(),
-        slot_names: sn,
-        fn_names,
-        type_names: tn,
-    }
-
 fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
     var report = orc_session_metrics(eng.orc)
-    report.callback_count = eng.pinned_callbacks.len()
-    for cb in &eng.pinned_callbacks: report.callback_reasons.push(cb.description ++ "")
     for slot in &eng.slots:
         if slot.active: report.frame_bytes += slot.byte_size
     report.compiler_bytes = g_session_compiler_size[eng.meter]
     report.runtime_bytes = g_session_runtime_size[eng.meter]
     report.heap_bytes = g_session_heap_size[eng.meter]
-    for unit in &eng.orc.units:
-        var charged = unit.pin_count > 0
-        for f in &eng.functions:
-            if f.unit_id != unit.unit_id: continue
-            report.versions.push(OrcFunctionVersion { unit_id: f.unit_id, name: f.name ++ "", version: f.version, active: f.active })
-            let frames = session_rt_frame_count(f.dispatch_id, f.unit_id)
-            let tasks = session_rt_frame_count(-f.dispatch_id, f.unit_id)
-            if frames == 0 and tasks == 0: continue
-            if frames > 0: report.pins.push(OrcPinInfo { unit_id: f.unit_id, reason: "active frame " ++ f.name, count: frames })
-            if tasks > 0: report.pins.push(OrcPinInfo { unit_id: f.unit_id, reason: "pending task " ++ f.name, count: tasks })
-            if not charged:
-                report.pinned_units += 1
-                report.pinned_bytes += unit.mapped_bytes
-                charged = true
     report
 
 fn sess_find_active_slot(slots: &List[SessionSlot], name: &str) -> i64:
@@ -1149,44 +401,6 @@ fn sess_find_active_fn(fns: &List[SessionFnDecl], name: &str) -> i64:
             return i
         i = i - 1
     -1
-
-fn sess_find_active_type(types: &List[SessionTypeDecl], name: &str, kind: &str) -> i64:
-    var i: i64 = types.len() - 1
-    while i >= 0:
-        if types[i].active and types[i].name == name and types[i].kind == kind:
-            return i
-        i = i - 1
-    -1
-
-fn session_engine_pin_unit(mut eng: SessionEngine, unit_id: i64, reason: &str) -> SessionEngine:
-    eng.orc = orc_unit_pin(eng.orc, unit_id, reason)
-    eng
-
-fn session_engine_unpin_and_reclaim(mut eng: SessionEngine, unit_id: i64, reason: &str) -> (SessionEngine, i32, str):
-    eng.orc = orc_unit_unpin(eng.orc, unit_id, reason)
-    let rec = orc_reclaim_quiescent(eng.orc)
-    eng.orc = rec.0
-    if rec.2.len() > 0: eng.state = SESSION_STATE_POISONED
-    (eng, rec.1, rec.2)
-
-fn session_engine_register_callback_pin(mut eng: SessionEngine, desc: &str, fn_name: &str) -> (SessionEngine, i64, str):
-    let fi = sess_find_active_fn(eng.functions, fn_name)
-    if fi < 0 or eng.functions[fi].unit_id <= 0 or eng.functions[fi].stale:
-        return (eng, 0, "callback requires a live function: " ++ fn_name)
-    if desc.len() == 0: return (eng, 0, "callback requires a pin reason")
-    let id = eng.next_callback_id
-    eng.next_callback_id += 1
-    let unit_id = eng.functions[fi].unit_id
-    eng.orc = orc_unit_pin(eng.orc, unit_id, f"c-callback:{id}:{desc}")
-    eng.pinned_callbacks.push(SessionCallbackPin { id, function_id: eng.functions[fi].fn_id, unit_id, description: desc.to_owned() })
-    (eng, id, "")
-
-fn session_engine_release_callback_pin(mut eng: SessionEngine, id: i64) -> (SessionEngine, i32, str):
-    for (i, pin) in eng.pinned_callbacks.enumerate():
-        if pin.id != id: continue
-        let released = eng.pinned_callbacks.remove(i)
-        return session_engine_unpin_and_reclaim(eng, released.unit_id, f"c-callback:{id}:{released.description}")
-    (eng, 0, f"no registered callback #{id}")
 
 fn session_package_words(s: &str) -> (bool, List[str], str):
     if s.contains("\0"): return (false, [], "NUL in package argument")
@@ -1222,16 +436,6 @@ fn session_package_words(s: &str) -> (bool, List[str], str):
         words.push(text ++ s.slice(start, i))
     (true, words, "")
 
-fn session_remove_imports(mut eng: SessionEngine, package: &str):
-    var index = eng.imports.len()
-    let before = index
-    while index > 0:
-        index -= 1
-        if eng.imports[index].package == package: eng.imports.remove(index)
-    if eng.imports.len() != before:
-        eng.header = session_header_empty(true)
-        eng.revision += 1
-
 fn session_package_argv(exe: &str, command: &str, words: &List[str]) -> str:
     var packed = exe ++ "\0" ++ command ++ "\0"
     for word in words: packed ++= word ++ "\0"
@@ -1257,43 +461,9 @@ fn session_engine_exec_percent_get(eng: &SessionEngine, args_str: &str) -> (bool
     if not ok: return (false, why)
     session_package_exec(eng, eng.project_root, "get", words)
 
-fn session_reset_blocker(eng: &SessionEngine) -> str:
-    if eng.state == SESSION_STATE_POISONED: return "PoisonedSession"
-    for cb in &eng.pinned_callbacks:
-        return f"unit {cb.unit_id} pinned by native callback #{cb.id} ({cb.description})"
-    var drain_tasks = false
-    if eng.state == SESSION_STATE_READY and g_session_debug_engine == 0:
-        for slot in &eng.slots:
-            if slot.active and slot.is_task and g_sess_slot_states[slot.slot_id] == SESS_SLOT_LIVE:
-                drain_tasks = true
-                break
-    for f in &eng.functions:
-        if session_rt_frame_count(f.dispatch_id, f.unit_id) > 0:
-            return f"unit {f.unit_id} pinned by active frame {f.name}"
-        if not drain_tasks and session_rt_frame_count(-f.dispatch_id, f.unit_id) > 0:
-            return f"unit {f.unit_id} pinned by pending task {f.name}"
-    for u in &eng.orc.units:
-        for reason in &u.pin_reasons:
-            var local = false
-            for dispatch in &eng.dispatch_pins:
-                if dispatch.unit == u.unit_id and reason == dispatch.reason: local = true
-            if reason == "native dependency" and eng.native_units.contains(u.unit_id): local = true
-            for pin in &eng.slot_pins:
-                if pin.unit == u.unit_id and reason == f"slot:{pin.slot}":
-                    local = true
-                    break
-            if not local:
-                for pin in &eng.recording_pins:
-                    if pin.unit == u.unit_id and reason == f"recording:{pin.submission}":
-                        local = true
-                        break
-            if not local: return f"unit {u.unit_id} pinned by {reason}"
-    ""
-
 fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     session_meter_select(eng.meter)
-    let blocked = session_reset_blocker(eng)
-    if blocked.len() > 0: return (eng, "cannot reset: " ++ blocked)
+    if eng.state == SESSION_STATE_POISONED: return (eng, "cannot reset: PoisonedSession")
     eng.state = SESSION_STATE_EXECUTING
     var uncleared = ""
     if not session_out(eng.session_slot):
@@ -1304,67 +474,22 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     eng.slots = []
     eng.functions = []
     eng.types = []
+    eng.exec_ctx.task_ids = []
+    eng.submissions = []
+    eng.submission_bytes = 0
+    eng.revision = eng.revision + 1
     if uncleared.len() > 0:
         eng.state = SESSION_STATE_POISONED
         return (eng, "cannot reset: " ++ uncleared)
-    var pending = eng.slots.len()
-    while pending > 0:
-        pending -= 1
-        if eng.slots[pending].active and eng.slots[pending].is_task:
-            session_rt_release_slot(eng.slots[pending].slot_id)
-    for f in &eng.functions:
-        if session_rt_frame_active(f.dispatch_id, f.unit_id):
-            eng.state = SESSION_STATE_POISONED
-            return (eng, f"cannot reset: unit {f.unit_id} still pinned after draining tasks for {f.name}")
-    pending = eng.slots.len()
-    while pending > 0:
-        pending -= 1
-        if eng.slots[pending].active and not eng.slots[pending].is_task:
-            session_rt_release_slot(eng.slots[pending].slot_id)
-    for pin in &eng.slot_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"slot:{pin.slot}")
-    eng.slot_pins = []
-    eng.handles = []
-    for pin in &eng.dispatch_pins:
-        eng.orc = orc_unit_unpin(eng.orc, pin.unit, pin.reason)
-    eng.dispatch_pins = []
-    for uid in &eng.native_units: eng.orc = orc_unit_unpin(eng.orc, uid, "native dependency")
-    eng.native_units = []
-    for pin in &eng.recording_pins: eng.orc = orc_unit_unpin(eng.orc, pin.unit, f"recording:{pin.submission}")
-    eng.recording_pins = []
-    let dropping = List[i64].new()
-    for unit in &eng.orc.units:
-        if unit.state == ORC_UNIT_PUBLISHED: dropping.push(unit.unit_id)
-    for id in &dropping: eng.orc = orc_unit_retire(eng.orc, id)
-    let rec = orc_reclaim_quiescent(eng.orc)
-    eng.orc = rec.0
-    for f in &eng.functions:
-        if f.dispatch_id >= 0 and f.dispatch_id < SESS_MAX_DISPATCH:
-            g_sess_dispatch_addrs[f.dispatch_id] = 0
-            g_sess_dispatch_stale[f.dispatch_id] = 0
-            g_sess_dispatch_units[f.dispatch_id] = 0
-    eng.slots = []
-    eng.functions = []
-    eng.templates = []
-    eng.exec_ctx.task_ids = []
-    eng.exec_ctx.parked_debug = []
-    eng.types = []
-    eng.imports = []
-    eng.header = session_header_empty(true)
-    eng.submissions = []
-    eng.submission_bytes = 0
-    eng.last_unit_id = 0
-    eng.revision = eng.revision + 1
-    if rec.2.len() > 0:
-        eng.state = SESSION_STATE_POISONED
-        return (eng, "JIT reclamation failed during reset: " ++ rec.2)
-    if eng.orc.units.len() == 0:
-        let closed = orc_close_native_libraries(eng.orc, 0)
-        eng.orc = closed.0
-        if closed.1.len() > 0:
-            eng.state = SESSION_STATE_POISONED
-            return (eng, "native library close failed during reset: " ++ closed.1)
     eng.state = SESSION_STATE_READY
     (eng, "")
+
+fn session_engine_type_of(eng: &SessionEngine, expression: &str) -> (bool, str, str):
+    if session_out(eng.session_slot): return (false, "", "the session is running a cell")
+    var session = g_session_states[eng.session_slot].take()
+    let answer = session.type_of(expression)
+    g_session_states[eng.session_slot].put(session)
+    answer
 
 fn session_engine_dispose(mut eng: SessionEngine) -> str:
     if eng.state == SESSION_STATE_CLOSED: return ""
@@ -1400,7 +525,6 @@ fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str
 
 fn session_note_submission(mut eng: SessionEngine, entry: SessionSubmission):
     orc_finish_phase(eng.orc.attempt, with_clock_nanos())
-    eng.last_unit_id = entry.unit_id
     let charge = entry.source.len() + entry.error_message.len()
     while eng.submissions.len() > 0 and (eng.submissions.len() >= eng.submission_limit or charge > eng.submission_bytes_limit - eng.submission_bytes):
         let old = eng.submissions.remove(0)
@@ -1514,9 +638,9 @@ fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
             let byte_size = if preview.len() > 0: preview[0].size else: 0
             let storage_addr = session.code.slot_address(entry.storage) as i64
             eng.slots.push(SessionSlot {
-                storage: [], preview, slot_id: eng.slots.len(), name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "", type_deps: [],
-                is_mut: entry.mutable, is_copy: false, callable: false, retains_code: false, needs_drop: false, is_view: false, is_task: false, state,
-                origin_submission_id: submission, origin_exec_count: 0, origin_line: 0, moved_submission_id: 0, moved_exec_count: 0, moved_line: 0,
+                storage: [], preview, name: entry.name ++ "", generation: 1, type_str: entry.spelling ++ "",
+                is_mut: entry.mutable, state,
+                origin_submission_id: submission, origin_exec_count: 0, origin_line: 0, moved_submission_id: 0, moved_line: 0,
                 storage_addr, byte_size, active: true,
             })
         else if entry.kind == "fn":
@@ -1529,13 +653,12 @@ fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
             let ends = after.find(":")
             let ret_type = if arrow < 0: "Unit" else if ends >= 0: after.slice(0, ends).trim() ++ "" else: after
             eng.functions.push(SessionFnDecl {
-                source_name: entry.name ++ "", source_count: if submission == running: count else: session_exec_count_of(eng, submission), resume_points: [], fn_id: eng.functions.len(), dispatch_id: -1, name: entry.name ++ "", version: 1,
-                abi_sig: "", abi_key: "", params_sig, param_names: [], param_types: [], ret_type, is_async: false, body_source: "", raw_text: entry.source ++ "",
-                impl_symbol: "", impl_addr: 0, unit_id: 0, submission_id: submission, exec_count: 0, decl_line: entry.line, active: true, stale: false,
-                captures: [], called_dispatch_ids: [], value_dispatch_ids: [], called_names: [], type_deps: [],
+                source_name: entry.name ++ "", source_count: if submission == running: count else: session_exec_count_of(eng, submission), fn_id: eng.functions.len(), dispatch_id: -1, name: entry.name ++ "", version: 1,
+                params_sig, ret_type, raw_text: entry.source ++ "",
+                impl_addr: 0, unit_id: 0, submission_id: submission, exec_count: 0, decl_line: entry.line, active: true, stale: false,
             })
         else:
-            eng.types.push(SessionTypeDecl { type_id: eng.types.len(), name: entry.name ++ "", version: 1, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
+            eng.types.push(SessionTypeDecl { name: entry.name ++ "", version: 1, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
     g_session_states[eng.session_slot].put(session)
 
 fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64) -> (SessionEngine, SessionSubmitResult):
@@ -1545,7 +668,6 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     eng.exec_ctx.fault_caller = 0
     g_session_statement_line = 0
     eng.exec_ctx.fault_where = ""
-    eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 }
     eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1
     if session_out(eng.session_slot):
@@ -1666,71 +788,6 @@ fn session_engine_drive(mut eng: SessionEngine, budget_ns: i64) -> (bool, Sessio
         output, stderr_output, exec_result: "", presentation: ran.into_shown(),
     })
 
-fn sess_emit_dispatch_trampoline(name: &str, params_sig: &str, param_names: &List[str], param_types: &List[str], ret_type: &str, dispatch_id: i64) -> str:
-    let rt = if ret_type.trim().len() == 0: "Unit" else: ret_type.trim()
-    var fn_ty_params = ""
-    var call_args = ""
-    var pi: isize = 0
-    for pt in param_types:
-        if pi > 0:
-            fn_ty_params = fn_ty_params ++ ", "
-            call_args = call_args ++ ", "
-        fn_ty_params = fn_ty_params ++ pt
-        call_args = call_args ++ param_names[pi]
-        pi = pi + 1
-    var out = f"fn {name}({params_sig}) -> {rt}:\n"
-    out = out ++ f"    let __pin = unsafe {{ __with_sess_unit_pin_enter({dispatch_id}) }}\n"
-    out = out ++ "    defer: unsafe { __with_sess_unit_pin_exit(__pin) }\n"
-    out = out ++ f"    let __fp = unsafe {{ __with_sess_dispatch_load({dispatch_id}) }}\n"
-    out = out ++ "    unsafe:\n"
-    out = out ++ f"        let __f: extern \"C\" fn({fn_ty_params}) -> {rt} = *(&__fp as *const u64 as *const extern \"C\" fn({fn_ty_params}) -> {rt})\n"
-    let kind = sess_resume_kind(rt)
-    if kind == 1 or kind == 2 or kind == 5 or kind == 6:
-        let value = if kind == 1: "__returned" else: "__returned as i64"
-        out ++= f"        let __returned = __f({call_args})\n        __with_sess_dbg_local_i64(\"\", {dispatch_id}, {value})\n        __returned\n"
-    else:
-        out = out ++ f"        __f({call_args})\n"
-    out
-
-var g_session_debug_engine: i64 = 0
-
-type SessionResumeField {
-    name: str,
-    path: str,
-    ty: str,
-    kind: i32,
-}
-
-type SessionResumeCall {
-    ty: str,
-    name: str,
-    start: isize,
-    end: isize,
-    dispatch: i64,
-    replacement: str,
-}
-
-type SessionResumePoint {
-    call: List[SessionResumeCall],
-    line: i32,
-    end_line: i32,
-    kind: i32,
-    local: str,
-    ty: str,
-    fields: List[SessionResumeField],
-    value_start: isize,
-    value_end: isize,
-    terminal: bool,
-}
-
-fn sess_resume_kind(ty: &str) -> i32:
-    if ty == "i64": return 1
-    if ty == "bool": return 2
-    if ty == "str": return 3
-    if ty == "i32": return 5
-    if ty == "isize": return 6
-    0
-
 fn sess_leading_ws_len(s: &str) -> i64:
     var i: i64 = 0
     while i < s.len() and (s.byte_at(i) == 32 or s.byte_at(i) == 9):
@@ -1788,36 +845,20 @@ fn session_native_members(session: &OrcSession, jd: i64, shared: &OrcNativePaths
 
 var g_sess_inproc_compile_count: i64 = 0
 
-fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, library_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, fn_impl_syms: &List[str], fn_dispatch_ids: &List[i64], mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64, live_stdio: bool = false) -> SessionMatResult:
-    let is_orc_agree = test_path.len() > 0
-    if is_orc_agree: session.attempt = orc_attempt(with_clock_nanos())
-    let src_path = if is_orc_agree: with_str_clone_ref(test_path) else: work_dir ++ "/" ++ name ++ ".with"
+fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSession, self_exe: &str, work_dir: &str, library_dir: &str, name: &str, src: &str, opt_level: i32, ctx_addr: i64, root_cookie: u64, mut comp: Compilation, test_path: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv_addr: i64, status_addr: i64, live_stdio: bool = false) -> SessionMatResult:
+    session.attempt = orc_attempt(with_clock_nanos())
+    let src_path = test_path ++ ""
     let obj_path = work_dir ++ "/" ++ name ++ ".o"
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
     let out_log = work_dir ++ "/" ++ name ++ ".out"
     let err_log = work_dir ++ "/" ++ name ++ ".err"
-    if not is_orc_agree:
-        if runtime_write_file(src_path, src) != 0:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: "write src failed" }
-    let module_cell = not is_orc_agree
-    let corpus_arg = "tree:cell=" ++ work_dir ++ ":" ++ name ++ ".with"
     let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
     runtime_setenv("WITH_SESSION_UNWIND", "1")
     let cap_comp = session_stdio_capture_begin(out_log, err_log)
     comp.session_entry = true
     comp.bundle_manifest_path = with_str_clone_ref(mf_path)
-    for symbol in fn_impl_syms:
-        comp.session_dispatch_exports.push(with_str_clone_ref(symbol))
-    if module_cell:
-        comp.set_bundle_fingerprint(corpus_arg, "")
-    let emitted = if is_orc_agree:
-        let pool = if live_stdio:
-            comp.compile_entry_source_text(src_path, src)
-        else:
-            comp.compile_test_entry(src_path, src, include_paths, defines, link_libs)
-        comp.finish_entry_object(pool, src_path, obj_path, true)
-    else:
-        comp.emit_object_to_path(src_path, obj_path)
+    let pool = if live_stdio: comp.compile_entry_source_text(src_path, src) else: comp.compile_test_entry(src_path, src, include_paths, defines, link_libs)
+    let emitted = comp.finish_entry_object(pool, src_path, obj_path, true)
     if cap_comp == 0:
         let _ce_comp = session_stdio_capture_end()
     runtime_setenv("WITH_SESSION_UNWIND", prev_su)
@@ -1838,20 +879,15 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if digest != comp.session_object_digest or bundle_text_sha256(mf_text) != comp.session_manifest_digest:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": producer digest mismatch" }
     let proof = session_parse_proof_manifest(mf_text)
-    let root_symbol = if is_orc_agree: "__with_orc_guest" else: "main"
-    let checked = session_check_fresh_cell(proof, target, compiler_abi_sha(), name ++ ".o", fn_impl_syms, root_symbol, mf_text, digest)
+    let root_symbol = "__with_orc_guest"
+    let checked = session_check_fresh_cell(proof, target, compiler_abi_sha(), name ++ ".o", [], root_symbol, mf_text, digest)
     if checked.len() > 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ checked }
     let (providers, dependency_error) = session_check_object_imports(mf_text, root_symbol, target, comp.zcu.session_guarded_functions, comp.zcu.session_imported_data)
     if dependency_error.len() > 0:
         session.attempt.unresolved_imports.push(dependency_error ++ "")
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": " ++ dependency_error }
-    var main_sym = if is_orc_agree: "__with_orc_guest" else: fn_abi_module_link_prefix(src_path) ++ "main"
-    if module_cell:
-        let prefixes = bundle_manifest_prefixes(mf_text)
-        if prefixes.len() != 1:
-            return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: artifact ++ ": ambiguous entry module" }
-        main_sym = prefixes[0] ++ "main"
+    let main_sym = "__with_orc_guest"
     var shared = OrcNativePaths { paths: [], packages: [] }
     var archives = OrcNativePaths { paths: [], packages: [] }
     var named = OrcNativePaths { paths: [], packages: [] }
@@ -2082,10 +1118,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
         g_session_root_cookie = prev_cookie
         if restored != 0:
             return SessionMatResult { session, ok: false, caught, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "ORC stream flush or restore failed" }
-        let resolved_addrs = List[u64].new()
-        for did in fn_dispatch_ids:
-            resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
-        return SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: wuid, export_addrs: resolved_addrs, compile_error: false, err: "" }
+        return SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: wuid, export_addrs: [], compile_error: false, err: "" }
 
     var obj_buf: i64 = 0
     unsafe:
@@ -2218,164 +1251,12 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if restored != 0:
         return SessionMatResult { session, ok: false, caught, cell_unit_id: uid1, export_addrs: [], compile_error: false, err: "ORC stream flush or restore failed" }
     let resolved_addrs = List[u64].new()
-    for did in fn_dispatch_ids:
-        resolved_addrs.push(if did >= 0 and did < SESS_MAX_DISPATCH: g_sess_dispatch_addrs[did] else: 0)
     session = orc_unit_retire(session, uid2)
     let rec = orc_reclaim_quiescent(session)
     session = rec.0
     if rec.2.len() > 0:
         return SessionMatResult { session, ok: false, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "retire root: " ++ rec.2 }
     SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
-
-fn sess_probe_declarations(eng: &SessionEngine, parsed: &ParsedSubmission, helpers: bool = false) -> (str, bool):
-    var probe = "extern fn __with_cell_trace(d: i64)\nextern fn __with_sess_dispatch_load(id: i64) -> u64\nextern fn __with_sess_unit_pin_enter(id: i64) -> i64\nextern fn __with_sess_unit_pin_exit(id: i64)\nextern fn __with_sess_slot_addr(id: i64) -> i64\nextern fn __with_sess_dbg_local_i64(name: &str, kind: i32, val: i64)\n"
-    if g_sess_resume_frame != 0: probe ++= SESS_RESUME_DECL
-    for imp in &eng.imports:
-        if imp.source.len() > 0: probe = probe ++ imp.source ++ "\n"
-    for imp in &parsed.imports: probe = probe ++ imp.raw_text ++ "\n"
-    for t in &eng.types:
-        if not t.active: continue
-        var replaced = false
-        for nt in &parsed.types:
-            if nt.name == t.name and nt.kind == t.kind: replaced = true
-        if not replaced: probe = probe ++ t.source ++ "\n"
-    for t in &parsed.types: probe = probe ++ t.raw_text ++ "\n"
-    probe ++= parsed.template_source
-    var async_body = parsed.has_top_await
-    for f in &eng.functions:
-        if not f.active or parsed.retiring.contains(f.name): continue
-        var replaced = false
-        for pf in &parsed.fns:
-            if pf.name == f.name: replaced = true
-        if replaced: continue
-        probe = probe ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, f.dispatch_id)
-    if helpers: return (probe, async_body)
-    for f in &parsed.fns:
-        if f.is_async: async_body = true
-        if f.ret_type.len() == 0 or f.is_async:
-            probe = probe ++ f.raw_text ++ "\n"
-        else:
-            probe = probe ++ sess_emit_dispatch_trampoline(f.name, f.params_sig, f.param_names, f.param_types, f.ret_type, 0)
-    (probe, async_body)
-
-type FrameLocal {
-    offset: isize,
-    name: str,
-    slot: i64,
-    spelling: str,
-    copy: bool,
-}
-
-fn sess_probe_frame(eng: &SessionEngine, parsed: &ParsedSubmission, mut locals: List[FrameLocal], script: bool = false) -> str:
-    let prefix = sess_probe_declarations(eng, parsed, script)
-    var probe = prefix.0
-    let indent = if script: "" else: "    "
-    if not script:
-        if prefix.1: probe = probe ++ "async "
-        probe = probe ++ "fn main():\n"
-    for old in &eng.slots:
-        if not old.active or old.state != SESS_SLOT_LIVE or old.is_view: continue
-        let mode = if old.is_mut: "var" else: "let"
-        locals.push(FrameLocal { offset: probe.len() + indent.len(), name: old.name ++ "", slot: old.slot_id, spelling: old.type_str ++ "", copy: old.is_copy })
-        probe = probe ++ f"{indent}{mode} {old.name}: {old.type_str} = unsafe {{ *(__with_sess_slot_addr({old.slot_id}) as *const {old.type_str}) }}\n"
-    probe
-
-fn sess_resolve_bindings(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic) -> (List[SessionBindingFact], str):
-    var header = session_header_clone(eng.header)
-    sess_resolve_bindings_with_header(eng, parsed, diagnostic, header)
-
-fn sess_resolve_bindings_with_header(eng: &SessionEngine, mut parsed: ParsedSubmission, mut diagnostic: SessionDiagnostic, mut header: SessionHeader) -> (List[SessionBindingFact], str):
-    let issue = sess_specialize(eng, parsed, diagnostic, header)
-    if issue.len() > 0: return ([], issue)
-    if parsed.lets.len() == 0: return ([], "")
-    var locals = List[FrameLocal].new()
-    var probe = sess_probe_frame(eng, parsed, locals, true)
-    let first_binding = probe.len()
-    let storage = List[i32].new()
-    let pieces = List[SessionSourcePiece].new()
-    for local in &locals: storage.push(local.offset as i32)
-    for pl in &parsed.lets:
-        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + pl.raw_text.len(), line: pl.line, indent: 0 })
-        if not pl.is_view: storage.push(probe.len32())
-        probe = probe ++ pl.raw_text ++ "\n"
-    for f in &parsed.fns:
-        pieces.push(SessionSourcePiece { start: probe.len(), end: probe.len() + f.raw_text.len(), line: f.line, indent: 0 })
-        probe = probe ++ f.raw_text ++ "\n"
-    var comp = session_compiler_with_header(eng, header, true)
-    comp.set_debug_info(false)
-    comp.set_statements_entry(true)
-    comp.zcu.session_prior_end = first_binding as i32
-    comp.zcu.session_storage_sites = storage
-    let path = eng.work_dir ++ "/bindings.with"
-    let errors = eng.work_dir ++ "/bindings.err"
-    if session_stdio_capture_begin(eng.work_dir ++ "/bindings.out", errors) != 0:
-        return ([], "cannot capture binding diagnostics")
-    let ast = comp.compile_entry_source_text(path, probe)
-    let checked = comp.check_pool(ast, path)
-    if session_stdio_capture_end() != 0: return ([], "cannot restore binding diagnostic streams")
-    if not checked: return ([], "binding check failed: " ++ sess_probe_failure(diagnostic, probe, pieces, comp.zcu.diagnostics, errors))
-    header = session_header_clone(comp.zcu.session_header)
-    header.probe = false
-    var sema = comp.zcu.take_last_sema()
-    let facts = List[SessionBindingFact].new()
-    let expanded = List[ParsedTopLet].new()
-    var read: isize = 0
-    for index in 0..ast.decl_count():
-        let d = ast.get_decl(index)
-        if ast.kind(d) != NodeKind.NK_FN_DECL or sema.pool_resolve(ast.get_data0(d)) != "main": continue
-        let body = ast.get_data1(d) as NodeId
-        let block = ast.kind(body) == NodeKind.NK_BLOCK
-        let count = if block: ast.get_data1(body) else: 0
-        let tail = if block: ast.get_data2(body) else: body as i32
-        for j in 0..(count + 1):
-            let n = if j < count: ast.get_extra(ast.get_data0(body) + j) else: tail
-            if n == 0: continue
-            let tag = ast.kind(n as NodeId)
-            if tag != NodeKind.NK_LET_BINDING and tag != NodeKind.NK_LET_ELSE: continue
-            if ast.get_start(n as NodeId) < first_binding: continue
-            if read >= parsed.lets.len(): return ([], "extra binding after checking")
-            let pl = &parsed.lets[read]
-            read += 1
-            let names = List[(i32, i32, bool)].new()
-            if tag == NodeKind.NK_LET_ELSE:
-                if not pl.pattern: return ([], "inconsistent destructuring declaration")
-                for fact in &sema.session_pattern_bindings:
-                    if fact.0 == n: names.push((fact.1, fact.2, fact.3))
-            else:
-                names.push((sema.typed_binding_names.get(n) ?? 0, sema.typed_binding_types.get(n) ?? 0, sema.view_bound_let_nodes.contains(n)))
-            for (sym, tid, borrowed) in names:
-                if sym == 0 or tid <= 0: return ([], "binding has no settled type")
-                let name = sema.pool_resolve(sym)
-                if not pl.pattern and name != pl.name: return ([], "inconsistent binding for " ++ pl.name)
-                let spelling = if pl.type_ann.len() > 0: pl.type_ann ++ "" else: sema.type_name(tid)
-                if spelling.len() == 0 or spelling.starts_with("<"):
-                    return ([], "no session representation for " ++ name ++ " of type " ++ spelling)
-                let can_copy = sema.is_copy(tid as TypeId) != 0
-                let needs_drop = sema.type_needs_drop(tid) != 0
-                let kind = sema.get_type_kind(sema.resolve_alias(tid as TypeId))
-                let callable = kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN
-                let immediate = kind == TypeKind.TY_INT or kind == TypeKind.TY_FLOAT or kind == TypeKind.TY_BOOL or kind == TypeKind.TY_VOID or kind == TypeKind.TY_STR
-                let view = borrowed or kind == TypeKind.TY_REF or sema.session_lexical_bindings.contains(n)
-                let task = sema.type_is_awaitable_task(tid)
-                var deps = SessionTypeWalk { visited: [], uses: [] }
-                sess_type_uses(eng, parsed, sema, deps, tid, "")
-                if callable or task:
-                    sess_body_type_uses(eng, parsed, sema, deps, ast.get_start(n as NodeId), ast.get_end(n as NodeId))
-                var preview = List[SessionPreviewPart].new()
-                sess_preview_layout(sema, path, tid, preview)
-                var layout = List[SessionStoragePart].new()
-                if not view and not task and not callable and not sess_storage_layout(sema, tid, 0, layout, true):
-                    layout = []
-                facts.push(SessionBindingFact { preview, storage: layout, type_deps: deps.uses, spelling, copy: can_copy, callable, needs_drop, view, task, retains_code: not immediate })
-                expanded.push(ParsedTopLet {
-                    name: name ++ "", stmt_index: pl.stmt_index, pattern: pl.pattern,
-                    is_mut: pl.is_mut, type_ann: pl.type_ann ++ "", init_expr: pl.init_expr ++ "", init_line: pl.init_line,
-                    is_view: view, line: pl.line, raw_text: pl.raw_text ++ "",
-                })
-        break
-    if read != parsed.lets.len(): return ([], "incomplete binding information")
-    parsed.lets = expanded
-    (facts, "")
 
 fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str, work_dir: &str, live_stdio: bool) -> (bool, i32, str, str, str, bool):
     let issue = session_unwind_capability()
@@ -2406,7 +1287,7 @@ fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_s
     let mat = session_compile_materialize_and_run_keep_with_dispatch(
         session, compiler, work_dir, work_dir, entry, synthetic_source, opt_level,
         (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
-        [], [], comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64, live_stdio
+        comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64, live_stdio
     )
     g_guest_fault_fd = -1
     let closed = with_libc_close(fd)
@@ -2423,4 +1304,3 @@ fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_s
     if mat.caught != 0 and exec_ctx.failure_kind == SESSION_FAIL_MAIN_ERROR:
         return (true, 1, cap_out, cap_err, "", false)
     (true, if mat.caught != 0: 134 else: status, cap_out, cap_err, "", mat.caught != 0)
-

@@ -275,3 +275,8 @@ fn session_bundle_provides(symbol: &str) -> bool:
         for prefix in bundle_manifest_prefixes(embedded_bundle_manifest_text(bi)):
             if symbol.starts_with(prefix): return true
     false
+
+
+
+
+

@@ -49,6 +49,7 @@ fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
     assert(eng.state == SESSION_STATE_READY)
 
 use compiler.LlvmBridge.*
+use compiler.Compilation
 use Archive
 use TargetSpec
 fn emit_adder(path: &str, bias: i64) -> str:
@@ -125,6 +126,8 @@ fn exercise(exe: &str, opt: i32, dir: &str, shared: &str):
     unlinked(plain, "extern fn nonexistent_ambient_c_fn() -> i32\nunsafe { nonexistent_ambient_c_fn() }", "nonexistent_ambient_c_fn")
     for (earlier, later) in [("libfirst.a", "libsecond.a"), ("libsecond.a", "libfirst.a")]: unlinked(plain, f"use c_import(\"{header}\", link: \"{dir}/{earlier}\")\nuse c_import(\"{header}\", link: \"{dir}/{later}\")\nc_lib_add(1, 2)", "ambiguous")
     shows(plain, f"use c_import(\"{header}\", link: \"{dir}/libsecond.a\")\nc_lib_add(1, 2)", "205")
+    unlinked(plain, f"use c_import(\"{dir}/top.h\", link: \"{dir}/libtop.a\")\nprint(\"ran\")\nnat03_top()", "nat03_leaf")
+    shows(plain, f"use c_import(\"{dir}/top.h\", link: \"{dir}/libtop.a\")\nuse c_import(\"{dir}/leaf.h\", link: \"{dir}/libleaf.a\")\nnat03_top()", "42")
     assert(session_engine_dispose(plain).len() == 0)
     print(f"-O{opt} a symbol nothing provides, and one two libraries provide")
 
@@ -155,6 +158,13 @@ fn main:
     assert(create_static_archive(dir ++ "/libfirst.a", [object]) == 0 and create_static_archive(dir ++ "/libsecond.a", [dir ++ "/other.o"]) == 0)
     assert(runtime_mkdir_p(dir ++ "/package-project") == 0)
     assert(runtime_write_file(dir ++ "/package-project/with.toml", "[package]\nname = \"ordered\"\n[deps.c.fixture]\nlink = [\"" ++ dir ++ "/libsecond.a\"]\n") == 0)
+    for (name, source) in [("top", "extern fn nat03_leaf() -> i64\n@[c_export(\"nat03_top\")]\nfn nat03_top() -> i64: unsafe { nat03_leaf() } +% 10\n"), ("leaf", "@[c_export(\"nat03_leaf\")]\nfn nat03_leaf() -> i64: 32\n")]:
+        assert(runtime_write_file(dir ++ "/" ++ name ++ ".with", source) == 0)
+        var made = Compilation.init()
+        made.configure(1, false, false, true)
+        assert(made.emit_object_to_path(dir ++ "/" ++ name ++ ".with", dir ++ "/" ++ name ++ ".o").len() > 0, name ++ " did not compile")
+        assert(create_static_archive(dir ++ "/lib" ++ name ++ ".a", [dir ++ "/" ++ name ++ ".o"]) == 0)
+        assert(runtime_write_file(dir ++ "/" ++ name ++ ".h", "long long nat03_" ++ name ++ "(void);\n") == 0)
     for (project, value) in [("proj_a", "111"), ("proj_b", "222")]:
         assert(runtime_mkdir_p(dir ++ "/" ++ project) == 0)
         assert(runtime_write_file(dir ++ "/" ++ project ++ "/dup_hdr.h", "#define DUP_VAL " ++ value ++ "\n") == 0)

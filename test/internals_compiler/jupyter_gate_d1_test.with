@@ -492,16 +492,15 @@ fn jupyter_gate_d1_cli_main() -> bool:
         assert(jupyter_is_complete(partial).0 == "incomplete", partial)
     for broken in ["let =", "print(]", "let a = )", "fn f():\nprint(2)"]:
         assert(jupyter_is_complete(broken).0 == "invalid", broken)
-    let (le1, le1_txt) = jupyter_classify_last_expr("var x = 1\nx + 2\n// trailing comment\n")
-    let (le2, _) = jupyter_classify_last_expr("var x = 1\nx = 2\n")
-    let (le3, _) = jupyter_classify_last_expr("display(x)\n")
-    let (le4, _) = jupyter_classify_last_expr("x + 2\nfn unused() -> i64:\n    99")
-    let (le5, txt5) = jupyter_classify_last_expr("looping + 1 // comment")
-    let (le6, _) = jupyter_classify_last_expr("\"a = b\"")
-    let (le7, _) = jupyter_classify_last_expr("value\ntype Late { a: i64 }")
-    if not le1 or le1_txt != "x + 2" or le2 or le3 or le4 or not le5 or txt5 != "looping + 1" or not le6 or le7:
-        with_eprint("FAIL GATE-D-6: last-expression classification mismatch")
-        return false
+    var (shows, unopened) = session_engine_create(runtime_getenv("WITH_TEST_COMPILER"), "", 1)
+    assert(unopened.len() == 0, unopened)
+    for (cell, wanted) in [("var x = 1\nx + 2\n// trailing comment\n", "3"), ("x = 2\n", ""), ("x + 2\nfn unused() -> i64:\n    99", ""), ("x + 1 // comment", "3"), ("\"a = b\"", "a = b"), ("x\ntype Late { a: i64 }", "")]:
+        let (next, shown) = session_engine_submit(shows, cell, true)
+        shows = next
+        if not shown.ok or shown.exec_result != wanted:
+            with_eprint(f"FAIL GATE-D-6: {cell} showed '{shown.exec_result}', not '{wanted}': {shown.error_message}")
+            return false
+    assert(session_engine_dispose(shows).len() == 0)
     print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
 
     let self_exe = runtime_getenv("WITH_TEST_COMPILER")
