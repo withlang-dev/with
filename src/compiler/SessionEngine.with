@@ -777,9 +777,11 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         kind = SESS_ERR_LINK
         message = f"cell [{exec_cnt}]: " ++ ran.message
     if ran.ok or ran.caught != 0: eng.revision += 1
+    let recorded = []
+    for caller in &stale: recorded.push(caller ++ "")
     session_note_submission(eng, SessionSubmission {
         submission_id: sub_id, exec_count: exec_cnt, source: source ++ "", published_revision: eng.revision,
-        ok: ran.ok, error_kind: kind ++ "", error_message: message ++ "", unit_id: 0, stale_callers: [],
+        ok: ran.ok, error_kind: kind ++ "", error_message: message ++ "", unit_id: 0, stale_callers: recorded,
     })
     let displayed = ran.shown.value ++ ""
     ran.shown.value = ""

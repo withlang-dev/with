@@ -10626,6 +10626,10 @@ impl Sema:
         let spelled = pool_resolve(sym)
         let dot = spelled.rfind(".")
         let member = if dot >= 0: pool_lookup_symbol(spelled.slice(dot + 1, spelled.len())) else: sym
+        let meta = ast.find_fn_meta(ast.get_decl(di))
+        if meta >= 0:
+            for at in 0..ast.fn_meta_param_count(meta):
+                if ast.fn_param_name(ast.fn_meta_param_start(meta), at) == sym: return false
         for node in ast.get_decl(di - 1) as i32 + 1..ast.get_decl(di) as i32:
             let kind = ast.kind(node as NodeId)
             if kind == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true

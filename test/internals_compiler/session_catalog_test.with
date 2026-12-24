@@ -3,6 +3,7 @@
 //! expect-stdout: a moved binding: moved in submission 5
 //! expect-stdout: after a reset the next binding is from submission 7
 //! expect-stdout: the three phases were timed: true
+//! expect-stdout: callers left on the earlier version: 1, naming uses: true
 
 use compiler.SessionEngine.*
 use compiler.Runtime
@@ -34,4 +35,9 @@ fn main:
     accepted(eng, "let fresh = 1")
     print(f"after a reset the next binding is from submission {eng.slots[slot_named(eng, "fresh")].origin_submission_id}")
     print(f"the three phases were timed: {eng.orc.attempt.compile_ns > 0 and eng.orc.attempt.materialize_ns > 0 and eng.orc.attempt.execute_ns > 0}")
+    accepted(eng, "fn current() -> i64: 1\nfn uses() -> i64: current()\nfn unrelated(current: i64) -> i64: current")
+    let (next, changed) = session_engine_submit(eng, "fn current(n: i64) -> i64: n", true)
+    eng = next
+    assert(changed.ok, changed.error_message)
+    print(f"callers left on the earlier version: {changed.stale_callers.len()}, naming uses: {changed.stale_callers.len() > 0 and changed.stale_callers[0].contains("uses")}")
     session_engine_dispose(eng)
