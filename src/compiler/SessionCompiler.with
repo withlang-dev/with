@@ -408,7 +408,7 @@ impl SessionCode:
             if library.ends_with(".a"): orc_native_path(archives, library, true)
             else if session_is_library_path(library): orc_native_path(shared, library, true)
             else:
-                let archive = session_named_archive(search, library)
+                let archive = if target.starts_with("linux_"): session_named_archive(search, library) else: ""
                 if archive.len() > 0: orc_native_path(archives, archive, true) else if not named.contains(library): named.push(library ++ "")
         if named.len() > 0 or arguments.len() > 0:
             for argument in arguments: named.push(argument ++ "")
