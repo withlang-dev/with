@@ -1543,6 +1543,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     eng.exec_ctx.interactive = true
     eng.exec_ctx.submission_id = sub_id
     eng.exec_ctx.fault_caller = 0
+    g_session_statement_line = 0
     eng.exec_ctx.fault_where = ""
     eng.exec_ctx.fault_site = SessionFrameSite { dispatch: 0, unit: 0, line: 0, invocation_id: 0 }
     eng.exec_ctx.last_msg = ""

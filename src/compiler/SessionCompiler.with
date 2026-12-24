@@ -56,6 +56,7 @@ impl SessionCellReport:
 
 const SESSION_OPENING = "extern fn __with_sess_result(kind: i32, value: &str)
 extern fn __with_cell_trace(d: i64)
+extern fn __with_sess_at(line: i32)
 fn __with_cell_show[T](__with_cell_val: &T): return
 fn __with_show_text[T](__with_cell_val: &T) -> str: f\"{__with_cell_val}\"
 fn __with_show_plain[T](__with_cell_val: &T): unsafe { __with_sess_result(1, f\"{__with_cell_val}\") }

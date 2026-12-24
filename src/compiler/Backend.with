@@ -181,7 +181,7 @@ impl Zcu:
         let followed = []
         for sym in roots: followed.push(sym)
         for sym in fresh:
-            if not roots.contains(sym) and last_sema.session_instance_family(sym).len() > 0: followed.push(sym)
+            if not roots.contains(sym) and cg.sema.session_instance_family(sym).len() > 0: followed.push(sym)
         for sym in &followed:
             let body = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
             if body == 0 or wl_fn_is_declaration(body) != 0: continue

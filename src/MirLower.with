@@ -165,6 +165,7 @@ type MirBuilder ephemeral {
     global_proxy_locals: List[i32],
     session_frame_owner: bool,
     session_frame_locals: List[i32],
+    session_main_block: i32,
     alias_syms: List[i32],
     alias_places: List[i32],
     alias_types: List[i32],
@@ -290,6 +291,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         global_proxy_locals: [],
         session_frame_owner: false,
         session_frame_locals: [],
+        session_main_block: 0,
         bind_local_ids: [],
         bind_prev_sym_local: [],
         bind_prev_text_local: [],
@@ -3859,6 +3861,11 @@ impl MirBuilder:
     fn local_never_moves_out(local: i32) -> bool:
         body.local_is_global[local] != 0 and not (session_frame_owner and session_frame_locals.contains(local))
 
+    mut fn session_note_statement(stmt: i32):
+        let hook = sema.pool_lookup_symbol("__with_sess_at")
+        if hook == 0 or stmt == 0: return
+        lower_resolved_call_with_operand_args(hook, [int_const_operand(sema.node_line(stmt) as i64, sema.ty_i32 as i32)], sema.ty_void as i32, stmt, false)
+
     mut fn session_note_set(local: i32, set: i64):
         if not session_frame_owner or not session_frame_locals.contains(local): return
         let flag_sym = sema.session_flag_of(body.local_names[local])
@@ -6941,6 +6948,7 @@ impl MirBuilder:
         for i in 0..stmt_count:
             let stmt = ast.get_extra(stmt_start + i)
             let sk = ast.kind(stmt as NodeId)
+            if node == session_main_block: session_note_statement(stmt)
             let stmt_frame = push_stmt_temp_frame()
             if sk == NodeKind.NK_LET_BINDING:
                 lower_let_binding(stmt)
@@ -6992,6 +7000,7 @@ impl MirBuilder:
 
         var result = unit_operand()
         if tail_expr != 0:
+            if node == session_main_block: session_note_statement(tail_expr)
             if want_result != 0 and not sema.tail_is_discarded(tail_expr):
                 let tail_read = tail_read_assign_node(tail_expr)
                 if tail_read == 0:
@@ -17730,7 +17739,9 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
                         builder.lower_pattern(ppat, param_place)
 
     builder.session_frame_owner = shape.pattern_node != 0 and builder.sema.session_cell_main(shape.pattern_node)
-    if builder.session_frame_owner: builder.reset_stale_session_slots()
+    if builder.session_frame_owner:
+        builder.session_main_block = builder.ast.get_data1(shape.pattern_node as NodeId)
+        builder.reset_stale_session_slots()
     if builder.sema.session_release and builder.session_frame_owner: builder.schedule_session_release()
 
     let ret_ty: i32 = builder.body.local_type_ids[0]
