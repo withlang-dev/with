@@ -592,6 +592,7 @@ impl MirBuilder:
     mut fn mark_local_value_moved(local_id: i32) -> Unit:
         if local_id < 0:
             return
+        session_note_set(local_id, 0)
         if local_value_moved(local_id):
             return
         moved_value_local_ids.push(local_id)
@@ -1053,9 +1054,7 @@ impl MirBuilder:
         if local_id >= 0:
             materialize_str_views_of_consumed_base(local_id)
             let needs_reset = sema.type_needs_drop_frozen(local_type(local_id)) != 0
-            if needs_reset:
-                body.mark_local_ever_moved(local_id)
-                session_note_set(local_id, 0)
+            if needs_reset: body.mark_local_ever_moved(local_id)
             mark_local_value_moved(local_id)
             let temp_cancelled = cancel_stmt_temp_for_local(local_id)
             if needs_reset:
