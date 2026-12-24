@@ -10785,6 +10785,11 @@ impl Sema:
                 if holder < 0 or decl < holder_node:
                     holder = di
                     holder_node = decl
+            if holder < 0:
+                let instance = concrete_specialization_by_sym.get(sig_names[body]) ?? -1
+                if instance >= 0:
+                    holder_node = concrete_specialization_nodes[instance]
+                    holder = find_decl_index(holder_node)
             if holder < 0 or (superseded_decls.contains(holder) and not session_still_called(holder)): continue
             if earlier_only and holder_node >= session_frame_node: continue
             return holder_node

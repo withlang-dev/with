@@ -6218,7 +6218,7 @@ impl MirBuilder:
                 if sema.session_frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned):
                     let displaced = body.new_local(dest_ty, 0, 0, 1)
                     body.push_stmt(cur_bb, StmtKind.StorageLive, displaced, 0, ast.get_start(place_expr as NodeId))
-                    assign_operand_to_place(place_for_local(displaced), body.new_operand(OperandKind.OK_MOVE, place), ast.get_start(place_expr as NodeId))
+                    body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(displaced), body.new_rvalue(RvalueKind.RK_USE, body.new_operand(OperandKind.OK_COPY, place), 0, 0), ast.get_start(place_expr as NodeId))
                     assign_operand_to_place(place, stored, ast.get_start(place_expr as NodeId))
                     session_note_set(assigned, 1)
                     emit_drop_entry(displaced, DropKind.DK_VALUE)

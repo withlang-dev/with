@@ -12,6 +12,7 @@ use compiler.Compilation
 use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
+use compiler.ProjectConfig.project_config_link_matched
 use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes, wl_mem_buf_start, wl_mem_buf_size, wl_mem_buf_dispose}
 use compiler.Runtime
@@ -359,7 +360,7 @@ impl SessionCode:
             loaded.push(stored)
         (buffers, "")
 
-    mut fn bind_foreign(held: i64, object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str]) -> (List[i64], str):
+    mut fn bind_foreign(held: i64, object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str], packaged: &List[str]) -> (List[i64], str):
         let target = target_spec_resolved_name()
         let undefined = link_stage_undefined_symbols_of(with_str_from_bytes(wl_mem_buf_start(held) as *const u8, wl_mem_buf_size(held)), target)
         if undefined == "<probe-failed>": return ([], "cannot read the undefined symbols of " ++ object)
@@ -378,6 +379,12 @@ impl SessionCode:
             else:
                 let archive = session_named_archive(search, library)
                 if archive.len() > 0: orc_native_path(archives, archive, false) else: named.push(library ++ "")
+        for library in packaged:
+            if library.ends_with(".a"): orc_native_path(archives, library, true)
+            else if session_is_library_path(library): orc_native_path(shared, library, true)
+            else:
+                let archive = session_named_archive(search, library)
+                if archive.len() > 0: orc_native_path(archives, archive, true) else if not named.contains(library): named.push(library ++ "")
         if named.len() > 0:
             let (linked, unlinked) = session_link_named(exe, dir, search, named)
             if unlinked.len() > 0: return ([], unlinked)
@@ -640,7 +647,13 @@ impl Session:
         if unadmitted.len() > 0:
             wl_mem_buf_dispose(object)
             return session_run_stopped("link", unadmitted, [])
-        let (members, unbound) = code.bind_foreign(object, named, checked, exe, dir, comp.zcu.project_config.link_search_paths)
+        comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
+        let packaged = []
+        for library in &comp.zcu.project_config.link_libs: packaged.push(library ++ "")
+        for library in &comp.zcu.project_config.dep_link_libs: packaged.push(library ++ "")
+        for library in &comp.zcu.project_config.dep_link_args:
+            if library.ends_with(".a") or session_is_library_path(library): packaged.push(library ++ "")
+        let (members, unbound) = code.bind_foreign(object, named, checked, exe, dir, comp.zcu.project_config.link_search_paths, packaged)
         if unbound.len() > 0:
             wl_mem_buf_dispose(object)
             for engine in &engines: wl_mem_buf_dispose(engine)
@@ -670,6 +683,14 @@ impl Session:
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }
 
     fn catalog() -> List[SessionNamed]: compiler.catalog()
+
+    mut fn type_of(expression: &str) -> (bool, str, str):
+        let (checked, report) = compiler.check("let __with_query_type = (" ++ expression ++ ")\n", comp)
+        if not report.ok: return (false, "", if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the expression was refused")
+        let binding = checked.ast.script_binding_node(checked.pool_lookup_symbol("__with_query_type"))
+        let tid: i32 = checked.typed_binding_types.get(binding) ?? 0
+        if tid == 0: return (false, "", "expression has no settled type")
+        (true, checked.type_name(tid), "")
 
     fn submission_of(file: i32) -> i64:
         var found: i64 = 0

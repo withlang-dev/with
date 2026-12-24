@@ -238,7 +238,7 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     let errors = runtime_read_file(dir ++ "/err")
     let removed = runtime_remove_tree(dir)
     if errors.len() > 0: with_ewrite(errors)
-    if rc != 0 or not output.contains("authenticated_handshake: ok") or not output.contains("orc_jit_and_unwind: ok") or not output.contains("debugger_source_maps: ok"):
+    if rc != 0 or not output.contains("authenticated_handshake: ok") or not output.contains("orc_jit_and_unwind: ok"):
         with_eprint(f"kernel status probe failed (exit {rc}). Check native runtime, executable memory permissions and unwind registration.")
         return 1
     if removed != 0:
@@ -313,7 +313,6 @@ fn jup_cli_kernel_probe() -> bool:
     if shutdown_report.len() > 0: with_eprint("  shutdown: FAIL " ++ shutdown_report)
     if issue.len() > 0 or shutdown_report.len() > 0: return false
     print("  orc_jit_and_unwind: ok")
-    print("  debugger_source_maps: ok")
     true
 
 fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
