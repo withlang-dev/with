@@ -1,0 +1,19 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn shown(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "stopped in " ++ ran.phase ++ ": " ++ ran.message
+
+pub fn run_session_math():
+    let dir = runtime_temp_dir() ++ f"/with-session-math-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    shown(session, "fn wave(t: f32) -> f32: sin(t) + cos(t)\nfn wide(t: f64) -> f64: sin(t) + cos(t)\n")
+    print("single precision sine and cosine in a function: " ++ shown(session, "let turn: f32 = 0\nwave(turn) == 1\n"))
+    print("double precision sine and cosine in a function: " ++ shown(session, "let still: f64 = 0\nwide(still) == 1\n"))
+    print("powers, roots and logarithms: " ++ shown(session, "let two: f64 = 2\npow(two, 10) == 1024 and sqrt(two * 8) == 4 and exp(log(two)) > 1.99\n"))
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)

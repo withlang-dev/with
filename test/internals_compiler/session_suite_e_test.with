@@ -37,7 +37,11 @@
 //! expect-stdout: closed: ok=true pending=false
 //! expect-stdout: two headers that define the same macro: 5
 //! expect-stdout: a later cell still sees both: 9
+//! expect-stdout: single precision sine and cosine in a function: true
+//! expect-stdout: double precision sine and cosine in a function: true
+//! expect-stdout: powers, roots and logarithms: true
 
+use cases.session_math.run_session_math
 use cases.session_no_files.run_session_no_files
 use cases.session_patterns.run_session_patterns
 use cases.session_rebind_panic.run_session_rebind_panic
@@ -58,3 +62,4 @@ fn main:
     run_session_task_blocks_rebind()
     run_session_tasks_between_cells()
     run_session_two_c_imports()
+    run_session_math()
