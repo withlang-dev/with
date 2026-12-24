@@ -13,8 +13,10 @@ specification sections they landed in govern behaviour.
 finished there. Linux and Windows are fixed afterwards and are not tested
 during this work. Nothing here claims support for another platform.
 
-Measurements in this document were taken on 2026-12-22 on macOS arm64 with
-the release compiler built from main at `786343b29`.
+Measurements in this document were taken on macOS arm64: the baseline on
+2026-12-22 with the release compiler built from main at `786343b29`, the
+session compiler's on 2026-12-23 with the release compiler built from this
+work.
 
 ---
 
@@ -69,6 +71,30 @@ of it in compilation:
 | `with check` of the same two-line program from scratch | 170 ms |
 | `with run` of the same program from scratch, including link | 260 ms |
 | The same kind of cell on the session compiler of §3.1 (step 1 of §6) | 110 to 125 ms: check 18 ms, compile 92 to 106 ms, load 0.3 ms |
+
+**The session compiler as built (2026-12-23).** Whole cell, from source
+text to a shown value, fastest of seven runs in one warm session:
+
+| Cell | Whole cell | Check | Lower and generate |
+|---|---|---|---|
+| `x + 1` after 1 definition | 78 ms | 12 ms | 66 ms |
+| `let y = x + 1`, nothing shown | 80 ms | 12 ms | 67 ms |
+| `x + 1` after 50 function definitions | 84 ms | 13 ms | 70 ms |
+| `x + 1` after 200 function definitions | 92 ms | 15 ms | 78 ms |
+| A call into an earlier function | 90 ms | 15 ms | 76 ms |
+| A record declared and shown by its fields | 107 ms | 17 ms | 94 ms |
+| Opening the session | 372 ms | | |
+| The first cell | 109 ms | | |
+| One cell that defines 50 functions | 106 ms | | |
+
+A shown value costs one check. The 66 ms of lowering and generation for a
+one-line cell is not the cell: a profile of one such cell shows 40 ms
+lowering about 616 standard-library bodies that no cell has reached yet and
+38 ms generating code for the ones a conservative reachability keeps, and
+both are discarded when the object is trimmed. Earlier cells' code and
+standard-library code already loaded are not lowered again. Lowering a
+standard-library body only when a cell first reaches it is the next step
+(§6, step 7) and would bring a small cell to roughly 20 ms.
 
 Two facts follow. The cost is a fixed floor, not growth with session size
 (at least for small functions; large type definitions were not measured).
@@ -264,6 +290,16 @@ MIR is lowered to an in-memory LLVM module and handed to ORC with one
 resource tracker per cell. Removing a unit releases its tracker. No source
 file, object file or manifest is written or read back.
 
+*As built:* the cell's object is produced in memory and handed to ORC as a
+buffer; `session_no_files_test` runs nine cells and finds the session
+directory unchanged after each. Two things touch disk and are not code
+materialization. Output of a cell run outside the kernel (the engine API
+used by `with notebook`, the REPL and tests) is captured through a file
+that is unlinked as soon as it is opened; the kernel captures through
+pipes. A library named with `link: "name"` that exists only as a static
+archive member set is linked once into a shared library in the session
+directory, because the system loader loads from a path.
+
 *Reference: clang-repl, `.reference/llvm-project/clang/lib/Interpreter/`.
 One `PartialTranslationUnit` per input; `OrcIncrementalExecutor::addModule`
 is the whole of materialization. Its `ErrorRecovery.cpp` (1,770 lines with
@@ -283,9 +319,13 @@ the version it entered. That states behaviour, not mechanism.
   function in another is a direct call and may be inlined. The session
   records the dependency. Replacing a function recompiles its dependents
   from their retained checked bodies.
-- **Order of work.** The stub path is built first and carries every
-  cross-cell call. Direct calls with invalidation follow once the stub cost
-  is measured.
+- **Order of work.** The stub path is built and carries every cross-cell
+  call, for plain functions, instances of generic functions, methods and
+  trait impls. A later definition with the same ABI repoints the earlier
+  stubs; a redefined generic function is instantiated again at the types
+  earlier callers used, and an instance that no longer type-checks leaves
+  its callers on the old body. Direct calls with invalidation are not
+  built.
 
 A changed signature is a new binding for later cells; earlier callers keep
 the version they were compiled against (D286).
@@ -323,12 +363,16 @@ before the frame is released.
 kernel drives the scheduler in slices of 20 ms between requests and
 publishes what a slice printed under that cell's header; a detached task's
 panic is reported as an error on that cell; `Session.close` cancels every
-live task and drives until none is left. While a slice runs, the kernel
-answers heartbeat and control requests from the slice's checkpoints, so an
-interrupt reaches a task that does not suspend. Not built: an interrupt is
-not yet tested against a task between cells; a task waiting on something
-that never arrives keeps the kernel's thread busy, as it would keep a
-compiled program's.*
+live task and drives until none is left, and only then releases the frame
+(`session_gate_native_test`). While a slice runs, the kernel answers
+heartbeat and control requests from the slice's checkpoints, so an
+interrupt reaches a task that does not suspend
+(`jupyter_task_interrupt_test`). A task suspended inside a function blocks
+a rebinding that function's old body reads, until it finishes
+(`session_task_blocks_rebind_test`). A task waiting on something that
+never arrives keeps the kernel's thread busy, as it would keep a compiled
+program's. The scheduler runs the newest task first, so a loop that keeps
+spawning can starve an older task.*
 
 ### 3.6 Engine API
 
@@ -412,110 +456,102 @@ Ruled, with normative words in the specification:
 
 ### 5.1 What runs
 
-The Jupyter gate lane on clean main, macOS arm64:
+macOS arm64, release compiler built from this work. Every line is a test
+under `test/internals_compiler/`, run by the `internals-compiler-tests`
+lane; the gate programs are no longer compiled into the compiler.
 
-| Gate | Result |
+| Test | What it covers |
 |---|---|
-| D285 unwind (`__d285-gate-a4`) | Pass, 38 checks |
-| Session engine (`__jupyter-session-gate`) | Pass, 106 checks |
-| Protocol and transport (`__jupyter-protocol-gate`) | Pass, 35 checks |
-| Display, inspection, commands (`__jupyter-gate-d1`) | Pass, 20 checks (the pipe-quota check runs on macOS since #4033) |
-| Two kernels (`__jupyter-gate-c6`) | Pass since #4033. The kernel's output pipes were Linux-only; they are portable now |
-| Debugger and time travel (`__jupyter-gate-d2`) | Out of this lane (D290): its own lane `jupyter-debugger-gate`, which no battery depends on. Its check `JIT-010` is deleted. Not run to the end on macOS |
-| Native and ORC agreement over `test/behavior` | `behav_async_fiber_large_frame.with` failed about one run in eight; fixed in #4033 (`Codegen.deinit` freed the context before the target machine), 100 runs clean |
-| Soak (`__jupyter-watch-f`) | Not finished when this was written |
+| `d285_gate_a4_test` | D285 unwind, 38 checks |
+| `jupyter_protocol_gate_test` | Protocol and transport, 35 checks |
+| `jupyter_gate_d1_test` | Display, inspection, commands, 20 checks |
+| `jupyter_gate_f_test` | Two kernels and the soak |
+| `jupyter_stop_on_error_test` | Three cells queued behind a failing one are aborted; `kernel_info`, `inspect` and `complete` in the same queue are answered |
+| `jupyter_task_interrupt_test` | An interrupt with no cell running cancels the task running then; its cleanup prints under the cell that started it |
+| `session_gate_*_test` (twelve files) | The old session gate, each check restated as cells a notebook would send |
+| `session_cell_*_test`, `session_frame_*_test`, `session_fn_replace_test`, `session_tasks_between_cells_test`, `session_task_blocks_rebind_test`, `session_no_files_test`, `session_bundle_admission_test` | The session compiler piece by piece: imports, C imports, native libraries, standard engines in bundles, panics, results, async, replacement, the frame, tasks between cells |
+| `with test --orc-agreement test/behavior` (lane `jupyter-gates`) | Native and ORC agreement over the behavior suite |
 
-Earlier evidence was Linux x86-64 only. This is the first run on macOS.
+Linux and Windows have not been run.
 
-### 5.2 How the engine works today
+### 5.2 How the engine works
 
-`src/compiler/SessionEngine.with` (6,787 lines) is a source rewriter. For
-each cell it synthesizes With source text containing the source of every
-earlier type and import, a generated trampoline for every earlier function,
-an `unsafe` cast of a runtime slot address for every earlier binding, and
-the new cell. It builds a fresh `Compilation` for that text up to seven
-times: six probe compilations that discover types, captures and the result
-class, and one that produces the object. The object and a manifest are
-written to disk, read back, hashed and loaded into ORC. Types are held as
-strings.
+`src/compiler/SessionCompiler.with` holds the session: the committed `Sema`,
+the JIT library, and the cell counter. A cell is parsed onto a fork of the
+committed tree as its own file, its imports are resolved with the cell as
+root, `check_appended` checks only the new declarations, and the fork is
+committed if the cell is accepted and discarded if it is refused. A
+top-level binding is a slot in the session frame (§3.2); a top-level tuple
+pattern binds each of its names the same way. The cell's last expression is
+passed to a marker call that Sema resolves while checking it: Sema picks the
+presentation from the value's type (`Present`, a table for a list of
+records, `Display`, `Debug`, public fields, plain interpolation, a refusal,
+or nothing for `Unit`, `Never` and a task) and binds the call to one of a
+few fixed generic helpers in the session's opening source. No source text
+is generated and the cell is checked once.
 
-The same facts therefore have two owners, Sema and the engine's copy, and
-every language feature needs its own text emission. That is the cause of the
-0.5 s floor in §2.
+`Backend.with` lowers and generates the cell as one unit with every earlier
+body external, produces the object in memory, and gives each function the
+cell wrote, and each instance of a generic function a cell wrote, a stub: a
+thunk that jumps through a slot. `SessionCode.follow` keeps a family per
+function and ABI and repoints earlier slots when a later cell defines the
+same function with the same ABI (§3.4). Native symbols are bound in order:
+archive members and shared libraries the cell's `c_import` names, then the
+project's, then the system C library; a standard engine that lives in a
+bundle is admitted under the D285 checks and loaded once. The cell runs
+under the session's unwind root.
 
-### 5.3 Disposition
+`src/compiler/SessionEngine.with` (about 1,300 lines) is the engine API over
+that: submission records, `%reset`, limits, diagnostics with cell and line,
+the catalog the kernel's completion and inspection read, and task driving
+(D291). It also still holds the whole-program ORC runner used by
+`with test --orc-agreement` and by one-liners, which compiles a program,
+writes its object and manifest to the work directory, and loads it. That
+runner is not the cell path and was not rebuilt here.
 
-The engine API is the seam. What sits on either side of it does not depend
-on the rewriter.
+### 5.3 What was removed
 
-| Component | Lines | Disposition |
-|---|---:|---|
-| `OrcSession.with` | 1,703 | Keep. §3.3 changes its input from an object file to an IR module. |
-| `SessionUnwind.with`, `SessionAdmission.with`, `SessionContainment.with` | 5,632 | Keep. |
-| `lib/std/internal/zmtp.with`, `JupyterZmtp.with`, `JupyterProtocol.with` | 2,415 | Keep. |
-| `JupyterKernel.with`, `JupyterCli.with` | 1,834 | Keep. |
-| `lib/std/notebook.with` | 405 | Keep. |
-| Session hooks in Sema, MIR and codegen | — | Keep and extend into §3.2. |
-| `SessionEngine.with` | 6,787 | Replace behind the engine API (§3.1, §3.2, §3.4). |
-| `JupyterSemantic.with` | 843 | Rework to read committed compiler state. |
-| `JupyterDebugger.with`, `JupyterGateD2.with` | 3,113 | Removed when the old engine is deleted (D290). Not repaired, not carried onto the session compiler. |
-| Gate programs compiled into the compiler (`SessionEngineGate`, `JupyterProtocolGate`, `JupyterGateD1`, `JupyterGateF`) | 5,605 | Keep as the acceptance tests for the replacement, then move out of the compiler binary into `test/`. |
-
-The branch `docs/jupyter-implementation-checklist` (64 commits past main)
-mostly hardens the rewriter and is not merged.
+| Component | Disposition |
+|---|---|
+| The per-cell source rewriter in `SessionEngine.with` (submission parsing, probe compilations, templates, dispatch trampolines, slot and dispatch tables, pins, resume points) | Deleted. |
+| `JupyterDebugger.with`, `JupyterGateD2.with`, the time-travel commands and recording limits, the debugger's runtime hooks | Deleted (D290). The session's event trace (64 entries, read by the D285 gate) stays. |
+| Gate programs compiled into the compiler (`SessionEngineGate`, `JupyterProtocolGate`, `JupyterGateD1`, `JupyterGateF`, the D285 gate) | Moved to `test/internals_compiler/`. The session gate is twelve notebook-style tests; the commit that deleted it lists each check that asserted only the old engine's internals. |
+| `OrcSession.with`, `SessionUnwind.with`, `SessionAdmission.with`, `SessionNative.with`, the wire and kernel modules, `lib/std/notebook.with` | Kept. |
 
 ## 6. Implementation order
 
 Each step names what proves it.
 
-1. **Carry one cell end to end on the session compiler. Done.** `src/compiler/SessionCompiler.with`, `SemaFork.with`, and the session-cell path in `Backend.with`; `test/internals_compiler/session_compiler_test.with` and `session_cell_run_test.with`. A cell's object defines only what no earlier cell defined and joins one JIT library. A `use` written in a cell is resolved by the ordinary resolver with the cell as its root, its modules join the tree and the module graph on the cell's fork, and a later cell sees them (`Zcu.session_load_imports`, `Sema.session_note_imports`; `session_cell_imports_test.with` covers a standard module, a selected name, a module beside the notebook, a missing module, and a failed cell whose import leaves nothing behind). A module a cell imports is read whole; the standard-library sections the session opened without reading are still read by mention, and what stays unread travels with the fork. A standard-library name used with no `use` loads its module as it does in an ordinary program; names the session already defines are bound for that purpose, so an earlier cell's `count` does not load `std.iter`. A cell's object keeps only the functions the cell wrote plus what they reach, so an imported module's unused bodies are not compiled. Not covered yet and carried into the steps below: a C import in a cell, an imported body that calls a runtime function outside the session's approved table (it fails at load), top-level statements, engines that live in bundles, session unwind lowering for these objects, and lowering only the new range (today every body is lowered again and the unneeded ones dropped, which is most of the 92 ms). The step as planned was:
-
-   **Carry one cell end to end on the session compiler.** The Sema half is
-   shown in §3.1: fork, append, check, discard or commit. This step adds the
-   rest for one appended cell: import resolution for a `use`, MIR lowering
-   of the new range only, code generation as one unit with earlier bodies
-   external, and loading through ORC, with a top-level statement that runs.
-   *Proof: an internals test that submits three cells this way, the second
-   failing, and prints the third cell's result; it compares a digest of the
-   committed tables before and after the failing cell, and counts body
-   checks to show earlier bodies were checked once.* Sema may be changed to
-   make this clean.
-2. **Narrow the documents.** *The audit is removed (#4033, D290); the document moves are still to do.* Move the topics in §1 to their homes and update
-   `017-plan.md`. Remove the `jupyter-conformance` audit's dependence on
-   this file: `tools/jupyter/requirements.with` parses it and requires 166
-   rule IDs. The audit runs only on Linux, so it does not block work on
-   macOS, but it must not be left pointing at a document that no longer has
-   those IDs.
-3. **Session frame as a storage class** (§3.2), behind the existing engine
-   API. *Proof: the ownership checks of the session gate, unchanged.*
-4. **One compilation per cell on the session compiler** (§3.1). *In progress.
-   Built so far, each with an internals test: a cell runs under the
-   session's unwind root and a panic is caught (`session_cell_panic_test`);
-   the frame's record is corrected after every run (§3.2); a cell's final
-   expression is shown (`session_cell_result_test`). The shown result takes
-   a second check of the cell: the first gives the expression's type, from
-   which the presentation is chosen by the old engine's rules (`Present`, a
-   table for a list of records, `Display`, `Debug`, public fields, plain
-   interpolation, or a refusal), and the second checks the cell with that
-   expression passed to a small generated function. That one generated
-   function is the only source text the session compiler writes; moving the
-   choice into Sema would remove it and the second check. Not built: the
-   engine API on top of this (submission records, `%reset`, `%get`, limits,
-   diagnostics with positions, output capture, interrupts, tasks), the
-   catalog for completion and inspection, and the removal of the old
-   engine.* Remove the
-   probes and the text synthesis. *Proof: the full session gate, the
-   protocol gate and the ORC agreement run; the latency table of §2
-   re-measured against the 170 ms bar.*
-5. **In-memory materialization** (§3.3). *Proof: the same gates; no file
-   created under the session directory during a cell.*
-6. **Stubs for replacement** (§3.4). *Proof: the replacement and stored
-   handle checks of the session gate.*
-7. **Direct calls with invalidation** (§3.4), if the measurement in step 6
-   justifies it. *Proof: a call-heavy benchmark across cells before and
-   after, and the replacement checks.*
-8. **Fix what fails on macOS today. Done (#4033).** The
-   `behav_async_fiber_large_frame` disagreement and GATE-C-6 are both fixed.
+1. **Carry one cell end to end on the session compiler. Done.**
+   `session_compiler_test`, `session_cell_run_test`,
+   `session_cell_imports_test`.
+2. **Narrow the documents. Done.** The topics of §1 live in
+   `017-time-travel.md`, `017-debugger.md`, `017-repl.md`,
+   `017-notebook.md` and `017-kernel-operations.md`; the conformance audit
+   that parsed this file is removed (#4033, D290).
+3. **Session frame as a storage class** (§3.2). **Done.**
+   `session_frame_*_test`, `session_gate_frame_test`,
+   `session_gate_ownership_test`.
+4. **One compilation per cell on the session compiler** (§3.1). **Done.**
+   One check per cell, including a shown value; the engine API, the catalog,
+   limits, positions, capture, interrupts and tasks sit on it; the old
+   engine is deleted. *Proof: the tests of §5.1 and the table of §2.*
+5. **In-memory materialization** (§3.3). **Done** for the cell path.
+   *Proof: `session_no_files_test`.*
+6. **Stubs for replacement** (§3.4). **Done**, for plain functions, generic
+   functions, methods and trait impls. *Proof: `session_fn_replace_test`,
+   `session_gate_stored_functions_test`, `session_gate_generics_test`,
+   `session_gate_closures_test`.*
+7. **Lower a standard-library body when a cell first reaches it. Not
+   built.** Today every checked body not yet loaded is lowered again in each
+   cell and trimmed from the object (§2). *Proof: the table of §2 again.*
+8. **Direct calls with invalidation** (§3.4), if a call-heavy benchmark
+   across cells justifies it. Not built; every call to a session function
+   goes through its stub.
+9. **Linux and Windows.** Not run. The Windows import table in
+   `SessionUnwind.with` was edited without a Windows build.
+10. **Move the whole-program ORC runner onto the session compiler** (§5.2).
+   Not built.
 
 ## 7. Decisions needed
 
@@ -524,7 +560,8 @@ Each step names what proves it.
    `f` (today's behaviour through indirection) or the one that existed when
    it started (Julia's rule)? *Ruled (D291): the new `f`. A frame already
    inside the old version finishes it (D286).*
-2. **The performance target** in §2.
+2. **The performance target** in §2. *The first bar (170 ms) is met: a
+   small warm cell is 78 to 92 ms. The next is set by step 7 of §6.*
 3. **The existing debugger and time-travel code.** *Ruled (D290): removed
    when the old engine is deleted; the old engine is deleted once the
    session compiler is behind the engine API.*

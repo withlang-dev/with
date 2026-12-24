@@ -4,7 +4,7 @@ Source-level debugging of a running With session through the Jupyter debugger pr
 
 The engine supplies what the debugger needs: an immutable ID and source text for every submission, a version identity for every compiled unit, and the statement checkpoint used for interrupts.
 
-**Status.** Code for this exists on main (`src/compiler/JupyterDebugger.with`). On macOS arm64 its gate fails: no usable native location for loop locals at a checkpoint.
+**Status.** Not built. The earlier implementation (`src/compiler/JupyterDebugger.with` and its gate) was removed with the old session engine (D290); on macOS arm64 its gate had failed for want of a usable native location for loop locals at a checkpoint.
 
 The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](017-jupyter.md). They keep their original rule IDs.
 
