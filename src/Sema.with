@@ -10223,10 +10223,28 @@ impl Sema:
                 return comp_from_gen_monos_by_sig.get(k) ?? 0
         comp_from_gen_monos.get(node) ?? 0
 
+    mut fn session_retire_generic(sym: i32, node: i32):
+        let kept_syms = []
+        let kept_nodes = []
+        var retired = 0
+        for (at, known) in generic_fn_candidate_syms.enumerate():
+            let earlier = generic_fn_candidate_nodes[at]
+            if known == sym and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES:
+                retired += 1
+                continue
+            kept_syms.push(known)
+            kept_nodes.push(earlier)
+        if retired == 0: return
+        generic_fn_candidate_syms = kept_syms
+        generic_fn_candidate_nodes = kept_nodes
+        generic_fn_candidate_counts.insert(sym, (generic_fn_candidate_counts.get(sym) ?? retired) - retired)
+        generic_fn_nodes.insert(sym, node)
+
     mut fn register_generic_fn_node(sym: i32, node: i32):
         for i in 0..generic_fn_candidate_syms.len():
             if generic_fn_candidate_syms[i] == sym and generic_fn_candidate_nodes[i] == node:
                 return
+        if session_frame_node > 0 and node >= session_frame_node: session_retire_generic(sym, node)
         if not generic_fn_nodes.contains(sym):
             generic_fn_nodes.insert(sym, node)
         let prior = generic_fn_candidate_counts.get(sym)

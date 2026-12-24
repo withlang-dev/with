@@ -1,9 +1,9 @@
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
-//! expect-stdout: -O{opt} {name}
+//! expect-stdout: -O1 a failure names its statement and the function it was in
+//! expect-stdout: -O1 a failure in the cell names its own line
+//! expect-stdout: -O1 a task started before a redefinition runs the new body
+//! expect-stdout: -O2 a failure names its statement and the function it was in
+//! expect-stdout: -O2 a failure in the cell names its own line
+//! expect-stdout: -O2 a task started before a redefinition runs the new body
 
 use compiler.SessionEngine.*
 use compiler.Runtime

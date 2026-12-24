@@ -3442,13 +3442,16 @@ impl Sema:
             type_identity_symbol_for_tid(key_name, resolved_target)
         else: impl_owner_key_symbol(node)
         let identity_key = sema_pair_key(impl_key, trait_key)
-        if impl_identity_traits.contains(identity_key):
+        let earlier_impl = impl_identity_traits.get(identity_key) ?? 0
+        let replaces_cell_impl = session_frame_node > 0 and node >= session_frame_node and earlier_impl > 1 and earlier_impl < session_frame_node and ast.file(earlier_impl as NodeId) as i32 >= SESSION_CELL_FILES
+        if earlier_impl != 0 and not replaces_cell_impl:
             rejected_impl_nodes.insert(node, 1)
             emit_error_code("duplicate implementation of trait for type", node, "E1102")
             return
-        impl_identity_traits.insert(identity_key, 1)
+        impl_identity_traits.insert(identity_key, node)
+        if replaces_cell_impl: superseded_decls.insert(find_decl_index(earlier_impl), 1)
 
-        var name_record_has_trait = false
+        var name_record_has_trait = replaces_cell_impl
         if impl_key != type_name or trait_key != trait_sym:
             let this_tier = sema_tier_path_is_std_implementation(current_module_path)
             if impl_lookup.contains(type_name):
