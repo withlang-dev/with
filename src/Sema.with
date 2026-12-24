@@ -10739,14 +10739,14 @@ impl Sema:
             if storage != 0: storages.push(storage)
         storages
 
-    mut fn session_settle_run(before: &Sema, set: &List[i32], stopped_at: i32):
+    mut fn session_settle_run(before: &Sema, set: &List[i32], rebound: &List[i32]):
         session_frame_stale = []
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for sym in &slots:
             let binding = session_frame_live.get(sym) ?? 0
-            if stopped_at <= 0 or binding < session_frame_node or (session_rebinds.get(binding) ?? 0) != SessionRebind.KEEPS_STORAGE as i32: continue
-            if node_line(binding) < stopped_at or not before.session_frame_live.contains(sym): continue
+            if binding < session_frame_node or (session_rebinds.get(binding) ?? 0) != SessionRebind.KEEPS_STORAGE as i32: continue
+            if rebound.contains(session_frame_storage.get(sym) ?? 0) or not before.session_frame_live.contains(sym): continue
             session_frame_live.insert(sym, before.session_frame_live.get(sym) ?? 0)
             script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
         for sym in &slots:

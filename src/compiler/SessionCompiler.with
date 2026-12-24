@@ -287,9 +287,9 @@ impl SessionCompiler:
         runtime_setenv("WITH_SESSION_UNWIND", earlier)
         emitted
 
-    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], stopped_at: i32):
+    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], rebound: &List[i32]):
         var settled = checked
-        settled.session_settle_run(committed, set, stopped_at)
+        settled.session_settle_run(committed, set, rebound)
         commit(settled, comp)
 
     mut fn commit(checked: Sema, mut comp: Compilation):
@@ -329,6 +329,8 @@ fn session_code_open(opt_level: i32) -> (SessionCode, str):
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
+
+const SESSION_FLAG_REBOUND: u8 = 2
 
 impl SessionCode:
     mut fn load(object: i64, exports: &List[str], members: &List[i64]) -> (i64, str):
@@ -486,6 +488,14 @@ impl SessionCode:
         for (known, address) in &slots:
             if known == storage: return address
         0
+
+    fn rebound_storages() -> List[i32]:
+        let rebound = []
+        for (storage, address) in &flags:
+            if unsafe { *(address as *const u8) } != SESSION_FLAG_REBOUND: continue
+            rebound.push(storage)
+            unsafe { *(address as *mut u8) = 1 }
+        rebound
 
     fn set_storages() -> List[i32]:
         let set = []
@@ -759,7 +769,7 @@ impl Session:
                 code.unfollow(repointed, before)
                 return session_run_stopped("link", unable, [])
             caught = unwound
-        compiler.commit_ran(checked, comp, code.set_storages(), if caught != 0: session_statement_reached() else: 0)
+        compiler.commit_ran(checked, comp, code.set_storages(), code.rebound_storages())
         pinned = compiler.stale_callers(report.first_decl)
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }

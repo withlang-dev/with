@@ -6505,11 +6505,13 @@ impl MirBuilder:
             let rhs = lower_expr(rhs_expr)
             expected_type = saved_expected
             finish_assignment_to_place(node, place, earlier_ty, rhs, mark)
+            session_note_set(earlier, 2)
             body.note_let_binding(node, -1)
             return
         if rebind == SessionRebind.KEEPS_STORAGE as i32:
             emit_drop_place_respecting_moved_fields(place_for_local(earlier), earlier_ty)
             lower_plain_let_binding(node)
+            session_note_set(lookup_local(name_sym), 2)
             return
         lower_plain_let_binding(node)
         if copy_is_bits(earlier_ty): return
