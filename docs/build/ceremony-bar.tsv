@@ -4,21 +4,21 @@ bool-as-if-1-0	src	4
 bool-as-if-1-0	tools	6
 copy-arg	src	2
 i32-predicate	lib	1
-i32-predicate	src	88
+i32-predicate	src	87
 index-loop	build	430
 index-loop	examples	7
 index-loop	lib	55
 index-loop	src	1413
 index-loop	tools	128
-int-annotation	lib	148
-int-annotation	src	3169
+int-annotation	lib	138
+int-annotation	src	3068
 len-cast	lib	16
 len-cast	src	136
 len-cast	tools	1
 list-annotation	build	715
 list-annotation	examples	2
 list-annotation	lib	82
-list-annotation	src	2427
+list-annotation	src	2426
 list-annotation	tools	180
 list-new	build	780
 list-new	examples	15
@@ -33,7 +33,7 @@ move-arg	lib	56
 move-arg	src	211
 numbered-kind-const	lib	12
 numbered-kind-const	src	201
-raw-store-of-owned	lib	3
+raw-store-of-owned	lib	2
 raw-store-of-owned	src	12
 value-clone	src	23
 site	int-annotation	lib	lib/std/collections.with	let _old: V = unsafe { *vp }
@@ -202,7 +202,7 @@ site	int-annotation	src	src/Parser.with	var length_ref: i32 = 0
 site	int-annotation	src	src/Parser.with	var length_ty: i32 = 0
 site	int-annotation	src	src/Parser.with	var prefix: i32 = 0
 site	int-annotation	src	src/Parser.with	var colon: i32 = -1
-site	int-annotation	src	src/Parser.with	var align: i32 = 0  // 0=default, 1=left, 2=right, 3=center
+site	int-annotation	src	src/Parser.with	var align: i32 = 0
 site	int-annotation	src	src/Parser.with	var sign_plus: i32 = 0
 site	int-annotation	src	src/Parser.with	var alternate: i32 = 0
 site	int-annotation	src	src/Parser.with	var zero_pad: i32 = 0
@@ -221,7 +221,7 @@ site	int-annotation	src	src/Parser.with	var fill_count: i32 = -1
 site	int-annotation	src	src/Parser.with	var member: i32 = 0
 site	int-annotation	src	src/Parser.with	var has_call: i32 = 0
 site	int-annotation	src	src/Parser.with	var flags: i32 = 0
-site	int-annotation	src	src/Parser.with	var rw_output_sym: i32 = 0  // read-write output variable symbol
+site	int-annotation	src	src/Parser.with	var rw_output_sym: i32 = 0
 site	int-annotation	src	src/Parser.with	var output_count: i32 = 0
 site	int-annotation	src	src/Parser.with	var biased: i32 = 0
 site	int-annotation	src	src/Parser.with	var arm_count: i32 = 0
@@ -359,8 +359,6 @@ site	int-annotation	src	src/compiler/LinkCommand.with	var last_slash: isize = -1
 site	int-annotation	src	src/compiler/ProjectConfig.with	var out: i64 = 0
 site	int-annotation	src	src/compiler/ProjectConfig.with	var out: i64 = 0
 site	int-annotation	src	src/compiler/ProjectConfig.with	let close: u8 = if named[0] == 60: 62 else: 34
-site	int-annotation	lib	lib/std/zlib.with	var i: i64 = 0
-site	int-annotation	lib	lib/std/zlib.with	var cap: i64 = (data.len() * 3)
 site	int-annotation	src	src/ComptimeEval.with	var i: i64 = 0
 site	int-annotation	src	src/ComptimeEval.with	var sum: i64 = 0
 site	int-annotation	src	src/ComptimeEval.with	var split: i64 = -1
@@ -614,6 +612,8 @@ site	int-annotation	src	src/SemaDecl.with	let current: i32 = type_extra[slot]
 site	int-annotation	src	src/SemaDecl.with	let payload_tid: i32 = type_extra[payload_slot]
 site	int-annotation	src	src/SemaDecl.with	let field_tid: i32 = type_extra[field_slot]
 site	int-annotation	src	src/SemaDecl.with	let inner_tid: i32 = type_extra[value_slot]
+site	int-annotation	src	src/Sema.with	let sig: i32 = sig_lookup.get(sym) ?? -1
+site	int-annotation	src	src/Sema.with	var at: i32 = sig_text_index.get(text) ?? -1
 site	int-annotation	src	src/SemaDecl.with	var trait_idx: i32 = -1
 site	int-annotation	src	src/SemaDecl.with	var dispatch_fn_name: i32 = 0
 site	int-annotation	src	src/SemaDecl.with	let existing_node: i32 = fn_decl_nodes.get(fn_name).unwrap()
@@ -763,7 +763,7 @@ site	int-annotation	src	src/SemaCheck.with	let target: i32 = global_call_targets
 site	int-annotation	src	src/SemaCheck.with	let rbody: i32 = script_capture_records[ri * 4]
 site	int-annotation	src	src/SemaCheck.with	let rsym: i32 = script_capture_records[ri * 4 + 1]
 site	int-annotation	src	src/SemaCheck.with	let rnode: i32 = script_capture_records[ri * 4 + 2]
-site	int-annotation	src	src/SemaCheck.with	let k: i32 = init_index.get(rsym) ?? -1
+site	int-annotation	src	src/SemaCheck.with	let k: i32 = init_index.get(rsym) ?? unset.get(rsym) ?? -1
 site	int-annotation	src	src/SemaCheck.with	let call_node: i32 = untyped_callee_calls[ci]
 site	int-annotation	src	src/SemaCheck.with	let call_sig: i32 = untyped_callee_calls[ci + 1]
 site	int-annotation	src	src/SemaCheck.with	let call_file: i32 = untyped_callee_calls[ci + 3]
@@ -1342,6 +1342,7 @@ site	int-annotation	src	src/Sema.with	var required: i32 = 0
 site	int-annotation	src	src/Sema.with	let impl_node_id: i32 = method_decl_impl_nodes.get(decl_index).unwrap()
 site	int-annotation	src	src/Sema.with	var i: i32 = extern_chain_head.get(with_str_clone_ref(text)) ?? -1
 site	int-annotation	src	src/Sema.with	let direct: i32 = sig_lookup.get(name).unwrap()
+site	int-annotation	src	src/Sema.with	let sig: i32 = sig_lookup.get(sym) ?? -1
 site	int-annotation	src	src/Sema.with	let tid: i32 = typed_binding_types.get(binding) ?? 0
 site	int-annotation	src	src/Sema.with	var out: i32 = 1
 site	int-annotation	src	src/Sema.with	var out: i32 = 1
@@ -1407,7 +1408,7 @@ site	int-annotation	src	src/compiler/ClangBridge.with	let used_at: u32 = 0
 site	int-annotation	src	src/compiler/ClangBridge.with	let line: u32 = 0
 site	int-annotation	src	src/compiler/ClangBridge.with	let col: u32 = 0
 site	int-annotation	src	src/compiler/ClangBridge.with	let token_count: u32 = 0
-site	int-annotation	src	src/compiler/ClangBridge.with	var depth: i32 = 0        // parentheses open inside an __attribute__
+site	int-annotation	src	src/compiler/ClangBridge.with	var depth: i32 = 0
 site	int-annotation	src	src/compiler/ClangBridge.with	var ti: u32 = 0
 site	int-annotation	src	src/compiler/ClangBridge.with	var entry_at: i64 = 0
 site	int-annotation	src	src/compiler/ClangBridge.with	let line: u32 = 0
@@ -2027,6 +2028,10 @@ site	int-annotation	src	src/MirLower.with	let accessor_mono: i32 = sema.debug_fm
 site	int-annotation	src	src/MirLower.with	var resolved_ty: i32 = if expr_type(expr_node) > 0: sema.resolve_alias(expr_type(expr_node) as TypeId) as i32 else: 0
 site	int-annotation	src	src/MirLower.with	var borrowed_str_ref_op: i32 = -1
 site	int-annotation	src	src/MirLower.with	var place: i32 = body.operand_d0[op]
+site	int-annotation	src	src/MirLower.with	var mono_sym: i32 = 0
+site	int-annotation	src	src/MirLower.with	var recv_ty: i32 = 0
+site	int-annotation	src	src/MirLower.with	let recorded_sig: i32 = if has_recorded_sig: recorded_sig_opt.unwrap() else: -1
+site	int-annotation	src	src/MirLower.with	let tid: i32 = sema.script_slot_types.get(sym) ?? 0
 site	int-annotation	src	src/MirLower.with	let tid: i32 = sema.script_slot_types.get(sym) ?? 0
 site	int-annotation	src	src/MirLower.with	var gty: i32 = sema.typed_binding_types.get(decl as i32) ?? 0
 site	int-annotation	src	src/MirLower.with	let untyped_init: i32 = sema.untyped_const_uses.get(node_id).unwrap()
@@ -2044,10 +2049,7 @@ site	int-annotation	src	src/MirLower.with	var acc: i32 = 0
 site	int-annotation	src	src/MirLower.with	var acc: i32 = 0
 site	int-annotation	src	src/MirLower.with	let rhs_resolved: i32 = if rhs_ty != 0: sema.resolve_alias(rhs_ty as TypeId) as i32 else: 0
 site	int-annotation	src	src/MirLower.with	let lhs_resolved: i32 = if lhs_ty != 0: sema.resolve_alias(lhs_ty as TypeId) as i32 else: 0
-site	int-annotation	src	src/MirLower.with	var mono_sym: i32 = 0
-site	int-annotation	src	src/MirLower.with	var recv_ty: i32 = 0
 site	int-annotation	src	src/MirLower.with	var arg_pos: i32 = 0
-site	int-annotation	src	src/MirLower.with	let recorded_sig: i32 = if has_recorded_sig: recorded_sig_opt.unwrap() else: -1
 site	int-annotation	src	src/MirLower.with	let branch_fn: i32 = sema.try_branch_fns.get(node).unwrap()
 site	int-annotation	src	src/MirLower.with	let from_break_fn: i32 = sema.try_from_break_fns.get(node).unwrap()
 site	int-annotation	src	src/MirLower.with	let continue_ty: i32 = sema.try_continue_tys.get(node).unwrap()
@@ -2539,7 +2541,7 @@ site	int-annotation	src	src/CodegenDispatch.with	var result: i64 = 0
 site	int-annotation	src	src/CodegenDispatch.with	let unsigned_flag: i64 = (is_unsigned) as i32
 site	int-annotation	src	src/CodegenDispatch.with	var result: i64 = 0
 site	int-annotation	src	src/CodegenDispatch.with	var result: i64 = 0
-site	int-annotation	src	src/CodegenDispatch.with	var chan_elem_size: i64 = 8  // default for i64
+site	int-annotation	src	src/CodegenDispatch.with	var chan_elem_size: i64 = 8
 site	int-annotation	src	src/CodegenDispatch.with	var chan_elem_sema_ty: i32 = 0
 site	int-annotation	src	src/CodegenDispatch.with	var recv_opt_sema: i32 = 0
 site	int-annotation	src	src/CodegenDispatch.with	var result: i64 = 0
@@ -2562,7 +2564,7 @@ site	int-annotation	src	src/CodegenDispatch.with	var gc_static_probe_owner: i32 
 site	int-annotation	src	src/CodegenDispatch.with	var gc_ra_param_start: i32 = -1
 site	int-annotation	src	src/CodegenDispatch.with	var gc_ra_owner_sym: i32 = 0
 site	int-annotation	src	src/CodegenDispatch.with	var gc_ra_owner_ty: i32 = 0
-site	int-annotation	src	src/CodegenDispatch.with	var chan_elem_size: i64 = 4  // default for i32
+site	int-annotation	src	src/CodegenDispatch.with	var chan_elem_size: i64 = 4
 site	int-annotation	src	src/CodegenDispatch.with	var chan_elem_sema_ty: i32 = 0
 site	int-annotation	src	src/CodegenDispatch.with	let gc_static_fn_value: i64 = gc_static_fv.unwrap()
 site	int-annotation	src	src/CodegenDispatch.with	let gc_static_fn_type: i64 = gc_static_ft.unwrap()
@@ -2777,10 +2779,18 @@ site	int-annotation	src	src/compiler/CodegenUnits.with	var cost: i64 = 1
 site	int-annotation	src	src/compiler/CodegenUnits.with	var best: i32 = 0
 site	int-annotation	src	src/compiler/CodegenUnits.with	var k: i32 = 1
 site	int-annotation	src	src/compiler/CodegenUnits.with	var k: i32 = 1
+site	int-annotation	src	src/compiler/FrontendCore.with	var start: isize = 0
+site	int-annotation	src	src/compiler/FrontendCore.with	var i: isize = 0
+site	int-annotation	src	src/compiler/FrontendCore.with	var ci: isize = 0
+site	int-annotation	src	src/compiler/FrontendCore.with	var line: isize = 0
+site	int-annotation	src	src/compiler/FrontendCore.with	var si: isize = 0
+site	int-annotation	src	src/compiler/FrontendCore.with	var count: i32 = 0
+site	int-annotation	src	src/compiler/Frontend.with	var ci_pos: isize = 0
 site	int-annotation	src	src/compiler/Backend.with	var k: i32 = 0
 site	int-annotation	src	src/compiler/Backend.with	var ai: i32 = 0
 site	int-annotation	src	src/compiler/Backend.with	let first_unit: i32 = 0
 site	int-annotation	src	src/compiler/Backend.with	let cell_unit: i32 = 1
+site	int-annotation	src	src/compiler/Backend.with	let first_unit: i32 = 0
 site	int-annotation	src	src/compiler/Backend.with	var width: isize = 1
 site	int-annotation	src	src/compiler/Backend.with	var left: isize = 0
 site	int-annotation	src	src/compiler/Backend.with	var total_bytes: i64 = 4096
@@ -2824,24 +2834,17 @@ site	int-annotation	src	src/ComptimeTransform.with	var fallback: i32 = 0
 site	int-annotation	src	src/ComptimeTransform.with	var parsed: i32 = 0
 site	int-annotation	src	src/compiler/ContractProfile.with	var rule_of: i32 = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var i: i64 = 0
-site	int-annotation	src	src/compiler/FrontendCore.with	var start: isize = 0
-site	int-annotation	src	src/compiler/FrontendCore.with	var i: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var i: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var count: i32 = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var mi: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var visible_count: i32 = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	let mid: i32 = global_frontier[last]
 site	int-annotation	src	src/compiler/FrontendCore.with	var pi: i32 = 1
-site	int-annotation	src	src/compiler/FrontendCore.with	var ci: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var si: isize = 0
-site	int-annotation	src	src/compiler/FrontendCore.with	var rem_sec: isize = 0
-site	int-annotation	src	src/compiler/FrontendCore.with	var li_cur: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var di: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var di: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var e: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var ddi: isize = 0
-site	int-annotation	src	src/compiler/FrontendCore.with	var si: isize = 0
-site	int-annotation	src	src/compiler/FrontendCore.with	var count: i32 = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var pending_iface_after_prelude: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var extra_i: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var si: isize = 0
@@ -2851,7 +2854,6 @@ site	int-annotation	src	src/compiler/FrontendCore.with	var oi: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var k: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var k: isize = 0
 site	int-annotation	src	src/compiler/FrontendCore.with	var k: isize = 0
-site	int-annotation	src	src/compiler/Frontend.with	var ci_pos: isize = 0
 site	int-annotation	src	src/compiler/Frontend.with	var owner: i32 = -1
 site	int-annotation	src	src/compiler/Frontend.with	var moved_count: i32 = 0
 site	int-annotation	src	src/compiler/Frontend.with	var kept_count: i32 = 0
@@ -3104,7 +3106,6 @@ site	int-annotation	src	src/compiler/SessionUnwind.with	var trace: i64 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	var rc: i32 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	let event: u8 = 'T'
 site	int-annotation	src	src/compiler/SessionUnwind.with	var id: i64 = 0
-site	int-annotation	src	src/compiler/SessionUnwind.with	var unit: i64 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	var rc: i32 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	var idx: i64 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	var total: i64 = text.len()
@@ -3113,54 +3114,25 @@ site	int-annotation	src	src/compiler/SessionUnwind.with	let nl: u8 = 10
 site	int-annotation	src	src/compiler/SessionUnwind.with	let nl: u8 = 10
 site	int-annotation	src	src/compiler/SessionUnwind.with	var rc: i32 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	var pi: i64 = 0
-site	int-annotation	src	src/compiler/SessionUnwind.with	var next: i32 = 90
+site	int-annotation	src	src/compiler/SessionUnwind.with	var next: i32 = 76
 site	int-annotation	src	src/compiler/SessionUnwind.with	var i: i32 = 0
 site	int-annotation	src	src/compiler/SessionUnwind.with	var obj_buf: i64 = 0
-site	int-annotation	src	src/compiler/SessionUnwind.with	var i: i64 = 0
+site	int-annotation	src	src/compiler/SessionNative.with	var cursor: isize = 0
+site	int-annotation	src	src/compiler/SessionNative.with	var provider: isize = -1
+site	int-annotation	src	src/compiler/SessionNative.with	var index: isize = 0
+site	int-annotation	src	src/compiler/SessionCompiler.with	let tid: i32 = checked.typed_binding_types.get(binding) ?? 0
+site	int-annotation	src	src/compiler/SessionCompiler.with	var found: i64 = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var tag_size: i64 = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var start: isize = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var col: i32 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var line: i32 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var i: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var pos: i64 = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var i: i64 = slots.len() - 1
 site	int-annotation	src	src/compiler/SessionEngine.with	var i: i64 = fns.len() - 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var i: i64 = types.len() - 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var cursor: isize = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var i: isize = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var quote: i32 = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var next_sid: i64 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var pending: i64 = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var lidx: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var next_did: i64 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var fidx: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var bfi: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var sti: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var ver: i64 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var sfi: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var pfi: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var ver: i64 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var psli: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var gen: i64 = 1
-site	int-annotation	src	src/compiler/SessionEngine.with	var rtsi: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var pi: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var from: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var bi: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var at: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var dli: isize = 0
+site	int-annotation	src	src/compiler/SessionEngine.with	var related_submission: i64 = 0
+site	int-annotation	src	src/compiler/SessionEngine.with	var count: i64 = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var i: i64 = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var cursor: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var provider: isize = -1
-site	int-annotation	src	src/compiler/SessionEngine.with	var index: isize = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var obj_buf: i64 = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var eb: i64 = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var cursor: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var proposed: isize = -1
-site	int-annotation	src	src/compiler/SessionEngine.with	var prior: isize = -1
-site	int-annotation	src	src/compiler/SessionEngine.with	var index: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var statement: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var cursor_index: isize = 0
-site	int-annotation	src	src/compiler/SessionEngine.with	var read: isize = 0
 site	int-annotation	src	src/compiler/SessionEngine.with	var status: i32 = 0
 site	int-annotation	lib	lib/std/json.with	var n: i64 = 0
 site	int-annotation	lib	lib/std/json.with	var dot: isize = -1
@@ -3184,10 +3156,6 @@ site	int-annotation	lib	lib/std/json.with	var end: i32 = 0
 site	int-annotation	lib	lib/std/json.with	var val: i64 = 0
 site	int-annotation	lib	lib/std/json.with	var start: isize = 0
 site	int-annotation	lib	lib/std/json.with	var i: isize = 0
-site	int-annotation	src	src/compiler/SessionEngineGate.with	var source: i32 = -1
-site	int-annotation	src	src/compiler/SessionEngineGate.with	var retained: i64 = 0
-site	int-annotation	src	src/compiler/SessionEngineGate.with	var pin: i64 = 0
-site	int-annotation	src	src/compiler/SessionEngineGate.with	var token_dispatch: i64 = -1
 site	int-annotation	src	src/compiler/JupyterZmtp.with	var i: isize = 0
 site	int-annotation	src	src/compiler/JupyterZmtp.with	var i: isize = 0
 site	int-annotation	src	src/compiler/JupyterZmtp.with	var i: isize = 0
@@ -3242,22 +3210,8 @@ site	int-annotation	src	src/compiler/JupyterProtocol.with	var bi: isize = delim_
 site	int-annotation	src	src/compiler/JupyterProtocol.with	var pos: isize = 0
 site	int-annotation	src	src/compiler/JupyterProtocol.with	var ci: isize = 1
 site	int-annotation	src	src/compiler/JupyterProtocol.with	var vi: isize = 0
-site	int-annotation	lib	lib/std/hash.with	var h: i64 = 1469598103934665603
-site	int-annotation	lib	lib/std/hash.with	var i: i64 = 0
-site	int-annotation	lib	lib/std/hash.with	var i: i64 = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var i: isize = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var i: isize = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var sc_val: i64 = 0
-site	raw-store-of-owned	lib	lib/std/collections/stc_slot.with	unsafe { *slot = StcSlot { prefix: stc_slot_prefix(compare, hash), value: value } }
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var lo: isize = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var si: isize = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var ordinal: isize = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var for_skip: i64 = 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	let base: i64 = if parked: dbg.stop_generation * 65536 else: 0
-site	int-annotation	src	src/compiler/JupyterDebugger.with	var earliest_resumable: i64 = 0
 site	int-annotation	src	src/compiler/JupyterKernel.with	var out: isize = 0
 site	int-annotation	src	src/compiler/JupyterKernel.with	var err: isize = 0
-site	int-annotation	src	src/compiler/JupyterKernel.with	var event: i64 = 0
 site	int-annotation	src	src/compiler/JupyterCli.with	var i: isize = 0
 site	int-annotation	src	src/compiler/JupyterCli.with	var step: i32 = 0
 site	int-annotation	src	src/compiler/JupyterCli.with	var i: isize = 0
@@ -3268,65 +3222,6 @@ site	int-annotation	src	src/compiler/JupyterCli.with	var start: isize = 0
 site	int-annotation	src	src/compiler/JupyterCli.with	var out: isize = 0
 site	int-annotation	src	src/compiler/JupyterCli.with	var err: isize = 0
 site	int-annotation	src	src/compiler/JupyterCli.with	var rc: i32 = 0
-site	int-annotation	src	src/compiler/JupyterProtocolGate.with	var i: i32 = 0
-site	int-annotation	src	src/compiler/JupyterProtocolGate.with	var drain_i: i32 = 0
-site	int-annotation	src	src/compiler/JupyterProtocolGate.with	var sd_i: i32 = 0
-site	int-annotation	src	src/compiler/JupyterProtocolGate.with	var ti: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD1.with	var i: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD1.with	let bound: i64 = if tasks: 1 else: baseline + 1048576
-site	int-annotation	src	src/compiler/JupyterGateD1.with	var seen: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD1.with	var pos: isize = 0
-site	int-annotation	src	src/compiler/JupyterGateD1.with	var results: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD1.with	var observed_bytes: isize = 0
-site	int-annotation	src	src/compiler/JupyterDebugObject.with	var pos: isize = if raw.starts_with("0x"): 2 else: 0
-site	int-annotation	src	src/compiler/JupyterDebugObject.with	var result: i64 = 0
-site	int-annotation	src	src/compiler/JupyterDebugObject.with	let line: i64 = columns[1].parse() ?? -1
-site	int-annotation	src	src/compiler/JupyterDebugObject.with	let line: i64 = number.parse() ?? -1
-site	int-annotation	src	src/compiler/JupyterDebugObject.with	var line: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var i: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var wait_ms: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var w2: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var choice: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var write_stops: i32 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var last_eid: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var first_handle: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var rch: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var line7_eid: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var write_eid: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var before_append: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var eid_i1: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var stop_id: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var typed_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var cross_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var param_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var move_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var first_unit: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var first_sub: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var old_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var tail_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var inner: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var wide_stop: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var live: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var selected: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var selected: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	var result_id: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateD2.with	let cur_id: i64 = tail.slice(0, comma).parse() ?? 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var count: u32 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var count: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var observed: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	let completed: i64 = runtime_read_file(progress).trim().parse() ?? 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var peak_compile_ms: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var window_compile_ms: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var first_window_ms: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var first_live_bytes: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	let soak_expected: i64 = (soak_rounds * (soak_rounds + 1)) / 2
-site	int-annotation	src	src/compiler/JupyterGateF.with	var round: i64 = 1
-site	int-annotation	src	src/compiler/JupyterGateF.with	var total_subs: i64 = 1
-site	int-annotation	src	src/compiler/JupyterGateF.with	var peak_files: isize = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var async_runs: i64 = 0
-site	int-annotation	src	src/compiler/JupyterGateF.with	var rc: i32 = -1
-site	int-annotation	src	src/compiler/JupyterGateF.with	let pid: i64 = pid_text.parse() ?? 0
 site	int-annotation	src	src/ReceiverMigration.with	var i: i32 = 0
 site	int-annotation	src	src/ReceiverMigration.with	var tp_open: i32 = 0
 site	int-annotation	src	src/ReceiverMigration.with	var preflight: isize = 0
@@ -3341,11 +3236,6 @@ site	int-annotation	src	src/CeremonyFix.with	let eline: i32 = loc[1].parse() ?? 
 site	int-annotation	src	src/ContractRename.with	var at: i32 = 0
 site	int-annotation	src	src/ContractRename.with	var from: i32 = 0
 site	int-annotation	src	src/ContractRename.with	var line: i32 = 1
-site	int-annotation	lib	lib/std/png.with	var i: i64 = 0
-site	int-annotation	lib	lib/std/png.with	var out_size: u64 = 0
-site	int-annotation	lib	lib/std/png.with	let expected: i64 = (width as i64) * (height as i64) * 4
-site	int-annotation	lib	lib/std/png.with	var out_len: u64 = 0
-site	int-annotation	lib	lib/std/png.with	var err_code: i32 = 0
 site	int-annotation	src	src/Uat.with	var value: i64 = 0
 site	int-annotation	src	src/Uat.with	var i: i32 = 0
 site	int-annotation	src	src/Uat.with	var rc: i32 = 0
@@ -3353,8 +3243,6 @@ site	int-annotation	src	src/Uat.with	var sum_abs: i64 = 0
 site	int-annotation	src	src/Uat.with	var pi: isize = 0
 site	int-annotation	src	src/main.with	var i: i32 = 0
 site	int-annotation	src	src/main.with	var at: isize = 0
-site	int-annotation	src	src/main.with	let level: i32 = with_arg_at(2).parse() ?? 0
-site	int-annotation	src	src/main.with	let guard: i32 = if argc == 3: with_arg_at(2).parse() ?? 0 else: 0
 site	int-annotation	src	src/main.with	var i: i32 = 0
 site	int-annotation	src	src/main.with	var out: i32 = 0
 site	int-annotation	src	src/main.with	var first_serial: i32 = -1
@@ -3472,7 +3360,6 @@ site	i32-predicate	src	src/main.with	fn dump_async_mir_artifact(source_file: &st
 site	i32-predicate	src	src/main.with	fn run_test_validate_all(target: &str, directives: &TestDirectives) -> i32:
 site	i32-predicate	src	src/main.with	fn migrate_apply_std_use_fixits(output_path: &str) -> i32:
 site	i32-predicate	src	src/main.with	fn run_doc_command(argc: i32, source: &str, output: &str, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
-site	i32-predicate	src	src/main.with	fn run_fmt_command(argc: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn run_help_command(argc: i32) -> i32:
 site	i32-predicate	src	src/main.with	fn cli_configure_build_memory_limit() -> i32:
 site	i32-predicate	src	src/main.with	fn cli_init_write_new_file(path: &str, contents: &str) -> i32:
