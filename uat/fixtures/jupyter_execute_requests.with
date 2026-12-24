@@ -167,7 +167,7 @@ fn expression_requests():
     let quiet = "\"silent\":true,\"store_history\":true,\"stop_on_error\":false"
     request(shell, "define", "use std.io\nvar hits = 0", "{}", "\"store_history\":true")
     assert(field(expect(shell, "execute_reply", "define").body, "status") == "ok")
-    let cases = ["1", "%time 1", "%who", "%type 42", "%help", "%deps"]
+    let cases = ["1", "%time 1", "%who", "%type 42", "%help", "%deps", "%timeline", "%live"]
     let replies = []
     for (i, code) in cases.enumerate():
         let id = f"case-{i}"
