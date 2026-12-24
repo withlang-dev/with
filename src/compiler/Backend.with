@@ -230,8 +230,11 @@ impl Zcu:
                 else if linkage != wl_private_linkage():
                     let name = wl_get_value_name(global)
                     if session_symbols.contains(name):
-                        wl_set_linkage(global, wl_external_linkage())
-                        wl_clear_initializer(global)
+                        let elsewhere = wl_add_global(module, wl_global_get_value_type(global), name ++ "$elsewhere")
+                        if wl_is_thread_local(global): wl_set_thread_local(elsewhere)
+                        wl_replace_all_uses_with(global, elsewhere)
+                        wl_delete_global(global)
+                        wl_set_value_name(elsewhere, name)
                     else:
                         wl_set_linkage(global, wl_internal_linkage())
                         judged.insert(name, 1)
