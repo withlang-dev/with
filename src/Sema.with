@@ -10609,16 +10609,27 @@ impl Sema:
     fn session_fn_abi(sym: i32, decl: i32) -> str:
         let sig: i32 = sig_lookup.get(sym) ?? -1
         let meta = ast.find_fn_meta(decl as NodeId)
-        if sig < 0: return if meta >= 0 and ast.fn_meta_tp_count(meta) > 0: f"generic|{ast.fn_meta_flags(meta)}|{ast.fn_meta_tp_count(meta)}|{ast.fn_meta_param_count(meta)}" else: ""
+        if sig < 0: return if meta >= 0 and ast.fn_meta_tp_count(meta) > 0: "generic|" ++ session_decl_header(decl) else: ""
         session_sig_shape(sig, decl)
+
+    fn session_decl_header(decl: i32) -> str:
+        let text = source_text_for_decl_node(decl)
+        let body = ast.get_data1(decl as NodeId)
+        let from = ast.get_start(decl as NodeId)
+        let to = if body != 0: ast.get_start(body as NodeId) else: ast.get_end(decl as NodeId)
+        if from < 0 or to <= from or to > text.len32(): return ""
+        text.slice(from, to).trim() ++ ""
 
     fn session_sig_shape(sig: i32, decl: i32) -> str:
         let meta = ast.find_fn_meta(decl as NodeId)
-        let calling = FnFlags.ASYNC as i32 | FnFlags.GEN as i32 | FnFlags.COMPTIME as i32 | FnFlags.VARIADIC as i32 | FnFlags.SUSPENDS as i32 | FN_META_REQUIRED_UNIT
-        var shape = f"{if meta >= 0: ast.fn_meta_flags(meta) & calling else: 0}|{resolve_alias(sig_return_type(sig) as TypeId) as i32}|"
+        let calling = FnFlags.ASYNC as i32 | FnFlags.GEN as i32 | FnFlags.COMPTIME as i32 | FnFlags.VARIADIC as i32 | FnFlags.SUSPENDS as i32
+        let declared = if meta >= 0: ast.fn_meta_flags(meta) else: 0
+        let required = declared / FN_META_REQUIRED_UNIT
+        let exported = if meta >= 0 and ast.fn_meta_tp_count(meta) == 0: ast.fn_meta_tp_start(meta) else: 0
+        var shape = f"{declared % FN_META_REQUIRED_UNIT & calling}|{required}|{exported}|{resolve_alias(sig_return_type(sig) as TypeId) as i32}|"
         for at in 0..sig_get_param_count(sig):
             let flags = if meta >= 0 and at < ast.fn_meta_param_count(meta): ast.fn_param_flags(ast.fn_meta_param_start(meta), at) else: 0
-            shape ++= f"{resolve_alias(sig_param_type(sig, at) as TypeId) as i32}:{flags},"
+            shape ++= f"{resolve_alias(sig_param_type(sig, at) as TypeId) as i32}:{flags}:{sig_param_uses_value_ref_abi(sig, at)},"
         shape
 
     fn session_decl_mentions(di: i32, sym: i32) -> bool:

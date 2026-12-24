@@ -5,6 +5,8 @@
 //! expect-stdout: a caller of a method: refused, then 10
 //! expect-stdout: a caller from an earlier cell: refused, then 42
 //! expect-stdout: a function stored before the body it now reaches: refused, then 62
+//! expect-stdout: a generic given a new result type: accepted, 1 caller left on the earlier one
+//! expect-stdout: a caller of the earlier generic: refused, then 5
 //! expect-stdout: a function that uses a view of its own cell: OwnershipError
 //! expect-stdout: a function that takes the view itself: x
 //! expect-stdout: a binding bound twice: generation 2, from submission 2 line 2, execution 2
