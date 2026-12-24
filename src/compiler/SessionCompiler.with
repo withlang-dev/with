@@ -399,6 +399,7 @@ impl SessionCode:
         var archives = OrcNativePaths { paths: [], packages: [] }
         let named = []
         for library in &checked.session_link_libs:
+            if packaged.contains(library): continue
             if library.ends_with(".a"): orc_native_path(archives, library, false)
             else if session_is_library_path(library): orc_native_path(shared, library, false)
             else:
