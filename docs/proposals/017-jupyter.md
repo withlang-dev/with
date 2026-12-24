@@ -23,8 +23,10 @@ work.
 ## 1. Scope
 
 The engine is the backend that runs With source one cell at a time in one
-persistent native session. It serves the Jupyter kernel, `with repl`,
-`with notebook` and one-liners.
+persistent native session. It runs a notebook document by itself, with no
+user interface, and it serves every interface that drives it: the Jupyter
+kernel and any Jupyter client, `with repl`, one-liners, and With's own
+notebook application.
 
 **In scope**
 
@@ -41,6 +43,12 @@ persistent native session. It serves the Jupyter kernel, `with repl`,
   result of a final expression.
 - The commands `%get`, `%reset`, `%who`, `%help`.
 - `with kernel install` and `with kernel status`.
+- **Running a document with no user interface** (§3.9): a With Notebook
+  archive (`.wnb`), a Jupyter notebook (`.ipynb`) and marked With source
+  (`.with`). The engine opens the document, runs its code cells in order
+  in a fresh session and reports each cell's result.
+- **Being driven by a user interface**: Jupyter and other clients over the
+  kernel wire, and any other front end over the engine API.
 
 **Moved out of this document**
 
@@ -50,6 +58,7 @@ persistent native session. It serves the Jupyter kernel, `with repl`,
 | The DAP debugger (breakpoints, stepping, variables) | [017-debugger.md](017-debugger.md) |
 | `%time`, `%type`, `%deps`, `%remove` | [017-repl.md](017-repl.md) |
 | Record tables | [017-notebook.md](017-notebook.md) |
+| With's own notebook application: the window, editing, saving, the cell and output views | [017-notebook.md](017-notebook.md). Not in scope yet |
 | Resource limit table, metrics, soak, two-kernel manager | [017-kernel-operations.md](017-kernel-operations.md) |
 
 The engine keeps the small hooks those documents need: an immutable ID and
@@ -475,6 +484,39 @@ moves away from.*
 `with notebook` and one-liners are callers. No client contains language
 logic (Law 9).
 
+### 3.9 Documents
+
+The engine runs three kinds of document. Running one needs no user
+interface: `with notebook` is an interface over the engine, and so is
+Jupyter.
+
+| Document | What it is | Where its cells come from |
+|---|---|---|
+| `.with` | With source with `// %%` and `// %% [markdown]` markers | The markers; a file with none is one cell |
+| `.wnb` | A With Notebook: a ZIP archive holding `notebook.toml`, `notebook.with`, `with.toml`, `.with/lock.json`, attachments and saved outputs ([017-notebook.md](017-notebook.md) gives the layout) | `notebook.with`, with one ID per cell from `notebook.toml` |
+| `.ipynb` | A Jupyter notebook (nbformat 4) | Its code cells, in order; Markdown and raw cells are not run |
+
+One engine entry takes a document and returns, for each code cell in
+order, its identity, output, presented value and error. It opens a fresh
+session, resolves the document's project (the archive's own `with.toml`
+and lock for a `.wnb`; the nearest project for the other two), submits
+each cell through `submit` (§3.6), and stops at the first failing cell
+unless told to continue. A command cell (`%get` and the others of §1) is
+run as the kernel runs it. The entry can write the results back in the
+document's own form: `outputs/<id>/` in a `.wnb`, cell outputs in an
+`.ipynb`. A `.with` file is never rewritten.
+
+The terminal command that runs a document, the kernel and the notebook
+application all call that one entry or `submit`. None of them parses a
+document or splits cells on its own.
+
+*As built:* marked `.with` source runs, through a cell splitter and a loop
+that live in the command-line code (`JupyterCli.with`), not in the engine.
+`.wnb` and `.ipynb` are not read by anything. `examples/jupyter` holds the
+same notebook in all three forms; its `.wnb` and `.ipynb` were written by
+a script and have been checked only as a ZIP with the right members and as
+valid JSON.
+
 ## 4. Language semantics
 
 Ruled, with normative words in the specification:
@@ -593,6 +635,13 @@ Each step names what proves it.
    `SessionUnwind.with` was edited without a Windows build.
 10. **Move the whole-program ORC runner onto the session compiler** (§5.2).
    Not built.
+11. **Run documents from the engine** (§3.9). **Not built.** In order: move
+   the `.with` cell splitter and run loop from the command-line code into
+   one engine entry; read a `.wnb` (check `notebook.toml`, materialize its
+   project, run `notebook.with`); read an `.ipynb`; write results back to
+   a `.wnb` and an `.ipynb`. *Proof: a test runs `examples/jupyter` in each
+   of its three forms through the engine entry and gets the same cell
+   results.*
 
 ## 7. Decisions needed
 
