@@ -1,7 +1,6 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
-use compiler.JupyterDebugger.{jupyter_dbg_snapshot_slots, jup_dbg_snap_value_str}
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.g_session_compiler_size
@@ -12,8 +11,8 @@ use compiler.Runtime
 use compiler.ProjectConfig.project_config_load_for_source
 use compiler.LlvmBridge.wl_search_symbol
 use TargetSpec.target_spec_os
-use rt.rt_core
-use rt.platform
+
+
 
 fn jup_d1_make_req(session: &str, msg_id: &str, msg_type: &str, content_json: &str, key: &str) -> List[List[u8]]:
     let h = JupyterHeader {
@@ -35,17 +34,14 @@ fn jup_d1_step(mut k: JupyterKernel, n: i32):
 fn jup_gate_limit_values(l: &JupyterLimits) -> List[i64]:
     [l.compiler_bytes, l.runtime_bytes, l.jit_bytes, l.heap_bytes, l.tasks,
         l.frame_bytes, l.message_bytes, l.frames, l.output_bytes, l.queue_bytes,
-        l.history_entries, l.history_bytes, l.recording_bytes, l.recording_events,
-        l.recording_ms, l.checkpoint_events, l.execution_ms, l.interrupt_grace_ms, l.shutdown_ms]
+        l.history_entries, l.history_bytes, l.execution_ms, l.interrupt_grace_ms, l.shutdown_ms]
 
 fn jup_gate_limit_matrix() -> bool:
     let names = ["compiler-bytes", "runtime-bytes", "jit-bytes", "heap-bytes", "tasks",
         "frame-bytes", "message-bytes", "frames", "output-bytes", "queue-bytes",
-        "history-entries", "history-bytes", "recording-bytes", "recording-events",
-        "recording-ms", "checkpoint-events", "execution-ms", "interrupt-grace-ms", "shutdown-ms"]
+        "history-entries", "history-bytes", "execution-ms", "interrupt-grace-ms", "shutdown-ms"]
     let defaults: List[i64] = [2147483648, 2147483648, 536870912, 1073741824, 1024,
-        67108864, 134217728, 256, 8388608, 16777216, 1000, 67108864, 268435456,
-        100000, 1800000, 1024, 0, 2000, 5000]
+        67108864, 134217728, 256, 8388608, 16777216, 1000, 67108864, 0, 2000, 5000]
     let actual = jup_gate_limit_values(jupyter_default_limits())
     let together = List[str].new()
     for (i, name) in names.enumerate():
@@ -340,14 +336,7 @@ fn jup_gate_frame_text(self_exe: &str):
     assert(jupyter_inspect(eng, "short", 2, 0).1.contains("\"δ猫&<>\""))
     assert(jupyter_inspect(eng, "yes", 2, 0).1.contains("bool = false"))
     assert(jupyter_inspect(eng, "value", 2, 0).1.contains("u8 = 200"))
-    let snaps = jupyter_dbg_snapshot_slots(eng)
-    var seen = false
-    for snap in &snaps:
-        if snap.name != "label": continue
-        let shown = jup_dbg_snap_value_str(snap)
-        assert(shown.len() <= 4096 and shown.contains("(truncated)") and snap.str_val == text)
-        seen = true
-    assert(seen and eng.revision == revision and eng.next_submission_id == serial)
+    assert(eng.revision == revision and eng.next_submission_id == serial)
     print("PASS DSP-003: bounded Unicode and HTML, scalar widths and complete saved text")
     let (read, again) = session_engine_submit(eng, "print(label)\nprint(short)", true)
     eng = read
@@ -503,19 +492,18 @@ fn jupyter_gate_d1_cli_main() -> bool:
         assert(jupyter_is_complete(partial).0 == "incomplete", partial)
     for broken in ["let =", "print(]", "let a = )", "fn f():\nprint(2)"]:
         assert(jupyter_is_complete(broken).0 == "invalid", broken)
-    let (le1, le1_txt) = jupyter_classify_last_expr("var x = 1\nx + 2\n// trailing comment\n")
-    let (le2, _) = jupyter_classify_last_expr("var x = 1\nx = 2\n")
-    let (le3, _) = jupyter_classify_last_expr("display(x)\n")
-    let (le4, _) = jupyter_classify_last_expr("x + 2\nfn unused() -> i64:\n    99")
-    let (le5, txt5) = jupyter_classify_last_expr("looping + 1 // comment")
-    let (le6, _) = jupyter_classify_last_expr("\"a = b\"")
-    let (le7, _) = jupyter_classify_last_expr("value\ntype Late { a: i64 }")
-    if not le1 or le1_txt != "x + 2" or le2 or le3 or le4 or not le5 or txt5 != "looping + 1" or not le6 or le7:
-        with_eprint("FAIL GATE-D-6: last-expression classification mismatch")
-        return false
+    var (shows, unopened) = session_engine_create(runtime_getenv("WITH_TEST_COMPILER"), "", 1)
+    assert(unopened.len() == 0, unopened)
+    for (cell, wanted) in [("var x = 1\nx + 2\n// trailing comment\n", "3"), ("x = 2\n", ""), ("x + 2\nfn unused() -> i64:\n    99", ""), ("x + 1 // comment", "3"), ("\"a = b\"", "a = b"), ("x\ntype Late { a: i64 }", "")]:
+        let (next, shown) = session_engine_submit(shows, cell, true)
+        shows = next
+        if not shown.ok or shown.exec_result != wanted:
+            with_eprint(f"FAIL GATE-D-6: {cell} showed '{shown.exec_result}', not '{wanted}': {shown.error_message}")
+            return false
+    assert(session_engine_dispose(shows).len() == 0)
     print("PASS GATE-D-6: RUN-010 limits, SEM-002 command grammar, and DSP-002 last-expression classification verified")
 
-    let self_exe = with_self_exe()
+    let self_exe = runtime_getenv("WITH_TEST_COMPILER")
     let base_dir = runtime_temp_dir() ++ f"/with_gate_d1_{runtime_getpid()}"
     let outer_dir = base_dir ++ "/outer"
     let inner_dir = outer_dir ++ "/inner"
@@ -611,7 +599,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let serial = k.engine.next_submission_id
     let help_text = jupyter_help_text()
     let (offered, _, _) = jupyter_complete(k.engine, "%", 1)
-    assert(offered.len() == 13)
+    assert(offered.len() == 8)
     for name in &offered: assert(help_text.contains("  " ++ name ++ " "), name)
     assert(jupyter_type_of_expr(k.engine, "\"x;y\"").1 == "str")
     assert(jupyter_type_of_expr(k.engine, "(inc() +\n 1) // not executed").1 == "i64")
@@ -970,3 +958,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     jup_gate_frame_text(self_exe)
     print("PASS GATE-D-2 & GATE-D-7: Present/table escaping, renderer panic unwind, %type/%time, nearest manifest, and no-project diagnostics verified")
     true
+
+fn main:
+    jup_set_compiler_version("test")
+    assert(jupyter_gate_d1_cli_main(), "the D1 gate failed")

@@ -329,6 +329,206 @@ impl Sema:
                     global_visible_module_paths.insert(frontend_owned_text(named.path), 1)
         record_engine_corpora()
 
+impl Sema:
+    mut fn session_note_imports(resolved: &ResolveResult):
+        let ids = []
+        let known = module_paths.len32()
+        for mod in &resolved.modules:
+            let held = if mod.module_id == 0: 0 else: module_index_by_path.get(mod.path) ?? -1
+            if held >= 0:
+                ids.push(held)
+                continue
+            ids.push(module_paths.len32())
+            module_index_by_path.insert(frontend_owned_text(mod.path), module_paths.len32())
+            module_paths.push(frontend_owned_text(mod.path))
+            module_import_starts.push(0)
+            module_import_counts.push(0)
+        let root_start = module_import_starts[0]
+        let root_count = module_import_counts[0]
+        var latest = 0
+        for ii in 0..root_count:
+            if module_import_offsets[root_start + ii] > latest: latest = module_import_offsets[root_start + ii]
+        for mod in &resolved.modules:
+            let id = ids[mod.module_id]
+            if mod.module_id != 0 and id < known: continue
+            let start = module_import_targets.len32()
+            var count = 0
+            if mod.module_id == 0:
+                for ii in 0..root_count:
+                    module_import_targets.push(module_import_targets[root_start + ii])
+                    module_import_paths.push(frontend_owned_text(module_import_paths[root_start + ii]))
+                    module_import_selected.push(frontend_owned_text(module_import_selected[root_start + ii]))
+                    module_import_offsets.push(module_import_offsets[root_start + ii])
+                count = root_count
+            for ii in 0..mod.import_count:
+                let imp = resolved.imports[mod.import_start + ii]
+                let target = if imp.target_module >= 0: ids[imp.target_module] else: -1
+                let offset = if mod.module_id == 0: latest + 1 + imp.span_start else: imp.span_start
+                if imp.namespace.len() > 0 and (target >= 0 or imp.module_text.len() == 0):
+                    ns_modules.push(id)
+                    ns_names.push(frontend_owned_text(imp.namespace))
+                    ns_fulls.push(frontend_owned_text(imp.module_text))
+                    ns_targets.push(target)
+                    ns_offsets.push(offset)
+                if target >= 0:
+                    module_import_targets.push(target)
+                    module_import_paths.push(frontend_owned_text(imp.path_text))
+                    module_import_selected.push(frontend_owned_text(imp.selected))
+                    module_import_offsets.push(offset)
+                    count += 1
+            module_import_starts[id] = start
+            module_import_counts[id] = count
+        module_visibility_cache = Memo.new()
+        record_engine_corpora()
+
+    fn session_names(opened_decls: i32, first: i32) -> List[i32]:
+        let names = []
+        for di in opened_decls..first:
+            let decl = ast.get_decl(di)
+            let kind = ast.kind(decl)
+            if kind == NodeKind.NK_FN_DECL or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_TRAIT_DECL: names.push(ast.get_data0(decl))
+        for sym in &ast.state.script_binding_syms: names.push(sym)
+        names
+
+    mut fn session_take_tree() -> AstPool: move self.ast
+
+    mut fn session_take_decl_sources() -> (List[str], List[FileId], List[i32]): (move self.decl_source_paths, move self.decl_source_file_ids, move self.decl_is_c_import)
+
+    mut fn session_take_interface_rest() -> (List[str], List[str]): (move self.session_interface_rest_paths, move self.session_interface_rest_texts)
+
+    mut fn session_take_c_import_keys() -> List[str]: move self.session_c_import_keys
+
+impl Zcu:
+    mut fn take_interface_rest() -> (List[str], List[str]): (move self.interface_rest_paths, move self.interface_rest_texts)
+
+    fn displace_session_imports(tree: &AstPool, root_path: &str, first: i32):
+        let taken: HashMap[i32, str, Minted] = [:]
+        for di in 0..tree.decl_count():
+            let decl = tree.get_decl(di) as i32
+            let kind = tree.kind(decl as NodeId)
+            if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_EXTERN_FN: continue
+            if frontend_fn_decl_is_method(tree, pool, decl): continue
+            let name = tree.get_data0(decl as NodeId)
+            let path = decl_source_path_frontend(di)
+            let holder = taken.get(name) ?? ""
+            if holder.len() == 0:
+                taken.insert(name, frontend_owned_text(path))
+                continue
+            if di < first or holder == path or path == root_path: continue
+            if frontend_fn_decl_is_c_export(tree, pool, decl) or codegen_is_runtime_abi_symbol(pool.resolve(name as Symbol)): continue
+            frontend_displace_fn_decl(tree, pool, decl, path)
+        let held: HashMap[i32, str, Minted] = [:]
+        for di in 0..tree.decl_count():
+            let decl = tree.get_decl(di) as i32
+            let kind = tree.kind(decl as NodeId)
+            if kind != NodeKind.NK_LET_DECL and kind != NodeKind.NK_EXTERN_VAR: continue
+            if kind == NodeKind.NK_LET_DECL and tree.let_decl_is_interface_provided(decl as NodeId): continue
+            let unit = if di < decl_is_c_import.len(): decl_is_c_import[di] else: 0
+            if kind == NodeKind.NK_EXTERN_VAR and unit == 0: continue
+            let path = decl_source_path_frontend(di)
+            let owner = if unit != 0: path ++ f"/c_import{unit}" else: path
+            let name = tree.get_data0(decl as NodeId)
+            let holder = held.get(name) ?? ""
+            if holder.len() == 0:
+                held.insert(name, frontend_owned_text(owner))
+                continue
+            if di < first or holder == owner or kind == NodeKind.NK_EXTERN_VAR or (unit == 0 and path == root_path): continue
+            frontend_displace_fn_decl(tree, pool, decl, owner)
+
+    mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, opened_decls: i32, first: i32, frame_node: i32) -> Sema:
+        var sema = checked
+        let artifacts = resolve_appended_decls(root_path, text, file, sema.ast, pool, first, sema.session_names(opened_decls, first), next_file_id, import_root_dir, prelude_mode == PRELUDE_FULL() and not project_config.no_std)
+        let root = artifacts.result.modules[0]
+        var missing = false
+        for ii in 0..root.import_count:
+            let imp = artifacts.result.imports[root.import_start + ii]
+            if imp.kind != ImportKind.IK_USE or imp.target_module >= 0: continue
+            sema.diags.emit(Diagnostic.err(import_not_found_message(imp.path_text), Span { file, start: imp.span_start, end: imp.span_end }))
+            missing = true
+        var loads = root.import_count > 0
+        for mod in &artifacts.result.modules:
+            if mod.module_id != 0 and not has_imported_path(mod.path) and not sema.session_imported_paths.contains(mod.path): loads = true
+        if missing or not loads: return sema
+        for library in &artifacts.result.link_libs:
+            let named = pool.resolve(library as Symbol)
+            if named.len() > 0 and not sema.session_link_libs.contains(named): sema.session_link_libs.push(named ++ "")
+        sema.session_note_imports(artifacts.result)
+        for mod in &artifacts.result.modules:
+            if mod.module_id != 0 and mod.file_id as i32 >= next_file_id: next_file_id = mod.file_id as i32 + 1
+
+        let held_diagnostics = move self.diagnostics
+        diagnostics = DiagnosticList.init()
+        let open_imported = imported_paths.len()
+        let open_identities = imported_std_identities.len()
+        let open_conflicts = import_conflicts.len()
+        for path in &sema.session_imported_paths: add_imported_path(path)
+        let open_decl_paths = move self.decl_source_paths
+        let open_decl_files = move self.decl_source_file_ids
+        let open_decl_c_import = move self.decl_is_c_import
+        let (cell_decl_paths, cell_decl_files, cell_decl_c_import) = sema.session_take_decl_sources()
+        decl_source_paths = cell_decl_paths
+        decl_source_file_ids = cell_decl_files
+        decl_is_c_import = cell_decl_c_import
+        let open_texts = source_texts.len()
+
+        var tree = sema.session_take_tree()
+        check_internal_imports_frontend(tree)
+        interface_read_whole = true
+        for mod in &artifacts.result.modules:
+            if mod.module_id == 0 or has_imported_path(mod.path): continue
+            add_imported_path(mod.path)
+            sema.session_imported_paths.push(frontend_owned_text(mod.path))
+            tree = parse_imported_file_frontend(mod.path, tree)
+        interface_read_whole = false
+        tree = strip_use_decls_frontend(tree)
+        if sema.session_interface_rest_paths.len() > 0:
+            let (rest_paths, rest_texts) = sema.session_take_interface_rest()
+            tree = merge_interface_sections_on_demand_from(tree, rest_paths, rest_texts, 0, frame_node)
+            let (unread_paths, unread_texts) = take_interface_rest()
+            sema.session_interface_rest_paths = unread_paths
+            sema.session_interface_rest_texts = unread_texts
+        let held_keys = move self.c_import_cache_keys
+        let held_values = move self.c_import_cache_values
+        c_import_cache_keys = sema.session_take_c_import_keys()
+        c_import_cache_values = []
+        for _ in &c_import_cache_keys: c_import_cache_values.push("held")
+        let translated = []
+        for (at, name) in sema.source_text_names.enumerate():
+            if name.starts_with("<c_import "): translated.push(sema.source_texts[at] ++ "")
+        tree = expand_c_imports_frontend(tree, first, translated)
+        tree = inject_toolchain_facades_frontend(tree, first)
+        tree = apply_convention_profiles_frontend(tree, first)
+        tree = render_c_facades_frontend(tree, first)
+        sema.session_c_import_keys = move self.c_import_cache_keys
+        c_import_cache_keys = held_keys
+        c_import_cache_values = held_values
+        displace_session_imports(tree, root_path, first)
+
+        sema.decl_source_paths = move self.decl_source_paths
+        sema.decl_source_file_ids = move self.decl_source_file_ids
+        sema.decl_is_c_import = move self.decl_is_c_import
+        decl_source_paths = open_decl_paths
+        decl_source_file_ids = open_decl_files
+        decl_is_c_import = open_decl_c_import
+        for ti in open_texts..source_texts.len():
+            sema.source_text_file_ids.push(source_text_file_ids[ti])
+            sema.source_text_names.push(frontend_owned_text(source_text_names[ti]))
+            sema.source_texts.push(frontend_owned_text(source_texts[ti]))
+        while source_texts.len() > open_texts:
+            source_text_file_ids.pop()
+            source_text_names.pop()
+            source_texts.pop()
+        while imported_paths.len() > open_imported: imported_paths.pop()
+        while imported_std_identities.len() > open_identities:
+            imported_std_identities.pop()
+            imported_std_files.pop()
+        while import_conflicts.len() > open_conflicts: sema.diags.emit(Diagnostic.err(import_conflicts.pop().unwrap(), Span { file, start: 0, end: 0 }))
+        for diagnostic in &diagnostics.items: sema.diags.emit(diagnostic)
+        diagnostics = held_diagnostics
+        sema.ast = tree
+        sema.extend_interface_demand()
+        sema
+
 type FrontendPreparedPool {
     pool: AstPool,
     root_local_decl_count: i32,
@@ -463,24 +663,25 @@ impl Zcu:
                 line_done[li] = 1
                 chunk_has = true
         displace_colliding_interface_fns(out, base)
-        let rem_paths = frontend_new_list_str()
-        let rem_texts = frontend_new_list_str()
-        var rem_sec: isize = 0
-        var li_cur: isize = 0
-        while rem_sec < paths.len():
-            let sb = StringBuilder.new()
-            while li_cur < line_section.len() and line_section[li_cur] == rem_sec as i32:
-                if line_done[li_cur] == 0:
-                    sb.push_str(line_texts[li_cur])
-                li_cur = li_cur + 1
-            let rem = sb.to_str()
-            if rem.len() > 0:
-                rem_paths.push(frontend_owned_text(paths[rem_sec]))
-                rem_texts.push(rem)
-            rem_sec = rem_sec + 1
-        pending_iface_paths = rem_paths
-        pending_iface_texts = rem_texts
+        let (rest_paths, rest_texts) = interface_rest(paths, line_section, line_texts, line_done)
+        pending_iface_paths = rest_paths
+        pending_iface_texts = rest_texts
         out
+
+    fn interface_rest(paths: &List[str], line_section: &List[i32], line_texts: &List[str], line_done: &List[i32]) -> (List[str], List[str]):
+        let rest_paths = frontend_new_list_str()
+        let rest_texts = frontend_new_list_str()
+        var line: isize = 0
+        for (section, path) in paths.enumerate():
+            let unread = StringBuilder.new()
+            while line < line_section.len() and line_section[line] == section as i32:
+                if line_done[line] == 0: unread.push_str(line_texts[line])
+                line += 1
+            let text = unread.to_str()
+            if text.len() > 0:
+                rest_paths.push(frontend_owned_text(path))
+                rest_texts.push(text)
+        (rest_paths, rest_texts)
 
     mut fn prepare_canonical_prelude_prefix(pool: AstPool, prelude_module: &str, capture_sema: bool) -> AstPool:
         if diagnostics.has_errors() or tracked_input_paths.len() > 0 or not prelude_snapshot_paths_all_embedded(imported_paths, decl_source_paths, source_text_names, pending_iface_paths):
@@ -1186,6 +1387,9 @@ impl Zcu:
         if mention_from == 0:
             iface_mentioned.insert(self.pool.intern("with_main_error_exit") as i32, 1)
         if mention_from > 0 and iface_mentioned.len() == 0:
+            if interface_rest_kept:
+                interface_rest_paths = sema_clone_str_list(paths)
+                interface_rest_texts = sema_clone_str_list(texts)
             return out
         let line_section = []
         let line_texts = frontend_new_list_str()
@@ -1254,6 +1458,10 @@ impl Zcu:
                 line_done[li] = 1
                 chunk_lines = chunk_lines + line_counts[li]
         displace_colliding_interface_fns(out, base)
+        if interface_rest_kept:
+            let (rest_paths, rest_texts) = interface_rest(paths, line_section, line_texts, line_done)
+            interface_rest_paths = rest_paths
+            interface_rest_texts = rest_texts
         let total = out.decl_count()
         if root_tail > 0 and total > base and base >= root_tail:
             let order = []
@@ -2253,7 +2461,7 @@ impl Zcu:
 
         let canonical = bundle_canonical_module_path(path)
         let read_whole = if bundle_corpus_is_tree(bundle_corpus): interface_eager and bundle_corpus_contains(bundle_corpus, canonical) else if bundle_corpus.len() > 0: bundle_corpus_contains(bundle_corpus, canonical) or bundle_corpus_contains("rt", canonical) else: interface_eager
-        let on_demand = src.interface and not read_whole
+        let on_demand = src.interface and not read_whole and not interface_read_whole
         if on_demand:
             let section_file_id = FileId(next_file_id)
             next_file_id = next_file_id + 1

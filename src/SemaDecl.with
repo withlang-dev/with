@@ -431,6 +431,7 @@ impl Sema:
 
     fn decl_is_lazy_skipped(di: i32) -> bool:
         if unused_json_decls.len() != 0 and unused_json_decls.contains(di): return true
+        if superseded_decls.len() != 0 and superseded_decls.contains(di): return true
         di >= 0 and di < decl_is_iface.len() and decl_is_iface[di] != 0 and decl_iface_demanded[di] == 0
 
     fn decl_is_interface(di: i32) -> bool:
@@ -520,6 +521,11 @@ impl Sema:
                         let nk = ast.kind(n as NodeId)
                         if nk == NodeKind.NK_TYPE_NAMED or nk == NodeKind.NK_TYPE_GENERIC or nk == NodeKind.NK_IDENT:
                             interface_type_mentions.insert(ast.get_data0(n as NodeId), 1)
+
+    mut fn extend_interface_demand():
+        for di in decl_is_iface.len()..ast.decl_count():
+            decl_is_iface.push((di < decl_source_paths.len() and bundle_interface_text(decl_source_paths[di]).len() > 0) as i32)
+            decl_iface_demanded.push(1)
 
     fn interface_decl_is_named(decl: NodeId) -> bool:
         let kind = ast.kind(decl)
@@ -660,8 +666,8 @@ impl Sema:
 
         publish_trait_contract_returns_range(start_di, end_di)
 
-    mut fn collect_declarations_finalize():
-        collect_c_facades()
+    mut fn collect_declarations_finalize(first: i32 = 0):
+        collect_c_facades(first)
         check_trait_default_method_bodies()
 
     mut fn collect_declarations():
@@ -925,6 +931,12 @@ impl Sema:
         let align_base = extra_start + 1 + field_count * 3
         for fi in 0..field_count:
             if field_slot_is_pub(ast.get_extra(align_base + fi)): pub_field_keys.insert(sema_field_key(node, field_names[fi]))
+
+    mut fn extend_decl_index():
+        for di in decl_index_by_node_count..ast.decl_count():
+            let node = ast.get_decl(di) as i32
+            if not decl_index_by_node.contains(node): decl_index_by_node.insert(node, di)
+        decl_index_by_node_count = ast.decl_count() as i32
 
     fn find_decl_index(node: i32) -> i32:
         if decl_index_by_node.contains(node):
@@ -1918,10 +1930,13 @@ impl Sema:
     mut fn record_fn_behavior_metadata(fn_name: i32, node: i32, flags: i32):
         if (flags / FnFlags.MUST_USE) % 2 == 1:
             must_use_fns.insert(fn_name, 1)
+        else if session_frame_node > 0: must_use_fns.remove(fn_name)
         if (flags / FnFlags.SUSPENDS) % 2 == 1:
             suspending_fns.insert(fn_name, 1)
+        else if session_frame_node > 0: suspending_fns.remove(fn_name)
         if (flags / FnFlags.ASYNC) % 2 == 1:
             task_fns.insert(fn_name, 1)
+        else if session_frame_node > 0: task_fns.remove(fn_name)
         if ast.state.fn_stack_sizes.contains(node):
             fn_stack_sizes.insert(fn_name, ast.state.fn_stack_sizes.get(node).unwrap())
 
@@ -2013,6 +2028,8 @@ impl Sema:
         if decl_is_pub != 0:
             check_pub_signature_names_public_types(node, fn_name, method_owner_sym, meta)
         record_fn_behavior_metadata(fn_name, node, flags)
+        if session_frame_node > 0 and node >= session_frame_node:
+            if tp_count == 0: session_retire_generic(fn_name, 0) else: session_retire_plain(fn_name)
 
         if param_count > 0:
             let p0_name = ast.fn_param_name(param_start, 0)
@@ -2916,7 +2933,7 @@ impl Sema:
         if ast.is_const_decl_node(node as NodeId):
             const_global_syms.insert(name, 1)
             if flags / 16 == 0:
-                if untyped_const_decls.contains(name): untyped_const_alt_decls.push(node)
+                if untyped_const_decls.contains(name) and not (session_frame_node > 0 and node >= session_frame_node and untyped_const_decls.get(name).unwrap() < session_frame_node): untyped_const_alt_decls.push(node)
                 else: untyped_const_decls.insert(name, node)
         typed_binding_types.insert(node, bind_ty as i32)
         typed_binding_names.insert(node, name)
@@ -2924,7 +2941,14 @@ impl Sema:
 
     mut fn collect_trait_decl(node: i32, is_local: bool):
         let name = ast.get_data0(node as NodeId)
-        if not trait_decl_node_cache.contains(name):
+        let declared_before = trait_decl_node_cache.get(name) ?? 0
+        let replaces_cell_trait = session_frame_node > 0 and node >= session_frame_node and declared_before > 0 and declared_before < session_frame_node and ast.file(declared_before as NodeId) as i32 >= SESSION_CELL_FILES
+        if replaces_cell_trait:
+            superseded_decls.insert(find_decl_index(declared_before), 1)
+            for di in 0..ast.decl_count():
+                let earlier = ast.get_decl(di) as i32
+                if ast.kind(earlier as NodeId) == NodeKind.NK_IMPL_DECL and ast.get_data2(earlier as NodeId) == name and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES: superseded_decls.insert(di, 1)
+        if declared_before == 0 or replaces_cell_trait:
             trait_decl_node_cache.insert(name, node)
         if is_local:
             set_pretty_symbol(name, extract_decl_name_after(node, "trait"))
@@ -3433,13 +3457,16 @@ impl Sema:
             type_identity_symbol_for_tid(key_name, resolved_target)
         else: impl_owner_key_symbol(node)
         let identity_key = sema_pair_key(impl_key, trait_key)
-        if impl_identity_traits.contains(identity_key):
+        let earlier_impl = impl_identity_traits.get(identity_key) ?? 0
+        let replaces_cell_impl = session_frame_node > 0 and node >= session_frame_node and earlier_impl > 1 and earlier_impl < session_frame_node and ast.file(earlier_impl as NodeId) as i32 >= SESSION_CELL_FILES
+        if earlier_impl != 0 and not replaces_cell_impl:
             rejected_impl_nodes.insert(node, 1)
             emit_error_code("duplicate implementation of trait for type", node, "E1102")
             return
-        impl_identity_traits.insert(identity_key, 1)
+        impl_identity_traits.insert(identity_key, node)
+        if replaces_cell_impl: superseded_decls.insert(find_decl_index(earlier_impl), 1)
 
-        var name_record_has_trait = false
+        var name_record_has_trait = replaces_cell_impl
         if impl_key != type_name or trait_key != trait_sym:
             let this_tier = sema_tier_path_is_std_implementation(current_module_path)
             if impl_lookup.contains(type_name):

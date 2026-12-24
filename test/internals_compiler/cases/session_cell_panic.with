@@ -1,0 +1,38 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+let CELL_1 = "type Guard \{ name: str }\nimpl Drop for Guard:\n    move fn drop(): print(\"drop \" ++ name)\nfn consume(g: Guard): return\nlet a = Guard \{ name: \"a\" }\nlet keep = Guard \{ name: \"keep\" }\nprint(\"made\")\n"
+let CELL_2 = "let b = Guard \{ name: \"b\" }\nlet local = [1, 2]\nconsume(a)\nprint(\"before\")\nlet missing = local[9]\nlet c = Guard \{ name: \"c\" }\nprint(\"after\")\n"
+let CELL_3 = "print(\"still here: \" ++ keep.name)\n"
+let CELL_4 = "print(\"b is \" ++ b.name)\n"
+let CELL_6 = "print(\"c is \" ++ c.name)\n"
+let CELL_7 = "print(f\"missing is \{missing}\")\n"
+let CELL_8 = "let c = Guard \{ name: \"c2\" }\nlet missing = 7\nprint(f\"now \{c.name} \{missing}\")\n"
+let CELL_9 = "fn wrap(g: Guard) -> Guard:\n    let short = [1]\n    let n = short[g.name.len()]\n    Guard \{ name: g.name ++ \"!\" }\nlet b = wrap(b)\n"
+let CELL_10 = "print(\"b after: \" ++ b.name)\n"
+let CELL_11 = "let b = Guard \{ name: \"b2\" }\nprint(\"b again: \" ++ b.name)\n"
+let CELL_12 = "let short = [1]\nlet keep = short[5]\n"
+let CELL_13 = "print(\"keep is still \" ++ keep.name)\n"
+let CELL_14 = "if keep.name.len() > 0: return\nlet late = 5\n"
+let CELL_15 = "print(f\"late is \{late}\")\n"
+let CELL_16 = "fn bad():\n    panic(\"in helper\")\nbad()\n"
+let CELL_17 = "panic(\"at the top\")\n"
+let CELL_5 = "print(\"a is \" ++ a.name)\n"
+
+fn cell(mut session: Session, number: i32, text: &str):
+    let ran = session.submit(text)
+    if ran.phase == "check": print(f"cell {number} rejected: {ran.message}")
+    else if ran.caught != 0: print(f"cell {number} unwound: {ran.caught}")
+    else: assert(ran.ok, ran.message)
+
+pub fn run_session_cell_panic():
+    let dir = runtime_temp_dir() ++ f"/with-session-cell-panic-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    for (index, text) in [CELL_1, CELL_2, CELL_3, CELL_4, CELL_5, CELL_6, CELL_7, CELL_8, CELL_9, CELL_10, CELL_11, CELL_12, CELL_13, CELL_14, CELL_15, CELL_16, CELL_17].enumerate(): cell(session, index as i32 + 1, text)
+    print("close")
+    let closed = session.close()
+    assert(closed.ok, closed.message)
+    assert(runtime_remove_tree(dir) == 0)

@@ -105,7 +105,7 @@ fn nb_mime_key(key: &str) -> bool:
             first = true
         else:
             var allowed = false
-            for punctuation in "!#+        else if b != 33 and b != 35 and b != 36 and b != 38 and b != 94 and b != 95 and b != 46 and b != 43 and b != 45: return false^_.+-".bytes():
+            for punctuation in "!#$&^_.+-".bytes():
                 if b == punctuation: allowed = true
             if not allowed: return false
     slash and not first

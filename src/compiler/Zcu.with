@@ -145,6 +145,10 @@ type Zcu {
     link_bundle_prefixes: List[str],
     bundle_corpus: str,
     interface_eager: bool,
+    interface_rest_kept: bool,
+    interface_rest_paths: List[str],
+    interface_rest_texts: List[str],
+    interface_read_whole: bool,
     refused_runtime_sources: List[str],
     iface_mentioned: HashMap[i32, i32, Minted],
     pending_iface_paths: List[str],
@@ -154,6 +158,18 @@ type Zcu {
     last_bundle_carried_paths: List[str],
     session_guarded_functions: List[str],
     session_imported_data: List[str],
+    session_cell: i32,
+    session_first_decl: i32,
+    session_bodies: HashMap[str, i32],
+    session_symbols: HashMap[str, i32],
+    session_new_bodies: List[str],
+    session_new_body_indices: List[i32],
+    session_next_body: i32,
+    session_planned_bodies: i32,
+    session_entry_symbol: str,
+    session_object: i64,
+    session_new_symbols: List[str],
+    session_cell_stubs: List[(i32, str)],
     project_config: ProjectConfig,
     trace_c_import_cache: bool,
     analysis_partial_semantics: i32,
@@ -230,6 +246,10 @@ fn Zcu.init -> Zcu:
         link_bundle_prefixes: zcu_new_list_str(),
         bundle_corpus: "",
         interface_eager: false,
+        interface_rest_kept: false,
+        interface_rest_paths: zcu_new_list_str(),
+        interface_rest_texts: zcu_new_list_str(),
+        interface_read_whole: false,
         refused_runtime_sources: zcu_new_list_str(),
         iface_mentioned: [:],
         pending_iface_paths: zcu_new_list_str(),
@@ -239,6 +259,18 @@ fn Zcu.init -> Zcu:
         last_bundle_carried_paths: zcu_new_list_str(),
         session_guarded_functions: [],
         session_imported_data: [],
+        session_cell: -1,
+        session_first_decl: 0,
+        session_bodies: [:],
+        session_symbols: [:],
+        session_new_bodies: [],
+        session_new_body_indices: [],
+        session_next_body: 0,
+        session_planned_bodies: 0,
+        session_entry_symbol: "",
+        session_object: 0,
+        session_new_symbols: [],
+        session_cell_stubs: [],
         project_config: project_config_default(),
         trace_c_import_cache: false,
         analysis_partial_semantics: 0,
@@ -256,6 +288,23 @@ fn Zcu.init -> Zcu:
         cli_diag_source_names: zcu_new_list_str(),
         cli_diag_source_texts: zcu_new_list_str(),
     }
+
+fn package_ids_by_file(paths: &List[str], files: &List[FileId]) -> HashMap[i32, i32, Minted]:
+    let out: HashMap[i32, i32, Minted] = [:]
+    let ids: HashMap[str, i32] = HashMap.new()
+    let by_path: HashMap[str, i32] = HashMap.new()
+    var next_id = 0
+    for (di, path) in paths.enumerate():
+        let file_id = files[di] as i32
+        if out.contains(file_id): continue
+        if not by_path.contains(path):
+            let key = zcu_package_key(path)
+            if not ids.contains(key):
+                next_id += 1
+                ids.insert(key, next_id)
+            by_path.insert(path ++ "", ids.get(key).unwrap())
+        out.insert(file_id, by_path.get(path).unwrap())
+    out
 
 impl Zcu:
     mut fn add_link_bundle_prefixes(prefixes: &List[str]):
@@ -320,19 +369,7 @@ impl Zcu:
             if not out.contains(path): out.insert(path, zcu_package_key(path))
         out
 
-    fn file_package_ids() -> HashMap[i32, i32, Minted]:
-        let out: HashMap[i32, i32, Minted] = [:]
-        let ids: HashMap[str, i32] = HashMap.new()
-        var next_id = 0
-        for (di, path) in decl_source_paths.enumerate():
-            let file_id = decl_source_file_ids[di] as i32
-            if out.contains(file_id): continue
-            let key = zcu_package_key(path)
-            if not ids.contains(key):
-                next_id += 1
-                ids.insert(key, next_id)
-            out.insert(file_id, ids.get(key).unwrap())
-        out
+    fn file_package_ids() -> HashMap[i32, i32, Minted]: package_ids_by_file(decl_source_paths, decl_source_file_ids)
 
     mut fn append_decl_source_paths(count: i32, path: &str, file_id: FileId):
         for _ in 0..count:

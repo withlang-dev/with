@@ -1,0 +1,21 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn files_for(mut session: Session, text: &str) -> i32:
+    let before = session.compiler.cells
+    let ran = session.submit(text)
+    assert(ran.ok, ran.message)
+    session.compiler.cells - before
+
+pub fn run_session_rich_result_checks():
+    let dir = runtime_temp_dir() ++ f"/with-session-rich-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    assert(session.submit("type Row { name: str, score: i64 }\nlet rows = [Row { name: \"a\", score: 1 }, Row { name: \"b\", score: 2 }]\n").ok)
+    print(f"a plain result: {files_for(session, "rows.len()\n")} source file checked")
+    print(f"the first table in a session: {files_for(session, "rows\n")} source files checked")
+    print(f"a later table: {files_for(session, "rows\n")} source file checked")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)

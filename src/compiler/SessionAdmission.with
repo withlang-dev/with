@@ -1,4 +1,5 @@
 use rt.rt_core
+use compiler.AbiStamp.abi_identity_refuses_bundle
 use std.crypto.sha256
 
 let SESSION_TIER_A: i32 = 1
@@ -339,9 +340,9 @@ fn session_check_entry_bindings(m: &SessionProofManifest, manifest_text: &str, o
 
 fn session_check_fresh_cell(m: &SessionProofManifest, target: &str, abi: &str, object: &str, dispatch: &List[str], root: &str, manifest_text: &str, object_sha: &str, interface_sha: &str = "", fingerprint: &str = "") -> str:
     if not m.valid: return m.error ++ ""
-    if m.target != target or m.abi_sha != abi or m.object_name != object:
+    if m.target != target or abi_identity_refuses_bundle(abi, m.abi_sha) or m.object_name != object:
         return "cell manifest target, ABI or object identity mismatch"
-    if m.interface_sha != interface_sha or m.fingerprint != fingerprint or not session_verify_proof_sha(m, target, abi, object, interface_sha, fingerprint):
+    if m.interface_sha != interface_sha or m.fingerprint != fingerprint or not session_verify_proof_sha(m, target, m.abi_sha, object, interface_sha, fingerprint):
         return "cell session-proof-sha mismatch"
     let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
     let binding_error = session_check_entry_bindings(m, manifest_text, object_sha)
@@ -813,3 +814,8 @@ fn session_engine_contract(name: &str, fingerprint: &str, symbol: &str) -> bool:
             ].contains(entry)
         return false
     false
+
+
+
+
+

@@ -1,0 +1,138 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use compiler.SessionUnwind.{g_orc_cell_poll_ticks, g_orc_cell_interrupt_at, g_session_task_limit}
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn shows(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.exec_result == wanted, f"{cell} showed {result.exec_result}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and (result.error_kind == SESS_ERR_COMPILE or result.error_kind == SESS_ERR_OWNERSHIP), f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+    result
+
+fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_PANIC and result.caught_unwind, f"{cell} did not stop on a panic: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{cell} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+
+fn interrupted(mut eng: SessionEngine, mode: i64, at: i32):
+    g_orc_cell_poll_ticks = 0
+    g_orc_cell_interrupt_at = at
+    let cut = ran(eng, f"a4_work({mode}).await")
+    g_orc_cell_interrupt_at = 0
+    assert(not cut.ok and cut.error_kind == SESS_ERR_INTERRUPTED and cut.output.trim() == "5", f"mode {mode}: {cut.error_kind} {cut.error_message} printed {cut.output}")
+    shows(eng, "40 + 2", "42")
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let done = eng.work_dir ++ "/done.txt"
+
+    accepted(eng, "type DropLog { id: i64, explode: bool }\nimpl Drop for DropLog:\n    move fn drop():\n        print(id)\n        if explode: panic(\"displaced-drop-panic\")\nlet own_a = DropLog { id: 10, explode: false }")
+    stopped(eng, "fn peek_drop(d: &DropLog) -> i64: d.id\nlet own_a = if peek_drop(own_a) == 10: panic(\"init-boom\") else: DropLog { id: 99, explode: false }", "")
+    accepted(eng, "assert(peek_drop(own_a) == 10)")
+    accepted(eng, "let own_boom = DropLog { id: 20, explode: true }")
+    stopped(eng, "let own_boom = DropLog { id: 21, explode: false }", "20")
+    accepted(eng, "assert(own_boom.id == 21)")
+    print(f"-O{opt} a failed rebinding keeps the old owner")
+
+    stopped(eng, "let view_host = [10, 20, 30]\nlet view_ref: &List[i64] = &view_host\npanic(\"view-cell-panic\")", "")
+    refused(eng, "view_ref.len()", "view_ref")
+    print(f"-O{opt} a view does not outlive a stopped cell")
+
+    accepted(eng, "var mut_x: i64 = 1\nfn inc_mut(): mut_x += 1\nfn wrap_inc(): inc_mut()")
+    refused(eng, "let mut_x: i64 = 2", "inc_mut")
+    accepted(eng, "let cap_box = DropLog { id: 70, explode: false }\nfn cap_peek() -> i64: cap_box.id")
+    refused(eng, "print(\"dirty\")\nlet taken_cap = move cap_box", "cap_peek")
+    print(f"-O{opt} a writer or a reader blocks a change")
+
+    accepted(eng, "type OrdDrop { tag: str }\nimpl Drop for OrdDrop:\n    move fn drop(): print(tag)\nfn run_own09(fail_at: i64):\n    let o1 = OrdDrop { tag: \"O1\" }\n    defer: print(\"d1\")\n    if fail_at == 1: panic(\"p1\")\n    let o2 = OrdDrop { tag: \"O2\" }\n    defer: print(\"d2\")\n    if fail_at == 2: panic(\"p2\")\n    let o3 = OrdDrop { tag: \"O3\" }\n    defer:\n        print(\"d3\")\n        if fail_at == 4: panic(\"p4\")\n    if fail_at == 3: panic(\"p3\")")
+    for (fail_at, order) in [(1, "d1\nO1"), (2, "d2\nd1\nO2\nO1"), (3, "d3\nd2\nd1\nO3\nO2\nO1"), (4, "d3\nd2\nd1\nO3\nO2\nO1")]: stopped(eng, f"run_own09({fail_at})", order)
+    print(f"-O{opt} cleanup runs in reverse when a function stops")
+
+    accepted(eng, "fn hot_v(x: i64) -> i64: x + 1\nfn hot_caller(x: i64) -> i64: hot_v(x)\nlet hot_ref: fn(i64) -> i64 = hot_v\nassert(hot_caller(5) == 6 and hot_ref(5) == 6)")
+    for (delta, want) in [(10, 15), (100, 105)]: accepted(eng, f"fn hot_v(x: i64) -> i64: x + {delta}\nassert(hot_caller(5) == {want} and hot_ref(5) == {want})")
+    accepted(eng, "fn hot_v(x: i64) -> str: f\"v=\{x}\"\nassert(hot_v(5) == \"v=5\" and hot_caller(5) == 105)")
+    print(f"-O{opt} callers and function values follow a replacement")
+
+    accepted(eng, "fn cyc(x: i64) -> i64: x + 1\nfn call_a1() -> i64: cyc(10)")
+    accepted(eng, "fn cyc(x: i64, y: i64) -> i64: x + y\nfn call_b() -> i64: cyc(10, 20)")
+    accepted(eng, "fn cyc(x: i64) -> i64: x + 100\nfn call_a2() -> i64: cyc(10)\nassert(call_a1() == 11 and call_b() == 30 and call_a2() == 110)")
+    print(f"-O{opt} a signature that returns to an earlier shape")
+
+    accepted(eng, "type SameLay { a: i64 }\nlet same_list = [SameLay { a: 1 }]")
+    accepted(eng, "type SameLay { a: i64 }")
+    shows(eng, "same_list[0].a", "1")
+    accepted(eng, "type LayChg { a: i64 }\nfn read_lay(v: &LayChg) -> i64: v.a\nlet lc = LayChg { a: 7 }\nassert(read_lay(lc) == 7)")
+    accepted(eng, "drop(lc)")
+    accepted(eng, "type LayChg { a: i64, b: i64 }")
+    refused(eng, "let lc2 = LayChg { a: 10, b: 32 }\nread_lay(lc2)", "LayChg")
+    accepted(eng, "fn read_lay(v: &LayChg) -> i64: v.a + v.b\nlet lc2 = LayChg { a: 10, b: 32 }\nassert(read_lay(lc2) == 42)")
+    print(f"-O{opt} a type declared again")
+
+    accepted(eng, "let loc4b = [1, 2]\nlet esc_box = [&loc4b]\nassert(esc_box.len() == 1)")
+    let closure = ran(eng, "let loc4 = [1, 2]\nlet loc4_v = &loc4\nlet esc_cl = () => loc4_v.len()")
+    if closure.ok: refused(eng, "esc_cl()", "esc_cl")
+    refused(eng, "print(\"bad\")\nlet loc4t = [1, 2]\nasync fn bad_t4(v: &List[i64]) -> i64: v.len() as i64\nlet esc_t = bad_t4(loc4t)", "task")
+    refused(eng, "print(\"bad\")\nassert(esc_box.len() == 1)", "esc_box")
+    refused(eng, "fn leak4() -> List[&List[i64]]:\n    let tmp4: List[i64] = [1, 2]\n    [&tmp4]\nprint(\"bad\")\nlet stored4 = leak4()", "tmp4")
+    accepted(eng, "let owned_keep = [10, 20]\nasync fn owned_task(v: List[i64]) -> i64: v.len() as i64\nlet keep_t = owned_task(owned_keep)\nassert(keep_t.await == 2)")
+    for cell in [
+        "fn count4(v: List[i64]) -> i64: v.len() as i64\nfn make4() -> List[i64]: [10, 20]\nfn caller4() -> i64: count4(make4())\nassert(caller4() == 2)",
+        "let owned_box = [[1, 2]]\nlet later4 = owned_task(make4())",
+        "fn count4(v: List[i64]) -> i64: 10 + v.len() as i64\nassert(caller4() == 12 and owned_box[0].len() == 2)\nassert(later4.await == 2)",
+    ]: accepted(eng, cell)
+    print(f"-O{opt} what may not leave its cell")
+
+    accepted(eng, "var o6_val: i64 = 10\nfn o6_h(x: i64) -> i64: o6_val + x\nfn o6_caller() -> i64: o6_h(5)\nassert(o6_caller() == 15)")
+    accepted(eng, "fn o6_h(x: i64, y: i64) -> i64: x + y\nassert(o6_h(2, 3) == 5 and o6_caller() == 15)")
+    refused(eng, "let o6_val = \"retyped\"", "o6_val")
+    accepted(eng, "fn o6_caller() -> i64: 99")
+    accepted(eng, "let o6_val = \"retyped\"\nassert(o6_val == \"retyped\" and o6_caller() == 99)")
+    print(f"-O{opt} a changed signature keeps its caller's capture")
+
+    accepted(eng, "type A4Guard { id: i64 }\nimpl Drop for A4Guard:\n    move fn drop(): print(id)\nasync fn a4_tick() -> i64: 1\nasync fn a4_work(mode: i64) -> i64:\n    let guard = A4Guard { id: 5 }\n    var k: i64 = 0\n    if mode == 1:\n        while k < 200:\n            k += 1\n    else if mode == 2:\n        while k < 20:\n            k += 1\n        k += a4_tick().await\n    else:\n        k += a4_tick().await\n        while k < 200:\n            k += 1\n    k + guard.id")
+    interrupted(eng, 1, 10)
+    interrupted(eng, 2, 5)
+    interrupted(eng, 3, 10)
+    print(f"-O{opt} interrupts at three points")
+
+    assert(runtime_write_file(done, "started") == 0)
+    accepted(eng, "use std.time\nuse std.fs\nasync fn delayed_w() -> i64:\n    time.sleep(time.Duration.millis(50)).await\n    fs.write_file(\"" ++ done ++ "\", \"done\").unwrap()\n    99\nlet pending_w = delayed_w()")
+    accepted(eng, "assert(pending_w.await == 99)")
+    assert(runtime_read_file(done) == "done")
+    print(f"-O{opt} a task awaited in a later cell")
+
+    let allowed = g_session_task_limit[eng.meter]
+    g_session_task_limit[eng.meter] = with_fiber_live_fibers() as i64 + 2
+    let filled = ran(eng, "use std.channel\nasync fn l3_hold() -> i32:\n    let (tx, rx) = chan[i32](1)\n    let got = rx.recv()\n    tx.close()\n    if got.is_some(): 1 else: 0\nlet l3_t1 = l3_hold()\nlet l3_t2 = l3_hold()")
+    let over = ran(eng, "let l3_t3 = l3_hold()")
+    let freed = ran(eng, "l3_t1.cancel()\nl3_t1.join_cleanup()\nlet l3_rec = l3_hold()\nl3_rec.cancel()\nl3_rec.join_cleanup()\nl3_t2.cancel()\nl3_t2.join_cleanup()")
+    g_session_task_limit[eng.meter] = allowed
+    assert(filled.ok, filled.error_message)
+    assert(not over.ok and over.error_kind == SESS_ERR_RESOURCE_LIMIT, f"{over.error_kind} {over.error_message}")
+    assert(freed.ok, freed.error_message)
+    print(f"-O{opt} the task limit")
+
+    assert(session_engine_dispose(eng).len() == 0)
+
+pub fn run_session_gate_ownership():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

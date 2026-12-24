@@ -15,8 +15,8 @@ use compiler.foundation.Ids.TypeId
 use std.string.parse
 
 impl Sema:
-    mut fn collect_c_facades():
-        for di in 0..ast.decl_count():
+    mut fn collect_c_facades(first: i32 = 0):
+        for di in first..ast.decl_count():
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)

@@ -33,6 +33,4 @@ t.await
 // %%
 %time f(x)
 // %%
-%timeline
-// %%
 print("jupyter_notebook UAT passed")

@@ -1,0 +1,135 @@
+//! expect-stdout: -O1 frame and submissions
+//! expect-stdout: -O1 values
+//! expect-stdout: -O1 positions
+//! expect-stdout: -O1 edits
+//! expect-stdout: -O1 results
+//! expect-stdout: -O1 moves and drops
+//! expect-stdout: -O1 consuming arguments
+//! expect-stdout: -O1 cleanup on a stopped cell
+//! expect-stdout: -O1 views
+//! expect-stdout: -O2 frame and submissions
+//! expect-stdout: -O2 values
+//! expect-stdout: -O2 positions
+//! expect-stdout: -O2 edits
+//! expect-stdout: -O2 results
+//! expect-stdout: -O2 moves and drops
+//! expect-stdout: -O2 consuming arguments
+//! expect-stdout: -O2 cleanup on a stopped cell
+//! expect-stdout: -O2 views
+//! expect-stdout: -O1 types under one name
+//! expect-stdout: -O1 generic replacement
+//! expect-stdout: -O1 a generic that reads the frame
+//! expect-stdout: -O2 types under one name
+//! expect-stdout: -O2 generic replacement
+//! expect-stdout: -O2 a generic that reads the frame
+//! expect-stdout: -O1 a shared library named by path
+//! expect-stdout: -O1 a library named in the project's search paths
+//! expect-stdout: -O1 a library the project names, and one the cell names first
+//! expect-stdout: -O1 two projects with one header name stay apart
+//! expect-stdout: -O1 a symbol nothing provides, and one two libraries provide
+//! expect-stdout: -O1 tasks are joined before the frame is released
+//! expect-stdout: -O2 a shared library named by path
+//! expect-stdout: -O2 a library named in the project's search paths
+//! expect-stdout: -O2 a library the project names, and one the cell names first
+//! expect-stdout: -O2 two projects with one header name stay apart
+//! expect-stdout: -O2 a symbol nothing provides, and one two libraries provide
+//! expect-stdout: -O2 tasks are joined before the frame is released
+//! expect-stdout: -O1 a failed rebinding keeps the old owner
+//! expect-stdout: -O1 a view does not outlive a stopped cell
+//! expect-stdout: -O1 a writer or a reader blocks a change
+//! expect-stdout: -O1 cleanup runs in reverse when a function stops
+//! expect-stdout: -O1 callers and function values follow a replacement
+//! expect-stdout: -O1 a signature that returns to an earlier shape
+//! expect-stdout: -O1 a type declared again
+//! expect-stdout: -O1 what may not leave its cell
+//! expect-stdout: -O1 a changed signature keeps its caller's capture
+//! expect-stdout: -O1 interrupts at three points
+//! expect-stdout: -O1 a task awaited in a later cell
+//! expect-stdout: -O1 the task limit
+//! expect-stdout: -O2 a failed rebinding keeps the old owner
+//! expect-stdout: -O2 a view does not outlive a stopped cell
+//! expect-stdout: -O2 a writer or a reader blocks a change
+//! expect-stdout: -O2 cleanup runs in reverse when a function stops
+//! expect-stdout: -O2 callers and function values follow a replacement
+//! expect-stdout: -O2 a signature that returns to an earlier shape
+//! expect-stdout: -O2 a type declared again
+//! expect-stdout: -O2 what may not leave its cell
+//! expect-stdout: -O2 a changed signature keeps its caller's capture
+//! expect-stdout: -O2 interrupts at three points
+//! expect-stdout: -O2 a task awaited in a later cell
+//! expect-stdout: -O2 the task limit
+//! expect-stdout: -O1 a stored function keeps its captures
+//! expect-stdout: -O1 a returned function keeps its captures
+//! expect-stdout: -O1 a carried function
+//! expect-stdout: -O2 a stored function keeps its captures
+//! expect-stdout: -O2 a returned function keeps its captures
+//! expect-stdout: -O2 a carried function
+//! expect-stdout: -O1 a task kept across a redefinition
+//! expect-stdout: -O1 a scope that stops
+//! expect-stdout: -O1 an interrupt through three tasks
+//! expect-stdout: -O1 tasks and replacement
+//! expect-stdout: -O1 undefined names
+//! expect-stdout: -O1 rebinding in one cell
+//! expect-stdout: -O1 reset
+//! expect-stdout: -O2 a task kept across a redefinition
+//! expect-stdout: -O2 a scope that stops
+//! expect-stdout: -O2 an interrupt through three tasks
+//! expect-stdout: -O2 tasks and replacement
+//! expect-stdout: -O2 undefined names
+//! expect-stdout: -O2 rebinding in one cell
+//! expect-stdout: -O2 reset
+//! expect-stdout: -O1 reset frees the frame
+//! expect-stdout: -O1 reset drops in reverse order
+//! expect-stdout: -O1 mutation across cells
+//! expect-stdout: -O1 parsed forms
+//! expect-stdout: -O1 definitions and constants
+//! expect-stdout: -O1 patterns
+//! expect-stdout: -O2 reset frees the frame
+//! expect-stdout: -O2 reset drops in reverse order
+//! expect-stdout: -O2 mutation across cells
+//! expect-stdout: -O2 parsed forms
+//! expect-stdout: -O2 definitions and constants
+//! expect-stdout: -O2 patterns
+//! expect-stdout: -O1 a refused cell leaves nothing
+//! expect-stdout: -O1 a stopped cell keeps what it finished
+//! expect-stdout: -O1 rebinding
+//! expect-stdout: -O1 replacement
+//! expect-stdout: -O1 changed signature
+//! expect-stdout: -O1 redefined type
+//! expect-stdout: -O1 a drop that panics
+//! expect-stdout: -O2 a refused cell leaves nothing
+//! expect-stdout: -O2 a stopped cell keeps what it finished
+//! expect-stdout: -O2 rebinding
+//! expect-stdout: -O2 replacement
+//! expect-stdout: -O2 changed signature
+//! expect-stdout: -O2 redefined type
+//! expect-stdout: -O2 a drop that panics
+//! expect-stdout: -O1 external 42
+//! expect-stdout: -O1 both 42
+//! expect-stdout: -O1 both after local changed 42
+//! expect-stdout: -O1 external after local changed 42
+//! expect-stdout: -O2 external 42
+//! expect-stdout: -O2 both 42
+//! expect-stdout: -O2 both after local changed 42
+//! expect-stdout: -O2 external after local changed 42
+
+use cases.session_gate_frame.run_session_gate_frame
+use cases.session_gate_generics.run_session_gate_generics
+use cases.session_gate_native.run_session_gate_native
+use cases.session_gate_ownership.run_session_gate_ownership
+use cases.session_gate_stored_functions.run_session_gate_stored_functions
+use cases.session_gate_tasks.run_session_gate_tasks
+use cases.session_gate_values.run_session_gate_values
+use cases.session_gate_versions.run_session_gate_versions
+use cases.session_import_root.run_session_import_root
+
+fn main:
+    run_session_gate_frame()
+    run_session_gate_generics()
+    run_session_gate_native()
+    run_session_gate_ownership()
+    run_session_gate_stored_functions()
+    run_session_gate_tasks()
+    run_session_gate_values()
+    run_session_gate_versions()
+    run_session_import_root()

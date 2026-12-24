@@ -1,0 +1,125 @@
+//! expect-stdout: cell 2 shows 11
+//! expect-stdout: cell 4 shows 12
+//! expect-stdout: cell 6 shows 13
+//! expect-stdout: cell 2 shows 11
+//! expect-stdout: cell 4 shows 12
+//! expect-stdout: cell 5 shows 2
+//! expect-stdout: cell 6 shows 2
+//! expect-stdout: cell 8 shows 12
+//! expect-stdout: cell 9 shows 300
+//! expect-stdout: cell 10 shows 2
+//! expect-stdout: cell 13 shows 6
+//! expect-stdout: cell 16 shows 7
+//! expect-stdout: cell 17 shows 8
+//! expect-stdout: made
+//! expect-stdout: consumed a
+//! expect-stdout: drop a
+//! expect-stdout: cell 3 rejected: use of moved value
+//! expect-stdout: held again: c
+//! expect-stdout: cell 5 rejected: `other` cannot be moved: the function `peek` uses it and can still be called (§29.15, D286)
+//! expect-stdout: consumed b
+//! expect-stdout: drop b
+//! expect-stdout: close
+//! expect-stdout: drop c
+//! expect-stdout: made
+//! expect-stdout: drop a
+//! expect-stdout: rebound: a+
+//! expect-stdout: shown: a+
+//! expect-stdout: count is one
+//! expect-stdout: cell 5 rejected: `held` cannot change type: the function `show` uses it and can still be called (§29.15, D286)
+//! expect-stdout: drop a+
+//! expect-stdout: held is 5
+//! expect-stdout: count is one!?
+//! expect-stdout: cell 8 rejected: use of moved value
+//! expect-stdout: drop x
+//! expect-stdout: last again: y
+//! expect-stdout: drop y
+//! expect-stdout: wrapped: y!
+//! expect-stdout: drop z
+//! expect-stdout: tail is z
+//! expect-stdout: view: y!
+//! expect-stdout: drop y!
+//! expect-stdout: cell 13 rejected: `last` is a view, and a view ends with the cell that made it (§29.15, D286)
+//! expect-stdout: cell 14 rejected: `total` cannot become immutable: the function `bump` assigns to it and can still be called (§29.15, D286)
+//! expect-stdout: total is 7
+//! expect-stdout: drop s
+//! expect-stdout: cell 17 rejected: use of moved value
+//! expect-stdout: close
+//! expect-stdout: drop k
+//! expect-stdout: made
+//! expect-stdout: still held: first second
+//! expect-stdout: release
+//! expect-stdout: drop second
+//! expect-stdout: drop first
+//! expect-stdout: reset
+//! expect-stdout: cell 3 rejected: undefined variable
+//! expect-stdout: first is now 5
+//! expect-stdout: close
+//! expect-stdout: drop t
+//! expect-stdout: twice: t!
+//! expect-stdout: later: t!
+//! expect-stdout: drop z
+//! expect-stdout: tail is z
+//! expect-stdout: tail later: z
+//! expect-stdout: drop a
+//! expect-stdout: drop a!
+//! expect-stdout: thrice: a!!
+//! expect-stdout: drop t!
+//! expect-stdout: drop t!!
+//! expect-stdout: twice again: t!!!
+//! expect-stdout: cell 7 rejected: shadowing is not allowed for 'keep' (bound earlier in this scope)
+//! expect-stdout: cell 8 rejected: undefined variable
+//! expect-stdout: cell 9 rejected: shadowing is not allowed for 'fresh' (bound earlier in this scope)
+//! expect-stdout: drop b
+//! expect-stdout: peek: b!
+//! expect-stdout: close
+//! expect-stdout: drop b!
+//! expect-stdout: drop t!!!
+//! expect-stdout: drop a!!
+//! expect-stdout: -O1 a function read before its binding
+//! expect-stdout: -O1 a binding left without a value
+//! expect-stdout: -O1 a move a caller still needs
+//! expect-stdout: -O1 a captured variable
+//! expect-stdout: -O1 inferred return types
+//! expect-stdout: -O2 a function read before its binding
+//! expect-stdout: -O2 a binding left without a value
+//! expect-stdout: -O2 a move a caller still needs
+//! expect-stdout: -O2 a captured variable
+//! expect-stdout: -O2 inferred return types
+//! expect-stdout: -O1 a task under one name
+//! expect-stdout: -O1 a module's global stays in its module
+//! expect-stdout: -O1 closures and views
+//! expect-stdout: -O1 a value moved into a closure
+//! expect-stdout: -O1 methods
+//! expect-stdout: -O2 a task under one name
+//! expect-stdout: -O2 a module's global stays in its module
+//! expect-stdout: -O2 closures and views
+//! expect-stdout: -O2 a value moved into a closure
+//! expect-stdout: -O2 methods
+//! expect-stdout: -O1 a failure names its statement and the function it was in
+//! expect-stdout: -O1 a failure in the cell names its own line
+//! expect-stdout: -O1 a task started before a redefinition runs the new body
+//! expect-stdout: -O2 a failure names its statement and the function it was in
+//! expect-stdout: -O2 a failure in the cell names its own line
+//! expect-stdout: -O2 a task started before a redefinition runs the new body
+
+use cases.session_fn_attributes.run_session_fn_attributes
+use cases.session_fn_replace.run_session_fn_replace
+use cases.session_frame_moves.run_session_frame_moves
+use cases.session_frame_rebind.run_session_frame_rebind
+use cases.session_frame_release.run_session_frame_release
+use cases.session_frame_twice.run_session_frame_twice
+use cases.session_gate_captures.run_session_gate_captures
+use cases.session_gate_closures.run_session_gate_closures
+use cases.session_gate_faults.run_session_gate_faults
+
+fn main:
+    run_session_fn_attributes()
+    run_session_fn_replace()
+    run_session_frame_moves()
+    run_session_frame_rebind()
+    run_session_frame_release()
+    run_session_frame_twice()
+    run_session_gate_captures()
+    run_session_gate_closures()
+    run_session_gate_faults()

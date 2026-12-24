@@ -160,7 +160,7 @@ binding in session scope for subsequent submissions (With has no ad-hoc
 overloading) and preserves pinned callers of the earlier signature.
 Ordinary scripts and compiled modules retain ordinary direct function
 resolution; versioned dispatch belongs to the session. (*Status:
-normative (v7.110); implementation open, #3996.*)
+normative (v7.110); implemented on macOS, Linux and Windows open, #3996.*)
 
 ### 9.1a Named Arguments, Default Parameters, and Implicit Parameters
 
@@ -486,7 +486,7 @@ type named without its arguments, are refused.*
 In an interactive session (§9.1, §29.15, D286), a stored safe function or
 method value crossing a replaceable session boundary follows same-ABI
 replacements; an active frame finishes its entered version. (*Status:
-normative (v7.110); implementation open, #3996.*)
+normative (v7.110); implemented on macOS, Linux and Windows open, #3996.*)
 
 ### 9.4 Partial Application
 

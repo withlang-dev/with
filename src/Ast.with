@@ -699,6 +699,14 @@ impl AstPool:
         st.holders = st.holders + 1
         AstPool { state: state }
 
+    fn fork() -> AstPool:
+        let ptr = with_alloc(sizeof[AstPoolState]()) as *mut AstPoolState
+        unsafe:
+            *ptr = *state
+            (*ptr).holders = 1
+            (*ptr).frozen = 0
+        AstPool { state: ptr }
+
     fn holders() -> i64:
         state.holders
 

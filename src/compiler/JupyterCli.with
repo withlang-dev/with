@@ -1,7 +1,6 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
-use compiler.JupyterDebugger.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
@@ -65,10 +64,7 @@ fn jup_cli_kernel_json(self_exe: &str) -> str:
     "  \"argv\": [" ++ jup_json_quote(exe_norm) ++ ", \"kernel\", \"-f\", \"{connection_file}\"],\n" ++
     "  \"display_name\": \"With\",\n" ++
     "  \"language\": \"with\",\n" ++
-    "  \"interrupt_mode\": \"message\",\n" ++
-    "  \"metadata\": {\n" ++
-    "    \"debugger\": true\n" ++
-    "  }\n" ++
+    "  \"interrupt_mode\": \"message\"\n" ++
     "}\n"
 
 fn jup_cli_argv[T](read: fn(str) -> T, text: &str) -> List[str]:
@@ -195,13 +191,7 @@ fn jup_cli_probe_session(mut k: JupyterKernel) -> str:
     k.engine = probed
     if raised.ok or raised.error_kind != SESS_ERR_PANIC or not raised.caught_unwind or raised.output.trim() != "probe cleanup" or k.engine.state != SESSION_STATE_READY:
         return "ORC execution or unwind probe failed: " ++ raised.error_message
-    if k.engine.submissions.len() != 1 or k.engine.submissions[0].unit_id <= 0:
-        return "missing compiled submission identity"
-    let unit = k.engine.submissions[0].unit_id
-    let path = jupyter_dbg_register_submission(k.dbg, raised.submission_id, raised.exec_count, unit, raised.published_revision, source)
-    let (found, id, mirror, text) = jupyter_dbg_resolve_unit(k.dbg, unit)
-    if not found or id != raised.submission_id or mirror != path or text != source or runtime_read_file(path) != source:
-        return "debug source registration failed at " ++ path
+    if k.engine.submissions.len() != 1: return "the probe cell was not recorded"
     let (recovered, called) = session_engine_submit(k.engine, "status_probe(41)", false)
     k.engine = recovered
     if not called.ok or called.exec_result != "42" or called.output.trim() != "probe cleanup":
@@ -245,7 +235,7 @@ fn jup_cli_cmd_status(args: &List[str]) -> i32:
     let errors = runtime_read_file(dir ++ "/err")
     let removed = runtime_remove_tree(dir)
     if errors.len() > 0: with_ewrite(errors)
-    if rc != 0 or not output.contains("authenticated_handshake: ok") or not output.contains("orc_jit_and_unwind: ok") or not output.contains("debugger_source_maps: ok"):
+    if rc != 0 or not output.contains("authenticated_handshake: ok") or not output.contains("orc_jit_and_unwind: ok"):
         with_eprint(f"kernel status probe failed (exit {rc}). Check native runtime, executable memory permissions and unwind registration.")
         return 1
     if removed != 0:
@@ -320,7 +310,6 @@ fn jup_cli_kernel_probe() -> bool:
     if shutdown_report.len() > 0: with_eprint("  shutdown: FAIL " ++ shutdown_report)
     if issue.len() > 0 or shutdown_report.len() > 0: return false
     print("  orc_jit_and_unwind: ok")
-    print("  debugger_source_maps: ok")
     true
 
 fn jup_cli_parse_launch(args: &List[str]) -> (str, JupyterLimits, str):
@@ -415,8 +404,9 @@ fn jup_cli_cmd_serve(args: &List[str]) -> i32:
             k.running = false
             jup_shutdown_acknowledged()
             break
-        jupyter_kernel_poll_once(k, 25)
+        jupyter_kernel_poll_once(k, if session_tasks_pending(): 0 else: 25)
         if capture: jup_publish_late(k, session_late_streams(pipes))
+        jupyter_kernel_drive_tasks(k)
     let status = jup_cli_finish_kernel(k)
     if capture and not session_pipes_stop(pipes):
         with_eprint("error: failed to drain kernel output")
@@ -505,17 +495,11 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
     let src = runtime_read_file(arg)
     let cells = jupyter_notebook_split_cells(src)
     let cwd = runtime_getcwd()
-    let self_exe = with_arg_at(0)
+    let self_exe = with_self_exe()
     let created = session_engine_create(self_exe, cwd, 1)
     var eng = created.0
     if created.1.len() > 0:
         with_eprint("error: notebook session init failed: " ++ created.1)
-        return 1
-    var dbg = jupyter_dbg_new(eng.session_id, 1024)
-    if dbg.mirror_dir.len() == 0:
-        with_eprint("cannot create private notebook source directory")
-        let issue = session_engine_dispose(eng)
-        if issue.len() > 0: with_eprint(issue)
         return 1
     var rc: i32 = 0
     for cell in &cells:
@@ -524,7 +508,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
         let cmd = jupyter_parse_command(cell)
         if cmd.is_command and not cmd.timed():
             var site = sess_diagnostic("session", 1, 1)
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(dbg, eng, cmd, cell, site)
+            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(eng, cmd, cell, site)
             if ok_c:
                 if pl_c.len() > 0: print(pl_c)
             else:
@@ -532,30 +516,18 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
                 rc = 1
                 break
             continue
-        let program = if cmd.timed(): cmd.source_operand else: cell
-        let (eng2, res, timing) = jupyter_submit_source(eng, cell, true, true, cmd)
+        let (eng2, res, timing) = jupyter_submit_source(eng, cell, true, cmd)
         eng = eng2
         jup_emit_terminal_output(res)
         if timing.len() > 0: with_write(timing)
-        if res.ok:
-            let mp = jupyter_dbg_register_submission(dbg, res.submission_id, res.exec_count, eng.last_unit_id, eng.revision, program)
-            if mp.len() == 0:
-                with_eprint("cell executed but could not save private source mirror")
-                rc = 1
-                break
-            jupyter_dbg_record_event(dbg, res.submission_id, eng.last_unit_id, eng.revision, mp, 1, program.trim(), 0, "completed", jupyter_dbg_snapshot_slots(eng, dbg.max_recording_bytes), true)
-            let expired = session_trim_recording(eng, dbg.source_refs)
-            if expired.len() > 0:
-                with_eprint(expired)
-                rc = 1
-                break
-            jup_dbg_sync_sources(dbg, eng)
-        else:
+        if not res.ok:
             if res.error_message.len() > 0: with_eprint(res.error_message)
             rc = 1
             break
-    jupyter_dbg_close(dbg)
     let issue = session_engine_dispose(eng)
+    let (printed, complained) = session_engine_ended()
+    if printed.len() > 0: with_write(printed)
+    if complained.len() > 0: with_ewrite(complained)
     if issue.len() > 0:
         with_eprint("session shutdown failed: " ++ issue)
         return 1

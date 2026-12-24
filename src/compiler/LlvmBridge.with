@@ -203,6 +203,8 @@ extern fn LLVMCreateStringAttribute(c: *mut u8, key: *const u8, key_len: u32, va
 extern fn LLVMCreateTypeAttribute(c: *mut u8, kind: u32, ty: *mut u8) -> *mut u8
 extern fn LLVMAddAttributeAtIndex(v: *mut u8, idx: u32, attr: *mut u8)
 extern fn LLVMAddCallSiteAttribute(call: *mut u8, idx: u32, attr: *mut u8)
+extern fn LLVMGetAttributeCountAtIndex(f: *mut u8, idx: u32) -> u32
+extern fn LLVMGetAttributesAtIndex(f: *mut u8, idx: u32, attrs: *mut *mut u8)
 extern fn LLVMGetEnumAttributeAtIndex(v: *mut u8, idx: u32, kind: u32) -> *mut u8
 extern fn LLVMGetCallSiteEnumAttribute(v: *mut u8, idx: u32, kind: u32) -> *mut u8
 extern fn LLVMGetTypeAttributeValue(attr: *mut u8) -> *mut u8
@@ -259,6 +261,7 @@ extern fn LLVMSetInitializer(g: *mut u8, v: *mut u8)
 extern fn LLVMSetGlobalConstant(g: *mut u8, c: i32)
 extern fn LLVMSetLinkage(g: *mut u8, linkage: i32)
 extern fn LLVMSetThreadLocal(g: *mut u8, is_thread_local: i32)
+extern fn LLVMIsThreadLocal(g: *mut u8) -> i32
 extern fn LLVMSetFunctionCallConv(fn_val: *mut u8, cc: u32)
 extern fn LLVMGetFunctionCallConv(fn_val: *mut u8) -> u32
 extern fn LLVMSetInstructionCallConv(instr: *mut u8, cc: u32)
@@ -726,6 +729,22 @@ fn wl_add_call_attr(ctx: i64, call_val: i64, attr_name: &str):
             let attr = LLVMCreateEnumAttribute(ctx as *mut u8, kind, 0)
             LLVMAddCallSiteAttribute(call_val as *mut u8, 4294967295 as u32, attr)
 
+fn wl_copy_abi_attributes(from: i64, to: i64, call: i64, params: i32):
+    unsafe:
+        for position in 0..params + 1:
+            let count = LLVMGetAttributeCountAtIndex(from as *mut u8, position as u32)
+            if count == 0: continue
+            let held = with_alloc(count as i64 * 8) as *mut *mut u8
+            LLVMGetAttributesAtIndex(from as *mut u8, position as u32, held)
+            for at in 0..count as i32:
+                let attribute = *((held as i64 + at as i64 * 8) as *const *mut u8)
+                LLVMAddAttributeAtIndex(to as *mut u8, position as u32, attribute)
+                LLVMAddCallSiteAttribute(call as *mut u8, position as u32, attribute)
+            with_free(held as *mut c_void)
+        let convention = LLVMGetFunctionCallConv(from as *mut u8)
+        LLVMSetFunctionCallConv(to as *mut u8, convention)
+        LLVMSetInstructionCallConv(call as *mut u8, convention)
+
 fn wl_add_param_attr(ctx: i64, fn_val: i64, param_idx: i32, attr_name: &str):
     unsafe:
         let name = with_cstr_lend(attr_name)
@@ -924,6 +943,8 @@ fn wl_set_initializer(g: i64, v: i64): unsafe { LLVMSetInitializer(g as *mut u8,
 fn wl_set_global_constant(g: i64, c: i32): unsafe { LLVMSetGlobalConstant(g as *mut u8, c) }
 fn wl_set_linkage(g: i64, link: i32): unsafe { LLVMSetLinkage(g as *mut u8, link) }
 fn wl_set_thread_local(g: i64): unsafe { LLVMSetThreadLocal(g as *mut u8, 1) }
+
+fn wl_is_thread_local(g: i64) -> bool: unsafe { LLVMIsThreadLocal(g as *mut u8) != 0 }
 fn wl_set_call_conv(fn_val: i64, cc: i32): unsafe { LLVMSetFunctionCallConv(fn_val as *mut u8, cc as u32) }
 
 fn wl_cc_c(): LLVM_CCallConv

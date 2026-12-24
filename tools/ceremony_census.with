@@ -4,7 +4,6 @@
 // Lexical patterns are counted from the tokens of every tracked .w file
 // under src/, lib/, rt/, tools/, build/, build.with and examples/ (test/ fixtures
 // spell these forms on purpose and are not counted):
-//   clone-call       `.clone()`
 //   len-cast         `.len() as`
 //   let-underscore   `let _ =`
 //   move-arg         `move x` (not `move fn` / `move self`)
@@ -28,12 +27,29 @@
 // Typed patterns come from one compilation of src/main.with, which covers the
 // compiler and lib/std (`with check --ceremony-census`):
 //   str-clone              `.clone()` on a str
+//   value-clone            `.clone()` on any other value (D120: it copies
+//                          implicitly). A `.clone()` on a type with an
+//                          identity, a counted handle or a resource, spells a
+//                          second holder and is not counted; that is why
+//                          clones are judged from types and not from tokens
 //   ref-at-ref-param       an explicit `&x` at a `&T` parameter
 //   some-at-option-demand  `Some(x)` where an Option is demanded
 //   str-move               `move x` where x is a str binding (a field
 //                          `move` vacates it, D82, and is not counted)
 //   str-view-copy-annotation  `let s: str = <a view of str>` (D179: the
 //                          unannotated binding takes the str)
+//   raw-store-of-owned     `*p = value` through a raw pointer whose pointee
+//                          has something to drop: the store overwrites without
+//                          dropping, which initializes fresh memory and leaks
+//                          a live value, and the spelling does not say which.
+//                          Not ceremony: counted here so the sites are known
+//                          and a new one is seen
+//   int-annotation         `let n: i32 = value`: an integer type written on a
+//                          binding that has a value. The value's type or the
+//                          binding's uses decide the width; where the width is
+//                          the meaning (wrapping arithmetic, a shift), the
+//                          literal's suffix says it. A field, a parameter and
+//                          a return type are declarations and are not counted
 //   self-member            `self.field` / `self.method()` where the bare name
 //                          resolves to the same receiver member (§9.5, D260)
 //
@@ -223,7 +239,6 @@ impl Census:
         for i in 0..n:
             let tag = tokens.get_tag(i)
             if tag == TokenKind.TK_DOT and i + 3 < n and tokens.get_tag(i + 2) == TokenKind.TK_L_PAREN and tokens.get_tag(i + 3) == TokenKind.TK_R_PAREN:
-                if word(i + 1) == "clone": self.bump(f"clone-call\t{area}")
                 if word(i + 1) == "len" and i + 4 < n and tokens.get_tag(i + 4) == TokenKind.TK_KW_AS: self.bump(f"len-cast\t{area}")
             else if tag == TokenKind.TK_KW_LET and i + 2 < n and word(i + 1) == "_" and tokens.get_tag(i + 2) == TokenKind.TK_EQ:
                 self.bump(f"let-underscore\t{area}")
@@ -415,6 +430,12 @@ fn main:
         // a renamed file compares against its path at `diff_rev`.
         let files = changed_counted_pairs(diff_rev)
         var rose = 0
+        // A rise is refused unless a grant against the bar at `diff_rev`
+        // leaves room for every rise in that pattern and area together.
+        let bar_was = counts_of(text_at_rev(diff_rev, BAR))
+        let granted = read_allowances(&bar_was)
+        var room: HashMap[str, i64] = HashMap.new()
+        for (key, ceiling) in granted: room.insert(key, ceiling - (bar_was.get(key) ?? 0))
         for (old_path, path) in files:
             var before = Census { counts: BTreeMap.new() }
             var after = Census { counts: BTreeMap.new() }
@@ -424,13 +445,16 @@ fn main:
                 let was = before.counts.get(key) ?? 0
                 let pattern = key.split("\t")[0]
                 if now > was:
-                    rose = rose + 1
-                    eprint(f"ceremony-census: {path}: {pattern} rose {was} -> {now} vs {diff_rev}; remove the new ceremony (typed patterns are covered by the full run)")
+                    let left = (room.get(key) ?? 0) - (now - was)
+                    room.insert(key, left)
+                    if left >= 0:
+                        print(f"ceremony-census: {path}: {pattern} rose {was} -> {now} vs {diff_rev}, within its grant in {ALLOWANCES}")
+                    else:
+                        rose = rose + 1
+                        eprint(f"ceremony-census: {path}: {pattern} rose {was} -> {now} vs {diff_rev}; remove the new ceremony, or grant it in {ALLOWANCES} (typed patterns are covered by the full run)")
                 else if now < was: print(f"ceremony-census: {path}: {pattern} fell {was} -> {now} vs {diff_rev}")
         // The bar may fall freely. It rises only to a ceiling a grant gives
         // against the bar as it was at `diff_rev`.
-        let bar_was = counts_of(text_at_rev(diff_rev, BAR))
-        let granted = read_allowances(&bar_was)
         for (key, now) in read_counts(BAR):
             let was = bar_was.get(key) ?? 0
             if bar_was.len() > 0 and now > was and now > (granted.get(key) ?? was):

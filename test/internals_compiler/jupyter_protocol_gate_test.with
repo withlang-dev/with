@@ -8,7 +8,7 @@ use compiler.SessionUnwind.*
 use compiler.SessionEngine.{SESS_ERR_INTERRUPTED, SESS_ERR_PANIC, SESS_ERR_RESOURCE_LIMIT}
 use std.net
 use std.time.DateTime
-use rt.rt_core
+use compiler.Runtime
 
 fn jup_gate_help_links(info: &JupJsonObj) -> bool:
     for entry in &info.entries:
@@ -132,10 +132,7 @@ fn jup_gate_request_fields() -> str:
         ("history_request", "{\"hist_access_type\":\"all\"}", "hist_access_type"),
         ("history_request", "{\"hist_access_type\":\"search\",\"pattern\":7}", "pattern"),
         ("shutdown_request", "{\"restart\":\"false\"}", "restart"),
-        ("input_reply", "{\"value\":1}", "value"),
-        ("debug_request", "{\"seq\":1.0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
-        ("debug_request", "{\"seq\":0,\"type\":\"request\",\"command\":\"initialize\"}", "seq"),
-        ("debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"\"}", "command")]:
+        ("input_reply", "{\"value\":1}", "value")]:
         let rejected = jup_gate_request(kind, input)
         if rejected.0 or not rejected.2.contains("content/" ++ field):
             return "invalid " ++ kind ++ " field " ++ field ++ " accepted or misidentified: " ++ rejected.2
@@ -265,7 +262,14 @@ fn jup_gate_pressure():
     let bytes = jzmtp_bytes_from_str("b".repeat(131072))
     let packet = jzmtp_encode_frame(bytes, false, false)
     var n = 0
-    while n < 512 and jzmtp_send_all(slow_fd, packet): n += 1
+    var refused = 0
+    while n < 512 and refused < 3:
+        if jzmtp_send_all(slow_fd, packet):
+            n += 1
+            refused = 0
+        else:
+            refused += 1
+            with_nanosleep(20000000)
     assert(n < 512 and set_timeout(slow_fd, 750) == 0)
     let start = with_clock_nanos()
     publisher.publish([[1], bytes])
@@ -516,7 +520,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     print("PASS GATE-C-7: split UTF-8 scalars, 41 FF 42 diagnostic, truncated EOF, and separate stdout/stderr decoders verified")
 
-    let self_exe = with_self_exe()
+    let self_exe = runtime_getenv("WITH_TEST_COMPILER")
     let tight_limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
     let (kok, k0, kerr) = jupyter_kernel_start(good_conn.1, self_exe, "", 1, tight_limits)
     if not kok:
@@ -881,7 +885,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         jupyter_kernel_close(k)
         with_eprint("FAIL #4009 GATE-C-4: queue drain lost or reordered a Shell request")
         return false
-    if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "abort" or g_orc_cell_trace != 0:
+    if not sf_ok or not dsf_ok or sf_st != "error" or not sq_ok or not dsq_ok or sq_st != "aborted" or g_orc_cell_trace != 0:
         let _d = jupyter_kernel_close(k)
         with_eprint(f"FAIL #4009 GATE-C-4: stop_on_error abort mismatch (sf={sf_st}, sq={sq_st}, trace={g_orc_cell_trace})")
         return false
@@ -1105,3 +1109,7 @@ fn jupyter_protocol_gate_cli_main() -> bool:
         return false
     print("PASS GATE-A-3 & GATE-C-1..C-7: pure-With ZMTP 3.0 5-channel Jupyter Protocol 5.5 kernel verified")
     true
+
+fn main:
+    jup_set_compiler_version("test")
+    assert(jupyter_protocol_gate_cli_main(), "the protocol gate failed")

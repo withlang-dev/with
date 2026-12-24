@@ -14336,6 +14336,9 @@ impl Codegen:
         if path_uses_module_link_names(current_decl_source_file):
             if not (cc_name.len() > 9 and cc_name.slice(0, 9) == "c_export:"):
                 effective_name = current_decl_module_link_name(effective_name)
+        if session_cell and module_object_mode == 0 and not path_is_bundle_provided(current_decl_source_file):
+            let promoted = unit_promoted_name(name_sym, effective_name)
+            if promoted.len() > 0: effective_name = promoted
         let existing_spawn = wl_get_named_function(llmod, effective_name)
         let spawn_fn =
             if existing_spawn != 0:
@@ -15152,6 +15155,7 @@ impl Codegen:
         let fn_name = intern.resolve(fn_sym as Symbol)
         let tramp_name = "__async_tramp_" ++ fn_name
         let tramp_fn = wl_add_function(llmod, tramp_name, tramp_ft)
+        wl_set_linkage(tramp_fn, wl_internal_linkage())
 
         let saved_bb = wl_get_insert_block(builder)
 
@@ -15242,6 +15246,7 @@ impl Codegen:
         tramp_params.push(ptr_ty)
         let tramp_ft = wl_function_type(void_ty, list_data_i64(tramp_params), 2, 0)
         let tramp_fn = wl_add_function(llmod, tramp_name, tramp_ft)
+        wl_set_linkage(tramp_fn, wl_internal_linkage())
 
         let saved_fn = current_function
         let saved_ret = current_ret_type

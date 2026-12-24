@@ -192,6 +192,8 @@ type ResolveState ephemeral {
     next_file_id: i32,
     emit_resolve_diags: bool,
     root_prefix_skip: i32,
+    root_appended: bool,
+    root_bound_earlier: List[i32],
     std_fallback_enabled: bool,
     fb_ref_mods: List[i32],
     fb_ref_syms: List[i32],
@@ -227,7 +229,16 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
     resolve_from_root_pool_with_prefix_cached(root_path, root_text, root_file_id, root_pool, pool, diags, emit_resolve_diags, root_prefix_skip, first_file_id, import_root, std_fallback_enabled, empty_cache)
 
 fn resolve_from_root_pool_with_prefix_cached(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool, prelude_cache: &ResolvePreludeCache) -> ResolveArtifacts:
-    var state = ResolveState.init(pool, diags, emit_resolve_diags)
+    resolve_root(ResolveState.init(pool, diags, emit_resolve_diags), root_path, root_text, root_file_id, root_pool, root_prefix_skip, first_file_id, import_root, std_fallback_enabled, prelude_cache)
+
+fn resolve_appended_decls(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, first_decl: i32, bound_earlier: List[i32], first_file_id: i32, import_root: &str, std_fallback_enabled: bool) -> ResolveArtifacts:
+    var state = ResolveState.init(pool, DiagnosticList.init(), false)
+    state.root_appended = true
+    state.root_bound_earlier = bound_earlier
+    resolve_root(state, root_path, root_text, root_file_id, root_pool, first_decl, first_file_id, import_root, std_fallback_enabled, ResolvePreludeCache.empty())
+
+fn resolve_root(configured: ResolveState, root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool, prelude_cache: &ResolvePreludeCache) -> ResolveArtifacts:
+    var state = configured
     state.root_prefix_skip = root_prefix_skip
     state.next_file_id = first_file_id
     state.std_fallback_enabled = std_fallback_enabled
@@ -440,6 +451,8 @@ fn ResolveState.init(pool: &InternPool, diags: DiagnosticList, emit_resolve_diag
         next_file_id: 1,
         emit_resolve_diags,
         root_prefix_skip: 0,
+        root_appended: false,
+        root_bound_earlier: [],
         std_fallback_enabled: false,
         fb_ref_mods: [],
         fb_ref_syms: [],
@@ -504,7 +517,7 @@ impl ResolveState:
         out
 
     fn is_skipped_prelude_decl(module_id: i32, di: i32) -> bool:
-        module_id == 0 and root_prefix_skip > 0 and di >= 1 and di < root_prefix_skip
+        module_id == 0 and di < root_prefix_skip and (root_appended or di >= 1)
 
     mut fn reserve_or_error_import(module_id: i32, dotted: &str, resolved_path: &str, start: i32, end: i32) -> i32:
         if resolved_path.len() > 0:
@@ -528,7 +541,7 @@ impl ResolveState:
 
     mut fn process_module_with_pool(module_id: i32, source_text: &str, ast_pool: &AstPool):
         module_processed[module_id] = 1
-        let owned_decls = if module_id == 0 and root_prefix_skip > 1: ast_pool.decl_count() - (root_prefix_skip - 1) else: ast_pool.decl_count()
+        let owned_decls = if module_id != 0: ast_pool.decl_count() else if root_appended: ast_pool.decl_count() - root_prefix_skip else if root_prefix_skip > 1: ast_pool.decl_count() - (root_prefix_skip - 1) else: ast_pool.decl_count()
         module_decl_counts[module_id] = owned_decls
         module_import_starts[module_id] = result.imports.len()
 
@@ -2072,6 +2085,8 @@ impl ResolveState:
                     fb_push_bound(sym)
             else if kind == NodeKind.NK_CONTRACT:
                 fb_record_contract_decls(ast_pool, module_id, decl as i32)
+        if module_id == 0:
+            for sym in &root_bound_earlier: fb_push_bound(sym)
         let imp_start = module_import_starts[module_id]
         let imp_count = module_import_counts[module_id]
         for ii in 0..imp_count:

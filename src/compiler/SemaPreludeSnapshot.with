@@ -1329,55 +1329,10 @@ fn sema_prepare_with_prelude_snapshot(mut sema: Sema):
 
     sema.collect_declarations_finalize()
     sema.bodies_checkable = true
-    sema.build_ci_scoping()
-    sema.validate_copy_derives()
-    sema.validate_compiler_hooks()
-    sema.validate_generic_type_decls()
-    sema.validate_trait_impl_coherence()
-    sema.validate_impl_assoc_type_bounds()
+    sema.validate_collected()
     if profile:
         sema_profile_report("ci_scoping_copy_hooks_generics", t)
 
 fn sema_check_module_with_prelude_snapshot(mut sema: Sema):
-    let profile = sema_profile_enabled()
-    var t = with_clock_nanos()
     sema_prepare_with_prelude_snapshot(sema)
-    sema.validate_no_std_requirements()
-    if profile:
-        t = with_clock_nanos()
-    sema.prepare_body_order(sema.ast.decl_count())
-    sema.check_top_level_let_values()
-    if profile:
-        sema_profile_report("top_level_let_values", t)
-        t = with_clock_nanos()
-    sema.check_type_decl_field_defaults()
-    if profile:
-        sema_profile_report("type_decl_field_defaults", t)
-        t = with_clock_nanos()
-    let types_before = sema.type_kinds.len()
-    let symbols_before = sema.pool.state.symbol_texts.len()
-    let sigs_before = sema.sig_names.len()
-    let diags_start = sema.diags.items.len()
-    sema.effect_flow_settled = false
-    sema.check_bodies()
-    sema.check_interface_carried_bodies()
-    if profile:
-        sema_profile_report("bodies", t)
-        with_eprint(f"[profile] sema.bodies.added types={sema.type_kinds.len() - types_before} symbols={sema.pool.state.symbol_texts.len() - symbols_before} sigs={sema.sig_names.len() - sigs_before}")
-        t = with_clock_nanos()
-    sema.fixpoint_effect_flow()
-    sema.effect_flow_settled = true
-    sema.enforce_raw_pointer_contracts()
-    sema.propagate_callable_forwards()
-    sema.finalize_closure_arg_checks()
-    sema.check_script_nonescaping_helpers()
-    sema.check_generator_pulls()
-    sema.verify_facade_hook_assigners()
-    sema.finalize_receiver_requirements()
-    sema.enforce_receiver_modes()
-    sema.finalize_call_site_ownership()
-    sema.finalize_unsafe_global_scope_checks()
-    sema.check_reachable_comptime_errors()
-    sema.diags.sort_from(diags_start)
-    if profile:
-        sema_profile_report("effects_receivers_ownership", t)
+    sema.check_prepared()

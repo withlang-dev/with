@@ -1,0 +1,83 @@
+//! expect-stdout: cell 1 shows kind 1: 3
+//! expect-stdout: cell 2 shows kind 1: hello
+//! expect-stdout: cell 3 shows kind 1: Point { x: 3, y: 4 }
+//! expect-stdout: only output
+//! expect-stdout: cell 4 shows kind 0: 
+//! expect-stdout: cell 5 shows kind 0: 
+//! expect-stdout: cell 6 shows kind 2: {"text/html":"<table><thead><tr><th>x</th><th>y</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>5</td><td>6</td></tr></tbody></table>","text/plain":"x | y\n1 | 2\n5 | 6\n"}
+//! expect-stdout: cell 7 shows kind 1: 16
+//! expect-stdout: cell 8 rejected: undefined variable
+//! expect-stdout: cell 9 shows kind 0: 
+//! expect-stdout: cell 10 shows kind 1: 42
+//! expect-stdout: cell 11 shows kind 0: 
+//! expect-stdout: cell 12 shows kind 1: 42
+//! expect-stdout: no value
+//! expect-stdout: cell 13 shows kind 0: 
+//! expect-stdout: cell 14 shows kind 2: {"text/plain":"42"}
+//! expect-stdout: cell 15 shows kind 2: {"text/plain":"49"}
+//! expect-stdout: cell 16 shows kind 0: 
+//! expect-stdout:   displayed {"text/plain":"badge gold"}
+//! expect-stdout: cell 1 loaded, later cells' bodies=false
+//! expect-stdout: one: area 12, counter 1
+//! expect-stdout: cell 1 returned 12
+//! expect-stdout: cell 2 rejected: undefined variable
+//! expect-stdout: cell 3 loaded, later cells' bodies=true
+//! expect-stdout: three: area 30, counter 2, tag b
+//! expect-stdout: one: area 12, counter 3
+//! expect-stdout: cell 3 returned 42
+//! expect-stdout: one: total 10, names 2
+//! expect-stdout: cell 2 rejected: undefined variable
+//! expect-stdout: three: total 16, more 3
+//! expect-stdout: four: report 32, more 3, second b
+//! expect-stdout: one: head a, title notes
+//! expect-stdout: cell 2 rejected: `head` is a view, and a view ends with the cell that made it (§29.15, D286)
+//! expect-stdout: three: 3 names, title notes
+//! expect-stdout: four: head again a
+//! expect-stdout: reset printed: drop 2 | drop 1 | session reset
+//! expect-stdout: a value rebuilt from itself is released first: drop 13 | drop 2 | session reset
+//! expect-stdout: close printed: drop 3
+//! expect-stdout: opened true
+//! expect-stdout: cell 1 ok=true diagnostics=0 decls+6
+//! expect-stdout: cell 2 ok=false diagnostics=2 committed unchanged=true
+//! expect-stdout:   unknown field 'missing_field' for type 'Point'
+//! expect-stdout:   undefined variable
+//! expect-stdout: cell 3 ok=true diagnostics=0 decls+3
+//! expect-stdout: cell 4 ok=true diagnostics=0 decls+3
+//! expect-stdout: cell 5 ok=false diagnostics=1
+//! expect-stdout:   missing field 'z' in struct literal
+//! expect-stdout: cell 6 ok=true diagnostics=0 decls+1
+//! expect-stdout: a value of all zero bytes is dropped when its name is bound again: dropped 0
+//! expect-stdout: a value of all zero bytes is dropped when it is assigned over: dropped 0
+//! expect-stdout: the destructor that panicked ran once: RuntimePanic then 7 with []
+//! expect-stdout: a syntax error: CompileError in parse at line 1, related 0:0
+//! expect-stdout: an unknown name: CompileError in sema at line 2, related 0:0
+//! expect-stdout: a blocked change of type: OwnershipError in ownership at line 1, related 2:2
+//! expect-stdout: a use after an earlier cell moved the value: OwnershipError in ownership at line 1, related 6:0
+//! expect-stdout: a panic: RuntimePanic in execute at line 2, related 0:0
+//! expect-stdout: with no room left the cell stopped in limit
+//! expect-stdout: the same cell then shows true
+//! expect-stdout: a later cell shows 2
+//! expect-stdout: a regex beside a C import with no library stopped in link
+//! expect-stdout: the regex alone then shows true
+//! expect-stdout: and arithmetic shows 2
+
+use cases.session_cell_result.run_session_cell_result
+use cases.session_cell_run.run_session_cell_run
+use cases.session_cell_statements.run_session_cell_statements
+use cases.session_cell_views.run_session_cell_views
+use cases.session_close_output.run_session_close_output
+use cases.session_compiler.run_session_compiler
+use cases.session_drop_hazards.run_session_drop_hazards
+use cases.session_error_contract.run_session_error_contract
+use cases.session_failed_load.run_session_failed_load
+
+fn main:
+    run_session_cell_result()
+    run_session_cell_run()
+    run_session_cell_statements()
+    run_session_cell_views()
+    run_session_close_output()
+    run_session_compiler()
+    run_session_drop_hazards()
+    run_session_error_contract()
+    run_session_failed_load()

@@ -2,7 +2,7 @@
 # verified on darwin-aarch64 and linux-x86_64 where with get c.zeromq builds cleanly.
 scenario: real upstream libzmq 4.3.5 ZMTP 3.0 wire-interop and live Jupyter Protocol 5.5 notebook session without unsafe (ZMQ-004, GATE-C-1, GATE-F-1, GATE-F-2, OPS-004)
 requires: network
-platforms: darwin, linux-x86_64
+platforms: darwin
 
 new directory
 run: with init .

@@ -470,7 +470,7 @@ fn link_stage_file_prefix_map_root() -> str:
     if eq <= 0: "" else: mapping.slice(0, eq)
 
 fn link_session_runtime_exports() -> List[str]:
-    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_session_set_fault_fd", "with_session_set_meter", "with_session_retire_accounts", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback"]
+    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_session_set_fault_fd", "with_session_set_meter", "with_session_retire_accounts", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback", "with_runtime_next_session_ctx", "with_runtime_request_cancel_all", "with_fiber_session_ctx_set"]
 
 fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
     let args: List[str] = []
@@ -1726,6 +1726,11 @@ fn link_stage_scan_archive(data: &str, retain: bool) -> (str, List[LinkArchiveMe
             out.push_str("\n")
     if retain and at != data.len(): return ("<probe-failed>", [])
     (out.to_str(), members)
+
+fn link_stage_undefined_symbols_of(bytes: &str, target: &str) -> str:
+    if target.starts_with("darwin_"): return link_stage_macho_undefined_symbols_bytes(bytes)
+    if target.starts_with("windows_"): return link_stage_coff_undefined_symbols_bytes(bytes)
+    link_stage_elf_undefined_symbols_bytes(bytes)
 
 fn link_stage_undefined_symbols_for_object(obj_path: &str) -> str:
     let raw = runtime_read_file(obj_path)

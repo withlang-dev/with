@@ -10,7 +10,7 @@ The language track is complete. Product loops and enum iteration landed under D2
 
 Test foundations are complete (#3941): object-pair determinism and ratcheted compile-time vs. native evaluator agreement are in place.
 
-**Next: build the session engine.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners. Its architecture is in [017-jupyter.md](017-jupyter.md). The debugger, time-travel debugging and kernel operations follow it as separate initiatives.
+**The session engine is built on macOS arm64; Linux and Windows are next.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners. Its architecture and what is built are in [017-jupyter.md](017-jupyter.md). The debugger, time-travel debugging and kernel operations follow it as separate initiatives.
 
 ## Implementation order
 

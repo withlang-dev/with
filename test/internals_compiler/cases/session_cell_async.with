@@ -1,0 +1,31 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn cell(mut session: Session, number: i32, text: &str):
+    let ran = session.submit(text)
+    print(f"cell {number}: ok={ran.ok} phase={ran.phase} message={ran.message} shown={ran.shown.value}")
+
+pub fn run_session_cell_async():
+    let dir = runtime_temp_dir() ++ f"/with-session-cell-async-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    cell(session, 1, "async fn job(n: i64) -> i64: n + 1\n")
+    cell(session, 2, "job(41).await\n")
+    cell(session, 3, "let kept = job(1)\n")
+    cell(session, 4, "kept.await\n")
+    cell(session, 5, "async fn both() -> i64:\n    let first = job(1)\n    let next = job(2)\n    first.await + next.await\nboth().await\n")
+    cell(session, 6, "let saved = job\n")
+    cell(session, 7, "saved(9).await\n")
+    cell(session, 8, "fn start(n: i64) -> Task[i64]: job(n)\nstart(20).await\n")
+    cell(session, 9, "let words = [\"a\", \"b\"]\nlet first = &words[0]\n")
+    cell(session, 10, "first.len()\n")
+    cell(session, 11, "let pending = job(5)\nlet other = job(6)\npending.await + other.await\n")
+    cell(session, 12, "async fn slow(n: i64) -> i64:\n    let a = job(n).await\n    a + job(n).await\nlet later = slow(3)\n")
+    cell(session, 13, "later.await\n")
+    cell(session, 14, "later.await\n")
+    cell(session, 15, "let _ = 5\n")
+    cell(session, 16, "async fn boom() -> i64:\n    panic(\"in a task\")\nboom().await\n")
+    cell(session, 17, "job(1).await\n")
+    assert(runtime_remove_tree(dir) == 0)

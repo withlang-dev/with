@@ -1,0 +1,50 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.LlvmBridge.*
+use compiler.Runtime
+use Archive
+
+fn emit_adder(path: &str) -> str:
+    let ctx = wl_context_create()
+    let module = wl_module_create("adder", ctx)
+    let machine = wl_init_jit_target_machine(module, 1)
+    let word = wl_i64_type(ctx)
+    var taken: [2]i64 = [word, word]
+    let shape = wl_function_type(word, (&raw mut taken) as i64, 2, 0)
+    let adder = wl_add_function(module, "c_lib_add", shape)
+    let builder = wl_builder_create(ctx)
+    wl_position_at_end(builder, wl_append_bb(ctx, adder, "entry"))
+    let sum = wl_build_add(builder, wl_get_param(adder, 0), wl_get_param(adder, 1))
+    wl_build_ret(builder, wl_build_add(builder, sum, wl_const_int(word, 100, 0)))
+    wl_builder_dispose(builder)
+    let invalid = wl_verify_module_checked(module)
+    let (object, problem) = if invalid.len() == 0: wl_emit_object_to_memory(machine, module) else: (0, invalid)
+    wl_dispose_target_machine(machine)
+    wl_module_dispose(module)
+    wl_context_dispose(ctx)
+    if object == 0: return problem
+    let written = runtime_write_file(path, with_str_from_bytes(wl_mem_buf_start(object) as *const u8, wl_mem_buf_size(object)))
+    wl_mem_buf_dispose(object)
+    if written == 0: "" else: "the object could not be written"
+
+pub fn run_session_cell_link():
+    let dir = runtime_temp_dir() ++ f"/with-session-cell-link-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    let object = dir ++ "/adder.o"
+    let archive = dir ++ "/libadder.a"
+    let header = dir ++ "/adder.h"
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let unbuilt = emit_adder(object)
+    assert(unbuilt.len() == 0, unbuilt)
+    assert(create_static_archive(archive, [object]) == 0)
+    assert(runtime_write_file(header, "long long c_lib_add(long long a, long long b);\n") == 0)
+    let missing = session.submit(f"use c_import(\"{header}\", link: \"{archive}.missing.a\")\nc_lib_add(12, 30)\n")
+    print(f"cell 1 refused: {not missing.ok and missing.message.contains(\"missing.a\")}")
+    if missing.ok or not missing.message.contains("missing.a"): print(missing.message)
+    for (index, text) in [f"use c_import(\"{header}\", link: \"{archive}\")\nc_lib_add(12, 30)\n", "c_lib_add(13, 30)\n", "2 + 3\n"].enumerate():
+        let ran = session.submit(text)
+        if ran.ok: print(f"cell {index + 2} shows {ran.shown.value}")
+        else: print(f"cell {index + 2} stopped in {ran.phase}: {ran.message}")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)

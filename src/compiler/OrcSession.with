@@ -889,6 +889,13 @@ fn orc_engine_runtime_library(target: &str, name: &str) -> str:
     if target.starts_with("linux_"): return if math: "libm.so.6" else: "libc.so.6"
     ""
 
+fn orc_system_address(target: &str, name: &str) -> u64:
+    let libraries = if target.starts_with("darwin_"): ["/usr/lib/libSystem.B.dylib"] else if target.starts_with("linux_"): ["libc.so.6", "libm.so.6"] else: []
+    for library in libraries:
+        let address = orc_runtime_address(name, library)
+        if address != 0: return address
+    0
+
 fn orc_runtime_address(name: &str, library: &str) -> u64:
     if library.len() == 0: return 0
     let o = wl_search_symbol("dlopen")
@@ -1092,15 +1099,6 @@ fn orc_unit_unpin(mut session: OrcSession, unit_id: i64, reason: &str) -> OrcSes
             panic(f"unbalanced ORC pin release for unit {unit_id} ({reason})")
         ui = ui + 1
     panic(f"cannot release unknown ORC unit {unit_id} ({reason})")
-
-fn orc_reactivate_recorded_unit(mut session: OrcSession, unit_id: i64):
-    for (i, unit) in session.units.enumerate():
-        if unit.unit_id != unit_id: continue
-        assert(unit.pin_count > 0)
-        if unit.state == ORC_UNIT_RETIRED: session.units[i].state = ORC_UNIT_PUBLISHED
-        assert(session.units[i].state == ORC_UNIT_PUBLISHED)
-        return
-    panic("reactivating a missing recorded unit")
 
 fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
     var ui: i64 = 0
@@ -1361,3 +1359,9 @@ fn orc_probe_platform_capabilities(opt_level: i32) -> OrcTargetCapability:
     cap.probe_ok = true
     cap.detail = "ok"
     cap
+
+
+
+
+
+

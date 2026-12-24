@@ -1,0 +1,45 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str):
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+
+fn outcome(mut eng: SessionEngine, rebinding: &str, call: &str) -> str:
+    let rebound = ran(eng, rebinding)
+    let called = ran(eng, call)
+    f"{if rebound.ok: "accepted" else: "refused"}, then {if called.ok: called.exec_result else: called.error_kind}"
+
+pub fn run_session_capture_holes():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+
+    accepted(eng, "let held = [1, 2, 3]\nfn first_caller() -> i64: reader()\nfn reader() -> i64: held[0]")
+    accepted(eng, "fn reader(scale: i64) -> i64: scale")
+    print("a caller written before the function it calls: " ++ outcome(eng, "let held = \"text\"", "first_caller()"))
+
+    accepted(eng, "let kept = [4, 5]\nfn quiet() -> i64: 0\nvar callback = quiet")
+    accepted(eng, "fn peek() -> i64: kept[0]\ncallback = peek")
+    accepted(eng, "fn peek(scale: i64) -> i64: scale")
+    print("a function stored in an earlier variable: " ++ outcome(eng, "let kept = \"text\"", "callback()"))
+
+    accepted(eng, "type Counter { n: i64 }\nlet base = [9]\nimpl Counter:\n    fn read() -> i64: base[0] + n\nfn through(c: &Counter) -> i64: c.read()")
+    accepted(eng, "impl Counter:\n    fn read(scale: i64) -> i64: scale")
+    print("a caller of a method: " ++ outcome(eng, "let base = \"text\"", "through(Counter { n: 1 })"))
+
+    accepted(eng, "type Held { id: i64 }\nimpl Drop for Held:\n    move fn drop():\n        print(f\"drop \{id}\")\nfn take(h: Held): return\nlet guard41 = Held { id: 41 }\nfn current() -> i64: 10\nfn caller() -> i64: current()")
+    accepted(eng, "fn current() -> i64: guard41.id + 1")
+    accepted(eng, "fn current(n: i64) -> i64: n")
+    print("a caller from an earlier cell: " ++ outcome(eng, "take(move guard41)", "caller()"))
+
+    accepted(eng, "let kept61 = Held { id: 61 }\nfn read() -> i64: 0\nlet saved = read")
+    accepted(eng, "fn read() -> i64: kept61.id + 1")
+    accepted(eng, "fn read(n: i64) -> i64: n")
+    print("a function stored before the body it now reaches: " ++ outcome(eng, "take(move kept61)", "saved()"))
+
+    assert(session_engine_dispose(eng).len() == 0)

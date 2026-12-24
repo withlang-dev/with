@@ -1,0 +1,61 @@
+// %% [markdown]
+// # Spiral
+//
+// The raylib spiral from `examples/spiral`, built up one cell at a time.
+// Each cell keeps what the earlier ones made: the window, the colors and the
+// function that draws one frame.
+// %% [markdown]
+// ## Get raylib
+//
+// `%get` adds the package to this project. The next cell can import it.
+// %%
+%get c.raylib
+// %% [markdown]
+// ## Open a window
+//
+// `use c_import` reads the header. Its functions, structs and constants are
+// then used by their own names.
+// %%
+use c_import("raylib.h")
+
+SetTraceLogLevel(LOG_WARNING)
+InitWindow(600, 600, "with: spiral notebook")
+SetTargetFPS(60)
+
+let background = Color { r: 14, g: 16, b: 26, a: 255 }
+// %% [markdown]
+// ## One frame
+//
+// A function a later cell can call, and that you can define again to change
+// the picture while the window stays open.
+// %%
+fn draw_spiral(t: f32, center: Vector2):
+    for i in 0..140:
+        let p: f32 = i / 140.0
+        let angle = p * 4 * PI + t * 0.8
+        let radius = 40 + p * 220 + sin(t * 1.4 + p * 6) * 30
+        let color = ColorFromHSV(p * 360 + t * 50, 0.85, 1)
+        DrawCircleV(Vector2 {
+            center.x + cos(angle) * radius,
+            center.y + sin(angle) * radius
+        }, 3 + p * 4, color)
+// %% [markdown]
+// ## Animate
+//
+// Ten seconds of frames, following the mouse. Run the cell again for ten
+// more, or redefine `draw_spiral` above and run it again.
+// %%
+var frames = 0
+for frame in 0..600:
+    if WindowShouldClose(): break
+    BeginDrawing()
+    ClearBackground(background)
+    draw_spiral(GetTime(), GetMousePosition())
+    DrawText("move the mouse", 20, 20, 20, LIGHTGRAY)
+    EndDrawing()
+    frames += 1
+frames
+// %% [markdown]
+// ## Close the window
+// %%
+CloseWindow()

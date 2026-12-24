@@ -110,7 +110,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "sema",
         "src",
-        "ComptimeEval.with,ComptimeTransform.with,ComptimeValue.with,ConstLiteral.with,Sema.with,SemaCheck.with,SemaContract.with,SemaDecl.with,SemaDiag.with,SemaVector.with,TypeLayout.with,compiler/SemaPreludeSnapshot.with",
+        "ComptimeEval.with,ComptimeTransform.with,ComptimeValue.with,ConstLiteral.with,Sema.with,SemaCheck.with,SemaContract.with,SemaDecl.with,SemaDiag.with,SemaVector.with,TypeLayout.with,compiler/SemaFork.with,compiler/SemaPreludeSnapshot.with",
         "gen-embedded,base-core,ast-parse,embedded-std,resolve-build",
     ))
     // Wave 4 (parallel): mir || sema-ext
@@ -149,7 +149,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "driver",
         "src",
-        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,TestAgreement.with,TestObjectPairs.with,compiler/Backend.with,compiler/Compilation.with,compiler/JupyterCli.with,compiler/JupyterDebugger.with,compiler/JupyterGateD1.with,compiler/JupyterGateD2.with,compiler/JupyterGateF.with,compiler/JupyterKernel.with,compiler/JupyterProtocol.with,compiler/JupyterProtocolGate.with,compiler/JupyterSemantic.with,compiler/JupyterZmtp.with,compiler/SessionEngine.with,compiler/SessionEngineGate.with",
+        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,TestAgreement.with,TestObjectPairs.with,compiler/Backend.with,compiler/Compilation.with,compiler/JupyterCli.with,compiler/JupyterKernel.with,compiler/JupyterProtocol.with,compiler/JupyterSemantic.with,compiler/JupyterZmtp.with,compiler/SessionCompiler.with,compiler/SessionEngine.with,compiler/SessionNative.with",
         "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,cimport,sema,mir,sema-ext,codegen-llvm,codegen-c,frontend",
     ))
     layers

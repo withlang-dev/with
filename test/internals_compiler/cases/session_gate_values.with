@@ -1,0 +1,128 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn shows(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.exec_result == wanted, f"{cell} showed {result.exec_result}, not {wanted}")
+
+fn prints(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.output.replace("\r\n", "\n").trim() == wanted, f"{cell} printed {result.output}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and (result.error_kind == SESS_ERR_COMPILE or result.error_kind == SESS_ERR_OWNERSHIP), f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+    result
+
+fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_PANIC and result.caught_unwind, f"{cell} did not stop on a panic: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{cell} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+
+fn table(mut eng: SessionEngine, rows: &List[(str, str)]):
+    for (cell, wanted) in rows: shows(eng, cell, wanted)
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let log = eng.work_dir ++ "/drops.txt"
+
+    for _ in 0..5:
+        var batch = ""
+        for item in 0..54: batch ++= f"let item_{item}: i64 = {item}\n"
+        accepted(eng, batch ++ "assert(item_53 == 53)")
+        accepted(eng, "%reset")
+    print(f"-O{opt} reset frees the frame")
+
+    assert(runtime_write_file(log, "") == 0)
+    let note = "fs.write_file(\"" ++ log ++ "\", fs.read_file(\"" ++ log ++ "\").unwrap() ++ f\"\{"
+    accepted(eng, "use std.fs\ntype First { token: i64 }\nimpl Drop for First:\n    move fn drop():\n        " ++ note ++ "token}\").unwrap()")
+    accepted(eng, "type Second { other: i64 }\nimpl Drop for Second:\n    move fn drop():\n        " ++ note ++ "other}\").unwrap()")
+    accepted(eng, "let first = First { token: 5 }\nlet second = Second { other: 8 }")
+    accepted(eng, "%reset")
+    assert(runtime_read_file(log) == "85", "the frame was released as " ++ runtime_read_file(log))
+    print(f"-O{opt} reset drops in reverse order")
+
+    table(eng, [
+        ("let many = List[i64].new()\nfor i in 0..7: many.push(i)\nmany.len()", "7"),
+        ("for j in 7..13:\n    many.push(j)\nassert(many[12] == 12)", ""),
+        ("var total: i64 = 2\nfor value in many: total+=value\ntotal", "80"),
+        ("total*=3\ntotal", "240"),
+        ("fn update_total(n: i64):\n    for j in 0..n: total+=j\nupdate_total(4)\ntotal", "246"),
+        ("type Point { x: i64, y: i64 }\nvar p = Point { x: 1, y: 2 }\np.x += 9\np.x", "10"),
+        ("assert(p.x == 10)\nlet old = p\np.y = 40\nassert(old.y == 2)\np.y", "40"),
+        ("let msg = \"α😀\"\nf\"\{msg}: \{total}\"", "α😀: 246"),
+    ])
+    print(f"-O{opt} mutation across cells")
+
+    table(eng, [
+        ("fn display(n: i64) -> i64: n + 1\ndisplay(6)", "7"),
+        ("fn defaults(x: i64 = 8, label: str = \"a,b\") -> i64: x + label.len()\ndefaults()", "11"),
+        ("fn\tspaced(x: i64) -> i64: x * 2\nspaced(4)", "8"),
+        ("let\tstore = 50\nstore", "50"),
+        ("store + 1", "51"),
+        ("let root_value = 2\nlet grouped_alias = (&root_value)\n*grouped_alias", "2"),
+        ("let marker = \"x.await\"\nmarker", "x.await"),
+    ])
+    refused(eng, "*grouped_alias", "view")
+    print(f"-O{opt} parsed forms")
+
+    table(eng, [
+        ("type Core { n: i64 }\ntype Layer { inner: Core }\ntype Shelf { label: str, row: Layer }\nlet stock = [Shelf { label: \"one\", row: Layer { inner: Core { n: 37 } } }]", ""),
+        ("stock[0].row.inner.n", "37"),
+        ("type Parcel[T] { cargo: T, stamp: Core }\nlet parcel = Parcel { cargo: 3, stamp: Core { n: 7 } }", ""),
+        ("parcel.stamp.n", "7"),
+        ("async fn double_parcel(n: i64) -> i64: n * 2", ""),
+        ("let work = double_parcel(21)", ""),
+        ("work.await", "42"),
+        ("type Empty { n: i64 }\nfn literal() -> str: \"Empty\"", ""),
+        ("type Empty { n: i64, word: str }", ""),
+        ("literal()", "Empty"),
+        ("const Epoch = 4\nfn old_epoch() -> i64: Epoch", ""),
+        ("const Epoch = 9", ""),
+        ("old_epoch()", "4"),
+        ("Epoch", "9"),
+        ("type Direct { n: i64 }\nfn read_direct() -> i64: Direct { n: 41 }.n", ""),
+        ("read_direct()", "41"),
+        ("type Direct { n: i64, label: str }", ""),
+        ("read_direct()", "41"),
+        ("Direct { n: 1, label: \"new\" }.label", "new"),
+    ])
+    print(f"-O{opt} definitions and constants")
+
+    table(eng, [
+        ("var visits: i64", ""),
+        ("fn once() -> i64:\n    visits += 1\n    5", ""),
+        ("let (left, right) = (once(), 8)\nleft + right", "13"),
+        ("assert(visits == 1)\nright", "8"),
+        ("var (red, blue) = (15, 26)\nred += 3\nblue + red", "44"),
+        ("red", "18"),
+        ("let (left, (_, other)) = (left + 1, (23, \"answer\"))\nleft", "6"),
+        ("other", "answer"),
+        ("let first = 1; let second = 2; second", "2"),
+        ("first + second", "3"),
+        ("var visits: i64\nvisits", "0"),
+    ])
+    print(f"-O{opt} patterns")
+
+    assert(session_engine_dispose(eng).len() == 0)
+
+pub fn run_session_gate_values():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

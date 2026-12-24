@@ -130,6 +130,7 @@ impl MirModule:
 
 fn MirBody.init(fn_sym: i32, sema: &Sema):
     let body = MirBody.init_for_fn(fn_sym)
+    body.source_file = sema.local_file_id as i32
     if sema.ty_void != 0:
         body.local_type_ids[0] = sema.ty_void as i32
     body

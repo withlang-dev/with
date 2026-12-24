@@ -35,6 +35,7 @@ var g_vis_explain_log: List[str] = []
 fn sema_profile_enabled() -> bool: with_getenv_str("WITH_PROFILE").len() > 0
 
 const FOOTPRINT_PATH_LIMIT: i32 = 64
+const SESSION_CELL_FILES: i32 = 1048576
 
 fn sema_profile_report(name: &str, t0: i64):
     let ns = with_clock_nanos() - t0
@@ -60,6 +61,11 @@ impl Copy for FieldMovePath
 enum VarState: i32:
     LIVE = 0
     MOVED = 1
+
+enum SessionRebind: i32:
+    KEEPS_STORAGE = 1
+    NEW_STORAGE = 2
+    VIEW = 3
 
 type BindingProvenance {
     view_origin_mask: i32,
@@ -722,6 +728,42 @@ type Sema {
     script_slot_types: HashMap[i32, i32, Minted],
     script_slot_muts: HashMap[i32, i32, Minted],
     script_slot_syms: List[i32],
+    session_frame_node: i32,
+    superseded_decls: HashMap[i32, i32, Minted],
+    session_frame_live: HashMap[i32, i32, Minted],
+    session_frame_storage: HashMap[i32, i32, Minted],
+    session_rebinds: HashMap[i32, i32, Minted],
+    session_rebound: HashMap[i32, i32, Minted],
+    session_retired: List[i32],
+    session_binding_slots: HashMap[i32, i32, Minted],
+    session_frame_flags: HashMap[i32, i32, Minted],
+    session_frame_stale: List[i32],
+    session_frame_unset: HashMap[i32, i32, Minted],
+    session_imported_paths: List[str],
+    session_interface_rest_paths: List[str],
+    session_c_import_keys: List[str],
+    session_link_libs: List[str],
+    session_view_bindings: HashMap[i32, i32, Minted],
+    session_revived: HashMap[i32, i32, Minted],
+    session_global_nodes: HashMap[i32, i32, Minted],
+    session_file_labels: HashMap[i32, str, Minted],
+    session_fn_abis: HashMap[i32, str, Minted],
+    session_cell_retyped: List[i32],
+    session_decl_abis: HashMap[i32, str, Minted],
+    session_tasks_live: bool,
+    session_result_call: i32,
+    session_result_body: i32,
+    session_result_typing: bool,
+    session_needs_notebook: bool,
+    session_first_decl: i32,
+    session_emitted: HashMap[str, i32],
+    session_interface_rest_texts: List[str],
+    session_frame_moved: HashMap[i32, i32, Minted],
+    session_cell_moves: List[i32],
+    session_ownership_refusals: i32,
+    session_generations: HashMap[i32, i32, Minted],
+    session_cell_revives: List[i32],
+    session_release: bool,
     script_capture_records: List[i32],
     script_capture_writes: List[(i32, i32)],
     script_nonescaping_helpers: HashMap[i32, i32, Minted],
@@ -2785,6 +2827,42 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         script_slot_types: sema_new_map_i32_i32(),
         script_slot_muts: sema_new_map_i32_i32(),
         script_slot_syms: [],
+        session_frame_node: 0,
+        superseded_decls: sema_new_map_i32_i32(),
+        session_frame_live: sema_new_map_i32_i32(),
+        session_frame_storage: sema_new_map_i32_i32(),
+        session_rebinds: sema_new_map_i32_i32(),
+        session_rebound: sema_new_map_i32_i32(),
+        session_retired: [],
+        session_binding_slots: sema_new_map_i32_i32(),
+        session_frame_flags: sema_new_map_i32_i32(),
+        session_frame_stale: [],
+        session_frame_unset: sema_new_map_i32_i32(),
+        session_imported_paths: [],
+        session_interface_rest_paths: [],
+        session_c_import_keys: [],
+        session_link_libs: [],
+        session_view_bindings: sema_new_map_i32_i32(),
+        session_revived: sema_new_map_i32_i32(),
+        session_global_nodes: sema_new_map_i32_i32(),
+        session_file_labels: sema_new_map_i32_str(),
+        session_fn_abis: sema_new_map_i32_str(),
+        session_cell_retyped: [],
+        session_decl_abis: sema_new_map_i32_str(),
+        session_tasks_live: false,
+        session_result_call: 0,
+        session_result_body: 0,
+        session_result_typing: false,
+        session_needs_notebook: false,
+        session_first_decl: 0,
+        session_emitted: [:],
+        session_interface_rest_texts: [],
+        session_frame_moved: sema_new_map_i32_i32(),
+        session_cell_moves: [],
+        session_ownership_refusals: 0,
+        session_generations: sema_new_map_i32_i32(),
+        session_cell_revives: [],
+        session_release: false,
         script_capture_records: [],
         script_capture_writes: [],
         script_nonescaping_helpers: sema_new_map_i32_i32(),
@@ -7451,6 +7529,8 @@ impl Sema:
             let removed_sym: i32 = bind_names[bind_names.len() - 1]
             let removed_node = binding_decl_node(removed_sym)
             if removed_node > 0: ended_bindings.insert(removed_sym, removed_node)
+            if session_frame_node > 0 and removed_node >= session_frame_node and ast.script_binding_node(removed_sym) == removed_node and session_cell_main(current_fn_decl_node):
+                if bind_states[bind_states.len() - 1] == VarState.MOVED: session_cell_moves.push(removed_sym) else: session_cell_revives.push(removed_sym)
             check_live_views_for_origin(removed_sym, removed_node)
             poison_live_views_for_origin(removed_sym, removed_node)
             if pending_generic_binding_base.contains(removed_sym):
@@ -7673,7 +7753,10 @@ impl Sema:
                 global_value_decl_kinds.insert(sym, decl_kind)
             return
         let existing_opt = scope_name_map.get(sym)
-        if not existing_opt.is_some():
+        let replaces_earlier_cell = session_frame_node > 0 and node >= session_frame_node and existing_opt.is_some() and (session_global_nodes.get(sym) ?? node) < session_frame_node
+        if session_frame_node > 0: session_global_nodes.insert(sym, node)
+        if replaces_earlier_cell: scope_name_map.remove(sym)
+        if replaces_earlier_cell or not existing_opt.is_some():
             global_value_decl_bindings.insert(sym, bind_names.len())
             scope_insert_at(sym, tid, is_mut)
             global_value_decl_kinds.insert(sym, decl_kind)
@@ -7985,7 +8068,7 @@ impl Sema:
             with_eprint(f"[state] sym=" ++ dbg_name ++ f" -> {state}")
         let opt = scope_name_map.get(sym)
         if opt.is_some():
-            if state == VarState.MOVED and script_capture_indices.contains(opt.unwrap()):
+            if state == VarState.MOVED and script_capture_indices.contains(opt.unwrap()) and not session_cell_main(current_fn_decl_node):
                 let site = if move_site_node > 0: move_site_node else: current_fn_decl_node
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
@@ -9719,6 +9802,17 @@ impl Sema:
                     required = required | EFF_WRITE
         required
 
+    fn receiver_required_effects_by_decl() -> HashMap[i32, i32, Minted]:
+        let required = sema_new_map_i32_i32()
+        for (si, sym) in sig_names.enumerate():
+            if sig_get_param_count(si) <= 0: continue
+            let node = fn_decl_nodes.get(sym) ?? receiver_decl_node_for_sig(si)
+            if node <= 0: continue
+            var effect = (required.get(node) ?? 0) | (sig_param_effect(si, 0) & EFF_DECLARED_MASK)
+            if receiver_write_demand_sigs.contains(si as i32): effect = effect | EFF_WRITE
+            required.insert(node, effect)
+        required
+
     fn receiver_decl_has_effect_signature(node: i32) -> bool:
         for si in 0..sig_names.len():
             if receiver_decl_node_for_sig(si) == node and sig_get_param_count(si) > 0:
@@ -9749,6 +9843,7 @@ impl Sema:
 
     mut fn enforce_receiver_modes():
         let seen: HashMap[i32, i32, Minted] = [:]
+        let required_by_decl = receiver_required_effects_by_decl()
         for si in 0..sig_receiver_modes.len():
             let declared = sig_receiver_mode(si)
             if declared == ReceiverMode.None or sig_get_param_count(si) <= 0:
@@ -9757,8 +9852,7 @@ impl Sema:
             if node <= 0 or seen.contains(node):
                 continue
             seen.insert(node, 1)
-            let required = receiver_required_effect_for_decl(node)
-            let required_mode = receiver_required_mode_text(required)
+            let required_mode = receiver_required_mode_text(required_by_decl.get(node) ?? 0)
 
             let name = sig_source_name(si)
             if declared == ReceiverMode.Missing:
@@ -10146,10 +10240,52 @@ impl Sema:
                 return comp_from_gen_monos_by_sig.get(k) ?? 0
         comp_from_gen_monos.get(node) ?? 0
 
+    mut fn session_retire_generic(sym: i32, node: i32):
+        let kept_syms = []
+        let kept_nodes = []
+        var retired = 0
+        for (at, known) in generic_fn_candidate_syms.enumerate():
+            let earlier = generic_fn_candidate_nodes[at]
+            if known == sym and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES:
+                retired += 1
+                continue
+            kept_syms.push(known)
+            kept_nodes.push(earlier)
+        if retired == 0: return
+        generic_fn_candidate_syms = kept_syms
+        generic_fn_candidate_nodes = kept_nodes
+        generic_fn_candidate_counts.insert(sym, (generic_fn_candidate_counts.get(sym) ?? retired) - retired)
+        if node == 0:
+            generic_fn_nodes.remove(sym)
+            return
+        generic_fn_nodes.insert(sym, node)
+
+    mut fn session_retire_plain(sym: i32):
+        let earlier = fn_decl_nodes.get(sym) ?? 0
+        if earlier != 0 and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES:
+            session_forget_sig(sym)
+            fn_decl_nodes.remove(sym)
+            sig_lookup.remove(sym)
+
+    mut fn session_forget_sig(sym: i32):
+        let sig: i32 = sig_lookup.get(sym) ?? -1
+        if sig < 0: return
+        let text = pool_resolve_symbol(sym) ++ ""
+        var at: i32 = sig_text_index.get(text) ?? -1
+        if at == sig:
+            sig_text_index.insert(sema_owned_text(text), sig_text_prev[sig])
+            return
+        while at >= 0:
+            if sig_text_prev[at] == sig:
+                sig_text_prev[at] = sig_text_prev[sig]
+                return
+            at = sig_text_prev[at]
+
     mut fn register_generic_fn_node(sym: i32, node: i32):
         for i in 0..generic_fn_candidate_syms.len():
             if generic_fn_candidate_syms[i] == sym and generic_fn_candidate_nodes[i] == node:
                 return
+        if session_frame_node > 0 and node >= session_frame_node: session_retire_generic(sym, node)
         if not generic_fn_nodes.contains(sym):
             generic_fn_nodes.insert(sym, node)
         let prior = generic_fn_candidate_counts.get(sym)
@@ -10322,12 +10458,429 @@ impl Sema:
         if fn_clause_body_dispatch.contains(sym): true else: false
 
     mut fn check_module():
-        let profile = sema_profile_enabled()
-        var t = with_clock_nanos()
         prepare_for_comptime_transform()
+        check_prepared()
+
+    fn session_foreign_names() -> HashMap[str, bool]:
+        let names: HashMap[str, bool] = [:]
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) == NodeKind.NK_EXTERN_FN or ast.kind(decl) == NodeKind.NK_EXTERN_VAR: names.insert(pool_resolve(ast.get_data0(decl)) ++ "", true)
+        names
+
+    mut fn check_appended(first: i32):
+        let count = ast.decl_count()
+        register_c_import_modules()
+        compute_method_origins_range(first, count)
+        collect_declarations_range(first, count)
+        collect_declarations_finalize(first)
+        validate_collected()
+        check_prepared()
+
+    mut fn session_begin_cell(first: i32, frame_node: i32, file: FileId, release: bool):
+        session_frame_node = frame_node
+        session_release = release
+        module_path_by_file = sema_new_map_i32_str()
+        if session_retired.len() > 0:
+            let kept = []
+            for sym in &script_slot_syms:
+                if not session_retired.contains(sym): kept.push(sym)
+            script_slot_syms = kept
+            for sym in &session_retired:
+                script_slot_types.remove(sym)
+                script_slot_muts.remove(sym)
+                session_frame_storage.remove(sym)
+                let flag = session_flag_of(sym)
+                script_slot_types.remove(flag)
+                script_slot_muts.remove(flag)
+                session_frame_flags.remove(flag)
+            let live_flags = []
+            for sym in &script_slot_syms:
+                if script_slot_types.contains(sym): live_flags.push(sym)
+            script_slot_syms = live_flags
+            session_retired = []
+        session_rebinds = sema_new_map_i32_i32()
+        session_rebound = sema_new_map_i32_i32()
+        session_binding_slots = sema_new_map_i32_i32()
+        for bi in 0..ast.script_binding_count():
+            let binding = ast.state.script_binding_nodes[bi]
+            if binding < frame_node: continue
+            let sym = ast.state.script_binding_syms[bi]
+            let held = session_frame_live.get(sym) ?? 0
+            let held_tid = script_slot_types.get(sym) ?? 0
+            if held == 0 or held >= frame_node or ast.kind(binding as NodeId) != NodeKind.NK_LET_BINDING or int_local_decisions.contains(binding): continue
+            if local_let_type_ann_extra(ast.get_data2(binding as NodeId)) >= 0: continue
+            let held_kind = get_type_kind(resolve_alias(held_tid as TypeId))
+            let value = ast.get_data1(binding as NodeId)
+            let takes = if held_kind == TypeKind.TY_INT: session_literal_is_whole(value, 0) else: held_kind == TypeKind.TY_FLOAT and expr_is_untyped_literal_arith(value)
+            if takes: int_local_decisions.insert(binding, (held_tid as i64) * 4294967296 + held as i64)
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) == NodeKind.NK_FN_DECL and (decl_source_file_ids[di] as i32) == (file as i32) and not fn_decl_is_main(decl as i32): ast.mark_script_helper(decl)
+
+    fn session_literal_is_whole(node: i32, depth: i32) -> bool:
+        if node == 0 or depth > 32: return false
+        let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_INT_LIT: return expr_is_untyped_literal_arith(node)
+        if kind == NodeKind.NK_GROUPED: return session_literal_is_whole(ast.get_data0(node as NodeId), depth + 1)
+        if kind == NodeKind.NK_UNARY: return session_literal_is_whole(ast.get_data1(node as NodeId), depth + 1)
+        if kind == NodeKind.NK_BINARY: return session_literal_is_whole(ast.get_data1(node as NodeId), depth + 1) and session_literal_is_whole(ast.get_data2(node as NodeId), depth + 1)
+        false
+
+    fn session_skips_body(di: i32, fn_sym: i32) -> bool:
+        if session_frame_node <= 0 or session_first_decl <= 0 or di >= session_first_decl: return false
+        if di < decl_source_file_ids.len() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: return true
+        session_emitted.contains(pool_resolve(fn_sym))
+
+    fn session_instance_family(mono: i32) -> str:
+        if session_frame_node <= 0: return ""
+        let at = concrete_specialization_by_sym.get(mono) ?? -1
+        if at < 0: return ""
+        let template = concrete_specialization_nodes[at]
+        if ast.file(template as NodeId) as i32 < SESSION_CELL_FILES: return ""
+        var family = pool_resolve(fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))) ++ "$family"
+        let start = concrete_specialization_subst_starts[at]
+        for i in 0..concrete_specialization_subst_counts[at]: family ++= f":{resolve_alias(concrete_specialization_subst_types[start + i] as TypeId) as i32}"
+        family
+
+    fn session_instance_abi(mono: i32) -> str:
+        let at = concrete_specialization_by_sym.get(mono) ?? -1
+        if at < 0: "" else: session_sig_shape(concrete_specialization_sigs[at], concrete_specialization_nodes[at])
+
+    fn session_follows(decl: i32, named: i32, at: isize, params: i32) -> bool:
+        let template = concrete_specialization_nodes[at]
+        if template == decl or concrete_specialization_subst_counts[at] != params as isize: return false
+        session_instance_family(concrete_specialization_syms[at]).len() > 0 and fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId)) == named
+
+    fn session_instance_at(at: isize) -> i32: concrete_specialization_syms[at]
+
+    fn session_generic_followers(first: i32) -> List[(i32, i32)]:
+        let found = []
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di) as i32
+            if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL: continue
+            let meta = ast.find_fn_meta(decl as NodeId)
+            if meta < 0 or ast.fn_meta_tp_count(meta) == 0: continue
+            let named = fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di)
+            let settled = []
+            for (at, template) in concrete_specialization_nodes.enumerate():
+                if template == decl: settled.push(session_instance_family(concrete_specialization_syms[at]))
+            let families = []
+            for (at, _) in concrete_specialization_nodes.enumerate():
+                if not session_follows(decl, named, at, ast.fn_meta_tp_count(meta)): continue
+                let family = session_instance_family(concrete_specialization_syms[at])
+                if not settled.contains(family) and not families.contains(family): families.push(family)
+            for family in &families:
+                var last = -1
+                for (at, _) in concrete_specialization_nodes.enumerate():
+                    if session_follows(decl, named, at, ast.fn_meta_tp_count(meta)) and session_instance_family(concrete_specialization_syms[at]) == family: last = at
+                if last >= 0: found.push((decl, session_instance_at(last)))
+        found
+
+    mut fn session_follow_instance(template: i32, instance_of: i32):
+        let earlier = concrete_specialization_by_sym.get(instance_of) ?? -1
+        if earlier < 0: return
+        let meta = ast.find_fn_meta(template as NodeId)
+        let tp_start = ast.fn_meta_tp_start(meta)
+        let tp_count = ast.fn_meta_tp_count(meta)
+        let tp_syms = []
+        let types = []
+        var pos = tp_start
+        let start = concrete_specialization_subst_starts[earlier]
+        for ti in 0..tp_count:
+            tp_syms.push(ast.get_extra(pos))
+            types.push(concrete_specialization_subst_types[start + ti])
+            pos += 2 + ast.get_extra(pos + 1)
+        let saved_syms = sema_clone_i32_list(generic_subst_param_syms)
+        let saved_types = sema_clone_i32_list(generic_subst_type_ids)
+        generic_subst_param_syms = sema_clone_i32_list(tp_syms)
+        generic_subst_type_ids = sema_clone_i32_list(types)
+        let named = fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))
+        let instance = generic_specialization_key(named, template, tp_start, tp_count)
+        generic_subst_param_syms = saved_syms
+        generic_subst_type_ids = saved_types
+        if generic_specialization_cache.contains(instance): return
+        let mono = pool_intern(f"{pool_resolve(named)}__sema__{instance}")
+        let concrete = []
+        for _ in 0..ast.fn_meta_param_count(meta): concrete.push(0)
+        let sig = check_fn_body_concrete(template, tp_syms, types, mono, concrete, template)
+        if sig >= 0: generic_specialization_cache.insert(sema_owned_text(instance), sig_return_type(sig))
+
+    fn session_fn_abi(sym: i32, decl: i32) -> str:
+        let sig: i32 = sig_lookup.get(sym) ?? -1
+        let meta = ast.find_fn_meta(decl as NodeId)
+        if sig < 0: return if meta >= 0 and ast.fn_meta_tp_count(meta) > 0: f"generic|{ast.fn_meta_flags(meta)}|{ast.fn_meta_tp_count(meta)}|{ast.fn_meta_param_count(meta)}" else: ""
+        session_sig_shape(sig, decl)
+
+    fn session_sig_shape(sig: i32, decl: i32) -> str:
+        let meta = ast.find_fn_meta(decl as NodeId)
+        let calling = FnFlags.ASYNC as i32 | FnFlags.GEN as i32 | FnFlags.COMPTIME as i32 | FnFlags.VARIADIC as i32 | FnFlags.SUSPENDS as i32 | FN_META_REQUIRED_UNIT
+        var shape = f"{if meta >= 0: ast.fn_meta_flags(meta) & calling else: 0}|{resolve_alias(sig_return_type(sig) as TypeId) as i32}|"
+        for at in 0..sig_get_param_count(sig):
+            let flags = if meta >= 0 and at < ast.fn_meta_param_count(meta): ast.fn_param_flags(ast.fn_meta_param_start(meta), at) else: 0
+            shape ++= f"{resolve_alias(sig_param_type(sig, at) as TypeId) as i32}:{flags},"
+        shape
+
+    fn session_decl_mentions(di: i32, sym: i32) -> bool:
+        if di <= 0: return false
+        let spelled = pool_resolve(sym)
+        let dot = spelled.rfind(".")
+        let member = if dot >= 0: pool_lookup_symbol(spelled.slice(dot + 1, spelled.len())) else: sym
+        let meta = ast.find_fn_meta(ast.get_decl(di))
+        if meta >= 0:
+            for at in 0..ast.fn_meta_param_count(meta):
+                if ast.fn_param_name(ast.fn_meta_param_start(meta), at) == sym: return false
+        for node in ast.get_decl(di - 1) as i32 + 1..ast.get_decl(di) as i32:
+            let kind = ast.kind(node as NodeId)
+            if kind == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true
+            if kind == NodeKind.NK_FIELD_ACCESS and member != 0 and ast.get_data1(node as NodeId) == member: return true
+        false
+
+    mut fn session_still_called(holder: i32) -> bool:
+        var walked = []
+        session_called_past(holder, walked)
+
+    mut fn session_called_past(holder: i32, mut walked: List[i32]) -> bool:
+        if session_tasks_live: return true
+        if walked.contains(holder): return false
+        walked.push(holder)
+        let held = ast.get_decl(holder)
+        let sym = fn_decl_semantic_symbol_at(held as i32, ast.get_data0(held), holder)
+        var replaced_by = holder
+        for di in holder + 1..ast.decl_count():
+            let later = ast.get_decl(di)
+            if replaced_by == holder and ast.kind(later) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di) == sym: replaced_by = di
+        if replaced_by == holder or (session_decl_abis.get(holder) ?? "") == (session_decl_abis.get(replaced_by) ?? ""): return false
+        let shape = session_decl_abis.get(holder) ?? ""
+        var family_first = holder
+        var back = holder - 1
+        var same_family = true
+        while back >= 1 and same_family:
+            let earlier = ast.get_decl(back)
+            if ast.kind(earlier) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(earlier as i32, ast.get_data0(earlier), back) == sym:
+                if (session_decl_abis.get(back) ?? "") == shape: family_first = back else: same_family = false
+            back -= 1
+        var cell_first = family_first
+        while cell_first > 1 and decl_source_file_ids[cell_first - 1] == decl_source_file_ids[family_first]: cell_first -= 1
+        let reaches_from = ast.get_decl(cell_first - 1) as i32
+        for di in cell_first..replaced_by:
+            let caller = ast.get_decl(di)
+            if ast.kind(caller) != NodeKind.NK_FN_DECL or fn_decl_semantic_symbol_at(caller as i32, ast.get_data0(caller), di) == sym: continue
+            if not session_decl_mentions(di, ast.get_data0(held)): continue
+            if not superseded_decls.contains(di) or session_called_past(di, walked): return true
+        let slots = []
+        for slot in &script_slot_syms: slots.push(slot)
+        for slot in &slots:
+            let binding = session_frame_live.get(slot) ?? 0
+            if binding == 0 or not type_holds_callable(script_slot_types.get(slot) ?? 0, 0): continue
+            if binding > reaches_from or (script_slot_muts.get(slot) ?? 0) != 0: return true
+        false
+
+    fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
+        let stale = []
+        for retyped in &session_cell_retyped:
+            for di in 1..first:
+                if di >= decl_source_file_ids.len() or decl_source_file_ids[di] as i32 < SESSION_CELL_FILES or superseded_decls.contains(di): continue
+                let decl = ast.get_decl(di)
+                if ast.kind(decl) != NodeKind.NK_FN_DECL or fn_decl_is_main(decl as i32): continue
+                if session_decl_mentions(di, retyped): stale.push((pool_resolve(ast.get_data0(decl)) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
+        stale
+
+    mut fn session_settle_cell(first: i32):
+        session_cell_retyped = []
+        let declared = sema_new_map_i32_i32()
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL: continue
+            let named = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            declared.insert(named, di)
+            let shape = session_fn_abi(named, decl as i32)
+            let earlier = session_fn_abis.get(named) ?? ""
+            if earlier.len() > 0 and earlier != shape: session_cell_retyped.push(named)
+            session_decl_abis.insert(di, shape ++ "")
+            session_fn_abis.insert(named, shape)
+        for di in 0..first:
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di): continue
+            if declared.contains(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)): superseded_decls.insert(di, 1)
+        for bi in 0..ast.script_binding_count():
+            let sym = ast.state.script_binding_syms[bi]
+            let binding = ast.state.script_binding_nodes[bi]
+            if binding < session_frame_node or pool_resolve(sym) == "_": continue
+            session_generations.insert(sym, (session_generations.get(sym) ?? 0) + 1)
+            let tid: i32 = typed_binding_types.get(binding) ?? 0
+            let view = tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding)
+            let held = session_frame_live.get(sym) ?? 0
+            if held != 0 and session_settle_rebind(sym, binding, tid, view): continue
+            if view: continue
+            session_frame_live.insert(sym, binding)
+            if not script_slot_types.contains(sym): script_slot_syms.push(sym)
+            script_slot_types.insert(sym, tid)
+            script_slot_muts.insert(sym, ast.get_data2(binding as NodeId) % 2)
+            session_frame_storage.insert(sym, binding)
+            session_note_flag(sym, binding)
+        session_settle_moves()
+
+    mut fn session_note_flag(slot: i32, storage: i32):
+        let flag = pool_intern(f"{pool_resolve(slot)}$set")
+        if not script_slot_types.contains(flag): script_slot_syms.push(flag)
+        script_slot_types.insert(flag, ty_u8 as i32)
+        script_slot_muts.insert(flag, 1)
+        session_frame_flags.insert(flag, storage)
+
+    fn session_flag_of(slot: i32) -> i32:
+        let flag = pool_lookup_symbol(f"{pool_resolve(slot)}$set")
+        if flag != 0 and session_frame_flags.contains(flag): flag else: 0
+
+    fn session_flag_storages() -> List[i32]:
+        let storages = []
+        for slot in &script_slot_syms:
+            let storage = session_frame_flags.get(slot) ?? 0
+            if storage != 0: storages.push(storage)
+        storages
+
+    mut fn session_settle_run(before: &Sema, set: &List[i32], stopped_at: i32):
+        session_frame_stale = []
+        let slots = []
+        for slot in &script_slot_syms: slots.push(slot)
+        for sym in &slots:
+            let binding = session_frame_live.get(sym) ?? 0
+            if stopped_at <= 0 or binding < session_frame_node or (session_rebinds.get(binding) ?? 0) != SessionRebind.KEEPS_STORAGE as i32: continue
+            if node_line(binding) < stopped_at or not before.session_frame_live.contains(sym): continue
+            session_frame_live.insert(sym, before.session_frame_live.get(sym) ?? 0)
+            script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
+        for sym in &slots:
+            if not session_frame_live.contains(sym) or session_frame_moved.contains(sym): continue
+            let storage = session_frame_storage.get(sym) ?? 0
+            if storage == 0 or set.contains(storage): continue
+            let was = before.session_frame_storage.get(sym) ?? 0
+            if was != 0 and was != storage and set.contains(was) and before.session_frame_live.contains(sym) and not before.session_frame_moved.contains(sym):
+                session_frame_live.insert(sym, before.session_frame_live.get(sym) ?? 0)
+                script_slot_types.insert(sym, before.script_slot_types.get(sym) ?? 0)
+                script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
+                session_frame_storage.insert(sym, was)
+                session_note_flag(sym, was)
+                continue
+            session_frame_moved.insert(sym, session_frame_node)
+            session_frame_unset.insert(sym, session_frame_node)
+            session_frame_stale.push(sym)
+
+    mut fn session_settle_rebind(sym: i32, binding: i32, tid: i32, view: bool) -> bool:
+        let old_tid = script_slot_types.get(sym) ?? 0
+        let old_mut = script_slot_muts.get(sym) ?? 0
+        let new_mut = ast.get_data2(binding as NodeId) % 2
+        if not view and resolve_alias(old_tid as TypeId) == resolve_alias(tid as TypeId):
+            let writer = if old_mut != 0 and new_mut == 0: session_capture_blocker(sym, true, true) else: 0
+            if writer != 0: session_refuse_rebind(sym, binding, writer, "become immutable", "assigns to")
+            session_rebinds.insert(binding, SessionRebind.KEEPS_STORAGE as i32)
+            session_frame_live.insert(sym, binding)
+            script_slot_muts.insert(sym, new_mut)
+            return true
+        let user = session_capture_blocker(sym, true, false)
+        if user != 0: session_refuse_rebind(sym, binding, user, if view: "become a view" else: "change type", "uses")
+        let held = session_frame_live.get(sym) ?? 0
+        let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{held}")
+        script_slot_syms.push(earlier)
+        script_slot_types.insert(earlier, old_tid)
+        script_slot_muts.insert(earlier, old_mut)
+        session_frame_storage.insert(earlier, session_frame_storage.get(sym) ?? 0)
+        session_note_flag(earlier, session_frame_storage.get(sym) ?? 0)
+        if held >= session_frame_node: session_binding_slots.insert(held, earlier) else: session_rebound.insert(sym, earlier)
+        session_retired.push(earlier)
+        session_rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
+        if view:
+            session_frame_live.remove(sym)
+            script_slot_types.remove(sym)
+            script_slot_muts.remove(sym)
+            session_frame_storage.remove(sym)
+            let kept = []
+            for slot in &script_slot_syms:
+                if slot != sym: kept.push(slot)
+            script_slot_syms = kept
+        false
+
+    mut fn session_refuse_rebind(sym: i32, binding: i32, blocker: i32, change: &str, does: &str):
+        session_ownership_refusals += 1
+        let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot {change}: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` {does} it and can still be called (§29.15, D286)", diagnostic_node_span(binding))
+        diag.add_label(diagnostic_node_span(blocker), f"`{pool_resolve(ast.get_data0(blocker as NodeId))}` is declared here")
+        diag.add_help("declare the function again in this cell, or bind the value under another name")
+        diags.emit(diag)
+
+    mut fn session_settle_moves():
+        let moves = []
+        for sym in &session_cell_moves: moves.push(sym)
+        let revives = []
+        for sym in &session_cell_revives: revives.push(sym)
+        session_cell_moves = []
+        session_cell_revives = []
+        session_revived = sema_new_map_i32_i32()
+        for sym in &revives:
+            if session_frame_moved.contains(sym): session_revived.insert(sym, 1)
+            session_frame_moved.remove(sym)
+            session_frame_unset.remove(sym)
+        for sym in &moves:
+            session_frame_moved.insert(sym, session_frame_node)
+            let blocker = session_capture_blocker(sym, false, false)
+            if blocker == 0: continue
+            session_ownership_refusals += 1
+            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", Span { file: local_file_id, start: 0, end: 0 })
+            diag.add_label(diagnostic_node_span(blocker), f"`{pool_resolve(ast.get_data0(blocker as NodeId))}` is declared here")
+            diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
+            diags.emit(diag)
+
+    mut fn session_capture_blocker(sym: i32, earlier_only: bool, writers_only: bool) -> i32:
+        let main_sym = pool_lookup_symbol("main")
+        for ri in 0..script_capture_records.len() / 4:
+            if script_capture_records[ri * 4 + 1] != sym: continue
+            let body = script_capture_records[ri * 4]
+            if body < 0 or body >= sig_names.len() or sig_names[body] == main_sym: continue
+            if writers_only and not script_helper_writes(body, sym): continue
+            let use_node = script_capture_records[ri * 4 + 2]
+            var holder = -1
+            var holder_node = 0
+            for di in 0..ast.decl_count():
+                let decl = ast.get_decl(di) as i32
+                if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL or decl <= use_node: continue
+                if fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di) != sig_names[body]: continue
+                if holder < 0 or decl < holder_node:
+                    holder = di
+                    holder_node = decl
+            if holder < 0:
+                let instance = concrete_specialization_by_sym.get(sig_names[body]) ?? -1
+                if instance >= 0:
+                    holder_node = concrete_specialization_nodes[instance]
+                    holder = find_decl_index(holder_node)
+            if holder < 0 or (superseded_decls.contains(holder) and not session_still_called(holder)): continue
+            if earlier_only and holder_node >= session_frame_node: continue
+            return holder_node
+        0
+
+    mut fn session_note_released():
+        for sym in session_live_bindings(): session_frame_live.remove(sym)
+        session_release = false
+
+    fn session_live_bindings() -> List[i32]:
+        let live = []
+        var after = 0
+        var found = true
+        while found:
+            var next = 0
+            var chosen = -1
+            for (at, sym) in script_slot_syms.enumerate():
+                let binding = session_frame_live.get(sym) ?? 0
+                if binding > after and (next == 0 or binding < next):
+                    next = binding
+                    chosen = at
+            found = chosen >= 0
+            if found:
+                live.push(script_slot_syms[chosen])
+                after = next
+        live
+
+    mut fn check_prepared():
+        let profile = sema_profile_enabled()
         validate_no_std_requirements()
-        if profile:
-            t = with_clock_nanos()
+        var t = with_clock_nanos()
         prepare_body_order(ast.decl_count())
         check_top_level_let_values()
         if profile:
@@ -10377,14 +10930,17 @@ impl Sema:
         if profile:
             sema_profile_report("collect_declarations", t)
             t = with_clock_nanos()
+        validate_collected()
+        if profile:
+            sema_profile_report("ci_scoping_copy_hooks_generics", t)
+
+    mut fn validate_collected():
         build_ci_scoping()
         validate_copy_derives()
         validate_compiler_hooks()
         validate_generic_type_decls()
         validate_trait_impl_coherence()
         validate_impl_assoc_type_bounds()
-        if profile:
-            sema_profile_report("ci_scoping_copy_hooks_generics", t)
 
 fn sema_rendering_reaches(name: &str): name == "Atomic"
 

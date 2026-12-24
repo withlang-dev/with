@@ -1,0 +1,65 @@
+//! expect-stdout: nine cells ran and the session directory held the same files after each
+//! expect-stdout: a typed tuple pattern binds across cells: 3
+//! expect-stdout: a record pattern binds across cells: 20
+//! expect-stdout: a nested pattern binds across cells: 6
+//! expect-stdout: let then a var whose initializer panics: 41, assignment refused, 41
+//! expect-stdout: var then a let whose initializer panics: 1, assignment accepted, 5
+//! expect-stdout: a rebinding that ran before a later panic: 2, assignment accepted, 9
+//! expect-stdout: ran ok=true output=[made]
+//! expect-stdout: ran ok=true output=[has a]
+//! expect-stdout: drop b
+//! expect-stdout: drop a
+//! expect-stdout: reset
+//! expect-stdout: rejected: undefined variable
+//! expect-stdout: fresh 5
+//! expect-stdout: ran ok=true output=[]
+//! expect-stdout: disposed
+//! expect-stdout: a plain result: 1 source file checked
+//! expect-stdout: the first table in a session: 3 source files checked
+//! expect-stdout: a later table: 1 source file checked
+//! expect-stdout: a semicolon inside a comment: shown 2
+//! expect-stdout: a semicolon before a comment line: silent
+//! expect-stdout: a plain trailing semicolon: silent
+//! expect-stdout: a semicolon inside a string: shown a;
+//! expect-stdout: a suspended task blocked the rebinding of what its old body reads
+//! expect-stdout: the task finished its old body with the old binding: 42
+//! expect-stdout: the rebinding was accepted once the task was done
+//! expect-stdout: cell 1: ok=true
+//! expect-stdout: waiting: pending=true done=false origin=41
+//! expect-stdout: released: done=true origin=41 output=worker saw go
+//! expect-stdout: cell 2: ok=true shown=7
+//! expect-stdout: cell 3: ok=true
+//! expect-stdout: detached: done=true origin=43 output=fired
+//! expect-stdout: cell 4: ok=true
+//! expect-stdout: failed: ok=false origin=44
+//! expect-stdout: cell 5: ok=true shown=2
+//! expect-stdout: cell 6: ok=true
+//! expect-stdout: closed: ok=true pending=false
+//! expect-stdout: two headers that define the same macro: 5
+//! expect-stdout: a later cell still sees both: 9
+//! expect-stdout: single precision sine and cosine in a function: true
+//! expect-stdout: double precision sine and cosine in a function: true
+//! expect-stdout: powers, roots and logarithms: true
+
+use cases.session_math.run_session_math
+use cases.session_no_files.run_session_no_files
+use cases.session_patterns.run_session_patterns
+use cases.session_rebind_panic.run_session_rebind_panic
+use cases.session_reset.run_session_reset
+use cases.session_rich_result_checks.run_session_rich_result_checks
+use cases.session_silenced_cell.run_session_silenced_cell
+use cases.session_task_blocks_rebind.run_session_task_blocks_rebind
+use cases.session_tasks_between_cells.run_session_tasks_between_cells
+use cases.session_two_c_imports.run_session_two_c_imports
+
+fn main:
+    run_session_no_files()
+    run_session_patterns()
+    run_session_rebind_panic()
+    run_session_reset()
+    run_session_rich_result_checks()
+    run_session_silenced_cell()
+    run_session_task_blocks_rebind()
+    run_session_tasks_between_cells()
+    run_session_two_c_imports()
+    run_session_math()

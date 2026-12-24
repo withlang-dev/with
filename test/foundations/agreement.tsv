@@ -1974,6 +1974,7 @@ test/behavior/behav_noalias_attr.with	*	evaluator
 test/behavior/behav_nonassoc_parenthesized.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_not_cond_typing.with	*	evaluator
 test/behavior/behav_notebook_auto_display.with	*	excluded: native-runtime: dispatches presentation through the notebook runtime display hook
+test/behavior/behav_notebook_mime_keys.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
 test/behavior/behav_notebook_present.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_notebook_validation.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
 test/behavior/behav_null_none.with	*	evaluator

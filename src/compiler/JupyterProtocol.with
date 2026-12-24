@@ -95,8 +95,6 @@ type JupCursorInput { code: str, cursor_pos: i64 }
 type JupInspectInput { code: str, cursor_pos: i64, detail_level: Option[i64] }
 type JupShutdownInput { restart: bool }
 type JupStdinInput { value: str }
-type JupDebugInput { seq: i64, command: str }
-
 type JupRequest {
     code: str,
     silent: bool,
@@ -161,13 +159,6 @@ fn jup_validate_input(kind: &str, obj: &JupJsonObj) -> str:
         if jup_field_kind(obj, "restart") != 3: return "restart"
     else if kind == "input_reply":
         if jup_field_kind(obj, "value") != 1: return "value"
-    else if kind == "debug_request":
-        let (ok, seq) = jup_obj_get_i64(obj, "seq")
-        if not ok or seq < 1 or seq > 2147483647: return "seq"
-        if jup_obj_get_str(obj, "type").1 != "request": return "type"
-        if jup_obj_get_str(obj, "command").1.len() == 0: return "command"
-        let args_kind = jup_field_kind(obj, "arguments")
-        if args_kind != 0 and args_kind != 5: return "arguments"
     ""
 
 fn jup_typed_input[T](reader: fn(str) -> T, kind: &str, text: &str, obj: &JupJsonObj) -> (JupRequest, str):
@@ -240,12 +231,6 @@ fn jup_typed_input[T](reader: fn(str) -> T, kind: &str, text: &str, obj: &JupJso
             match from_json[JupStdinInput](text):
                 Ok(input) => req.value = input.value
                 Err(_) => return (req, "value")
-        else if kind == "debug_request":
-            match from_json[JupDebugInput](text):
-                Ok(input) =>
-                    req.seq = input.seq
-                    req.command = input.command
-                Err(_) => return (req, "seq or command")
         (req, "")
 
 type JupyterMessage {
@@ -562,3 +547,4 @@ impl Utf8StreamDecoder:
         total_offset = total_offset + pending.len()
         pending = []
         out
+

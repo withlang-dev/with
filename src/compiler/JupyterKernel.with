@@ -1,7 +1,6 @@
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
-use compiler.JupyterDebugger.*
 use compiler.EmbeddedJupyterData.embedded_jupyter_help_data
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
@@ -18,14 +17,23 @@ var g_jup_compiler_version: str = ""
 fn jup_set_compiler_version(version: &str): g_jup_compiler_version = version.to_owned()
 fn jup_compiler_version() -> str: with_str_clone_ref(g_jup_compiler_version)
 
+type JupTaskParent {
+    submission: i64,
+    parent: str,
+}
+
+let JUP_TASK_SLICE_NS: i64 = 20000000
+let JUP_TASK_WATCH_NS: i64 = 50000000
+var g_jup_task_watch_ns: i64 = 0
+
 type JupyterKernel {
+    task_parents: List[JupTaskParent],
     cfg: JupyterConnectionConfig,
     limits: JZmtpLimits,
     jlim: JupyterLimits,
     session_uuid: str,
     next_command_id: i64,
     msg_seq: i64,
-    dap_seq: Atomic[i64],
     running: bool,
     poisoned: bool,
     restart_requested: bool,
@@ -36,8 +44,6 @@ type JupyterKernel {
     hb: JZmtpRouter,
     engine: SessionEngine,
     history: JupHistory,
-    dbg: JupyterDebugger,
-    debugger_enabled: bool,
     stdout_dec: Utf8StreamDecoder,
     stderr_dec: Utf8StreamDecoder,
     active_stdin_identity: List[u8],
@@ -49,9 +55,6 @@ type JupyterKernel {
 fn jupyter_kernel_set_limits(mut k: JupyterKernel, lim: JupyterLimits):
     k.engine.orc.jit_bytes_limit = lim.jit_bytes
     session_meter_limits(k.engine.meter, lim.compiler_bytes, lim.runtime_bytes, lim.heap_bytes, lim.tasks)
-    k.dbg.max_recording_events = lim.recording_events
-    k.dbg.max_recording_bytes = lim.recording_bytes
-    k.dbg.max_recording_ms = lim.recording_ms
     k.jlim = lim
 
 fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_root: &str, opt_level: i32, limits: JZmtpLimits, embedded: bool = false) -> (bool, JupyterKernel, str):
@@ -61,26 +64,22 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
     var (control, e4) = if e3.len() == 0: JZmtpRouter.bind(cfg.control_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e3)
     var (hb, e5) = if e4.len() == 0: JZmtpRouter.bind(cfg.hb_port, limits) else: (JZmtpRouter { listen_fd: -1, port: 0, limits, peers: [], next_auto_id: 1 }, e4)
     var (eng, e6) = if e5.len() == 0: session_engine_create(self_exe, project_root, opt_level, embedded) else: (session_engine_closed(opt_level), e5 ++ "")
-    let dbg_state = jupyter_dbg_new(eng.session_id, 100000)
-    if e6.len() > 0 or dbg_state.mirror_dir.len() == 0:
+    if e6.len() > 0:
         shell.close()
         iopub.close()
         stdin.close()
         control.close()
         hb.close()
-        let err = if e6.len() > 0: e6 else: "cannot create debugger source directory under " ++ runtime_temp_dir()
-        if dbg_state.mirror_dir.len() > 0 and runtime_remove_tree(dbg_state.mirror_dir) != 0:
-            with_eprint("cannot clean up failed debugger startup")
         let close_err = session_engine_dispose(eng)
         let k = JupyterKernel {
-            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", next_command_id: 0, msg_seq: 0, dap_seq: Atomic.new(1), running: false, poisoned: false, restart_requested: false,
+            cfg, limits, jlim: jupyter_default_limits(), session_uuid: "", next_command_id: 0, msg_seq: 0, running: false, poisoned: false, restart_requested: false,
             shell, iopub, stdin, control, hb, engine: session_engine_closed(opt_level),
-            history: jup_empty_history(), dbg: dbg_state, debugger_enabled: false,
+            history: jup_empty_history(),
             stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
             active_stdin_identity: [], stdin_expected: false,
-            rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
+            rejected_invalid_count: 0, rejected_wrong_stdin_count: 0, task_parents: [],
         }
-        return (false, k, err ++ close_err)
+        return (false, k, e6 ++ close_err)
 
     var resolved_cfg = cfg
     resolved_cfg.shell_port = shell.port
@@ -91,13 +90,13 @@ fn jupyter_kernel_start(cfg: JupyterConnectionConfig, self_exe: &str, project_ro
 
     let suuid = f"with-sess-{eng.session_id}"
     var k = JupyterKernel {
-        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, next_command_id: 9007199254740991, msg_seq: 1, dap_seq: Atomic.new(1),
+        cfg: resolved_cfg, limits, jlim: jupyter_default_limits(), session_uuid: suuid, next_command_id: 9007199254740991, msg_seq: 1,
         running: true, poisoned: false, restart_requested: false,
         shell, iopub, stdin, control, hb, engine: eng,
-        history: jup_empty_history(), dbg: dbg_state, debugger_enabled: true,
+        history: jup_empty_history(),
         stdout_dec: Utf8StreamDecoder.new("stdout"), stderr_dec: Utf8StreamDecoder.new("stderr"),
         active_stdin_identity: [], stdin_expected: false,
-        rejected_invalid_count: 0, rejected_wrong_stdin_count: 0,
+        rejected_invalid_count: 0, rejected_wrong_stdin_count: 0, task_parents: [],
     }
     jup_pub_status(k, "{}", "starting")
     (true, k, "")
@@ -112,10 +111,6 @@ fn jup_next_header(session_uuid: &str, seq: i64, msg_type: &str) -> str:
         version: JUPYTER_PROTOCOL_VERSION,
     }
     jupyter_header_to_json_str(h)
-
-fn jup_dap_message(sequence: i64, payload: &str) -> str:
-    assert(payload.starts_with("{") and payload.ends_with("}"))
-    payload.slice(0, payload.len() - 1) ++ f",\"seq\":{sequence}}}"
 
 fn jup_pub_iopub(mut k: JupyterKernel, topic: &str, msg_type: &str, parent_raw: &str, content_json: &str):
     let seq = k.msg_seq
@@ -305,46 +300,6 @@ var g_jup_exec_interrupt_ns: i64 = 0
 var g_jup_exec_unint_notified: i32 = 0
 var g_jup_exec_parent: str = ""
 var g_jup_exec_count: i64 = 0
-var g_jup_dbg_pause_req: Atomic[i32]
-var g_jup_dbg_parked: Atomic[i32]
-var g_jup_dbg_resume_event: Atomic[i64]
-var g_jup_dbg_step_mode: i32 = 0
-var g_jup_dbg_step_target_depth: i32 = 0
-var g_jup_dbg_step_task: Atomic[i64]
-var g_jup_dbg_stop_line: i32 = 1
-var g_jup_dbg_last_tick: i64 = 0
-var g_jup_dbg_active_path: str = ""
-
-fn jup_dbg_continue_parked(dbg: &JupyterDebugger, live: &SessionEngine, command: &str, seq: i64) -> (str, bool):
-    let prefix = f"{{\"type\":\"response\",\"request_seq\":{seq},\"command\":\"{command}\","
-    var depth = g_sess_dbg_depth
-    var body = if command == "continue": "{\"allThreadsContinued\":true}" else: "{}"
-    if dbg.mode == "History":
-        let event = dbg.selected_event_id
-        let index = jup_dbg_find_event_idx(dbg, event)
-        if index < 0:
-            return (prefix ++ f"\"success\":false,\"message\":\"ExpiredCheckpoint: event #{event}\"}}", false)
-        let task_issue = jup_dbg_task_issue(dbg.events[index])
-        var selected_dispatch = List[i64].new()
-        let disp_issue = if task_issue.len() == 0 and dbg.events[index].unit_id > 0: session_recorded_dispatch(live, dbg.events[index].submission_id, dbg.events[index].unit_id, selected_dispatch) else: ""
-        let native_issue = if dbg.events[index].native_call.len() > 0 and dbg.events[index].native_phase == "enter": f"BoundaryError: native call '{dbg.events[index].native_call}' cannot restore missing foreign frame state" else: ""
-        let issue = if task_issue.len() > 0: task_issue else if native_issue.len() > 0: native_issue else if disp_issue.len() > 0: disp_issue else: jup_dbg_slot_issue(live, dbg.events[index].slots)
-        if issue.len() > 0:
-            return (prefix ++ "\"success\":false,\"message\":" ++ jup_json_quote(issue) ++ "}", false)
-        depth = dbg.events[index].call_depth
-        body = f"{{\"allThreadsContinued\":true,\"resumedHere\":true,\"branchId\":{dbg.next_branch_id},\"eventId\":{event}}}"
-        g_jup_dbg_resume_event.store(event, .Release)
-    if command == "continue":
-        let cur_task = g_sess_dbg_task as i64
-        let step_task = g_jup_dbg_step_task.load(.Acquire)
-        if step_task <= 0 or cur_task <= 0 or cur_task == step_task:
-            g_jup_dbg_step_mode = 0
-    else:
-        g_jup_dbg_step_mode = if command == "stepIn": 1 else if command == "next": 2 else: 3
-        g_jup_dbg_step_target_depth = if command == "stepOut" and depth > 0: depth - 1 else: depth
-        g_jup_dbg_step_task.store(g_sess_dbg_task as i64, .Release)
-    g_jup_dbg_pause_req.store(0, .Release)
-    (prefix ++ "\"success\":true,\"body\":" ++ body ++ "}", true)
 
 fn jup_live_publish(addr: i64, kind: &str, parent: &str, content: &str):
     while g_jup_exec_publish.swap(1, .Acquire) != 0: with_usleep(50)
@@ -354,9 +309,7 @@ fn jup_live_publish(addr: i64, kind: &str, parent: &str, content: &str):
         let seq = g_jup_exec_seq.fetch_add(1)
         let hdr = jup_next_header((*k).session_uuid, seq, kind)
         let topic = "kernel." ++ (*k).session_uuid ++ "." ++ kind
-        let wire = if kind == "debug_event":
-            jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", jup_dap_message((*k).dap_seq.fetch_add(1), content), [], (*k).cfg.key)
-        else: jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", content, [], (*k).cfg.key)
+        let wire = jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).iopub.publish(wire)
 
 fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content: &str):
@@ -364,9 +317,7 @@ fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content
         let k = addr as *mut JupyterKernel
         let seq = g_jup_exec_seq.fetch_add(1)
         let hdr = jup_next_header((*k).session_uuid, seq, kind)
-        let wire = if kind == "debug_reply":
-            jupyter_encode_wire([], hdr, parent, "{}", jup_dap_message((*k).dap_seq.fetch_add(1), content), [], (*k).cfg.key)
-        else: jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
+        let wire = jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).control.send_to(route, wire)
 
 fn jup_control_execution_error(count: i64, active: bool) -> str:
@@ -407,8 +358,6 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         if not shutdown and interrupt_parent.len() == 0:
                             interrupt_parent = cparent ++ ""
                             interrupt_route = jzmtp_copy_bytes(ct_id)
-                        g_jup_dbg_pause_req.store(0, .Release)
-                        g_jup_dbg_parked.store(0, .Release)
                         if shutdown:
                             let body = if cmsg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}"
                             jup_live_reply(kaddr, ct_id, "shutdown_reply", cparent, body)
@@ -416,67 +365,9 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         else:
                             jup_live_reply(kaddr, ct_id, "interrupt_reply", cparent, "{\"status\":\"ok\"}")
                     else if cmsg.header.msg_type == "kernel_info_request":
-                        jup_live_reply(kaddr, ct_id, "kernel_info_reply", cparent, jup_kernel_info_content((*kptr).debugger_enabled))
+                        jup_live_reply(kaddr, ct_id, "kernel_info_reply", cparent, jup_kernel_info_content())
                     else if cmsg.header.msg_type == "execute_request":
                         jup_live_reply(kaddr, ct_id, "execute_reply", cparent, jup_control_execution_error(g_jup_exec_count, true))
-                    else if cmsg.header.msg_type == "debug_request":
-                        let rseq = cmsg.request.seq
-                        let dcmd = cmsg.request.command
-                        var dap_reply = ""
-                        var dap_event = ""
-                        var wake = false
-                        if dcmd == "pause":
-                            g_jup_dbg_pause_req.store(1, .Release)
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"pause\",\"body\":{{}}}"
-                        else if dcmd == "attach":
-                            (*kptr).dbg.is_started = true
-                            let poll: extern "C" fn(i64, i64) -> Unit = jup_dbg_live_poll_cb
-                            session_set_dbg_poll_hook(poll as i64, kaddr)
-                            let earliest = if (*kptr).dbg.events.len() > 0: (*kptr).dbg.events[0].event_id else: (*kptr).dbg.next_event_id
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"attach\",\"body\":{{\"recordingId\":" ++ jup_json_quote((*kptr).dbg.recording_id) ++ f",\"earliestEventId\":{earliest}}}}}"
-                        else if dcmd == "stepIn" or dcmd == "stepOut" or dcmd == "next" or dcmd == "continue":
-                            if g_jup_dbg_parked.load(.Acquire) == 0 or g_session_debug_engine == 0:
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is not paused\"}"
-                            else:
-                                let live = g_session_debug_engine as *const SessionEngine
-                                let (reply, ok) = jup_dbg_continue_parked((*kptr).dbg, *live, dcmd, rseq)
-                                dap_reply = reply
-                                wake = ok
-                                if wake: dap_event = "{\"type\":\"event\",\"event\":\"continued\",\"body\":{\"threadId\":1,\"allThreadsContinued\":true}}"
-                        else if dcmd == "disconnect":
-                            g_jup_exec_disconnected.store(1, .Release)
-                            g_jup_dbg_pause_req.store(0, .Release)
-                            g_jup_dbg_parked.store(0, .Release)
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"disconnect\",\"body\":{{}}}"
-                        else if g_jup_dbg_parked.load(.Acquire) != 0 and g_session_debug_engine != 0:
-                            let live = g_session_debug_engine as *const SessionEngine
-                            if dcmd == "debugInfo":
-                                dap_reply = jup_dbg_info((*kptr).dbg, rseq)
-                            else if dcmd == "threads":
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":true,\"command\":\"threads\",\"body\":{{\"threads\":[{{\"id\":1,\"name\":\"main\"}}]}}}"
-                            else if dcmd == "stackTrace" or dcmd == "scopes" or dcmd == "variables":
-                                let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
-                                let args = if has_args: jup_parse_json_obj(raw) else: JupJsonObj { ok: true, entries: [], err: "" }
-                                dap_reply = jup_dbg_inspection((*kptr).dbg, *live, rseq, dcmd, args, true, g_jup_dbg_active_path)
-                            else if dcmd == "source":
-                                let (has_args, raw) = jup_obj_get_raw_obj(cmsg.content, "arguments")
-                                let args = if has_args: jup_parse_json_obj(raw) else: JupJsonObj { ok: true, entries: [], err: "" }
-                                dap_reply = jup_dbg_source_response((*kptr).dbg, rseq, args)
-                            else if dcmd == "returnToLive":
-                                let (reply, notice) = jup_dbg_return_to_live_response((*kptr).dbg, rseq, true)
-                                dap_reply = reply
-                                dap_event = notice
-                            else if dcmd == "stepBack" or dcmd == "reverseNext" or dcmd == "reverseContinue":
-                                let (reply, notice) = jup_dbg_history_step((*kptr).dbg, dcmd, rseq)
-                                dap_reply = reply
-                                dap_event = notice
-                            else:
-                                dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"unsupported while paused\"}"
-                        else:
-                            dap_reply = "{\"type\":\"response\"," ++ f"\"request_seq\":{rseq},\"success\":false,\"command\":" ++ jup_json_quote(dcmd) ++ ",\"message\":\"executor is running\"}"
-                        jup_live_reply(kaddr, ct_id, "debug_reply", cparent, dap_reply)
-                        if dap_event.len() > 0: jup_live_publish(kaddr, "debug_event", cparent, dap_event)
-                        if wake: g_jup_dbg_parked.store(0, .Release)
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
             let now_ns = with_clock_nanos()
@@ -485,8 +376,6 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                 g_jup_exec_cancelled.store(1, .Release)
                 session_request_active_interrupt()
                 if g_jup_exec_interrupt_ns == 0: g_jup_exec_interrupt_ns = now_ns
-                g_jup_dbg_pause_req.store(0, .Release)
-                g_jup_dbg_parked.store(0, .Release)
                 jup_shutdown_acknowledged()
             if (*kptr).jlim.tasks > 0 and (with_fiber_live_fibers() as i64) > (*kptr).jlim.tasks:
                 g_jup_exec_cancelled.store(1, .Release)
@@ -511,59 +400,6 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                                 let _sent = (*kptr).control.peers[i].send_multipart(wire)
                     jup_live_publish(kaddr, "error", g_jup_exec_parent, ucontent)
     0
-
-fn jup_dbg_live_poll_cb(ctx: i64, line_or_tick: i64):
-    jup_dbg_poll(ctx, line_or_tick, true)
-
-fn jup_dbg_restored_poll_cb(ctx: i64, line_or_tick: i64):
-    jup_dbg_poll(ctx, line_or_tick, false)
-
-fn jup_dbg_poll(ctx: i64, line_or_tick: i64, record: bool):
-    if ctx == 0 or g_jup_exec_disconnected.load(.Acquire) != 0 or session_is_interrupt_pending(): return
-    var hit_bp = false
-    var is_stmt_line = false
-    if line_or_tick < 0:
-        is_stmt_line = true
-        let stmt_line = (-line_or_tick) as i32
-        g_jup_dbg_stop_line = stmt_line
-        unsafe:
-            let kptr = ctx as *mut JupyterKernel
-            let path = jupyter_dbg_frame_path((*kptr).dbg, g_sess_dbg_depth, g_jup_dbg_active_path)
-            hit_bp = jupyter_dbg_has_breakpoint((*kptr).dbg, path, stmt_line)
-            if record and (*kptr).dbg.is_started:
-                assert(g_session_debug_engine != 0, "missing active session at debugger checkpoint")
-                let live = g_session_debug_engine as *const SessionEngine
-                let snaps = jupyter_dbg_snapshot_slots(*live, (*kptr).dbg.max_recording_bytes)
-                jupyter_dbg_record_event((*kptr).dbg, (*live).next_submission_id - 1, 0, (*live).revision, path, stmt_line, f"line {stmt_line}", g_sess_dbg_depth, "", snaps)
-    else:
-        g_jup_dbg_last_tick = line_or_tick
-    let cur_task = session_current_task() as i64
-    let step_task = g_jup_dbg_step_task.load(.Acquire)
-    let fiber_match = step_task <= 0 or cur_task <= 0 or cur_task == step_task
-    let step_hit = is_stmt_line and fiber_match and (g_jup_dbg_step_mode == 1 or ((g_jup_dbg_step_mode == 2 or g_jup_dbg_step_mode == 3) and g_sess_dbg_depth <= g_jup_dbg_step_target_depth))
-    let should_stop = hit_bp or g_jup_dbg_pause_req.load(.Acquire) != 0 or step_hit
-    if not should_stop: return
-    let reason = if hit_bp: "breakpoint" else if g_jup_dbg_pause_req.load(.Acquire) != 0: "pause" else: "step"
-    g_jup_dbg_pause_req.store(0, .Release)
-    if step_hit: g_jup_dbg_step_mode = 0
-    var event: i64 = 0
-    unsafe:
-        let kptr = ctx as *mut JupyterKernel
-        (*kptr).dbg.is_paused = true
-        event = (*kptr).dbg.live_event_id
-    let dev = jup_dbg_stopped(reason, g_jup_dbg_stop_line, event, "Live")
-    session_clock_pause()
-    g_jup_dbg_parked.store(1, .Release)
-    jup_live_publish(ctx, "debug_event", g_jup_exec_parent, dev)
-    while g_jup_dbg_parked.load(.Acquire) != 0 and not session_is_interrupt_pending() and g_jup_exec_disconnected.load(.Acquire) == 0:
-        with_nanosleep(5000000)
-    session_clock_resume()
-    g_jup_dbg_parked.store(0, .Release)
-    if g_jup_dbg_resume_event.load(.Acquire) != 0: session_request_active_interrupt()
-    unsafe:
-        let kptr = ctx as *mut JupyterKernel
-        (*kptr).dbg.stop_generation += 1
-        (*kptr).dbg.is_paused = false
 
 fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
     if not g_jup_stdin_allow:
@@ -610,8 +446,7 @@ fn jup_failure_fields(id: i64, count: i64, d: &SessionDiagnostic, kind: &str, me
     let name = jup_json_quote(kind)
     "\"ename\":" ++ name ++ ",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ name ++ "," ++ msg ++ "],\"with_diagnostic\":" ++ issue
 
-fn jup_kernel_info_content(debugger_enabled: bool) -> str:
-    let feats = if debugger_enabled: "[\"debugger\"]" else: "[]"
+fn jup_kernel_info_content() -> str:
     let version = jup_json_quote(jup_compiler_version())
     "{\"status\":\"ok\"" ++
     ",\"protocol_version\":" ++ jup_json_quote(JUPYTER_PROTOCOL_VERSION) ++
@@ -619,10 +454,10 @@ fn jup_kernel_info_content(debugger_enabled: bool) -> str:
     ",\"implementation_version\":" ++ version ++
     ",\"language_info\":{\"name\":\"with\",\"version\":" ++ version ++ ",\"mimetype\":\"text/x-with\",\"file_extension\":\".with\",\"pygments_lexer\":\"with\"}" ++
     ",\"banner\":" ++ jup_json_quote("With " ++ jup_compiler_version() ++ " interactive kernel") ++
-    ",\"supported_features\":" ++ feats ++
+    ",\"supported_features\":[]" ++
     ",\"help_links\":" ++ embedded_jupyter_help_data() ++ "}"
 
-fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, code: &str, debug_cell: bool, count: i64) -> i64:
+fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, count: i64) -> i64:
     g_jup_exec_count = count
     g_jup_stdin_parent = parent.to_owned()
     g_jup_stdin_allow = allow_stdin
@@ -634,21 +469,6 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
     session_clock_reset(k.jlim.execution_ms)
     g_jup_exec_interrupt_ns = 0
     g_jup_exec_unint_notified = 0
-    g_jup_dbg_pause_req.store(0, .Release)
-    g_jup_dbg_parked.store(0, .Release)
-    g_jup_dbg_resume_event.store(0, .Release)
-    g_jup_dbg_step_mode = 0
-    g_jup_dbg_step_target_depth = 0
-    g_jup_dbg_stop_line = 1
-    g_jup_dbg_last_tick = 0
-    session_clear_debug_frames()
-    if debug_cell:
-        let dpath = jupyter_dbg_dump_cell(k.dbg, code)
-        if dpath.len() == 0:
-            k.stdin_expected = false
-            session_clock_reset(0)
-            return -2
-        g_jup_dbg_active_path = with_str_clone_ref(dpath)
     session_clear_pending_interrupt()
     g_jup_exec_kernel_ptr = (&raw mut k) as i64
     g_jup_exec_active.store(1, .Release)
@@ -661,47 +481,9 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, co
         return watcher
     let stdin_cb: extern "C" fn(i64, *mut u8) -> i32 = jup_stdin_hook_cb
     session_set_stdin_hook(stdin_cb as i64, g_jup_exec_kernel_ptr)
-    if debug_cell and k.dbg.is_started:
-        let dbg_cb: extern "C" fn(i64, i64) -> Unit = jup_dbg_live_poll_cb
-        session_set_dbg_poll_hook(dbg_cb as i64, g_jup_exec_kernel_ptr)
     watcher
 
-fn jup_resume_parked(mut k: JupyterKernel, mut res: SessionSubmitResult, mut batch: JupOutputBatch, silent: bool):
-    loop:
-        let event = g_jup_dbg_resume_event.swap(0)
-        if event <= 0: return
-        if k.engine.state == SESSION_STATE_POISONED or g_jup_exec_cancelled.load(.Acquire) != 0 or
-            session_is_interrupt_pending() or session_clock_expired(): return
-        if not res.caught_unwind or res.error_kind != SESS_ERR_INTERRUPTED:
-            if res.ok:
-                res.ok = false
-                res.error_kind = "BoundaryError"
-                res.error_message = "did not leave the parked frame"
-            return
-        let (found, error) = jupyter_dbg_select_event(k.dbg, event)
-        if not found:
-            res.error_kind = "ExpiredCheckpoint"
-            res.error_message = error
-            return
-        let visit: extern "C" fn(i64, i64) -> Unit = jup_dbg_restored_poll_cb
-        var delivery = JupResumeDelivery { poll: visit as i64, context: g_jup_exec_kernel_ptr, result: None }
-        let (ok, _, why) = jup_dbg_resume_execution(k.dbg, k.engine, delivery)
-        if let Some(next) = delivery.result:
-            if not silent: batch.capture(k, res)
-            res = next
-            if not ok and res.ok:
-                res.ok = false
-                res.error_kind = "BoundaryError"
-                res.error_message = why
-        else:
-            res.ok = ok
-            res.caught_unwind = false
-            res.error_kind = if ok: SESS_ERR_NONE else if why.starts_with("ExpiredCheckpoint"): "ExpiredCheckpoint" else: "BoundaryError"
-            res.error_message = why
-            return
-
 fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
-    session_set_dbg_poll_hook(0, 0)
     session_set_stdin_hook(0, 0)
     g_jup_exec_active.store(0, .Release)
     with_thread_join(watcher)
@@ -710,7 +492,6 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
     session_clock_reset(0)
     k.msg_seq = g_jup_exec_seq.load(.Acquire)
     k.stdin_expected = false
-    if g_jup_exec_disconnected.load(.Acquire) != 0: jup_dbg_detach(k.dbg)
     let shutdown = g_jup_exec_shutdown.load(.Acquire)
     if shutdown != 0:
         k.running = false
@@ -789,18 +570,79 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
         with_eprint("PoisonedSession: no control peer received the shutdown notice")
     true
 
+fn jup_note_task_parent(mut k: JupyterKernel, submission: i64, parent: &str):
+    if k.task_parents.len() >= 256: k.task_parents.remove(0)
+    k.task_parents.push(JupTaskParent { submission, parent: parent ++ "" })
+
+fn jup_task_parent(k: &JupyterKernel, submission: i64) -> str:
+    for known in &k.task_parents:
+        if known.submission == submission: return known.parent ++ ""
+    "{}"
+
+fn jup_task_watch_cb(addr: i64):
+    let now = with_clock_nanos()
+    if addr == 0 or now - g_jup_task_watch_ns < JUP_TASK_WATCH_NS: return
+    g_jup_task_watch_ns = now
+    unsafe:
+        let kptr = addr as *mut JupyterKernel
+        let (hb_ok, hb_id, hb_frames, _) = (*kptr).hb.recv_any(0)
+        if hb_ok: (*kptr).hb.send_to(hb_id, hb_frames)
+        let (ct_ok, ct_id, ct_frames, _) = (*kptr).control.recv_any(0)
+        if not ct_ok: return
+        let (valid, msg, _) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
+        if not valid:
+            (*kptr).control.disconnect(ct_id)
+            (*kptr).rejected_invalid_count += 1
+            return
+        let parent = jzmtp_str_from_bytes(msg.header_raw)
+        let asked = msg.header.msg_type ++ ""
+        if asked == "interrupt_request":
+            session_request_active_interrupt()
+            jup_live_reply(addr, ct_id, "interrupt_reply", parent, "{\"status\":\"ok\"}")
+        else if asked == "shutdown_request":
+            (*kptr).restart_requested = msg.request.restart
+            (*kptr).running = false
+            session_request_active_interrupt()
+            jup_live_reply(addr, ct_id, "shutdown_reply", parent, if msg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}")
+            jup_shutdown_acknowledged()
+        else if asked == "kernel_info_request":
+            jup_live_reply(addr, ct_id, "kernel_info_reply", parent, jup_kernel_info_content())
+        else:
+            jup_live_reply(addr, ct_id, asked.replace("_request", "_reply"), parent, "{\"status\":\"error\",\"ename\":\"Busy\",\"evalue\":\"a background task is running; send the request again\",\"traceback\":[]}")
+
+fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
+    if not k.running or k.engine.state == SESSION_STATE_POISONED or not session_tasks_pending(): return false
+    session_meter_select(k.engine.meter)
+    g_jup_exec_seq.store(k.msg_seq, .Release)
+    g_jup_task_watch_ns = with_clock_nanos()
+    let watch: extern "C" fn(i64) -> Unit = jup_task_watch_cb
+    session_set_watch_hook(watch as i64, (&raw mut k) as i64)
+    let (drove, res) = session_engine_drive(k.engine, JUP_TASK_SLICE_NS)
+    session_set_watch_hook(0, 0)
+    k.msg_seq = g_jup_exec_seq.load(.Acquire)
+    if not drove: return false
+    let parent = jup_task_parent(k, res.submission_id)
+    var batch = jup_output_batch(k.jlim)
+    batch.capture(k, res)
+    jup_publish_batch(k, parent, batch, res.exec_count)
+    if not res.ok:
+        jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".error", "error", parent, "{" ++ jup_error_fields(res) ++ "}")
+        if res.error_kind == SESS_ERR_POISONED: k.engine.state = SESSION_STATE_POISONED
+    true
+
 fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
     session_meter_select(k.engine.meter)
     if jup_poison_exit(k): return true
     var handled = false
     k.iopub.poll_peers()
 
-    let (hb_ok, hb_id, hb_frames, _hb_err) = k.hb.recv_any(5)
+    let side_ms = if timeout_ms == 0: 0 else: 5
+    let (hb_ok, hb_id, hb_frames, _hb_err) = k.hb.recv_any(side_ms)
     if hb_ok:
         let _e = k.hb.send_to(hb_id, hb_frames)
         handled = true
 
-    let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(5)
+    let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(side_ms)
     if ct_ok:
         handled = true
         let (dok, msg, _derr) = jupyter_decode_wire(ct_frames, k.cfg.key)
@@ -827,28 +669,17 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
             else if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content(k.debugger_enabled))
+                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
             else if msg.header.msg_type == "execute_request":
                 let seq = k.msg_seq
                 k.msg_seq += 1
                 let reply = jup_control_execution_error(k.engine.execution_count, false)
                 k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
-            else if msg.header.msg_type == "debug_request":
-                let (dap_reply, dap_ev) = jupyter_dbg_handle_dap(k.dbg, k.engine, msg.content)
-                if jup_poison_exit(k): return true
-                let seq = k.msg_seq
-                k.msg_seq = k.msg_seq + 1
-                let reply = jup_dap_message(k.dap_seq.fetch_add(1), dap_reply)
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "debug_reply", parent_str, "{}", reply)
-                if dap_ev.len() > 0:
-                    let de_topic = "kernel." ++ k.session_uuid ++ ".debug_event"
-                    let event = jup_dap_message(k.dap_seq.fetch_add(1), dap_ev)
-                    jup_pub_iopub(k, de_topic, "debug_event", parent_str, event)
             jup_pub_status(k, parent_str, "idle")
 
     if not k.running: return handled
 
-    let (st_ok, st_id, st_frames, _st_err) = k.stdin.recv_any(5)
+    let (st_ok, st_id, st_frames, _st_err) = k.stdin.recv_any(side_ms)
     if st_ok:
         handled = true
         let (dok, _msg, _derr) = jupyter_decode_wire(st_frames, k.cfg.key)
@@ -872,7 +703,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
             if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content(k.debugger_enabled))
+                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
             else if msg.header.msg_type == "comm_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
@@ -913,7 +744,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
             else if queued and msg.header.msg_type == "execute_request":
                 let seq = k.msg_seq
                 k.msg_seq += 1
-                let reply = f"{{\"status\":\"abort\",\"execution_count\":{k.engine.execution_count}}}"
+                let reply = f"{{\"status\":\"aborted\",\"execution_count\":{k.engine.execution_count}}}"
                 k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
             else if msg.header.msg_type == "execute_request":
                 let code = msg.request.code
@@ -943,13 +774,13 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     var cplain = ""
                     var cekind = ""
                     var cemsg = ""
-                    let evaluates = cmd.ok and (cmd.name == "%resume" or msg.request.expressions.len() > 0)
-                    let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, cmd.source_operand, false, next_cnt) else: -1
+                    let evaluates = cmd.ok and msg.request.expressions.len() > 0
+                    let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, next_cnt) else: -1
                     if evaluates and command_watcher < 0:
                         cekind = "KernelError"
                         cemsg = "could not start Control service"
                     else:
-                        let (ok_c, pl_c, ek_c, em_c) = jupyter_interactive_command(k.dbg, k.engine, cmd, code, site)
+                        let (ok_c, pl_c, ek_c, em_c) = jupyter_interactive_command(k.engine, cmd, code, site)
                         cok = ok_c
                         cplain = pl_c
                         cekind = ek_c
@@ -960,10 +791,9 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false
                     if jup_poison_exit(k): return true
-                    let nav_only = cmd.ok and (cmd.name == "%timeline" or cmd.name == "%back" or cmd.name == "%forward" or cmd.name == "%live")
                     if cok and cmd.name == "%reset":
                         k.history = jup_empty_history()
-                    else if store_history and not nav_only: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim, command_id, if cok: "command" else: cekind, meta)
+                    else if store_history: k.history.append(next_cnt, code, if cok: cplain else: cemsg, k.jlim, command_id, if cok: "command" else: cekind, meta)
                     if cok:
                         if not silent and cplain.len() > 0:
                             jup_publish_batch(k, parent_str, command_batch, next_cnt)
@@ -1013,47 +843,19 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     return handled
 
                 let program = if cmd.timed(): cmd.source_operand else: code
-                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, program, true, next_cnt)
+                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, next_cnt)
                 if io_watcher < 0:
                     if stop_on_error: k.shell.mark_backlog()
                     let seq = k.msg_seq
                     k.msg_seq += 1
-                    let why = if io_watcher == -2: "could not write private source mirror" else: "could not start Control service"
-                    let failure = "{\"status\":\"error\",\"ename\":\"KernelError\",\"evalue\":" ++ jup_json_quote(why) ++ f",\"traceback\":[],\"execution_count\":{k.engine.execution_count}}}"
+                    let failure = "{\"status\":\"error\",\"ename\":\"KernelError\",\"evalue\":" ++ jup_json_quote("could not start Control service") ++ f",\"traceback\":[],\"execution_count\":{k.engine.execution_count}}}"
                     k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", failure)
                     jup_pub_status(k, parent_str, "idle")
                     return handled
-                let first_event = k.dbg.next_event_id
-                var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, k.dbg.is_started, cmd)
-                session_set_dbg_poll_hook(0, 0)
+                var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, cmd)
                 k.engine = eng2
+                jup_note_task_parent(k, res.submission_id, parent_str)
                 var batch = jup_output_batch(k.jlim)
-                if k.engine.state != SESSION_STATE_POISONED:
-                    let unit_id = if res.ok or res.caught_unwind: k.engine.last_unit_id else: 0
-                    let outcome = if res.ok: "completed" else: res.error_kind ++ ": " ++ res.error_message
-                    var mpath = jupyter_dbg_register_submission(k.dbg, res.submission_id, res.exec_count, unit_id, k.engine.revision, program)
-                    if mpath.len() == 0:
-                        if res.ok:
-                            res.ok = false
-                            res.error_kind = "KernelError"
-                            res.error_message = "cell executed but could not save private source mirror"
-                        else:
-                            res.error_message ++= "\ncould not save private source mirror"
-                        mpath = with_str_clone_ref(g_jup_dbg_active_path)
-                    jup_dbg_finish_submission(k.dbg, first_event, res.submission_id, unit_id, k.engine.revision, mpath)
-                    if g_jup_dbg_resume_event.load(.Acquire) != 0:
-                        jup_resume_parked(k, res, batch, silent)
-                    else:
-                        let snaps = jupyter_dbg_snapshot_slots(k.engine, k.dbg.max_recording_bytes)
-                        let hist_out = if res.output.len() > 256: res.output.slice(0, 256) else: res.output ++ ""
-                        jupyter_dbg_record_event(k.dbg, res.submission_id, unit_id, k.engine.revision, mpath, 1, program.trim(), 0, outcome, snaps, true, hist_out)
-                    let expired = session_trim_recording(k.engine, k.dbg.source_refs)
-                    if expired.len() > 0:
-                        res.ok = false
-                        res.error_kind = SESS_ERR_POISONED
-                        res.error_message = expired
-                    jup_dbg_sync_sources(k.dbg, k.engine)
-
                 if store_history:
                     let answer = if not res.ok: res.error_message
                         else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)
@@ -1115,5 +917,7 @@ fn jupyter_kernel_close(mut k: JupyterKernel) -> str:
     k.stdin.close()
     k.control.close()
     k.hb.close()
-    jupyter_dbg_close(k.dbg)
     session_engine_dispose(k.engine)
+
+
+

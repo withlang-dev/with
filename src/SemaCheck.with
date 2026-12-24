@@ -45,6 +45,23 @@ const D22_JOIN_ROLE_EXPR: i32 = 0
 pub const D22_JOIN_ROLE_CARRIER_PAYLOAD: i32 = 1
 pub const D22_JOIN_ROLE_LAZY_RESULT: i32 = 2
 
+enum SessionShow:
+    Nothing
+    Plain
+    Display
+    Debug
+    Present
+    Record
+    Table
+
+type SessionShown {
+    kind: SessionShow,
+    spelling: str,
+    fields: List[str],
+    fields_only: bool,
+    refusal: str,
+}
+
 impl Sema:
     mut fn require_async_runtime(node: i32, feature: &str):
         if current_module_is_std_implementation():
@@ -1278,6 +1295,7 @@ impl Sema:
                 if owned_candidate == 0:
                     if none_written:
                         emit_error("cannot infer return type: `None` beside an `Option` arm could mean `Option[Option[T]]`; write the return type (D141)", report_node)
+                    else if session_result_typing and infer_tail_join != 0: return 0
                     else if infer_tail_join != 0:
                         let lhs_name = type_name(prior_candidate)
                         let rhs_name = type_name(arm_ty)
@@ -4081,7 +4099,14 @@ impl Sema:
             let s = stmts[si]
             if ast.kind(s as NodeId) == NodeKind.NK_LET_BINDING and script_slot_types.contains(ast.get_data0(s as NodeId)):
                 init_index.insert(ast.get_data0(s as NodeId), si as i32)
-        if init_index.len() == 0: return
+        let unset = sema_new_map_i32_i32()
+        for slot in &script_slot_syms:
+            if session_frame_unset.contains(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
+        for (si, s) in stmts.enumerate():
+            if ast.kind(s as NodeId) != NodeKind.NK_ASSIGN or ast.kind(ast.get_data0(s as NodeId) as NodeId) != NodeKind.NK_IDENT: continue
+            let assigned = ast.get_data0(ast.get_data0(s as NodeId) as NodeId)
+            if (unset.get(assigned) ?? -1) == stmts.len32(): unset.insert(assigned, si as i32)
+        if init_index.len() == 0 and unset.len() == 0: return
         let main_sig = get_sig(fn_decl_semantic_symbol_at(main_decl, main_sym, main_di))
         let index = global_call_index()
         for si in 0..stmts.len():
@@ -4118,10 +4143,15 @@ impl Sema:
                 let rbody: i32 = script_capture_records[ri * 4]
                 let rsym: i32 = script_capture_records[ri * 4 + 1]
                 let rnode: i32 = script_capture_records[ri * 4 + 2]
-                let k: i32 = init_index.get(rsym) ?? -1
+                let k: i32 = init_index.get(rsym) ?? unset.get(rsym) ?? -1
                 if k < 0 or k <= si as i32 or not seen.contains(rbody): continue
                 let gname = with_str_clone_ref(pool_resolve(rsym))
                 let file = FileId(script_capture_records[ri * 4 + 3])
+                if unset.contains(rsym):
+                    let empty = Diagnostic.err(f"`{gname}` has no value, and this cell reaches a function that reads it", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
+                    empty.add_help(f"an earlier cell stopped before `{gname}` had a value, or after giving it away; bind it again with `let`, or assign to it, before the call")
+                    diags.emit(empty)
+                    return
                 let diag = Diagnostic.err("`" ++ gname ++ "` is read before its statement has run: a script's top-level binding is assigned where it stands (§29.15, D184)", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
                 diag.add_note("the statement that assigns it comes later in the file: move the read after it, or the binding before the statement that reaches this read")
                 diags.emit(diag)
@@ -5646,12 +5676,16 @@ impl Sema:
         false
 
     mut fn inject_script_captures(helper_decl: i32) -> i32:
-        if helper_decl <= 0 or not ast.is_script_helper(helper_decl as NodeId) or ast.script_binding_count() == 0:
-            return 0
+        if helper_decl <= 0 or ast.script_binding_count() == 0: return 0
+        let cell_main = session_cell_main(helper_decl)
+        if not cell_main and not ast.is_script_helper(helper_decl as NodeId): return 0
         var count: i32 = 0
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
-            let binding = ast.state.script_binding_nodes[bi]
+            let latest = ast.script_binding_node(sym)
+            let binding = if cell_main: session_frame_live.get(sym) ?? 0 else: latest
+            if binding == 0 or (cell_main and binding >= session_frame_node): continue
+            if session_frame_node > 0 and binding < session_frame_node and not session_frame_live.contains(sym): continue
             if scope_name_map.contains(sym): continue
             var tid: i32 = typed_binding_types.get(binding) ?? 0
             var literal = ast.get_data1(binding as NodeId)
@@ -5668,18 +5702,29 @@ impl Sema:
                     tid = ty_isize as i32
             if tid == 0: continue
             let is_mut = ast.get_data2(binding as NodeId) % 2
-            script_capture_indices.insert(scope_insert_at(sym, tid, is_mut), 1)
+            let entered = scope_insert_at(sym, tid, is_mut)
+            script_capture_indices.insert(entered, 1)
+            if session_frame_moved.contains(sym): bind_states[entered] = VarState.MOVED
             count = count + 1
         count
+
+    fn session_frame_binding(binding: i32) -> bool:
+        session_frame_node > 0 and binding >= session_frame_node and ast.state.script_binding_nodes.contains(binding)
+
+    fn session_cell_main(decl: i32) -> bool:
+        session_frame_node > 0 and decl >= session_frame_node and fn_decl_is_main(decl)
 
     fn script_binding_is_int_literal(binding: i32) -> bool:
         var literal = ast.get_data1(binding as NodeId)
         while literal != 0 and ast.kind(literal as NodeId) == NodeKind.NK_GROUPED: literal = ast.get_data0(literal as NodeId)
         literal != 0 and ast.kind(literal as NodeId) == NodeKind.NK_INT_LIT and ast.get_data2(binding as NodeId) / 2 == 0
 
-    mut fn remove_script_captures(count: i32):
+    mut fn remove_script_captures(count: i32, frame_owner: bool):
         for _ in 0..count:
             let removed_sym = bind_names[bind_names.len() - 1]
+            if frame_owner and ast.script_binding_node(removed_sym) < session_frame_node:
+                if bind_states[bind_states.len() - 1] != VarState.MOVED: session_cell_revives.push(removed_sym)
+                else if not session_frame_moved.contains(removed_sym): session_cell_moves.push(removed_sym)
             script_capture_indices.remove(scope_name_map.get(removed_sym) ?? -1)
             scope_name_map.remove(removed_sym)
             bind_names.pop()
@@ -6150,7 +6195,7 @@ impl Sema:
             implicit_binding_types.pop()
             implicit_binding_syms.pop()
         pop_scope()
-        remove_script_captures(injected_captures)
+        remove_script_captures(injected_captures, session_cell_main(node))
         in_unsafe = saved_body_unsafe
         in_defer = saved_body_defer
         unsafe_scope_used = saved_unsafe_scope_used
@@ -12641,7 +12686,17 @@ impl Sema:
                     with_eprint(
                         f"[moved-use] sym={name} tid={tid} node_kind={ast.kind(node as NodeId)}"
                     )
-                if discard_lets.contains(sym):
+                if session_frame_unset.contains(sym):
+                    session_ownership_refusals += 1
+                    emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell stopped before `{pool_resolve(sym)}` had a value, or after giving it away; bind it again with `let`, or assign to it")
+                else if session_frame_moved.contains(sym):
+                    session_ownership_refusals += 1
+                    let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
+                    let mover = session_frame_moved.get(sym) ?? 0
+                    if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
+                    moved.add_help(f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
+                    if suppress_errors == 0: diags.emit(moved)
+                else if discard_lets.contains(sym):
                     let name = pool_resolve(sym)
                     let line = node_line(discard_lets.get(sym) ?? 0)
                     emit_error_with_help("use of moved value", node, f"`let _ = {name}` dropped `{name}` at line {line}; remove it to keep `{name}`")
@@ -12802,6 +12857,10 @@ impl Sema:
         if field_help.len() > 0:
             emit_error_with_help("undefined variable", node, field_help)
             return 0
+        let cell_view = session_ended_view(sym)
+        if cell_view > 0:
+            emit_session_view_ended(sym, node, cell_view)
+            return 0
         let ended = ended_binding_decl(sym, node)
         if ended > 0:
             emit_ended_binding_error(sym, node, ended)
@@ -12823,6 +12882,21 @@ impl Sema:
         var i = ast.get_start(decl as NodeId) - 1
         while i >= 0 and (text[i] == ' ' or text[i] == '\t'): i -= 1
         i >= 0 and text[i] == ':'
+
+    mut fn session_ended_view(sym: i32) -> i32:
+        let binding = ast.script_binding_node(sym)
+        if session_frame_node <= 0 or binding <= 0 or binding >= session_frame_node or session_frame_live.contains(sym): return 0
+        let tid = typed_binding_types.get(binding) ?? 0
+        if tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding): binding else: 0
+
+    mut fn emit_session_view_ended(sym: i32, use_node: i32, decl: i32):
+        if suppress_errors != 0: return
+        let name = pool_resolve(sym)
+        session_ownership_refusals += 1
+        let diag = Diagnostic.err(f"`{name}` is a view, and a view ends with the cell that made it (§29.15, D286)", diagnostic_node_span(use_node))
+        diag.add_label(diagnostic_node_span(decl), f"`{name}` is bound here, in an earlier cell")
+        diag.add_help("bind the value itself in that cell, or take the view again in this one")
+        diags.emit(diag)
 
     mut fn emit_ended_binding_error(sym: i32, use_node: i32, decl: i32):
         if suppress_errors != 0:
@@ -15903,7 +15977,7 @@ impl Sema:
         while i < bind_names.len():
             let sym = bind_names[i]
             let decl = binding_decl_node(sym)
-            if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_BINDING and bind_is_task[i] != 0 and bind_is_scoped_task[i] == 0 and bind_task_used[i] == 0:
+            if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_BINDING and bind_is_task[i] != 0 and bind_is_scoped_task[i] == 0 and bind_task_used[i] == 0 and not (session_frame_binding(decl) and not session_view_bindings.contains(decl)):
                 let name = pool_resolve(sym)
                 let diag = Diagnostic.err("unused Task handle `" ++ name ++ "`", Span { file: local_file_id, start: ast.get_start(decl as NodeId), end: ast.get_end(decl as NodeId) })
                 diag.add_label(Span { file: local_file_id, start: ast.get_start(decl as NodeId), end: ast.get_end(decl as NodeId) }, "binding a task declares intent to observe it")
@@ -17059,6 +17133,8 @@ impl Sema:
             ceremony_sites.insert(ann_type_node, 4)
         else if ann_type != 0 and ann_type_node != 0 and resolve_alias(ann_type) == ty_str and has_contextual_copy_adjustment(value_core) != 0 and not ((ast.kind(value_core as NodeId) == NodeKind.NK_UNARY and ast.get_data0(value_core as NodeId) == UnaryOp.UOP_REF) or ast.kind(value_core as NodeId) == NodeKind.NK_CAST):
             ceremony_sites.insert(ann_type_node, 5)
+        else if ann_type != 0 and ann_type_node != 0 and value != 0 and get_type_kind(resolve_alias(ann_type)) == TypeKind.TY_INT:
+            ceremony_sites.insert(ann_type_node, 9)
         if not view_projection_exprs.contains(value) and not view_projection_exprs.contains(value_core):
             if drop_body_field_observation(value, is_mut, ann_type):
                 drop_consumed_binding_values.insert(value, 1)
@@ -17145,6 +17221,7 @@ impl Sema:
         scope_set_is_ephemeral_value(name, is_ephemeral_value)
         if is_ephemeral_value and not is_task_val and session_storage_binding(node):
             session_lexical_bindings.push(node)
+        if session_frame_binding(node) and (is_ephemeral_value or is_ephemeral_task or is_scoped_task_val != 0): session_view_bindings.insert(node, 1)
         scope_set_effect_dep_sym(name, expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
             ephemeral_task_binding_nodes.insert(node, 1)
@@ -19386,6 +19463,17 @@ impl Sema:
         exact_type as TypeId
 
     mut fn check_assign(node: i32) -> i32:
+        let result = check_assign_body(node)
+        var target = ast.get_data0(node as NodeId)
+        while ast.kind(target as NodeId) == NodeKind.NK_GROUPED or (ast.kind(target as NodeId) == NodeKind.NK_UNSAFE_BLOCK and ast.get_data1(target as NodeId) == UNSAFE_KIND_PREFIX): target = ast.get_data0(target as NodeId)
+        if ast.kind(target as NodeId) == NodeKind.NK_UNARY and ast.get_data0(target as NodeId) == UnaryOp.UOP_DEREF:
+            let pointer = recorded_expr_type_or_zero(ast.get_data1(target as NodeId))
+            if pointer != 0:
+                let resolved = resolve_alias(pointer as TypeId)
+                if get_type_kind(resolved) == TypeKind.TY_PTR and type_needs_drop(get_type_d0(resolved)) != 0: ceremony_sites.insert(node, 8)
+        result
+
+    mut fn check_assign_body(node: i32) -> i32:
         let target = ast.get_data0(node as NodeId)
         narrowing_assign_target = target
         narrowing_assign_value = ast.get_data1(node as NodeId)
@@ -27232,9 +27320,151 @@ impl Sema:
         for_iter_next_fns.remove(arg_key)
         arg_ty
 
+    fn session_imports_notebook() -> bool:
+        for (at, full) in ns_fulls.enumerate():
+            if ns_modules[at] == 0 and full == "std.notebook" and ns_names[at] != "__with_nb_result": return true
+        let start = module_import_starts[0]
+        for at in start..start + module_import_counts[0]:
+            if module_import_paths[at].starts_with("std.notebook") and module_import_selected[at].len() > 0: return true
+        false
+
+    fn session_notebook_bound() -> bool:
+        for (at, name) in ns_names.enumerate():
+            if ns_modules[at] == 0 and name == "__with_nb_result": return true
+        false
+
+    mut fn session_shown_fields(id: i32, node: i32) -> (List[str], str):
+        let fields = []
+        if type_reflection_struct_base(id) == 0 or type_layout_struct_sub_kind_tid(id) != TypeDeclKind.Struct: return (fields, "")
+        for i in 0..type_reflection_field_count(id):
+            let field = type_reflection_field_name(id, i)
+            if private_field_origin(id, field, current_module_path).len() > 0: continue
+            let through = implicit_interpolant_issue(type_reflection_field_type(id, i), node)
+            if through.len() > 0: return ([], type_name(id) ++ "." ++ pool_resolve(field) ++ " -> " ++ through)
+            fields.push(pool_resolve(field) ++ "")
+        (fields, "")
+
+    mut fn session_shown(tid: i32, node: i32) -> SessionShown:
+        let id = resolve_alias(tid as TypeId) as i32
+        var plan = SessionShown { kind: SessionShow.Nothing, spelling: type_name(tid), fields: [], fields_only: false, refusal: "" }
+        if tid == 0 or plan.spelling == "Unit" or plan.spelling == "Never" or type_is_awaitable_task(tid): return plan
+        let present = session_imports_notebook() and type_implements_trait(id, pool_lookup_symbol("Present"))
+        let display = type_implements_trait(id, syms.display_trait)
+        let debug = type_implements_trait(id, syms.debug_trait)
+        var effect = if present: implicit_renderer_issue(id, "present") else: ""
+        if effect.len() == 0:
+            if display: effect = implicit_renderer_issue(id, "to_str")
+            else if debug: effect = implicit_renderer_issue(id, "debug_str")
+        if effect.len() > 0 and not present and (display or debug) and std_generic_of(id) == StdGeneric.None:
+            let (visible, through) = session_shown_fields(id, node)
+            if visible.len() > 0 and through.len() == 0:
+                plan.kind = SessionShow.Record
+                plan.fields = visible
+                plan.fields_only = true
+                return plan
+        var columns = []
+        var fields = []
+        if effect.len() == 0 and not present:
+            if std_generic_of(id) == StdGeneric.List:
+                let (found, through) = session_shown_fields(get_generic_inst_arg(id, 0), node)
+                columns = found
+                effect = through
+            else if not display and not debug and std_generic_of(id) == StdGeneric.None:
+                let (found, through) = session_shown_fields(id, node)
+                fields = found
+                effect = through
+            if effect.len() == 0 and not display and not debug and columns.len() == 0 and fields.len() == 0: effect = implicit_interpolant_issue(id, node)
+        if effect.len() > 0:
+            plan.refusal = "cannot implicitly present " ++ plan.spelling ++ " through " ++ effect ++ ". Use an explicit display call to authorize the operation."
+            return plan
+        if present: plan.kind = SessionShow.Present
+        else if columns.len() > 0:
+            plan.kind = SessionShow.Table
+            plan.fields = columns
+        else if display: plan.kind = SessionShow.Display
+        else if debug: plan.kind = SessionShow.Debug
+        else if fields.len() > 0:
+            plan.kind = SessionShow.Record
+            plan.fields = fields
+        else: plan.kind = SessionShow.Plain
+        plan
+
+    mut fn session_text_node(text: &str, at: i32) -> i32: ast.add_node(NodeKind.NK_STRING_LIT, at, at, pool_intern(text), 0, 0) as i32
+
+    mut fn session_row_texts(fields: &List[str], at: i32) -> i32:
+        let row = pool_intern("__with_cell_row")
+        let texts = []
+        for field in fields:
+            let subject = ast.add_node(NodeKind.NK_IDENT, at, at, row, 0, 0) as i32
+            let read = ast.add_node(NodeKind.NK_FIELD_ACCESS, at, at, subject, pool_intern(field), 0) as i32
+            let callee = ast.add_node(NodeKind.NK_IDENT, at, at, pool_intern("__with_show_text"), 0, 0) as i32
+            let argument = ast.add_extra(read)
+            texts.push(ast.add_node(NodeKind.NK_CALL, at, at, callee, argument, 1) as i32)
+        let first = ast.extra_len()
+        for text in &texts: ast.add_extra(text)
+        let listed = ast.add_node(NodeKind.NK_ARRAY_LIT, at, at, first, texts.len32(), 0) as i32
+        let params = ast.add_extra(row)
+        ast.add_extra(0)
+        ast.add_node(NodeKind.NK_CLOSURE, at, at, listed, params, 1) as i32
+
+    mut fn check_session_result(node: i32) -> i32:
+        let value = ast.get_extra(ast.get_data1(node as NodeId))
+        let before = diags.count_by_severity(DiagSeverity.Error)
+        let saved_tail = infer_tail_node
+        infer_tail_node = value
+        session_result_typing = true
+        let tid = check_call_argument_expr(node, 0, 0, value, 0) as i32
+        session_result_typing = false
+        infer_tail_node = saved_tail
+        if diags.count_by_severity(DiagSeverity.Error) != before: return 0
+        let plan = session_shown(tid, value)
+        if plan.refusal.len() > 0:
+            emit_error(plan.refusal, value)
+            return 0
+        if (plan.kind == SessionShow.Present or plan.kind == SessionShow.Table) and not session_notebook_bound(): session_needs_notebook = true
+        if plan.kind == SessionShow.Nothing or session_needs_notebook:
+            ast.set_data2(session_result_body as NodeId, value)
+            typed_expr_types.insert(node, tid)
+            if tid != 0 and type_is_awaitable_task(tid): check_task_statement_disposition(value)
+            return tid
+        let helper = if plan.kind == SessionShow.Present: "__with_show_present"
+            else if plan.kind == SessionShow.Table: "__with_show_table"
+            else if plan.kind == SessionShow.Display: "__with_show_display"
+            else if plan.kind == SessionShow.Debug: "__with_show_debug"
+            else if plan.kind == SessionShow.Record: "__with_show_record"
+            else: "__with_show_plain"
+        let fn_sym = pool_intern(helper)
+        let fn_node = generic_fn_node_for_symbol(fn_sym)
+        if fn_node == 0: sema_phase_bug("missing session presenter " ++ helper)
+        let at = ast.get_start(value as NodeId)
+        ast.set_current_file_id(ast.file(value as NodeId))
+        let arg_nodes = [value]
+        var arg_types = [tid]
+        if plan.kind == SessionShow.Record:
+            arg_nodes.push(session_text_node(plan.spelling, at))
+            arg_nodes.push(ast.add_node(NodeKind.NK_BOOL_LIT, at, at, plan.fields_only as i32, 0, 0) as i32)
+        let rows = plan.kind == SessionShow.Record or plan.kind == SessionShow.Table
+        if rows: arg_nodes.push(session_text_node(plan.fields.join(","), at))
+        for i in 1..arg_nodes.len32(): arg_types.push(check_call_argument_expr(node, i, fn_sym, arg_nodes[i], 0) as i32)
+        if rows:
+            arg_nodes.push(session_row_texts(plan.fields, at))
+            arg_types.push(0)
+            arg_types = check_deferred_generic_closure_args(fn_node, fn_sym, [arg_nodes.len32() - 1], arg_types, arg_nodes, node)
+        let passed = ast.extra_len()
+        for argument in &arg_nodes: ast.add_extra(argument)
+        ast.set_data1(node as NodeId, passed)
+        ast.set_data2(node as NodeId, arg_nodes.len32())
+        ast.set_data0(ast.get_data0(node as NodeId) as NodeId, fn_sym)
+        resolved_generic_call_nodes.insert(node, fn_node)
+        note_call_callee(node, CallCalleeKind.Generic)
+        let shown = check_generic_call(fn_sym, fn_node, arg_types, arg_nodes, arg_nodes.len(), node)
+        note_call_resolution(node, fn_sym)
+        typed_expr_types.insert(node, shown)
+        shown
+
     mut fn notebook_display_fallback(selected: i32, args: &List[i32]) -> i32:
         if selected == 0 or args.len() != 1 or args[0] <= 0: return 0
-        if pool_resolve(ast.get_data0(selected as NodeId)) != "display": return 0
+        if sema_strip_displaced_suffix(pool_resolve(ast.get_data0(selected as NodeId))) != "display": return 0
         let path = node_module_path(selected)
         if not sema_path_is_std_module_file(path, "notebook.with"): return 0
         var ty = resolve_alias(args[0] as TypeId)
@@ -28639,6 +28869,10 @@ impl Sema:
             return 0
         if primitive_type_by_sym(root) != 0 or lookup_named_type_visible(root) != 0:
             return 0
+        let ended = session_ended_view(root)
+        if ended != 0:
+            emit_session_view_ended(root, base, ended)
+            return -1
         let self_qualifier = not is_path and text == module_self_name()
         let builtins_qualifier = not is_path and text == "builtins"
         let c_qualifier = not is_path and text == "c"
@@ -29077,6 +29311,7 @@ impl Sema:
         ret
 
     mut fn check_call(node: i32) -> i32:
+        if node == session_result_call and session_frame_node > 0: return check_session_result(node)
         let callee = ast.get_data0(node as NodeId)
         let extra_start = ast.get_data1(node as NodeId)
         let arg_count = ast.get_data2(node as NodeId)
@@ -38089,9 +38324,13 @@ impl Sema:
         let result = check_method_call_parts_body(expr, field, extra_start, arg_count, node, known_recv_ty)
         if arg_count == 0 and pool_resolve(field) == "clone":
             let recv = recorded_expr_type_or_zero(expr)
-            if recv != 0 and get_type_kind(auto_deref_ref_ptr_type(resolve_alias(recv as TypeId))) == TypeKind.TY_STR:
-                ceremony_sites.insert(node, 1)
-                ceremony_let_paths.insert(node, ceremony_node_path(node))
+            if recv != 0:
+                let value = auto_deref_ref_ptr_type(resolve_alias(recv as TypeId))
+                if get_type_kind(value) == TypeKind.TY_STR:
+                    ceremony_sites.insert(node, 1)
+                    ceremony_let_paths.insert(node, ceremony_node_path(node))
+                else if is_copy(value) != 0:
+                    ceremony_sites.insert(node, 7)
         result
 
     mut fn check_method_call_parts_body(expr0: i32, field0: i32, extra_start: i32, arg_count: i32, node: i32, known_recv_ty0: i32) -> i32:
@@ -42478,6 +42717,7 @@ impl Sema:
         let sym: i32 = global_opt.unwrap()
         if type_needs_drop(tid) == 0:
             return false
+        if session_frame_live.contains(sym) and session_cell_main(current_fn_decl_node): return false
         if get_type_kind(resolve_alias(tid as TypeId)) == TypeKind.TY_STR:
             return false
         emit_error("cannot move out of global `" ++ pool_resolve(sym) ++ "`: a global always holds a value; clone it (`.clone()`) instead", node)

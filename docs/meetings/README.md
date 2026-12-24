@@ -12,11 +12,13 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D291 — A task started in a cell keeps running between cells; the session is its scope, and a resumed task calls a redefined function's new version (ruled)](2026-12-23-D291-session-tasks-run-between-cells.md)
 - [D290 — The debugger and time travel are not part of the Jupyter engine; their gate leaves the battery and the code goes with the old engine (ruled)](2026-12-22-D290-jupyter-debugger-out-of-the-engine.md)
 - [D289 — An engine's session contract is keyed on its bundle's fingerprint, not its manifest's digest (delegated under D237; implementation of D285's Tier C)](2026-12-22-D289-engine-contract-keyed-on-fingerprint.md)
 
 - [D288 — A comment is `//` to the end of its line; there is no block comment; a plain comment is prose (ruled, v7.111, §29.16)](2026-12-22-D288-comments.md)
 
+- [D287 — A frame binding is moved on one check of the whole cell: a cell may declare a function again and move the binding it used (delegated under D237; applies D286)](2026-12-22-D287-a-frame-binding-moves-on-one-whole-cell-check.md)
 - [D286 — Interactive session semantics: persistent locals, rebinding, and versioned calls (ruled, v7.110, §9.1, §9.1c, §9.3a, §29.8, §29.15)](2026-12-14-D286-interactive-session-semantics.md)
 
 - [D285 — Native session unwinding, ORC materialization and four-tier bundle admission (ruled, v7.109, §10.10 and §18.5c)](2026-12-13-D285-session-unwinding.md)
