@@ -77,26 +77,44 @@ text to a shown value, fastest of seven runs in one warm session:
 
 | Cell | Whole cell | Check | Lower and generate |
 |---|---|---|---|
-| `x + 1` after 1 definition | 70 ms | 13 ms | 58 ms |
-| `let y = x + 1`, nothing shown | 71 ms | 13 ms | 60 ms |
-| `x + 1` after 50 function definitions | 75 ms | 14 ms | 61 ms |
-| `x + 1` after 200 function definitions | 86 ms | 16 ms | 71 ms |
-| A call into an earlier function | 87 ms | 16 ms | 69 ms |
-| A record declared and shown by its fields | 101 ms | 17 ms | 86 ms |
-| Opening the session | 388 ms | | |
-| The first cell | 97 ms | | |
-| One cell that defines 50 functions | 96 ms | | |
+| `x + 1` after 1 definition | 60 ms | 8 ms | 51 ms |
+| `let y = x + 1`, nothing shown | 60 ms | 7 ms | 53 ms |
+| `x + 1` after 50 function definitions | 63 ms | 8 ms | 55 ms |
+| `x + 1` after 200 function definitions | 72 ms | 8 ms | 63 ms |
+| A call into an earlier function | 71 ms | 8 ms | 62 ms |
+| A record declared and shown by its fields | 85 ms | 9 ms | 78 ms |
+| Opening the session | 367 ms | | |
+| The first cell | 87 ms | | |
+| One cell that defines 50 functions | 86 ms | | |
 
-A shown value costs one check. Earlier cells' code and library code already
+A shown value costs one check (the first table or `Present` result in a
+session costs two, §5.2). Earlier cells' code and library code already
 loaded are not lowered again, and a plain library function is lowered only
-when a lowered body refers to it. The 58 ms of lowering and generation for
-a one-line cell is still mostly not the cell: a profile shows about 31 ms
-lowering some 268 bodies no cell has reached (instances of generic
-functions and methods of trait impls, which the reachability rule keeps
-because code generation may refer to them without the MIR saying so) and
-about as much generating code for them before the object is trimmed.
-Lowering those on first use as well is step 7 of §6 and would bring a small
-cell to roughly 20 ms.
+when a lowered body refers to it. The 51 ms of lowering and generation for
+a one-line cell is still mostly not the cell. A sample of a running session
+shows about a tenth of lowering time in the cell's own bodies and the rest
+in six passes that sweep the whole session on every cell: settling suspend
+facts, the reachability walk, the callable snapshot, drop specializations,
+type registration and the tail-call scan. They also lower some 250 bodies
+no cell has reached (instances of generic functions and methods of trait
+impls), which code generation then emits and trims. Making those passes
+incremental is step 7 of §6 and would bring a small cell to roughly 20 ms.
+
+**A long session.** A cell's cost rises slowly with the cells run before
+it. The same five cells (a redefinition, a syntax error, a panic, an
+assignment and an awaited task) run for 400 rounds in one session:
+
+| Cells run so far | 250 cells take | Check, one cell | Lower and generate, one cell | Resident memory |
+|---|---|---|---|---|
+| 250 | 13.0 s | 9 ms | 55 ms | 131 MB |
+| 1,000 | 14.4 s | 10 ms | 63 ms | 218 MB |
+| 2,000 | 16.2 s | 12 ms | 69 ms | 305 MB |
+
+The rise is the whole-session passes above, which grow with the
+declarations a session holds. Memory grows by about 90 KB a cell, because
+nothing a session has loaded is released before reset (§3.3). Before four
+fixes found by this measurement the same run took 42.6 s for the last 250
+cells, with 45 ms to check and 178 ms to lower and generate one cell.
 
 **Target.** A trivial cell costs less than a from-scratch `with check` of
 the same source, because the session has already paid for the standard
@@ -562,10 +580,12 @@ Each step names what proves it.
    functions, methods and trait impls. *Proof: `session_fn_replace_test`,
    `session_gate_stored_functions_test`, `session_gate_generics_test`,
    `session_gate_closures_test`.*
-7. **Lower every library body only when a cell first reaches it. Partly
-   built.** Plain functions are; instances of generic functions and methods
-   of trait impls not yet loaded are still lowered in each cell and trimmed
-   from the object (§2). *Proof: the table of §2 again.*
+7. **Lower every library body only when a cell first reaches it, and make
+   the whole-session passes incremental. Partly built.** Plain functions
+   are lowered on first use; instances of generic functions and methods of
+   trait impls not yet loaded are still lowered in each cell and trimmed
+   from the object, and six passes still sweep the whole session on every
+   cell (§2). *Proof: both tables of §2 again.*
 8. **Direct calls with invalidation** (§3.4), if a call-heavy benchmark
    across cells justifies it. Not built; every call to a session function
    goes through its stub.
@@ -582,7 +602,7 @@ Each step names what proves it.
    it started (Julia's rule)? *Ruled (D291): the new `f`. A frame already
    inside the old version finishes it (D286).*
 2. **The performance target** in §2. *The first bar (170 ms) is met: a
-   small warm cell is 70 to 87 ms. The next is set by step 7 of §6.*
+   small warm cell is 60 to 72 ms. The next is set by step 7 of §6.*
 3. **The existing debugger and time-travel code.** *Ruled (D290): removed
    when the old engine is deleted; the old engine is deleted once the
    session compiler is behind the engine API.*
