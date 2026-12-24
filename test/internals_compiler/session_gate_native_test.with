@@ -115,7 +115,7 @@ fn main:
     let dir = runtime_temp_dir() ++ f"/with-session-gate-native-{runtime_getpid()}"
     assert(runtime_mkdir_p(dir ++ "/link-project") == 0)
     assert(runtime_write_file(dir ++ "/link-project/with.toml", "[package]\nname = \"linked\"\n[link]\nsearch_paths = [\"..\"]\n") == 0)
-    let (warmed, cold) = session_engine_create(exe, "", 1)
+    var (warmed, cold) = session_engine_create(exe, "", 1)
     assert(cold.len() == 0, cold)
     let object = dir ++ "/adder.o"
     let unbuilt = emit_adder(object)
