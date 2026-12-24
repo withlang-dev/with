@@ -2937,7 +2937,11 @@ impl Sema:
         let name = ast.get_data0(node as NodeId)
         let declared_before = trait_decl_node_cache.get(name) ?? 0
         let replaces_cell_trait = session_frame_node > 0 and node >= session_frame_node and declared_before > 0 and declared_before < session_frame_node and ast.file(declared_before as NodeId) as i32 >= SESSION_CELL_FILES
-        if replaces_cell_trait: superseded_decls.insert(find_decl_index(declared_before), 1)
+        if replaces_cell_trait:
+            superseded_decls.insert(find_decl_index(declared_before), 1)
+            for di in 0..ast.decl_count():
+                let earlier = ast.get_decl(di) as i32
+                if ast.kind(earlier as NodeId) == NodeKind.NK_IMPL_DECL and ast.get_data2(earlier as NodeId) == name and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES: superseded_decls.insert(di, 1)
         if declared_before == 0 or replaces_cell_trait:
             trait_decl_node_cache.insert(name, node)
         if is_local:
