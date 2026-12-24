@@ -286,8 +286,9 @@ file, object file or manifest is written or read back.
 
 *As built:* every cell's object joins one JIT library and stays loaded
 until reset; a replaced function's code is not released, so a session's
-code grows with the cells it has run (the soak bounds the growth per round
-and the JIT byte limit stops it). Per-cell trackers are not built. The
+code grows with the cells it has run (a 20-round check in
+`jupyter_gate_f_test` bounds the growth per round and the JIT byte limit
+stops it). Per-cell trackers are not built. The
 cell's object is produced in memory and handed to ORC as a buffer; `session_no_files_test` runs nine cells and finds the session
 directory unchanged after each. Two things touch disk and are not code
 materialization. Output of a cell run outside the kernel (the engine API
@@ -323,6 +324,16 @@ the version it entered. That states behaviour, not mechanism.
   earlier callers used, and an instance that no longer type-checks leaves
   its callers on the old body. Direct calls with invalidation are not
   built.
+- **What still blocks.** A function body that a signature change left
+  behind can still be reached by every caller and stored function value
+  written since the first version with its ABI, in any cell, because each
+  same-ABI redefinition repointed their stubs to it. While one of those is
+  live, a binding that body uses cannot be moved or change type
+  (`session_capture_holes_test`). The rule over-blocks in one case: a
+  mutable variable of a function type always counts, whatever it holds. A
+  task that had not started when its function was redefined runs the new
+  body; one already inside the old body finishes it, so which of the two a
+  just-spawned task does depends on whether it has been scheduled yet.
 
 A changed signature is a new binding for later cells; earlier callers keep
 the version they were compiled against (D286).
@@ -414,6 +425,15 @@ the message text:
 When a changed signature leaves earlier callers on the old version, the
 Shell reply lists them in `with_stale_callers`.
 
+*As built (`session_error_contract_test`, `session_catalog_test`):* a
+syntax error reports phase `parse`; a blocked move or rebinding, a use of a
+binding an earlier cell moved or left unset, and a use of an ended view
+report `OwnershipError` in phase `ownership`, with the attempted change as
+the position and the earlier declaration as the related submission and
+line. `StaleVersion` is never emitted: a caller left on an earlier
+signature keeps working and is listed, not refused. A value that cannot be
+presented reports `DisplayError`, which the table above does not list.
+
 ### 3.7 Kernel host
 
 The kernel is transport and protocol around the engine API.
@@ -462,7 +482,7 @@ lane; the gate programs are no longer compiled into the compiler.
 | `d285_gate_a4_test` | D285 unwind, 38 checks |
 | `jupyter_protocol_gate_test` | Protocol and transport, 35 checks |
 | `jupyter_gate_d1_test` | Display, inspection, commands, 20 checks |
-| `jupyter_gate_f_test` | Two kernels and the soak |
+| `jupyter_gate_f_test` | Two kernels and a 20-round growth check |
 | `jupyter_stop_on_error_test` | Three cells queued behind a failing one are aborted; `kernel_info`, `inspect` and `complete` in the same queue are answered |
 | `jupyter_task_interrupt_test` | An interrupt with no cell running cancels the task running then; its cleanup prints under the cell that started it |
 | `session_gate_*_test` (twelve files) | The old session gate, each check restated as cells a notebook would send |
@@ -484,8 +504,11 @@ passed to a marker call that Sema resolves while checking it: Sema picks the
 presentation from the value's type (`Present`, a table for a list of
 records, `Display`, `Debug`, public fields, plain interpolation, a refusal,
 or nothing for `Unit`, `Never` and a task) and binds the call to one of a
-few fixed generic helpers in the session's opening source. No source text
-is generated and the cell is checked once.
+few fixed generic helpers in the session's opening source. A cell is
+checked once, with one exception: the first table or `Present` result in a
+session checks its cell a second time beside a fixed `use std.notebook`
+line, because that module is loaded on first need
+(`session_rich_result_checks_test`).
 
 `Backend.with` lowers and generates the cell as one unit with every earlier
 body external, produces the object in memory, and gives each function the
