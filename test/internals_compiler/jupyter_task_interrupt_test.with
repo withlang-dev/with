@@ -1,0 +1,86 @@
+//! expect-stdout: the task was still running after its cell replied
+//! expect-stdout: an interrupt with no cell running was answered
+//! expect-stdout: the task's cleanup printed under the cell that started it
+//! expect-stdout: no task is left, and the next cell ran
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.SessionUnwind.session_tasks_pending
+use compiler.Runtime
+
+fn request(id: &str, kind: &str, content: &str, key: &str) -> List[List[u8]]:
+    let header = JupyterHeader { msg_id: id ++ "", session: "notebook", username: "test-client", date: "2026-12-23T00:00:00Z", msg_type: kind ++ "", version: "5.5" }
+    jupyter_encode_wire([], jupyter_header_to_json_str(header), "{}", "{}", content, [], key)
+
+fn execute(id: &str, code: &str, key: &str) -> List[List[u8]]:
+    request(id, "execute_request", "{\"code\":\"" ++ code ++ "\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key)
+
+fn turn(mut k: JupyterKernel, turns: i32):
+    for _ in 0..turns:
+        jupyter_kernel_poll_once(k, 10)
+        jupyter_kernel_drive_tasks(k)
+
+fn replied(mut cli: JZmtpConn, key: &str, id: &str, kind: &str, status: &str):
+    let (got, frames, problem) = cli.recv_multipart(3000)
+    assert(got, f"no reply to {id}: {problem}")
+    let (valid, reply, issue) = jupyter_decode_wire(frames, key)
+    assert(valid, issue)
+    let found = jup_obj_get_str(reply.content, "status").1
+    assert(reply.header.msg_type == kind and jup_obj_get_str(reply.parent_header, "msg_id").1 == id and found == status, f"wanted {kind} {status} for {id}; got {reply.header.msg_type} {found}")
+
+fn main:
+    let settings = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"task-interrupt-test-key-0123456789\"}", true)
+    assert(settings.0)
+    let limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
+    let (started, opened, problem) = jupyter_kernel_start(settings.1, runtime_getenv("WITH_TEST_COMPILER"), "", 1, limits)
+    assert(started, problem)
+    var k = opened
+    let key = k.cfg.key ++ ""
+    var (cli, refused) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("notebook-client"), limits, 1000)
+    jupyter_kernel_accept_channel(k, "shell")
+    if refused.len() == 0: refused = cli.finish_handshake(1000)
+    assert(refused.len() == 0, refused)
+    var (listening, unheard) = jzmtp_begin_sub(k.cfg.iopub_port, limits, 1000)
+    jupyter_kernel_accept_channel(k, "iopub")
+    var (sub, unsubscribed) = jzmtp_finish_sub(listening, "kernel.", 1000)
+    assert(unheard.len() == 0 and unsubscribed.len() == 0, unheard ++ unsubscribed)
+    var (ctl, uncontrolled) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str("control-client"), limits, 1000)
+    jupyter_kernel_accept_channel(k, "control")
+    if uncontrolled.len() == 0: uncontrolled = ctl.finish_handshake(1000)
+    assert(uncontrolled.len() == 0, uncontrolled)
+    turn(k, 2)
+
+    assert(cli.send_multipart(execute("spawn", "async fn nap() -> i32: 1\\nasync fn spin():\\n    defer: print(\\\"stopped\\\")\\n    var turns = 0\\n    while true:\\n        turns += nap().await\\nspin()", key)).len() == 0)
+    turn(k, 6)
+    replied(cli, key, "spawn", "execute_reply", "ok")
+    assert(session_tasks_pending(), "the task ended with its cell")
+    print("the task was still running after its cell replied")
+
+    assert(ctl.send_multipart(request("stop", "interrupt_request", "{}", key)).len() == 0)
+    turn(k, 20)
+    replied(ctl, key, "stop", "interrupt_reply", "ok")
+    print("an interrupt with no cell running was answered")
+
+    var cleaned = false
+    for _ in 0..200:
+        let (heard, frames, _) = sub.recv_multipart(50)
+        if not heard:
+            turn(k, 2)
+            continue
+        let (valid, event, issue) = jupyter_decode_wire(frames, key)
+        assert(valid, issue)
+        if event.header.msg_type == "stream" and jup_obj_get_str(event.content, "text").1.contains("stopped"):
+            assert(jup_obj_get_str(event.parent_header, "msg_id").1 == "spawn", "the cleanup was reported on another request")
+            cleaned = true
+            break
+    assert(cleaned, "the task's cleanup never printed")
+    print("the task's cleanup printed under the cell that started it")
+
+    turn(k, 4)
+    assert(not session_tasks_pending(), "the interrupted task is still pending")
+    assert(cli.send_multipart(execute("after", "40 + 2", key)).len() == 0)
+    turn(k, 6)
+    replied(cli, key, "after", "execute_reply", "ok")
+    print("no task is left, and the next cell ran")
+    jupyter_kernel_close(k)

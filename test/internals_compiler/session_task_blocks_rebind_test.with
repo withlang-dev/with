@@ -1,0 +1,38 @@
+//! expect-stdout: a suspended task blocked the rebinding of what its old body reads
+//! expect-stdout: the task finished its old body with the old binding: 42
+//! expect-stdout: the rebinding was accepted once the task was done
+
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn main:
+    comptime_workspace_native_register()
+    var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(issue.len() == 0, issue)
+    let go = eng.work_dir ++ "/go"
+    accepted(eng, "use std.fs\nvar total: i64 = 41\nasync fn nap() -> i32: 1\nasync fn wait_then(path: str) -> i64:\n    fs.write_file(path ++ \".in\", \"x\").unwrap()\n    while not fs.file_exists(path): nap().await\n    total + 1\nlet pending = wait_then(\"" ++ go ++ "\")")
+    for _ in 0..2000:
+        if runtime_file_exists(go ++ ".in") != 0: break
+        session_engine_drive(eng, 2000000)
+    assert(runtime_file_exists(go ++ ".in") != 0, "the task never entered its function")
+    accepted(eng, "async fn wait_then(path: str) -> i64: 0")
+    let revision = eng.revision
+    let (held, refusal) = session_engine_submit(eng, "let total = \"text\"", true)
+    eng = held
+    assert(not refusal.ok and refusal.error_kind == SESS_ERR_COMPILE and eng.revision == revision and refusal.error_message.contains("wait_then"), refusal.error_message)
+    print("a suspended task blocked the rebinding of what its old body reads")
+    assert(runtime_write_file(go, "x") == 0)
+    let finished = accepted(eng, "pending.await")
+    print("the task finished its old body with the old binding: " ++ finished.exec_result)
+    assert(runtime_remove_file(go) == 0 and runtime_remove_file(go ++ ".in") == 0)
+    accepted(eng, "let total = \"text\"")
+    print("the rebinding was accepted once the task was done")
+    assert(session_engine_dispose(eng).len() == 0)
