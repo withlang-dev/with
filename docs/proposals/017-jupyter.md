@@ -505,7 +505,7 @@ lane; the gate programs are no longer compiled into the compiler.
 | `jupyter_task_interrupt_test` | An interrupt with no cell running cancels the task running then; its cleanup prints under the cell that started it |
 | `session_gate_*_test` (twelve files) | The old session gate, each check restated as cells a notebook would send |
 | `session_cell_*_test`, `session_frame_*_test`, `session_fn_replace_test`, `session_tasks_between_cells_test`, `session_task_blocks_rebind_test`, `session_no_files_test`, `session_bundle_admission_test` | The session compiler piece by piece: imports, C imports, native libraries, standard engines in bundles, panics, results, async, replacement, the frame, tasks between cells |
-| `with test --orc-agreement test/behavior` (lane `jupyter-gates`) | Native and ORC agreement over the behavior suite |
+| `with test --orc-agreement test/behavior` (lane `orc-agreement-full`) | Native and ORC agreement over the behavior suite |
 
 Linux and Windows have not been run.
 

@@ -117,7 +117,7 @@ fn build_graph_ensure_prelude_snapshot_dir(root: &str):
 
 fn build_graph_run_external_test_file(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_path: &str) -> i32:
     build_graph_ensure_prelude_snapshot_dir(root)
-    let capture_dir = resolve_join(resolve_join(root, "out/test-graph"), target.name)
+    let capture_dir = resolve_join(resolve_join(resolve_join(root, "out/test-graph"), target.name), f"run-{build_graph_rt_getpid()}")
     if build_graph_rt_mkdir_p(capture_dir) != 0:
         build_graph_rt_eprint("error: could not create test output directory for target '" ++ target.name ++ "': " ++ capture_dir)
         return 1
@@ -133,8 +133,9 @@ fn build_graph_run_external_test_file(root: &str, target: &BuildGraphTarget, com
         build_graph_rt_eprint("error: build.with test target '" ++ target.name ++ "' failed in '" ++ test_path ++ f"' with exit code {rc}; stdout=" ++ stdout_path ++ " stderr=" ++ stderr_path)
         build_graph_eprint_capture_tail("stderr", stderr_path)
         return rc
-    let _remove_stdout = build_graph_rt_remove_file(stdout_path)
-    let _remove_stderr = build_graph_rt_remove_file(stderr_path)
+    build_graph_rt_remove_file(stdout_path)
+    build_graph_rt_remove_file(stderr_path)
+    build_graph_rt_remove_dir(capture_dir)
     0
 
 fn build_graph_wait_external_test_job(target: &BuildGraphTarget, job: &BuildGraphExternalTestJob):
@@ -171,7 +172,7 @@ fn build_graph_agreement_failures(expected: &str, output: &str) -> isize:
 
 fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compiler_path: &str, test_files: &List[str], echo: bool, selectors: &List[str]) -> i32:
     build_graph_ensure_prelude_snapshot_dir(root)
-    let capture_dir = resolve_join(resolve_join(root, "out/test-graph"), target.name)
+    let capture_dir = resolve_join(resolve_join(resolve_join(root, "out/test-graph"), target.name), f"run-{build_graph_rt_getpid()}")
     if build_graph_rt_mkdir_p(capture_dir) != 0:
         build_graph_rt_eprint("error: could not create test output directory for target '" ++ target.name ++ "': " ++ capture_dir)
         return 1
@@ -275,6 +276,7 @@ fn build_graph_run_test_pool_cases(root: &str, target: &BuildGraphTarget, compil
             build_graph_rt_usleep(2000)
 
     build_cache_write_test_verdicts(root, compiler_fp, target.name, pass_keys, pass_paths)
+    build_graph_rt_remove_dir(capture_dir)
     if selectors.len() > 0:
         let peer = if target.name == "orc-agreement": "ORC" else: "evaluator"
         build_graph_rt_eprint(f"native/{peer}: {fresh_cases + reused_cases} eligible, {fresh_cases} fresh, {reused_cases} reused, {failed_cases} failed cases")

@@ -1212,7 +1212,7 @@ fn gate_fixed_targets() -> List[str]:
     // Built by push: the pinned seed evaluating build.with cannot take .len() of a
     // collection literal (the #1122 class).
     var fixed: List[str] = List.new()
-    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check seq-overlap-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check release-publish-check bootstrap-version-source-check ceremony-check ceremony-census jupyter-gates".split(" "): fixed.push(name.clone())
+    for name in "build selfcheck reseed-check-build-w abi-hash-check unit-return-review spec-inventory-check doc-path-check seq-overlap-check sema-order-check examples-tests benchmarks-check c-migrator-basic-tests deep-debug-tool-tests user-programs-safe no-host-toolchain every-target-check uat-platform-passes-check source-fetch-tests source-cache-tests corpus-integrity-check corpus-promote-guard-check build-budget-check release-publish-check bootstrap-version-source-check ceremony-check ceremony-census".split(" "): fixed.push(name.clone())
     fixed
 
 fn gate_times_ledger_path() -> str: "out/.build-state/battery-times.tsv"
@@ -5440,15 +5440,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     out = out.add_target(cli_selfhost_smoke_tests)
 
     // The soak has its own progress watchdog. Bound the combined action as well.
-    var jupyter_gates = test_lane(.Action, "jupyter-gates", "").output("out/test-graph/jupyter-gates").timeout(18000000)
-    jupyter_gates = jupyter_gates.allow_parallel()
-    jupyter_gates.action = run_jupyter_gates_action
-    jupyter_gates = jupyter_gates.input(release_compiler_bin("with"))
-    jupyter_gates = jupyter_gates.input("docs/spec").input("docs/guide")
-    jupyter_gates = jupyter_gates.input("test/behavior")
-    jupyter_gates = jupyter_gates.input("test/foundations/agreement.tsv")
-    jupyter_gates = jupyter_gates.dep("build")
-    out = out.add_target(jupyter_gates)
 
     var cli_selfhost_one_liner_tests = test_lane(.Action, "cli-selfhost-one-liner-tests", "").output("out/test-graph/cli-selfhost-one-liner-tests")
     cli_selfhost_one_liner_tests = cli_selfhost_one_liner_tests.allow_parallel()
@@ -5823,7 +5814,6 @@ pub fn build(ctx: BuildCtx) -> Build:
     tests = tests.dep("abi-hash-check")
     tests = tests.dep("src-no-comments")
     tests = tests.dep("cli-selfhost-smoke-tests")
-    tests = tests.dep("jupyter-gates")
     tests = tests.dep("cli-selfhost-one-liner-tests")
     tests = tests.dep("cli-selfhost-fmt-tests")
     tests = tests.dep("cli-selfhost-object-symbol-tests")
