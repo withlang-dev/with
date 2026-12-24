@@ -1,0 +1,71 @@
+//! expect-stdout: three cells queued behind a failing one were aborted and did not run
+//! expect-stdout: kernel_info, inspect and complete requests in the same queue were answered
+//! expect-stdout: a cell sent after the queue drained ran
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+
+fn request(id: &str, kind: &str, content: &str, key: &str) -> List[List[u8]]:
+    let header = JupyterHeader { msg_id: id ++ "", session: "notebook", username: "test-client", date: "2026-12-23T00:00:00Z", msg_type: kind ++ "", version: "5.5" }
+    jupyter_encode_wire([], jupyter_header_to_json_str(header), "{}", "{}", content, [], key)
+
+fn execute(id: &str, code: &str, key: &str) -> List[List[u8]]:
+    request(id, "execute_request", "{\"code\":\"" ++ code ++ "\",\"silent\":false,\"store_history\":true,\"allow_stdin\":false,\"stop_on_error\":true}", key)
+
+fn step(mut k: JupyterKernel, steps: i32):
+    for _ in 0..steps: jupyter_kernel_poll_once(k, 10)
+
+fn answered(mut cli: JZmtpConn, key: &str, id: &str, kind: &str, status: &str):
+    let (got, frames, problem) = cli.recv_multipart(3000)
+    assert(got, f"no reply to {id}: {problem}")
+    let (valid, reply, issue) = jupyter_decode_wire(frames, key)
+    assert(valid, issue)
+    let parent = jup_obj_get_str(reply.parent_header, "msg_id").1
+    let found = jup_obj_get_str(reply.content, "status").1
+    assert(reply.header.msg_type == kind and parent == id and found == status, f"wanted {kind} {status} for {id}; got {reply.header.msg_type} {found} for {parent}")
+
+fn main:
+    let settings = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"stop-on-error-test-key-0123456789\"}", true)
+    assert(settings.0)
+    let limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
+    let (started, opened, problem) = jupyter_kernel_start(settings.1, runtime_getenv("WITH_TEST_COMPILER"), "", 1, limits)
+    assert(started, problem)
+    var k = opened
+    let key = k.cfg.key ++ ""
+    var (cli, refused) = jzmtp_begin_dealer(k.cfg.shell_port, jzmtp_bytes_from_str("notebook-client"), limits, 1000)
+    jupyter_kernel_accept_channel(k, "shell")
+    if refused.len() == 0: refused = cli.finish_handshake(1000)
+    assert(refused.len() == 0, refused)
+
+    assert(cli.send_multipart(execute("define", "var ran = 0\\nlet answer = 42", key)).len() == 0)
+    step(k, 4)
+    answered(cli, key, "define", "execute_reply", "ok")
+
+    let queue = [
+        execute("failing", "let xs = [1]\\nprint(xs[99])", key),
+        execute("queued-1", "ran += 1", key),
+        request("info", "kernel_info_request", "{}", key),
+        execute("queued-2", "ran += 1", key),
+        request("inspect", "inspect_request", "{\"code\":\"answer\",\"cursor_pos\":6,\"detail_level\":0}", key),
+        execute("queued-3", "ran += 1", key),
+        request("complete", "complete_request", "{\"code\":\"ans\",\"cursor_pos\":3}", key),
+    ]
+    for frames in &queue: assert(cli.send_multipart(frames).len() == 0)
+    step(k, 16)
+    answered(cli, key, "failing", "execute_reply", "error")
+    answered(cli, key, "queued-1", "execute_reply", "aborted")
+    answered(cli, key, "info", "kernel_info_reply", "ok")
+    answered(cli, key, "queued-2", "execute_reply", "aborted")
+    answered(cli, key, "inspect", "inspect_reply", "ok")
+    answered(cli, key, "queued-3", "execute_reply", "aborted")
+    answered(cli, key, "complete", "complete_reply", "ok")
+
+    assert(cli.send_multipart(execute("after", "assert(ran == 0)\\nran += 1", key)).len() == 0)
+    step(k, 4)
+    answered(cli, key, "after", "execute_reply", "ok")
+    print("three cells queued behind a failing one were aborted and did not run")
+    print("kernel_info, inspect and complete requests in the same queue were answered")
+    print("a cell sent after the queue drained ran")
+    jupyter_kernel_close(k)

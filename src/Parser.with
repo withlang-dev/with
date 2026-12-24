@@ -140,6 +140,7 @@ type Parser ephemeral {
     implicit_main_mode: i32,
     implicit_main_has_main_hint: bool,
     implicit_main_has_exec_stmt: bool,
+    top_level_patterns_bind: bool,
     top_level_stmts: List[i32],
     explicit_main_decl: i32,
     last_fn_ranges: (i32, i32, i32),
@@ -231,6 +232,7 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
         implicit_main_mode: 0,
         implicit_main_has_main_hint: false,
         implicit_main_has_exec_stmt: false,
+        top_level_patterns_bind: false,
         top_level_stmts: [],
         explicit_main_decl: 0,
         last_fn_ranges: (0, 0, 0),
@@ -386,6 +388,46 @@ impl Parser:
                 return false
             return true
         false
+
+    mut fn bind_top_level_patterns(): top_level_patterns_bind = true
+
+    fn pattern_binds_by_position(pat: NodeId) -> bool:
+        let kind = pool.kind(pat)
+        if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_WILDCARD: return true
+        if kind != NodeKind.NK_PAT_TUPLE: return false
+        let first = pool.get_data0(pat)
+        for at in 0..pool.get_data1(pat):
+            if not pattern_binds_by_position(pool.get_extra(first + at) as NodeId): return false
+        true
+
+    mut fn bind_pattern_parts(pat: NodeId, whole: i32, route: &List[i32], is_mut: bool):
+        let kind = pool.kind(pat)
+        let start = pool.get_start(pat)
+        let end = pool.get_end(pat)
+        if kind == NodeKind.NK_PAT_IDENT:
+            var part = pool.add_node(NodeKind.NK_IDENT, start, end, whole, 0, 0)
+            for at in route: part = pool.add_node(NodeKind.NK_FIELD_ACCESS, start, end, part as i32, intern.intern(f"{at}"), 0)
+            let taken = pool.add_node(NodeKind.NK_MOVE_ARG, start, end, part as i32, 0, 0)
+            let binding = pool.add_node(NodeKind.NK_LET_BINDING, start, end, pool.get_data0(pat), taken as i32, is_mut as i32)
+            pool.mark_script_binding(pool.get_data0(pat), binding)
+            record_top_level_stmt(binding)
+        if kind != NodeKind.NK_PAT_TUPLE: return
+        let first = pool.get_data0(pat)
+        for at in 0..pool.get_data1(pat):
+            let deeper = []
+            for step in route: deeper.push(step)
+            deeper.push(at)
+            bind_pattern_parts(pool.get_extra(first + at) as NodeId, whole, deeper, is_mut)
+
+    mut fn top_level_pattern_bound(stmt: NodeId) -> bool:
+        if not top_level_patterns_bind or pool.kind(stmt) != NodeKind.NK_LET_ELSE or pool.get_data2(stmt) != 0: return false
+        let head = pool.get_data0(stmt) as NodeId
+        let pat = pool.get_data0(head) as NodeId
+        if pool.kind(pat) != NodeKind.NK_PAT_TUPLE or pool.get_data2(head) != 0 or not pattern_binds_by_position(pat): return false
+        let whole = intern.intern(f"__with_parts_{pool.get_start(stmt)}")
+        record_top_level_stmt(pool.add_node(NodeKind.NK_LET_BINDING, pool.get_start(stmt), pool.get_end(stmt), whole, pool.get_data1(stmt), 1))
+        bind_pattern_parts(pat, whole, [], pool.get_data1(head) != 0)
+        true
 
     mut fn record_top_level_stmt(stmt: NodeId) -> Unit:
         if stmt != 0:
@@ -1075,7 +1117,7 @@ impl Parser:
                         emit_error("expected a newline or semicolon between statements")
                 if pool.kind(stmt) == NodeKind.NK_LET_BINDING and pool.get_data0(stmt) != 0:
                     pool.mark_script_binding(pool.get_data0(stmt), stmt)
-                record_top_level_stmt(stmt)
+                if not top_level_pattern_bound(stmt): record_top_level_stmt(stmt)
             else:
                 recover_to_top_level()
         else if module_label.len() > 0 and top_level_starts_stmt():

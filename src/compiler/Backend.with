@@ -189,6 +189,7 @@ impl Zcu:
             if stub.contains("__with_cell_"): continue
             let shape = wl_global_get_value_type(body)
             wl_set_value_name(body, stub ++ "$impl")
+            rooted.insert(stub ++ "", 1)
             let thunk = wl_add_function(module, stub, shape)
             wl_replace_all_uses_with(body, thunk)
             let slot = wl_add_global(module, wl_ptr_type(cg.context), stub ++ "$slot")

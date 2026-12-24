@@ -28865,6 +28865,10 @@ impl Sema:
             return 0
         if primitive_type_by_sym(root) != 0 or lookup_named_type_visible(root) != 0:
             return 0
+        let ended = session_ended_view(root)
+        if ended != 0:
+            emit_session_view_ended(root, base, ended)
+            return -1
         let self_qualifier = not is_path and text == module_self_name()
         let builtins_qualifier = not is_path and text == "builtins"
         let c_qualifier = not is_path and text == "c"

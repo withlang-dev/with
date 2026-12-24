@@ -138,6 +138,7 @@ fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPoo
     var lexer = Lexer.init(text, file)
     var parser = Parser.init_with_pool(lexer.tokenize(), text, file, names, DiagnosticList.init(), tree)
     parser.enable_statement_main_mode()
+    parser.bind_top_level_patterns()
     let grown = parser.parse_module()
     (grown, parser.take_diags())
 
