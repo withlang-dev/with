@@ -17,6 +17,20 @@ pub fn run_session_failed_load():
     print(if again.ok: f"the same cell then shows {again.shown.value}" else: f"the same cell then stopped in {again.phase}: {again.message}")
     let later = session.submit("text.split(\"b\").len()\n")
     print(if later.ok: f"a later cell shows {later.shown.value}" else: f"a later cell stopped in {later.phase}: {later.message}")
+    var room_now = session.code.orc.jit_bytes_resident + 16384
+    var refusals = 0
+    var grown = session.submit("1\n")
+    var settled = false
+    while not settled and refusals < 400:
+        session.code.orc.jit_bytes_limit = room_now
+        grown = session.submit("fn budget_probe() -> i64: 7\nbudget_probe()\n")
+        settled = grown.ok
+        if not settled:
+            assert(grown.phase == "limit", grown.phase ++ ": " ++ grown.message)
+            refusals += 1
+            room_now += 16384
+    session.code.orc.jit_bytes_limit = room
+    print(f"a cell retried as the budget grows: refused first {refusals > 0}, then shows {grown.shown.value}")
     assert(session.close().ok)
     assert(runtime_remove_tree(dir) == 0)
 

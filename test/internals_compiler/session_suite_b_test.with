@@ -57,6 +57,7 @@
 //! expect-stdout: with no room left the cell stopped in limit
 //! expect-stdout: the same cell then shows true
 //! expect-stdout: a later cell shows 2
+//! expect-stdout: a cell retried as the budget grows: refused first true, then shows 7
 //! expect-stdout: a regex beside a C import with no library stopped in link
 //! expect-stdout: the regex alone then shows true
 //! expect-stdout: and arithmetic shows 2
