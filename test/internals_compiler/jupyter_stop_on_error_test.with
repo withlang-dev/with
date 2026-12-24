@@ -1,11 +1,13 @@
 //! expect-stdout: three cells queued behind a failing one were aborted and did not run
 //! expect-stdout: kernel_info, inspect and complete requests in the same queue were answered
 //! expect-stdout: a cell sent after the queue drained ran
+//! expect-stdout: the kernel wrote no capture file for any cell
 
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
 use compiler.JupyterKernel.*
 use compiler.Runtime
+use std.fs.list_dir_bytes
 
 fn request(id: &str, kind: &str, content: &str, key: &str) -> List[List[u8]]:
     let header = JupyterHeader { msg_id: id ++ "", session: "notebook", username: "test-client", date: "2026-12-23T00:00:00Z", msg_type: kind ++ "", version: "5.5" }
@@ -68,4 +70,13 @@ fn main:
     print("three cells queued behind a failing one were aborted and did not run")
     print("kernel_info, inspect and complete requests in the same queue were answered")
     print("a cell sent after the queue drained ran")
+    assert(cli.send_multipart(execute("printing", "print(\\\"through the pipe\\\")", key)).len() == 0)
+    step(k, 4)
+    answered(cli, key, "printing", "execute_reply", "ok")
+    var captures = 0
+    for name in list_dir_bytes(k.engine.work_dir).unwrap():
+        let spelled = str.from_utf8_lossy(name)
+        if spelled.ends_with(".stdout") or spelled.ends_with(".stderr"): captures += 1
+    assert(captures == 0, f"{captures} capture files in the session directory")
+    print("the kernel wrote no capture file for any cell")
     jupyter_kernel_close(k)

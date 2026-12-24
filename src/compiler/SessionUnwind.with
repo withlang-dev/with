@@ -2065,6 +2065,13 @@ fn session_stdio_captured(out_path: &str, err_path: &str) -> (str, str):
     let complained = if err_kept >= 0: session_kept_text(err_kept) else: runtime_read_file(err_path)
     (printed, complained)
 
+fn session_stdio_capture_end_into(mut shown: SessionPresentation) -> i32:
+    let earlier = g_session_presentation
+    g_session_presentation = (&raw mut shown) as i64
+    let ended = session_stdio_capture_end()
+    g_session_presentation = earlier
+    ended
+
 fn session_stdio_capture_end() -> i32:
     if g_session_pipes != 0:
         unsafe:
