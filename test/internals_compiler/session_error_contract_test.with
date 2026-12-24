@@ -1,0 +1,31 @@
+//! expect-stdout: a syntax error: CompileError in parse at line 1, related 0:0
+//! expect-stdout: an unknown name: CompileError in sema at line 2, related 0:0
+//! expect-stdout: a blocked change of type: OwnershipError in ownership at line 1, related 2:1
+//! expect-stdout: a use after an earlier cell moved the value: OwnershipError in ownership at line 1, related 0:0
+//! expect-stdout: a panic: RuntimePanic in execute at line 2, related 0:0
+
+use compiler.SessionEngine.*
+use compiler.Runtime
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn told(mut eng: SessionEngine, cell: &str) -> str:
+    let result = ran(eng, cell)
+    assert(not result.ok, cell ++ " was accepted")
+    f"{result.error_kind} in {result.diagnostic.phase} at line {result.diagnostic.line}, related {result.diagnostic.related_submission}:{result.diagnostic.related_line}"
+
+fn main:
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    print("a syntax error: " ++ told(eng, "let broken = )"))
+    assert(ran(eng, "let amount = 4\nfn reads() -> i64: amount").ok)
+    print("an unknown name: " ++ told(eng, "let fine = 1\nnowhere + fine"))
+    print("a blocked change of type: " ++ told(eng, "let amount = \"text\""))
+    assert(ran(eng, "let owned = [1, 2, 3]\nfn eat(v: List[i64]): return").ok)
+    assert(ran(eng, "eat(move owned)").ok)
+    print("a use after an earlier cell moved the value: " ++ told(eng, "owned.len()"))
+    print("a panic: " ++ told(eng, "let before = 1\npanic(\"stop\")"))
+    session_engine_dispose(eng)

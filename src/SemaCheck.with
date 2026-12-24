@@ -12687,8 +12687,10 @@ impl Sema:
                         f"[moved-use] sym={name} tid={tid} node_kind={ast.kind(node as NodeId)}"
                     )
                 if session_frame_unset.contains(sym):
+                    session_ownership_refusals += 1
                     emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell stopped before `{pool_resolve(sym)}` had a value, or after giving it away; bind it again with `let`, or assign to it")
                 else if session_frame_moved.contains(sym):
+                    session_ownership_refusals += 1
                     let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
                     let mover = session_frame_moved.get(sym) ?? 0
                     if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
@@ -12890,6 +12892,7 @@ impl Sema:
     mut fn emit_session_view_ended(sym: i32, use_node: i32, decl: i32):
         if suppress_errors != 0: return
         let name = pool_resolve(sym)
+        session_ownership_refusals += 1
         let diag = Diagnostic.err(f"`{name}` is a view, and a view ends with the cell that made it (§29.15, D286)", diagnostic_node_span(use_node))
         diag.add_label(diagnostic_node_span(decl), f"`{name}` is bound here, in an earlier cell")
         diag.add_help("bind the value itself in that cell, or take the view again in this one")

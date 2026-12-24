@@ -760,6 +760,7 @@ type Sema {
     session_interface_rest_texts: List[str],
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
+    session_ownership_refusals: i32,
     session_cell_revives: List[i32],
     session_release: bool,
     script_capture_records: List[i32],
@@ -2857,6 +2858,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_interface_rest_texts: [],
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
+        session_ownership_refusals: 0,
         session_cell_revives: [],
         session_release: false,
         script_capture_records: [],
@@ -10762,13 +10764,13 @@ impl Sema:
         let new_mut = ast.get_data2(binding as NodeId) % 2
         if not view and resolve_alias(old_tid as TypeId) == resolve_alias(tid as TypeId):
             let writer = if old_mut != 0 and new_mut == 0: session_capture_blocker(sym, true, true) else: 0
-            if writer != 0: session_refuse_rebind(sym, writer, "become immutable", "assigns to")
+            if writer != 0: session_refuse_rebind(sym, binding, writer, "become immutable", "assigns to")
             session_rebinds.insert(binding, SessionRebind.KEEPS_STORAGE as i32)
             session_frame_live.insert(sym, binding)
             script_slot_muts.insert(sym, new_mut)
             return true
         let user = session_capture_blocker(sym, true, false)
-        if user != 0: session_refuse_rebind(sym, user, if view: "become a view" else: "change type", "uses")
+        if user != 0: session_refuse_rebind(sym, binding, user, if view: "become a view" else: "change type", "uses")
         let held = session_frame_live.get(sym) ?? 0
         let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{held}")
         script_slot_syms.push(earlier)
@@ -10790,8 +10792,10 @@ impl Sema:
             script_slot_syms = kept
         false
 
-    mut fn session_refuse_rebind(sym: i32, blocker: i32, change: &str, does: &str):
-        let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot {change}: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` {does} it and can still be called (§29.15, D286)", diagnostic_node_span(blocker))
+    mut fn session_refuse_rebind(sym: i32, binding: i32, blocker: i32, change: &str, does: &str):
+        session_ownership_refusals += 1
+        let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot {change}: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` {does} it and can still be called (§29.15, D286)", diagnostic_node_span(binding))
+        diag.add_label(diagnostic_node_span(blocker), f"`{pool_resolve(ast.get_data0(blocker as NodeId))}` is declared here")
         diag.add_help("declare the function again in this cell, or bind the value under another name")
         diags.emit(diag)
 
@@ -10811,7 +10815,9 @@ impl Sema:
             session_frame_moved.insert(sym, session_frame_node)
             let blocker = session_capture_blocker(sym, false, false)
             if blocker == 0: continue
-            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", diagnostic_node_span(blocker))
+            session_ownership_refusals += 1
+            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", Span { file: local_file_id, start: 0, end: 0 })
+            diag.add_label(diagnostic_node_span(blocker), f"`{pool_resolve(ast.get_data0(blocker as NodeId))}` is declared here")
             diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
             diags.emit(diag)
 

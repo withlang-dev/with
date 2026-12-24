@@ -37,6 +37,7 @@ type SessionCompiler {
 type SessionCellReport {
     first_decl: i32,
     ok: bool,
+    phase: str,
     diagnostics: List[Diagnostic],
 }
 
@@ -199,7 +200,7 @@ impl SessionCompiler:
         cells += 1
         var (grown, parsed) = session_parse_cell(text, file, committed.pool, committed.ast.fork())
         if parsed.has_errors():
-            return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, diagnostics: parsed.items })
+            return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, phase: "parse", diagnostics: parsed.items })
         let written = grown.decl_count()
         let main_sym = committed.pool.intern("main") as i32
         let body = if shows: session_result_node(grown, main_sym, first) else: 0
@@ -224,7 +225,7 @@ impl SessionCompiler:
             var parser = Parser.init_with_pool(lexer.tokenize(), helper_text, helper_file, committed.pool, DiagnosticList.init(), grown)
             grown = parser.parse_module()
             let unparsed = parser.take_diags()
-            if unparsed.has_errors(): return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, diagnostics: unparsed.items })
+            if unparsed.has_errors(): return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, phase: "parse", diagnostics: unparsed.items })
         var sema = sema_fork(committed, grown)
         sema.session_result_call = result_call
         sema.session_result_body = if result_call != 0: body else: 0
@@ -255,7 +256,8 @@ impl SessionCompiler:
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])
         let ok = not sema.diags.has_errors()
-        (sema, SessionCellReport { first_decl: first, ok, diagnostics })
+        let phase = if sema.session_ownership_refusals > 0: "ownership" else: "sema"
+        (sema, SessionCellReport { first_decl: first, ok, phase, diagnostics })
 
     fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation) -> i64:
         let earlier = runtime_getenv("WITH_SESSION_UNWIND")
@@ -596,6 +598,7 @@ type Session {
     pinned: List[(str, str, i32)],
     ended_output: str,
     ended_errors: str,
+    refused_in: str,
 }
 
 fn session_unopened(opt_level: i32) -> Session:
@@ -603,7 +606,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "" }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "" }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -611,7 +614,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "" }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "" }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
@@ -656,6 +659,7 @@ impl Session:
         files.push((SESSION_FIRST_FILE + compiler.cells, submitted))
         pinned = []
         let (checked, report) = if release: compiler.check_release(comp) else: compiler.check(text, comp)
+        refused_in = if report.ok: "" else: report.phase ++ ""
         if not report.ok:
             let message = if report.diagnostics.len() > 0: report.diagnostics[0].message ++ "" else: "the cell was refused"
             return session_run_stopped("check", message, report.into_diagnostics())

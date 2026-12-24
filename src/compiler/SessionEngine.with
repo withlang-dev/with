@@ -702,6 +702,9 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     session.exe = eng.self_exe ++ ""
     var ran = session.submit_under(source, eng.exec_ctx)
     var notes = ""
+    let refused_in = session.refused_in ++ ""
+    var related_submission: i64 = 0
+    var related_line = 0
     if ran.phase == "check" and ran.diagnostics.len() > 0:
         for label in &ran.diagnostics[0].labels:
             let from = session.submission_of(label.span.file as i32)
@@ -710,7 +713,12 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
             var written = source ++ ""
             for entry in &eng.submissions:
                 if entry.submission_id == from: written = entry.source ++ ""
-            let line = if label.span.end > label.span.start: f", line {session_line_column(written, label.span.start).0}" else: ""
+            let marked = label.span.end > label.span.start
+            let at = if marked: session_line_column(written, label.span.start).0 else: 0
+            if from != sub_id and related_submission == 0:
+                related_submission = from
+                related_line = at
+            let line = if marked: f", line {at}" else: ""
             notes ++= f"\n  cell [{elsewhere}]{line}: " ++ label.message
         for note in &ran.diagnostics[0].notes: notes ++= "\n  note: " ++ note
         for help in &ran.diagnostics[0].helps: notes ++= "\n  help: " ++ help
@@ -725,12 +733,19 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     var kind = SESS_ERR_NONE
     var message = ""
     if ran.phase == "check":
-        kind = SESS_ERR_COMPILE
+        let phase = if refused_in.len() > 0: refused_in ++ "" else: "sema"
+        kind = if phase == "ownership": SESS_ERR_OWNERSHIP else: SESS_ERR_COMPILE
         message = f"cell [{exec_cnt}]: " ++ ran.message
+        diagnostic = sess_diagnostic(phase)
         if ran.diagnostics.len() > 0:
             let (line, column) = session_line_column(source, ran.diagnostics[0].primary.start)
-            diagnostic = sess_diagnostic("sema", line, column)
+            diagnostic = sess_diagnostic(phase, line, column)
             message = f"cell [{exec_cnt}], line {line}: " ++ ran.message ++ notes
+        diagnostic.related_submission = related_submission
+        diagnostic.related_line = related_line
+    else if ran.phase == "compile":
+        kind = SESS_ERR_COMPILE
+        message = f"cell [{exec_cnt}]: " ++ ran.message
     else if ran.phase == "execute":
         diagnostic = sess_statement_diagnostic("execute", source, eng.exec_ctx.fault_caller)
         var location = f"cell [{exec_cnt}]"

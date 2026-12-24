@@ -27,7 +27,7 @@ fn main:
     let revision = eng.revision
     let (held, refusal) = session_engine_submit(eng, "let total = \"text\"", true)
     eng = held
-    assert(not refusal.ok and refusal.error_kind == SESS_ERR_COMPILE and eng.revision == revision and refusal.error_message.contains("wait_then"), refusal.error_message)
+    assert(not refusal.ok and refusal.error_kind == SESS_ERR_OWNERSHIP and eng.revision == revision and refusal.error_message.contains("wait_then"), refusal.error_message)
     print("a suspended task blocked the rebinding of what its old body reads")
     assert(runtime_write_file(go, "x") == 0)
     let finished = accepted(eng, "pending.await")

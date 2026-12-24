@@ -37,7 +37,7 @@ fn prints(mut eng: SessionEngine, cell: &str, wanted: &str):
 fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
     let before = eng.revision
     let result = ran(eng, cell)
-    assert(not result.ok and result.error_kind == SESS_ERR_COMPILE, f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(not result.ok and (result.error_kind == SESS_ERR_COMPILE or result.error_kind == SESS_ERR_OWNERSHIP), f"{cell} was not refused: {result.error_kind} {result.error_message}")
     assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
     assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
     result
