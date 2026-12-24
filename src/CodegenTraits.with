@@ -1031,13 +1031,14 @@ impl Codegen:
         let name_str = module_binding_link_name(name_sym)
         let existing = wl_get_named_global(llmod, name_str)
         let init_ty = if init != 0: wl_type_of(init) else: global_ty
+        let reuse = existing != 0 and wl_global_get_value_type(existing) == init_ty
         let gv =
-            if existing != 0:
+            if reuse:
                 existing
             else:
                 wl_add_global(llmod, init_ty, name_str)
         wl_set_initializer(gv, init)
-        if existing == 0 and init_ty != global_ty:
+        if not reuse and init_ty != global_ty:
             apply_min_type_alignment(gv, global_ty)
         finalize_module_binding_global(gv, is_mut)
         module_constants.insert(name_sym, gv)

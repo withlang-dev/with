@@ -12,6 +12,7 @@ use SemaCheck
 use std.collections.HashMap
 use compiler.BundleInterfaces
 use TargetSpec
+use FnAbi
 use SemaTypes
 use SemaVector
 use MathBuiltins
@@ -2423,9 +2424,10 @@ impl Sema:
         0
 
 fn sema_extension_path_hash(path: &str):
+    let mapped = fn_abi_file_prefix_mapped(path)
     var h: i64 = 17
-    for i in 0..path.len():
-        h = (h * 131 + path[i] as i64) % 2147483647
+    for i in 0..mapped.len():
+        h = (h * 131 + mapped[i] as i64) % 2147483647
     h
 
 impl Sema:
