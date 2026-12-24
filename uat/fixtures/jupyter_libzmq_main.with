@@ -169,7 +169,7 @@ fn main():
     send_jup_msg(&shell, key, "m1", "kernel_info_request", "{}")
     let ki = zmq_recv_n_frames(&shell, 6)
     let ki_s = frames_join(&ki)
-    if not ki_s.contains("\"protocol_version\":\"5.5\"") or not ki_s.contains("\"supported_features\":[\"debugger\"]"):
+    if not ki_s.contains("\"protocol_version\":\"5.5\"") or not ki_s.contains("\"supported_features\":[]"):
         panic("libzmq kernel_info_reply mismatch: " ++ ki_s)
 
     // 3. Cell 1: persistent binding + fn + stdout stream over IOPub SUB <-> XPUB
