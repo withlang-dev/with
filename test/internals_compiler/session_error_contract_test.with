@@ -1,7 +1,7 @@
 //! expect-stdout: a syntax error: CompileError in parse at line 1, related 0:0
 //! expect-stdout: an unknown name: CompileError in sema at line 2, related 0:0
 //! expect-stdout: a blocked change of type: OwnershipError in ownership at line 1, related 2:2
-//! expect-stdout: a use after an earlier cell moved the value: OwnershipError in ownership at line 1, related 0:0
+//! expect-stdout: a use after an earlier cell moved the value: OwnershipError in ownership at line 1, related 6:0
 //! expect-stdout: a panic: RuntimePanic in execute at line 2, related 0:0
 
 use compiler.SessionEngine.*

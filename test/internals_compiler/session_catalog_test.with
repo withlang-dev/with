@@ -1,5 +1,5 @@
 //! expect-stdout: a binding bound twice: generation 2, from submission 2 line 2, execution 2
-//! expect-stdout: a function with an inferred result, declared twice: -> i64, version 2
+//! expect-stdout: a function with an inferred result, declared twice: -> isize, version 2
 //! expect-stdout: a moved binding: moved in submission 5
 //! expect-stdout: after a reset the next binding is from submission 7
 //! expect-stdout: the three phases were timed: true

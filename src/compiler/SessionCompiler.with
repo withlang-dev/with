@@ -4,6 +4,7 @@ use SemaTypes
 use Ast
 use compiler.foundation.Ids.{NodeId, TypeId}
 use Lexer
+use Token
 use Parser
 use Diagnostic
 use InternPool
@@ -152,6 +153,13 @@ fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPoo
     let grown = parser.parse_module()
     (grown, parser.take_diags())
 
+fn session_cell_silenced(text: &str) -> bool:
+    var lexer = Lexer.init(text, FileId(SESSION_FIRST_FILE))
+    var last = -1
+    for tag in &lexer.tokenize().tags:
+        if tag != TokenKind.TK_NEWLINE as i32 and tag != TokenKind.TK_INDENT as i32 and tag != TokenKind.TK_DEDENT as i32 and tag != TokenKind.TK_COMMENT as i32 and tag != TokenKind.TK_EOF as i32: last = tag
+    last == TokenKind.TK_SEMICOLON as i32
+
 impl SessionCompiler:
     mut fn check(text: &str, mut comp: Compilation) -> (Sema, SessionCellReport): check_unit(text, comp, false)
 
@@ -201,7 +209,7 @@ impl SessionCompiler:
         comp.zcu.session_forget()
 
     mut fn check_unit(text: &str, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
-        let shows = not release and not text.trim().ends_with(";")
+        let shows = not release and not session_cell_silenced(text)
         let (sema, report) = check_cell(text, shows, false, comp, release)
         if not sema.session_needs_notebook: return (sema, report)
         check_cell(text, shows, true, comp, release)
@@ -223,7 +231,7 @@ impl SessionCompiler:
             var last = true
             for di in first..written:
                 let later = grown.get_decl(di)
-                if grown.get_data0(later) != main_sym and grown.get_start(later) > grown.get_start(value as NodeId): last = false
+                if (grown.kind(later) != NodeKind.NK_FN_DECL or grown.get_data0(later) != main_sym) and grown.get_start(later) > grown.get_start(value as NodeId): last = false
             if last:
                 grown.set_current_file_id(file)
                 let callee = grown.add_node(NodeKind.NK_IDENT, grown.get_start(value as NodeId), grown.get_start(value as NodeId), committed.pool.intern("__with_cell_show") as i32, 0, 0)
