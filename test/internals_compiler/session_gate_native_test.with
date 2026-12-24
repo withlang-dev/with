@@ -115,8 +115,11 @@ fn main:
     let dir = runtime_temp_dir() ++ f"/with-session-gate-native-{runtime_getpid()}"
     assert(runtime_mkdir_p(dir ++ "/link-project") == 0)
     assert(runtime_write_file(dir ++ "/link-project/with.toml", "[package]\nname = \"linked\"\n[link]\nsearch_paths = [\"..\"]\n") == 0)
+    let (warmed, cold) = session_engine_create(exe, "", 1)
+    assert(cold.len() == 0, cold)
     let object = dir ++ "/adder.o"
     let unbuilt = emit_adder(object)
+    assert(session_engine_dispose(warmed).len() == 0)
     assert(unbuilt.len() == 0, unbuilt)
     assert(create_static_archive(dir ++ "/libarithmetic.a", [object]) == 0)
     assert(runtime_write_file(dir ++ "/adder.h", "long long c_lib_add(long long a, long long b);\n") == 0)
