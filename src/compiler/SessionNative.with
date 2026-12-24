@@ -239,6 +239,9 @@ fn session_verify_engine_edges(needed: &List[str], root: &str, target: &str, gua
     (providers, "")
 
 fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandidate, providers: &List[i32]) -> str:
+    session_install_engine_imports_past(session, candidate, providers, []).1
+
+fn session_install_engine_imports_past(session: &OrcSession, mut candidate: OrcCandidate, providers: &List[i32], defined: &List[str]) -> (List[str], str):
     let names = List[str].new()
     let addresses = List[u64].new()
     let target = target_spec_resolved_name()
@@ -247,27 +250,29 @@ fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandid
         for line in mf.split("\n"):
             if not line.starts_with("import\t"): continue
             let fields = session_split_tabs(line)
-            if fields.len() != 4: return "invalid import contract in " ++ embedded_bundle_name(owner)
+            if fields.len() != 4: return ([], "invalid import contract in " ++ embedded_bundle_name(owner))
             let name = fields[1]
             let path = embedded_bundle_name(owner) ++ ".wo -> " ++ name
             if fields[2] != "foreign":
-                if not session.approved_names.contains(name): return path ++ ": missing approved runtime binding"
+                if not session.approved_names.contains(name): return ([], path ++ ": missing approved runtime binding")
                 continue
             let library = orc_engine_runtime_library(target, name)
-            if library.len() == 0: return path ++ ": no contracted runtime provider on " ++ target
+            if library.len() == 0: return ([], path ++ ": no contracted runtime provider on " ++ target)
             let addr = orc_runtime_address(name, library)
-            if addr == 0: return path ++ ": missing contracted foreign symbol in " ++ library
+            if addr == 0: return ([], path ++ ": missing contracted foreign symbol in " ++ library)
             candidate.native_imports.push(path ++ " -> " ++ library)
             if session.approved_names.contains(name):
                 for (i, approved) in session.approved_names.enumerate():
                     if approved == name and session.approved_addrs[i] != addr:
-                        return path ++ ": conflicting runtime provider for " ++ library
+                        return ([], path ++ ": conflicting runtime provider for " ++ library)
                 continue
-            if names.contains(name): continue
+            if names.contains(name) or defined.contains(name): continue
             names.push(name ++ "")
             addresses.push(addr)
-    if names.len() == 0: return ""
-    orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
+    if names.len() == 0: return ([], "")
+    let refused = orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
+    if refused.len() > 0: return ([], refused)
+    (names, "")
 
 fn session_bundle_provides(symbol: &str) -> bool:
     for bi in 0..embedded_bundle_count():

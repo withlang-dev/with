@@ -20,7 +20,7 @@ use compiler.Link.link_stage_undefined_symbols_of
 use compiler.Link.link_stage_scan_archive
 use compiler.Link.link_stage_embedded_obj_slice
 use compiler.EmbeddedBundles.{embedded_bundle_name, embedded_bundle_object_start, embedded_bundle_object_end}
-use compiler.SessionNative.{session_is_library_path, session_named_archive, session_link_named, session_select_archive_members, session_bundle_provides, session_check_object_imports, session_install_engine_imports}
+use compiler.SessionNative.{session_is_library_path, session_named_archive, session_link_named, session_select_archive_members, session_bundle_provides, session_check_object_imports, session_install_engine_imports_past}
 use TargetSpec.target_spec_resolved_name
 use std.internal.str_abi
 
@@ -341,8 +341,9 @@ impl SessionCode:
         let fresh = []
         for owner in &providers:
             if not loaded.contains(embedded_bundle_name(owner) ++ ".wo"): fresh.push(owner)
-        let unbound_import = session_install_engine_imports(orc, library, fresh)
+        let (defined, unbound_import) = session_install_engine_imports_past(orc, library, fresh, natives)
         if unbound_import.len() > 0: return ([], unbound_import)
+        for name in defined: natives.push(name)
         let buffers = List[i64].new()
         for owner in &fresh:
             let stored = embedded_bundle_name(owner) ++ ".wo"
