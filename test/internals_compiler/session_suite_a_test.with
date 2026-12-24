@@ -79,7 +79,12 @@
 //! expect-stdout: drop b2
 //! expect-stdout: drop c2
 //! expect-stdout: drop keep
+//! expect-stdout: a function whose local is named like a session binding: ab
+//! expect-stdout: library code lowered for the first time: 12
+//! expect-stdout: the session bindings afterwards: 42 7 9 5 keep 3
+//! expect-stdout: a closure whose parameter is named like one: 46
 
+use cases.session_local_names.run_session_local_names
 use cases.session_bundle_admission.run_session_bundle_admission
 use cases.session_capture_holes.run_session_capture_holes
 use cases.session_catalog.run_session_catalog
@@ -100,3 +105,4 @@ fn main:
     run_session_cell_imports()
     run_session_cell_link()
     run_session_cell_panic()
+    run_session_local_names()

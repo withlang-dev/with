@@ -1,0 +1,20 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn shown(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "stopped in " ++ ran.phase ++ ": " ++ ran.message
+
+pub fn run_session_local_names():
+    let dir = runtime_temp_dir() ++ f"/with-session-local-names-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    shown(session, "let out = 42\nlet n = 7\nlet i = 9\nlet result = 5\nlet s = \"keep\"\nlet buf = [1, 2, 3]\n")
+    print("a function whose local is named like a session binding: " ++ shown(session, "fn build() -> str:\n    var out = \"a\"\n    out = out ++ \"b\"\n    let n = out.len()\n    var buf = [n]\n    buf.push(4)\n    out\nbuild()\n"))
+    print("library code lowered for the first time: " ++ shown(session, "\"x,y,z\".split(\",\").len() + [3, 1, 2].sorted().len() + \"abc\".to_upper().len() + \"a-b\".replace(\"-\", \"+\").len()\n"))
+    print("the session bindings afterwards: " ++ shown(session, "f\"\{out} \{n} \{i} \{result} \{s} \{buf.len()}\"\n"))
+    print("a closure whose parameter is named like one: " ++ shown(session, "let doubled = [1, 2].map(out => out * 2).collect[List]()\ndoubled[1] + out\n"))
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
