@@ -10643,17 +10643,29 @@ impl Sema:
             let later = ast.get_decl(di)
             if replaced_by == holder and ast.kind(later) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di) == sym: replaced_by = di
         if replaced_by == holder or (session_decl_abis.get(holder) ?? "") == (session_decl_abis.get(replaced_by) ?? ""): return false
-        let written_in = decl_source_file_ids[holder]
-        for di in 1..replaced_by:
-            if di == holder or (di < holder and decl_source_file_ids[di] != written_in): continue
-            if ast.kind(ast.get_decl(di)) != NodeKind.NK_FN_DECL or not session_decl_mentions(di, ast.get_data0(held)): continue
+        let shape = session_decl_abis.get(holder) ?? ""
+        var family_first = holder
+        var back = holder - 1
+        var same_family = true
+        while back >= 1 and same_family:
+            let earlier = ast.get_decl(back)
+            if ast.kind(earlier) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(earlier as i32, ast.get_data0(earlier), back) == sym:
+                if (session_decl_abis.get(back) ?? "") == shape: family_first = back else: same_family = false
+            back -= 1
+        var cell_first = family_first
+        while cell_first > 1 and decl_source_file_ids[cell_first - 1] == decl_source_file_ids[family_first]: cell_first -= 1
+        let reaches_from = ast.get_decl(cell_first - 1) as i32
+        for di in cell_first..replaced_by:
+            let caller = ast.get_decl(di)
+            if ast.kind(caller) != NodeKind.NK_FN_DECL or fn_decl_semantic_symbol_at(caller as i32, ast.get_data0(caller), di) == sym: continue
+            if not session_decl_mentions(di, ast.get_data0(held)): continue
             if not superseded_decls.contains(di) or session_called_past(di, walked): return true
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for slot in &slots:
             let binding = session_frame_live.get(slot) ?? 0
             if binding == 0 or not type_holds_callable(script_slot_types.get(slot) ?? 0, 0): continue
-            if binding > held as i32 or (script_slot_muts.get(slot) ?? 0) != 0: return true
+            if binding > reaches_from or (script_slot_muts.get(slot) ?? 0) != 0: return true
         false
 
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
