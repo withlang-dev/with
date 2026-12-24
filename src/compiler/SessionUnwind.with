@@ -1075,6 +1075,8 @@ var g_session_statement_line: i32 = 0
 
 fn session_statement_cb(line: i32): g_session_statement_line = line
 
+fn session_statement_reached() -> i32: g_session_statement_line
+
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
     if g_orc_cell_trace_observer != 0:

@@ -13,7 +13,7 @@ use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
 use compiler.ProjectConfig.project_config_link_matched
-use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, SessionExecContext, SessionPresentation}
+use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, session_statement_cb, session_statement_reached, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes, wl_mem_buf_start, wl_mem_buf_size, wl_mem_buf_dispose}
 use compiler.Runtime
 use compiler.Link.link_stage_undefined_symbols_of
@@ -264,9 +264,9 @@ impl SessionCompiler:
         runtime_setenv("WITH_SESSION_UNWIND", earlier)
         emitted
 
-    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32]):
+    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], stopped_at: i32):
         var settled = checked
-        settled.session_settle_run(committed, set)
+        settled.session_settle_run(committed, set, stopped_at)
         commit(settled, comp)
 
     mut fn commit(checked: Sema, mut comp: Compilation):
@@ -699,13 +699,14 @@ impl Session:
         let repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
         if entry.len() > 0:
             session_tasks_started_by(held.submission_id)
+            session_statement_cb(0)
             let (unwound, unable) = code.run_under(entry, shown, held)
             if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
             if unable.len() > 0:
                 code.unfollow(repointed, before)
                 return session_run_stopped("link", unable, [])
             caught = unwound
-        compiler.commit_ran(checked, comp, code.set_storages())
+        compiler.commit_ran(checked, comp, code.set_storages(), if caught != 0: session_statement_reached() else: 0)
         pinned = compiler.stale_callers(report.first_decl)
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }

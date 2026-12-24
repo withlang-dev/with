@@ -1,0 +1,31 @@
+//! expect-stdout: let then a var whose initializer panics: 41, assignment refused, 41
+//! expect-stdout: var then a let whose initializer panics: 1, assignment accepted, 5
+//! expect-stdout: a rebinding that ran before a later panic: 2, assignment accepted, 9
+
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn shown(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "stopped in " ++ ran.phase
+
+fn outcome(mut session: Session, name: &str, value: i64) -> str:
+    let before = shown(session, name ++ "\n")
+    let assigned = session.submit(f"{name} = {value}\n")
+    f"{before}, assignment {if assigned.ok: "accepted" else: "refused"}, {shown(session, name ++ "\n")}"
+
+fn main:
+    let dir = runtime_temp_dir() ++ f"/with-session-rebind-panic-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    assert(session.submit("fn bad() -> i64: panic(\"fail init\")\nlet fixed: i64 = 41\nvar loose: i64 = 1\nlet later: i64 = 1\n").ok)
+    assert(not session.submit("var fixed: i64 = bad()\n").ok)
+    print("let then a var whose initializer panics: " ++ outcome(session, "fixed", 8))
+    assert(not session.submit("let loose: i64 = bad()\n").ok)
+    print("var then a let whose initializer panics: " ++ outcome(session, "loose", 5))
+    assert(not session.submit("var later: i64 = 2\nbad()\n").ok)
+    print("a rebinding that ran before a later panic: " ++ outcome(session, "later", 9))
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
