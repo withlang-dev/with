@@ -525,6 +525,9 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
             rc = 1
             break
     let issue = session_engine_dispose(eng)
+    let (printed, complained) = session_engine_ended()
+    if printed.len() > 0: with_write(printed)
+    if complained.len() > 0: with_ewrite(complained)
     if issue.len() > 0:
         with_eprint("session shutdown failed: " ++ issue)
         return 1

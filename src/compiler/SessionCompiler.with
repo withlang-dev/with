@@ -594,6 +594,8 @@ type Session {
     drove: i64,
     exe: str,
     pinned: List[(str, str, i32)],
+    ended_output: str,
+    ended_errors: str,
 }
 
 fn session_unopened(opt_level: i32) -> Session:
@@ -601,7 +603,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }
-    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [] }
+    Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "" }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     var comp = Compilation.init()
@@ -609,7 +611,7 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     let (compiler, opened) = session_compiler_open(comp, path)
     let (code, problem) = session_code_open(opt_level)
     let issue = if opened: problem else: "the session's opening program did not compile"
-    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [] }, issue)
+    (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "" }, issue)
 
 impl Session:
     mut fn submit(text: &str) -> SessionRun:
@@ -729,6 +731,8 @@ impl Session:
 
     mut fn reset() -> str:
         let released = close()
+        ended_output ++= released.output
+        ended_errors ++= released.error_output
         compiler.reset(comp)
         files = []
         let unloaded = code.reset()
@@ -736,5 +740,7 @@ impl Session:
 
     mut fn dispose() -> str:
         let released = close()
+        ended_output ++= released.output
+        ended_errors ++= released.error_output
         let unloaded = code.dispose()
         if released.ok: unloaded else: released.message ++ ""

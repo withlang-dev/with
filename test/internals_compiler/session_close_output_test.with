@@ -1,0 +1,29 @@
+//! expect-stdout: reset printed: drop 2 | drop 1 | session reset
+//! expect-stdout: a value rebuilt from itself is released first: drop 13 | drop 2 | session reset
+//! expect-stdout: close printed: drop 3
+
+use compiler.SessionEngine.*
+use compiler.Runtime
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn main:
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    let loud = "type Loud { v: i64 }\nimpl Drop for Loud:\n    move fn drop():\n        print(f\"drop \{v}\")\nfn grown(old: Loud) -> Loud: Loud { v: old.v + 12 }\n"
+    accepted(eng, loud ++ "let first = Loud { v: 1 }\nlet second = Loud { v: 2 }")
+    print("reset printed: " ++ accepted(eng, "%reset").output.trim().replace("\n", " | "))
+    accepted(eng, loud ++ "let a = Loud { v: 1 }\nlet b = Loud { v: 2 }")
+    accepted(eng, "let a = grown(move a)")
+    print("a value rebuilt from itself is released first: " ++ accepted(eng, "%reset").output.trim().replace("\n", " | "))
+    accepted(eng, loud ++ "let third = Loud { v: 3 }")
+    assert(session_engine_dispose(eng).len() == 0)
+    print("close printed: " ++ session_engine_ended().0.trim().replace("\n", " | "))

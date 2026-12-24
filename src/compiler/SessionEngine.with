@@ -268,6 +268,15 @@ impl SessionHeld:
         out = false
 
 var g_session_states = List[SessionHeld].with_capacity(0)
+var g_session_ended_output = ""
+var g_session_ended_errors = ""
+
+fn session_engine_ended() -> (str, str):
+    let printed = g_session_ended_output ++ ""
+    let complained = g_session_ended_errors ++ ""
+    g_session_ended_output = ""
+    g_session_ended_errors = ""
+    (printed, complained)
 
 fn session_out(slot: i64) -> bool: slot < 0 or g_session_states[slot].out
 
@@ -471,6 +480,10 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     if not session_out(eng.session_slot):
         var session = g_session_states[eng.session_slot].take()
         uncleared = session.reset()
+        g_session_ended_output ++= session.ended_output
+        g_session_ended_errors ++= session.ended_errors
+        session.ended_output = ""
+        session.ended_errors = ""
         eng.orc = session.code.jit()
         g_session_states[eng.session_slot].put(session)
     eng.slots = []
@@ -495,16 +508,23 @@ fn session_engine_type_of(eng: &SessionEngine, expression: &str) -> (bool, str, 
 
 fn session_engine_dispose(mut eng: SessionEngine) -> str:
     if eng.state == SESSION_STATE_CLOSED: return ""
-    let reset = session_engine_reset(eng)
-    eng = reset.0
-    if reset.1.len() > 0:
-        return reset.1 ++ ", kernel process exit required"
+    session_meter_select(eng.meter)
+    if eng.state == SESSION_STATE_POISONED:
+        eng.state = SESSION_STATE_CLOSED
+        runtime_remove_tree(eng.work_dir)
+        session_meter_close(eng.meter)
+        return "cannot reset: PoisonedSession, kernel process exit required"
     eng.state = SESSION_STATE_CLOSED
     var ended = ""
     if not session_out(eng.session_slot):
         var session = g_session_states[eng.session_slot].take()
         ended = session.dispose()
+        g_session_ended_output ++= session.ended_output
+        g_session_ended_errors ++= session.ended_errors
+        session.ended_output = ""
+        session.ended_errors = ""
         g_session_states[eng.session_slot].put(session)
+    if ended.len() > 0: ended = "cannot reset: " ++ ended ++ ", kernel process exit required"
     let derr = ended
     let _rm = runtime_remove_tree(eng.work_dir)
     let accounting = session_meter_close(eng.meter)
@@ -573,7 +593,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
             diagnostic,
             ok: true, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-            error_message: "", stale_callers: [], caught_unwind: false, output: "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
+            error_message: "", stale_callers: [], caught_unwind: false, output: session_engine_ended().0 ++ "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
     if eng.project_root.len() > 0 and runtime_file_exists(eng.project_root ++ "/with.toml") == 0:
