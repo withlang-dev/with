@@ -286,8 +286,11 @@ MIR is lowered to an in-memory LLVM module and handed to ORC with one
 resource tracker per cell. Removing a unit releases its tracker. No source
 file, object file or manifest is written or read back.
 
-*As built:* the cell's object is produced in memory and handed to ORC as a
-buffer; `session_no_files_test` runs nine cells and finds the session
+*As built:* every cell's object joins one JIT library and stays loaded
+until reset; a replaced function's code is not released, so a session's
+code grows with the cells it has run (the soak bounds the growth per round
+and the JIT byte limit stops it). Per-cell trackers are not built. The
+cell's object is produced in memory and handed to ORC as a buffer; `session_no_files_test` runs nine cells and finds the session
 directory unchanged after each. Two things touch disk and are not code
 materialization. Output of a cell run outside the kernel (the engine API
 used by `with notebook`, the REPL and tests) is captured through a file

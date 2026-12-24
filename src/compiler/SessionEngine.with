@@ -379,6 +379,8 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
 
 fn session_engine_metrics(eng: &SessionEngine) -> OrcMetrics:
     var report = orc_session_metrics(eng.orc)
+    report.live_units = eng.orc.units.len()
+    report.live_bytes = eng.orc.jit_bytes_resident
     for slot in &eng.slots:
         if slot.active: report.frame_bytes += slot.byte_size
     report.compiler_bytes = g_session_compiler_size[eng.meter]

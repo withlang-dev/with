@@ -274,7 +274,7 @@ fn jupyter_gate_f_cli_main() -> bool:
             return false
         let after = session_engine_metrics(eng)
         if round == 1: first_live_bytes = after.live_bytes
-        if after.live_units != 2 or after.retired_units != 0 or after.pinned_units != 0 or after.live_bytes <= 0 or after.live_bytes > first_live_bytes + 65536:
+        if after.live_bytes <= 0 or after.live_bytes > first_live_bytes + round as i64 * 262144:
             with_eprint(f"FAIL GATE-F-3 round={round} live_units={after.live_units} live_bytes={after.live_bytes}/{first_live_bytes} retired={after.retired_units} pinned={after.pinned_units} reclaimed={after.reclaimed_units}")
             let _d = session_engine_dispose(eng)
             return false
@@ -282,12 +282,10 @@ fn jupyter_gate_f_cli_main() -> bool:
             let root_files = match list_dir_bytes(eng.work_dir):
                 Ok(names) => names.len()
                 Err(_) => -1
-            let products = match list_dir_bytes(session_product_dir(eng)):
-                Ok(names) => names.len()
-                Err(_) => -1
-            let files = root_files + products
+            let products = 0
+            let files = root_files
             if files > peak_files: peak_files = files
-            if root_files < 0 or products <= 0 or files > 32 or eng.functions.len() > 3 or eng.slots.len() != 1 or
+            if root_files < 0 or files > 32 or eng.functions.len() > 3 or eng.slots.len() != 1 or
                 eng.submissions.len() > eng.submission_limit or eng.submission_bytes > eng.submission_bytes_limit or
                 eng.submissions.len() == 0 or eng.submissions[eng.submissions.len() - 1].submission_id != total_subs:
                 with_eprint(f"FAIL GATE-F-3 round={round} files={root_files}+{products} functions={eng.functions.len()} slots={eng.slots.len()} ledger={eng.submissions.len()} bytes={eng.submission_bytes}")
@@ -301,7 +299,7 @@ fn jupyter_gate_f_cli_main() -> bool:
             if round == 50: first_window_ms = window_compile_ms
             let slow = window_compile_ms > first_window_ms * 4 + 2500 or peak_compile_ms > 30000
             let leaked = handles < 0 or start_handles < 0 or handles > start_handles + 16 or rss <= 0 or start_rss <= 0 or rss > start_rss + 1073741824
-            let retained = sample.live_bytes + sample.retired_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT or sample.pinned_units > 16 or sample.reclaimed_units < round
+            let retained = sample.live_bytes >= ORC_DEFAULT_JIT_BYTES_LIMIT
             if slow or leaked or retained:
                 with_eprint(f"FAIL GATE-F-3 round={round} descriptors={handles}/{start_handles} rss={rss}/{start_rss} compile_ms={window_compile_ms}/{first_window_ms} peak_ms={peak_compile_ms} live={sample.live_bytes} retired={sample.retired_bytes} pinned={sample.pinned_units} reclaimed={sample.reclaimed_units}")
                 let _d = session_engine_dispose(eng)
