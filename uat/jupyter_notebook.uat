@@ -1,5 +1,5 @@
 # End-to-end `with notebook` + `%get c.sqlite3` + rich display + async + magic commands UAT
-scenario: with notebook multi-cell session with %get c.sqlite3, List[Record] table, Display fallback, cross-cell Task.await, and %time/%who/%timeline (ENG-007, GATE-F-1, GATE-F-2)
+scenario: with notebook multi-cell session with %get c.sqlite3, List[Record] table, Display fallback, cross-cell Task.await, and %time/%who (ENG-007, GATE-F-1, GATE-F-2)
 requires: network
 platforms: darwin, linux-x86_64
 
