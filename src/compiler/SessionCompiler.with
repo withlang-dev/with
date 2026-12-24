@@ -555,13 +555,19 @@ impl Session:
 
     mut fn close() -> SessionRun:
         var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
+        let joined = stop_tasks(own)
+        if not joined.ok: return joined
         let released = run_cell("", true, own)
-        if not released.ok or not session_tasks_pending(): return released
+        if not released.ok: return released
+        let settled = stop_tasks(own)
+        if settled.ok: released else: settled
+
+    mut fn stop_tasks(mut own: SessionExecContext) -> SessionRun:
+        if not session_tasks_pending(): return SessionRun { ok: true, phase: "", message: "", diagnostics: [], caught: 0, shown: session_presentation(shown_limit), output: "", error_output: "" }
         session_tasks_cancel()
         let stopped = drive(SESSION_TASKS_STOP_NS, true, own)
-        if not stopped.ok: return stopped
-        if session_tasks_pending(): return session_run_stopped("execute", "a task did not stop when the session cancelled it", [])
-        released
+        if stopped.ok and session_tasks_pending(): return session_run_stopped("execute", "a task did not stop when the session cancelled it", [])
+        stopped
 
     mut fn drive(budget_ns: i64, everyone: bool, mut held: SessionExecContext) -> SessionRun:
         var shown = session_presentation(shown_limit)

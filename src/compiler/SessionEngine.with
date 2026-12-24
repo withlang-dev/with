@@ -1568,6 +1568,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
                 if entry.submission_id == from: written = entry.source ++ ""
             let line = if label.span.end > label.span.start: f", line {session_line_column(written, label.span.start).0}" else: ""
             notes ++= f"\n  cell [{elsewhere}]{line}: " ++ label.message
+        for note in &ran.diagnostics[0].notes: notes ++= "\n  note: " ++ note
         for help in &ran.diagnostics[0].helps: notes ++= "\n  help: " ++ help
     let stale = []
     for (caller, callee, file) in &session.pinned:

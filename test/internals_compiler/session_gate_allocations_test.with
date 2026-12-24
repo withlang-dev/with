@@ -1,0 +1,71 @@
+//! expect-stdout: an unsupported target is named before a session opens
+//! expect-stdout: saved output outlives seven sessions
+//! expect-stdout: a session runs and closes on the system allocator
+//! expect-stdout: nothing unrooted is left on the default heap with value locals 0
+//! expect-stdout: nothing unrooted is left on the default heap with value locals 1
+//! expect-stdout: nothing unrooted is left on the system heap with value locals 0
+//! expect-stdout: nothing unrooted is left on the system heap with value locals 1
+
+use compiler.SessionEngine.*
+use compiler.OrcSession.orc_target_issue
+use compiler.Runtime
+use TargetSpec
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn probe():
+    var (eng, problem) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(problem.len() == 0, problem)
+    for round in 0..2:
+        for (cell, passes) in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("fn twice(n: i64) -> i64: n * 2", true), ("twice(21)", true), ("panic(\"cell\")", false)]:
+            let (next, result) = session_engine_submit(eng, cell, true)
+            eng = next
+            assert(result.ok == passes, f"round {round} {cell}: {result.error_message}")
+    let issue = session_engine_dispose(eng)
+    assert(issue.len() == 0, issue)
+
+fn under(dir: &str, settings: &List[(str, str)]) -> (i32, str):
+    let earlier = []
+    for (name, value) in settings:
+        earlier.push((name ++ "", runtime_getenv(name)))
+        assert(runtime_setenv(name, value) == 0)
+    let status = runtime_exec_argv_capture(with_self_exe() ++ "\0__allocation-probe", dir ++ "/out", dir ++ "/err", 300000)
+    for (name, value) in &earlier: assert(runtime_setenv(name, value) == 0)
+    (status, runtime_read_file(dir ++ "/err"))
+
+fn main:
+    comptime_workspace_native_register()
+    if with_arg_count() == 2 and with_arg_at(1) == "__allocation-probe":
+        probe()
+        return
+    let exe = env("WITH_TEST_COMPILER")
+    let unsupported = orc_target_issue("unsupported_os_abi")
+    assert(orc_target_issue(target_spec_resolved_name()) == "")
+    assert(unsupported.contains("unsupported_os_abi") and unsupported.contains("OS and ABI") and unsupported.contains("native session"), unsupported)
+    print("an unsupported target is named before a session opens")
+
+    var large = "0123456789"
+    for _ in 0..10: large = large ++ large
+    let saved = []
+    for turn in 0..7:
+        var (eng, problem) = session_engine_create(exe, "", 1)
+        assert(problem.len() == 0, problem)
+        let (next, response) = session_engine_submit(eng, if turn % 2 == 0: "print(\"table\")" else: "print(\"" ++ large ++ "\")", true)
+        eng = next
+        assert(response.ok, response.error_message)
+        saved.push(response.output)
+        assert(session_engine_dispose(eng).len() == 0)
+    for (turn, output) in saved.enumerate(): assert(output == (if turn % 2 == 0: "table\n" else: large ++ "\n"), f"session {turn} lost its output")
+    print("saved output outlives seven sessions")
+
+    let dir = runtime_temp_dir() ++ f"/with-session-gate-allocations-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    let (plain, complaint) = under(dir, [("WITH_ALLOC_SYSTEM", "1")])
+    assert(plain == 0, complaint)
+    print("a session runs and closes on the system allocator")
+    for heap in ["default", "system"]:
+        for locals in ["0", "1"]:
+            let (status, report) = under(dir, [("WITH_ALLOC_SYSTEM", if heap == "system": "1" else: ""), ("WITH_DEBUG_ALLOC", "1"), ("WITH_DEBUG_ALLOC_FILTER", "non-root"), ("WITH_ENABLE_MIR_VALUE_LOCALS", locals)])
+            assert(status == 0 and report.contains("debug-alloc: leak count=0 allocations=") and not report.contains("debug-alloc: LEAK"), f"{heap} heap, value locals {locals}, exit {status}: {report}")
+            print(f"nothing unrooted is left on the {heap} heap with value locals {locals}")
+    assert(runtime_remove_tree(dir) == 0)

@@ -1,8 +1,12 @@
 //! expect-stdout: -O1 a shared library named by path
 //! expect-stdout: -O1 a library named in the project's search paths
+//! expect-stdout: -O1 two projects with one header name stay apart
+//! expect-stdout: -O1 a symbol nothing provides, and one two libraries provide
 //! expect-stdout: -O1 tasks are joined before the frame is released
 //! expect-stdout: -O2 a shared library named by path
 //! expect-stdout: -O2 a library named in the project's search paths
+//! expect-stdout: -O2 two projects with one header name stay apart
+//! expect-stdout: -O2 a symbol nothing provides, and one two libraries provide
 //! expect-stdout: -O2 tasks are joined before the frame is released
 
 use compiler.SessionEngine.*
@@ -45,7 +49,7 @@ fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
 use compiler.LlvmBridge.*
 use Archive
 use TargetSpec
-fn emit_adder(path: &str) -> str:
+fn emit_adder(path: &str, bias: i64) -> str:
     let ctx = wl_context_create()
     let module = wl_module_create("adder", ctx)
     let machine = wl_init_jit_target_machine(module, 1)
@@ -56,7 +60,7 @@ fn emit_adder(path: &str) -> str:
     let builder = wl_builder_create(ctx)
     wl_position_at_end(builder, wl_append_bb(ctx, adder, "entry"))
     let sum = wl_build_add(builder, wl_get_param(adder, 0), wl_get_param(adder, 1))
-    wl_build_ret(builder, wl_build_add(builder, sum, wl_const_int(word, 100, 0)))
+    wl_build_ret(builder, wl_build_add(builder, sum, wl_const_int(word, bias, 0)))
     wl_builder_dispose(builder)
     let invalid = wl_verify_module_checked(module)
     let (object, problem) = if invalid.len() == 0: wl_emit_object_to_memory(machine, module) else: (0, invalid)
@@ -97,6 +101,24 @@ fn exercise(exe: &str, opt: i32, dir: &str, shared: &str):
     assert(session_engine_dispose(named).len() == 0)
     print(f"-O{opt} a library named in the project's search paths")
 
+    var (one, first_issue) = session_engine_create(exe, dir ++ "/proj_a", opt)
+    var (two, second_issue) = session_engine_create(exe, dir ++ "/proj_b", opt)
+    assert(first_issue.len() == 0 and second_issue.len() == 0, first_issue ++ second_issue)
+    shows(one, f"use c_import(\"{dir}/proj_a/dup_hdr.h\")\nDUP_VAL", "111")
+    shows(two, f"use c_import(\"{dir}/proj_b/dup_hdr.h\")\nDUP_VAL", "222")
+    shows(one, "DUP_VAL", "111")
+    shows(two, "DUP_VAL", "222")
+    assert(session_engine_dispose(one).len() == 0 and session_engine_dispose(two).len() == 0)
+    print(f"-O{opt} two projects with one header name stay apart")
+
+    var (plain, unopened_plain) = session_engine_create(exe, "", opt)
+    assert(unopened_plain.len() == 0, unopened_plain)
+    unlinked(plain, "extern fn nonexistent_ambient_c_fn() -> i32\nunsafe { nonexistent_ambient_c_fn() }", "nonexistent_ambient_c_fn")
+    for (earlier, later) in [("libfirst.a", "libsecond.a"), ("libsecond.a", "libfirst.a")]: unlinked(plain, f"use c_import(\"{header}\", link: \"{dir}/{earlier}\")\nuse c_import(\"{header}\", link: \"{dir}/{later}\")\nc_lib_add(1, 2)", "ambiguous")
+    shows(plain, f"use c_import(\"{header}\", link: \"{dir}/libsecond.a\")\nc_lib_add(1, 2)", "205")
+    assert(session_engine_dispose(plain).len() == 0)
+    print(f"-O{opt} a symbol nothing provides, and one two libraries provide")
+
     for reset in [true, false]:
         let log = dir ++ f"/order-{opt}-{reset}.txt"
         assert(runtime_write_file(log, "") == 0)
@@ -118,7 +140,13 @@ fn main:
     var (warmed, cold) = session_engine_create(exe, "", 1)
     assert(cold.len() == 0, cold)
     let object = dir ++ "/adder.o"
-    let unbuilt = emit_adder(object)
+    let unbuilt = emit_adder(object, 100)
+    let other = emit_adder(dir ++ "/other.o", 202)
+    assert(other.len() == 0, other)
+    assert(create_static_archive(dir ++ "/libfirst.a", [object]) == 0 and create_static_archive(dir ++ "/libsecond.a", [dir ++ "/other.o"]) == 0)
+    for (project, value) in [("proj_a", "111"), ("proj_b", "222")]:
+        assert(runtime_mkdir_p(dir ++ "/" ++ project) == 0)
+        assert(runtime_write_file(dir ++ "/" ++ project ++ "/dup_hdr.h", "#define DUP_VAL " ++ value ++ "\n") == 0)
     assert(session_engine_dispose(warmed).len() == 0)
     assert(unbuilt.len() == 0, unbuilt)
     assert(create_static_archive(dir ++ "/libarithmetic.a", [object]) == 0)

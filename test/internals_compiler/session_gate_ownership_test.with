@@ -3,6 +3,7 @@
 //! expect-stdout: -O1 a writer or a reader blocks a change
 //! expect-stdout: -O1 cleanup runs in reverse when a function stops
 //! expect-stdout: -O1 callers and function values follow a replacement
+//! expect-stdout: -O1 a signature that returns to an earlier shape
 //! expect-stdout: -O1 a type declared again
 //! expect-stdout: -O1 what may not leave its cell
 //! expect-stdout: -O1 a changed signature keeps its caller's capture
@@ -14,6 +15,7 @@
 //! expect-stdout: -O2 a writer or a reader blocks a change
 //! expect-stdout: -O2 cleanup runs in reverse when a function stops
 //! expect-stdout: -O2 callers and function values follow a replacement
+//! expect-stdout: -O2 a signature that returns to an earlier shape
 //! expect-stdout: -O2 a type declared again
 //! expect-stdout: -O2 what may not leave its cell
 //! expect-stdout: -O2 a changed signature keeps its caller's capture
@@ -94,6 +96,11 @@ fn exercise(exe: &str, opt: i32):
     for (delta, want) in [(10, 15), (100, 105)]: accepted(eng, f"fn hot_v(x: i64) -> i64: x + {delta}\nassert(hot_caller(5) == {want} and hot_ref(5) == {want})")
     accepted(eng, "fn hot_v(x: i64) -> str: f\"v=\{x}\"\nassert(hot_v(5) == \"v=5\" and hot_caller(5) == 105)")
     print(f"-O{opt} callers and function values follow a replacement")
+
+    accepted(eng, "fn cyc(x: i64) -> i64: x + 1\nfn call_a1() -> i64: cyc(10)")
+    accepted(eng, "fn cyc(x: i64, y: i64) -> i64: x + y\nfn call_b() -> i64: cyc(10, 20)")
+    accepted(eng, "fn cyc(x: i64) -> i64: x + 100\nfn call_a2() -> i64: cyc(10)\nassert(call_a1() == 11 and call_b() == 30 and call_a2() == 110)")
+    print(f"-O{opt} a signature that returns to an earlier shape")
 
     accepted(eng, "type SameLay { a: i64 }\nlet same_list = [SameLay { a: 1 }]")
     accepted(eng, "type SameLay { a: i64 }")
