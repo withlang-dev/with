@@ -27422,6 +27422,7 @@ impl Sema:
         if plan.kind == SessionShow.Nothing or session_needs_notebook:
             ast.set_data2(session_result_body as NodeId, value)
             typed_expr_types.insert(node, tid)
+            if tid != 0 and type_is_awaitable_task(tid): check_task_statement_disposition(value)
             return tid
         let helper = if plan.kind == SessionShow.Present: "__with_show_present"
             else if plan.kind == SessionShow.Table: "__with_show_table"

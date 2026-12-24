@@ -1,10 +1,12 @@
 //! expect-stdout: -O1 a shared library named by path
 //! expect-stdout: -O1 a library named in the project's search paths
+//! expect-stdout: -O1 a library the project names, and one the cell names first
 //! expect-stdout: -O1 two projects with one header name stay apart
 //! expect-stdout: -O1 a symbol nothing provides, and one two libraries provide
 //! expect-stdout: -O1 tasks are joined before the frame is released
 //! expect-stdout: -O2 a shared library named by path
 //! expect-stdout: -O2 a library named in the project's search paths
+//! expect-stdout: -O2 a library the project names, and one the cell names first
 //! expect-stdout: -O2 two projects with one header name stay apart
 //! expect-stdout: -O2 a symbol nothing provides, and one two libraries provide
 //! expect-stdout: -O2 tasks are joined before the frame is released
@@ -101,6 +103,13 @@ fn exercise(exe: &str, opt: i32, dir: &str, shared: &str):
     assert(session_engine_dispose(named).len() == 0)
     print(f"-O{opt} a library named in the project's search paths")
 
+    for (direct, wanted) in [("", "244"), (f", link: \"{dir}/libfirst.a\"", "142")]:
+        var (packaged, unpackaged) = session_engine_create(exe, dir ++ "/package-project", opt)
+        assert(unpackaged.len() == 0, unpackaged)
+        shows(packaged, f"use c_import(\"{header}\"{direct})\nc_lib_add(12, 30)", wanted)
+        assert(session_engine_dispose(packaged).len() == 0)
+    print(f"-O{opt} a library the project names, and one the cell names first")
+
     var (one, first_issue) = session_engine_create(exe, dir ++ "/proj_a", opt)
     var (two, second_issue) = session_engine_create(exe, dir ++ "/proj_b", opt)
     assert(first_issue.len() == 0 and second_issue.len() == 0, first_issue ++ second_issue)
@@ -144,6 +153,8 @@ fn main:
     let other = emit_adder(dir ++ "/other.o", 202)
     assert(other.len() == 0, other)
     assert(create_static_archive(dir ++ "/libfirst.a", [object]) == 0 and create_static_archive(dir ++ "/libsecond.a", [dir ++ "/other.o"]) == 0)
+    assert(runtime_mkdir_p(dir ++ "/package-project") == 0)
+    assert(runtime_write_file(dir ++ "/package-project/with.toml", "[package]\nname = \"ordered\"\n[deps.c.fixture]\nlink = [\"" ++ dir ++ "/libsecond.a\"]\n") == 0)
     for (project, value) in [("proj_a", "111"), ("proj_b", "222")]:
         assert(runtime_mkdir_p(dir ++ "/" ++ project) == 0)
         assert(runtime_write_file(dir ++ "/" ++ project ++ "/dup_hdr.h", "#define DUP_VAL " ++ value ++ "\n") == 0)

@@ -6219,6 +6219,7 @@ impl MirBuilder:
                     let displaced = place_for_local(new_temp(dest_ty))
                     assign_operand_to_place(displaced, body.new_operand(OperandKind.OK_MOVE, place), ast.get_start(place_expr as NodeId))
                     assign_operand_to_place(place, stored, ast.get_start(place_expr as NodeId))
+                    session_note_set(assigned, 1)
                     emit_drop_stmt(displaced, "displaced", 0)
                     return stored
                 emit_drop_place_respecting_moved_fields(place, dest_ty)

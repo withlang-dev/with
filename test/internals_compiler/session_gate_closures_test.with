@@ -94,6 +94,9 @@ fn exercise(exe: &str, opt: i32):
         ("count(Tile { n: 40 })", "42"),
         ("field(Tile { n: 42 })", "42"),
         ("let check_points = () => Tile { n: 40 }.points()", ""),
+        ("trait Points:\n    fn points(self: &Self) -> i64\n    fn bonus(self: &Self) -> i64: self.points() + 1", ""),
+        ("impl Points for Tile:\n    fn points(): self.n + 5", ""),
+        ("Tile { n: 36 }.bonus()", "42"),
     ])
     print(f"-O{opt} methods")
 

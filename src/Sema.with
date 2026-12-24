@@ -10246,8 +10246,23 @@ impl Sema:
     mut fn session_retire_plain(sym: i32):
         let earlier = fn_decl_nodes.get(sym) ?? 0
         if earlier != 0 and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES:
+            session_forget_sig(sym)
             fn_decl_nodes.remove(sym)
             sig_lookup.remove(sym)
+
+    mut fn session_forget_sig(sym: i32):
+        let sig: i32 = sig_lookup.get(sym) ?? -1
+        if sig < 0: return
+        let text = pool_resolve_symbol(sym) ++ ""
+        var at: i32 = sig_text_index.get(text) ?? -1
+        if at == sig:
+            sig_text_index.insert(sema_owned_text(text), sig_text_prev[sig])
+            return
+        while at >= 0:
+            if sig_text_prev[at] == sig:
+                sig_text_prev[at] = sig_text_prev[sig]
+                return
+            at = sig_text_prev[at]
 
     mut fn register_generic_fn_node(sym: i32, node: i32):
         for i in 0..generic_fn_candidate_syms.len():
