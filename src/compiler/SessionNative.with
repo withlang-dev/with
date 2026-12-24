@@ -128,7 +128,12 @@ fn session_link_named(exe: &str, dir: &str, search: &List[str], names: &List[str
         for name in names:
             if operand or name.starts_with("-"): passed.push(name ++ "")
             else:
-                for word in link_stage_lib_args(name, 1): passed.push(word)
+                let archive = session_named_archive(search, name)
+                if archive.len() > 0:
+                    passed.push("-force_load")
+                    passed.push(archive)
+                else:
+                    for word in link_stage_lib_args(name, 1): passed.push(word)
             operand = name == "-framework" or name == "-weak_framework"
         if sdk.len() > 0: passed.push("-lSystem")
     else:
