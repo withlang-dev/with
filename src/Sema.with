@@ -9798,6 +9798,17 @@ impl Sema:
                     required = required | EFF_WRITE
         required
 
+    fn receiver_required_effects_by_decl() -> HashMap[i32, i32, Minted]:
+        let required = sema_new_map_i32_i32()
+        for (si, sym) in sig_names.enumerate():
+            if sig_get_param_count(si) <= 0: continue
+            let node = fn_decl_nodes.get(sym) ?? receiver_decl_node_for_sig(si)
+            if node <= 0: continue
+            var effect = (required.get(node) ?? 0) | (sig_param_effect(si, 0) & EFF_DECLARED_MASK)
+            if receiver_write_demand_sigs.contains(si as i32): effect = effect | EFF_WRITE
+            required.insert(node, effect)
+        required
+
     fn receiver_decl_has_effect_signature(node: i32) -> bool:
         for si in 0..sig_names.len():
             if receiver_decl_node_for_sig(si) == node and sig_get_param_count(si) > 0:
@@ -9828,6 +9839,7 @@ impl Sema:
 
     mut fn enforce_receiver_modes():
         let seen: HashMap[i32, i32, Minted] = [:]
+        let required_by_decl = receiver_required_effects_by_decl()
         for si in 0..sig_receiver_modes.len():
             let declared = sig_receiver_mode(si)
             if declared == ReceiverMode.None or sig_get_param_count(si) <= 0:
@@ -9836,8 +9848,7 @@ impl Sema:
             if node <= 0 or seen.contains(node):
                 continue
             seen.insert(node, 1)
-            let required = receiver_required_effect_for_decl(node)
-            let required_mode = receiver_required_mode_text(required)
+            let required_mode = receiver_required_mode_text(required_by_decl.get(node) ?? 0)
 
             let name = sig_source_name(si)
             if declared == ReceiverMode.Missing:

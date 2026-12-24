@@ -292,15 +292,18 @@ fn Zcu.init -> Zcu:
 fn package_ids_by_file(paths: &List[str], files: &List[FileId]) -> HashMap[i32, i32, Minted]:
     let out: HashMap[i32, i32, Minted] = [:]
     let ids: HashMap[str, i32] = HashMap.new()
+    let by_path: HashMap[str, i32] = HashMap.new()
     var next_id = 0
     for (di, path) in paths.enumerate():
         let file_id = files[di] as i32
         if out.contains(file_id): continue
-        let key = zcu_package_key(path)
-        if not ids.contains(key):
-            next_id += 1
-            ids.insert(key, next_id)
-        out.insert(file_id, ids.get(key).unwrap())
+        if not by_path.contains(path):
+            let key = zcu_package_key(path)
+            if not ids.contains(key):
+                next_id += 1
+                ids.insert(key, next_id)
+            by_path.insert(path ++ "", ids.get(key).unwrap())
+        out.insert(file_id, by_path.get(path).unwrap())
     out
 
 impl Zcu:
