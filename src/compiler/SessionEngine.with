@@ -700,6 +700,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     session.code.orc.jit_bytes_limit = eng.orc.jit_bytes_limit
     session.compiler.label = f"cell [{exec_cnt}]"
     session.exe = eng.self_exe ++ ""
+    if eng.project_root.len() > 0: session.refresh_project()
     var ran = session.submit_under(source, eng.exec_ctx)
     var notes = ""
     let refused_in = session.refused_in ++ ""

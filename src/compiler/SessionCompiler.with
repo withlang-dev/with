@@ -641,6 +641,8 @@ fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
     (Session { compiler, comp, code, dir: dir ++ "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "", checked_ns: 0, loaded_ns: 0, ran_ns: 0 }, issue)
 
 impl Session:
+    mut fn refresh_project(): comp.zcu.project_config = comp.project_config_for_source(compiler.path)
+
     mut fn submit(text: &str) -> SessionRun:
         var own = session_exec_context_new(runtime_getpid() as i64, 1, 1)
         run_cell(text, false, own)
