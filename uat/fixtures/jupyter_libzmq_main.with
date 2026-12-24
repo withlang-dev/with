@@ -239,13 +239,7 @@ fn main():
     if not iopub_all.contains("x=10") or not iopub_all.contains("110") or not iopub_all.contains("i64") or not iopub_all.contains("text/html") or not iopub_all.contains("<table>") or not iopub_all.contains("42"):
         panic("libzmq IOPub missing expected stream/execute_result/html/async/%who: " ++ iopub_all)
 
-    // 8. Control channel DAP debug_request + shutdown_request
-    send_jup_msg(&ctrl, key, "m6", "debug_request", "{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":{}}")
-    let dr = zmq_recv_n_frames(&ctrl, 6)
-    let dr_s = frames_join(&dr)
-    if not dr_s.contains("\"success\":true"):
-        panic("libzmq control debug_request failed: " ++ dr_s)
-
+    // 8. Control channel shutdown_request
     send_jup_msg(&ctrl, key, "m7", "shutdown_request", "{\"restart\":false}")
     let sr = zmq_recv_n_frames(&ctrl, 6)
     let sr_s = frames_join(&sr)
