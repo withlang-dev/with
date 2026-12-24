@@ -407,7 +407,7 @@ impl Zcu:
             let decl = tree.get_decl(di) as i32
             let kind = tree.kind(decl as NodeId)
             if kind != NodeKind.NK_FN_DECL and kind != NodeKind.NK_EXTERN_FN: continue
-            if frontend_fn_decl_is_method(tree, self.pool, decl): continue
+            if frontend_fn_decl_is_method(tree, pool, decl): continue
             let name = tree.get_data0(decl as NodeId)
             let path = decl_source_path_frontend(di)
             let holder = taken.get(name) ?? ""
@@ -415,12 +415,12 @@ impl Zcu:
                 taken.insert(name, frontend_owned_text(path))
                 continue
             if di < first or holder == path or path == root_path: continue
-            if frontend_fn_decl_is_c_export(tree, self.pool, decl) or codegen_is_runtime_abi_symbol(self.pool.resolve(name as Symbol)): continue
-            frontend_displace_fn_decl(tree, self.pool, decl, path)
+            if frontend_fn_decl_is_c_export(tree, pool, decl) or codegen_is_runtime_abi_symbol(pool.resolve(name as Symbol)): continue
+            frontend_displace_fn_decl(tree, pool, decl, path)
 
     mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, opened_decls: i32, first: i32, frame_node: i32) -> Sema:
         var sema = checked
-        let artifacts = resolve_appended_decls(root_path, text, file, sema.ast, self.pool, first, sema.session_names(opened_decls, first), next_file_id, import_root_dir, prelude_mode == PRELUDE_FULL() and not project_config.no_std)
+        let artifacts = resolve_appended_decls(root_path, text, file, sema.ast, pool, first, sema.session_names(opened_decls, first), next_file_id, import_root_dir, prelude_mode == PRELUDE_FULL() and not project_config.no_std)
         let root = artifacts.result.modules[0]
         var missing = false
         for ii in 0..root.import_count:
@@ -433,7 +433,7 @@ impl Zcu:
             if mod.module_id != 0 and not has_imported_path(mod.path) and not sema.session_imported_paths.contains(mod.path): loads = true
         if missing or not loads: return sema
         for library in &artifacts.result.link_libs:
-            let named = self.pool.resolve(library as Symbol)
+            let named = pool.resolve(library as Symbol)
             if named.len() > 0 and not sema.session_link_libs.contains(named): sema.session_link_libs.push(named ++ "")
         sema.session_note_imports(artifacts.result)
         for mod in &artifacts.result.modules:
