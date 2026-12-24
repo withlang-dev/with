@@ -2022,6 +2022,8 @@ impl Sema:
         if decl_is_pub != 0:
             check_pub_signature_names_public_types(node, fn_name, method_owner_sym, meta)
         record_fn_behavior_metadata(fn_name, node, flags)
+        if session_frame_node > 0 and node >= session_frame_node:
+            if tp_count == 0: session_retire_generic(fn_name, 0) else: session_retire_plain(fn_name)
 
         if param_count > 0:
             let p0_name = ast.fn_param_name(param_start, 0)

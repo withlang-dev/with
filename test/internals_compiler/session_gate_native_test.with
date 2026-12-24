@@ -1,0 +1,129 @@
+//! expect-stdout: -O1 a shared library named by path
+//! expect-stdout: -O1 a library named in the project's search paths
+//! expect-stdout: -O1 tasks are joined before the frame is released
+//! expect-stdout: -O2 a shared library named by path
+//! expect-stdout: -O2 a library named in the project's search paths
+//! expect-stdout: -O2 tasks are joined before the frame is released
+
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+fn shows(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.exec_result == wanted, f"{cell} showed {result.exec_result}, not {wanted}")
+
+fn prints(mut eng: SessionEngine, cell: &str, wanted: &str):
+    let result = accepted(eng, cell)
+    assert(result.output.replace("\r\n", "\n").trim() == wanted, f"{cell} printed {result.output}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, cell: &str, part: &str) -> SessionSubmitResult:
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_COMPILE, f"{cell} was not refused: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+    result
+
+fn stopped(mut eng: SessionEngine, cell: &str, printed: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_PANIC and result.caught_unwind, f"{cell} did not stop on a panic: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{cell} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+
+use compiler.LlvmBridge.*
+use Archive
+use TargetSpec
+fn emit_adder(path: &str) -> str:
+    let ctx = wl_context_create()
+    let module = wl_module_create("adder", ctx)
+    let machine = wl_init_jit_target_machine(module, 1)
+    let word = wl_i64_type(ctx)
+    var taken: [2]i64 = [word, word]
+    let shape = wl_function_type(word, (&raw mut taken) as i64, 2, 0)
+    let adder = wl_add_function(module, "c_lib_add", shape)
+    let builder = wl_builder_create(ctx)
+    wl_position_at_end(builder, wl_append_bb(ctx, adder, "entry"))
+    let sum = wl_build_add(builder, wl_get_param(adder, 0), wl_get_param(adder, 1))
+    wl_build_ret(builder, wl_build_add(builder, sum, wl_const_int(word, 100, 0)))
+    wl_builder_dispose(builder)
+    let invalid = wl_verify_module_checked(module)
+    let (object, problem) = if invalid.len() == 0: wl_emit_object_to_memory(machine, module) else: (0, invalid)
+    wl_dispose_target_machine(machine)
+    wl_module_dispose(module)
+    wl_context_dispose(ctx)
+    if object == 0: return problem
+    let written = runtime_write_file(path, with_str_from_bytes(wl_mem_buf_start(object) as *const u8, wl_mem_buf_size(object)))
+    wl_mem_buf_dispose(object)
+    if written == 0: "" else: "the object could not be written"
+
+fn unlinked(mut eng: SessionEngine, cell: &str, part: &str):
+    let before = eng.revision
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == SESS_ERR_LINK, f"{cell} was not refused at link: {result.error_kind} {result.error_message}")
+    assert(result.error_message.contains(part), f"{cell} was refused with: {result.error_message}")
+    assert(eng.revision == before and result.output.len() == 0, cell ++ " left an effect")
+
+fn exercise(exe: &str, opt: i32, dir: &str, shared: &str):
+    let header = dir ++ "/adder.h"
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    unlinked(eng, f"use c_import(\"{header}\", link: \"{shared}.missing\")\nc_lib_add(1, 30)", "missing")
+    shows(eng, f"use c_import(\"{header}\", link: \"{shared}\")\nc_lib_add(12, 30)", "142")
+    shows(eng, "c_lib_add(13, 30)", "143")
+    accepted(eng, "let independent = 42")
+    accepted(eng, "fn imported_add(n: i64) -> i64: c_lib_add(n, 30)")
+    shows(eng, "imported_add(12)", "142")
+    accepted(eng, "%reset")
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"-O{opt} a shared library named by path")
+
+    var (named, problem) = session_engine_create(exe, dir ++ "/link-project", opt)
+    assert(problem.len() == 0, problem)
+    unlinked(named, f"use c_import(\"{header}\", link: \"jupyter_missing_arithmetic\")\nc_lib_add(12, 30)", "jupyter_missing_arithmetic")
+    shows(named, f"use c_import(\"{header}\", link: \"arithmetic\")\nc_lib_add(12, 30)", "142")
+    for (given, wanted) in [(13, "143"), (14, "144"), (15, "145")]: shows(named, f"c_lib_add({given}, 30)", wanted)
+    assert(session_engine_dispose(named).len() == 0)
+    print(f"-O{opt} a library named in the project's search paths")
+
+    for reset in [true, false]:
+        let log = dir ++ f"/order-{opt}-{reset}.txt"
+        assert(runtime_write_file(log, "") == 0)
+        var (kept, unopened) = session_engine_create(exe, "", opt)
+        assert(unopened.len() == 0, unopened)
+        accepted(kept, "use std.fs\nfn note(mark: &str):\n    let written = fs.read_file(\"" ++ log ++ "\").unwrap()\n    fs.write_file(\"" ++ log ++ "\", written ++ mark).unwrap()\nasync fn tick() -> i32: 1\nasync fn work() -> i32:\n    defer: note(\"2\")\n    note(\"1\")\n    var turns = 0\n    while true:\n        turns += tick().await\n    turns\ntype Owner { id: i64 }\nimpl Drop for Owner:\n    move fn drop(): note(f\"{id}\")\nasync fn drive() -> i32:\n    let once = tick().await\n    once + tick().await\nlet pending = work()\nlet first = drive().await\nlet owner = Owner { id: 3 }")
+        assert(runtime_read_file(log) == "1", "the task had not started: " ++ runtime_read_file(log))
+        if reset: accepted(kept, "%reset")
+        assert(session_engine_dispose(kept).len() == 0)
+        assert(runtime_read_file(log) == "123", f"teardown with reset={reset} ran in order " ++ runtime_read_file(log))
+    print(f"-O{opt} tasks are joined before the frame is released")
+
+fn main:
+    comptime_workspace_native_register()
+    let exe = env("WITH_TEST_COMPILER")
+    let dir = runtime_temp_dir() ++ f"/with-session-gate-native-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir ++ "/link-project") == 0)
+    assert(runtime_write_file(dir ++ "/link-project/with.toml", "[package]\nname = \"linked\"\n[link]\nsearch_paths = [\"..\"]\n") == 0)
+    let object = dir ++ "/adder.o"
+    let unbuilt = emit_adder(object)
+    assert(unbuilt.len() == 0, unbuilt)
+    assert(create_static_archive(dir ++ "/libarithmetic.a", [object]) == 0)
+    assert(runtime_write_file(dir ++ "/adder.h", "long long c_lib_add(long long a, long long b);\n") == 0)
+    let mac = target_spec_os() == "Macos"
+    let shared = dir ++ (if mac: "/libshared.dylib" else: "/libshared.so")
+    let flavor = if mac: "darwin\0-dylib\0-arch\0arm64\0-platform_version\0macos\014.0\014.0\0" else: "gnu\0-shared\0"
+    let linked = runtime_exec_argv_capture(exe ++ "\0__ld\0-flavor\0" ++ flavor ++ object ++ "\0-o\0" ++ shared ++ "\0", shared ++ ".out", shared ++ ".err", 60000)
+    assert(linked == 0, runtime_read_file(shared ++ ".err"))
+    for opt in [1, 2]: exercise(exe, opt, dir, shared)
+    assert(runtime_remove_tree(dir) == 0)

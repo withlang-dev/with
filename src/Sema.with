@@ -10238,7 +10238,16 @@ impl Sema:
         generic_fn_candidate_syms = kept_syms
         generic_fn_candidate_nodes = kept_nodes
         generic_fn_candidate_counts.insert(sym, (generic_fn_candidate_counts.get(sym) ?? retired) - retired)
+        if node == 0:
+            generic_fn_nodes.remove(sym)
+            return
         generic_fn_nodes.insert(sym, node)
+
+    mut fn session_retire_plain(sym: i32):
+        let earlier = fn_decl_nodes.get(sym) ?? 0
+        if earlier != 0 and earlier < session_frame_node and ast.file(earlier as NodeId) as i32 >= SESSION_CELL_FILES:
+            fn_decl_nodes.remove(sym)
+            sig_lookup.remove(sym)
 
     mut fn register_generic_fn_node(sym: i32, node: i32):
         for i in 0..generic_fn_candidate_syms.len():
