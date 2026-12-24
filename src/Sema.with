@@ -10865,15 +10865,15 @@ impl Sema:
         var found = true
         while found:
             var next = 0
-            var next_sym = 0
-            for sym in &script_slot_syms:
+            var chosen = -1
+            for (at, sym) in script_slot_syms.enumerate():
                 let binding = session_frame_live.get(sym) ?? 0
                 if binding > after and (next == 0 or binding < next):
                     next = binding
-                    next_sym = sym
-            found = next != 0
+                    chosen = at
+            found = chosen >= 0
             if found:
-                live.push(next_sym)
+                live.push(script_slot_syms[chosen])
                 after = next
         live
 
