@@ -1,0 +1,7 @@
+//! expect-stdout: binding matrix: 80 scenarios, 0 wrong
+//! expect-stdout: the session closed: true
+
+use cases.session_matrix_bindings.run_session_matrix_bindings
+
+fn main:
+    run_session_matrix_bindings()
