@@ -16,7 +16,10 @@ use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes, wl_mem_buf_start, wl_mem_buf_size, wl_mem_buf_dispose}
 use compiler.Runtime
 use compiler.Link.link_stage_undefined_symbols_of
-use compiler.SessionNative.{session_is_library_path, session_named_archive, session_link_named, session_select_archive_members}
+use compiler.Link.link_stage_scan_archive
+use compiler.Link.link_stage_embedded_obj_slice
+use compiler.EmbeddedBundles.{embedded_bundle_name, embedded_bundle_object_start, embedded_bundle_object_end}
+use compiler.SessionNative.{session_is_library_path, session_named_archive, session_link_named, session_select_archive_members, session_bundle_provides, session_check_object_imports, session_install_engine_imports}
 use TargetSpec.target_spec_resolved_name
 use std.internal.str_abi
 
@@ -322,6 +325,40 @@ impl SessionCode:
     fn unbound(name: &str) -> bool:
         name.len() > 0 and not name.starts_with("__with_") and not orc.approved_names.contains(name) and not natives.contains(name)
 
+    mut fn bind_engines(held: i64, object: &str, guarded: &List[str], data: &List[str]) -> (List[i64], str):
+        let target = target_spec_resolved_name()
+        let undefined = link_stage_undefined_symbols_of(with_str_from_bytes(wl_mem_buf_start(held) as *const u8, wl_mem_buf_size(held)), target)
+        if undefined == "<probe-failed>": return ([], "cannot read the undefined symbols of " ++ object)
+        var wanted = ""
+        for raw in undefined.split("\n"):
+            let name = bare(target, raw)
+            if name.starts_with("__with_mod_") and session_bundle_provides(name): wanted ++= "import\t" ++ name ++ "\tbundle\tsession\n"
+        if wanted.len() == 0: return ([], "")
+        let (providers, refused) = session_check_object_imports(wanted, object, target, guarded, data)
+        if refused.len() > 0: return ([], refused)
+        let fresh = []
+        for owner in &providers:
+            if not loaded.contains(embedded_bundle_name(owner) ++ ".wo"): fresh.push(owner)
+        let unbound_import = session_install_engine_imports(orc, library, fresh)
+        if unbound_import.len() > 0: return ([], unbound_import)
+        let buffers = List[i64].new()
+        for owner in &fresh:
+            let stored = embedded_bundle_name(owner) ++ ".wo"
+            let bytes = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
+            let units = []
+            if bytes.starts_with("!<arch>\n"):
+                let (status, contents) = link_stage_scan_archive(bytes, true)
+                if status.starts_with("<") or contents.len() == 0: return ([], "malformed archive " ++ stored)
+                for unit in contents: units.push(unit.data)
+            else: units.push(bytes)
+            for unit in &units:
+                unsafe:
+                    let raw = str_copy_bytes(unit)
+                    buffers.push(wl_mem_buf_copy_from_bytes(raw as i64, unit.len(), stored))
+                    str_free_bytes(raw)
+            loaded.push(stored)
+        (buffers, "")
+
     mut fn bind_foreign(held: i64, object: &str, checked: &Sema, exe: &str, dir: &str, search: &List[str]) -> (List[i64], str):
         let target = target_spec_resolved_name()
         let undefined = link_stage_undefined_symbols_of(with_str_from_bytes(wl_mem_buf_start(held) as *const u8, wl_mem_buf_size(held)), target)
@@ -598,10 +635,17 @@ impl Session:
             wl_mem_buf_dispose(object)
             return session_run_stopped("limit", session_meter_issue(), [])
         let entry = comp.zcu.session_entry_symbol ++ ""
-        let (members, unbound) = code.bind_foreign(object, if compiler.label.len() > 0: compiler.label else: "the cell", checked, exe, dir, comp.zcu.project_config.link_search_paths)
+        let named = if compiler.label.len() > 0: compiler.label ++ "" else: "the cell"
+        let (engines, unadmitted) = code.bind_engines(object, named, comp.zcu.session_guarded_functions, comp.zcu.session_imported_data)
+        if unadmitted.len() > 0:
+            wl_mem_buf_dispose(object)
+            return session_run_stopped("link", unadmitted, [])
+        let (members, unbound) = code.bind_foreign(object, named, checked, exe, dir, comp.zcu.project_config.link_search_paths)
         if unbound.len() > 0:
             wl_mem_buf_dispose(object)
+            for engine in &engines: wl_mem_buf_dispose(engine)
             return session_run_stopped("link", unbound, [])
+        for engine in engines: members.push(engine)
         let exported = code.exports(entry, checked)
         for (_, stub) in &comp.zcu.session_cell_stubs: exported.push(stub ++ "$slot")
         let (unit, unloaded) = code.load(object, exported, members)

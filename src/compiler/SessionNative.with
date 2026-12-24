@@ -3,6 +3,15 @@ use compiler.BundleInterfaces.bundle_text_sha256
 use compiler.Link.link_stage_lib_args
 use compiler.Link.LinkArchiveMember
 use compiler.Link.link_stage_scan_archive
+use compiler.Link.link_stage_archive_undefined_symbols_bytes
+use compiler.Link.link_stage_macho_undefined_symbols_bytes
+use compiler.Link.link_stage_elf_undefined_symbols_bytes
+use compiler.Link.link_stage_coff_undefined_symbols_bytes
+use compiler.Link.link_stage_bundle_import_drift
+use compiler.Link.link_stage_embedded_obj_slice
+use compiler.EmbeddedBundles.*
+use compiler.SessionAdmission.*
+use compiler.AbiStamp.{compiler_abi_sha, abi_identity_refuses_bundle}
 use compiler.EmbeddedSysroot.embedded_linux_sysroot_dir
 use TargetSpec.*
 use compiler.Runtime
@@ -140,3 +149,129 @@ fn session_link_named(exe: &str, dir: &str, search: &List[str], names: &List[str
     if status != 0 or runtime_file_exists(linked) == 0:
         return ("", f"the linker could not link {names.join(\", \")} (exit {status}): " ++ runtime_read_file(complaints).trim())
     (linked, "")
+
+fn session_check_bundle_imports(owner: i32, symbols: &List[str], entries: &List[str], root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> str:
+    let name = embedded_bundle_name(owner)
+    let mf = embedded_bundle_manifest_text(owner)
+    let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
+    let digest = bundle_text_sha256(data)
+    let base = f"Tier D {root} -> {name}.wo ({target}, sha256={digest}) -> "
+    let path = base ++ symbols[0] ++ ": "
+    if data.len() == 0: return path ++ "empty object"
+    let m = session_parse_proof_manifest(mf)
+    if not m.valid: return path ++ m.error
+    if m.store_name != name or m.store_object_sha != digest: return path ++ "store name or object digest mismatch"
+    if m.target != target or abi_identity_refuses_bundle(compiler_abi_sha(), m.abi_sha): return path ++ "target or ABI mismatch"
+    if m.interface_sha.len() == 0 or m.interface_sha != bundle_text_sha256(embedded_bundle_interface_text(owner)):
+        return path ++ "interface digest mismatch"
+    let drift = link_stage_bundle_import_drift(name, mf)
+    if drift.len() > 0: return path ++ drift
+    if m.present and not session_verify_proof_sha(m, target, m.abi_sha, m.object_name, m.interface_sha, m.fingerprint):
+        return path ++ "session-proof-sha mismatch"
+    let convention = if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
+    for (index, symbol) in symbols.enumerate():
+        let edge = base ++ symbol ++ ": "
+        let contracted = session_engine_contract(name, m.fingerprint, symbol)
+        let data_only = globals.contains(symbol) and session_record_table(symbol) == 0
+        let covered = guarded.contains(symbol) or data_only
+        let verdict = session_admit_bundle_entry(name, m, entries[index], convention, contracted, covered)
+        if not verdict.admitted:
+            if contracted: return edge ++ "missing engine adapter for imported function or table"
+            return edge ++ verdict.reason
+        if verdict.requires_containment: continue
+        let binding = session_check_entry_bindings(m, mf, digest)
+        if binding.len() > 0: return edge ++ binding
+        return edge ++ "no verified producer provenance for this embedded object and dependency closure"
+    ""
+
+fn session_check_object_imports(manifest: &str, root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> (List[i32], str):
+    var needed = List[str].new()
+    for line in manifest.split("\n"):
+        if not line.starts_with("import\t"): continue
+        let fields = session_split_tabs(line)
+        if fields.len() != 4: return ([], "malformed object import")
+        if fields[2] == "bundle": needed.push(fields[1] ++ "")
+    let closure = List[i32].new()
+    var parent = root ++ ""
+    while needed.len() > 0:
+        let (batch, error) = session_verify_engine_edges(needed, parent, target, if closure.len() == 0: guarded else: needed, globals)
+        if error.len() > 0: return ([], error)
+        let dependencies = List[str].new()
+        for bi in batch:
+            if closure.contains(bi): continue
+            closure.push(bi)
+            let bytes = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+            let imports = if bytes.starts_with("!<arch>\n"): link_stage_archive_undefined_symbols_bytes(bytes)
+                else if target.starts_with("windows_"): link_stage_coff_undefined_symbols_bytes(bytes)
+                else if target.starts_with("darwin_"): link_stage_macho_undefined_symbols_bytes(bytes)
+                else: link_stage_elf_undefined_symbols_bytes(bytes)
+            if imports.starts_with("<"): return ([], "Tier D: unreadable engine imports: " ++ embedded_bundle_name(bi))
+            for raw in imports.split("\n"):
+                let symbol = if raw.starts_with("___with_mod_"): raw.slice(1, raw.len()) else: raw
+                if symbol.starts_with("__with_mod_") and not dependencies.contains(symbol):
+                    dependencies.push(symbol ++ "")
+            parent = parent ++ " -> " ++ embedded_bundle_name(bi) ++ ".wo"
+        needed = dependencies
+    (closure, "")
+
+fn session_verify_engine_edges(needed: &List[str], root: &str, target: &str, guarded: &List[str], globals: &List[str]) -> (List[i32], str):
+    let providers = List[i32].new()
+    if needed.len() == 0: return (providers, "")
+    let resolved = List[str].new()
+    for bi in 0..embedded_bundle_count():
+        if not embedded_bundle_for_this_target(bi) or not embedded_bundle_present(bi): continue
+        let symbols = List[str].new()
+        let entries = List[str].new()
+        for prefix in bundle_manifest_prefixes(embedded_bundle_manifest_text(bi)):
+            for symbol in &needed:
+                if not symbol.starts_with(prefix): continue
+                if resolved.contains(symbol):
+                    return ([], f"Tier D {root} -> {symbol} on {target}: ambiguous bundle providers including " ++ embedded_bundle_name(bi))
+                resolved.push(symbol ++ "")
+                symbols.push(symbol ++ "")
+                entries.push(symbol.slice(prefix.len(), symbol.len()).to_owned())
+        if symbols.len() == 0: continue
+        let failure = session_check_bundle_imports(bi, symbols, entries, root, target, guarded, globals)
+        if failure.len() > 0: return ([], failure)
+        providers.push(bi)
+    for symbol in needed:
+        if not resolved.contains(symbol): return ([], f"Tier D {root} -> {symbol} on {target}: no verified bundle provider")
+    (providers, "")
+
+fn session_install_engine_imports(session: &OrcSession, mut candidate: OrcCandidate, providers: &List[i32]) -> str:
+    let names = List[str].new()
+    let addresses = List[u64].new()
+    let target = target_spec_resolved_name()
+    for owner in providers:
+        let mf = embedded_bundle_manifest_text(owner)
+        for line in mf.split("\n"):
+            if not line.starts_with("import\t"): continue
+            let fields = session_split_tabs(line)
+            if fields.len() != 4: return "invalid import contract in " ++ embedded_bundle_name(owner)
+            let name = fields[1]
+            let path = embedded_bundle_name(owner) ++ ".wo -> " ++ name
+            if fields[2] != "foreign":
+                if not session.approved_names.contains(name): return path ++ ": missing approved runtime binding"
+                continue
+            let library = orc_engine_runtime_library(target, name)
+            if library.len() == 0: return path ++ ": no contracted runtime provider on " ++ target
+            let addr = orc_runtime_address(name, library)
+            if addr == 0: return path ++ ": missing contracted foreign symbol in " ++ library
+            candidate.native_imports.push(path ++ " -> " ++ library)
+            if session.approved_names.contains(name):
+                for (i, approved) in session.approved_names.enumerate():
+                    if approved == name and session.approved_addrs[i] != addr:
+                        return path ++ ": conflicting runtime provider for " ++ library
+                continue
+            if names.contains(name): continue
+            names.push(name ++ "")
+            addresses.push(addr)
+    if names.len() == 0: return ""
+    orc_define_absolute_symbols(session.lljit, candidate.dylib_handle, names, addresses)
+
+fn session_bundle_provides(symbol: &str) -> bool:
+    for bi in 0..embedded_bundle_count():
+        if not embedded_bundle_for_this_target(bi) or not embedded_bundle_present(bi): continue
+        for prefix in bundle_manifest_prefixes(embedded_bundle_manifest_text(bi)):
+            if symbol.starts_with(prefix): return true
+    false
