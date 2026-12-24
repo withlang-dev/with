@@ -10530,6 +10530,13 @@ impl Sema:
         let at = concrete_specialization_by_sym.get(mono) ?? -1
         if at < 0: "" else: session_sig_shape(concrete_specialization_sigs[at], concrete_specialization_nodes[at])
 
+    fn session_follows(decl: i32, named: i32, at: isize, params: i32) -> bool:
+        let template = concrete_specialization_nodes[at]
+        if template == decl or concrete_specialization_subst_counts[at] != params as isize: return false
+        session_instance_family(concrete_specialization_syms[at]).len() > 0 and fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId)) == named
+
+    fn session_instance_at(at: isize) -> i32: concrete_specialization_syms[at]
+
     fn session_generic_followers(first: i32) -> List[(i32, i32)]:
         let found = []
         for di in first..ast.decl_count():
@@ -10541,19 +10548,16 @@ impl Sema:
             let settled = []
             for (at, template) in concrete_specialization_nodes.enumerate():
                 if template == decl: settled.push(session_instance_family(concrete_specialization_syms[at]))
-            let base = found.len()
             let families = []
-            for (at, template) in concrete_specialization_nodes.enumerate():
-                if template == decl or concrete_specialization_subst_counts[at] != ast.fn_meta_tp_count(meta) as isize: continue
+            for (at, _) in concrete_specialization_nodes.enumerate():
+                if not session_follows(decl, named, at, ast.fn_meta_tp_count(meta)): continue
                 let family = session_instance_family(concrete_specialization_syms[at])
-                if family.len() == 0 or settled.contains(family) or fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId)) != named: continue
-                var known = -1
-                for (k, name) in families.enumerate():
-                    if name == family: known = k
-                if known >= 0: found[base + known] = (decl, concrete_specialization_syms[at])
-                else:
-                    families.push(family)
-                    found.push((decl, concrete_specialization_syms[at]))
+                if not settled.contains(family) and not families.contains(family): families.push(family)
+            for family in &families:
+                var last = -1
+                for (at, _) in concrete_specialization_nodes.enumerate():
+                    if session_follows(decl, named, at, ast.fn_meta_tp_count(meta)) and session_instance_family(concrete_specialization_syms[at]) == family: last = at
+                if last >= 0: found.push((decl, session_instance_at(last)))
         found
 
     mut fn session_follow_instance(template: i32, instance_of: i32):
