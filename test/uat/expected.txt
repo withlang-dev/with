@@ -11,6 +11,7 @@ uat: skip_env .................................... skip  (requires env UAT_TESTS
 uat: skip_platform ............................... skip  (platforms: unknown platform value 'plan9' (expected windows|linux|darwin, aarch64|x86_64, or an os-arch pair))
 uat: stdin ....................................... pass  (4 steps)
 uat: verbs ....................................... pass  (20 steps)
-uat: 12 scenarios: 4 pass, 2 skip, 6 FAIL; 1 human check recorded
+uat: verbs_env_ended ............................. skip  (requires env UAT_TESTS_VERB: unset)
+uat: 13 scenarios: 4 pass, 3 skip, 6 FAIL; 1 human check recorded
 human checks for this host:
   human: the version reads as a release
