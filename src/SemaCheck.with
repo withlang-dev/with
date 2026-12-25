@@ -4204,8 +4204,8 @@ impl Sema:
         if session_frame_node > 0:
             let main_sym = pool_lookup_symbol("main")
             for ri in 0..script_capture_records.len() / 4:
-                let holder: i32 = script_capture_records[ri * 4]
-                let viewed: i32 = direct.get(holder) ?? 0
+                let holder = script_capture_records[ri * 4]
+                let viewed = direct.get(holder) ?? 0
                 if viewed == 0 or script_capture_records[ri * 4 + 1] != viewed or sig_names[holder] == main_sym: continue
                 let declared = receiver_decl_node_for_sig(holder)
                 if declared < session_frame_node: continue

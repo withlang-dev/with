@@ -1111,10 +1111,13 @@ fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
     session
 
 fn orc_unit_unload(mut session: OrcSession, unit_id: i64) -> (OrcSession, str):
-    var at: i64 = -1
+    var found = false
+    var at = 0
     for (index, unit) in session.units.enumerate():
-        if unit.unit_id == unit_id and unit.state != ORC_UNIT_RECLAIMED: at = index
-    if at < 0: return (session, "")
+        if unit.unit_id == unit_id and unit.state != ORC_UNIT_RECLAIMED:
+            at = index
+            found = true
+    if not found: return (session, "")
     let tracker = session.units[at].rt_handle
     if tracker != 0:
         let unremoved = session.remove_tracker(tracker, true)
