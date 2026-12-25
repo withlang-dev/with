@@ -769,7 +769,6 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 **Kernel and protocol**
-- A counter is written from two threads.
 - Output is not streamed while a cell runs.
 
 **Error contract (§3.6)**
@@ -1147,7 +1146,11 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   block for a failure. It now waits up to five seconds for the socket.
   A subscriber that reads nothing for longer is still closed, and the
   kernel waits on it meanwhile: messages are not dropped singly.
-- [ ] F4. The counter written from two threads.
+- [x] F4. The counter written from two threads. Fixed in `109658656`; test
+  `jupyter_kernel_counters_test` (the kernel counted 4259843 of 4259864
+  refusals before). `jup_exec_io_watcher` incremented the kernel's
+  `rejected_invalid_count` on the watcher thread while the main thread
+  incremented it for Stdin.
 - [ ] F5. Output is streamed while a cell runs.
 - [ ] F6. The error contract of §3.6: the line of a blocked move, panic
   columns in characters, the phase and error names, `with_diagnostic` on
