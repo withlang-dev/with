@@ -842,14 +842,14 @@ impl Session:
         let released = close()
         ended_output ++= released.output
         ended_errors ++= released.error_output
+        if not released.ok: return released.message ++ ""
         compiler.reset(comp)
         files = []
-        let unloaded = code.reset()
-        if released.ok: unloaded else: released.message ++ ""
+        code.reset()
 
     mut fn dispose() -> str:
         let released = close()
         ended_output ++= released.output
         ended_errors ++= released.error_output
-        let unloaded = code.dispose()
-        if released.ok: unloaded else: released.message ++ ""
+        if not released.ok: return released.message ++ ""
+        code.dispose()

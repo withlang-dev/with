@@ -1,8 +1,11 @@
 //! expect-stdout: a module's global is destroyed when its session closes: 7
 //! expect-stdout: a module's global is destroyed when its session closes: 7
 //! expect-stdout: a module's globals are its own beside session bindings of their names, and its initializers run once
+//! expect-stdout: a reset refused while a task would not stop left its code loaded, and a later reset succeeded
 
 use cases.session_module_globals.run_session_module_globals
+use cases.session_reset_live_task.run_session_reset_live_task
 
 fn main:
     run_session_module_globals()
+    run_session_reset_live_task()

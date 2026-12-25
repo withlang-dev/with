@@ -1,0 +1,29 @@
+use compiler.SessionCompiler
+use compiler.SessionUnwind.session_tasks_pending
+use compiler.Compilation
+use compiler.Runtime
+
+let STUBBORN = "use std.time\nasync fn nap() -> i32: 1\nasync fn stubborn() -> i64:\n    let until = time.now_ns() + 6500000000\n    while time.now_ns() < until: continue\n    nap().await\n    nap().await\n    1\nlet first = stubborn()\nlet second = stubborn()\n"
+
+pub fn run_session_reset_live_task():
+    let dir = runtime_temp_dir() ++ f"/with-session-reset-live-task-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let started = session.submit(STUBBORN)
+    assert(started.ok, started.message)
+    let unable = session.reset()
+    assert(unable == "a task did not stop when the session cancelled it", unable)
+    assert(session_tasks_pending())
+    var later = unable
+    var attempts = 0
+    while later.len() > 0 and attempts < 6:
+        later = session.reset()
+        attempts += 1
+    assert(later == "", later)
+    assert(not session_tasks_pending())
+    let counted = session.submit("1 + 1\n")
+    assert(counted.ok and counted.shown.value == "2", counted.message)
+    assert(session.dispose() == "")
+    print("a reset refused while a task would not stop left its code loaded, and a later reset succeeded")
+    assert(runtime_remove_tree(dir) == 0)
