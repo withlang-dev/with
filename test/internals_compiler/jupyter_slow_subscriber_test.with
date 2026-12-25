@@ -1,0 +1,46 @@
+//! expect-stdout: a subscriber received all six megabytes a cell printed at once
+//! expect-stdout: the subscriber was still subscribed afterwards
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn published_under(mut kernel: JupGateProcess, cell: &str) -> (i64, str):
+    var bytes: i64 = 0
+    let until = with_clock_nanos() + 60000000000
+    while with_clock_nanos() < until:
+        let (got, frames, issue) = kernel.events.recv_multipart(1000)
+        if not got:
+            if issue != "timeout": return (bytes, "the subscription ended: " ++ issue)
+            continue
+        let (valid, event, _) = jupyter_decode_wire(frames, kernel.key)
+        if not valid or jup_obj_get_str(event.parent_header, "msg_id").1 != cell: continue
+        if event.header.msg_type == "stream": bytes += jup_obj_get_str(event.content, "text").1.len()
+        if event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle": return (bytes, "")
+    (bytes, "the cell never went idle")
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-slow-subscriber-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+
+    let line = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    assert(kernel.send_code("for i in 0..60000: print(\"" ++ line ++ "\")"))
+    let (bytes, issue) = published_under(kernel, f"frontend-msg-{kernel.seq}")
+    assert(issue.len() == 0, f"after {bytes} bytes, {issue}; the kernel said: " ++ runtime_read_file(dir ++ "/kernel.err"))
+    assert(bytes == 60000 * 101, f"{bytes} bytes arrived, not {60000 * 101}")
+    let (replied, _, _) = kernel.shell.recv_multipart(30000)
+    assert(replied, "no execute_reply")
+    print("a subscriber received all six megabytes a cell printed at once")
+
+    assert(kernel.expect_output("print(40 + 2)", "42"))
+    print("the subscriber was still subscribed afterwards")
+
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)

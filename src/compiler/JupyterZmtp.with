@@ -16,6 +16,8 @@ pub const JZMTP_DEFAULT_MAX_FRAME_BYTES: i64 = 67108864
 pub const JZMTP_DEFAULT_MAX_MESSAGE_BYTES: i64 = 134217728
 pub const JZMTP_DEFAULT_MAX_FRAMES: i64 = 256
 
+let JZMTP_SEND_STALL_NS: i64 = 200000000
+
 type JZmtpLimits {
     max_frame_bytes: i64,
     max_message_bytes: i64,
@@ -364,13 +366,36 @@ type JZmtpConn {
     marked_backlog: bool,
 }
 
+fn jzmtp_fd_writable(fd: i32, timeout_ms: i32):
+    let poll = wl_search_symbol("with_net_poll")
+    if fd < 0 or poll == 0:
+        with_usleep(timeout_ms as i64 * 1000)
+        return
+    var fds: [1]i32 = [fd]
+    var wanted: [1]i32 = [2]
+    var ready: [1]i32 = [0]
+    unsafe:
+        let ask: extern "C" fn(*const i32, *const i32, *mut i32, i32, i32) -> i32 = *(&poll as *const u64 as *const extern "C" fn(*const i32, *const i32, *mut i32, i32, i32) -> i32)
+        ask((&raw const fds) as *const i32, (&raw const wanted) as *const i32, (&raw mut ready) as *mut i32, 1, timeout_ms)
+
+fn jzmtp_send_would_block(sent: i64) -> bool:
+    let classify = wl_search_symbol("with_net_classify_error")
+    if classify == 0: return false
+    let kind: extern "C" fn(i64) -> i32 = unsafe *(&classify as *const u64 as *const extern "C" fn(i64) -> i32)
+    kind(sent) == 1
+
 fn jzmtp_send_all(fd: i32, data: &List[u8]) -> bool:
     if data.len() == 0: return true
     var off: isize = 0
+    var progressed = with_clock_nanos()
     while off < data.len():
         let r = with_net_send_bytes(fd, data.as_ptr() + off as u64, (data.len() - off) as i64)
-        if r <= 0: return false
+        if r <= 0:
+            if not jzmtp_send_would_block(r) or with_clock_nanos() - progressed >= JZMTP_SEND_STALL_NS: return false
+            jzmtp_fd_writable(fd, 20)
+            continue
         off = off + r as isize
+        progressed = with_clock_nanos()
     true
 
 fn jzmtp_encode_greeting() -> List[u8]:
