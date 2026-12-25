@@ -1,0 +1,12 @@
+//! expect-debug-alloc: DOUBLE FREE
+// A block above the large cache's limit is unmapped when it is freed. Its
+// ledger entry is released, not forgotten: a second raw free is still a
+// double free.
+extern fn with_alloc(size: i64) -> *mut u8
+extern fn with_free(ptr: *mut c_void)
+
+fn main:
+    unsafe:
+        let p = with_alloc(3 * 1024 * 1024)
+        with_free(p as *mut c_void)
+        with_free(p as *mut c_void)

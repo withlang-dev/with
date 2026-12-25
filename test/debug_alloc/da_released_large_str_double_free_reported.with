@@ -1,0 +1,12 @@
+//! expect-debug-alloc: DOUBLE FREE
+// #1363 for a buffer above the large cache's limit: the first free unmaps
+// it, so the second finds a released entry. Nothing has been mapped there
+// since, so the str still names a freed block and the report stands.
+extern fn with_str_free(s: *mut u8)
+
+fn main:
+    let s = "x".repeat(3 * 1024 * 1024)
+    unsafe:
+        var alias = ""
+        *(&raw mut alias as *mut [2]i64) = *(&raw const s as *const [2]i64)
+        with_str_free(&raw mut alias as *mut u8)
