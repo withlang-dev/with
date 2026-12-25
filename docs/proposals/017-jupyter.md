@@ -769,10 +769,6 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 **Kernel and protocol**
-- Replies and `input_request` do not echo the request's identities.
-- A validly signed message with a protocol error is dropped with no
-  reply; message types the kernel does not handle get no reply.
-- A slow subscriber is dropped on a transient full buffer.
 - A counter is written from two threads.
 - Output is not streamed while a cell runs.
 
@@ -1145,27 +1141,15 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   now answered with `ProtocolError` or `UnsupportedFeature`; a failed
   signature or an unreadable envelope still gets no reply (§3.6).
 - [x] F3. A slow subscriber is not dropped on a transient full buffer.
-  Fixed in `b10793ea9`; test `jupyter_slow_subscriber_test`, on a kernel
+  Fixed in `df417d586`; test `jupyter_slow_subscriber_test`, on a kernel
   started as a process ("after 0 bytes, the subscription ended: eof"
   before). `jzmtp_send_all` (`JupyterZmtp.with`) took a send that would
-  block for a failure, so a burst larger than the socket buffer dropped
-  a subscriber that was reading. It now waits while the peer keeps
-  taking bytes.
-  A subscriber that takes nothing for 200 ms is still closed, as
-  `jupyter_protocol_gate_test` (DSP-006) requires.
-- [x] F4. The counter written from two threads. Fixed in `af9a22a60`; test
-  `jupyter_kernel_counters_test` (the kernel counted 4259843 of 4259864
-  refusals before). `jup_exec_io_watcher` incremented the kernel's
-  `rejected_invalid_count` on the watcher thread while the main thread
-  incremented it for Stdin.
-- [x] F5. Output is streamed while a cell runs. Fixed in `f950bd329`; test
-  `jupyter_stream_live_test`, on a kernel started as a process ("`first`
-  was published 3189 ms after the cell was sent" before). The kernel
-  published a cell's output only after the engine's submit returned
-  (`JupOutputBatch.capture`). Its watcher thread now publishes what the
-  cell has presented every 100 ms. A task's output between cells is
-  still published once per 20 ms slice, as before.
-- [x] F6. The error contract of §3.6: the line of a blocked move, panic
+  block for a failure. It now waits up to five seconds for the socket.
+  A subscriber that reads nothing for longer is still closed, and the
+  kernel waits on it meanwhile: messages are not dropped singly.
+- [ ] F4. The counter written from two threads.
+- [ ] F5. Output is streamed while a cell runs.
+- [ ] F6. The error contract of §3.6: the line of a blocked move, panic
   columns in characters, the phase and error names, `with_diagnostic` on
   every reply, the related submission after a silent cell. Fixed in
   `79502b29c`; tests `cases/session_error_positions` in
