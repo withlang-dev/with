@@ -619,7 +619,14 @@ impl MirBuilder:
         }
 
     mut fn restore_move_state(snapshot: &MirMoveStateSnapshot):
+        let assigned_since = []
+        for local in &snapshot.moved_values:
+            if not local_value_moved(local): assigned_since.push(local)
+        let fields_assigned_since = []
+        for (held, base) in snapshot.field_base_locals.enumerate():
+            if not moved_field_entry_at(base, snapshot.field_path_starts[held], snapshot.field_path_counts[held]): fields_assigned_since.push(held)
         moved_value_local_ids = mir_clone_i32_list(snapshot.moved_values)
+        for local in &assigned_since: clear_local_value_moved(local)
         for i in 0..snapshot.drop_kinds.len():
             if i < drop_kinds.len():
                 drop_kinds[i] = snapshot.drop_kinds[i]
@@ -628,6 +635,15 @@ impl MirBuilder:
         moved_field_path_counts = mir_clone_i32_list(snapshot.field_path_counts)
         moved_field_path_kinds = mir_clone_i32_list(snapshot.field_path_kinds)
         moved_field_path_syms = mir_clone_i32_list(snapshot.field_path_syms)
+        var entry = fields_assigned_since.len()
+        while entry > 0:
+            entry -= 1
+            remove_moved_field_entry(fields_assigned_since[entry])
+
+    fn moved_field_entry_at(base: i32, path_start: isize, path_count: i32) -> bool:
+        for (held, local) in moved_field_base_locals.enumerate():
+            if local == base and moved_field_path_starts[held] == path_start and moved_field_path_counts[held] == path_count: return true
+        false
 
     mut fn begin_lazy_arm() -> MirLazyArmFrame:
         let move_state = save_move_state()
@@ -2591,6 +2607,10 @@ impl MirBuilder:
             if proj_kind == ProjKind.PK_DEREF:
                 if tk == TypeKind.TY_PTR or tk == TypeKind.TY_REF:
                     current_ty = sema.get_type_d0(resolved as TypeId)
+                    active_variant_idx = -1
+                    continue
+                if sema.type_is_std_box_inst(resolved):
+                    current_ty = sema.get_generic_inst_arg(resolved, 0)
                     active_variant_idx = -1
                     continue
                 return sema.ty_void as i32
@@ -5188,6 +5208,8 @@ impl MirBuilder:
             if is_exclusive:
                 make_unique_indexed_bases_of_place(place)
                 clear_settled_moved_fields_for_place(place)
+                let handed_over = mir_place_plain_local(body, place)
+                if handed_over >= 0: clear_local_value_moved(handed_over)
             let rv = body.new_rvalue(RvalueKind.RK_REF, if is_exclusive: BorrowKind.EXCLUSIVE else: BorrowKind.SHARED, place, 0)
             var ty = expr_type(node)
             if expected_type != 0 and expected_type != ty:
@@ -6545,8 +6567,13 @@ impl MirBuilder:
         let top_level = sema.script_slot_types.contains(slot_sym) and ast.state.script_binding_nodes.contains(node)
         if top_level: body.mark_global_local(local_id)
 
-        let storage_d1 = if rhs_expr == 0: bind_ty else: 0
+        let unassigned = rhs_expr == 0 and sema.unassigned_lets.contains(node)
+        let storage_d1 = if rhs_expr == 0 and not unassigned: bind_ty else: 0
         body.push_stmt(cur_bb, StmtKind.StorageLive, local_id, storage_d1, ast.get_start(node as NodeId))
+        if unassigned:
+            body.mark_local_ever_moved(local_id)
+            let empty = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(bind_ty), 0, 0)
+            body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(local_id), empty, ast.get_start(node as NodeId))
         var scheduled_drop_kind = DropKind.DK_VALUE
         if sema.is_copy_frozen(bind_ty as TypeId) == 0:
             scheduled_drop_kind = task_drop_kind_for_binding(node, bind_ty)
@@ -6584,13 +6611,15 @@ impl MirBuilder:
         if sema.session_frame_node > 0 and top_level and (sema.session_is_live(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
-            session_note_set(local_id, 1)
+            session_note_set(local_id, (not unassigned) as i64)
+            if unassigned: mark_local_value_moved(local_id)
             bind_local(name_sym, local_id)
             return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
             schedule_drop(local_id, scheduled_drop_kind)
         else if sema.facade_pair_ops.len() > 0:
             schedule_drop(local_id, DropKind.DK_STORAGE)
+        if unassigned: mark_local_value_moved(local_id)
         bind_local(name_sym, local_id)
 
     mut fn lower_tuple_destructure(node: i32):

@@ -170,13 +170,30 @@ impl Zcu:
         let module = cg.llmod
         let rooted: HashMap[str, i32] = [:]
         session_entry_symbol = ""
+        let initializers = wl_get_named_function(module, SESSION_CELL_INITIALIZERS)
+        session_cell_initializes = initializers != 0
         for sym in roots:
             let function = cg.fn_values.get(cg.codegen_sym_for_sema_sym(sym)) ?? 0
             if function == 0: continue
             if wl_get_value_name(function) == "main":
                 session_entry_symbol = f"__with_cell_main${session_next_body}"
                 wl_set_value_name(function, session_entry_symbol)
+                if initializers != 0:
+                    wl_set_linkage(initializers, wl_internal_linkage())
+                    let first = wl_builder_create(cg.context)
+                    wl_position_before(first, wl_get_first_instr(wl_get_entry_bb(function)))
+                    wl_build_call(first, wl_global_get_value_type(initializers), initializers, 0, 0)
+                    wl_builder_dispose(first)
             rooted.insert(wl_get_value_name(function), 1)
+        if initializers != 0 and session_entry_symbol.len() == 0:
+            session_entry_symbol = f"__with_cell_main${session_next_body}"
+            wl_set_value_name(initializers, session_entry_symbol)
+            rooted.insert(session_entry_symbol ++ "", 1)
+        let finalizers = wl_get_named_function(module, SESSION_CELL_FINALIZERS)
+        session_finalizer_symbol = if finalizers != 0: f"{SESSION_CELL_FINALIZERS}${session_next_body}" else: ""
+        if finalizers != 0:
+            wl_set_value_name(finalizers, session_finalizer_symbol)
+            rooted.insert(session_finalizer_symbol ++ "", 1)
         session_cell_stubs = []
         let followed = []
         for sym in roots: followed.push(sym)

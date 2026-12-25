@@ -976,6 +976,7 @@ type Sema {
     type_decl_nodes_by_tid: TidTable,
     pub_field_keys: HashSet[i64, Minted],
     zeroed_call_nodes: HashSet[i32, Minted],
+    unassigned_lets: HashSet[i32, Minted],
     comptime_callable_memo: Memo[i32, i32],
     comptime_callable_chain: HashMap[i32, str, Minted],
     comptime_callable_visiting: HashSet[i32, Minted],
@@ -3060,6 +3061,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         type_decl_nodes_by_tid: TidTable { slots: [] },
         pub_field_keys: [],
         zeroed_call_nodes: [],
+        unassigned_lets: [],
         comptime_callable_memo: Memo.new(),
         comptime_callable_chain: [:],
         comptime_callable_visiting: [],
@@ -10911,6 +10913,7 @@ impl Sema:
             session_set_unset(sym, 0)
         for sym in &moves:
             session_set_moved(sym, session_frame_node)
+            if unassigned_lets.contains(session_declared(sym)): session_set_unset(sym, session_frame_node)
             let blocker = session_capture_blocker(sym, false, false)
             if blocker == 0: continue
             session_ownership_refusals += 1

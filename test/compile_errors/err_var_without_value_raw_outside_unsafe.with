@@ -1,0 +1,9 @@
+//! expect-error: `slot` has no value here (§29.8a)
+// #4040, D293: only unsafe code may take the storage of a variable that
+// has no value.
+type Slot { at: *mut i64, n: i64 }
+
+fn main:
+    var slot: Slot
+    let at = &raw mut slot
+    print(at == null)

@@ -1,0 +1,57 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+let TALLY = "var counter: i64 = 41\npub var hits: i64 = 0\nlet table = build()\nlet guard = make_guard()\ntype Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): print(f\"a module's global is destroyed when its session closes: {id}\")\nfn make_guard() -> Guard: Guard { id: 7 }\nfn build() -> List[i64]: [10, 20, 30]\npub fn bump() -> i64:\n    counter += 1\n    counter\npub fn second() -> i64: table[1]\npub fn guarded() -> i64: guard.id\npub fn hit() -> i64:\n    hits += 1\n    hits\n"
+
+let BROKEN = "let made = build(true)\nfn build(really: bool) -> List[i64]:\n    if really: panic(\"no table\")\n    [1]\npub fn first() -> i64: made[0]\n"
+
+let MENDED = "let made = build(false)\nfn build(really: bool) -> List[i64]:\n    if really: panic(\"no table\")\n    [1]\npub fn first() -> i64: made[0]\n"
+
+fn seen(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "refused: " ++ ran.message
+
+fn expect(label: &str, got: &str, wanted: &str): assert(got == wanted, f"{label}: got [{got}] wanted [{wanted}]")
+
+pub fn run_session_module_globals():
+    let dir = runtime_temp_dir() ++ f"/with-session-module-globals-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    assert(runtime_write_file(dir ++ "/tally.with", TALLY) == 0)
+    assert(runtime_write_file(dir ++ "/broken.with", BROKEN) == 0)
+
+    var (after, after_problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(after_problem.len() == 0, after_problem)
+    let imported = after.submit("use tally\n")
+    assert(imported.ok, imported.phase ++ ": " ++ imported.message)
+    expect("a module's runtime initializer ran", seen(after, "tally.second()\n"), "20")
+    expect("a second runtime initializer ran", seen(after, "tally.guarded()\n"), "7")
+    expect("a session binding named like the module's global", seen(after, "let counter = 7\ncounter\n"), "7")
+    expect("the module's own global is untouched", seen(after, "tally.bump()\n"), "42")
+    expect("the session binding is untouched", seen(after, "counter\n"), "7")
+    expect("the module's global keeps counting", seen(after, "tally.bump()\n"), "43")
+    expect("a session binding named like the module's public global", seen(after, "var hits = 500\nhits\n"), "500")
+    expect("the module's public global is its own", seen(after, "tally.hit()\n"), "1")
+    expect("the module's public global read by its qualified name", seen(after, "tally.hits\n"), "1")
+    expect("the session binding beside the public global", seen(after, "hits += 1\nhits\n"), "501")
+    assert(after.close().ok)
+
+    var (before, before_problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(before_problem.len() == 0, before_problem)
+    expect("a session binding declared first", seen(before, "var counter = 7\ncounter\n"), "7")
+    assert(before.submit("use tally\n").ok)
+    expect("the module's global starts from its own value", seen(before, "tally.bump()\n"), "42")
+    expect("the session binding kept its value", seen(before, "counter\n"), "7")
+    expect("assigning the session binding", seen(before, "counter = 100\ntally.bump()\n"), "43")
+    expect("the assigned session binding", seen(before, "counter\n"), "100")
+    expect("an initializer and a statement in one cell", seen(before, "tally.second() + 1\n"), "21")
+
+    let failed = before.submit("use broken\n")
+    assert(not failed.ok and failed.message.contains("the import did not happen"), failed.message)
+    assert(not before.submit("broken.first()\n").ok)
+    assert(runtime_write_file(dir ++ "/broken.with", MENDED) == 0)
+    expect("a module whose initializer stopped is imported again", seen(before, "use broken\nbroken.first()\n"), "1")
+    expect("the session goes on after a failed import", seen(before, "tally.bump()\n"), "44")
+    assert(before.close().ok)
+    print("a module's globals are its own beside session bindings of their names, and its initializers run once")
+    assert(runtime_remove_tree(dir) == 0)

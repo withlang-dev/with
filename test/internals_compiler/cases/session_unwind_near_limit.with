@@ -1,0 +1,31 @@
+use compiler.SessionEngine.*
+use compiler.SessionUnwind.{session_meter_limits, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS}
+use compiler.Runtime
+use std.process.env
+
+let LOUD = "type Loud { id: i64 }\nimpl Drop for Loud:\n    move fn drop():\n        let filler = List[i64].new()\n        for i in 0..400000: filler.push(i)\n        print(f\"destroyed {id} after filling {filler.len()}\")\nfn boom(really: bool):\n    if really: panic(\"stop\")\nfn work():\n    let loud = Loud { id: 1 }\n    boom(true)\n"
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+pub fn run_session_unwind_near_limit():
+    var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(issue.len() == 0, issue)
+    let declared = ran(eng, LOUD)
+    assert(declared.ok, declared.error_message)
+    let held = session_engine_metrics(eng).heap_bytes
+    session_meter_limits(eng.meter, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, held + 1048576, SESSION_DEFAULT_TASKS)
+    let stopped = ran(eng, "work()\n")
+    assert(not stopped.ok and stopped.error_kind == SESS_ERR_PANIC and stopped.caught_unwind, stopped.error_kind ++ ": " ++ stopped.error_message)
+    assert(stopped.error_message.contains("stop"), stopped.error_message)
+    assert(stopped.output.contains("destroyed 1 after filling 400000"), stopped.output)
+    assert(eng.state == SESSION_STATE_READY)
+    let refused = ran(eng, "fn fill() -> isize:\n    let filler = List[i64].new()\n    for i in 0..400000: filler.push(i)\n    filler.len()\nfill()\n")
+    assert(not refused.ok and refused.error_kind == SESS_ERR_RESOURCE_LIMIT, refused.error_kind ++ ": " ++ refused.error_message)
+    session_meter_limits(eng.meter, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS)
+    let after = ran(eng, "1 + 1\n")
+    assert(after.ok and after.exec_result == "2", after.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print("a destructor that allocates past the heap limit while a panic unwinds runs to its end, and the limit still holds afterwards")

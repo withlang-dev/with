@@ -1,0 +1,19 @@
+//! expect-debug-alloc: DOUBLE FREE
+// Enough small blocks freed at once for the sweep to unmap their slabs. A
+// str that names one of them afterwards names a freed block in pages
+// nothing has taken: a double free, found through the released entry.
+extern fn with_alloc(size: i64) -> *mut u8
+extern fn with_free(ptr: *mut c_void)
+extern fn with_str_free(s: *mut u8)
+
+fn main:
+    var blocks = List.with_capacity(36000)
+    unsafe:
+        for _ in 0..36000: blocks.push(with_alloc(64) as i64)
+    let middle = blocks[18000]
+    unsafe:
+        for block in &blocks: with_free(block as *mut c_void)
+        var dangling = ""
+        *(&raw mut dangling as *mut i64) = middle
+        *((&raw mut dangling as i64 + 8) as *mut i64) = 3
+        with_str_free(&raw mut dangling as *mut u8)

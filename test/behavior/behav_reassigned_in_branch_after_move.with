@@ -1,0 +1,98 @@
+//! expect-stdout: consumed 1
+//! expect-stdout: drop 1
+//! expect-stdout: end of branch true
+//! expect-stdout: drop 2
+//! expect-stdout: consumed 1
+//! expect-stdout: drop 1
+//! expect-stdout: end of branch false
+//! expect-stdout: consumed 10
+//! expect-stdout: drop 10
+//! expect-stdout: end of either 1
+//! expect-stdout: drop 11
+//! expect-stdout: consumed 10
+//! expect-stdout: drop 10
+//! expect-stdout: end of either 2
+//! expect-stdout: drop 12
+//! expect-stdout: consumed 10
+//! expect-stdout: drop 10
+//! expect-stdout: end of either 3
+//! expect-stdout: consumed 20
+//! expect-stdout: drop 20
+//! expect-stdout: end of arms 1
+//! expect-stdout: drop 21
+//! expect-stdout: consumed 20
+//! expect-stdout: drop 20
+//! expect-stdout: end of arms 2
+//! expect-stdout: consumed 30
+//! expect-stdout: drop 30
+//! expect-stdout: drop 31
+//! expect-stdout: drop 32
+//! expect-stdout: end of loop 3
+//! expect-stdout: drop 33
+//! expect-stdout: consumed 30
+//! expect-stdout: drop 30
+//! expect-stdout: end of loop 0
+//! expect-stdout: consumed 40
+//! expect-stdout: drop 40
+//! expect-stdout: end of part true
+//! expect-stdout: drop 41
+//! expect-stdout: drop 42
+//! expect-stdout: consumed 40
+//! expect-stdout: drop 40
+//! expect-stdout: end of part false
+//! expect-stdout: drop 41
+
+type Guard { id: i64 }
+
+impl Drop for Guard:
+    move fn drop(): print(f"drop {id}")
+
+type Pair { first: Guard, second: Guard }
+
+fn consume(g: Guard): print(f"consumed {g.id}")
+
+fn branch(again: bool):
+    var g = Guard { id: 1 }
+    consume(g)
+    if again: g = Guard { id: 2 }
+    print(f"end of branch {again}")
+
+fn either(which: i32):
+    var g = Guard { id: 10 }
+    consume(g)
+    if which == 1: g = Guard { id: 11 }
+    else if which == 2: g = Guard { id: 12 }
+    print(f"end of either {which}")
+
+fn arms(which: i32):
+    var g = Guard { id: 20 }
+    consume(g)
+    match which:
+        1 => g = Guard { id: 21 }
+        _ => {}
+    print(f"end of arms {which}")
+
+fn looped(times: i64):
+    var g = Guard { id: 30 }
+    consume(g)
+    for at in 0..times: g = Guard { id: 31 + at }
+    print(f"end of loop {times}")
+
+fn part(again: bool):
+    var pair = Pair { first: Guard { id: 40 }, second: Guard { id: 41 } }
+    consume(move pair.first)
+    if again: pair.first = Guard { id: 42 }
+    print(f"end of part {again}")
+
+fn main:
+    branch(true)
+    branch(false)
+    either(1)
+    either(2)
+    either(3)
+    arms(1)
+    arms(2)
+    looped(3)
+    looped(0)
+    part(true)
+    part(false)

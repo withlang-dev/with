@@ -1,0 +1,102 @@
+//! expect-stdout: zero values: 1 true true 0 1 0 1 0 0
+//! expect-stdout: late 4
+//! expect-stdout: drop 4
+//! expect-stdout: both arms 10
+//! expect-stdout: drop 10
+//! expect-stdout: both arms 20
+//! expect-stdout: drop 20
+//! expect-stdout: one arm true
+//! expect-stdout: drop 30
+//! expect-stdout: one arm false
+//! expect-stdout: drop 41
+//! expect-stdout: drop 42
+//! expect-stdout: looped 3
+//! expect-stdout: drop 43
+//! expect-stdout: looped 0
+//! expect-stdout: boxed 7
+//! expect-stdout: mapped 1
+//! expect-stdout: filled 5
+
+// #4040, D293 (§29.8a): a declaration without a value holds zero when zero
+// is a value of its type; otherwise the variable has no value until it is
+// assigned, and the first assignment destroys nothing.
+use std.collections.HashMap
+
+type Point { x: i64, y: f64 }
+
+enum Color { Red, Green }
+
+type Wrap[T] { inner: T, n: i32 }
+
+type Guard { id: i64 }
+
+impl Drop for Guard:
+    move fn drop(): print(f"drop {id}")
+
+type Slot { at: *mut i64, n: i64 }
+
+fn zero_values():
+    var n: i64
+    n += 1
+    var p: Point
+    var c: Color
+    var o: Option[i32]
+    var t: (i32, str)
+    var words: List[str]
+    words.push("a")
+    var text: str
+    var w: Wrap[List[i64]]
+    w.inner.push(4)
+    var grid: [3]i32
+    print(f"zero values: {n} {c == Color.Red} {o.is_none()} {t.1.len()} {words.len()} {text.len()} {w.inner.len() + w.n} {grid[1]} {p.y}")
+
+fn late():
+    var guard: Guard
+    guard = Guard { id: 4 }
+    print(f"late {guard.id}")
+
+fn both_arms(first: bool):
+    var guard: Guard
+    if first: guard = Guard { id: 10 } else: guard = Guard { id: 20 }
+    print(f"both arms {guard.id}")
+
+fn one_arm(assign: bool):
+    var guard: Guard
+    if assign: guard = Guard { id: 30 }
+    print(f"one arm {assign}")
+
+fn looped(times: i64):
+    var guard: Guard
+    for at in 0..times: guard = Guard { id: 41 + at }
+    print(f"looped {times}")
+
+fn boxed() -> i64:
+    var held: Box[Point]
+    held = Box.new(Point { x: 7, y: 0.0 })
+    held.x
+
+fn mapped() -> isize:
+    var seen: HashMap[str, i32]
+    seen = [:]
+    seen.insert("a", 1)
+    seen.len()
+
+fn filled() -> i64:
+    var slot: Slot
+    unsafe:
+        let at = &raw mut slot
+        (*at).n = 5
+    slot.n
+
+fn main:
+    zero_values()
+    late()
+    both_arms(true)
+    both_arms(false)
+    one_arm(true)
+    one_arm(false)
+    looped(3)
+    looped(0)
+    print(f"boxed {boxed()}")
+    print(f"mapped {mapped()}")
+    print(f"filled {filled()}")

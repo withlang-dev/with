@@ -1,0 +1,29 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use std.process.env
+
+fn dead_process() -> i64:
+    var candidate: i64 = 99990
+    while candidate > 50000 and with_process_alive(candidate as i32) != 0: candidate -= 1
+    assert(with_process_alive(candidate as i32) == 0)
+    candidate
+
+pub fn run_session_dead_work_dirs():
+    let gone = dead_process()
+    let left = runtime_temp_dir() ++ f"/with_sess_{gone * 1000 + 7}_O1"
+    let ours = runtime_temp_dir() ++ f"/with_sess_{(runtime_getpid() as i64) * 1000 + 999}_O1"
+    let unrelated = runtime_temp_dir() ++ f"/with_sess_notes_{runtime_getpid()}"
+    for dir in [left, ours, unrelated]:
+        assert(runtime_mkdir_p(dir) == 0)
+        assert(runtime_write_file(dir ++ "/cell1.stdout", "left behind\n") == 0)
+    var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(issue.len() == 0, issue)
+    assert(runtime_is_dir(left) == 0, "the work directory of a process that no longer exists is still there")
+    assert(runtime_is_dir(ours) != 0, "a work directory of this process was removed")
+    assert(runtime_is_dir(unrelated) != 0, "a directory that is not a session's was removed")
+    let (ran, result) = session_engine_submit(eng, "6 * 7\n", true)
+    eng = ran
+    assert(result.ok and result.exec_result == "42", result.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    assert(runtime_remove_tree(ours) == 0 and runtime_remove_tree(unrelated) == 0)
+    print("a session opened after a process died cleared that process's work directory and no other")

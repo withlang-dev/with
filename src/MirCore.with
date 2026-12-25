@@ -1263,6 +1263,7 @@ impl MirDropStateMap:
             note_operand(keys, body, d2)
         else if kind == RvalueKind.RK_REF and d0 == BorrowKind.EXCLUSIVE:
             promote_reset_children_for_place(keys, body, d1)
+            promote_handed_over_local(keys, body, d1)
 
     mut fn promote_reset_children_for_place(keys: &MirDropStateKeys, body: &MirBody, place_id: i32):
         if place_id < 0 or place_id >= keys.place_key.len():
@@ -1283,6 +1284,11 @@ impl MirDropStateMap:
             let child: i32 = keys.children[i]
             if child != id and get(keys, child) == MirDropState.Reset and mir_drop_state_key_is_descendant(keys.names[child], keys.names[id]):
                 set(keys, child, MirDropState.Init)
+
+    mut fn promote_handed_over_local(keys: &MirDropStateKeys, body: &MirBody, place_id: i32):
+        if place_id < 0 or place_id >= keys.place_key.len() or body.place_proj_counts[place_id] != 0: return
+        let handed_over = keys.place_key[place_id]
+        if get(keys, handed_over) == MirDropState.Reset: set(keys, handed_over, MirDropState.Init)
 
     mut fn promote_reset_children_after_call(keys: &MirDropStateKeys, body: &MirBody, args_id: i32):
         var li: isize = 0
@@ -2864,6 +2870,9 @@ fn validate_use_after_kill_body(body: &MirBody, pool: &InternPool) -> str:
                 continue
             if sk != StmtKind.Assign:
                 continue
+            if d1 >= 0 and d1 < body.rval_kinds.len() and body.rval_kinds[d1] == RvalueKind.RK_REF and body.rval_d0[d1] == BorrowKind.EXCLUSIVE:
+                let handed_over = mir_whole_drop_local(body, body.rval_d1[d1])
+                if handed_over >= 0 and handed_over < local_count: killed[handed_over] = 0
             let reads = mir_rvalue_read_locals(body, d1)
             for ri in 0..reads.len():
                 let used = reads[ri]

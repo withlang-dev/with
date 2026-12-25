@@ -749,9 +749,6 @@ Found by review. "Reproduced" means run here; the rest were read in the
 code by a reviewer and are to be reproduced before they are fixed.
 
 **Safety and ownership**
-- An imported module's global and a session binding of the same name
-  collide, and a module imported by a cell skips its runtime
-  initializers.
 - Not reproduced, and now covered by the function matrix (30 scenarios):
   a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
   immutable list or record bound earlier are each seen as holders of an
@@ -764,14 +761,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   skipped leaves the earlier binding. A same-storage rebinding followed
   in the same cell by a change of type cannot occur: the second `let` is
   refused as shadowing.
-- `var x: T` with no initializer is marked set because the language gives
-  it a zeroed value; a compiled program does the same, and assigning to
-  it runs `T`'s destructor on that zeroed value. That is a question about
-  the language, not the session, and is brought separately.
-- Reset and dispose unload code even when a task did not stop.
-- An allocation made while unwinding near the heap limit is refused,
-  which reads as a second panic and ends the process.
-- Disposed sessions stay reachable for the life of the process.
 
 **Runtime and materialization**
 - The kernel writes capture files for every cell instead of keeping
@@ -859,16 +848,19 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 
 **A. Written, not merged**
 
-- [ ] A1. #4042: the debug allocator reports a double free for a string
+- [x] A1. #4042: the debug allocator reports a double free for a string
   literal the JIT placed on an unmapped block's address (the exit 134 of
   `session_gate_allocations_test`); fatal allocator reports are lost in a
   cell's captured stderr; a session begins with the files of a dead
   process that had its work directory's name; an `env` step of `with uat`
-  outlives its scenario. Branch `rt/debug-alloc-fix` in the worktree
-  `tar-mtime`, pushed as `debug-alloc-released-addresses`, draft. A
-  battery was green on `b052bd3fc`; the top commit `941cf0c68` (the
-  `env` step) has had its own test and no battery. It takes the battery
-  of group B.
+  outlives its scenario. Its four commits are the first four of the
+  group B branch (`2a147ad8e`, `43261f68b`, `aaa6a3783`, `42d062f54`)
+  and land under group B's battery; #4042 is closed in favour of that
+  pull request. Tests: `da_released_address_remapped_str_not_reported`,
+  `da_released_large_str_double_free_reported`,
+  `da_released_raw_double_free_reported`,
+  `da_released_slab_str_double_free_reported`,
+  `session_gate_allocations_test`, and the scenario `verbs_env_ended`.
 - [x] A2. #4041: one binding record (first step, `57baa3f2d`), no cell
   compiling after a function with a generic caller changed signature
   (`4299fc2f1`), the function and type matrices
@@ -880,46 +872,120 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   directs.
 - [ ] A3. Archive extraction restores each member's modification time, so
   `with get c.harfbuzz` stops rebuilding `libgettext` for 160 s and
-  failing in every battery. The runtime call is on `tar-mtime` and needs
-  its battery; the extractor change (`tar-mtime-extract`) builds only
-  after a seed carries the call. The red battery on `tar-mtime`
-  (`30352cf68`) was the defect of A1, not this change.
+  failing in every battery. Step 1, the runtime call
+  `with_fs_set_modified`, is `619aee080` on the group B branch with its
+  test `rt_set_modified`, and lands under group B's battery. Step 2, the
+  extractor change (branch `tar-mtime-extract`, `e26592ea3`), cannot
+  build until a seed carries the call, and a seed is cut on all four
+  platforms; it waits for the next seed, and this box stays open until
+  then.
 
 **B. Safety and ownership (§6A.5)**
 
-- [ ] B1. A module global and a session binding of the same name; a
-  module imported by a cell skips its runtime initializers. Reproduced
-  (`cases/session_module_globals.with` on `session/group-b`): seven of
-  nine checks are wrong. After `let counter = 7`, the module's
-  `counter += 1` returns 8 and the session's `counter` reads 8; a
-  module's `let table = build()` is empty when read. Read in the code,
-  not yet confirmed in `lldb`: codegen's `module_constants` is keyed by
-  the bare name, and the script-slot loop (`Codegen.with:6878`) records
-  a session binding over a module's global of that name;
-  `queue_module_runtime_init` (`CodegenTraits.with:1072`) leaves an
-  imported module's initializer to that module's own object, which a
-  session never builds. An ordinary program with the same three files
-  prints the right values.
-- [ ] B2. Reset and dispose unload code when a task did not stop.
-  Reproduced: the process ends with exit 139 after the reset.
-  `Session.reset` and `Session.dispose` (`SessionCompiler.with:799`,
-  `:808`) go on to `code.reset()` and `code.dispose()` when `close()`
-  was refused. A fix and the rewritten test are commit `d5f685145` on
-  `session/group-b`; it type-checks and has not been run. The earlier
-  line "its code is still loaded: true" compared two zeros and showed
-  nothing.
-- [ ] B3. An allocation refused while unwinding near the heap limit ends
-  the process.
-- [ ] B4. Disposed sessions stay reachable for the life of the process.
-- [ ] B5. `var x: T` with no initializer (#4040). Settled by the mission
+- [x] B1. A module global and a session binding of the same name; a
+  module imported by a cell skips its runtime initializers. Fixed in
+  `65c3cbace`; tests `cases/session_module_globals` (in
+  `session_suite_g_test`, seven of nine checks wrong before) and
+  `behav_script_binding_named_like_module_global`. Two causes, both
+  seen in `lldb`. The renaming of colliding globals
+  (`FrontendCore.with`, `displace_colliding_globals` and
+  `displace_session_imports`) never counted a script's top-level
+  binding as a holder of its name, so the slot loop in
+  `Codegen.gen_module` was handed the module's own LLVM global
+  (`define_module_binding_global`, `existing != 0`). That fault was in
+  every compiled script, not only the session: a script's function read
+  another module's variable. And a cell is compiled as unit 1 of 2
+  (`Backend.with`, `compile_to_object_backend`), so the
+  `unit_index == 0` guards in `gen_module` never emitted or called the
+  queued initializers. A cell now runs the initializers of the modules
+  it loads before its first statement, the session destroys those
+  globals when it closes, and a cell whose import panics while
+  initializing is undone and can be submitted again.
+- [x] B2. Reset and dispose unload code when a task did not stop. Fixed
+  in `686d4ca13`; test `cases/session_reset_live_task` in
+  `session_suite_g_test` (exit 139 before). `Session.reset` and
+  `Session.dispose` (`SessionCompiler.with`) went on to
+  `SessionCode.reset` and `SessionCode.dispose` after `close()` was
+  refused; `lldb` stops at a pc inside the unloaded code. Both now
+  return the refusal first, and a later reset succeeds once the tasks
+  have stopped.
+- [x] B3. An allocation refused while unwinding near the heap limit ends
+  the process. Fixed in `106263787`; test
+  `cases/session_unwind_near_limit` in `session_suite_g_test` (exit 134
+  before). `session_adjust_allocation` (`SessionUnwind.with`) refused a
+  destructor's allocation during an unwind; the runtime raises a refusal
+  as a panic and `session_claim_panic` exits on a panic inside an unwind
+  (the chain is in the `lldb` backtrace). Cleanup is now charged and not
+  refused; the limit holds for the next cell.
+- [x] B4. Disposed sessions stay reachable for the life of the process.
+  Fixed in `373169058`; test `cases/session_disposed_released` in
+  `session_suite_g_test` (four held before). `session_engine_dispose`
+  put the session back into `g_session_states` and
+  `session_engine_create` always added an entry. A cleanly disposed
+  session is now dropped and its entry reused;
+  `session_gate_allocations_test` passes with the memory really freed.
+- [x] B5. `var x: T` with no initializer (#4040). Settled by the mission
   and taken as delegated (D237): the variable holds zero when zero is a
   value of `T` (D101); otherwise it is unassigned, a read before it is
   definitely assigned is refused, and assigning to it runs no destructor
-  (Laws 4, 11 and 14). Needs the specification words, the change in Sema
-  and MIR, and the decision-log entry.
-- [ ] B6. A process that dies in a cell leaves its work directory behind
+  (Laws 4, 11 and 14). Done in `a64297281`: specification §29.8a
+  (v7.112), decision D293, Sema (the binding starts moved, so the move
+  checker gives definite assignment) and MIR (the first assignment
+  drops nothing). Tests: `behav_var_without_value`, six
+  `err_var_without_value_*`, and `cases/session_var_without_value` in
+  `session_suite_g_test`. A session binding declared this way is unset
+  until a cell assigns it. A global of such a type needs a value, and in
+  `unsafe` code `&raw mut x` hands the storage over (`87666422c` makes
+  MIR follow that; test
+  `behav_var_without_value_filled_through_pointer`). The eleven engine
+  bundles compile unchanged under the rule.
+- [x] B6. A process that dies in a cell leaves its work directory behind
   (811 were found in one temporary directory). A1 stops a later session
-  from using one; nothing removes them.
+  from using one; nothing removes them. Fixed in `fb3addfe3`; test
+  `cases/session_dead_work_dirs` in `session_suite_g_test`. A new
+  session lists the siblings of its own work directory and removes each
+  whose owning process no longer exists (`session_engine_create`,
+  `SessionEngine.with`).
+- [x] B7. Found while fixing B5, in every compiled program: a value moved
+  out and assigned again in only one branch was never destroyed. Fixed in
+  `732200444`; test `behav_reassigned_in_branch_after_move` (five
+  destructors missing before). `MirBuilder.restore_move_state`
+  (`MirLower.with`) put the move state back to what it was before the
+  branch, losing the assignment; `with check --validate-all` reported
+  the leak on the unfixed compiler.
+- [x] B8. Found while fixing B5, in every compiled program: a field read
+  through a `Box` as a function's last expression stopped the compiler
+  with "invalid MIR before codegen". Fixed in `0e41fddf3`; test
+  `behav_box_field_as_tail`. `MirBuilder.place_local_type`
+  (`MirLower.with`) gave a place that goes through a box no type.
+- [x] B9. Found by group B's first battery (`orc-agreement-full` red), in
+  every compiled program: zeroing a record wrote its fields and left the
+  bytes between them undefined, while the drop guard compares the whole
+  storage, so on a dirty stack an empty value was destroyed. Fixed in
+  `5cae856f7` (`mir_emit_stmt`, `CodegenDispatch.with`), with
+  `551b37f64` making MIR state an unassigned variable as cleared
+  storage. Test: `behav_var_without_value` under `test --orc-agreement`
+  (`drop 0` six times before).
+- [x] B10. Found by the same battery (`evaluator-agreement` red): the
+  compile-time evaluator kept a replaced value until its loop ended when
+  the loop's body was one statement, and destroyed them newest first.
+  Fixed in `6bf011883` (`eval_loop_iteration`, `ComptimeEval.with`).
+  Test: `behav_reassigned_in_branch_after_move` under `test --agreement`.
+- [x] B11. Found by the same battery: the evaluator had no zero value for
+  a plain enum or a generic record and refused the program. Fixed in
+  `542c377da` (`default_value_for_type`, `ComptimeEval.with`). Test:
+  `behav_var_without_value` under `test --agreement`.
+- [x] B12. Found by group B's second battery (`self-audit` red): the MIR
+  ownership analysis and the use-after-kill validator did not know that
+  an exclusive reference to a whole cleared variable re-initializes it,
+  and refused the comptime evaluator's own `var taken: Sema`. Fixed in
+  `6139a759c` (`promote_reset_children_for_place` and
+  `validate_use_after_kill_body`, `MirCore.with`), narrowed by
+  `426cf5aa4` after the third battery showed it also fired for a
+  value a call had taken (`da_920_demand_site_finalization` in
+  `validate-all-tests`). Tests: the
+  `self-audit` lane, and `with check --validate-all` on
+  `behav_var_without_value_filled_through_pointer`.
 
 **C. Runtime and materialization (§6A.5)**
 
@@ -1000,9 +1066,12 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 - [ ] J3. Dead code from the old engine and old REPL in four places.
 - [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
   the released-address path.
-- [ ] J5. `test/internals_compiler/session_probe_test.with` on
+- [x] J5. `test/internals_compiler/session_probe_test.with` on
   `session/group-b` is temporary: its two cases move into a suite and
-  the file is deleted before group B lands.
+  the file is deleted before group B lands. Done with B1 and B2
+  (`65c3cbace`, `686d4ca13`): the file became
+  `session_suite_g_test.with`, which runs both cases with stated
+  output.
 - [ ] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
   and does not know the branches `rt/debug-alloc-fix` and
   `session/group-b`. This list is the current record.
@@ -1020,6 +1089,14 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   full release build of its worktree, about 148 CPU-seconds a test on
   top. Either the dev compiler runs these tests or the message says
   which build is needed.
+- [ ] K5. `with check` on one module of a bundled engine
+  (`lib/std/engines/pcre2/pcre2_context.with`,
+  `lib/std/engines/mlib/facade_shapes.with`) stops with
+  `BUG: call of ... has callee kind 0` and exit 134 on the installed
+  compiler, and with "shadowing is not allowed for ... (a global of
+  module ...)" or "declared twice in this module" on the dev compiler.
+  The file is both the program and a module its own bundle provides.
+  Found while sweeping the tree for B5.
 
 ## 7. Decisions needed
 
@@ -1035,7 +1112,8 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
    session compiler is behind the engine API.*
 4. **A `var` with no initializer** (#4040). *Settled by the mission and
    delegated (D237): zero when zero is a value of the type, otherwise
-   unassigned until first assigned. Item B5 of §6A.6.*
+   unassigned until first assigned. Item B5 of §6A.6; done as D293,
+   specification §29.8a.*
 
 ## 8. References
 

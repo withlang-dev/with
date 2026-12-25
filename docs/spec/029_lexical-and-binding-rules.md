@@ -163,6 +163,68 @@ fn main:
 
 **Interactive rebinding (D286).** In an interactive session (§29.15), a later submission may replace a top-level binding by a fresh declaration. The initializer sees the previous binding, and the new generation becomes visible after successful initialization. Each individual `let` remains immutable. Within a single submission, and in all ordinary scripts, §29.8 and §29.15 (D184, D220) apply unchanged: two declarations present together in the same source are checked together (for example, `let a = 10` followed by `let a = 30` is a duplicate, while the consuming rebind `let a = a + 20` remains legal).
 
+### 29.8a A declaration without a value
+
+A declaration may state a type and give no value: `var total: i64`. What
+the variable holds depends on the type alone (D293).
+
+**Zero is a value of the type.** The variable holds zero. Zero is a value of:
+
+- an integer, a float and `bool`;
+- a raw pointer, whose zero is null, and `Option[T]`, whose zero is `None`;
+- an enum that declares a variant with discriminant 0;
+- `str` and `List[T]`, whose zero is empty;
+- an array or a tuple whose every element type has zero as a value;
+- a record whose every field type has zero as a value, that has no `Drop`
+  implementation and no raw-pointer field;
+- a C record (declared by `c_import` or `@[repr(C)]`) that
+  `T.zeroed()` accepts (§16.2b.3, D101).
+
+```
+var total: i64          // 0
+var words: List[str]    // empty
+words.push("a")
+total += 1
+```
+
+**Zero is not a value of the type.** The variable has no value until it is
+assigned. This is every other type: a `Box`, a map or a set, a function
+value, a reference, a record with a destructor, a record that holds a raw
+pointer. Until then:
+
+- a read is an error, and so is an assignment to one of its fields. The
+  variable has a value at a point only when every path to that point assigns
+  it;
+- the first assignment destroys nothing, because there is nothing there;
+- at the end of its scope it is destroyed only if it was assigned.
+
+```
+type Guard { id: i64 }
+impl Drop for Guard:
+    move fn drop(): print(f"drop {id}")
+
+fn main:
+    var held: Box[Guard]
+    var guard: Guard
+    print(held.id)              // error: `held` has no value here
+    guard = Guard { id: 4 }     // no destructor runs for the old `guard`
+    print(guard.id)             // 4; `drop 4` at the end of main
+```
+
+**A global needs a value.** Every function can read a global (§9.1c), so no
+function can be shown to run after its first assignment. A global whose type
+does not have zero as a value is declared with a value. In a script (§29.15)
+a top-level binding declared without one is assigned by a top-level
+statement before any statement that reaches a function using it.
+
+**Raw storage.** In `unsafe` code, `&raw mut x` of a variable that has no
+value hands its storage to the code that holds the pointer. From that
+expression on the variable counts as assigned, and that code answers for
+having written a value before anything reads it (§19). Outside `unsafe` the
+expression is a read, and an error.
+
+*Status (D293): normative (v7.112); implemented.*
+
 ### 29.9 Pipeline-first guidance
 
 Because rebinding/shadowing is disallowed, stepwise transformations should use pipelines (`|>`) and scoped `with` bindings instead of repeated `let name = ...` rebinding.

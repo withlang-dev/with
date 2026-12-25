@@ -45,7 +45,9 @@ extern fn rt_libc_malloc(size: i64) -> *mut u8
 extern fn rt_libc_free(ptr: *mut u8) -> Unit
 extern fn rt_exit(code: i32) -> Never
 extern fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32
-extern fn rt_backtrace_print_frames(buf: *const i64, n: i32)
+extern fn rt_backtrace_print_frames(buf: *const i64, n: i32, fd: i32)
+extern fn rt_backtrace_print_fd(fd: i32)
+extern fn rt_address_is_mapped(addr: i64) -> bool
 extern fn rt_clock_ns() -> i64
 extern fn rt_wall_clock_sec() -> i64
 extern fn rt_wall_clock_ns() -> i64
@@ -89,6 +91,7 @@ extern fn rt_list_files_status(path: *const c_char, out_vec: *mut u8) -> i32
 extern fn rt_list_dir_status(path: *const c_char, out_vec: *mut u8) -> i32
 extern fn rt_access(path: *const c_char, mode: i32) -> i32
 extern fn rt_chmod(path: *const c_char, mode: i32) -> i32
+extern fn rt_set_mtime(path: *const c_char, seconds: i64) -> i32
 extern fn rt_file_mode(path: *const c_char) -> i32
 extern fn rt_readlink(path: *const c_char) -> str
 extern fn rt_os_error_text(code: i32) -> str
@@ -1098,6 +1101,8 @@ fn rt_release_empty_slabs():
             block = next
         if kept_tail != 0: unsafe *(kept_tail as *mut i64) = 0
         set_freelist(idx, kept_head)
+    if dbg_on() != 0 and dbg_base != 0:
+        dbg_retire_releasing_slabs()
     var kept: isize = 0
     for i in 0..rt_slab_range_count:
         let start = rt_range_start(rt_slab_range_base, i)
@@ -1259,6 +1264,7 @@ fn large_cache_flush():
         var block = rt_large_cache_heads[cls]
         while block != 0:
             let next = unsafe *((block + 8) as *const i64)
+            dbg_retire_released_payload(block + RT_ALLOC_HEADER_SIZE)
             rt_forget_large_range(block)
             rt_munmap(block as *mut u8, map_size)
             rt_alloc_committed_bytes = if map_size >= rt_alloc_committed_bytes: 0 else: rt_alloc_committed_bytes - map_size
@@ -1326,37 +1332,37 @@ fn alloc_zero_class_on() -> i32:
 // slab or large range holding the header, the offset into it, and the header
 // word itself (a size class = live block, a slab address or 0 = freelist link
 // of an already-freed block, -1 = freed under WITH_ALLOC_NO_REUSE).
-fn dbg_invalid_free_forensics(payload: i64):
+fn dbg_invalid_free_forensics(payload: i64, fd: i32 = 2):
     let header = payload - RT_ALLOC_HEADER_SIZE
     var i: i32 = 0
     while i < rt_slab_range_count:
         let start = rt_range_start(rt_slab_range_base, i)
         if header >= start and header < rt_range_end(rt_slab_range_base, rt_slab_range_cap, i):
-            dbg_puts("debug-alloc: invalid-free forensics: slab range ")
-            dbg_put_i64(i as i64)
-            dbg_puts(" start=")
-            dbg_put_i64(start)
-            dbg_puts(" header-offset=")
-            dbg_put_i64(header - start)
-            dbg_puts(" header-word=")
-            dbg_put_i64(unsafe *(header as *const i64))
-            dbg_puts("\n")
+            dbg_puts("debug-alloc: invalid-free forensics: slab range ", fd)
+            dbg_put_i64(i as i64, fd)
+            dbg_puts(" start=", fd)
+            dbg_put_i64(start, fd)
+            dbg_puts(" header-offset=", fd)
+            dbg_put_i64(header - start, fd)
+            dbg_puts(" header-word=", fd)
+            dbg_put_i64(unsafe *(header as *const i64), fd)
+            dbg_puts("\n", fd)
             return
         i = i + 1
     var j: i32 = 0
     while j < rt_large_range_count:
         let lstart = rt_range_start(rt_large_range_base, j)
         if payload >= lstart and payload < rt_range_end(rt_large_range_base, rt_large_range_cap, j):
-            dbg_puts("debug-alloc: invalid-free forensics: large range ")
-            dbg_put_i64(j as i64)
-            dbg_puts(" start=")
-            dbg_put_i64(lstart)
-            dbg_puts(" payload-offset=")
-            dbg_put_i64(payload - lstart)
-            dbg_puts("\n")
+            dbg_puts("debug-alloc: invalid-free forensics: large range ", fd)
+            dbg_put_i64(j as i64, fd)
+            dbg_puts(" start=", fd)
+            dbg_put_i64(lstart, fd)
+            dbg_puts(" payload-offset=", fd)
+            dbg_put_i64(payload - lstart, fd)
+            dbg_puts("\n", fd)
             return
         j = j + 1
-    dbg_puts("debug-alloc: invalid-free forensics: address is in no slab or large range\n")
+    dbg_puts("debug-alloc: invalid-free forensics: address is in no slab or large range\n", fd)
 
 fn free_small_block(block: i64, idx: i32):
     // The block is no longer an owned payload: its map bit clears, so a str
@@ -1506,8 +1512,8 @@ fn dbg_filter_mode() -> i32:
 fn dbg_puts(s: &str, fd: i32 = 2) -> Unit:
     rt_write(fd, str_data(s), str_length(s))
 
-fn dbg_put_bytes(s: *const u8, n: i64) -> Unit:
-    rt_write(2, s, n)
+fn dbg_put_bytes(s: *const u8, n: i64, fd: i32 = 2) -> Unit:
+    rt_write(fd, s, n)
 
 fn dbg_put_i64(v: i64, fd: i32 = 2) -> Unit:
     var buf: [24]u8 = [0 as u8; 24]
@@ -1943,7 +1949,7 @@ fn dbg_report_sites():
         let entry = unsafe *((best + 24) as *const i64)
         let n = dbg_site_len(entry + DBG_ALLOC_SITE_OFFSET, DBG_ALLOC_SITE_FRAMES)
         if n == 0: dbg_puts("  (this host records no call chain)\n")
-        else: rt_backtrace_print_frames((entry + DBG_ALLOC_SITE_OFFSET) as *const i64, n)
+        else: rt_backtrace_print_frames((entry + DBG_ALLOC_SITE_OFFSET) as *const i64, n, 2)
         unsafe *((best + 8) as *mut i64) = 0
     rt_munmap(table as *mut u8, table_bytes)
 
@@ -1996,6 +2002,27 @@ fn dbg_entry_addr(slot: i64) -> i64:
 // make it a live owning pointer again.
 let DBG_FREED: i64 = 1
 let DBG_REUSED_INTERIOR: i64 = 2
+let DBG_RELEASED: i64 = 3
+
+// An address returned to the OS or to libc is no longer the allocator's:
+// a JIT's read-only data, a loaded library or C's own heap can be placed
+// there, and a str literal or a view of C memory at a freed block's start
+// is then legal. Its entry leaves DBG_FREED for DBG_RELEASED, which a raw
+// free still rejects (any state but live is a double free) and which a
+// non-owned str reports only while nothing is mapped there.
+fn dbg_retire_released_payload(payload: i64):
+    if dbg_on() == 0 or dbg_base == 0: return
+    let e = dbg_ledger_entry(payload)
+    if e != 0 and (unsafe *((e + 16) as *const i64)) == DBG_FREED:
+        unsafe *((e + 16) as *mut i64) = DBG_RELEASED
+
+fn dbg_retire_releasing_slabs():
+    for slot in 0..dbg_cap:
+        let e = dbg_entry_addr(slot)
+        let a = unsafe *(e as *const i64)
+        if a >= RT_ALLOC_HEADER_SIZE and (unsafe *((e + 16) as *const i64)) == DBG_FREED:
+            if rt_slab_is_releasing(rt_owned_slab_start(a - RT_ALLOC_HEADER_SIZE)):
+                unsafe *((e + 16) as *mut i64) = DBG_RELEASED
 
 fn dbg_record_interior_reuse(addr: i64, size: i64):
     if size <= RT_ALLOC_HEADER_SIZE: return
@@ -2087,19 +2114,19 @@ fn dbg_ledger_entry(addr: i64) -> i64:
 
 // Both sites of a double free of `addr`: the stored chain of the first
 // free, then this one's. Silent where the backend captured nothing.
-fn dbg_put_free_sites(addr: i64):
+fn dbg_put_free_sites(addr: i64, fd: i32 = 2):
     let e = dbg_ledger_entry(addr)
     if e == 0: return
     let n = dbg_site_len(e + DBG_SITE_OFFSET, DBG_SITE_FRAMES)
     if n == 0: return
-    dbg_puts("debug-alloc: first free (innermost first; `atos -o <binary> <addr>` for a line):\n")
-    rt_backtrace_print_frames((e + DBG_SITE_OFFSET) as *const i64, n)
-    dbg_puts("debug-alloc: second free:\n")
+    dbg_puts("debug-alloc: first free (innermost first; `atos -o <binary> <addr>` for a line):\n", fd)
+    rt_backtrace_print_frames((e + DBG_SITE_OFFSET) as *const i64, n, fd)
+    dbg_puts("debug-alloc: second free:\n", fd)
     // Captured, not rt_backtrace_print: this runs under the allocator lock,
     // and that function frees a str.
     var frames: [32]i64 = [0 as i64; 32]
     let here = rt_backtrace_capture(&raw mut frames as *mut [32]i64 as *mut i64, 32)
-    rt_backtrace_print_frames(&raw const frames as *const [32]i64 as *const i64, here)
+    rt_backtrace_print_frames(&raw const frames as *const [32]i64 as *const i64, here, fd)
 
 // Mark a free. Returns 1 if this is a double free (already freed, not reused).
 fn dbg_mark_free(addr: i64, drop_origin_ptr: i64, drop_origin_len: i64) -> i32:
@@ -2133,6 +2160,17 @@ fn dbg_ledger_first_drop_len(addr: i64) -> i64: dbg_entry_word(addr, 40)
 // reused since. Read-only; the caller holds the allocator lock.
 fn dbg_ledger_freed(addr: i64) -> i32: (dbg_entry_word(addr, 16) == DBG_FREED) as i32
 
+// Whether a str that is not an owned payload names a block freed before:
+// one still in the allocator's hands, or one given back whose pages nothing
+// has taken since. libc keeps what it is given back mapped, so the system
+// heap answers for the first kind only. A block's header lies in the
+// mapping that held it.
+fn dbg_str_names_freed_block(addr: i64) -> bool:
+    let state = dbg_entry_word(addr, 16)
+    if state == DBG_FREED: return true
+    if state != DBG_RELEASED or alloc_system_on() != 0: return false
+    not rt_address_is_mapped(addr - RT_ALLOC_HEADER_SIZE)
+
 fn dbg_mark_root(addr: i64, reason_ptr: i64, reason_len: i64):
     let e = dbg_ledger_entry(addr)
     if e == 0: return
@@ -2150,45 +2188,46 @@ fn dbg_put_root_reason(e: i64):
         dbg_puts(" root=")
         dbg_put_bytes(ptr as *const u8, len)
 
-fn dbg_put_origin(origin: i64):
+fn dbg_put_origin(origin: i64, fd: i32 = 2):
     if origin == DBG_ORIGIN_WITH_ALLOC:
-        dbg_puts("with_alloc")
+        dbg_puts("with_alloc", fd)
     else if origin == DBG_ORIGIN_LIST:
-        dbg_puts("List")
+        dbg_puts("List", fd)
     else if origin == DBG_ORIGIN_CHANNEL:
-        dbg_puts("channel")
+        dbg_puts("channel", fd)
     else if origin == DBG_ORIGIN_MAP:
-        dbg_puts("HashMap")
+        dbg_puts("HashMap", fd)
     else if origin == DBG_ORIGIN_SLOTMAP:
-        dbg_puts("SlotMap")
+        dbg_puts("SlotMap", fd)
     else if origin == DBG_ORIGIN_STR:
-        dbg_puts("str")
+        dbg_puts("str", fd)
     else if origin == DBG_ORIGIN_FMT:
-        dbg_puts("fmt")
+        dbg_puts("fmt", fd)
     else if origin == DBG_ORIGIN_FIBER:
-        dbg_puts("fiber")
+        dbg_puts("fiber", fd)
     else:
-        dbg_puts("unknown")
+        dbg_puts("unknown", fd)
 
-fn dbg_put_drop_origin(ptr: i64, len: i64):
+fn dbg_put_drop_origin(ptr: i64, len: i64, fd: i32 = 2):
     if ptr != 0 and len > 0:
-        dbg_put_bytes(ptr as *const u8, len)
+        dbg_put_bytes(ptr as *const u8, len, fd)
     else:
-        dbg_puts("<untagged>")
+        dbg_puts("<untagged>", fd)
 
 fn dbg_report_double_free(addr: i64, size: i64, origin: i64, first_drop_ptr: i64, first_drop_len: i64, second_drop_ptr: i64, second_drop_len: i64):
-    dbg_puts("debug-alloc: DOUBLE FREE addr=")
-    dbg_put_i64(addr)
-    dbg_puts(" size=")
-    dbg_put_i64(size)
-    dbg_puts(" origin=")
-    dbg_put_origin(origin)
-    dbg_puts(" first_drop=")
-    dbg_put_drop_origin(first_drop_ptr, first_drop_len)
-    dbg_puts(" second_drop=")
-    dbg_put_drop_origin(second_drop_ptr, second_drop_len)
-    dbg_puts("\n")
-    dbg_put_free_sites(addr)
+    let fd = rt_alloc_failure_fd()
+    dbg_puts("debug-alloc: DOUBLE FREE addr=", fd)
+    dbg_put_i64(addr, fd)
+    dbg_puts(" size=", fd)
+    dbg_put_i64(size, fd)
+    dbg_puts(" origin=", fd)
+    dbg_put_origin(origin, fd)
+    dbg_puts(" first_drop=", fd)
+    dbg_put_drop_origin(first_drop_ptr, first_drop_len, fd)
+    dbg_puts(" second_drop=", fd)
+    dbg_put_drop_origin(second_drop_ptr, second_drop_len, fd)
+    dbg_puts("\n", fd)
+    dbg_put_free_sites(addr, fd)
     rt_exit(134)
 
 // Poison a freed small-block payload so use-after-free reads corrupt loudly.
@@ -2248,7 +2287,7 @@ pub fn with_debug_alloc_report_leaks() -> Unit:
                 let site_len = dbg_site_len(e + DBG_ALLOC_SITE_OFFSET, DBG_ALLOC_SITE_FRAMES)
                 if leaks < DBG_LEAK_SITES_SHOWN and site_len > 0:
                     dbg_puts("debug-alloc:   allocated at (innermost first):\n")
-                    rt_backtrace_print_frames((e + DBG_ALLOC_SITE_OFFSET) as *const i64, site_len)
+                    rt_backtrace_print_frames((e + DBG_ALLOC_SITE_OFFSET) as *const i64, site_len, 2)
                 leaks = leaks + 1
         slot = slot + 1
     dbg_report_peak()
@@ -2454,14 +2493,15 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
             if dbg_size <= RT_LARGE_THRESHOLD:
                 dbg_scribble(ptr as i64, dbg_size)
     if rt_payload_start_can_be_owned(ptr as *const u8) == 0:
-        dbg_puts("invalid free addr=")
-        dbg_put_i64(ptr as i64)
+        let fd = rt_alloc_failure_fd()
+        dbg_puts("invalid free addr=", fd)
+        dbg_put_i64(ptr as i64, fd)
         if drop_origin_ptr != 0 and drop_origin_len > 0:
-            dbg_puts(" origin=")
-            dbg_put_bytes(drop_origin_ptr as *const u8, drop_origin_len)
-        dbg_puts("\n")
-        dbg_invalid_free_forensics(ptr as i64)
-        with_panic_core("invalid free: pointer is not an allocated payload start", "", 0)
+            dbg_puts(" origin=", fd)
+            dbg_put_bytes(drop_origin_ptr as *const u8, drop_origin_len, fd)
+        dbg_puts("\n", fd)
+        dbg_invalid_free_forensics(ptr as i64, fd)
+        with_panic_core_fd(fd, "invalid free: pointer is not an allocated payload start", "", 0)
     let block = alloc_header_ptr(ptr as *const u8) as i64
     let word = unsafe *(block as *const i64)
     let size = word & (-16)
@@ -2469,6 +2509,7 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
         rt_session_adjust(-size, word & 15, 0)
         unsafe *(block as *mut i64) = size
     if alloc_system_on() != 0:
+        dbg_retire_released_payload(block + RT_ALLOC_HEADER_SIZE)
         rt_owned_put(rt_owned_base, rt_owned_cap, block, 0)
         rt_owned_live -= 1
         rt_alloc_release_mmap_bytes(size + RT_ALLOC_HEADER_SIZE)
@@ -2477,6 +2518,7 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
     if size > RT_LARGE_THRESHOLD:
         let map_size = large_map_size(size + RT_ALLOC_HEADER_SIZE)
         if large_cache_keep(block, map_size): return
+        dbg_retire_released_payload(block + RT_ALLOC_HEADER_SIZE)
         rt_forget_large_range(block)
         rt_munmap(block as *mut u8, map_size)
         rt_alloc_release_mmap_bytes(map_size)
@@ -2872,23 +2914,27 @@ pub fn with_eprint(s: &str):
 // 134, the panic status every `expect-exit: 134` fixture holds; this one
 // exited 1, so a List index out of range read as an ordinary failure.
 fn with_panic_core(msg: str, file: str, line: i32):
-    write_all(2, "panic: " as *const u8, 7)
+    with_panic_core_fd(rt_alloc_failure_fd(), msg, file, line)
+
+fn with_panic_core_fd(fd: i32, msg: str, file: str, line: i32):
+    write_all(fd, "panic: " as *const u8, 7)
     let mp = str_data(msg)
     let ml = str_length(msg)
     if mp as i64 != 0 and ml > 0:
-        write_all(2, mp, ml)
+        write_all(fd, mp, ml)
     let fp = str_data(file)
     let fl = str_length(file)
     if fp as i64 != 0 and fl > 0:
-        write_all(2, " at " as *const u8, 4)
-        write_all(2, fp, fl)
+        write_all(fd, " at " as *const u8, 4)
+        write_all(fd, fp, fl)
         if line > 0:
-            write_all(2, ":" as *const u8, 1)
+            write_all(fd, ":" as *const u8, 1)
             var buf: [16]u8 = [0 as u8; 16]
             let len = i64_to_buf(line as i64, &buf as *mut u8)
-            write_all(2, &buf as *const u8, len)
-    write_all(2, "\n" as *const u8, 1)
-    rt_backtrace_print()
+            write_all(fd, &buf as *const u8, len)
+    write_all(fd, "\n" as *const u8, 1)
+    if fd == 2: rt_backtrace_print()
+    else: rt_backtrace_print_fd(fd)
     rt_exit(134)
 
 // ── Integer formatting ─────────────────────────────────────────────
@@ -4798,17 +4844,18 @@ pub fn with_vec_free_buffer_drop_origin_at(p0: *mut u8, cap0: i64, es: i64, star
         // response-JSON bytes here and trapped on the bare multiply, which
         // disguised heap corruption as arithmetic). Name the corruption.
         if cap > 9223372036854775807 / es:
-            dbg_puts("corrupt vec header at free: buffer=")
-            dbg_put_i64(p as i64)
-            dbg_puts(" cap=")
-            dbg_put_i64(cap)
-            dbg_puts(" elem_size=")
-            dbg_put_i64(es)
+            let fd = rt_alloc_failure_fd()
+            dbg_puts("corrupt vec header at free: buffer=", fd)
+            dbg_put_i64(p as i64, fd)
+            dbg_puts(" cap=", fd)
+            dbg_put_i64(cap, fd)
+            dbg_puts(" elem_size=", fd)
+            dbg_put_i64(es, fd)
             if drop_origin as i64 != 0 and drop_origin_len > 0:
-                dbg_puts(" origin=")
-                dbg_put_bytes(drop_origin, drop_origin_len)
-            dbg_puts("\n")
-            with_panic_core("corrupt vec header: freed memory reused or overwritten", "", 0)
+                dbg_puts(" origin=", fd)
+                dbg_put_bytes(drop_origin, drop_origin_len, fd)
+            dbg_puts("\n", fd)
+            with_panic_core_fd(fd, "corrupt vec header: freed memory reused or overwritten", "", 0)
         rt_free_sized_with_drop_origin(p, cap * es, drop_origin, drop_origin_len)
 
 // D111: a str is a value — an immutable, shared, counted buffer. A str place
@@ -4869,7 +4916,7 @@ pub fn with_str_free_drop_origin(s: *mut u8, drop_origin: *const u8, drop_origin
         // free its result twice. The ledger still knows the block: a str
         // naming a freed, not-reused allocation start is a double free.
         rt_allocator_lock()
-        if dbg_ledger_freed(p as i64) != 0:
+        if dbg_str_names_freed_block(p as i64):
             dbg_report_double_free(p as i64, dbg_ledger_size(p as i64), dbg_ledger_origin(p as i64), dbg_ledger_first_drop_ptr(p as i64), dbg_ledger_first_drop_len(p as i64), drop_origin as i64, drop_origin_len)
         rt_allocator_unlock()
     unsafe *(s as *mut i64) = 0
@@ -6272,6 +6319,15 @@ pub fn with_libc_realpath(path: *const c_char, resolved_path: *mut c_char) -> *m
 pub fn with_fs_chmod(path: &str, mode: i32) -> i32:
     let cpath = str_to_cstr(path)
     let rc = rt_chmod(cpath, mode)
+    cstr_free(cpath)
+    rc
+
+// Sets a file's access and modification times to `seconds` since the
+// epoch; 0, or a negative error code. An archive extractor restores the
+// times its members record, which `make` compares.
+pub fn with_fs_set_modified(path: &str, seconds: i64) -> i32:
+    let cpath = str_to_cstr(path)
+    let rc = rt_set_mtime(cpath, seconds)
     cstr_free(cpath)
     rc
 

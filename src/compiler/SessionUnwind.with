@@ -1219,6 +1219,10 @@ fn session_check_task_limit():
         session_budget_denied(SESSION_TASK_LIMIT, current, 1, limit)
         session_orc_panic_ref_cb("session task limit", "", 0)
 
+fn session_cleanup_runs() -> bool:
+    let active = g_active_session_ctx
+    active != 0 and unsafe { session_unwinding(*(active as *const SessionExecContext)) }
+
 fn session_adjust_allocation(delta: i64, original: i64, origin: i64) -> i64:
     if origin == -1: return g_session_saved_stderr.swap(0)
     if original == 0 and (g_session_current_meter == 0 or rt_thread_id() != g_session_meter_thread): return 0
@@ -1231,7 +1235,7 @@ fn session_adjust_allocation(delta: i64, original: i64, origin: i64) -> i64:
             session_budget_denied(account, g_session_compiler_size[owner], delta, g_session_compiler_limit[owner])
         g_session_compiler_size[owner] += delta
         return tag
-    if delta > 0 and g_session_denied == 0 and g_session_meter_execution:
+    if delta > 0 and g_session_denied == 0 and g_session_meter_execution and not session_cleanup_runs():
         if account == SESSION_ALLOC_HEAP and delta > g_session_heap_limit[owner] - g_session_heap_size[owner]:
             session_budget_denied(account, g_session_heap_size[owner], delta, g_session_heap_limit[owner])
             return -1

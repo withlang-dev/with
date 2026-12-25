@@ -1,0 +1,9 @@
+//! expect-error: `slot` has no value here (§29.8a)
+// #4040, D293: a field of a variable that has no value cannot be assigned;
+// the whole value is assigned first.
+type Slot { at: *mut i64, n: i64 }
+
+fn main:
+    var slot: Slot
+    slot.n = 5
+    print(slot.n)

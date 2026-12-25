@@ -1,0 +1,19 @@
+//! expect-stdout: 101
+//! expect-stdout: 8
+//! expect-stdout: 102
+//! expect-stdout: 8
+
+use displaced_global_other
+
+var hits = 7
+
+fn show(): hits
+
+fn raise():
+    hits += 1
+
+print(other_hit())
+raise()
+print(show())
+print(other_hit())
+print(hits)

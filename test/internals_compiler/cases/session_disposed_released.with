@@ -1,0 +1,18 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use std.process.env
+
+pub fn run_session_disposed_released():
+    let held_before = g_session_states.len()
+    var last = ""
+    for round in 0..4:
+        var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+        assert(issue.len() == 0, issue)
+        let (ran, result) = session_engine_submit(eng, f"let kept = [{round}, {round + 1}, {round + 2}]\nkept.len() + {round}\n", true)
+        eng = ran
+        assert(result.ok and result.exec_result == f"{3 + round}", result.error_message)
+        last = result.exec_result ++ ""
+        assert(session_engine_dispose(eng).len() == 0)
+    assert(last == "6", last)
+    assert(g_session_states.len() <= held_before + 1, f"{g_session_states.len() - held_before} disposed sessions are still held")
+    print("four sessions opened and disposed one after another left none held")

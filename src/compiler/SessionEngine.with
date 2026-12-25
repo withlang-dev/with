@@ -255,6 +255,7 @@ type SessionSubmitResult {
 type SessionHeld {
     session: Session,
     out: bool,
+    ended: bool,
 }
 
 impl SessionHeld:
@@ -265,6 +266,17 @@ impl SessionHeld:
     mut fn put(returned: Session):
         session = returned
         out = false
+        ended = false
+
+fn session_hold(session: Session) -> i64:
+    var vacant = -1
+    for (slot, held) in g_session_states.enumerate():
+        if held.ended and vacant < 0: vacant = slot
+    if vacant >= 0:
+        g_session_states[vacant].put(session)
+        return vacant
+    g_session_states.push(SessionHeld { session, out: false, ended: false })
+    g_session_states.len() - 1
 
 var g_session_states = List[SessionHeld].with_capacity(0)
 var g_session_ended_output = ""
@@ -337,6 +349,18 @@ fn session_project_root(start: &str, embedded: bool = false) -> str:
         return directory
     project_config_find_root(directory)
 
+fn session_id_in(numbered: &str) -> i64: numbered.parse() ?? 0
+
+fn session_clear_dead_work_dirs(parent: &str, prefix: &str):
+    for name in with_fs_list_dir(parent).split("\n"):
+        if not name.starts_with(prefix): continue
+        let numbered = name.slice(prefix.len(), name.len())
+        let level = numbered.index_of("_O")
+        if level <= 0: continue
+        let owner = (session_id_in(numbered.slice(0, level)) / 1000) as i32
+        if owner <= 0 or owner == runtime_getpid() or with_process_alive(owner) != 0: continue
+        runtime_remove_tree(parent ++ "/" ++ name)
+
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, embedded: bool = false) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1
     if embedded and (not runtime_path_is_absolute(project_root) or runtime_is_dir(project_root) == 0):
@@ -350,6 +374,8 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         root ++ f"/.with/sess_{sid}_O{opt}"
     else:
         runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
+    if root.len() > 0: session_clear_dead_work_dirs(root ++ "/.with", "sess_") else: session_clear_dead_work_dirs(runtime_temp_dir(), "with_sess_")
+    if runtime_is_dir(wdir) != 0 and runtime_remove_tree(wdir) != 0: return (session_engine_closed(opt), "cannot clear the work directory a dead session left at " ++ wdir)
     if runtime_mkdir_p(wdir) != 0: return (session_engine_closed(opt), "cannot create session work directory " ++ wdir)
     let (meter, problem) = session_meter_start(sid)
     if problem.len() > 0:
@@ -363,9 +389,8 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         return (session_engine_closed(opt), unopened ++ ended)
     session.capture = wdir ++ "/cell"
     let orc = session.code.jit()
-    g_session_states.push(SessionHeld { session, out: false })
     let eng = SessionEngine {
-        session_slot: g_session_states.len() - 1,
+        session_slot: session_hold(session),
         session_id: sid, meter,
         self_exe: with_str_clone_ref(self_exe),
         project_root: root,
@@ -522,7 +547,7 @@ fn session_engine_dispose(mut eng: SessionEngine) -> str:
         g_session_ended_errors ++= session.ended_errors
         session.ended_output = ""
         session.ended_errors = ""
-        g_session_states[eng.session_slot].put(session)
+        if ended.len() > 0: g_session_states[eng.session_slot].put(session) else: g_session_states[eng.session_slot].ended = true
     if ended.len() > 0: ended = "cannot reset: " ++ ended ++ ", kernel process exit required"
     let derr = ended
     let _rm = runtime_remove_tree(eng.work_dir)

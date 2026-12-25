@@ -1,0 +1,11 @@
+//! expect-error: `held` has no value when this function uses it (§29.8a)
+// #4040, D293: a script binding declared without a value is assigned by a
+// statement before any statement that reaches a function using it.
+type Point { x: i64 }
+
+var held: Box[Point]
+
+fn shown() -> i64: held.x
+
+print(shown())
+held = Box.new(Point { x: 3 })

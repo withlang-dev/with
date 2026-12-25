@@ -1,0 +1,25 @@
+//! expect-stdout: a session opened after a process died cleared that process's work directory and no other
+//! expect-stdout: four sessions opened and disposed one after another left none held
+//! expect-stdout: a destructor that allocates past the heap limit while a panic unwinds runs to its end, and the limit still holds afterwards
+//! expect-stdout: a module's global is destroyed when its session closes: 7
+//! expect-stdout: a module's global is destroyed when its session closes: 7
+//! expect-stdout: a module's globals are its own beside session bindings of their names, and its initializers run once
+//! expect-stdout: a reset refused while a task would not stop left its code loaded, and a later reset succeeded
+//! expect-stdout: a cell's guard is destroyed once: 9
+//! expect-stdout: a cell's guard is destroyed once: 4
+//! expect-stdout: a binding declared without a value in a cell is unset until a cell assigns it
+
+use cases.session_dead_work_dirs.run_session_dead_work_dirs
+use cases.session_disposed_released.run_session_disposed_released
+use cases.session_module_globals.run_session_module_globals
+use cases.session_reset_live_task.run_session_reset_live_task
+use cases.session_unwind_near_limit.run_session_unwind_near_limit
+use cases.session_var_without_value.run_session_var_without_value
+
+fn main:
+    run_session_dead_work_dirs()
+    run_session_disposed_released()
+    run_session_unwind_near_limit()
+    run_session_module_globals()
+    run_session_reset_live_task()
+    run_session_var_without_value()

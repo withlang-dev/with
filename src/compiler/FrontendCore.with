@@ -429,10 +429,11 @@ impl Zcu:
             let owner = if unit != 0: path ++ f"/c_import{unit}" else: path
             let name = tree.get_data0(decl as NodeId)
             let holder = held.get(name) ?? ""
+            let cell_loaded_module = di >= first and unit == 0 and path != root_path and kind == NodeKind.NK_LET_DECL
             if holder.len() == 0:
                 held.insert(name, frontend_owned_text(owner))
-                continue
-            if di < first or holder == owner or kind == NodeKind.NK_EXTERN_VAR or (unit == 0 and path == root_path): continue
+                if not cell_loaded_module: continue
+            else if di < first or holder == owner or kind == NodeKind.NK_EXTERN_VAR or (unit == 0 and path == root_path): continue
             frontend_displace_fn_decl(tree, pool, decl, owner)
 
     mut fn session_load_imports(checked: Sema, root_path: &str, text: &str, file: FileId, opened_decls: i32, first: i32, frame_node: i32) -> Sema:
@@ -1519,6 +1520,8 @@ impl Zcu:
 
     mut fn displace_colliding_globals(pool: &AstPool):
         let taken: HashMap[i32, str, Minted] = [:]
+        for bound in &pool.state.script_binding_syms:
+            if not taken.contains(bound): taken.insert(bound, frontend_owned_text(current_source_path))
         for pass in 0..3:
             for di in 0..pool.decl_count():
                 let decl = pool.get_decl(di) as i32
