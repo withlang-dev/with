@@ -247,3 +247,25 @@ impl JupGateProcess:
             if valid and msg.header.msg_type == "stream":
                 return (true, jup_obj_get_str(msg.content, "text").1, jup_obj_get_str(msg.parent_header, "msg_id").1)
         (false, "", "")
+
+    mut fn control_answers_within(op: &str, wait_ms: i32) -> bool:
+        seq += 1
+        let hdr = jup_next_header("manager", seq, op ++ "_request")
+        if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", "{}", [], key)).len() != 0: return false
+        let (ok, frames, _) = control.recv_multipart(wait_ms)
+        if not ok:
+            let (late, _, _) = control.recv_multipart(30000)
+            return false
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        valid and reply.header.msg_type == op ++ "_reply" and jup_obj_get_str(reply.parent_header, "msg_id").1 == f"manager-msg-{seq}"
+
+    mut fn streams_under(cell: &str, ending: &str, wait_ms: i64) -> str:
+        let until = with_clock_nanos() + wait_ms * 1000000
+        var text = ""
+        while with_clock_nanos() < until and not text.ends_with(ending):
+            let (ok, frames, _) = events.recv_multipart(500)
+            if not ok: continue
+            let (valid, msg, _) = jupyter_decode_wire(frames, key)
+            if valid and msg.header.msg_type == "stream" and jup_obj_get_str(msg.parent_header, "msg_id").1 == cell:
+                text ++= jup_obj_get_str(msg.content, "text").1
+        text

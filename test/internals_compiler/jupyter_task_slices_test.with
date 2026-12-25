@@ -1,0 +1,32 @@
+//! expect-stdout: a character a task wrote across two slices was published whole
+//! expect-stdout: Control answered while a task ran without yielding
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-task-slices-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+
+    let (prepared, complaint) = kernel.execute("use std.time\nuse std.io\nasync fn nap() -> i32: 1\nfn spin(ns: i64):\n    let until = time.now_ns() + ns\n    while time.now_ns() < until: continue\nasync fn halves():\n    io.write_bytes([240, 159])\n    io.flush()\n    time.sleep(200.millis()).await\n    io.write_bytes([140, 138, 10])\n    io.flush()\nasync fn stubborn() -> i64:\n    spin(4000000000)\n    1\nasync fn slow_to_leave() -> i64:\n    defer: spin(4000000000)\n    while true: nap().await\n    1\nhalves()", "ok")
+    assert(prepared, complaint)
+    let split = kernel.streams_under(f"frontend-msg-{kernel.seq}", "\n", 10000)
+    assert(split == "🌊\n", f"the two halves were published as [{split}]")
+    print("a character a task wrote across two slices was published whole")
+
+    let (started, refused) = kernel.execute("let busy = stubborn()", "ok")
+    assert(started, refused)
+    assert(kernel.control_answers_within("kernel_info", 1500), "Control did not answer within 1.5 s while a task ran without yielding")
+    print("Control answered while a task ran without yielding")
+
+    with_usleep(4500000)
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)

@@ -20,6 +20,8 @@ fn jup_compiler_version() -> str: with_str_clone_ref(g_jup_compiler_version)
 type JupTaskParent {
     submission: i64,
     parent: str,
+    out_tail: List[u8],
+    err_tail: List[u8],
 }
 
 let JUP_TASK_SLICE_NS: i64 = 20000000
@@ -186,7 +188,7 @@ impl JupOutputBatch:
     mut fn stdout(text: &str):
         add("stdout", text)
 
-    mut fn capture(mut k: JupyterKernel, res: &SessionSubmitResult):
+    mut fn capture(mut k: JupyterKernel, res: &SessionSubmitResult, ends: bool = true):
         var out: isize = 0
         var err: isize = 0
         let out_size = if res.presentation.piped: res.presentation.streams.out.len() else: res.output.len()
@@ -203,8 +205,9 @@ impl JupOutputBatch:
             stdout(jup_decode_capture(k.stdout_dec, res.presentation.streams.out, res.output, out, out_size))
         if err < err_size:
             add("stderr", jup_decode_capture(k.stderr_dec, res.presentation.streams.err, res.stderr_output, err, err_size))
-        stdout(k.stdout_dec.finish_eof().join(""))
-        add("stderr", k.stderr_dec.finish_eof().join(""))
+        if ends:
+            stdout(k.stdout_dec.finish_eof().join(""))
+            add("stderr", k.stderr_dec.finish_eof().join(""))
         if truncated: return
         if res.presentation.truncated:
             overflow("display_data", "")
@@ -575,7 +578,17 @@ fn jup_note_task_parent(mut k: JupyterKernel, submission: i64, parent: &str):
     while at > 0:
         at -= 1
         if k.task_parents[at].submission == submission or not session_tasks_live_from(k.task_parents[at].submission): k.task_parents.remove(at)
-    k.task_parents.push(JupTaskParent { submission, parent: parent ++ "" })
+    k.task_parents.push(JupTaskParent { submission, parent: parent ++ "", out_tail: [], err_tail: [] })
+
+fn jup_bytes(of: &List[u8]) -> List[u8]:
+    let copied = []
+    for byte in of: copied.push(byte)
+    copied
+
+fn jup_task_parent_at(k: &JupyterKernel, submission: i64) -> isize:
+    for (at, known) in k.task_parents.enumerate():
+        if known.submission == submission: return at
+    -1
 
 fn jup_task_parent(k: &JupyterKernel, submission: i64) -> str:
     for known in &k.task_parents:
@@ -626,7 +639,17 @@ fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
     if not drove: return false
     let parent = jup_task_parent(k, res.submission_id)
     var batch = jup_output_batch(k.jlim)
-    batch.capture(k, res)
+    let known = jup_task_parent_at(k, res.submission_id)
+    let cell_out = jup_bytes(k.stdout_dec.pending)
+    let cell_err = jup_bytes(k.stderr_dec.pending)
+    k.stdout_dec.pending = if known >= 0: jup_bytes(k.task_parents[known].out_tail) else: []
+    k.stderr_dec.pending = if known >= 0: jup_bytes(k.task_parents[known].err_tail) else: []
+    batch.capture(k, res, known < 0 or not session_tasks_live_from(res.submission_id))
+    if known >= 0:
+        k.task_parents[known].out_tail = jup_bytes(k.stdout_dec.pending)
+        k.task_parents[known].err_tail = jup_bytes(k.stderr_dec.pending)
+    k.stdout_dec.pending = cell_out
+    k.stderr_dec.pending = cell_err
     jup_publish_batch(k, parent, batch, res.exec_count)
     if not res.ok:
         jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".error", "error", parent, "{" ++ jup_error_fields(res) ++ "}")
