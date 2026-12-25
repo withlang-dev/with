@@ -1007,6 +1007,11 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   cell found the cell's binding undefined before). `Session.run_cell`
   (`SessionCompiler.with`) returned through `session_run_stopped` before
   its bookkeeping; the failure is now reported after it.
+- [ ] C5. The evaluator refuses a program that holds an `Atomic` global
+  declared without a value ("implicit default return for Atomic[i32] is
+  not comptime-evaluable yet"). Found by the group's second battery
+  (`evaluator-agreement`, `behav_green_identity_keys_on_inputs`), which
+  imports `compiler/Runtime`, where C3's switch is such a global.
 
 **D. Tasks (§6A.5)**
 
