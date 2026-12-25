@@ -1,0 +1,4 @@
+scenario: a variable an earlier scenario set is gone when it ends
+requires: env UAT_TESTS_VERB
+
+run: with --version

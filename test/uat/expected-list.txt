@@ -10,3 +10,4 @@ uat: skip_env .................................... skip (requires env UAT_TESTS_
 uat: skip_platform ............................... skip (platforms: unknown platform value 'plan9' (expected windows|linux|darwin, aarch64|x86_64, or an os-arch pair))  platforms: plan9
 uat: stdin ....................................... applies here
 uat: verbs ....................................... applies here
+uat: verbs_env_ended ............................. skip (requires env UAT_TESTS_VERB: unset)  requires: env UAT_TESTS_VERB

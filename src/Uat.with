@@ -712,6 +712,15 @@ fn uat_cross_check_project(sc: &UatScenario, root: &str, self_path: &str, temp_d
     UatOutcome { verdict: "pass", detail: "", stderr_path: "", steps, human }
 
 fn uat_run_scenario(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpts):
+    let earlier = []
+    for step in &sc.steps:
+        if step.verb == UAT_ENV: earlier.push((step.a ++ "", env(step.a)))
+    let outcome = uat_run_scenario_in_its_environment(sc, root, self_path, opts)
+    for (name, value) in &earlier:
+        if set_env(name, value) != 0: return UatOutcome { verdict: "FAIL", detail: "could not restore " ++ name ++ " after the scenario", stderr_path: "", steps: outcome.steps, human: outcome.human }
+    outcome
+
+fn uat_run_scenario_in_its_environment(sc: &UatScenario, root: &str, self_path: &str, opts: &UatRunOpts):
     let created: List[str] = []
     for si in 0..sc.steps.len():
         let verb = sc.steps[si].verb
