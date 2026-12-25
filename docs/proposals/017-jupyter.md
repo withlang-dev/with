@@ -980,7 +980,10 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   an exclusive reference to a whole cleared variable re-initializes it,
   and refused the comptime evaluator's own `var taken: Sema`. Fixed in
   `6139a759c` (`promote_reset_children_for_place` and
-  `validate_use_after_kill_body`, `MirCore.with`). Tests: the
+  `validate_use_after_kill_body`, `MirCore.with`), narrowed by
+  `426cf5aa4` after the third battery showed it also fired for a
+  value a call had taken (`da_920_demand_site_finalization` in
+  `validate-all-tests`). Tests: the
   `self-audit` lane, and `with check --validate-all` on
   `behav_var_without_value_filled_through_pointer`.
 
