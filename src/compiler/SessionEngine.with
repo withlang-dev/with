@@ -54,7 +54,6 @@ let SESS_ERR_LINK: str = "LinkError"
 let SESS_ERR_OWNERSHIP: str = "OwnershipError"
 let SESS_ERR_PANIC: str = "RuntimePanic"
 let SESS_ERR_INTERRUPTED: str = "Interrupted"
-let SESS_ERR_STALE_VERSION: str = "StaleVersion"
 let SESS_ERR_RESOURCE_LIMIT: str = "ResourceLimit"
 let SESS_ERR_POISONED: str = "PoisonedSession"
 

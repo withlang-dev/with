@@ -431,7 +431,6 @@ committed state and never run user code.
 | `OwnershipError` | An invalidated binding or a blocked transition |
 | `RuntimePanic`, `Interrupted` | The two unwind outcomes |
 | `UninterruptibleNativeCall` | A native call outlasted the interrupt grace period |
-| `StaleVersion` | A call into a definition made obsolete by a type replacement |
 | `UnsupportedFeature`, `ResourceLimit` | An unavailable operation; a resource bound |
 | `ProtocolError`, `SecurityError` | Malformed input; failed authentication (no reply is sent) |
 | `PoisonedSession` | The process must be replaced |
@@ -457,8 +456,8 @@ syntax error reports phase `parse`; a blocked move or rebinding, a use of a
 binding an earlier cell moved or left unset, and a use of an ended view
 report `OwnershipError` in phase `ownership`, with the attempted change as
 the position and the earlier declaration as the related submission and
-line. `StaleVersion` is never emitted: a caller left on an earlier
-signature keeps working and is listed, not refused. A value that cannot be
+line. A caller left on an earlier signature keeps working and is listed
+in `with_stale_callers`; it is not an error, so there is no kind for it. A value that cannot be
 presented reports `DisplayError`, which the table above does not list.
 
 ### 3.7 Kernel host
