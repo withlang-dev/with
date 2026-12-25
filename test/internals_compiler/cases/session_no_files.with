@@ -36,5 +36,16 @@ pub fn run_session_no_files():
         assert(result.ok or result.error_kind == SESS_ERR_PANIC, cell ++ " -> " ++ result.error_message)
         let after = held(eng.work_dir)
         assert(after == before, f"after {cell} the session directory held:\n{after}\nit began with:\n{before}")
+    let own = eng.work_dir ++ ""
     assert(session_engine_dispose(eng).len() == 0)
+    let parts = own.split("with_sess_")
+    let serial: i64 = parts[1].split("_")[0].parse().unwrap()
+    let following = parts[0] ++ f"with_sess_{serial + 1}_O1"
+    assert(runtime_mkdir_p(following) == 0)
+    assert(write_file(following ++ "/cell1.stdout", "left by a dead process").is_ok())
+    var (successor, trouble) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(trouble.len() == 0, trouble)
+    assert(successor.work_dir == following, f"{successor.work_dir} is not {following}")
+    assert(held(successor.work_dir) == "", "a new session began with a dead one's files:\n" ++ held(successor.work_dir))
+    assert(session_engine_dispose(successor).len() == 0)
     print("nine cells ran and the session directory held the same files after each")
