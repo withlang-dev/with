@@ -349,6 +349,17 @@ fn session_project_root(start: &str, embedded: bool = false) -> str:
         return directory
     project_config_find_root(directory)
 
+fn session_clear_dead_work_dirs(parent: &str, prefix: &str):
+    for name in with_fs_list_dir(parent).split("\n"):
+        if not name.starts_with(prefix): continue
+        let numbered = name.slice(prefix.len(), name.len())
+        let level = numbered.index_of("_O")
+        if level <= 0: continue
+        let session: i64 = numbered.slice(0, level).parse() ?? 0
+        let owner = (session / 1000) as i32
+        if owner <= 0 or owner == runtime_getpid() or with_process_alive(owner) != 0: continue
+        runtime_remove_tree(parent ++ "/" ++ name)
+
 fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, embedded: bool = false) -> (SessionEngine, str):
     let opt = if opt_level >= 2: 2 else: 1
     if embedded and (not runtime_path_is_absolute(project_root) or runtime_is_dir(project_root) == 0):
@@ -362,6 +373,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         root ++ f"/.with/sess_{sid}_O{opt}"
     else:
         runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
+    if root.len() > 0: session_clear_dead_work_dirs(root ++ "/.with", "sess_") else: session_clear_dead_work_dirs(runtime_temp_dir(), "with_sess_")
     if runtime_is_dir(wdir) != 0 and runtime_remove_tree(wdir) != 0: return (session_engine_closed(opt), "cannot clear the work directory a dead session left at " ++ wdir)
     if runtime_mkdir_p(wdir) != 0: return (session_engine_closed(opt), "cannot create session work directory " ++ wdir)
     let (meter, problem) = session_meter_start(sid)
