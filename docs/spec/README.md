@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.111
+# The With Programming Language — Specification v7.112
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,13 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.112** — [D293](../meetings/2026-12-25-D293-a-declaration-without-a-value.md),
+delegated under D237, 2026-12-25 (#4040). [§29.8a](029_lexical-and-binding-rules.md#298a-a-declaration-without-a-value):
+a variable declared without a value holds zero when zero is a value of its
+type; otherwise it has no value until it is assigned, a read before that is
+an error, and its first assignment destroys nothing. A global of such a type
+is declared with a value. Implemented.
 
 **Changelog v7.111** — [D288](../meetings/2026-12-22-D288-comments.md),
 blessed by Eric 2026-12-22. [§29.16](029_lexical-and-binding-rules.md#2916-comments)

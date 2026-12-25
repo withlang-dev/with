@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D293 — A variable declared without a value holds zero when zero is a value of its type, and otherwise has no value until it is assigned; its first assignment destroys nothing; a global of such a type is declared with a value (delegated under D237, v7.112, §29.8a, #4040)](2026-12-25-D293-a-declaration-without-a-value.md)
 - [D292 — A session binding has one record, identified by its storage, and a cell commits only the effects of the statements that ran; a cell's code is one transaction; dependencies come from resolved calls (delegated under D237; applies Laws 3, 4, 7 and 10 to the session engine)](2026-12-24-D292-session-state-has-one-owner.md)
 - [D291 — A task started in a cell keeps running between cells; the session is its scope, and a resumed task calls a redefined function's new version (ruled)](2026-12-23-D291-session-tasks-run-between-cells.md)
 - [D290 — The debugger and time travel are not part of the Jupyter engine; their gate leaves the battery and the code goes with the old engine (ruled)](2026-12-22-D290-jupyter-debugger-out-of-the-engine.md)

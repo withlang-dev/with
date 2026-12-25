@@ -243,6 +243,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         type_decl_nodes_by_tid: s.type_decl_nodes_by_tid,
         pub_field_keys: s.pub_field_keys,
         zeroed_call_nodes: s.zeroed_call_nodes,
+        unassigned_lets: s.unassigned_lets,
         comptime_callable_memo: s.comptime_callable_memo,
         comptime_callable_chain: s.comptime_callable_chain,
         comptime_callable_visiting: s.comptime_callable_visiting,

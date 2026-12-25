@@ -1,0 +1,30 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn seen(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "refused: " ++ ran.message
+
+pub fn run_session_var_without_value():
+    let dir = runtime_temp_dir() ++ f"/with-session-var-without-value-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let declared = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): print(f\"a cell's guard is destroyed once: {id}\")\nvar late: Guard\nvar count: i64\n")
+    assert(declared.ok, declared.message)
+    let counted = seen(session, "count += 1\ncount\n")
+    assert(counted == "1", counted)
+    let early = seen(session, "late.id\n")
+    assert(early.starts_with("refused: ") and early.contains("`late` has no value"), early)
+    let assigned = seen(session, "late = Guard { id: 4 }\nlate.id\n")
+    assert(assigned == "4", assigned)
+    let again = seen(session, "late.id + 1\n")
+    assert(again == "5", again)
+    let boxed = seen(session, "var held: Box[Guard]\nheld.id\n")
+    assert(boxed.starts_with("refused: ") and boxed.contains("`held` has no value here (§29.8a)"), boxed)
+    let same_cell = seen(session, "var other: Guard\nother = Guard { id: 9 }\nother.id\n")
+    assert(same_cell == "9", same_cell)
+    assert(session.close().ok)
+    print("a binding declared without a value in a cell is unset until a cell assigns it")
+    assert(runtime_remove_tree(dir) == 0)

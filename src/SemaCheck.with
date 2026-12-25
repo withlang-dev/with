@@ -4102,6 +4102,14 @@ impl Sema:
         let unset = sema_new_map_i32_i32()
         for slot in &script_slot_syms:
             if session_is_unset(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
+        let valueless = sema_new_map_i32_i32()
+        for s in &stmts:
+            if ast.kind(s as NodeId) != NodeKind.NK_LET_BINDING or not unassigned_lets.contains(s): continue
+            let declared = ast.get_data0(s as NodeId)
+            if not init_index.contains(declared): continue
+            init_index.remove(declared)
+            unset.insert(declared, stmts.len32())
+            valueless.insert(declared, s)
         for (si, s) in stmts.enumerate():
             if ast.kind(s as NodeId) != NodeKind.NK_ASSIGN or ast.kind(ast.get_data0(s as NodeId) as NodeId) != NodeKind.NK_IDENT: continue
             let assigned = ast.get_data0(ast.get_data0(s as NodeId) as NodeId)
@@ -4144,12 +4152,18 @@ impl Sema:
                 let rsym: i32 = script_capture_records[ri * 4 + 1]
                 let rnode: i32 = script_capture_records[ri * 4 + 2]
                 let k: i32 = init_index.get(rsym) ?? unset.get(rsym) ?? -1
-                if k < 0 or k <= si as i32 or not seen.contains(rbody): continue
+                if k < 0 or k < si as i32 or (k == si as i32 and not valueless.contains(rsym)) or not seen.contains(rbody): continue
                 let gname = with_str_clone_ref(pool_resolve(rsym))
                 let file = FileId(script_capture_records[ri * 4 + 3])
+                if valueless.contains(rsym):
+                    let unassigned = Diagnostic.err(f"`{gname}` has no value when this function uses it (§29.8a)", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
+                    unassigned.add_label(diagnostic_node_span(valueless.get(rsym) ?? 0), f"`{gname}` is declared here without a value")
+                    unassigned.add_help(f"assign `{gname}` in a statement before the one that reaches this function, or give its declaration a value")
+                    diags.emit(unassigned)
+                    return
                 if unset.contains(rsym):
                     let empty = Diagnostic.err(f"`{gname}` has no value, and this cell reaches a function that reads it", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
-                    empty.add_help(f"an earlier cell stopped before `{gname}` had a value, or after giving it away; bind it again with `let`, or assign to it, before the call")
+                    empty.add_help(f"an earlier cell declared `{gname}` without a value, or stopped before it had one, or gave it away; bind it again with `let`, or assign to it, before the call")
                     diags.emit(empty)
                     return
                 let diag = Diagnostic.err("`" ++ gname ++ "` is read before its statement has run: a script's top-level binding is assigned where it stands (§29.15, D184)", Span { file, start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
@@ -12700,7 +12714,7 @@ impl Sema:
                     )
                 if session_is_unset(sym):
                     session_ownership_refusals += 1
-                    emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell stopped before `{pool_resolve(sym)}` had a value, or after giving it away; bind it again with `let`, or assign to it")
+                    emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell declared `{pool_resolve(sym)}` without a value, or stopped before it had one, or gave it away; bind it again with `let`, or assign to it")
                 else if session_is_moved(sym):
                     session_ownership_refusals += 1
                     let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
@@ -12708,6 +12722,9 @@ impl Sema:
                     if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
                     moved.add_help(f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
                     if suppress_errors == 0: diags.emit(moved)
+                else if unassigned_lets.contains(binding_decl_node(sym)):
+                    let unassigned = pool_resolve(sym)
+                    emit_error_with_help(f"`{unassigned}` has no value here (§29.8a)", node, f"`{unassigned}` was declared without a value and zero is not a value of `{type_name(tid)}`; assign it on every path before this use, or give the declaration a value")
                 else if discard_lets.contains(sym):
                     let name = pool_resolve(sym)
                     let line = node_line(discard_lets.get(sym) ?? 0)
@@ -15674,6 +15691,12 @@ impl Sema:
         diag.set_code("wrapping-constant-cast")
         diags.emit(diag)
 
+    fn unassigned_variable_named_by(place: i32) -> i32:
+        let named = unwrap_address_place_expr(place)
+        if ast.kind(named as NodeId) != NodeKind.NK_IDENT: return 0
+        let sym = ast.get_data0(named as NodeId)
+        if scope_lookup_state(sym) == VarState.MOVED and unassigned_lets.contains(binding_decl_node(sym)): sym else: 0
+
     mut fn check_unary(node: i32) -> i32:
         let op = ast.get_data0(node as NodeId)
         let operand_node = ast.get_data1(node as NodeId)
@@ -15704,7 +15727,12 @@ impl Sema:
         let saved_payload_root = payload_demand_root
         let saved_payload_type = payload_demand_type
         if op == UnaryOp.UOP_TRY: demand_payload_of(operand_node, if has_expected_type != 0: expected_expr_type as i32 else: 0)
+        let handed_over = if op == UnaryOp.UOP_RAW_REF_MUT and in_unsafe != 0: unassigned_variable_named_by(operand_node) else: 0
+        let revive_saved = assign_target_revive_sym
+        if handed_over != 0: assign_target_revive_sym = handed_over
         let operand = if expected_operand != 0: check_expr_with_expected(operand_node, expected_operand as TypeId) else: check_expr_value_context(operand_node)
+        assign_target_revive_sym = revive_saved
+        if handed_over != 0: scope_set_state(handed_over, VarState.LIVE)
         payload_demand_root = saved_payload_root
         payload_demand_type = saved_payload_type
         in_negated_literal_context = saved_negated
@@ -17091,6 +17119,10 @@ impl Sema:
             typed_binding_names.insert(node, name)
             typed_binding_muts.insert(node, is_mut)
             scope_set_is_ephemeral_value(name, type_is_ephemeral_value(ann_type as i32))
+            if not zero_is_a_value(ann_type as i32):
+                unassigned_lets.insert(node)
+                let declared = scope_binding_index(name)
+                if declared >= 0: bind_states[declared] = VarState.MOVED
             return ty_void as i32
 
         if ann_type != 0 and ast.kind(value as NodeId) == NodeKind.NK_ARRAY_LIT:
@@ -40013,6 +40045,36 @@ impl Sema:
             let inner = zero_invalid_part(type_extra[(te_start + fi * 3 + 1)], if path.len() == 0: fname else: path ++ "." ++ fname)
             if inner.len() > 0: return inner
         ""
+
+    mut fn zero_is_a_value(tid: i32) -> bool: zero_is_a_value_within(tid, 0)
+
+    mut fn zero_is_a_value_within(tid: i32, depth: i32) -> bool:
+        if tid == 0 or depth > 64: return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let underlying = distinct_underlying(resolved)
+        if underlying != resolved: return zero_is_a_value_within(underlying, depth + 1)
+        let tk = get_type_kind(resolved as TypeId)
+        if resolved == ty_void as i32 or tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_PTR or tk == TypeKind.TY_VECTOR or tk == TypeKind.TY_VA_LIST or tk == TypeKind.TY_JMP_BUF or tk == TypeKind.TY_STR: return true
+        if tk == TypeKind.TY_ENUM: return enum_variant_sym_for_discriminant(resolved, 0) != 0
+        if tk == TypeKind.TY_ARRAY: return zero_is_a_value_within(get_type_d0(resolved as TypeId), depth + 1)
+        if tk == TypeKind.TY_TUPLE:
+            let first = get_type_d0(resolved as TypeId)
+            for at in 0..get_type_d1(resolved as TypeId):
+                if not zero_is_a_value_within(type_extra[first + at], depth + 1): return false
+            return true
+        if tk == TypeKind.TY_GENERIC_INST:
+            let known = std_generic_of(resolved)
+            if known == StdGeneric.Option: return std_option_variant_tag(syms.none) == 0
+            if known == StdGeneric.List: return true
+            if known == StdGeneric.Atomic: return zero_is_a_value_within(get_generic_inst_arg(resolved, 0), depth + 1)
+            if known != StdGeneric.None: return false
+        if tk != TypeKind.TY_STRUCT and tk != TypeKind.TY_GENERIC_INST: return false
+        if type_is_c_record(resolved): return zero_invalid_part(resolved, "").len() == 0
+        if type_has_drop_impl(resolved) or type_reflection_variant_count(resolved) > 0: return false
+        for at in 0..type_reflection_field_count(resolved):
+            let field = type_reflection_field_type(resolved, at)
+            if get_type_kind(resolve_alias(field as TypeId)) == TypeKind.TY_PTR or not zero_is_a_value_within(field, depth + 1): return false
+        true
 
     fn pointer_holding_part(tid: i32, path: &str) -> str:
         let resolved = resolve_alias(tid as TypeId) as i32

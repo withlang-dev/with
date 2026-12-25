@@ -1,0 +1,14 @@
+//! expect-error: `guard` has no value here (§29.8a)
+// #4040, D293: assigned on one path only, so it has no value at the read.
+type Guard { id: i64 }
+
+impl Drop for Guard:
+    move fn drop(): print(f"drop {id}")
+
+fn pick(assign: bool) -> i64:
+    var guard: Guard
+    if assign: guard = Guard { id: 1 }
+    guard.id
+
+fn main:
+    print(pick(true))

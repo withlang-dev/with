@@ -1,0 +1,8 @@
+//! expect-error: `held` has no value here (§29.8a)
+// #4040, D293: zero is not a value of a box, so a read before the first
+// assignment is refused. It was a null read with no message.
+type Point { x: i64 }
+
+fn main:
+    var held: Box[Point]
+    print(held.x)

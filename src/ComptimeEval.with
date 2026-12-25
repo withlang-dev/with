@@ -11378,7 +11378,10 @@ impl Sema:
             return
         update_decl_source_context(di)
         let value = ast.get_data1(decl)
-        if value == 0 or ast.let_decl_is_interface_provided(decl):
+        if ast.let_decl_is_interface_provided(decl): return
+        if value == 0:
+            top_level_let_state.insert(decl as i32, 2)
+            refuse_global_without_value(di, decl as i32)
             return
         top_level_let_state.insert(decl as i32, 1)
         let outer = top_level_let_current
@@ -11391,6 +11394,15 @@ impl Sema:
         current_effect_body = saved_effect_body
         top_level_let_current = outer
         top_level_let_state.insert(decl as i32, 2)
+
+    mut fn refuse_global_without_value(di: i32, decl: i32):
+        if di < decl_is_c_import.len() and decl_is_c_import[di] != 0: return
+        let ann_extra = top_level_let_type_ann_extra(ast.get_data2(decl as NodeId))
+        if ann_extra < 0: return
+        let declared = resolve_type_expr(ast.get_extra(ann_extra)) as i32
+        if declared == 0 or zero_is_a_value(declared): return
+        let name = pool_resolve(ast.get_data0(decl as NodeId))
+        emit_error_with_help(f"global `{name}` needs a value: zero is not a value of `{type_name(declared)}` (§29.8a)", decl, f"every function can read a global, so it has a value from the start: `var {name}: {type_name(declared)} = ...`")
 
     mut fn check_top_level_let_initializer(di: i32, decl: i32, value: i32):
         let name = ast.get_data0(decl as NodeId)

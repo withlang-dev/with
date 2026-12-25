@@ -1,0 +1,9 @@
+//! expect-error: global `seen` needs a value: zero is not a value of `HashMap[str, i32]` (§29.8a)
+// #4040, D293: every function can read a global, so it has a value from
+// the start.
+use std.collections.HashMap
+
+var seen: HashMap[str, i32]
+
+fn main:
+    print(seen.len())

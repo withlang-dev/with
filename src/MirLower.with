@@ -6567,6 +6567,8 @@ impl MirBuilder:
 
         let storage_d1 = if rhs_expr == 0: bind_ty else: 0
         body.push_stmt(cur_bb, StmtKind.StorageLive, local_id, storage_d1, ast.get_start(node as NodeId))
+        let unassigned = rhs_expr == 0 and sema.unassigned_lets.contains(node)
+        if unassigned: body.mark_local_ever_moved(local_id)
         var scheduled_drop_kind = DropKind.DK_VALUE
         if sema.is_copy_frozen(bind_ty as TypeId) == 0:
             scheduled_drop_kind = task_drop_kind_for_binding(node, bind_ty)
@@ -6604,13 +6606,15 @@ impl MirBuilder:
         if sema.session_frame_node > 0 and top_level and (sema.session_is_live(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
-            session_note_set(local_id, 1)
+            session_note_set(local_id, (not unassigned) as i64)
+            if unassigned: mark_local_value_moved(local_id)
             bind_local(name_sym, local_id)
             return
         if not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
             schedule_drop(local_id, scheduled_drop_kind)
         else if sema.facade_pair_ops.len() > 0:
             schedule_drop(local_id, DropKind.DK_STORAGE)
+        if unassigned: mark_local_value_moved(local_id)
         bind_local(name_sym, local_id)
 
     mut fn lower_tuple_destructure(node: i32):
