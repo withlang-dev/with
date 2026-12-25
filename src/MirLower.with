@@ -619,7 +619,14 @@ impl MirBuilder:
         }
 
     mut fn restore_move_state(snapshot: &MirMoveStateSnapshot):
+        let assigned_since = []
+        for local in &snapshot.moved_values:
+            if not local_value_moved(local): assigned_since.push(local)
+        let fields_assigned_since = []
+        for (held, base) in snapshot.field_base_locals.enumerate():
+            if not moved_field_entry_at(base, snapshot.field_path_starts[held], snapshot.field_path_counts[held]): fields_assigned_since.push(held)
         moved_value_local_ids = mir_clone_i32_list(snapshot.moved_values)
+        for local in &assigned_since: clear_local_value_moved(local)
         for i in 0..snapshot.drop_kinds.len():
             if i < drop_kinds.len():
                 drop_kinds[i] = snapshot.drop_kinds[i]
@@ -628,6 +635,15 @@ impl MirBuilder:
         moved_field_path_counts = mir_clone_i32_list(snapshot.field_path_counts)
         moved_field_path_kinds = mir_clone_i32_list(snapshot.field_path_kinds)
         moved_field_path_syms = mir_clone_i32_list(snapshot.field_path_syms)
+        var entry = fields_assigned_since.len()
+        while entry > 0:
+            entry -= 1
+            remove_moved_field_entry(fields_assigned_since[entry])
+
+    fn moved_field_entry_at(base: i32, path_start: isize, path_count: i32) -> bool:
+        for (held, local) in moved_field_base_locals.enumerate():
+            if local == base and moved_field_path_starts[held] == path_start and moved_field_path_counts[held] == path_count: return true
+        false
 
     mut fn begin_lazy_arm() -> MirLazyArmFrame:
         let move_state = save_move_state()
