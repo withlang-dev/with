@@ -427,6 +427,7 @@ impl MirBuilder:
             body.set_terminator(cur_bb, kind, d0, d1, d2, check_bb, span)
             mark_no_suspend_terminator()
             clear_settled_moved_fields_after_call(d1)
+            maybe_attach_session_unwind(cur_bb as i32, span)
             switch_to(check_bb)
             emit_cancelled_return_check(d2, d3)
             return

@@ -10,8 +10,11 @@
 //! expect-stdout: a binding declared without a value in a cell is unset until a cell assigns it
 //! expect-stdout: a thread reading the environment saw no change while twelve cells compiled
 //! expect-stdout: a cell whose output could not be restored still committed what it ran
+//! expect-stdout: -O1 a panic inside a channel receive ran the waiting function's defer and destructor
+//! expect-stdout: -O2 a panic inside a channel receive ran the waiting function's defer and destructor
 
 use cases.session_capture_end_fails.run_session_capture_end_fails
+use cases.session_cleanup_past_suspending_call.run_session_cleanup_past_suspending_call
 use cases.session_dead_work_dirs.run_session_dead_work_dirs
 use cases.session_disposed_released.run_session_disposed_released
 use cases.session_env_untouched.run_session_env_untouched
@@ -29,3 +32,4 @@ fn main:
     run_session_var_without_value()
     run_session_env_untouched()
     run_session_capture_end_fails()
+    run_session_cleanup_past_suspending_call()
