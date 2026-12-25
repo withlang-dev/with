@@ -728,8 +728,7 @@ held and how a cell's effects are committed.
 
 ### 6A.4 Defects fixed since the merge
 
-On branch `session/fixes`, each with a test that failed first; not yet
-merged.
+Each with a test that failed first; merged in #4039.
 
 - A function's local with the name of a session binding was mapped onto
   that binding's storage.
@@ -870,10 +869,15 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   battery was green on `b052bd3fc`; the top commit `941cf0c68` (the
   `env` step) has had its own test and no battery. It takes the battery
   of group B.
-- [ ] A2. #4041: one binding record (first step), no cell compiling after
-  a function with a generic caller changed signature, the function and
-  type matrices, `session_panic_holes`, `StaleVersion` removed, the
-  example's dependency in its `with.toml`. Battery green; needs review.
+- [x] A2. #4041: one binding record (first step, `57baa3f2d`), no cell
+  compiling after a function with a generic caller changed signature
+  (`4299fc2f1`), the function and type matrices
+  (`session_matrix_functions`, `session_matrix_types`),
+  `session_panic_holes` (`46c372eee`), `StaleVersion` removed
+  (`48f09f5f2`), the example's dependency in its `with.toml`
+  (`b490b59b2`). All four tests run in `session_suite_f_test`. Battery
+  green on `2b0f3105d`; merged without an outside review, as the goal
+  directs.
 - [ ] A3. Archive extraction restores each member's modification time, so
   `with get c.harfbuzz` stops rebuilding `libgettext` for 160 s and
   failing in every battery. The runtime call is on `tar-mtime` and needs
