@@ -5,16 +5,11 @@
 // Each cell keeps what the earlier ones made: the window, the colors and the
 // function that draws one frame.
 // %% [markdown]
-// ## Get raylib
-//
-// `%get` adds the package to this project. The next cell can import it.
-// %%
-%get c.raylib
-// %% [markdown]
 // ## Open a window
 //
-// `use c_import` reads the header. Its functions, structs and constants are
-// then used by their own names.
+// raylib is a dependency of this project (`with.toml`); `with get` fetches
+// it. `use c_import` reads the header, and its functions, structs and
+// constants are then used by their own names.
 // %%
 use c_import("raylib.h")
 

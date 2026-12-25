@@ -4101,7 +4101,7 @@ impl Sema:
                 init_index.insert(ast.get_data0(s as NodeId), si as i32)
         let unset = sema_new_map_i32_i32()
         for slot in &script_slot_syms:
-            if session_frame_unset.contains(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
+            if session_is_unset(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
         for (si, s) in stmts.enumerate():
             if ast.kind(s as NodeId) != NodeKind.NK_ASSIGN or ast.kind(ast.get_data0(s as NodeId) as NodeId) != NodeKind.NK_IDENT: continue
             let assigned = ast.get_data0(ast.get_data0(s as NodeId) as NodeId)
@@ -5695,9 +5695,9 @@ impl Sema:
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
             let latest = ast.script_binding_node(sym)
-            let binding = if cell_main or (session_frame_node > 0 and latest < session_frame_node): session_frame_live.get(sym) ?? 0 else: latest
+            let binding = if cell_main or (session_frame_node > 0 and latest < session_frame_node): session_declared(sym) else: latest
             if binding == 0 or (cell_main and binding >= session_frame_node): continue
-            if session_frame_node > 0 and binding < session_frame_node and not session_frame_live.contains(sym): continue
+            if session_frame_node > 0 and binding < session_frame_node and not session_is_live(sym): continue
             if scope_name_map.contains(sym): continue
             var tid: i32 = typed_binding_types.get(binding) ?? 0
             var literal = ast.get_data1(binding as NodeId)
@@ -5716,7 +5716,7 @@ impl Sema:
             let is_mut = ast.get_data2(binding as NodeId) % 2
             let entered = scope_insert_at(sym, tid, is_mut)
             script_capture_indices.insert(entered, 1)
-            if session_frame_moved.contains(sym): bind_states[entered] = VarState.MOVED
+            if session_is_moved(sym): bind_states[entered] = VarState.MOVED
             count = count + 1
         count
 
@@ -5736,7 +5736,7 @@ impl Sema:
             let removed_sym = bind_names[bind_names.len() - 1]
             if frame_owner and ast.script_binding_node(removed_sym) < session_frame_node:
                 if bind_states[bind_states.len() - 1] != VarState.MOVED: session_cell_revives.push(removed_sym)
-                else if not session_frame_moved.contains(removed_sym): session_cell_moves.push(removed_sym)
+                else if not session_is_moved(removed_sym): session_cell_moves.push(removed_sym)
             script_capture_indices.remove(scope_name_map.get(removed_sym) ?? -1)
             scope_name_map.remove(removed_sym)
             bind_names.pop()
@@ -12698,13 +12698,13 @@ impl Sema:
                     with_eprint(
                         f"[moved-use] sym={name} tid={tid} node_kind={ast.kind(node as NodeId)}"
                     )
-                if session_frame_unset.contains(sym):
+                if session_is_unset(sym):
                     session_ownership_refusals += 1
                     emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell stopped before `{pool_resolve(sym)}` had a value, or after giving it away; bind it again with `let`, or assign to it")
-                else if session_frame_moved.contains(sym):
+                else if session_is_moved(sym):
                     session_ownership_refusals += 1
                     let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
-                    let mover = session_frame_moved.get(sym) ?? 0
+                    let mover = session_moved_in(sym)
                     if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
                     moved.add_help(f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
                     if suppress_errors == 0: diags.emit(moved)
@@ -12897,7 +12897,7 @@ impl Sema:
 
     mut fn session_ended_view(sym: i32) -> i32:
         let binding = ast.script_binding_node(sym)
-        if session_frame_node <= 0 or binding <= 0 or binding >= session_frame_node or session_frame_live.contains(sym): return 0
+        if session_frame_node <= 0 or binding <= 0 or binding >= session_frame_node or session_is_live(sym): return 0
         let tid = typed_binding_types.get(binding) ?? 0
         if tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding): binding else: 0
 
@@ -42729,7 +42729,7 @@ impl Sema:
         let sym: i32 = global_opt.unwrap()
         if type_needs_drop(tid) == 0:
             return false
-        if session_frame_live.contains(sym) and session_cell_main(current_fn_decl_node): return false
+        if session_is_live(sym) and session_cell_main(current_fn_decl_node): return false
         if get_type_kind(resolve_alias(tid as TypeId)) == TypeKind.TY_STR:
             return false
         emit_error("cannot move out of global `" ++ pool_resolve(sym) ++ "`: a global always holds a value; clone it (`.clone()`) instead", node)

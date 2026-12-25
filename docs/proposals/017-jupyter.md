@@ -431,7 +431,6 @@ committed state and never run user code.
 | `OwnershipError` | An invalidated binding or a blocked transition |
 | `RuntimePanic`, `Interrupted` | The two unwind outcomes |
 | `UninterruptibleNativeCall` | A native call outlasted the interrupt grace period |
-| `StaleVersion` | A call into a definition made obsolete by a type replacement |
 | `UnsupportedFeature`, `ResourceLimit` | An unavailable operation; a resource bound |
 | `ProtocolError`, `SecurityError` | Malformed input; failed authentication (no reply is sent) |
 | `PoisonedSession` | The process must be replaced |
@@ -457,8 +456,8 @@ syntax error reports phase `parse`; a blocked move or rebinding, a use of a
 binding an earlier cell moved or left unset, and a use of an ended view
 report `OwnershipError` in phase `ownership`, with the attempted change as
 the position and the earlier declaration as the related submission and
-line. `StaleVersion` is never emitted: a caller left on an earlier
-signature keeps working and is listed, not refused. A value that cannot be
+line. A caller left on an earlier signature keeps working and is listed
+in `with_stale_callers`; it is not an error, so there is no kind for it. A value that cannot be
 presented reports `DisplayError`, which the table above does not list.
 
 ### 3.7 Kernel host
@@ -729,8 +728,7 @@ held and how a cell's effects are committed.
 
 ### 6A.4 Defects fixed since the merge
 
-On branch `session/fixes`, each with a test that failed first; not yet
-merged.
+Each with a test that failed first; merged in #4039.
 
 - A function's local with the name of a session binding was mapped onto
   that binding's storage.
@@ -754,14 +752,22 @@ code by a reviewer and are to be reproduced before they are fixed.
 - An imported module's global and a session binding of the same name
   collide, and a module imported by a cell skips its runtime
   initializers.
-- A redefined `Drop` impl, a callable inside a `Box[dyn Trait]`, and a
-  callable put into an immutable container bound earlier are not seen as
-  holders of an old function body.
-- After a panic, a cell that only declares functions clears the list of
-  stale slots without emptying them; a view rebinding that a panic
-  skipped loses the binding; a same-storage rebinding followed in the
-  same cell by a change of type resolves to the wrong storage; `var x: T`
-  with no initializer is marked set.
+- Not reproduced, and now covered by the function matrix (30 scenarios):
+  a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
+  immutable list or record bound earlier are each seen as holders of an
+  old function body. The matrix did find one defect, since fixed: after a
+  function with a generic caller changed signature, no later cell
+  compiled.
+- Not reproduced, and now covered by `session_panic_holes`: a binding set
+  before a panic stays and is dropped once; one the panic skipped can be
+  declared after a functions-only cell; a view rebinding the panic
+  skipped leaves the earlier binding. A same-storage rebinding followed
+  in the same cell by a change of type cannot occur: the second `let` is
+  refused as shadowing.
+- `var x: T` with no initializer is marked set because the language gives
+  it a zeroed value; a compiled program does the same, and assigning to
+  it runs `T`'s destructor on that zeroed value. That is a question about
+  the language, not the session, and is brought separately.
 - Reset and dispose unload code even when a task did not stop.
 - An allocation made while unwinding near the heap limit is refused,
   which reads as a second panic and ends the process.
@@ -787,6 +793,11 @@ code by a reviewer and are to be reproduced before they are fixed.
 - No watcher runs during a task slice or a long command, so Heartbeat and
   Control stall; the slice decoder treats each slice's end as end of
   input and splits multi-byte characters.
+
+A redeclared type is covered by the type matrix (21 scenarios, none
+wrong): an earlier value keeps its own type through a list, a function, a
+generic instance and a method, and a function over the new type refuses
+it.
 
 **Language features in cells**
 - The transforms that run before checking (comptime, `derive`, the error
@@ -825,8 +836,6 @@ code by a reviewer and are to be reproduced before they are fixed.
 
 **Command line and example**
 - `with notebook <path>` resolves the project from the launch directory.
-- The example's `%get` cell makes `with check` fail on it and edits a
-  tracked manifest; the dependency belongs in the example's `with.toml`.
 - `with repl` has its own completeness check; the no-argument message,
   the usage text and the REPL help are stale.
 
@@ -841,6 +850,177 @@ code by a reviewer and are to be reproduced before they are fixed.
   session unwinding is unimplemented.
 - Dead code from the old engine and old REPL remains in four places.
 
+### 6A.6 Work items
+
+The tracked list, macOS only until every item here is closed (Linux and
+Windows are #4037 and are not worked before then). An item is closed when
+it is merged with a test that failed before it. The defects of §6A.5 are
+grouped here by the order they are worked; §6A.5 keeps their wording.
+
+**A. Written, not merged**
+
+- [ ] A1. #4042: the debug allocator reports a double free for a string
+  literal the JIT placed on an unmapped block's address (the exit 134 of
+  `session_gate_allocations_test`); fatal allocator reports are lost in a
+  cell's captured stderr; a session begins with the files of a dead
+  process that had its work directory's name; an `env` step of `with uat`
+  outlives its scenario. Branch `rt/debug-alloc-fix` in the worktree
+  `tar-mtime`, pushed as `debug-alloc-released-addresses`, draft. A
+  battery was green on `b052bd3fc`; the top commit `941cf0c68` (the
+  `env` step) has had its own test and no battery. It takes the battery
+  of group B.
+- [x] A2. #4041: one binding record (first step, `57baa3f2d`), no cell
+  compiling after a function with a generic caller changed signature
+  (`4299fc2f1`), the function and type matrices
+  (`session_matrix_functions`, `session_matrix_types`),
+  `session_panic_holes` (`46c372eee`), `StaleVersion` removed
+  (`48f09f5f2`), the example's dependency in its `with.toml`
+  (`b490b59b2`). All four tests run in `session_suite_f_test`. Battery
+  green on `2b0f3105d`; merged without an outside review, as the goal
+  directs.
+- [ ] A3. Archive extraction restores each member's modification time, so
+  `with get c.harfbuzz` stops rebuilding `libgettext` for 160 s and
+  failing in every battery. The runtime call is on `tar-mtime` and needs
+  its battery; the extractor change (`tar-mtime-extract`) builds only
+  after a seed carries the call. The red battery on `tar-mtime`
+  (`30352cf68`) was the defect of A1, not this change.
+
+**B. Safety and ownership (§6A.5)**
+
+- [ ] B1. A module global and a session binding of the same name; a
+  module imported by a cell skips its runtime initializers. Reproduced
+  (`cases/session_module_globals.with` on `session/group-b`): seven of
+  nine checks are wrong. After `let counter = 7`, the module's
+  `counter += 1` returns 8 and the session's `counter` reads 8; a
+  module's `let table = build()` is empty when read. Read in the code,
+  not yet confirmed in `lldb`: codegen's `module_constants` is keyed by
+  the bare name, and the script-slot loop (`Codegen.with:6878`) records
+  a session binding over a module's global of that name;
+  `queue_module_runtime_init` (`CodegenTraits.with:1072`) leaves an
+  imported module's initializer to that module's own object, which a
+  session never builds. An ordinary program with the same three files
+  prints the right values.
+- [ ] B2. Reset and dispose unload code when a task did not stop.
+  Reproduced: the process ends with exit 139 after the reset.
+  `Session.reset` and `Session.dispose` (`SessionCompiler.with:799`,
+  `:808`) go on to `code.reset()` and `code.dispose()` when `close()`
+  was refused. A fix and the rewritten test are commit `d5f685145` on
+  `session/group-b`; it type-checks and has not been run. The earlier
+  line "its code is still loaded: true" compared two zeros and showed
+  nothing.
+- [ ] B3. An allocation refused while unwinding near the heap limit ends
+  the process.
+- [ ] B4. Disposed sessions stay reachable for the life of the process.
+- [ ] B5. `var x: T` with no initializer (#4040). Settled by the mission
+  and taken as delegated (D237): the variable holds zero when zero is a
+  value of `T` (D101); otherwise it is unassigned, a read before it is
+  definitely assigned is refused, and assigning to it runs no destructor
+  (Laws 4, 11 and 14). Needs the specification words, the change in Sema
+  and MIR, and the decision-log entry.
+- [ ] B6. A process that dies in a cell leaves its work directory behind
+  (811 were found in one temporary directory). A1 stops a later session
+  from using one; nothing removes them.
+
+**C. Runtime and materialization (§6A.5)**
+
+- [ ] C1. The kernel capture change is merged and no test fails without
+  it.
+- [ ] C2. A package's shared library symbols are looked up as if it were
+  not a package's.
+- [ ] C3. `SessionCompiler.emit` sets a process environment variable on
+  every cell while other threads run.
+- [ ] C4. A failed capture end skips the unfollow, the commit and the
+  read of the captured output.
+
+**D. Tasks (§6A.5)**
+
+- [ ] D1. A task asleep or blocked on a channel does not wake on an
+  interrupt.
+- [ ] D2. Attribution: a task asleep when the driver was entered
+  publishes with no parent cell; a finished detached task is reported
+  under another cell; the parent table forgets cells past 256.
+- [ ] D3. Dropping a panicked task held in the frame panics in the drop.
+- [ ] D4. No watcher runs during a task slice or a long command; the
+  slice decoder splits multi-byte characters.
+
+**E. Language features in cells (§6A.5)**
+
+- [ ] E1. The transforms that run before checking do not run for a cell.
+- [ ] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
+  array and variant patterns binding session names.
+- [ ] E3. Redefining between sync and async, a generator, or a function
+  of several clauses; a redefined generic keeps its bounds.
+- [ ] E4. A cell's imports update package visibility; unread interface
+  sections.
+
+**F. Kernel, protocol and error contract (§6A.5)**
+
+- [ ] F1. Replies and `input_request` echo the request's identities.
+- [ ] F2. A reply for a signed message with a protocol error and for an
+  unhandled message type.
+- [ ] F3. A slow subscriber is not dropped on a transient full buffer.
+- [ ] F4. The counter written from two threads.
+- [ ] F5. Output is streamed while a cell runs.
+- [ ] F6. The error contract of §3.6: the line of a blocked move, panic
+  columns in characters, the phase and error names, `with_diagnostic` on
+  every reply, the related submission after a silent cell.
+
+**G. Queries, display and command line (§6A.5)**
+
+- [ ] G1. `%who`, inspection and `%type` report the right line; a `char`
+  can be shown.
+- [ ] G2. The presentation choice is made from the type, not its
+  spelling, and sees through `&T`.
+- [ ] G3. Three display failures report `DisplayError`.
+- [ ] G4. `with notebook <path>` resolves the project from the path.
+- [ ] G5. `with repl`: one completeness check; current messages and help.
+
+**H. Design changes (§6A.2, D292)**
+
+- [ ] H1. The binding record also owns type, mutability and the set and
+  earlier flags.
+- [ ] H2. One transaction for each cell.
+- [ ] H3. Dependencies come from resolved calls, not spelling.
+- [ ] H4. The cache is keyed by declaration.
+
+**I. Documents (§3.9)**
+
+- [ ] I1. The engine executes a `.with` document.
+- [ ] I2. The engine executes an `.ipynb` document.
+- [ ] I3. The engine executes a `.wnb` document; until then nothing opens
+  `examples/jupyter/spiral-notebook.wnb`.
+
+**J. Tests and housekeeping (§6A.5)**
+
+- [ ] J1. The gate check skipped on macOS; a test for stored method
+  values; the task spawned before a redefinition is awaited; the two
+  contracted engines in the admission test.
+- [ ] J2. This document and D287 cite the suites by their current names;
+  the two specification status notes on session unwinding.
+- [ ] J3. Dead code from the old engine and old REPL in four places.
+- [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
+  the released-address path.
+- [ ] J5. `test/internals_compiler/session_probe_test.with` on
+  `session/group-b` is temporary: its two cases move into a suite and
+  the file is deleted before group B lands.
+- [ ] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
+  and does not know the branches `rt/debug-alloc-fix` and
+  `session/group-b`. This list is the current record.
+
+**K. Found on the way, outside the engine**
+
+- [ ] K1. #4036: a one-liner takes about 0.4 s to start.
+- [ ] K2. #4043: a build lock whose owner cannot be read is held forever.
+- [ ] K3. #4044: a dependency contract cached in the `c contract` syntax
+  stops the build.
+- [ ] K4. `out/bootstrap/bin/with-stage1 test` on a file of
+  `test/internals_compiler` stops with "missing or empty compiler
+  embedding object", and a worktree with no release build stops with
+  "missing LLVM static bridge". Every session test therefore needs a
+  full release build of its worktree, about 148 CPU-seconds a test on
+  top. Either the dev compiler runs these tests or the message says
+  which build is needed.
+
 ## 7. Decisions needed
 
 1. **Suspended tasks across a replacement.** A task suspended in cell 2
@@ -853,6 +1033,9 @@ code by a reviewer and are to be reproduced before they are fixed.
 3. **The existing debugger and time-travel code.** *Ruled (D290): removed
    when the old engine is deleted; the old engine is deleted once the
    session compiler is behind the engine API.*
+4. **A `var` with no initializer** (#4040). *Settled by the mission and
+   delegated (D237): zero when zero is a value of the type, otherwise
+   unassigned until first assigned. Item B5 of §6A.6.*
 
 ## 8. References
 

@@ -1,7 +1,33 @@
 //! expect-stdout: binding matrix: 80 scenarios, 0 wrong
 //! expect-stdout: the session closed: true
+//! expect-stdout: function matrix: 30 scenarios, 0 wrong
+//! expect-stdout: the session closed: true
+//! expect-stdout: type matrix: 21 scenarios, 0 wrong
+//! expect-stdout: the session closed: true
+//! expect-stdout: a binding set before the panic is still readable: ok
+//! expect-stdout: a binding the panic skipped, declared after a functions-only cell: ok
+//! expect-stdout: closing A
+//! expect-stdout: drop 3
+//! expect-stdout: drop 1
+//! expect-stdout: set before a panic, nothing declared after it: ok
+//! expect-stdout: a number set before a panic, another declared after it: ok
+//! expect-stdout: a guard set before a panic, a number declared after it: ok
+//! expect-stdout: closing E
+//! expect-stdout: drop 14
+//! expect-stdout: drop 11
+//! expect-stdout: a view rebinding the panic skipped leaves the earlier binding: ok
+//! expect-stdout: one name declared twice in one cell: ok
+//! expect-stdout: the earlier binding is untouched: ok
+//! expect-stdout: closing C
+//! expect-stdout: drop 1
 
 use cases.session_matrix_bindings.run_session_matrix_bindings
+use cases.session_panic_holes.run_session_panic_holes
+use cases.session_matrix_functions.run_session_matrix_functions
+use cases.session_matrix_types.run_session_matrix_types
 
 fn main:
     run_session_matrix_bindings()
+    run_session_matrix_functions()
+    run_session_matrix_types()
+    run_session_panic_holes()
