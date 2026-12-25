@@ -6882,7 +6882,7 @@ impl Codegen:
             let slot_llvm = sema_type_to_llvm(sema.resolve_alias(slot_tid as TypeId))
             if slot_llvm == 0: continue
             let slot = record_module_binding_global(slot_sym, slot_llvm, build_default_value(slot_llvm), 1)
-            let storage = sema.session_frame_storage.get(slot_sym) ?? 0
+            let storage = sema.session_storage_of(slot_sym)
             if storage != 0: wl_set_value_name(slot, f"__with_frame$binding{storage}")
             let flagged = sema.session_frame_flags.get(slot_sym) ?? 0
             if flagged != 0: wl_set_value_name(slot, f"__with_frame_set$binding{flagged}")

@@ -62,6 +62,14 @@ enum VarState: i32:
     LIVE = 0
     MOVED = 1
 
+type SessionBinding {
+    declared: i32,
+    storage: i32,
+    moved_in: i32,
+    unset_in: i32,
+    generation: i32,
+}
+
 enum SessionRebind: i32:
     KEEPS_STORAGE = 1
     NEW_STORAGE = 2
@@ -730,15 +738,14 @@ type Sema {
     script_slot_syms: List[i32],
     session_frame_node: i32,
     superseded_decls: HashMap[i32, i32, Minted],
-    session_frame_live: HashMap[i32, i32, Minted],
-    session_frame_storage: HashMap[i32, i32, Minted],
+    session_bindings: List[SessionBinding],
+    session_binding_index: HashMap[i32, i32, Minted],
     session_rebinds: HashMap[i32, i32, Minted],
     session_rebound: HashMap[i32, i32, Minted],
     session_retired: List[i32],
     session_binding_slots: HashMap[i32, i32, Minted],
     session_frame_flags: HashMap[i32, i32, Minted],
     session_frame_stale: List[i32],
-    session_frame_unset: HashMap[i32, i32, Minted],
     session_imported_paths: List[str],
     session_interface_rest_paths: List[str],
     session_c_import_keys: List[str],
@@ -758,11 +765,9 @@ type Sema {
     session_first_decl: i32,
     session_emitted: HashMap[str, i32],
     session_interface_rest_texts: List[str],
-    session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
     session_ownership_refusals: i32,
     session_move_sites: HashMap[i32, i32, Minted],
-    session_generations: HashMap[i32, i32, Minted],
     session_cell_revives: List[i32],
     session_release: bool,
     script_capture_records: List[i32],
@@ -2830,15 +2835,14 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         script_slot_syms: [],
         session_frame_node: 0,
         superseded_decls: sema_new_map_i32_i32(),
-        session_frame_live: sema_new_map_i32_i32(),
-        session_frame_storage: sema_new_map_i32_i32(),
+        session_bindings: [],
+        session_binding_index: sema_new_map_i32_i32(),
         session_rebinds: sema_new_map_i32_i32(),
         session_rebound: sema_new_map_i32_i32(),
         session_retired: [],
         session_binding_slots: sema_new_map_i32_i32(),
         session_frame_flags: sema_new_map_i32_i32(),
         session_frame_stale: [],
-        session_frame_unset: sema_new_map_i32_i32(),
         session_imported_paths: [],
         session_interface_rest_paths: [],
         session_c_import_keys: [],
@@ -2858,11 +2862,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_first_decl: 0,
         session_emitted: [:],
         session_interface_rest_texts: [],
-        session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
         session_ownership_refusals: 0,
         session_move_sites: sema_new_map_i32_i32(),
-        session_generations: sema_new_map_i32_i32(),
         session_cell_revives: [],
         session_release: false,
         script_capture_records: [],
@@ -8074,7 +8076,7 @@ impl Sema:
                 let site = if move_site_node > 0: move_site_node else: current_fn_decl_node
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
-            if state == VarState.MOVED and session_frame_node > 0 and move_site_node > 0 and session_frame_live.contains(sym): session_move_sites.insert(sym, move_site_node)
+            if state == VarState.MOVED and session_frame_node > 0 and move_site_node > 0 and session_is_live(sym): session_move_sites.insert(sym, move_site_node)
             if state == VarState.MOVED:
                 if record_local_uses and move_site_node > 0:
                     let site = move_site_node as NodeId
@@ -10493,7 +10495,7 @@ impl Sema:
             for sym in &session_retired:
                 script_slot_types.remove(sym)
                 script_slot_muts.remove(sym)
-                session_frame_storage.remove(sym)
+                session_set_storage(sym, 0)
                 let flag = session_flag_of(sym)
                 script_slot_types.remove(flag)
                 script_slot_muts.remove(flag)
@@ -10510,7 +10512,7 @@ impl Sema:
             let binding = ast.state.script_binding_nodes[bi]
             if binding < frame_node: continue
             let sym = ast.state.script_binding_syms[bi]
-            let held = session_frame_live.get(sym) ?? 0
+            let held = session_declared(sym)
             let held_tid = script_slot_types.get(sym) ?? 0
             if held == 0 or held >= frame_node or ast.kind(binding as NodeId) != NodeKind.NK_LET_BINDING or int_local_decisions.contains(binding): continue
             if local_let_type_ann_extra(ast.get_data2(binding as NodeId)) >= 0: continue
@@ -10686,7 +10688,7 @@ impl Sema:
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for slot in &slots:
-            let binding = session_frame_live.get(slot) ?? 0
+            let binding = session_declared(slot)
             if binding == 0 or not type_holds_callable(script_slot_types.get(slot) ?? 0, 0): continue
             if binding > reaches_from or (script_slot_muts.get(slot) ?? 0) != 0: return true
         false
@@ -10722,19 +10724,78 @@ impl Sema:
             let sym = ast.state.script_binding_syms[bi]
             let binding = ast.state.script_binding_nodes[bi]
             if binding < session_frame_node or pool_resolve(sym) == "_": continue
-            session_generations.insert(sym, (session_generations.get(sym) ?? 0) + 1)
+            session_bump_generation(sym)
             let tid: i32 = typed_binding_types.get(binding) ?? 0
             let view = tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding)
-            let held = session_frame_live.get(sym) ?? 0
+            let held = session_declared(sym)
             if held != 0 and session_settle_rebind(sym, binding, tid, view): continue
             if view: continue
-            session_frame_live.insert(sym, binding)
+            session_set_declared(sym, binding)
             if not script_slot_types.contains(sym): script_slot_syms.push(sym)
             script_slot_types.insert(sym, tid)
             script_slot_muts.insert(sym, ast.get_data2(binding as NodeId) % 2)
-            session_frame_storage.insert(sym, binding)
+            session_set_storage(sym, binding)
             session_note_flag(sym, binding)
         session_settle_moves()
+
+    fn session_binding(sym: i32) -> SessionBinding:
+        let at = session_binding_index.get(sym) ?? -1
+        if at < 0: SessionBinding { declared: 0, storage: 0, moved_in: 0, unset_in: 0, generation: 0 } else: session_bindings[at]
+
+    mut fn session_bind(sym: i32, record: SessionBinding):
+        let at = session_binding_index.get(sym) ?? -1
+        if at >= 0:
+            session_bindings[at] = record
+            return
+        session_binding_index.insert(sym, session_bindings.len32())
+        session_bindings.push(record)
+
+    fn session_declared(sym: i32) -> i32: session_binding(sym).declared
+
+    fn session_is_live(sym: i32) -> bool: session_binding(sym).declared != 0
+
+    fn session_storage_of(sym: i32) -> i32: session_binding(sym).storage
+
+    fn session_moved_in(sym: i32) -> i32: session_binding(sym).moved_in
+
+    fn session_is_moved(sym: i32) -> bool: session_binding(sym).moved_in != 0
+
+    fn session_is_unset(sym: i32) -> bool: session_binding(sym).unset_in != 0
+
+    fn session_generation_of(sym: i32) -> i32: session_binding(sym).generation
+
+    mut fn session_set_declared(sym: i32, node: i32):
+        var record = session_binding(sym)
+        record.declared = node
+        session_bind(sym, record)
+
+    mut fn session_set_storage(sym: i32, node: i32):
+        var record = session_binding(sym)
+        record.storage = node
+        session_bind(sym, record)
+
+    mut fn session_set_moved(sym: i32, cell: i32):
+        var record = session_binding(sym)
+        record.moved_in = cell
+        session_bind(sym, record)
+
+    mut fn session_set_unset(sym: i32, cell: i32):
+        var record = session_binding(sym)
+        record.unset_in = cell
+        session_bind(sym, record)
+
+    mut fn session_restore_binding(sym: i32, before: &Sema):
+        var record = before.session_binding(sym)
+        record.generation = session_generation_of(sym)
+        session_bind(sym, record)
+        script_slot_types.insert(sym, before.script_slot_types.get(sym) ?? 0)
+        script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
+        session_note_flag(sym, record.storage)
+
+    mut fn session_bump_generation(sym: i32):
+        var record = session_binding(sym)
+        record.generation += 1
+        session_bind(sym, record)
 
     mut fn session_note_flag(slot: i32, storage: i32):
         let flag = pool_intern(f"{pool_resolve(slot)}$set")
@@ -10772,31 +10833,27 @@ impl Sema:
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for sym in &slots:
-            if (session_frame_moved.get(sym) ?? 0) != session_frame_node or before.session_frame_moved.contains(sym) or not before.session_frame_live.contains(sym): continue
+            if session_moved_in(sym) != session_frame_node or before.session_is_moved(sym) or not before.session_is_live(sym): continue
             let site = session_move_sites.get(sym) ?? 0
             if site == 0 or session_statement_ordinal(site) <= completed: continue
-            session_frame_moved.remove(sym)
-            session_frame_unset.remove(sym)
+            session_set_moved(sym, 0)
+            session_set_unset(sym, 0)
         for sym in &slots:
-            let binding = session_frame_live.get(sym) ?? 0
+            let binding = session_declared(sym)
             if binding < session_frame_node or (session_rebinds.get(binding) ?? 0) != SessionRebind.KEEPS_STORAGE as i32: continue
-            if session_statement_ordinal(binding) <= completed or not before.session_frame_live.contains(sym): continue
-            session_frame_live.insert(sym, before.session_frame_live.get(sym) ?? 0)
+            if session_statement_ordinal(binding) <= completed or not before.session_is_live(sym): continue
+            session_set_declared(sym, before.session_declared(sym))
             script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
         for sym in &slots:
-            if not session_frame_live.contains(sym) or session_frame_moved.contains(sym): continue
-            let storage = session_frame_storage.get(sym) ?? 0
+            if not session_is_live(sym) or session_is_moved(sym): continue
+            let storage = session_storage_of(sym)
             if storage == 0 or set.contains(storage): continue
-            let was = before.session_frame_storage.get(sym) ?? 0
-            if was != 0 and was != storage and set.contains(was) and before.session_frame_live.contains(sym) and not before.session_frame_moved.contains(sym):
-                session_frame_live.insert(sym, before.session_frame_live.get(sym) ?? 0)
-                script_slot_types.insert(sym, before.script_slot_types.get(sym) ?? 0)
-                script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
-                session_frame_storage.insert(sym, was)
-                session_note_flag(sym, was)
+            let was = before.session_storage_of(sym)
+            if was != 0 and was != storage and set.contains(was) and before.session_is_live(sym) and not before.session_is_moved(sym):
+                session_restore_binding(sym, before)
                 continue
-            session_frame_moved.insert(sym, session_frame_node)
-            session_frame_unset.insert(sym, session_frame_node)
+            session_set_moved(sym, session_frame_node)
+            session_set_unset(sym, session_frame_node)
             session_frame_stale.push(sym)
 
     mut fn session_settle_rebind(sym: i32, binding: i32, tid: i32, view: bool) -> bool:
@@ -10807,26 +10864,26 @@ impl Sema:
             let writer = if old_mut != 0 and new_mut == 0: session_capture_blocker(sym, true, true) else: 0
             if writer != 0: session_refuse_rebind(sym, binding, writer, "become immutable", "assigns to")
             session_rebinds.insert(binding, SessionRebind.KEEPS_STORAGE as i32)
-            session_frame_live.insert(sym, binding)
+            session_set_declared(sym, binding)
             script_slot_muts.insert(sym, new_mut)
             return true
         let user = session_capture_blocker(sym, true, false)
         if user != 0: session_refuse_rebind(sym, binding, user, if view: "become a view" else: "change type", "uses")
-        let held = session_frame_live.get(sym) ?? 0
+        let held = session_declared(sym)
         let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{held}")
         script_slot_syms.push(earlier)
         script_slot_types.insert(earlier, old_tid)
         script_slot_muts.insert(earlier, old_mut)
-        session_frame_storage.insert(earlier, session_frame_storage.get(sym) ?? 0)
-        session_note_flag(earlier, session_frame_storage.get(sym) ?? 0)
+        session_set_storage(earlier, session_storage_of(sym))
+        session_note_flag(earlier, session_storage_of(sym))
         if held >= session_frame_node: session_binding_slots.insert(held, earlier) else: session_rebound.insert(sym, earlier)
         session_retired.push(earlier)
         session_rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
         if view:
-            session_frame_live.remove(sym)
+            session_set_declared(sym, 0)
             script_slot_types.remove(sym)
             script_slot_muts.remove(sym)
-            session_frame_storage.remove(sym)
+            session_set_storage(sym, 0)
             let kept = []
             for slot in &script_slot_syms:
                 if slot != sym: kept.push(slot)
@@ -10849,11 +10906,11 @@ impl Sema:
         session_cell_revives = []
         session_revived = sema_new_map_i32_i32()
         for sym in &revives:
-            if session_frame_moved.contains(sym): session_revived.insert(sym, 1)
-            session_frame_moved.remove(sym)
-            session_frame_unset.remove(sym)
+            if session_is_moved(sym): session_revived.insert(sym, 1)
+            session_set_moved(sym, 0)
+            session_set_unset(sym, 0)
         for sym in &moves:
-            session_frame_moved.insert(sym, session_frame_node)
+            session_set_moved(sym, session_frame_node)
             let blocker = session_capture_blocker(sym, false, false)
             if blocker == 0: continue
             session_ownership_refusals += 1
@@ -10890,7 +10947,7 @@ impl Sema:
         0
 
     mut fn session_note_released():
-        for sym in session_live_bindings(): session_frame_live.remove(sym)
+        for sym in session_live_bindings(): session_set_declared(sym, 0)
         session_release = false
 
     fn session_live_bindings() -> List[i32]:
@@ -10901,7 +10958,7 @@ impl Sema:
             var next = 0
             var chosen = -1
             for (at, sym) in script_slot_syms.enumerate():
-                let binding = session_frame_live.get(sym) ?? 0
+                let binding = session_declared(sym)
                 if binding > after and (next == 0 or binding < next):
                     next = binding
                     chosen = at

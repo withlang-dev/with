@@ -173,11 +173,11 @@ impl SessionCompiler:
     fn catalog() -> List[SessionNamed]:
         let named = []
         for sym in &committed.script_slot_syms:
-            let binding = committed.session_frame_live.get(sym) ?? 0
+            let binding = committed.session_declared(sym)
             let spelled = committed.pool_resolve(sym)
             if binding == 0 or spelled.contains("$"): continue
-            let mover = committed.session_frame_moved.get(sym) ?? 0
-            named.push(SessionNamed { line: committed.node_line(binding), lines: 0, kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_frame_moved.contains(sym), unset: committed.session_frame_unset.contains(sym), file: committed.ast.file(binding as NodeId) as i32, tid: committed.script_slot_types.get(sym) ?? 0, storage: committed.session_frame_storage.get(sym) ?? 0, generation: committed.session_generations.get(sym) ?? 1, moved_file: if mover > 0: committed.ast.file(mover as NodeId) as i32 else: 0, version: 1, returns: "" })
+            let mover = committed.session_moved_in(sym)
+            named.push(SessionNamed { line: committed.node_line(binding), lines: 0, kind: "binding", name: spelled ++ "", spelling: committed.type_name(committed.script_slot_types.get(sym) ?? 0), source: "", mutable: (committed.script_slot_muts.get(sym) ?? 0) != 0, moved: committed.session_is_moved(sym), unset: committed.session_is_unset(sym), file: committed.ast.file(binding as NodeId) as i32, tid: committed.script_slot_types.get(sym) ?? 0, storage: committed.session_storage_of(sym), generation: committed.session_generation_of(sym), moved_file: if mover > 0: committed.ast.file(mover as NodeId) as i32 else: 0, version: 1, returns: "" })
         for di in opened.ast.decl_count()..committed.ast.decl_count():
             let file = committed.decl_source_file_ids[di] as i32
             if file < SESSION_FIRST_FILE or committed.superseded_decls.contains(di): continue

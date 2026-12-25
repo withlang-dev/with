@@ -6214,7 +6214,7 @@ impl MirBuilder:
                         let made_place = place_for_local(made_tmp)
                         assign_operand_to_place(made_place, rhs, ast.get_start(place_expr as NodeId))
                         stored = body.new_operand(OperandKind.OK_MOVE, made_place)
-                if sema.session_frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned) and not sema.session_frame_moved.contains(body.local_names[assigned]) and not sema.session_revived.contains(body.local_names[assigned]):
+                if sema.session_frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned) and not sema.session_is_moved(body.local_names[assigned]) and not sema.session_revived.contains(body.local_names[assigned]):
                     let displaced = body.new_local(dest_ty, 0, 0, 1)
                     body.push_stmt(cur_bb, StmtKind.StorageLive, displaced, 0, ast.get_start(place_expr as NodeId))
                     body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(displaced), body.new_rvalue(RvalueKind.RK_USE, body.new_operand(OperandKind.OK_COPY, place), 0, 0), ast.get_start(place_expr as NodeId))
@@ -6581,7 +6581,7 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
-        if sema.session_frame_node > 0 and top_level and (sema.session_frame_live.contains(name_sym) or slot_sym != name_sym):
+        if sema.session_frame_node > 0 and top_level and (sema.session_is_live(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
             session_note_set(local_id, 1)
