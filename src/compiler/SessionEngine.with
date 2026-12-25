@@ -269,7 +269,7 @@ impl SessionHeld:
         ended = false
 
 fn session_hold(session: Session) -> i64:
-    var vacant: i64 = -1
+    var vacant = -1
     for (slot, held) in g_session_states.enumerate():
         if held.ended and vacant < 0: vacant = slot
     if vacant >= 0:
@@ -349,14 +349,15 @@ fn session_project_root(start: &str, embedded: bool = false) -> str:
         return directory
     project_config_find_root(directory)
 
+fn session_id_in(numbered: &str) -> i64: numbered.parse() ?? 0
+
 fn session_clear_dead_work_dirs(parent: &str, prefix: &str):
     for name in with_fs_list_dir(parent).split("\n"):
         if not name.starts_with(prefix): continue
         let numbered = name.slice(prefix.len(), name.len())
         let level = numbered.index_of("_O")
         if level <= 0: continue
-        let session: i64 = numbered.slice(0, level).parse() ?? 0
-        let owner = (session / 1000) as i32
+        let owner = (session_id_in(numbered.slice(0, level)) / 1000) as i32
         if owner <= 0 or owner == runtime_getpid() or with_process_alive(owner) != 0: continue
         runtime_remove_tree(parent ++ "/" ++ name)
 
