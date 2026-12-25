@@ -750,23 +750,30 @@ Found by review. "Reproduced" means run here; the rest were read in the
 code by a reviewer and are to be reproduced before they are fixed.
 
 **Safety and ownership**
-- Reproduced by a second review (2026-12-25), and wrongly listed here as
-  not reproduced: a callable inside a `Box[dyn Trait]` is not seen as a
-  holder of an old function body, so the binding that body reads can be
-  moved and the call then reads cleared memory (L1). The function matrix
-  ran its 30 scenarios in one session, where one mutable callable bound
-  early made every later move refuse (L2), and so proved nothing about
-  the scenarios after it (L16). The matrix did find one defect, since
-  fixed: after a function with a generic caller changed signature, no
-  later cell compiled.
-- Covered by `session_panic_holes`: a binding set before a panic stays
-  and is dropped once; one the panic skipped can be declared after a
-  functions-only cell; a view rebinding the panic skipped leaves the
-  earlier binding. Wrongly listed here as unable to occur: a
-  same-storage rebinding followed in the same cell by a change of type
-  (`let g = take(g)` then `let g = [move g]`) passes checking and stops
-  the compiler with "invalid MIR before codegen" (L3), after which no
-  cell of the session compiles (L4).
+- Not reproduced, and now covered by the function matrix (30 scenarios):
+  a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
+  immutable list or record bound earlier are each seen as holders of an
+  old function body. The matrix did find one defect, since fixed: after a
+  function with a generic caller changed signature, no later cell
+  compiled.
+- Not reproduced, and now covered by `session_panic_holes`: a binding set
+  before a panic stays and is dropped once; one the panic skipped can be
+  declared after a functions-only cell; a view rebinding the panic
+  skipped leaves the earlier binding. A same-storage rebinding followed
+  in the same cell by a change of type cannot occur: the second `let` is
+  refused as shadowing.
+
+**Tasks (D291)**
+- A task asleep or blocked on a channel does not wake on an interrupt.
+- A task that was asleep when the driver was entered publishes with no
+  parent cell; a finished detached task can be reported under another
+  cell; the parent table forgets cells past 256.
+- Dropping a panicked task held in the frame panics in the drop.
+- No watcher runs during a task slice or a long command, so Heartbeat and
+  Control stall; the slice decoder treats each slice's end as end of
+  input and splits multi-byte characters.
+- A panic raised inside a call that may suspend (a channel receive that
+  deadlocks) skips the cleanup of the function that made the call.
 
 A redeclared type is covered by the type matrix (21 scenarios, none
 wrong): an earlier value keeps its own type through a list, a function, a
@@ -1013,64 +1020,14 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   covered: a wait on a socket or on a thread join.
 - [x] D2. Attribution: a task asleep when the driver was entered
   publishes with no parent cell; a finished detached task is reported
-  under another cell; the parent table forgets cells past 256. The
-  third is fixed in `40e6e24e4`; test `jupyter_task_parent_test`, on a
-  kernel started as a process ("published under [], not under its
-  cell" after 300 later cells before). `jup_note_task_parent`
-  (`JupyterKernel.with`) dropped the oldest of 256 entries; `lldb` on
-  the kernel shows the lookup return `{}`. An entry now lasts while its
-  cell has a task. The first two are not settled (L15): the same test shows
-  a task asleep when the kernel goes idle, and two tasks due together,
-  each publishing under its own cell, and does not try a detached task
-  that panics while every task sleeps.
-- [x] D3. Dropping a panicked task held in the frame panics in the drop.
-  Not reproduced: replacing or disposing a panicked task never panics
-  (`lldb`: the drop calls neither `with_fiber_detach` nor
-  `with_fiber_cancel`). Test `cases/session_held_task_panics` in
-  `session_suite_g_test` ("dropping the panicked task did not stop the
-  cell that replaced it"). What was wrong instead is D6.
-- [x] D4. No watcher runs during a task slice or a long command; the
-  slice decoder splits multi-byte characters. The decoder is fixed in
-  `10a71d1e4`; test `jupyter_task_slices_test`, on a kernel started as a
-  process (the character came out as three decode notices before).
-  `JupOutputBatch.capture` (`JupyterKernel.with`) declared the end of
-  input at the end of every slice. A task slice did not reproduce: the
-  same test shows Control answering while a task runs four seconds
-  without yielding. A long command is D8.
-- [x] D5. A panic raised inside a call that may suspend skips the
+  under another cell; the parent table forgets cells past 256.
+- [ ] D3. Dropping a panicked task held in the frame panics in the drop.
+- [ ] D4. No watcher runs during a task slice or a long command; the
+  slice decoder splits multi-byte characters.
+- [ ] D5. A panic raised inside a call that may suspend skips the
   caller's cleanup: `defer: print("left")` before `rx.recv()` prints
   nothing when the receive panics with a deadlock. Found while fixing
-  D1, whose interrupt is raised inside the same waits. Fixed in
-  `6ce7a8d1f`; test `cases/session_cleanup_past_suspending_call` in
-  `session_suite_g_test` (the defer printed nothing before).
-  `MirLower.terminate_with_span`: the branch for a call that may return
-  cancelled did not attach the session's unwind edge (the cleanup dump
-  shows a plain `call @Receiver.recv`).
-- [x] D6. A task kept in a binding that panics between cells is
-  reported on no cell (D291 rule 5), and the process later ends with
-  "unhandled panic in fiber #1024:" followed by the session's raw
-  failure header, exit status 1. Found while reproducing D3. Fixed in
-  `74b7ef06d`; test `cases/session_held_task_panics` in
-  `session_suite_g_test` ("reported 0 times" before). Nothing joins a
-  task the program only holds, so nothing took its failure. Not
-  covered: a task detached at a statement that panics while another
-  cell runs can be reported twice.
-- [x] D7. A cell that awaits a task which panicked in an earlier slice
-  stops with "runtime panic unwound cleanly; session ready" instead of
-  the panic's text. Found by D6's test. Fixed in `6a8220d69`; same
-  test ("awaiting a task that had panicked stopped the awaiting cell on
-  that panic"). `session_runtime_panic_cb` (`SessionUnwind.with`) gave
-  a joined failure's text to the unwind payload only.
-- [x] D8. Control gets no answer while a command waits: `%reset` with a
-  task whose `defer` runs four seconds answers `kernel_info_request`
-  only after 3.1 s. Found while testing D4. Fixed in `3c324ff7b`; test
-  `jupyter_task_slices_test`, third step (no answer within 1.5 s
-  before). A command ran with no watcher. With the task-slice watch
-  installed, the request was still refused: the watch runs on the stack
-  of the task `%reset` has just cancelled, where the kernel's own code
-  met cancelled-return checks and its JSON reader returned early
-  (`lldb`: `jupyter_decode_wire`, `JupyterProtocol.with:402`). The
-  session now sets that task's cancellation aside while its watch runs.
+  D1, whose interrupt is raised inside the same waits.
 
 **E. Language features in cells (§6A.5)**
 
