@@ -1828,7 +1828,11 @@ impl ComptimeEvaluator:
             return comptime_value_str("")
         if kind == TypeKind.TY_ENUM and sema.enum_repr_type(resolved as i32) != 0:
             return comptime_value_int(resolved as i32, 0)
-        if kind == TypeKind.TY_STRUCT:
+        if kind == TypeKind.TY_ENUM:
+            let zero_variant = sema.enum_variant_sym_for_discriminant(resolved as i32, 0)
+            if zero_variant != 0: return comptime_value_enum(resolved as i32, zero_variant, extra_values.len(), 0)
+        let record_instance = kind == TypeKind.TY_GENERIC_INST and sema.std_generic_of(resolved as i32) == StdGeneric.None and sema.type_reflection_variant_count(resolved as i32) == 0
+        if kind == TypeKind.TY_STRUCT or record_instance:
             let fc = sema.type_reflection_field_count(resolved as i32)
             let fields = []
             for fi in 0..fc:
