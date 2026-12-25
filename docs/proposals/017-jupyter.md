@@ -958,6 +958,23 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   with "invalid MIR before codegen". Fixed in `0e41fddf3`; test
   `behav_box_field_as_tail`. `MirBuilder.place_local_type`
   (`MirLower.with`) gave a place that goes through a box no type.
+- [x] B9. Found by group B's first battery (`orc-agreement-full` red), in
+  every compiled program: zeroing a record wrote its fields and left the
+  bytes between them undefined, while the drop guard compares the whole
+  storage, so on a dirty stack an empty value was destroyed. Fixed in
+  `5cae856f7` (`mir_emit_stmt`, `CodegenDispatch.with`), with
+  `551b37f64` making MIR state an unassigned variable as cleared
+  storage. Test: `behav_var_without_value` under `test --orc-agreement`
+  (`drop 0` six times before).
+- [x] B10. Found by the same battery (`evaluator-agreement` red): the
+  compile-time evaluator kept a replaced value until its loop ended when
+  the loop's body was one statement, and destroyed them newest first.
+  Fixed in `6bf011883` (`eval_loop_iteration`, `ComptimeEval.with`).
+  Test: `behav_reassigned_in_branch_after_move` under `test --agreement`.
+- [x] B11. Found by the same battery: the evaluator had no zero value for
+  a plain enum or a generic record and refused the program. Fixed in
+  `542c377da` (`default_value_for_type`, `ComptimeEval.with`). Test:
+  `behav_var_without_value` under `test --agreement`.
 
 **C. Runtime and materialization (§6A.5)**
 
