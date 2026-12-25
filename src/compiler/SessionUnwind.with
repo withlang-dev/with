@@ -1136,6 +1136,8 @@ unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, f
         (*ctx).failure_kind = kind
         if kind != SESSION_FAIL_INTERRUPT:
             (*ctx).panic_payload = with_str_from_bytes(msg + SESSION_FIBER_HEADER as u64, size - SESSION_FIBER_HEADER)
+            if (*ctx).interactive and (*ctx).last_msg.len() == 0:
+                (*ctx).last_msg = if (*ctx).panic_payload.starts_with("panic: "): (*ctx).panic_payload.slice(7, (*ctx).panic_payload.len()) else: with_str_clone_ref((*ctx).panic_payload)
         with_free(msg as *mut c_void)
     else:
         session_claim_panic(ctx_addr)

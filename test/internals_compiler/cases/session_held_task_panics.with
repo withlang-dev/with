@@ -41,7 +41,7 @@ fn exercise(exe: &str, opt: i32, go: &str):
     let second = reported(eng, go)
     assert(second.len() == 1 and second[0].contains("a task started in cell [4]"), second.join(" | "))
     let awaited = ran(eng, "later.await")
-    assert(not awaited.ok and awaited.error_kind == SESS_ERR_PANIC, f"{awaited.error_kind} {awaited.error_message}")
+    assert(not awaited.ok and awaited.error_kind == SESS_ERR_PANIC and awaited.error_message.contains("index out of bounds"), f"{awaited.error_kind} {awaited.error_message}")
     print(f"-O{opt} awaiting a task that had panicked stopped the awaiting cell on that panic")
 
     let last = ran(eng, "let unheard = boom(\"" ++ go ++ "\")")
