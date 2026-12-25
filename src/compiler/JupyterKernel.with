@@ -188,23 +188,27 @@ impl JupOutputBatch:
     mut fn stdout(text: &str):
         add("stdout", text)
 
-    mut fn capture(mut k: JupyterKernel, res: &SessionSubmitResult, ends: bool = true):
-        var out: isize = 0
-        var err: isize = 0
-        let out_size = if res.presentation.piped: res.presentation.streams.out.len() else: res.output.len()
-        let err_size = if res.presentation.piped: res.presentation.streams.err.len() else: res.stderr_output.len()
-        for item in &res.presentation.displays:
+    mut fn present(mut k: JupyterKernel, shown: &SessionPresentation, output: &str, stderr_output: &str, out_from: isize, err_from: isize, displays_from: isize):
+        var out = out_from
+        var err = err_from
+        let out_size = if shown.piped: shown.streams.out.len() else: output.len()
+        let err_size = if shown.piped: shown.streams.err.len() else: stderr_output.len()
+        for (at, item) in shown.displays.enumerate():
+            if at < displays_from: continue
             if out < item.stdout_bytes:
-                stdout(jup_decode_capture(k.stdout_dec, res.presentation.streams.out, res.output, out, item.stdout_bytes))
+                stdout(jup_decode_capture(k.stdout_dec, shown.streams.out, output, out, item.stdout_bytes))
             if err < item.stderr_bytes:
-                add("stderr", jup_decode_capture(k.stderr_dec, res.presentation.streams.err, res.stderr_output, err, item.stderr_bytes))
+                add("stderr", jup_decode_capture(k.stderr_dec, shown.streams.err, stderr_output, err, item.stderr_bytes))
             out = item.stdout_bytes
             err = item.stderr_bytes
             if not item.stream_only: add("display_data", item.data)
         if out < out_size:
-            stdout(jup_decode_capture(k.stdout_dec, res.presentation.streams.out, res.output, out, out_size))
+            stdout(jup_decode_capture(k.stdout_dec, shown.streams.out, output, out, out_size))
         if err < err_size:
-            add("stderr", jup_decode_capture(k.stderr_dec, res.presentation.streams.err, res.stderr_output, err, err_size))
+            add("stderr", jup_decode_capture(k.stderr_dec, shown.streams.err, stderr_output, err, err_size))
+
+    mut fn capture(mut k: JupyterKernel, res: &SessionSubmitResult, ends: bool = true):
+        present(k, res.presentation, res.output, res.stderr_output, g_jup_stream_out, g_jup_stream_err, g_jup_stream_displays)
         if ends:
             stdout(k.stdout_dec.finish_eof().join(""))
             add("stderr", k.stderr_dec.finish_eof().join(""))
@@ -232,24 +236,71 @@ fn jup_result_data(payload: &str, mime: bool) -> str:
     if mime: with_str_clone_ref(payload)
     else: "{\"text/plain\":" ++ jup_json_quote(payload) ++ "}"
 
+fn jup_stream_body(name: &str, text: &str) -> str: "{\"name\":" ++ jup_json_quote(name) ++ ",\"text\":" ++ jup_json_quote(text) ++ "}"
+
+fn jup_part_message(part: &JupOutputPart, count: i64) -> (str, str):
+    if part.kind == "display_data": return ("display_data", "{\"data\":" ++ part.payload ++ ",\"metadata\":{}}")
+    if part.kind == "execute_result" or part.kind == "mime_result":
+        return ("execute_result", f"{{\"execution_count\":{count},\"data\":" ++ jup_result_data(part.payload, part.kind == "mime_result") ++ ",\"metadata\":{}}")
+    ("stream", jup_stream_body(part.kind, part.payload))
+
 fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch, count: i64):
     for part in &batch.parts:
-        var msg = "stream"
-        var body = ""
-        if part.kind == "display_data":
-            msg = "display_data"
-            body = "{\"data\":" ++ part.payload ++ ",\"metadata\":{}}"
-        else if part.kind == "execute_result" or part.kind == "mime_result":
-            msg = "execute_result"
-            let data = jup_result_data(part.payload, part.kind == "mime_result")
-            body = f"{{\"execution_count\":{count},\"data\":" ++ data ++ ",\"metadata\":{}}"
-        else:
-            body = "{\"name\":" ++ jup_json_quote(part.kind) ++ ",\"text\":" ++ jup_json_quote(part.payload) ++ "}"
-        let topic = "kernel." ++ k.session_uuid ++ "." ++ msg
-        jup_pub_iopub(k, topic, msg, parent, body)
-    if batch.diagnostic.len() > 0:
-        let body = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(batch.diagnostic) ++ "}"
-        jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".stream", "stream", parent, body)
+        let (msg, body) = jup_part_message(part, count)
+        jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ "." ++ msg, msg, parent, body)
+    if batch.diagnostic.len() > 0: jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".stream", "stream", parent, jup_stream_body("stdout", batch.diagnostic))
+
+let JUP_STREAM_NS: i64 = 100000000
+
+var g_jup_stream_live: Atomic[i32]
+var g_jup_stream_step: Atomic[i32]
+var g_jup_stream_ns: i64 = 0
+var g_jup_stream_out: isize = 0
+var g_jup_stream_err: isize = 0
+var g_jup_stream_displays: isize = 0
+var g_jup_stream_used: i64 = 0
+var g_jup_stream_truncated = false
+
+fn jup_stream_reset():
+    g_jup_stream_live.store(0, .Release)
+    g_jup_stream_out = 0
+    g_jup_stream_err = 0
+    g_jup_stream_displays = 0
+    g_jup_stream_used = 0
+    g_jup_stream_truncated = false
+
+fn jup_stream_stop():
+    g_jup_stream_live.store(0, .Release)
+    while g_jup_stream_step.swap(1, .Acquire) != 0: with_usleep(50)
+    g_jup_stream_step.store(0, .Release)
+
+fn jup_stream_progress(addr: i64):
+    if g_jup_stream_step.swap(1, .Acquire) != 0: return
+    defer: g_jup_stream_step.store(0, .Release)
+    if g_jup_stream_live.load(.Acquire) == 0: return
+    g_jup_stream_ns = with_clock_nanos()
+    let progress = session_presented_since(g_jup_stream_out, g_jup_stream_err, g_jup_stream_displays)
+    if progress.out_end == g_jup_stream_out and progress.err_end == g_jup_stream_err and progress.displays_end == g_jup_stream_displays: return
+    unsafe:
+        let k = addr as *mut JupyterKernel
+        var batch = jup_output_batch((*k).jlim)
+        batch.used = g_jup_stream_used
+        var shown = session_presentation(0)
+        shown.piped = true
+        shown.streams.out = progress.out
+        shown.streams.err = progress.err
+        shown.displays = progress.displays
+        batch.present(*k, shown, "", "", 0, 0, 0)
+        for part in &batch.parts:
+            let (msg, body) = jup_part_message(part, 0)
+            jup_live_publish(addr, msg, g_jup_exec_parent, body)
+        if batch.diagnostic.len() > 0: jup_live_publish(addr, "stream", g_jup_exec_parent, jup_stream_body("stdout", batch.diagnostic))
+        g_jup_stream_used = batch.used
+        g_jup_stream_truncated = batch.truncated
+        if batch.truncated: g_jup_stream_live.store(0, .Release)
+    g_jup_stream_out = progress.out_end
+    g_jup_stream_err = progress.err_end
+    g_jup_stream_displays = progress.displays_end
 
 fn jup_answers_refusal(msg: &JupyterMessage) -> bool: msg.header_raw.len() > 0 and msg.header.msg_type.ends_with("_request")
 
@@ -394,6 +445,7 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
             let now_ns = with_clock_nanos()
+            if g_jup_stream_live.load(.Acquire) != 0 and now_ns - g_jup_stream_ns >= JUP_STREAM_NS: jup_stream_progress(kaddr)
             if g_jup_parent_pid > 0 and g_jup_exec_shutdown.load(.Acquire) == 0 and jup_parent_dead(g_jup_parent_pid):
                 g_jup_exec_shutdown.store(1, .Release)
                 g_jup_exec_cancelled.store(1, .Release)
@@ -490,6 +542,7 @@ fn jup_execution_begin(mut k: JupyterKernel, parent: &str, identities: &List[Lis
     g_jup_exec_shutdown.store(0, .Release)
     g_jup_exec_disconnected.store(0, .Release)
     g_jup_exec_cancelled.store(0, .Release)
+    jup_stream_reset()
     session_clock_reset(k.jlim.execution_ms)
     g_jup_exec_interrupt_ns = 0
     g_jup_exec_unint_notified = 0
@@ -511,6 +564,7 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
     session_set_stdin_hook(0, 0)
     g_jup_exec_active.store(0, .Release)
     with_thread_join(watcher)
+    jup_stream_reset()
     k.rejected_invalid_count += g_jup_exec_refused.swap(0)
     g_jup_exec_kernel_ptr = 0
     session_clear_pending_interrupt()
@@ -909,10 +963,14 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", failure)
                     jup_pub_status(k, parent_str, "idle")
                     return handled
+                g_jup_stream_live.store((not silent) as i32, .Release)
                 var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, cmd)
+                jup_stream_stop()
                 k.engine = eng2
                 jup_note_task_parent(k, res.submission_id, parent_str)
                 var batch = jup_output_batch(k.jlim)
+                batch.used = g_jup_stream_used
+                batch.truncated = g_jup_stream_truncated
                 if store_history:
                     let answer = if not res.ok: res.error_message
                         else if res.presentation.kind == 2: jupyter_mime_plain_text(res.exec_result)

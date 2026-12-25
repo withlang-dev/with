@@ -1789,6 +1789,31 @@ fn session_rt_display(json: &str, valid: i32):
         (*p).available -= json.len()
         (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json), stream_only: false })
 
+type SessionProgress {
+    out: List[u8], err: List[u8], displays: List[SessionDisplay],
+    out_end: isize, err_end: isize, displays_end: isize,
+}
+
+fn session_presented_since(out_from: isize, err_from: isize, displays_from: isize) -> SessionProgress:
+    var progress = SessionProgress { out: [], err: [], displays: [], out_end: out_from, err_end: err_from, displays_end: displays_from }
+    if g_session_presentation == 0 or g_session_pipes == 0: return progress
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    unsafe:
+        let pipes = g_session_pipes as *mut SessionPipes
+        let shown = g_session_presentation as *mut SessionPresentation
+        if (*pipes).out_path.len() == 0 or not (*pipes).user: return progress
+        progress.out_end = (*pipes).current.out.len()
+        progress.err_end = (*pipes).current.err.len()
+        progress.displays_end = (*shown).displays.len()
+        for at in out_from..progress.out_end: progress.out.push((*pipes).current.out[at])
+        for at in err_from..progress.err_end: progress.err.push((*pipes).current.err[at])
+        for at in displays_from..progress.displays_end:
+            progress.displays.push(SessionDisplay { stdout_bytes: (*shown).displays[at].stdout_bytes - out_from as i64, stderr_bytes: (*shown).displays[at].stderr_bytes - err_from as i64, stream_only: (*shown).displays[at].stream_only, data: with_str_clone_ref((*shown).displays[at].data) })
+    progress
+
 fn session_rt_result(kind: i32, value: &str):
     assert(g_session_presentation != 0, "no active submission for expression result")
     while g_session_present_lock.swap(1, .Acquire) != 0: {}
