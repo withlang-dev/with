@@ -1052,8 +1052,10 @@ impl Codegen:
             return declare_module_binding_global(name_sym, global_ty, is_mut)
         define_module_binding_global(name_sym, global_ty, init, is_mut)
 
+    fn loaded_by_earlier_cell() -> bool: session_cell and current_decl_index < sema.session_first_decl
+
     mut fn register_module_global_drop(name_sym: i32, tid: i32):
-        if tid == 0 or sema.type_needs_drop_frozen(tid) == 0: return
+        if tid == 0 or sema.type_needs_drop_frozen(tid) == 0 or loaded_by_earlier_cell(): return
         for i in 0..module_drop_global_syms.len():
             if module_drop_global_syms[i] == name_sym: return
         module_drop_global_syms.push(name_sym)
@@ -1071,6 +1073,7 @@ impl Codegen:
             register_module_global_drop(name_sym, result_tid)
         if current_decl_is_imported_module_symbol() and not tree_bundle_carries_current_decl():
             return true
+        if loaded_by_earlier_cell(): return true
         module_runtime_init_syms.push(name_sym)
         module_runtime_init_nodes.push(value_node)
         module_runtime_init_type_ids.push(result_tid)

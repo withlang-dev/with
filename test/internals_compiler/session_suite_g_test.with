@@ -1,0 +1,8 @@
+//! expect-stdout: a module's global is destroyed when its session closes: 7
+//! expect-stdout: a module's global is destroyed when its session closes: 7
+//! expect-stdout: a module's globals are its own beside session bindings of their names, and its initializers run once
+
+use cases.session_module_globals.run_session_module_globals
+
+fn main:
+    run_session_module_globals()

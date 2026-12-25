@@ -47,6 +47,8 @@ enum AtomicOrdering: i32:
     ACQ_REL = 3
     SEQ_CST = 4
 
+pub const SESSION_CELL_INITIALIZERS = "__with_cell_inits"
+pub const SESSION_CELL_FINALIZERS = "__with_cell_fini"
 const TYPE_BODY_NONE: i32 = 0
 const TYPE_BODY_PENDING: i32 = 1
 const TYPE_BODY_DEFINING: i32 = 2
@@ -6922,6 +6924,7 @@ impl Codegen:
         if unit_total <= 1 or unit_index == 0:
             emit_module_runtime_init_helpers()
             emit_bundle_initializer()
+        if session_cell: emit_session_cell_initializers()
         if had_error != 0:
             return 1
 
@@ -7103,6 +7106,29 @@ impl Codegen:
         emit_module_global_drops(fini)
         wl_build_ret_void(builder)
         saved.restore_into(self)
+
+    mut fn emit_session_cell_initializers():
+        emit_module_runtime_init_helpers()
+        if had_error != 0: return
+        let void_fn = wl_function_type(wl_void_type(context), 0, 0, 0)
+        if module_runtime_init_fns.len() > 0:
+            let initializers = wl_add_function(llmod, SESSION_CELL_INITIALIZERS, void_fn)
+            wl_position_at_end(builder, wl_append_bb(context, initializers, "entry"))
+            emit_run_module_runtime_inits()
+            let i32_ty = wl_i32_type(context)
+            let progress_params = [i32_ty, i32_ty]
+            let progress_ty = wl_function_type(wl_void_type(context), list_data_i64(progress_params), 2, 0)
+            var progress = wl_get_named_function(llmod, "__with_sess_at")
+            if progress == 0: progress = wl_add_function(llmod, "__with_sess_at", progress_ty)
+            let initialized = [wl_const_int(i32_ty, 0, 0), wl_const_int(i32_ty, 0, 0)]
+            wl_build_call(builder, progress_ty, progress, list_data_i64(initialized), 2)
+            wl_build_ret_void(builder)
+        if module_drop_global_syms.len() > 0:
+            let finalizers = wl_add_function(llmod, SESSION_CELL_FINALIZERS, void_fn)
+            let saved = enter_synthesized_fn_state(finalizers, 0, wl_void_type(context), 0)
+            emit_module_global_drops(finalizers)
+            wl_build_ret_void(builder)
+            saved.restore_into(self)
 
     mut fn emit_module_global_drops(function: i64):
         current_function = function
