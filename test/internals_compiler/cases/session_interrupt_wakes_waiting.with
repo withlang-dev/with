@@ -1,0 +1,101 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use compiler.SessionUnwind.{session_request_active_interrupt, session_clear_pending_interrupt, session_tasks_pending}
+use ComptimeWorkspaceNative
+use std.process.env
+use rt.rt_core
+use rt.fiber_core
+
+let WAIT_SECONDS = 8
+let PROMPT_NS: i64 = 4000000000
+
+var g_waiting_step: Atomic[i32]
+var g_waiting_over: Atomic[i32]
+var g_waiting_stuck: Atomic[i32]
+
+fn waiting_dir() -> str: runtime_temp_dir() ++ f"/with-session-interrupt-waiting-{runtime_getpid()}"
+
+fn waiting_flag() -> str: waiting_dir() ++ "/ready"
+
+fn step_named(step: i32) -> str:
+    if step == 0: "a cell awaiting a sleeping task" else if step == 1: "a cell awaiting a task blocked on a channel" else: "a sleeping task between cells"
+
+unsafe fn interrupt_once_waiting(_unused: *mut u8) -> i32:
+    let flag = waiting_flag()
+    while runtime_file_exists(flag) == 0: runtime_nanosleep(1000000)
+    runtime_nanosleep(100000000)
+    session_request_active_interrupt()
+    let limit = runtime_clock_nanos() + PROMPT_NS
+    while g_waiting_over.load() == 0:
+        if runtime_clock_nanos() > limit:
+            g_waiting_stuck.store(1)
+            with_runtime_request_cancel_all()
+            return 1
+        runtime_nanosleep(1000000)
+    0
+
+fn watched(step: i32) -> i64:
+    assert(runtime_file_exists(waiting_flag()) == 0)
+    g_waiting_step.store(step)
+    g_waiting_over.store(0)
+    session_clear_pending_interrupt()
+    let sender = with_thread_spawn(interrupt_once_waiting as *mut u8, 0 as *mut u8)
+    assert(sender >= 0)
+    sender
+
+fn settled(sender: i64):
+    g_waiting_over.store(1)
+    with_thread_join(sender)
+    assert(g_waiting_stuck.load() == 0, f"{step_named(g_waiting_step.load())} was still waiting {PROMPT_NS / 1000000000} s after the interrupt")
+    assert(runtime_remove_file(waiting_flag()) == 0)
+
+fn interrupted(mut eng: SessionEngine, step: i32, cell: &str, printed: &str):
+    let sender = watched(step)
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    settled(sender)
+    assert(not result.ok and result.error_kind == SESS_ERR_INTERRUPTED, f"{step_named(step)}: {result.error_kind} {result.error_message}")
+    assert(result.output.replace("\r\n", "\n").trim() == printed, f"{step_named(step)} printed {result.output}, not {printed}")
+    assert(eng.state == SESSION_STATE_READY)
+    let (after, healthy) = session_engine_submit(eng, "40 + 2", true)
+    eng = after
+    assert(healthy.ok and healthy.exec_result == "42", healthy.error_message)
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let ready = waiting_flag()
+    let (opened, prepared) = session_engine_submit(eng, f"use std.time\nuse std.fs\nuse std.channel\nasync fn long_sleep() -> i64:\n    defer: print(\"sleeper left\")\n    fs.write_file(\"{ready}\", \"x\").unwrap()\n    time.sleep({WAIT_SECONDS}.secs()).await\n    1\nasync fn long_recv(from: Receiver[i64]) -> i64:\n    defer: print(\"receiver left\")\n    fs.write_file(\"{ready}\", \"x\").unwrap()\n    from.recv() ?? 0\n", true)
+    eng = opened
+    assert(prepared.ok, prepared.error_message)
+
+    interrupted(eng, 0, "long_sleep().await", "sleeper left")
+    print(f"-O{opt} an interrupt woke a sleeping task the cell awaited")
+
+    interrupted(eng, 1, "let (kept_tx, given_rx) = chan[i64](1)\nlong_recv(given_rx).await", "receiver left")
+    print(f"-O{opt} an interrupt woke a task blocked on a channel")
+
+    let (started, kept) = session_engine_submit(eng, "long_sleep()", true)
+    eng = started
+    assert(kept.ok and session_tasks_pending(), kept.error_message)
+    let sender = watched(2)
+    var reported = SESS_ERR_NONE
+    var said = ""
+    while session_tasks_pending():
+        let (driven, slice) = session_engine_drive(eng, 2000000)
+        if driven and not slice.ok:
+            reported = slice.error_kind
+            said = slice.error_message
+    settled(sender)
+    assert(reported == SESS_ERR_INTERRUPTED and said.contains("interrupted"), f"between cells: {reported} {said}")
+    let (after, healthy) = session_engine_submit(eng, "40 + 2", true)
+    eng = after
+    assert(healthy.ok and healthy.exec_result == "42", healthy.error_message)
+    print(f"-O{opt} an interrupt between cells stopped the sleeping task")
+    assert(session_engine_dispose(eng).len() == 0)
+
+pub fn run_session_interrupt_wakes_waiting():
+    comptime_workspace_native_register()
+    assert(runtime_mkdir_p(waiting_dir()) == 0)
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)
+    assert(runtime_remove_tree(waiting_dir()) == 0)

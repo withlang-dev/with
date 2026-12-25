@@ -12,12 +12,19 @@
 //! expect-stdout: a cell whose output could not be restored still committed what it ran
 //! expect-stdout: -O1 a panic inside a channel receive ran the waiting function's defer and destructor
 //! expect-stdout: -O2 a panic inside a channel receive ran the waiting function's defer and destructor
+//! expect-stdout: -O1 an interrupt woke a sleeping task the cell awaited
+//! expect-stdout: -O1 an interrupt woke a task blocked on a channel
+//! expect-stdout: -O1 an interrupt between cells stopped the sleeping task
+//! expect-stdout: -O2 an interrupt woke a sleeping task the cell awaited
+//! expect-stdout: -O2 an interrupt woke a task blocked on a channel
+//! expect-stdout: -O2 an interrupt between cells stopped the sleeping task
 
 use cases.session_capture_end_fails.run_session_capture_end_fails
 use cases.session_cleanup_past_suspending_call.run_session_cleanup_past_suspending_call
 use cases.session_dead_work_dirs.run_session_dead_work_dirs
 use cases.session_disposed_released.run_session_disposed_released
 use cases.session_env_untouched.run_session_env_untouched
+use cases.session_interrupt_wakes_waiting.run_session_interrupt_wakes_waiting
 use cases.session_module_globals.run_session_module_globals
 use cases.session_reset_live_task.run_session_reset_live_task
 use cases.session_unwind_near_limit.run_session_unwind_near_limit
@@ -33,3 +40,4 @@ fn main:
     run_session_env_untouched()
     run_session_capture_end_fails()
     run_session_cleanup_past_suspending_call()
+    run_session_interrupt_wakes_waiting()

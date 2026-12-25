@@ -14,6 +14,8 @@ extern fn with_fiber_in_fiber() -> i32
 extern fn with_fiber_yield() -> Unit
 extern fn with_runtime_has_fibers() -> i32
 extern fn with_runtime_run_one_step() -> Unit
+extern fn with_session_wait_interrupt_due() -> i32
+extern fn with_session_wait_interrupt_deliver() -> Unit
 extern fn with_runtime_current_cancel_requested() -> i32
 extern fn with_runtime_current_set_cancelled_return() -> Unit
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
@@ -221,6 +223,14 @@ pub fn with_channel_send(ch_handle: i64, value_ptr: *const u8):
             if channel_grow(ch_handle) != 0:
                 break
         chan_unlock(ch_handle)
+        if with_session_wait_interrupt_due() != 0:
+            // As when cancellation cuts the wait short: the value never
+            // entered the channel, and the interrupt unwinds past this call.
+            let drop_fn = chan_drop_fn(ch_handle)
+            if drop_fn as i64 != 0:
+                drop_fn(value_ptr as *mut u8)
+            with_session_wait_interrupt_deliver()
+            return
         channel_block_until_progress()
         chan_lock(ch_handle)
         // #1000: outside a fiber, with no fiber left to receive, the wait
@@ -257,6 +267,8 @@ pub fn with_channel_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
         chan_unlock(ch_handle)
         if channel_wait_cut_short():
             return -1
+        if with_session_wait_interrupt_due() != 0:
+            with_session_wait_interrupt_deliver()
         channel_block_until_progress()
         chan_lock(ch_handle)
         // #1000: None means closed and drained (channels.md); an open, empty

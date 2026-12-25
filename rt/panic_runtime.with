@@ -66,6 +66,34 @@ pub fn with_session_checkpoint_poll():
             let hook_fn: extern "C" fn() -> Unit = *(&g_session_checkpoint_hook as *const i64 as *const extern "C" fn() -> Unit)
             hook_fn()
 
+// D291 rule 6: a fiber that sleeps or waits on a channel reaches no compiled
+// checkpoint, so an interrupt never found it. A session installs two hooks:
+// the first says whether it has an interrupt to deliver to the code that is
+// waiting, the second delivers it, unwinding the waiting fiber. Zero in an
+// ordinary binary: a wait there asks nothing.
+var g_session_wait_due_hook: i64 = 0
+var g_session_wait_deliver_hook: i64 = 0
+
+pub fn with_session_set_wait_hooks(due: i64, deliver: i64):
+    g_session_wait_due_hook = due
+    g_session_wait_deliver_hook = deliver
+
+/// 1 when a session has an interrupt to deliver to the code that waits here.
+pub fn with_session_wait_interrupt_due() -> i32:
+    if g_session_wait_due_hook == 0: return 0
+    unsafe:
+        let hook_fn: extern "C" fn() -> i32 = *(&g_session_wait_due_hook as *const i64 as *const extern "C" fn() -> i32)
+        hook_fn()
+
+/// Delivers that interrupt. The caller holds no lock and owns nothing it has
+/// not released: when the session unwinds the waiting fiber, this call does
+/// not return.
+pub fn with_session_wait_interrupt_deliver():
+    if g_session_wait_deliver_hook == 0: return
+    unsafe:
+        let hook_fn: extern "C" fn() -> Unit = *(&g_session_wait_deliver_hook as *const i64 as *const extern "C" fn() -> Unit)
+        hook_fn()
+
 // D285 (ASY-005): end native EH before suspending to join tracked children
 // while keeping unwind_active = 1.
 pub fn with_session_suspending_end_eh(exn: *mut u8):

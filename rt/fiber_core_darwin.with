@@ -34,6 +34,8 @@ extern fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64
 extern fn rt_thread_join(handle: i64) -> i32
 extern fn rt_nanosleep(ns: i64) -> i32
 extern fn rt_clock_ns() -> i64
+extern fn with_session_wait_interrupt_due() -> i32
+extern fn with_session_wait_interrupt_deliver() -> Unit
 @[link_name("pthread_self")]
 extern fn rt_libc_pthread_self() -> i64
 @[link_name("pthread_mutex_init")]
@@ -982,6 +984,9 @@ pub fn with_fiber_sleep_until(wake_at: i64) -> i32:
         let wait = wake_at - rt_clock_ns()
         return if wait > 0: rt_nanosleep(wait) else: 0
     while true:
+        // D291 rule 6: a session interrupt finds a sleeping fiber here, with
+        // its wake time cleared, and unwinds it.
+        if with_session_wait_interrupt_due() != 0: with_session_wait_interrupt_deliver()
         if fiber_cancel_requested(current) != 0: return -1
         let now = rt_clock_ns()
         if now >= wake_at:

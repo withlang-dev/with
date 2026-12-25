@@ -1296,11 +1296,16 @@ fn session_invoke_root(root_addr: u64) -> i32:
     let cookie = wl_search_symbol("with_session_set_root_cookie")
     let trace = if session_guest_arg_count() != 0: wl_search_symbol("with_session_guest_trace") else: 0 as u64
     let cb: unsafe extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
+    let waits = wl_search_symbol("with_session_set_wait_hooks")
+    let due: extern "C" fn() -> i32 = session_wait_interrupt_due_cb
+    let deliver: extern "C" fn() -> Unit = session_wait_interrupt_deliver_cb
     unsafe:
         let set_hook: extern "C" fn(i64) -> i64 = *(&hook as *const u64 as *const extern "C" fn(i64) -> i64)
         let set_cookie: extern "C" fn(u64) -> u64 = *(&cookie as *const u64 as *const extern "C" fn(u64) -> u64)
         let prev_cookie = if cookie != 0: set_cookie(g_session_root_cookie) else: 0 as u64
         let prev_hook = if hook != 0: set_hook(cb as i64) else: 0 as i64
+        let set_waits: extern "C" fn(i64, i64) -> Unit = *(&waits as *const u64 as *const extern "C" fn(i64, i64) -> Unit)
+        if waits != 0: set_waits(due as i64, deliver as i64)
         let entry: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
         let guest_trace: extern "C" fn(i32) -> Unit = *(&trace as *const u64 as *const extern "C" fn(i32) -> Unit)
         let setter = if session_guest_arg_count() != 0: wl_search_symbol("with_session_set_fault_fd") else: 0 as u64
@@ -1316,6 +1321,7 @@ fn session_invoke_root(root_addr: u64) -> i32:
         if setter != 0: let _old = arm(previous_fd)
         g_guest_main_thread = 0
         if trace != 0: guest_trace(0)
+        if waits != 0: set_waits(0, 0)
         if hook != 0: set_hook(prev_hook)
         if cookie != 0: set_cookie(prev_cookie)
         let ctx = g_active_session_ctx as *mut SessionExecContext
@@ -1400,23 +1406,43 @@ fn session_orc_checkpoint_poll_cb():
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
+        session_take_interrupt_request(ctx_addr)
+        if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
+            (*ctx).interrupt_requested_epoch = (*ctx).epoch
+            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
+        if session_interrupt_should_deliver(ctx): session_deliver_interrupt(ctx_addr)
+
+fn session_take_interrupt_request(ctx_addr: i64):
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
         if session_clock_expired(): session_request_active_interrupt()
         if g_session_pending_interrupt.load(.Acquire) != 0 and g_session_pending_interrupt.swap(0) != 0:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
             session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
-        if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
-            (*ctx).interrupt_requested_epoch = (*ctx).epoch
-            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
-        if session_interrupt_should_deliver(ctx):
-            session_record_event(ctx_addr, TT_EV_INTERRUPT_DELIVER, g_orc_cell_poll_ticks)
-            (*ctx).unwind_active = 1
-            (*ctx).failure_sequence += 1
-            (*ctx).logical_failure_id = (*ctx).failure_sequence
-            (*ctx).failure_kind = SESSION_FAIL_INTERRUPT
-            if target_spec_resolved_name().starts_with("windows_"):
-                session_raise_native_windows(ctx, SESSION_FAIL_INTERRUPT)
-            else:
-                session_raise_native_itanium(ctx, SESSION_FAIL_INTERRUPT)
+
+fn session_deliver_interrupt(ctx_addr: i64):
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        session_record_event(ctx_addr, TT_EV_INTERRUPT_DELIVER, g_orc_cell_poll_ticks)
+        (*ctx).unwind_active = 1
+        (*ctx).failure_sequence += 1
+        (*ctx).logical_failure_id = (*ctx).failure_sequence
+        (*ctx).failure_kind = SESSION_FAIL_INTERRUPT
+        if target_spec_resolved_name().starts_with("windows_"):
+            session_raise_native_windows(ctx, SESSION_FAIL_INTERRUPT)
+        else:
+            session_raise_native_itanium(ctx, SESSION_FAIL_INTERRUPT)
+
+fn session_wait_interrupt_due_cb() -> i32:
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0: return 0
+    session_take_interrupt_request(ctx_addr)
+    session_interrupt_should_deliver(ctx_addr as *mut SessionExecContext) as i32
+
+fn session_wait_interrupt_deliver_cb():
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0: return
+    if session_interrupt_should_deliver(ctx_addr as *mut SessionExecContext): session_deliver_interrupt(ctx_addr)
 
 fn session_orc_suspending_end_cb(exn_addr: i64):
     session_suspending_end_native_eh(g_active_session_ctx, exn_addr)
@@ -2131,7 +2157,7 @@ var g_session_drive_everyone = false
 fn session_tasks_pending() -> bool: with_runtime_has_fibers() != 0
 
 fn session_tasks_capability() -> str:
-    if wl_search_symbol("with_runtime_next_session_ctx") == 0 or wl_search_symbol("with_runtime_request_cancel_all") == 0 or wl_search_symbol("with_fiber_session_ctx_set") == 0:
+    if wl_search_symbol("with_runtime_next_session_ctx") == 0 or wl_search_symbol("with_runtime_request_cancel_all") == 0 or wl_search_symbol("with_fiber_session_ctx_set") == 0 or wl_search_symbol("with_session_set_wait_hooks") == 0:
         return "this runtime cannot run a session's tasks between cells"
     ""
 

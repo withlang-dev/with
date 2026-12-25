@@ -470,7 +470,7 @@ fn link_stage_file_prefix_map_root() -> str:
     if eq <= 0: "" else: mapping.slice(0, eq)
 
 fn link_session_runtime_exports() -> List[str]:
-    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_session_set_fault_fd", "with_session_set_meter", "with_session_retire_accounts", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback", "with_runtime_next_session_ctx", "with_runtime_request_cancel_all", "with_fiber_session_ctx_set"]
+    ["with_session_set_panic_hook", "with_session_set_root_cookie", "with_session_guest_trace", "with_session_set_fault_fd", "with_session_set_meter", "with_session_retire_accounts", "with_net_poll", "with_net_classify_error", "with_net_set_nonblocking", "with_net_tcp_listen_loopback", "with_runtime_next_session_ctx", "with_runtime_request_cancel_all", "with_fiber_session_ctx_set", "with_session_set_wait_hooks"]
 
 fn link_stage_make_darwin_llvm_link_command(llvm_ld: &str, obj_path: &str, bin_path: &str, extras: &List[str], link_libs: &List[str], link_args: &List[str]) -> LinkStageCommand:
     let args: List[str] = []
