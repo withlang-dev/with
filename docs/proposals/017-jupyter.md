@@ -749,9 +749,6 @@ Found by review. "Reproduced" means run here; the rest were read in the
 code by a reviewer and are to be reproduced before they are fixed.
 
 **Safety and ownership**
-- An imported module's global and a session binding of the same name
-  collide, and a module imported by a cell skips its runtime
-  initializers.
 - Not reproduced, and now covered by the function matrix (30 scenarios):
   a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
   immutable list or record bound earlier are each seen as holders of an
@@ -768,7 +765,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   it a zeroed value; a compiled program does the same, and assigning to
   it runs `T`'s destructor on that zeroed value. That is a question about
   the language, not the session, and is brought separately.
-- Reset and dispose unload code even when a task did not stop.
 - An allocation made while unwinding near the heap limit is refused,
   which reads as a second panic and ends the process.
 - Disposed sessions stay reachable for the life of the process.
@@ -887,27 +883,33 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 
 **B. Safety and ownership (§6A.5)**
 
-- [ ] B1. A module global and a session binding of the same name; a
-  module imported by a cell skips its runtime initializers. Reproduced
-  (`cases/session_module_globals.with` on `session/group-b`): seven of
-  nine checks are wrong. After `let counter = 7`, the module's
-  `counter += 1` returns 8 and the session's `counter` reads 8; a
-  module's `let table = build()` is empty when read. Read in the code,
-  not yet confirmed in `lldb`: codegen's `module_constants` is keyed by
-  the bare name, and the script-slot loop (`Codegen.with:6878`) records
-  a session binding over a module's global of that name;
-  `queue_module_runtime_init` (`CodegenTraits.with:1072`) leaves an
-  imported module's initializer to that module's own object, which a
-  session never builds. An ordinary program with the same three files
-  prints the right values.
-- [ ] B2. Reset and dispose unload code when a task did not stop.
-  Reproduced: the process ends with exit 139 after the reset.
-  `Session.reset` and `Session.dispose` (`SessionCompiler.with:799`,
-  `:808`) go on to `code.reset()` and `code.dispose()` when `close()`
-  was refused. A fix and the rewritten test are commit `d5f685145` on
-  `session/group-b`; it type-checks and has not been run. The earlier
-  line "its code is still loaded: true" compared two zeros and showed
-  nothing.
+- [x] B1. A module global and a session binding of the same name; a
+  module imported by a cell skips its runtime initializers. Fixed in
+  `65c3cbace`; tests `cases/session_module_globals` (in
+  `session_suite_g_test`, seven of nine checks wrong before) and
+  `behav_script_binding_named_like_module_global`. Two causes, both
+  seen in `lldb`. The renaming of colliding globals
+  (`FrontendCore.with`, `displace_colliding_globals` and
+  `displace_session_imports`) never counted a script's top-level
+  binding as a holder of its name, so the slot loop in
+  `Codegen.gen_module` was handed the module's own LLVM global
+  (`define_module_binding_global`, `existing != 0`). That fault was in
+  every compiled script, not only the session: a script's function read
+  another module's variable. And a cell is compiled as unit 1 of 2
+  (`Backend.with`, `compile_to_object_backend`), so the
+  `unit_index == 0` guards in `gen_module` never emitted or called the
+  queued initializers. A cell now runs the initializers of the modules
+  it loads before its first statement, the session destroys those
+  globals when it closes, and a cell whose import panics while
+  initializing is undone and can be submitted again.
+- [x] B2. Reset and dispose unload code when a task did not stop. Fixed
+  in `686d4ca13`; test `cases/session_reset_live_task` in
+  `session_suite_g_test` (exit 139 before). `Session.reset` and
+  `Session.dispose` (`SessionCompiler.with`) went on to
+  `SessionCode.reset` and `SessionCode.dispose` after `close()` was
+  refused; `lldb` stops at a pc inside the unloaded code. Both now
+  return the refusal first, and a later reset succeeds once the tasks
+  have stopped.
 - [ ] B3. An allocation refused while unwinding near the heap limit ends
   the process.
 - [ ] B4. Disposed sessions stay reachable for the life of the process.
@@ -1000,9 +1002,12 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 - [ ] J3. Dead code from the old engine and old REPL in four places.
 - [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
   the released-address path.
-- [ ] J5. `test/internals_compiler/session_probe_test.with` on
+- [x] J5. `test/internals_compiler/session_probe_test.with` on
   `session/group-b` is temporary: its two cases move into a suite and
-  the file is deleted before group B lands.
+  the file is deleted before group B lands. Done with B1 and B2
+  (`65c3cbace`, `686d4ca13`): the file became
+  `session_suite_g_test.with`, which runs both cases with stated
+  output.
 - [ ] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
   and does not know the branches `rt/debug-alloc-fix` and
   `session/group-b`. This list is the current record.
