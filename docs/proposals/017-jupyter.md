@@ -769,9 +769,6 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 **Language features in cells**
-- Redefining between sync and async, a generator, or a function of
-  several clauses does not replace; a redefined generic is instantiated
-  again without its bounds.
 - A cell's imports do not update package visibility, and a cell that
   loads no module does not merge unread interface sections (not
   reproduced with sixteen prelude names).
@@ -1115,8 +1112,19 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   or record pattern by reads by position and left every other pattern
   local to its cell. A variant pattern without `else` was already
   refused. A name beginning with a capital stays local to its cell.
-- [ ] E3. Redefining between sync and async, a generator, or a function
-  of several clauses; a redefined generic keeps its bounds.
+- [x] E3. Redefining between sync and async, a generator, or a function
+  of several clauses; a redefined generic keeps its bounds. Fixed in
+  `d7207ff44`; test `cases/session_redefined_kinds` in
+  `session_suite_h_test` (before: `sums()` answered 3 after its
+  generator yielded 10, 20, 30; redefined clauses still answered
+  "zeromany"; clauses to one function was "invalid MIR before
+  codegen"). A generator's helper functions and a clause group's
+  dispatcher were not replaceable, and a clause group was never
+  superseded. Two parts did not reproduce, and the same test shows
+  them: a function made async pins its earlier caller and says so (and
+  the caller stays pinned when the function is made sync again, which
+  `session_gate_ownership` already requires), and a redefined generic
+  keeps its bound.
 - [ ] E4. A cell's imports update package visibility; unread interface
   sections.
 
