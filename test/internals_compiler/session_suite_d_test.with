@@ -25,12 +25,14 @@
 //! expect-stdout: -O1 a shared library named by path
 //! expect-stdout: -O1 a library named in the project's search paths
 //! expect-stdout: -O1 a library the project names, and one the cell names first
+//! expect-stdout: -O1 a shared library a package ships
 //! expect-stdout: -O1 two projects with one header name stay apart
 //! expect-stdout: -O1 a symbol nothing provides, and one two libraries provide
 //! expect-stdout: -O1 tasks are joined before the frame is released
 //! expect-stdout: -O2 a shared library named by path
 //! expect-stdout: -O2 a library named in the project's search paths
 //! expect-stdout: -O2 a library the project names, and one the cell names first
+//! expect-stdout: -O2 a shared library a package ships
 //! expect-stdout: -O2 two projects with one header name stay apart
 //! expect-stdout: -O2 a symbol nothing provides, and one two libraries provide
 //! expect-stdout: -O2 tasks are joined before the frame is released

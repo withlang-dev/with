@@ -98,6 +98,12 @@ fn exercise(exe: &str, opt: i32, dir: &str, shared: &str):
         assert(session_engine_dispose(packaged).len() == 0)
     print(f"-O{opt} a library the project names, and one the cell names first")
 
+    var (shipped, unshipped) = session_engine_create(exe, dir ++ "/shared-package-project", opt)
+    assert(unshipped.len() == 0, unshipped)
+    shows(shipped, f"use c_import(\"{header}\")\nc_lib_add(12, 30)", "142")
+    assert(session_engine_dispose(shipped).len() == 0)
+    print(f"-O{opt} a shared library a package ships")
+
     var (one, first_issue) = session_engine_create(exe, dir ++ "/proj_a", opt)
     var (two, second_issue) = session_engine_create(exe, dir ++ "/proj_b", opt)
     assert(first_issue.len() == 0 and second_issue.len() == 0, first_issue ++ second_issue)
@@ -164,5 +170,7 @@ pub fn run_session_gate_native():
     let flavor = if mac: "darwin\0-dylib\0-arch\0arm64\0-platform_version\0macos\014.0\014.0\0" else: "gnu\0-shared\0"
     let linked = runtime_exec_argv_capture(exe ++ "\0__ld\0-flavor\0" ++ flavor ++ object ++ "\0-o\0" ++ shared ++ "\0", shared ++ ".out", shared ++ ".err", 60000)
     assert(linked == 0, runtime_read_file(shared ++ ".err"))
+    assert(runtime_mkdir_p(dir ++ "/shared-package-project") == 0)
+    assert(runtime_write_file(dir ++ "/shared-package-project/with.toml", "[package]\nname = \"shipped\"\n[deps.c.fixture]\nlink = [\"" ++ shared ++ "\"]\n") == 0)
     for opt in [1, 2]: exercise(exe, opt, dir, shared)
     assert(runtime_remove_tree(dir) == 0)

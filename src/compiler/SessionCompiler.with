@@ -438,7 +438,11 @@ impl SessionCode:
         let addresses = List[u64].new()
         for name in &foreign:
             if defined.contains(name): continue
-            let (found, _, conflict) = orc_native_provider(orc, library.dylib_handle, reachable, name, false)
+            var (found, _, conflict) = orc_native_provider(orc, library.dylib_handle, reachable, name, false)
+            if found == 0 and conflict.len() == 0:
+                let packaged_provider = orc_native_provider(orc, library.dylib_handle, reachable, name, true)
+                found = packaged_provider.0
+                conflict = packaged_provider.2
             if conflict.len() > 0: return ([], f"`{name}`: " ++ conflict)
             let address = if found != 0: found else: orc_system_address(target, name)
             if address == 0:
