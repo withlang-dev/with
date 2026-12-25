@@ -761,10 +761,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   skipped leaves the earlier binding. A same-storage rebinding followed
   in the same cell by a change of type cannot occur: the second `let` is
   refused as shadowing.
-- `var x: T` with no initializer is marked set because the language gives
-  it a zeroed value; a compiled program does the same, and assigning to
-  it runs `T`'s destructor on that zeroed value. That is a question about
-  the language, not the session, and is brought separately.
 
 **Runtime and materialization**
 - The kernel writes capture files for every cell instead of keeping
@@ -922,15 +918,34 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   `session_engine_create` always added an entry. A cleanly disposed
   session is now dropped and its entry reused;
   `session_gate_allocations_test` passes with the memory really freed.
-- [ ] B5. `var x: T` with no initializer (#4040). Settled by the mission
+- [x] B5. `var x: T` with no initializer (#4040). Settled by the mission
   and taken as delegated (D237): the variable holds zero when zero is a
   value of `T` (D101); otherwise it is unassigned, a read before it is
   definitely assigned is refused, and assigning to it runs no destructor
-  (Laws 4, 11 and 14). Needs the specification words, the change in Sema
-  and MIR, and the decision-log entry.
+  (Laws 4, 11 and 14). Done in `a64297281`: specification §29.8a
+  (v7.112), decision D293, Sema (the binding starts moved, so the move
+  checker gives definite assignment) and MIR (the first assignment
+  drops nothing). Tests: `behav_var_without_value`, six
+  `err_var_without_value_*`, and `cases/session_var_without_value` in
+  `session_suite_g_test`. A session binding declared this way is unset
+  until a cell assigns it. A global of such a type needs a value, and in
+  `unsafe` code `&raw mut x` hands the storage over. The eleven engine
+  bundles compile unchanged under the rule.
 - [ ] B6. A process that dies in a cell leaves its work directory behind
   (811 were found in one temporary directory). A1 stops a later session
   from using one; nothing removes them.
+- [x] B7. Found while fixing B5, in every compiled program: a value moved
+  out and assigned again in only one branch was never destroyed. Fixed in
+  `732200444`; test `behav_reassigned_in_branch_after_move` (five
+  destructors missing before). `MirBuilder.restore_move_state`
+  (`MirLower.with`) put the move state back to what it was before the
+  branch, losing the assignment; `with check --validate-all` reported
+  the leak on the unfixed compiler.
+- [x] B8. Found while fixing B5, in every compiled program: a field read
+  through a `Box` as a function's last expression stopped the compiler
+  with "invalid MIR before codegen". Fixed in `0e41fddf3`; test
+  `behav_box_field_as_tail`. `MirBuilder.place_local_type`
+  (`MirLower.with`) gave a place that goes through a box no type.
 
 **C. Runtime and materialization (§6A.5)**
 
@@ -1034,6 +1049,14 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   full release build of its worktree, about 148 CPU-seconds a test on
   top. Either the dev compiler runs these tests or the message says
   which build is needed.
+- [ ] K5. `with check` on one module of a bundled engine
+  (`lib/std/engines/pcre2/pcre2_context.with`,
+  `lib/std/engines/mlib/facade_shapes.with`) stops with
+  `BUG: call of ... has callee kind 0` and exit 134 on the installed
+  compiler, and with "shadowing is not allowed for ... (a global of
+  module ...)" or "declared twice in this module" on the dev compiler.
+  The file is both the program and a module its own bundle provides.
+  Found while sweeping the tree for B5.
 
 ## 7. Decisions needed
 
@@ -1049,7 +1072,8 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
    session compiler is behind the engine API.*
 4. **A `var` with no initializer** (#4040). *Settled by the mission and
    delegated (D237): zero when zero is a value of the type, otherwise
-   unassigned until first assigned. Item B5 of §6A.6.*
+   unassigned until first assigned. Item B5 of §6A.6; done as D293,
+   specification §29.8a.*
 
 ## 8. References
 
