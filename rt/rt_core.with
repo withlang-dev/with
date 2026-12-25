@@ -91,6 +91,7 @@ extern fn rt_list_files_status(path: *const c_char, out_vec: *mut u8) -> i32
 extern fn rt_list_dir_status(path: *const c_char, out_vec: *mut u8) -> i32
 extern fn rt_access(path: *const c_char, mode: i32) -> i32
 extern fn rt_chmod(path: *const c_char, mode: i32) -> i32
+extern fn rt_set_mtime(path: *const c_char, seconds: i64) -> i32
 extern fn rt_file_mode(path: *const c_char) -> i32
 extern fn rt_readlink(path: *const c_char) -> str
 extern fn rt_os_error_text(code: i32) -> str
@@ -6318,6 +6319,15 @@ pub fn with_libc_realpath(path: *const c_char, resolved_path: *mut c_char) -> *m
 pub fn with_fs_chmod(path: &str, mode: i32) -> i32:
     let cpath = str_to_cstr(path)
     let rc = rt_chmod(cpath, mode)
+    cstr_free(cpath)
+    rc
+
+// Sets a file's access and modification times to `seconds` since the
+// epoch; 0, or a negative error code. An archive extractor restores the
+// times its members record, which `make` compares.
+pub fn with_fs_set_modified(path: &str, seconds: i64) -> i32:
+    let cpath = str_to_cstr(path)
+    let rc = rt_set_mtime(cpath, seconds)
     cstr_free(cpath)
     rc
 

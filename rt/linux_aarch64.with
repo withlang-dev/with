@@ -35,6 +35,8 @@ extern fn rt_libc_getenv(name: *const c_char) -> *const c_char
 extern fn rt_libc_stat(path: *const c_char, buf: *mut u8) -> i32
 @[link_name("chmod")]
 extern fn rt_libc_chmod(path: *const c_char, mode: i32) -> i32
+@[link_name("utimensat")]
+extern fn rt_libc_utimensat(dirfd: i32, path: *const c_char, times: *const i64, flags: i32) -> i32
 @[link_name("_exit")]
 extern fn rt_libc_exit(code: i32) -> Never
 @[link_name("__errno_location")]
@@ -320,6 +322,18 @@ pub fn rt_stat(path: *const c_char, out_raw: *mut u8) -> i32:
 
 pub fn rt_chmod(path: *const c_char, mode: i32) -> i32:
     let r = rt_libc_chmod(path, mode)
+    if r < 0:
+        return -get_errno()
+    0
+
+// Sets a file's access and modification times to `seconds` since the
+// epoch. `times` is two timespec records, each a second count and a
+// nanosecond count.
+pub fn rt_set_mtime(path: *const c_char, seconds: i64) -> i32:
+    var times: [4]i64 = [0 as i64; 4]
+    times[0] = seconds
+    times[2] = seconds
+    let r = rt_libc_utimensat(-100, path, &times as *const [4]i64 as *const i64, 0)
     if r < 0:
         return -get_errno()
     0
@@ -1836,6 +1850,11 @@ contract libc:
     // POSIX chmod(2): changes a file's mode bits; does not modify the process
     // environment or locale.
     fn rt_libc_chmod
+        preserves domain environ
+        preserves domain locale
+    // POSIX utimensat(2): sets a file's access and modification times; does
+    // not modify the process environment or locale.
+    fn rt_libc_utimensat
         preserves domain environ
         preserves domain locale
     // POSIX _exit(2): ends the process at once, running no atexit handler,

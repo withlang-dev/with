@@ -74,6 +74,8 @@ extern fn path_create_directory(fd: i32, path: *const u8, path_len: i32) -> i32
 @[import_module("wasi_snapshot_preview1")]
 extern fn path_filestat_get(fd: i32, flags: i32, path: *const u8, path_len: i32, buf: *mut u8) -> i32
 @[import_module("wasi_snapshot_preview1")]
+extern fn path_filestat_set_times(fd: i32, flags: i32, path: *const u8, path_len: i32, atim: i64, mtim: i64, fst_flags: i32) -> i32
+@[import_module("wasi_snapshot_preview1")]
 extern fn path_open(fd: i32, dirflags: i32, path: *const u8, path_len: i32, oflags: i32, fs_rights_base: i64, fs_rights_inheriting: i64, fdflags: i32, opened_fd: *mut i32) -> i32
 @[import_module("wasi_snapshot_preview1")]
 extern fn path_readlink(fd: i32, path: *const u8, path_len: i32, buf: *mut u8, buf_len: i32, bufused: *mut i32) -> i32
@@ -754,6 +756,22 @@ pub fn rt_access(path: *const c_char, mode: i32) -> i32:
 pub fn rt_chmod(path: *const c_char, mode: i32) -> i32:
     // WASI preview1 has no permission bits to set; the file keeps the
     // host's defaults.
+    0
+
+// Sets a file's access and modification times to `seconds` since the
+// epoch. WASI counts nanoseconds; fst_flags 1 | 4 sets both times to the
+// values given.
+pub fn rt_set_mtime(path: *const c_char, seconds: i64) -> i32:
+    var rel: [4096]u8 = [0 as u8; 4096]
+    let rb = (&raw mut rel) as *mut [4096]u8 as *mut u8
+    var dirfd: i32 = -1
+    let n = wasm_resolve(path as *const u8, rb, WASM_PATH_MAX, &raw mut dirfd)
+    if n < 0:
+        return n as i32
+    let ns = seconds * 1000000000
+    let rc = path_filestat_set_times(dirfd, WASI_LOOKUP_SYMLINK_FOLLOW, rb as *const u8, n as i32, ns, ns, 5)
+    if rc != 0:
+        return wasm_fail(rc)
     0
 
 // A resolved path plus the WASI directory it lives in, for the
@@ -1691,6 +1709,7 @@ contract wasi:
     fn fd_write
     fn path_create_directory
     fn path_filestat_get
+    fn path_filestat_set_times
     fn path_open
     fn path_readlink
     fn path_remove_directory

@@ -41,6 +41,7 @@ extern fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, size: u32) ->
 extern fn SetEnvironmentVariableW(name: *const u16, value: *const u16) -> i32
 extern fn GetFileAttributesW(path: *const u16) -> u32
 extern fn SetFileAttributesW(path: *const u16, attrs: u32) -> i32
+extern fn SetFileTime(handle: i64, creation: *const u64, access: *const u64, write: *const u64) -> i32
 extern fn GetFileAttributesExW(path: *const u16, info_level: i32, out: *mut u8) -> i32
 extern fn CreateDirectoryW(path: *const u16, security: *mut u8) -> i32
 extern fn DeleteFileW(path: *const u16) -> i32
@@ -212,6 +213,7 @@ let STD_ERROR_HANDLE: i32 = -12
 let GENERIC_READ: u32 = 0x80000000 as u32
 let GENERIC_WRITE: u32 = 0x40000000 as u32
 let FILE_SHARE_ALL: u32 = 7 as u32
+let FILE_WRITE_ATTRIBUTES: u32 = 0x100 as u32
 let CREATE_NEW: u32 = 1 as u32
 let CREATE_ALWAYS: u32 = 2 as u32
 let FILE_APPEND_DATA: u32 = 4 as u32
@@ -812,6 +814,23 @@ pub fn rt_chmod(path: *const c_char, mode: i32) -> i32:
     if SetFileAttributesW(&wpath as *const [4096]u16 as *const u16, attrs) == 0:
         return win_neg_error()
     0
+
+// Sets a file's access and modification times to `seconds` since the
+// Unix epoch. A FILETIME counts 100 ns ticks from 1601-01-01.
+pub fn rt_set_mtime(path: *const c_char, seconds: i64) -> i32:
+    var wpath: [4096]u16 = [0; 4096]
+    let rc = win_path_to_utf16_buf(path, &raw mut wpath as *mut [4096]u16 as *mut u16, 4096)
+    if rc != 0:
+        return rc
+    let handle = CreateFileW(&wpath as *const [4096]u16 as *const u16, FILE_WRITE_ATTRIBUTES, FILE_SHARE_ALL, 0 as *mut u8, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0)
+    if handle == 0 or handle == INVALID_HANDLE_VALUE:
+        return win_neg_error()
+    var ticks: [1]u64 = [0 as u64; 1]
+    ticks[0] = ((seconds + 11644473600) * 10000000) as u64
+    let stamp = &ticks as *const [1]u64 as *const u64
+    let failed = if SetFileTime(handle, 0 as *const u64, stamp, stamp) == 0: win_neg_error() else: 0
+    CloseHandle(handle)
+    failed
 
 pub fn rt_getcwd(buf: *mut u8, size: i64) -> i32:
     var wbuf: [4096]u16 = [0; 4096]
@@ -2801,6 +2820,7 @@ contract win32:
     fn SetEnvironmentVariableW
     fn GetFileAttributesW
     fn SetFileAttributesW
+    fn SetFileTime
     fn GetFileAttributesExW
     fn CreateDirectoryW
     fn DeleteFileW

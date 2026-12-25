@@ -1,0 +1,22 @@
+//! expect-stdout: 6:1686960000000000000
+//! expect-stdout: 6:1500000000000000000
+//! expect-stdout: a missing file is refused: true
+// An archive records each member's modification time, and `make` compares
+// them: a generated file must stay newer than its source after extraction.
+// `with_fs_set_modified` sets a file's time to a second count since the
+// epoch; `with_fs_file_stamp` reads it back in nanoseconds.
+use rt.rt_core
+use std.fs
+use std.process
+
+fn main:
+    let dir = f"out/tmp/rt_set_modified_{process.pid()}"
+    fs.mkdir_p(dir).unwrap()
+    let path = dir ++ "/stamped"
+    fs.write_file(path, "bytes\n").unwrap()
+    assert(with_fs_set_modified(path, 1686960000) == 0)
+    print(with_fs_file_stamp(path))
+    assert(with_fs_set_modified(path, 1500000000) == 0)
+    print(with_fs_file_stamp(path))
+    print(f"a missing file is refused: {with_fs_set_modified(dir ++ "/absent", 1500000000) < 0}")
+    fs.remove_tree(dir).unwrap()
