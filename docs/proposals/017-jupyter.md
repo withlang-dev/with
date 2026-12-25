@@ -1030,6 +1030,10 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   `MirLower.terminate_with_span`: the branch for a call that may return
   cancelled did not attach the session's unwind edge (the cleanup dump
   shows a plain `call @Receiver.recv`).
+- [ ] D6. A task kept in a binding that panics between cells is
+  reported on no cell (D291 rule 5), and the process later ends with
+  "unhandled panic in fiber #1024:" followed by the session's raw
+  failure header, exit status 1. Found while reproducing D3.
 
 **E. Language features in cells (§6A.5)**
 
