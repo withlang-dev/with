@@ -848,16 +848,19 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 
 **A. Written, not merged**
 
-- [ ] A1. #4042: the debug allocator reports a double free for a string
+- [x] A1. #4042: the debug allocator reports a double free for a string
   literal the JIT placed on an unmapped block's address (the exit 134 of
   `session_gate_allocations_test`); fatal allocator reports are lost in a
   cell's captured stderr; a session begins with the files of a dead
   process that had its work directory's name; an `env` step of `with uat`
-  outlives its scenario. Branch `rt/debug-alloc-fix` in the worktree
-  `tar-mtime`, pushed as `debug-alloc-released-addresses`, draft. A
-  battery was green on `b052bd3fc`; the top commit `941cf0c68` (the
-  `env` step) has had its own test and no battery. It takes the battery
-  of group B.
+  outlives its scenario. Its four commits are the first four of the
+  group B branch (`2a147ad8e`, `43261f68b`, `aaa6a3783`, `42d062f54`)
+  and land under group B's battery; #4042 is closed in favour of that
+  pull request. Tests: `da_released_address_remapped_str_not_reported`,
+  `da_released_large_str_double_free_reported`,
+  `da_released_raw_double_free_reported`,
+  `da_released_slab_str_double_free_reported`,
+  `session_gate_allocations_test`, and the scenario `verbs_env_ended`.
 - [x] A2. #4041: one binding record (first step, `57baa3f2d`), no cell
   compiling after a function with a generic caller changed signature
   (`4299fc2f1`), the function and type matrices
@@ -869,10 +872,13 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   directs.
 - [ ] A3. Archive extraction restores each member's modification time, so
   `with get c.harfbuzz` stops rebuilding `libgettext` for 160 s and
-  failing in every battery. The runtime call is on `tar-mtime` and needs
-  its battery; the extractor change (`tar-mtime-extract`) builds only
-  after a seed carries the call. The red battery on `tar-mtime`
-  (`30352cf68`) was the defect of A1, not this change.
+  failing in every battery. Step 1, the runtime call
+  `with_fs_set_modified`, is `619aee080` on the group B branch with its
+  test `rt_set_modified`, and lands under group B's battery. Step 2, the
+  extractor change (branch `tar-mtime-extract`, `e26592ea3`), cannot
+  build until a seed carries the call, and a seed is cut on all four
+  platforms; it waits for the next seed, and this box stays open until
+  then.
 
 **B. Safety and ownership (§6A.5)**
 
