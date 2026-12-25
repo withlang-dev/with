@@ -279,6 +279,7 @@ var g_jup_stdin_allow: bool = false
 var g_jup_exec_kernel_ptr: i64 = 0
 var g_jup_exec_active: Atomic[i32]
 var g_jup_exec_seq: Atomic[i64]
+var g_jup_exec_refused: Atomic[i32]
 var g_jup_exec_shutdown: Atomic[i32]
 var g_jup_shutdown_start: Atomic[i64]
 
@@ -365,7 +366,7 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                 let (cdok, cmsg, _cderr) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
                 if not cdok:
                     (*kptr).control.disconnect(ct_id)
-                    (*kptr).rejected_invalid_count = (*kptr).rejected_invalid_count + 1
+                    g_jup_exec_refused.fetch_add(1)
                 else:
                     let cparent = jzmtp_str_from_bytes(cmsg.header_raw)
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"busy\"}")
@@ -510,6 +511,7 @@ fn jup_execution_end(mut k: JupyterKernel, watcher: i64):
     session_set_stdin_hook(0, 0)
     g_jup_exec_active.store(0, .Release)
     with_thread_join(watcher)
+    k.rejected_invalid_count += g_jup_exec_refused.swap(0)
     g_jup_exec_kernel_ptr = 0
     session_clear_pending_interrupt()
     session_clock_reset(0)
