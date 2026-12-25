@@ -1889,6 +1889,12 @@ impl ComptimeEvaluator:
                 let start = extra_values.len()
                 extra_values.push(ok_value)
                 return comptime_value_enum(resolved as i32, sema.syms.ok, start, 1)
+            if sg == StdGeneric.Atomic and arg_count == 1:
+                let held = default_value_for_type(sema.get_generic_inst_arg(resolved as i32, 0), node)
+                if held.kind == ComptimeValueKind.CV_INVALID: return held
+                let start = extra_values.len()
+                extra_values.push(held)
+                return comptime_value_struct(resolved as i32, start, 1)
         unsupported_default_value(resolved as i32, node)
 
     mut fn comptime_fn_return_type(fn_sym: i32, tp_syms: &List[i32], tp_tys: &List[i32]) -> i32:

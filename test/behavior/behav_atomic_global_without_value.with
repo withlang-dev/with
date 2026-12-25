@@ -1,0 +1,18 @@
+//! expect-stdout: ok
+
+// D293 (§29.8a): a global declared without a value starts as zero, and an
+// `Atomic[T]` has zero as a value when `T` has. The evaluator builds every
+// global of a program it runs, and refused this one: "implicit default return
+// for Atomic[i32] is not comptime-evaluable yet". The compiler's own
+// `compiler/Runtime` holds such a global, so every test that imports it was
+// refused with it.
+type Gate {
+    open: Atomic[i32],
+    passed: i64,
+}
+
+var switch: Atomic[i32]
+var gate: Gate
+
+fn main:
+    print("ok")
