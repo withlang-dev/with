@@ -351,6 +351,7 @@ fn session_engine_create(self_exe: &str, project_root: &str, opt_level: i32, emb
         root ++ f"/.with/sess_{sid}_O{opt}"
     else:
         runtime_temp_dir() ++ f"/with_sess_{sid}_O{opt}"
+    if runtime_is_dir(wdir) != 0 and runtime_remove_tree(wdir) != 0: return (session_engine_closed(opt), "cannot clear the work directory a dead session left at " ++ wdir)
     if runtime_mkdir_p(wdir) != 0: return (session_engine_closed(opt), "cannot create session work directory " ++ wdir)
     let (meter, problem) = session_meter_start(sid)
     if problem.len() > 0:
