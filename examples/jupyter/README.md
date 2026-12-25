@@ -1,8 +1,8 @@
 # spiral notebook
 
 The raylib spiral from [`examples/spiral`](../spiral), built up one cell at a
-time: fetch the package, open a window, define the function that draws one
-frame, animate it, close the window.
+time: open a window, define the function that draws one frame, animate it,
+close the window.
 
 The same notebook is here in three forms.
 
@@ -14,14 +14,18 @@ The same notebook is here in three forms.
 
 ## Run it
 
-From this directory:
+From this directory, fetch the dependency once and run the notebook:
 
 ```sh
+with get
 with notebook spiral-notebook.with
 ```
 
-The first run builds raylib, which takes a minute. A window opens, the
-spiral follows the mouse for ten seconds, and the window closes.
+`with get` builds raylib, which takes a minute. A window opens, the spiral
+follows the mouse for ten seconds, and the window closes.
+
+The notebook is plain With: `with check spiral-notebook.with` checks it as
+a script.
 
 For Jupyter, install the kernel once and open the notebook:
 
@@ -37,8 +41,6 @@ one that draws.
 
 ## What each cell shows
 
-- `%get c.raylib` adds the package to this project. The next cell can
-  import it.
 - `use c_import("raylib.h")` reads the header. No bindings are written.
 - `let background = ...` and the open window stay for later cells.
 - `fn draw_spiral` is called by a later cell and can be redefined.
