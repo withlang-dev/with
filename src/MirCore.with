@@ -1263,6 +1263,7 @@ impl MirDropStateMap:
             note_operand(keys, body, d2)
         else if kind == RvalueKind.RK_REF and d0 == BorrowKind.EXCLUSIVE:
             promote_reset_children_for_place(keys, body, d1)
+            promote_handed_over_local(keys, body, d1)
 
     mut fn promote_reset_children_for_place(keys: &MirDropStateKeys, body: &MirBody, place_id: i32):
         if place_id < 0 or place_id >= keys.place_key.len():
@@ -1272,7 +1273,6 @@ impl MirDropStateMap:
         if base < 0 or base >= keys.child_starts.len() - 1:
             return
         if body.place_proj_counts[place_id] == 0:
-            if get(keys, id) == MirDropState.Reset: set(keys, id, MirDropState.Init)
             for i in keys.child_starts[base]..keys.child_starts[base + 1]:
                 let child: i32 = keys.children[i]
                 if get(keys, child) == MirDropState.Reset:
@@ -1284,6 +1284,11 @@ impl MirDropStateMap:
             let child: i32 = keys.children[i]
             if child != id and get(keys, child) == MirDropState.Reset and mir_drop_state_key_is_descendant(keys.names[child], keys.names[id]):
                 set(keys, child, MirDropState.Init)
+
+    mut fn promote_handed_over_local(keys: &MirDropStateKeys, body: &MirBody, place_id: i32):
+        if place_id < 0 or place_id >= keys.place_key.len() or body.place_proj_counts[place_id] != 0: return
+        let handed_over = keys.place_key[place_id]
+        if get(keys, handed_over) == MirDropState.Reset: set(keys, handed_over, MirDropState.Init)
 
     mut fn promote_reset_children_after_call(keys: &MirDropStateKeys, body: &MirBody, args_id: i32):
         var li: isize = 0
