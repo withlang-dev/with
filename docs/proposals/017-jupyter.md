@@ -935,7 +935,9 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   `err_var_without_value_*`, and `cases/session_var_without_value` in
   `session_suite_g_test`. A session binding declared this way is unset
   until a cell assigns it. A global of such a type needs a value, and in
-  `unsafe` code `&raw mut x` hands the storage over. The eleven engine
+  `unsafe` code `&raw mut x` hands the storage over (`87666422c` makes
+  MIR follow that; test
+  `behav_var_without_value_filled_through_pointer`). The eleven engine
   bundles compile unchanged under the rule.
 - [x] B6. A process that dies in a cell leaves its work directory behind
   (811 were found in one temporary directory). A1 stops a later session
