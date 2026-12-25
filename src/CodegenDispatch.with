@@ -6538,6 +6538,10 @@ impl Codegen:
         ms_args.push(wl_const_int(wl_i1_type(context), 0, 0))
         wl_build_call(builder, ms_ft, ms_func, list_data_i64(ms_args), 4)
 
+    fn mir_type_has_bytes_between_fields(ty: i64) -> bool:
+        let kind = wl_get_type_kind(ty)
+        kind == wl_struct_type_kind() or kind == wl_array_type_kind()
+
     fn mir_rvalue_is_zero_const(body: &MirBody, rval_id: i32) -> bool:
         if rval_id < 0 or rval_id >= body.rval_kinds.len():
             return false
@@ -6593,9 +6597,15 @@ impl Codegen:
                 let dst_ty_opt = mir_local_types.get(dst_local)
                 if dst_ptr != 0 and dst_ty_opt.is_some():
                     dst_ty = dst_ty_opt.unwrap() as i64
-            if dst_ptr != 0 and dst_ty != 0 and wl_get_type_kind(dst_ty) == wl_struct_type_kind() and mir_rvalue_is_zero_const(body, d1):
-                emit_memset_zero(dst_ptr, wl_abi_size_of(wl_get_module_data_layout(llmod), dst_ty))
-                return true
+            if mir_rvalue_is_zero_const(body, d1):
+                let zeroed_ty = if dst_ty != 0: dst_ty else if dst_sema_ty > 0: mir_sema_type_to_llvm(dst_sema_ty) else: 0
+                if zeroed_ty != 0 and mir_type_has_bytes_between_fields(zeroed_ty):
+                    if dst_ptr == 0 and not has_projections:
+                        dst_ptr = mir_get_or_create_local_ptr(dst_local, zeroed_ty)
+                        mir_local_types.insert(dst_local, zeroed_ty)
+                    if dst_ptr != 0:
+                        emit_memset_zero(dst_ptr, wl_abi_size_of(wl_get_module_data_layout(llmod), zeroed_ty))
+                        return true
             if d1 >= 0 and d1 < body.rval_kinds.len() and body.rval_kinds[d1] == RvalueKind.RK_ARRAY_FILL:
                 let af_operand = body.rval_d0[d1]
                 let af_count = body.rval_d1[d1]
@@ -6762,8 +6772,7 @@ impl Codegen:
                 if llvm_ty != 0:
                     let ptr = mir_get_or_create_local_ptr(local_id, llvm_ty)
                     mir_local_types.insert(local_id, llvm_ty)
-                    let zero = wl_const_null(llvm_ty)
-                    wl_build_store(builder, zero, ptr)
+                    if mir_type_has_bytes_between_fields(llvm_ty): emit_memset_zero(ptr, wl_abi_size_of(wl_get_module_data_layout(llmod), llvm_ty)) else: wl_build_store(builder, wl_const_null(llvm_ty), ptr)
             return true
 
         if sk == StmtKind.StorageDead:
