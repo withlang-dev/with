@@ -1,0 +1,40 @@
+//! expect-stdout: a started kernel published a truncated stream with its notice
+//! expect-stdout: the kernel's work directory held no capture file after the cell
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use std.fs.list_dir_bytes
+use cases.kernel_process.*
+
+fn capture_files(dir: &str) -> i64:
+    var found: i64 = 0
+    for name in list_dir_bytes(dir).unwrap():
+        let spelled = str.from_utf8_lossy(name)
+        if spelled.ends_with(".stdout") or spelled.ends_with(".stderr"): found += 1
+    found
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-pipes-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel", 5000, "\0--limit\0output-bytes=51"), runtime_read_file(dir ++ "/kernel.err"))
+    let (ran, published) = kernel.execute("print(\"🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊🌊\")", "ok")
+    assert(ran, published)
+    assert(published.starts_with("🌊") and published.ends_with("[output truncated at 51 bytes]\n"), published)
+    print("a started kernel published a truncated stream with its notice")
+    let session = (kernel.child as i64) * 1000 + 1
+    var inspected = 0
+    for work in [runtime_cwd() ++ f"/.with/sess_{session}_O1", runtime_temp_dir() ++ f"/with_sess_{session}_O1"]:
+        if runtime_is_dir(work) == 0: continue
+        inspected += 1
+        let left = capture_files(work)
+        assert(left == 0, f"{left} capture files in {work}")
+    assert(inspected == 1, f"{inspected} work directories found for the kernel")
+    print("the kernel's work directory held no capture file after the cell")
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)
