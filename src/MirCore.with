@@ -1272,6 +1272,7 @@ impl MirDropStateMap:
         if base < 0 or base >= keys.child_starts.len() - 1:
             return
         if body.place_proj_counts[place_id] == 0:
+            if get(keys, id) == MirDropState.Reset: set(keys, id, MirDropState.Init)
             for i in keys.child_starts[base]..keys.child_starts[base + 1]:
                 let child: i32 = keys.children[i]
                 if get(keys, child) == MirDropState.Reset:
@@ -2864,6 +2865,9 @@ fn validate_use_after_kill_body(body: &MirBody, pool: &InternPool) -> str:
                 continue
             if sk != StmtKind.Assign:
                 continue
+            if d1 >= 0 and d1 < body.rval_kinds.len() and body.rval_kinds[d1] == RvalueKind.RK_REF and body.rval_d0[d1] == BorrowKind.EXCLUSIVE:
+                let handed_over = mir_whole_drop_local(body, body.rval_d1[d1])
+                if handed_over >= 0 and handed_over < local_count: killed[handed_over] = 0
             let reads = mir_rvalue_read_locals(body, d1)
             for ri in 0..reads.len():
                 let used = reads[ri]
