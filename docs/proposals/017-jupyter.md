@@ -865,7 +865,11 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   `session_gate_allocations_test`); fatal allocator reports are lost in a
   cell's captured stderr; a session begins with the files of a dead
   process that had its work directory's name; an `env` step of `with uat`
-  outlives its scenario. Needs one battery on its top commit.
+  outlives its scenario. Branch `rt/debug-alloc-fix` in the worktree
+  `tar-mtime`, pushed as `debug-alloc-released-addresses`, draft. A
+  battery was green on `b052bd3fc`; the top commit `941cf0c68` (the
+  `env` step) has had its own test and no battery. It takes the battery
+  of group B.
 - [ ] A2. #4041: one binding record (first step), no cell compiling after
   a function with a generic caller changed signature, the function and
   type matrices, `session_panic_holes`, `StaleVersion` removed, the
@@ -874,15 +878,32 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   `with get c.harfbuzz` stops rebuilding `libgettext` for 160 s and
   failing in every battery. The runtime call is on `tar-mtime` and needs
   its battery; the extractor change (`tar-mtime-extract`) builds only
-  after a seed carries the call.
+  after a seed carries the call. The red battery on `tar-mtime`
+  (`30352cf68`) was the defect of A1, not this change.
 
 **B. Safety and ownership (§6A.5)**
 
 - [ ] B1. A module global and a session binding of the same name; a
-  module imported by a cell skips its runtime initializers. A
-  reproduction is written (`session/safety-repros`) and has not been run.
-- [ ] B2. Reset and dispose unload code when a task did not stop. A
-  reproduction is written and has not been run.
+  module imported by a cell skips its runtime initializers. Reproduced
+  (`cases/session_module_globals.with` on `session/group-b`): seven of
+  nine checks are wrong. After `let counter = 7`, the module's
+  `counter += 1` returns 8 and the session's `counter` reads 8; a
+  module's `let table = build()` is empty when read. Read in the code,
+  not yet confirmed in `lldb`: codegen's `module_constants` is keyed by
+  the bare name, and the script-slot loop (`Codegen.with:6878`) records
+  a session binding over a module's global of that name;
+  `queue_module_runtime_init` (`CodegenTraits.with:1072`) leaves an
+  imported module's initializer to that module's own object, which a
+  session never builds. An ordinary program with the same three files
+  prints the right values.
+- [ ] B2. Reset and dispose unload code when a task did not stop.
+  Reproduced: the process ends with exit 139 after the reset.
+  `Session.reset` and `Session.dispose` (`SessionCompiler.with:799`,
+  `:808`) go on to `code.reset()` and `code.dispose()` when `close()`
+  was refused. A fix and the rewritten test are commit `d5f685145` on
+  `session/group-b`; it type-checks and has not been run. The earlier
+  line "its code is still loaded: true" compared two zeros and showed
+  nothing.
 - [ ] B3. An allocation refused while unwinding near the heap limit ends
   the process.
 - [ ] B4. Disposed sessions stay reachable for the life of the process.
@@ -975,6 +996,12 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 - [ ] J3. Dead code from the old engine and old REPL in four places.
 - [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
   the released-address path.
+- [ ] J5. `test/internals_compiler/session_probe_test.with` on
+  `session/group-b` is temporary: its two cases move into a suite and
+  the file is deleted before group B lands.
+- [ ] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
+  and does not know the branches `rt/debug-alloc-fix` and
+  `session/group-b`. This list is the current record.
 
 **K. Found on the way, outside the engine**
 
@@ -982,6 +1009,13 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 - [ ] K2. #4043: a build lock whose owner cannot be read is held forever.
 - [ ] K3. #4044: a dependency contract cached in the `c contract` syntax
   stops the build.
+- [ ] K4. `out/bootstrap/bin/with-stage1 test` on a file of
+  `test/internals_compiler` stops with "missing or empty compiler
+  embedding object", and a worktree with no release build stops with
+  "missing LLVM static bridge". Every session test therefore needs a
+  full release build of its worktree, about 148 CPU-seconds a test on
+  top. Either the dev compiler runs these tests or the message says
+  which build is needed.
 
 ## 7. Decisions needed
 
