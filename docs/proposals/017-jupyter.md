@@ -768,11 +768,6 @@ wrong): an earlier value keeps its own type through a list, a function, a
 generic instance and a method, and a function over the new type refuses
 it.
 
-**Language features in cells**
-- A cell's imports do not update package visibility, and a cell that
-  loads no module does not merge unread interface sections (not
-  reproduced with sixteen prelude names).
-
 **Kernel and protocol**
 - Replies and `input_request` do not echo the request's identities.
 - A validly signed message with a protocol error is dropped with no
@@ -1125,8 +1120,14 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   the caller stays pinned when the function is made sync again, which
   `session_gate_ownership` already requires), and a redefined generic
   keeps its bound.
-- [ ] E4. A cell's imports update package visibility; unread interface
-  sections.
+- [x] E4. A cell's imports update package visibility; unread interface
+  sections. Fixed in `64a5ae3f4`; test `cases/session_package_visibility`
+  in `session_suite_h_test` (in a project, a cell's `use helper` then
+  `hidden()` gave "symbol 'hidden' is private to its package"
+  before). `Zcu.session_load_imports` gave the files it loaded no
+  package, and `Sema.package_of` fell back to "the program". The
+  unread interface sections did not reproduce: the same test resolves
+  names no cell has imported in a cell that loads no module.
 
 **F. Kernel, protocol and error contract (§6A.5)**
 
