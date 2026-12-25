@@ -2,10 +2,14 @@
 //! expect-stdout: -O2 derive, comptime, enum iteration, the error type, JSON records and default methods worked in cells
 //! expect-stdout: -O1 top-level patterns kept their checks and bound their names for later cells
 //! expect-stdout: -O2 top-level patterns kept their checks and bound their names for later cells
+//! expect-stdout: -O1 redefinitions between kinds of function reached or pinned their earlier callers as D286 says
+//! expect-stdout: -O2 redefinitions between kinds of function reached or pinned their earlier callers as D286 says
 
+use cases.session_redefined_kinds.run_session_redefined_kinds
 use cases.session_top_level_patterns.run_session_top_level_patterns
 use cases.session_transforms_in_cells.run_session_transforms_in_cells
 
 fn main:
     run_session_transforms_in_cells()
     run_session_top_level_patterns()
+    run_session_redefined_kinds()

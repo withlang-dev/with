@@ -20059,7 +20059,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
 
     for gi in 0..sema.fn_clause_group_count():
         let dispatch_sym = sema.fn_clause_group_name(gi)
-        if sema.generic_fn_node_for_symbol(dispatch_sym) != 0:
+        if sema.generic_fn_node_for_symbol(dispatch_sym) != 0 or sema.fn_clause_group_clause_count(gi) == 0:
             continue
         mir_mod.add_body(lower_fn_clause_dispatcher(sema, ast_pool, pool, gi))
 

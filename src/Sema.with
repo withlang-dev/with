@@ -10442,6 +10442,9 @@ impl Sema:
 
     mut fn register_fn_clause_decl(dispatch_sym: i32, decl_node: i32):
         let group = ensure_fn_clause_group(dispatch_sym)
+        if session_frame_node > 0 and decl_node >= session_frame_node and fn_clause_group_counts[group] > 0 and fn_clause_group_decls[fn_clause_group_starts[group]] < session_frame_node:
+            fn_clause_group_counts[group] = 0
+        if fn_clause_group_counts[group] == 0: fn_clause_group_starts[group] = fn_clause_group_decls.len()
         let start = fn_clause_group_starts[group]
         let count: i32 = fn_clause_group_counts[group]
         for i in 0..count:
@@ -10710,23 +10713,41 @@ impl Sema:
                 if session_decl_mentions(di, retyped): stale.push((pool_resolve(ast.get_data0(decl)) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
         stale
 
+    fn fn_clause_dispatch_of(sym: i32) -> i32: fn_clause_body_dispatch.get(sym) ?? 0
+
+    fn session_fn_companions(sym: i32) -> List[i32]:
+        let companions = []
+        if generator_fn_run_syms.contains(sym): companions.push(generator_fn_run_syms.get(sym) ?? 0)
+        if generator_fn_each_syms.contains(sym): companions.push(generator_fn_each_syms.get(sym) ?? 0)
+        companions
+
     mut fn session_settle_cell(first: i32):
         session_cell_retyped = []
         let declared = sema_new_map_i32_i32()
         for di in first..ast.decl_count():
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL: continue
-            let named = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            let written = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            let dispatch = fn_clause_dispatch_of(written)
+            let shape = session_fn_abi(written, decl as i32)
+            session_decl_abis.insert(di, shape ++ "")
+            for companion in session_fn_companions(written): session_fn_abis.insert(companion, shape ++ "")
+            if dispatch != 0:
+                declared.insert(written, di)
+                session_fn_abis.insert(written, shape ++ "")
+            else if fn_clause_group_index(written) >= 0:
+                fn_clause_group_counts[fn_clause_group_index(written)] = 0
+            let named = if dispatch != 0: dispatch else: written
+            if declared.contains(named): continue
             declared.insert(named, di)
-            let shape = session_fn_abi(named, decl as i32)
             let earlier = session_fn_abis.get(named) ?? ""
             if earlier.len() > 0 and earlier != shape: session_cell_retyped.push(named)
-            session_decl_abis.insert(di, shape ++ "")
             session_fn_abis.insert(named, shape)
         for di in 0..first:
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_FN_DECL or decl_is_lazy_skipped(di): continue
-            if declared.contains(fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)): superseded_decls.insert(di, 1)
+            let earlier = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            if declared.contains(earlier) or declared.contains(fn_clause_dispatch_of(earlier)): superseded_decls.insert(di, 1)
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
             let binding = ast.state.script_binding_nodes[bi]

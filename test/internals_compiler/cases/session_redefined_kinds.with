@@ -1,0 +1,48 @@
+use compiler.SessionEngine.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str) -> str:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(result.ok, f"{named}: {result.error_kind} {result.error_message}")
+    assert(result.exec_result == wanted, f"{named} showed {result.exec_result}, not {wanted}")
+    result.stale_callers.join(", ")
+
+fn follows(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str):
+    let stale = ran(eng, named, cell, wanted)
+    assert(stale.len() == 0, f"{named} left callers behind: {stale}")
+
+fn pins(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str, caller: &str):
+    let stale = ran(eng, named, cell, wanted)
+    assert(stale.contains(caller), f"{named} named these callers as left behind: [{stale}]")
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    follows(eng, "a function and its caller", "fn kind() -> i64: 1\nfn calls_kind() -> i64: kind() + 100\ncalls_kind()", "101")
+    pins(eng, "a function made async", "async fn kind() -> i64: 2\nkind().await", "2", "calls_kind")
+    follows(eng, "the caller of the function made async", "calls_kind()", "101")
+    pins(eng, "the function made sync again", "fn kind() -> i64: 3\nkind()", "3", "calls_kind")
+    follows(eng, "the caller once the function is sync again", "calls_kind()", "101")
+
+    follows(eng, "a generator and its caller", "gen fn count() -> i64:\n    yield 1\n    yield 2\nfn sums() -> i64:\n    var total = 0\n    for n in count(): total += n\n    total\nsums()", "3")
+    follows(eng, "a redefined generator", "gen fn count() -> i64:\n    yield 10\n    yield 20\n    yield 30\nsums()", "60")
+    follows(eng, "a new caller of the redefined generator", "fn sums_again() -> i64:\n    var total = 0\n    for n in count(): total += n\n    total\nsums_again()", "60")
+
+    follows(eng, "a function of two clauses and its caller", "fn classify(0: i32) -> str: \"zero\"\nfn classify(n: i32) -> str: \"many\"\nfn names(n: i32) -> str: classify(n)\nnames(0) ++ names(4)", "zeromany")
+    follows(eng, "the two clauses redefined", "fn classify(0: i32) -> str: \"none\"\nfn classify(n: i32) -> str: \"some\"\nnames(0) ++ names(4)", "nonesome")
+    follows(eng, "the clauses redefined as one function", "fn classify(n: i32) -> str: \"any\"\nnames(0) ++ names(4)", "anyany")
+    follows(eng, "the one function redefined as clauses", "fn classify(1: i32) -> str: \"one\"\nfn classify(n: i32) -> str: \"other\"\nnames(1) ++ names(4) ++ classify(1)", "oneotherone")
+
+    follows(eng, "a bounded generic and its caller", "trait Sized2:\n    fn size(self: &Self) -> i32\ntype P { n: i32 }\nimpl Sized2 for P:\n    fn size() -> i32: self.n\nfn measure[T: Sized2](x: &T) -> i32: x.size()\nfn uses_measure() -> i32: measure(P { n: 4 })\nuses_measure()", "4")
+    follows(eng, "the bounded generic redefined", "fn measure[T: Sized2](x: &T) -> i32: x.size() * 10\nuses_measure()", "40")
+    let (next, unbound) = session_engine_submit(eng, "measure(5)", true)
+    eng = next
+    assert(not unbound.ok and unbound.error_message.contains("does not implement trait 'Sized2'"), f"the redefined generic took an argument outside its bound: {unbound.exec_result} {unbound.error_message}")
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"-O{opt} redefinitions between kinds of function reached or pinned their earlier callers as D286 says")
+
+pub fn run_session_redefined_kinds():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

@@ -163,7 +163,12 @@ impl Zcu:
         if session_cell < 0: return roots
         for di in session_first_decl..pool.decl_count():
             let decl = pool.get_decl(di)
-            if pool.kind(decl) == NodeKind.NK_FN_DECL and session_cell_wrote(di): roots.push(last_sema.fn_decl_semantic_symbol_at(decl as i32, pool.get_data0(decl), di))
+            if pool.kind(decl) != NodeKind.NK_FN_DECL or not session_cell_wrote(di): continue
+            let written = last_sema.fn_decl_semantic_symbol_at(decl as i32, pool.get_data0(decl), di)
+            roots.push(written)
+            let dispatch = last_sema.fn_clause_dispatch_of(written)
+            if dispatch != 0 and not roots.contains(dispatch): roots.push(dispatch)
+            for companion in last_sema.session_fn_companions(written): roots.push(companion)
         roots
 
     mut fn session_keep_new_definitions(cg: &Codegen, fresh: &List[i32], roots: &List[i32]) -> bool:
