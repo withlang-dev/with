@@ -251,6 +251,17 @@ fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch,
         let body = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(batch.diagnostic) ++ "}"
         jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".stream", "stream", parent, body)
 
+fn jup_answers_refusal(msg: &JupyterMessage) -> bool: msg.header_raw.len() > 0 and msg.header.msg_type.ends_with("_request")
+
+fn jup_refuse(mut k: JupyterKernel, control: bool, peer_id: &List[u8], msg: &JupyterMessage, kind: &str, why: &str):
+    let seq = k.msg_seq
+    k.msg_seq += 1
+    let content = "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ jup_json_quote(why) ++ ",\"traceback\":[]}"
+    let answer = msg.header.msg_type.replace("_request", "_reply")
+    let parent = jzmtp_str_from_bytes(msg.header_raw)
+    if control: k.control = jup_send_router_reply(k.control, peer_id, msg.identities, k.cfg.key, k.session_uuid, seq, answer, parent, "{}", content)
+    else: k.shell = jup_send_router_reply(k.shell, peer_id, msg.identities, k.cfg.key, k.session_uuid, seq, answer, parent, "{}", content)
+
 fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], identities: &List[List[u8]], key: &str, session_uuid: &str, seq: i64, msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> JZmtpRouter:
     let hdr = jup_next_header(session_uuid, seq, msg_type)
     let wire = jupyter_encode_wire(identities, hdr, parent_raw, metadata_json, content_json, [], key)
@@ -680,9 +691,9 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
     let (ct_ok, ct_id, ct_frames, _ct_err) = k.control.recv_any(side_ms)
     if ct_ok:
         handled = true
-        let (dok, msg, _derr) = jupyter_decode_wire(ct_frames, k.cfg.key)
+        let (dok, msg, refusal) = jupyter_decode_wire(ct_frames, k.cfg.key)
         if not dok:
-            k.control.disconnect(ct_id)
+            if jup_answers_refusal(msg): jup_refuse(k, true, ct_id, msg, "ProtocolError", refusal) else: k.control.disconnect(ct_id)
             k.rejected_invalid_count = k.rejected_invalid_count + 1
         else:
             let parent_str = jzmtp_str_from_bytes(msg.header_raw)
@@ -710,6 +721,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.msg_seq += 1
                 let reply = jup_control_execution_error(k.engine.execution_count, false)
                 k.control = jup_send_router_reply(k.control, ct_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
+            else if jup_answers_refusal(msg):
+                jup_refuse(k, true, ct_id, msg, "UnsupportedFeature", "the kernel does not handle " ++ msg.header.msg_type ++ " on Control")
             jup_pub_status(k, parent_str, "idle")
 
     if not k.running: return handled
@@ -728,9 +741,9 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
     if sh_ok:
         handled = true
         let queued = k.shell.take_backlog(sh_id)
-        let (dok, msg, _derr) = jupyter_decode_wire(sh_frames, k.cfg.key)
+        let (dok, msg, refusal) = jupyter_decode_wire(sh_frames, k.cfg.key)
         if not dok:
-            k.shell.disconnect(sh_id)
+            if jup_answers_refusal(msg): jup_refuse(k, false, sh_id, msg, "ProtocolError", refusal) else: k.shell.disconnect(sh_id)
             k.rejected_invalid_count = k.rejected_invalid_count + 1
         else:
             let parent_str = jzmtp_str_from_bytes(msg.header_raw)
@@ -935,6 +948,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
                     k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+            else if jup_answers_refusal(msg):
+                jup_refuse(k, false, sh_id, msg, "UnsupportedFeature", "the kernel does not handle " ++ msg.header.msg_type)
             jup_pub_status(k, parent_str, "idle")
 
     handled
