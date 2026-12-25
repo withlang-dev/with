@@ -42,4 +42,14 @@ pub fn run_session_capture_holes():
     accepted(eng, "fn read(n: i64) -> i64: n")
     print("a function stored before the body it now reaches: " ++ outcome(eng, "take(move kept61)", "saved()"))
 
+    accepted(eng, "let cap = [5, 6]\nfn scaled[T](v: T) -> i64: cap[0]\nfn generic_caller() -> i64: scaled(1)")
+    let retyped = ran(eng, "fn scaled[T](v: T) -> str: \"now text\"")
+    print(f"a generic given a new result type: {if retyped.ok: "accepted" else: retyped.error_message}, {retyped.stale_callers.len()} caller left on the earlier one")
+    print("a caller of the earlier generic: " ++ outcome(eng, "let cap = \"text\"", "generic_caller()"))
+
+    let viewed = ran(eng, "let names = [\"a\", \"b\"]\nlet head = &names[0]\nfn first_name() -> str: head ++ \"\"\nfirst_name()")
+    print(f"a function that uses a view of its own cell: {if viewed.ok: "accepted" else: viewed.error_kind}")
+    let inside = ran(eng, "let places = [\"x\", \"y\"]\nfn first_place() -> str:\n    let head = &places[0]\n    head ++ \"\"\nfirst_place()")
+    print(f"a function that takes the view itself: {if inside.ok: inside.exec_result else: inside.error_message}")
+
     assert(session_engine_dispose(eng).len() == 0)

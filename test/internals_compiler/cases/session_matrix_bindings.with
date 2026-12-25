@@ -1,0 +1,106 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+enum Held:
+    Number
+    Text
+    Guarded
+
+type Expected {
+    held: Held,
+    value: str,
+    mutable: bool,
+    live: bool,
+}
+
+fn literal(held: Held, value: &str) -> str:
+    match held:
+        Held.Number => value ++ ""
+        Held.Text => "\"" ++ value ++ "\""
+        Held.Guarded => "Guard { id: " ++ value ++ " }"
+
+fn reading(held: Held, name: &str) -> str:
+    if held == Held.Guarded: name ++ ".id" else: name ++ ""
+
+fn result_type(held: Held) -> str:
+    if held == Held.Text: "str" else: "i64"
+
+fn action_text(action: &str, name: &str, guarded: bool) -> str:
+    let fresh = literal(if guarded: Held.Guarded else: Held.Number, "2")
+    if action == "var again": return f"var {name} = {fresh}"
+    if action == "let again": return f"let {name} = {fresh}"
+    if action == "new type": return f"let {name} = \"text\""
+    if action == "assign": return f"{name} = {fresh}"
+    f"eat(move {name})"
+
+fn after_action(before: &Expected, action: &str) -> Expected:
+    if action == "var again": return Expected { held: before.held, value: "2", mutable: true, live: true }
+    if action == "let again": return Expected { held: before.held, value: "2", mutable: false, live: true }
+    if action == "new type": return Expected { held: Held.Text, value: "text", mutable: false, live: true }
+    if action == "assign": return Expected { held: before.held, value: "2", mutable: before.mutable, live: true }
+    Expected { held: before.held, value: before.value ++ "", mutable: before.mutable, live: false }
+
+fn cell_text(ending: &str, action: &str) -> str:
+    if ending == "runs": return action ++ "\n"
+    if ending == "panics first": return "boom()\n" ++ action ++ "\n"
+    if ending == "panics after": return action ++ "\nboom()\n"
+    if ending == "returns first": return "if yes(): return\n" ++ action ++ "\n"
+    action ++ "; boom()\n"
+
+fn observed(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "refused"
+
+pub fn run_session_matrix_bindings():
+    let dir = runtime_temp_dir() ++ f"/with-session-matrix-bindings-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let prepared = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\nfn boom(): panic(\"matrix\")\nfn yes() -> bool: true\n")
+    assert(prepared.ok, prepared.message)
+    var scenarios = 0
+    var wrong = 0
+    for guarded in [false, true]:
+        for starts_mutable in [false, true]:
+            let actions = ["var again", "let again", "new type"]
+            if starts_mutable: actions.push("assign")
+            if guarded: actions.push("move")
+            for action in &actions:
+                for ending in ["runs", "panics first", "panics after", "returns first", "panics on its line"]:
+                    scenarios += 1
+                    let name = f"m{scenarios}"
+                    let held = if guarded: Held.Guarded else: Held.Number
+                    let before = Expected { held, value: "1", mutable: starts_mutable, live: true }
+                    let declared = session.submit(f"{if starts_mutable: "var" else: "let"} {name} = {literal(held, "1")}\n")
+                    assert(declared.ok, declared.message)
+                    session.submit(cell_text(ending, action_text(action, name, guarded)))
+                    let ran = ending == "runs" or ending == "panics after" or ending == "panics on its line"
+                    let wanted = if ran: after_action(before, action) else: before
+                    let label = f"{if starts_mutable: "var" else: "let"} {if guarded: "guard" else: "number"}, {action}, cell {ending}"
+                    let direct = observed(session, reading(wanted.held, name) ++ "\n")
+                    let wanted_read = if wanted.live: wanted.value ++ "" else: "refused"
+                    if direct != wanted_read:
+                        wrong += 1
+                        print(f"WRONG {label}: read {direct}, wanted {wanted_read}")
+                        continue
+                    if not wanted.live: continue
+                    let through = observed(session, f"fn r{scenarios}() -> {result_type(wanted.held)}: {reading(wanted.held, name)}\nr{scenarios}()\n")
+                    if through != wanted_read:
+                        wrong += 1
+                        print(f"WRONG {label}: a new function read {through}, wanted {wanted_read}")
+                        continue
+                    let assigned = session.submit(f"{name} = {literal(wanted.held, if wanted.held == Held.Text: "more" else: "3")}\n")
+                    if assigned.ok != wanted.mutable:
+                        wrong += 1
+                        print(f"WRONG {label}: assignment {if assigned.ok: "accepted" else: "refused"}, wanted {if wanted.mutable: "accepted" else: "refused"}")
+                        continue
+                    let last_read = observed(session, reading(wanted.held, name) ++ "\n")
+                    let wanted_finally = if not wanted.mutable: wanted.value ++ "" else if wanted.held == Held.Text: "more" else: "3"
+                    if last_read != wanted_finally:
+                        wrong += 1
+                        print(f"WRONG {label}: after the assignment read {last_read}, wanted {wanted_finally}")
+    print(f"binding matrix: {scenarios} scenarios, {wrong} wrong")
+    let closed = session.close()
+    print(f"the session closed: {closed.ok}")
+    assert(runtime_remove_tree(dir) == 0)

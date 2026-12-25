@@ -5,6 +5,10 @@
 //! expect-stdout: a caller of a method: refused, then 10
 //! expect-stdout: a caller from an earlier cell: refused, then 42
 //! expect-stdout: a function stored before the body it now reaches: refused, then 62
+//! expect-stdout: a generic given a new result type: accepted, 1 caller left on the earlier one
+//! expect-stdout: a caller of the earlier generic: refused, then 5
+//! expect-stdout: a function that uses a view of its own cell: OwnershipError
+//! expect-stdout: a function that takes the view itself: x
 //! expect-stdout: a binding bound twice: generation 2, from submission 2 line 2, execution 2
 //! expect-stdout: a function with an inferred result, declared twice: -> isize, version 2
 //! expect-stdout: a moved binding: moved in submission 5
@@ -79,7 +83,12 @@
 //! expect-stdout: drop b2
 //! expect-stdout: drop c2
 //! expect-stdout: drop keep
+//! expect-stdout: a function whose local is named like a session binding: ab
+//! expect-stdout: library code lowered for the first time: 12
+//! expect-stdout: the session bindings afterwards: 42 7 9 5 keep 3
+//! expect-stdout: a closure whose parameter is named like one: 46
 
+use cases.session_local_names.run_session_local_names
 use cases.session_bundle_admission.run_session_bundle_admission
 use cases.session_capture_holes.run_session_capture_holes
 use cases.session_catalog.run_session_catalog
@@ -100,3 +109,4 @@ fn main:
     run_session_cell_imports()
     run_session_cell_link()
     run_session_cell_panic()
+    run_session_local_names()

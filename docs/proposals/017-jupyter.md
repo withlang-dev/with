@@ -635,6 +635,13 @@ Each step names what proves it.
    `SessionUnwind.with` was edited without a Windows build.
 10. **Move the whole-program ORC runner onto the session compiler** (§5.2).
    Not built.
+12. **The design changes of §6A.2**, in the order given there, with the
+   matrix of §6A.3 written alongside. **Not built.** These come before
+   step 11: document execution is a feature on a base that is not yet
+   sound.
+13. **The open defects of §6A.5.** Each is reproduced, then fixed with a
+   test that failed first. Several disappear with step 12 and are closed
+   by its tests instead.
 11. **Run documents from the engine** (§3.9). **Not built.** In order: move
    the `.with` cell splitter and run loop from the command-line code into
    one engine entry; read a `.wnb` (check `notebook.toml`, materialize its
@@ -642,6 +649,197 @@ Each step names what proves it.
    a `.wnb` and an `.ipynb`. *Proof: a test runs `examples/jupyter` in each
    of its three forms through the engine entry and gets the same cell
    results.*
+
+## 6A. Corrections after review
+
+The engine merged on 2026-12-24 (#4038) and four outside reviews then found
+defects, some of them in safe code. This section records what has to
+change. It is ordered: design first, because most of the defects are
+instances of four design faults; then verification, because the tests did
+not find them; then the defects themselves.
+
+### 6A.1 Why the defects survived
+
+- **The acceptance tests were the old engine's.** They ask the old
+  engine's questions. The session compiler fails in other ways (a shared
+  frame, forked checker state, stubs, lowering on demand) and nothing
+  asked about those.
+- **Tests showed features working, one at a time.** Almost every defect is
+  two features together: a rebinding and an early return, a view and a
+  function, a redefinition and a caller from another cell.
+- **A binding has no single owner.** Its state is spread over about ten
+  tables keyed by name, and readers consult different ones (Law 3).
+- **Names stood in for identity.** Whether a `let` is session storage, and
+  whether a function calls another, were decided by spelling (Law 4).
+- **What the checker concluded was committed as what happened.** A
+  rebinding's type and mutability took effect whether or not it ran.
+- **Most tests drive the engine in-process.** What only the real kernel
+  does (pipes, threads, the watcher) was exercised little.
+
+### 6A.2 Design changes
+
+The architecture of §3 stands. These change how the session's state is
+held and how a cell's effects are committed.
+
+1. **One record per binding, identified by its storage** (§3.2). One table
+   holds, for each binding: its storage identity, declaring node, type,
+   mutability, state (unset, live, moved, ended), generation and
+   originating submission. Every reader goes through it. Whether a `let` is
+   session storage is a fact about that node, never about its name. The
+   parallel tables and the parser's own list of top-level names stop being
+   read for this.
+2. **Checking proposes, running decides, commit applies what ran** (§3.2).
+   A checked cell lists the effect of each top-level statement on the
+   frame. The generated code records how far it got. Commit applies the
+   effects of the statements that completed and nothing else. One rule
+   covers a panic, an early return, an interrupt and two statements on a
+   line, and replaces the per-binding flags.
+3. **A cell's code is one transaction** (§3.3). Each cell has its own
+   resource tracker, as §3.3 already says. Its object, its repointing of
+   earlier stubs, the libraries it bound and the symbols it defined are
+   added together and removed together. This gives rollback after any
+   failure before commit, release of a replaced function's code, release
+   of each cell's root, and bounded memory over a long session.
+4. **Dependencies come from resolved calls** (§3.4). The checker records,
+   for each function version, which function versions, bindings, types and
+   impls it resolved to. Blockers and the stale-caller report are computed
+   from those edges, for plain functions, generic instances, methods,
+   `Drop` impls and callables held in any value. Scanning source for a name
+   goes.
+5. **Memoized facts are keyed by declaration and dropped with it.** The
+   caches a fork copies (selection, drop, copy, layout) are keyed by the
+   declaration's identity and invalidated when a later cell supersedes it.
+
+### 6A.3 Verification changes
+
+1. **An adversarial matrix.** Each session concept (binding, function,
+   generic, method and impl, type, view, task, C import) is crossed with
+   each event (rebind, redefine with the same and with a different ABI,
+   panic, early return, interrupt, reset, failed load, a later cell that
+   reuses the name). Each cell of the matrix is a test with a stated
+   outcome. A test is written to fail first.
+2. **The real kernel.** What depends on pipes, threads or the wire is
+   tested through a started kernel, not the in-process engine.
+3. **Script agreement.** A notebook run cell by cell and the same source
+   run as a script agree on output, destruction order and exit, for a
+   corpus that grows with each defect (D286's one-way guarantee).
+4. **An outside review is a gate before a merge**, not a report after.
+5. **A build's own exit status is read**, and a battery's verdict is read
+   only after the command has exited.
+
+### 6A.4 Defects fixed since the merge
+
+On branch `session/fixes`, each with a test that failed first; not yet
+merged.
+
+- A function's local with the name of a session binding was mapped onto
+  that binding's storage.
+- A `var` redeclaration that the cell returned before, or panicked before,
+  still changed the binding's mutability.
+- A function could use a view bound in its own cell and outlive it.
+- A generic function's ABI was compared by arity only, so a changed result
+  type was treated as the same function; a plain function's ABI ignored
+  its required-argument count, export tag and by-reference parameters.
+- After a change of type that never ran, a new function saw the binding
+  with the type it never got.
+- A cell that could not be started or captured stayed loaded, and each
+  cell's root was never released.
+
+### 6A.5 Defects still open
+
+Found by review. "Reproduced" means run here; the rest were read in the
+code by a reviewer and are to be reproduced before they are fixed.
+
+**Safety and ownership**
+- An imported module's global and a session binding of the same name
+  collide, and a module imported by a cell skips its runtime
+  initializers.
+- A redefined `Drop` impl, a callable inside a `Box[dyn Trait]`, and a
+  callable put into an immutable container bound earlier are not seen as
+  holders of an old function body.
+- After a panic, a cell that only declares functions clears the list of
+  stale slots without emptying them; a view rebinding that a panic
+  skipped loses the binding; a same-storage rebinding followed in the
+  same cell by a change of type resolves to the wrong storage; `var x: T`
+  with no initializer is marked set.
+- Reset and dispose unload code even when a task did not stop.
+- An allocation made while unwinding near the heap limit is refused,
+  which reads as a second panic and ends the process.
+- Disposed sessions stay reachable for the life of the process.
+
+**Runtime and materialization**
+- The kernel writes capture files for every cell instead of keeping
+  output in its pipes, and loses the truncation notice. A fix is written
+  and not yet verified.
+- A package's shared library is opened but its symbols are looked up as
+  if it were not a package's.
+- `SessionCompiler.emit` sets a process environment variable on every
+  cell while other threads run.
+- A failed capture end skips the unfollow, the commit and the read of the
+  captured output.
+
+**Tasks (D291)**
+- A task asleep or blocked on a channel does not wake on an interrupt.
+- A task that was asleep when the driver was entered publishes with no
+  parent cell; a finished detached task can be reported under another
+  cell; the parent table forgets cells past 256.
+- Dropping a panicked task held in the frame panics in the drop.
+- No watcher runs during a task slice or a long command, so Heartbeat and
+  Control stall; the slice decoder treats each slice's end as end of
+  input and splits multi-byte characters.
+
+**Language features in cells**
+- The transforms that run before checking (comptime, `derive`, the error
+  type, implicit JSON records, cloned default methods, enum iterables) do
+  not run for a cell.
+- A top-level pattern loses its arity and exhaustiveness checks, and
+  `let`-`else`, array and variant patterns do not bind session names.
+- Redefining between sync and async, a generator, or a function of
+  several clauses does not replace; a redefined generic is instantiated
+  again without its bounds.
+- A cell's imports do not update package visibility, and a cell that
+  loads no module does not merge unread interface sections (not
+  reproduced with sixteen prelude names).
+
+**Kernel and protocol**
+- Replies and `input_request` do not echo the request's identities.
+- A validly signed message with a protocol error is dropped with no
+  reply; message types the kernel does not handle get no reply.
+- A slow subscriber is dropped on a transient full buffer.
+- A counter is written from two threads.
+- Output is not streamed while a cell runs.
+
+**Error contract (§3.6)**
+- A blocked move reports line 1, not the move.
+- Columns of a runtime panic count bytes.
+- `limit` and `session` are reported as phases; several error names are
+  outside the table; `with_diagnostic` is missing on some replies.
+- The related submission is missing when the earlier cell was silent.
+
+**Queries and display**
+- `%who` and inspection print line 0 for a move; `%type` errors report
+  line 1; a `char` cannot be shown.
+- The presentation choice compares a type's spelling with `Unit` and
+  `Never` and does not see through `&T`.
+- Three display failures panic instead of reporting `DisplayError`.
+
+**Command line and example**
+- `with notebook <path>` resolves the project from the launch directory.
+- The example's `%get` cell makes `with check` fail on it and edits a
+  tracked manifest; the dependency belongs in the example's `with.toml`.
+- `with repl` has its own completeness check; the no-argument message,
+  the usage text and the REPL help are stale.
+
+**Tests and documents**
+- Linux-only scenarios still expect the old engine's messages or the
+  removed debugger (#4037).
+- One gate check is skipped on macOS; stored method values have no test;
+  a task spawned before a redefinition is never awaited in its test; two
+  contracted engines are missing from the admission test.
+- This document and D287 cite test files by names that changed when the
+  session tests became suites; two specification status notes still say
+  session unwinding is unimplemented.
+- Dead code from the old engine and old REPL remains in four places.
 
 ## 7. Decisions needed
 

@@ -3861,10 +3861,10 @@ impl MirBuilder:
     fn local_never_moves_out(local: i32) -> bool:
         body.local_is_global[local] != 0 and not (session_frame_owner and session_frame_locals.contains(local))
 
-    mut fn session_note_statement(stmt: i32):
+    mut fn session_note_statement(stmt: i32, ordinal: i32):
         let hook = sema.pool_lookup_symbol("__with_sess_at")
         if hook == 0 or stmt == 0: return
-        lower_resolved_call_with_operand_args(hook, [int_const_operand(sema.node_line(stmt) as i64, sema.ty_i32 as i32)], sema.ty_void as i32, stmt, false)
+        lower_resolved_call_with_operand_args(hook, [int_const_operand(sema.node_line(stmt) as i64, sema.ty_i32 as i32), int_const_operand(ordinal as i64, sema.ty_i32 as i32)], sema.ty_void as i32, stmt, false)
 
     mut fn session_note_set(local: i32, set: i64):
         if not session_frame_owner or not session_frame_locals.contains(local): return
@@ -6542,7 +6542,8 @@ impl MirBuilder:
         body.note_let_binding(node, -1)
         let slot_sym = if session_frame_owner: sema.session_binding_slots.get(node) ?? name_sym else: name_sym
         let local_id = body.new_local(bind_ty, mutable, slot_sym, 1)
-        if sema.script_slot_types.contains(slot_sym): body.mark_global_local(local_id)
+        let top_level = sema.script_slot_types.contains(slot_sym) and ast.state.script_binding_nodes.contains(node)
+        if top_level: body.mark_global_local(local_id)
 
         let storage_d1 = if rhs_expr == 0: bind_ty else: 0
         body.push_stmt(cur_bb, StmtKind.StorageLive, local_id, storage_d1, ast.get_start(node as NodeId))
@@ -6580,7 +6581,7 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
-        if sema.session_frame_node > 0 and (sema.session_frame_live.contains(name_sym) or slot_sym != name_sym):
+        if sema.session_frame_node > 0 and top_level and (sema.session_frame_live.contains(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
             session_note_set(local_id, 1)
@@ -6958,7 +6959,7 @@ impl MirBuilder:
         for i in 0..stmt_count:
             let stmt = ast.get_extra(stmt_start + i)
             let sk = ast.kind(stmt as NodeId)
-            if node == session_main_block: session_note_statement(stmt)
+            if node == session_main_block: session_note_statement(stmt, i as i32 + 1)
             let stmt_frame = push_stmt_temp_frame()
             if sk == NodeKind.NK_LET_BINDING:
                 lower_let_binding(stmt)
@@ -7010,7 +7011,7 @@ impl MirBuilder:
 
         var result = unit_operand()
         if tail_expr != 0:
-            if node == session_main_block: session_note_statement(tail_expr)
+            if node == session_main_block: session_note_statement(tail_expr, stmt_count + 1)
             if want_result != 0 and not sema.tail_is_discarded(tail_expr):
                 let tail_read = tail_read_assign_node(tail_expr)
                 if tail_read == 0:

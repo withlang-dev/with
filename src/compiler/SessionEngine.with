@@ -688,7 +688,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     eng.exec_ctx.interactive = true
     eng.exec_ctx.submission_id = sub_id
     eng.exec_ctx.fault_caller = 0
-    g_session_statement_line = 0
+    session_statement_cb(0, 0)
     eng.exec_ctx.fault_where = ""
     eng.exec_ctx.last_msg = ""
     eng.exec_ctx.epoch = eng.exec_ctx.epoch + 1

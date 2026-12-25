@@ -45,6 +45,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_frame_moved: s.session_frame_moved,
         session_cell_moves: s.session_cell_moves,
         session_ownership_refusals: 0,
+        session_move_sites: s.session_move_sites,
         session_generations: s.session_generations,
         session_cell_revives: s.session_cell_revives,
         session_release: s.session_release,

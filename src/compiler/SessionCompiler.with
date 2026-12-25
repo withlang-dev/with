@@ -14,7 +14,7 @@ use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
 use compiler.ProjectConfig.project_config_link_matched
-use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, session_statement_cb, session_statement_reached, SessionExecContext, SessionPresentation}
+use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end_into, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, session_statement_cb, session_statement_reached, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes, wl_mem_buf_start, wl_mem_buf_size, wl_mem_buf_dispose}
 use compiler.Runtime
 use compiler.Link.link_stage_undefined_symbols_of
@@ -66,7 +66,7 @@ impl SessionCellReport:
 
 const SESSION_OPENING = "extern fn __with_sess_result(kind: i32, value: &str)
 extern fn __with_cell_trace(d: i64)
-extern fn __with_sess_at(line: i32)
+extern fn __with_sess_at(line: i32, ordinal: i32)
 fn __with_cell_show[T](__with_cell_val: &T): return
 fn __with_show_text[T](__with_cell_val: &T) -> str: f\"{__with_cell_val}\"
 fn __with_show_plain[T](__with_cell_val: &T): unsafe { __with_sess_result(1, f\"{__with_cell_val}\") }
@@ -287,9 +287,9 @@ impl SessionCompiler:
         runtime_setenv("WITH_SESSION_UNWIND", earlier)
         emitted
 
-    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], stopped_at: i32):
+    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], completed: i32):
         var settled = checked
-        settled.session_settle_run(committed, set, stopped_at)
+        settled.session_settle_run(committed, set, completed)
         commit(settled, comp)
 
     mut fn commit(checked: Sema, mut comp: Compilation):
@@ -312,6 +312,7 @@ type SessionCode {
     natives: List[str],
     loaded: List[str],
     drive_root: u64,
+    rooted: i64,
     flags: List[(i32, u64)],
     slots: List[(i32, u64)],
     families: List[SessionFnFamily],
@@ -320,12 +321,12 @@ type SessionCode {
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -505,7 +506,15 @@ impl SessionCode:
     mut fn run_under(entry: &str, mut shown: SessionPresentation, mut held: SessionExecContext) -> (i32, str):
         let (address, unable) = root(entry)
         if address == 0: return (-1, unable)
-        (session_run_cell_root(address, held, shown), "")
+        let caught = session_run_cell_root(address, held, shown)
+        let unremoved = unload(rooted)
+        if unremoved.len() > 0: with_eprint("the cell's root stayed loaded: " ++ unremoved)
+        (caught, "")
+
+    mut fn unload(unit: i64) -> str:
+        let (after, unremoved) = orc_unit_unload(orc, unit)
+        orc = after
+        unremoved
 
     mut fn root(entry: &str) -> (u64, str):
         roots += 1
@@ -516,6 +525,7 @@ impl SessionCode:
         orc = added.0
         library = added.1
         if added.3.len() > 0: return (0, added.3)
+        rooted = added.2
         let address = orc_unit_lookup_export(orc, added.2, name)
         if address == 0: return (0, "the cell root did not load")
         (address, "")
@@ -633,7 +643,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let names = InternPool.init()
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
-    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, families: [] }
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }
     Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], ended_output: "", ended_errors: "", refused_in: "", checked_ns: 0, loaded_ns: 0, ran_ns: 0 }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
@@ -686,7 +696,7 @@ impl Session:
         if captured and session_stdio_capture_begin(printed, complained, true, true) != 0: return session_run_stopped("execute", "a task's output cannot be captured", [])
         let (caught, origin, unable) = code.drive(budget_ns, everyone, shown, held)
         drove = origin
-        if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "a task's output cannot be restored", [])
+        if captured and session_stdio_capture_end_into(shown) != 0: return session_run_stopped("execute", "a task's output cannot be restored", [])
         if unable.len() > 0: return session_run_stopped("link", unable, [])
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "a task stopped before its end", diagnostics: [], caught, shown, output, error_output }
@@ -745,21 +755,27 @@ impl Session:
         let captured = capture.len() > 0 and entry.len() > 0
         let printed = f"{capture}{submitted}.stdout"
         let complained = f"{capture}{submitted}.stderr"
-        if captured and session_stdio_capture_begin(printed, complained, true, true) != 0: return session_run_stopped("execute", "the cell's output cannot be captured", [])
+        if captured and session_stdio_capture_begin(printed, complained, true, true) != 0:
+            code.unload(unit)
+            code.forget_after(bound)
+            return session_run_stopped("execute", "the cell's output cannot be captured", [])
         code.note_flags(unit, checked)
         let before = code.families_now()
         let repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
         if entry.len() > 0:
             session_tasks_started_by(held.submission_id)
-            session_statement_cb(0)
+            session_statement_cb(0, 0)
             let (unwound, unable) = code.run_under(entry, shown, held)
             ran_ns = with_clock_nanos() - loaded
-            if captured and session_stdio_capture_end() != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
+            if captured and session_stdio_capture_end_into(shown) != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
             if unable.len() > 0:
                 code.unfollow(repointed, before)
-                return session_run_stopped("link", unable, [])
+                code.unload(unit)
+                code.forget_after(bound)
+                return session_run_stopped(if unable.starts_with("ResourceLimit("): "limit" else: "link", unable, [])
             caught = unwound
-        compiler.commit_ran(checked, comp, code.set_storages(), if caught != 0: session_statement_reached() else: 0)
+        let reached = if entry.len() > 0: session_statement_reached() else: 0
+        compiler.commit_ran(checked, comp, code.set_storages(), if caught == 0: reached else: reached - 1)
         pinned = compiler.stale_callers(report.first_decl)
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }

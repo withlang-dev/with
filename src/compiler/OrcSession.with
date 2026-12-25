@@ -1110,6 +1110,25 @@ fn orc_unit_retire(mut session: OrcSession, unit_id: i64) -> OrcSession:
         ui = ui + 1
     session
 
+fn orc_unit_unload(mut session: OrcSession, unit_id: i64) -> (OrcSession, str):
+    var found = false
+    var at = 0
+    for (index, unit) in session.units.enumerate():
+        if unit.unit_id == unit_id and unit.state != ORC_UNIT_RECLAIMED:
+            at = index
+            found = true
+    if not found: return (session, "")
+    let tracker = session.units[at].rt_handle
+    if tracker != 0:
+        let unremoved = session.remove_tracker(tracker, true)
+        if unremoved.len() > 0: return (session, unremoved)
+        session.units[at].rt_handle = 0
+    session.jit_bytes_resident = session.jit_bytes_resident - session.units[at].mapped_bytes
+    if session.jit_bytes_resident < 0: session.jit_bytes_resident = 0
+    session.units[at].mapped_bytes = 0
+    session.units[at].state = ORC_UNIT_RECLAIMED
+    (session, "")
+
 fn orc_live_tracker_count(session: &OrcSession) -> i64:
     var count: i64 = 0
     for u in &session.units:
