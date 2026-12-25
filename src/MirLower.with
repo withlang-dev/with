@@ -2609,6 +2609,10 @@ impl MirBuilder:
                     current_ty = sema.get_type_d0(resolved as TypeId)
                     active_variant_idx = -1
                     continue
+                if sema.type_is_std_box_inst(resolved):
+                    current_ty = sema.get_generic_inst_arg(resolved, 0)
+                    active_variant_idx = -1
+                    continue
                 return sema.ty_void as i32
 
             return sema.ty_void as i32

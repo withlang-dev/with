@@ -1,0 +1,35 @@
+//! expect-stdout: 1
+//! expect-stdout: 8
+//! expect-stdout: inner
+//! expect-stdout: 3
+
+// A field read through a box as the last expression of a function. The
+// value is saved before the box is destroyed, and the place it is read
+// from goes through the box: MIR typed that place Unit and the compiler
+// stopped with "invalid MIR before codegen".
+type Point { x: i64, y: f64 }
+
+type Named { label: str, at: Point }
+
+fn first() -> i64:
+    let held = Box.new(Point { x: 1, y: 0.0 })
+    held.x
+
+fn replaced() -> i64:
+    var held = Box.new(Point { x: 1, y: 0.0 })
+    held = Box.new(Point { x: 8, y: 0.0 })
+    held.x
+
+fn labelled() -> str:
+    let held = Box.new(Named { label: "inner", at: Point { x: 2, y: 0.0 } })
+    held.label
+
+fn nested() -> i64:
+    let held = Box.new(Named { label: "n", at: Point { x: 3, y: 0.0 } })
+    held.at.x
+
+fn main:
+    print(first())
+    print(replaced())
+    print(labelled())
+    print(nested())
