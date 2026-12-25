@@ -1,0 +1,23 @@
+//! only-on: darwin
+//! expect-debug-alloc: leak count=0
+// An unmapped block's address can be handed to a mapping the allocator
+// never made: a JIT's read-only data, a loaded library. A str literal that
+// lands on the old payload start is not an owned buffer and not a double
+// free. Here C's mmap takes the pages back at the same address.
+extern fn with_alloc(size: i64) -> *mut u8
+extern fn with_free(ptr: *mut c_void)
+extern fn with_str_free(s: *mut u8)
+extern fn mmap(addr: *mut u8, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8
+extern fn munmap(addr: *mut u8, len: u64) -> i32
+
+fn main:
+    unsafe:
+        let payload = with_alloc(3 * 1024 * 1024) as i64
+        with_free(payload as *mut c_void)
+        let pages = mmap((payload - 16) as *mut u8, 16384, 3, 0x1012, -1, 0)
+        assert(pages as i64 == payload - 16)
+        var literal = ""
+        *(&raw mut literal as *mut i64) = payload
+        *((&raw mut literal as i64 + 8) as *mut i64) = 3
+        with_str_free(&raw mut literal as *mut u8)
+        assert(munmap(pages, 16384) == 0)

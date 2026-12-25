@@ -297,6 +297,8 @@ pub fn rt_mmap(size: i64) -> *mut u8:
 // of freed runs: rt_core keeps its empty slabs on the freelists (#685).
 pub fn rt_unmap_returns_pages() -> bool: false
 
+pub fn rt_address_is_mapped(addr: i64) -> bool: true
+
 pub fn rt_munmap(ptr: *mut u8, size: i64) -> Unit:
     if ptr as i64 == 0 or size <= 0:
         return
@@ -350,8 +352,9 @@ pub fn rt_raise(sig: i32) -> i32:
     proc_exit(128 + sig)
 
 pub fn rt_backtrace_print() {}
+pub fn rt_backtrace_print_fd(fd: i32) {}
 pub fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32: 0
-pub fn rt_backtrace_print_frames(buf: *const i64, n: i32) {}
+pub fn rt_backtrace_print_frames(buf: *const i64, n: i32, fd: i32) {}
 
 pub fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64:
     -1
