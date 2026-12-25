@@ -6512,11 +6512,11 @@ impl Codegen:
             return ConcreteMirFunction { sym: mono_sym, value: cached_value.unwrap() as i64, fn_type: cached_type.unwrap() as i64, sig: sig_idx }
 
         let body_idx = mir_find_body_idx(sema_sym)
-        if body_idx < 0:
+        let loaded = body_idx < 0 and session_cell and sema.session_emitted.contains(sema.pool_resolve(sema_sym))
+        if body_idx < 0 and not loaded:
             with_eprint(f"error: concrete specialization MIR was not lowered before freeze for {label}")
             had_error = 1
             return invalid_concrete_mir_function()
-        let body = mir_body_at(body_idx)
         let param_count = sema.sig_get_param_count(sig_idx)
         let signature_ret_sema = sema.sig_return_type(sig_idx)
         let is_async = sema.task_fns.contains(sema_sym)
@@ -6567,7 +6567,8 @@ impl Codegen:
         fn_fn_types.insert(mono_sym, fn_type)
         if is_async:
             async_fn_ret_types.insert(mono_sym, ret_ty)
-        if unit_owns(sema_sym):
+        if body_idx >= 0 and unit_owns(sema_sym):
+            let body = mir_body_at(body_idx)
             gen_function_mir_mono(mono_sym, 0, body)
         ConcreteMirFunction { sym: mono_sym, value: function, fn_type, sig: sig_idx }
 

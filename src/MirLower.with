@@ -18139,7 +18139,7 @@ impl MirModule:
                     sema_phase_bug(f"BUG: generic call signature/symbol mismatch: body={body.fn_sym} call={ci} sig={sig_idx} mono={mono_sym}")
                 if not sema.concrete_specialization_by_sym.contains(mono_sym):
                     sema_phase_bug(f"BUG: generic call contract has no registered specialization: body={body.fn_sym} call={ci} mono={mono_sym}")
-                if find_body(mono_sym) < 0:
+                if find_body(mono_sym) < 0 and not (sema.session_frame_node > 0 and sema.session_emitted.contains(sema.pool_resolve(mono_sym))):
                     sema_phase_bug(f"BUG: generic call contract has no prelowered MIR body: body={body.fn_sym} call={ci} mono={mono_sym}")
                 let arg_count = body.call_arg_counts[ci]
                 if sema.sig_get_param_count(sig_idx) != arg_count:
@@ -20054,7 +20054,8 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
     while not specializations_stable:
         while specialization < sema.concrete_specialization_nodes.len():
             let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
-            if mir_mod.find_body(mono_sym) < 0:
+            let loaded = on_demand and sema.session_emitted.contains(sema.pool_resolve(mono_sym)) and not export_roots.contains(mono_sym)
+            if mir_mod.find_body(mono_sym) < 0 and not loaded:
                 var lowered = lower_concrete_specialization(sema, ast_pool, pool, specialization)
                 sema = move lowered.sema
                 mir_mod.add_lowered_function(move lowered.lowered)
