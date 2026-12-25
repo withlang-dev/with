@@ -762,17 +762,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   in the same cell by a change of type cannot occur: the second `let` is
   refused as shadowing.
 
-**Runtime and materialization**
-- The kernel writes capture files for every cell instead of keeping
-  output in its pipes, and loses the truncation notice. A fix is written
-  and not yet verified.
-- A package's shared library is opened but its symbols are looked up as
-  if it were not a package's.
-- `SessionCompiler.emit` sets a process environment variable on every
-  cell while other threads run.
-- A failed capture end skips the unfollow, the commit and the read of the
-  captured output.
-
 **Tasks (D291)**
 - A task asleep or blocked on a channel does not wake on an interrupt.
 - A task that was asleep when the driver was entered publishes with no
@@ -989,14 +978,43 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 
 **C. Runtime and materialization (§6A.5)**
 
-- [ ] C1. The kernel capture change is merged and no test fails without
-  it.
-- [ ] C2. A package's shared library symbols are looked up as if it were
-  not a package's.
-- [ ] C3. `SessionCompiler.emit` sets a process environment variable on
-  every cell while other threads run.
-- [ ] C4. A failed capture end skips the unfollow, the commit and the
-  read of the captured output.
+- [x] C1. The kernel capture change is merged and no test fails without
+  it. Test added in `b9abbba49`: `jupyter_kernel_pipes_test` starts a
+  kernel as a process, the only way its pipes are used, and found four
+  capture files in the work directory of a kernel built without the
+  change. The process harness of `jupyter_gate_f_test` is now
+  `cases/kernel_process`, shared by both. The truncation notice was
+  published by the unfixed kernel too; the test keeps that check.
+- [x] C2. A package's shared library symbols are looked up as if it were
+  not a package's. Fixed in `42ea32ea7`; test
+  `cases/session_gate_native` in `session_suite_d_test` ("a shared
+  library a package ships", refused before). `SessionCode.bind_foreign`
+  (`SessionCompiler.with`) searched only the libraries the cell named;
+  `lldb` shows it falling through to `orc_system_address`.
+- [x] C3. `SessionCompiler.emit` sets a process environment variable on
+  every cell while other threads run. Fixed in `23fb8109b`; test
+  `cases/session_env_untouched` in `session_suite_g_test` (a thread saw
+  the variable change 799,103 times across twelve cells before). An
+  in-process switch in `compiler/Runtime` replaces it for the two
+  in-process compiles (the group's first battery refused it in `MirCore`:
+  `compiler_layer_dag_test`, the linker sits below that layer). The
+  child compiler of the whole-program producer
+  (`SessionUnwind.with`) is still started with the variable set around
+  its launch; no session cell goes that way.
+- [x] C4. A failed capture end skips the unfollow, the commit and the
+  read of the captured output. Fixed in `0b7dccb1b`; test
+  `cases/session_capture_end_fails` in `session_suite_g_test` (the next
+  cell found the cell's binding undefined before). `Session.run_cell`
+  (`SessionCompiler.with`) returned through `session_run_stopped` before
+  its bookkeeping; the failure is now reported after it.
+- [x] C5. The evaluator refuses a program that holds an `Atomic` global
+  declared without a value ("implicit default return for Atomic[i32] is
+  not comptime-evaluable yet"). Found by the group's second battery
+  (`evaluator-agreement`, `behav_green_identity_keys_on_inputs`), which
+  imports `compiler/Runtime`, where C3's switch is such a global. Fixed in
+  `321caa61c`; test `behav_atomic_global_without_value` (refused under
+  `--agreement` before). `ComptimeEvaluator.default_value_for_type`
+  (`ComptimeEval.with`) had no case for an `Atomic`.
 
 **D. Tasks (§6A.5)**
 

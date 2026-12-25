@@ -2,6 +2,7 @@ use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
+use compiler.Runtime.runtime_session_unwind_enabled
 use SemaTypes
 use std.collections.HashMap
 use std.string.StringBuilder
@@ -259,12 +260,9 @@ enum MirCallableClass: i32:
 
 impl Copy for MirCallableClass
 
-fn mir_session_unwind_enabled() -> bool:
-    with_getenv_str("WITH_SESSION_UNWIND") == "1"
-
 fn MirModule.init -> MirModule:
     MirModule {
-        session_unwind: mir_session_unwind_enabled(),
+        session_unwind: runtime_session_unwind_enabled(),
         bodies: [],
         body_fn_syms: [],
         body_index_by_fn_sym: [:],

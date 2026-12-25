@@ -1,5 +1,6 @@
 use rt.rt_core
 use rt.platform
+use compiler.Runtime.runtime_session_unwind_enabled
 use std.collections.{Order, Atomic}
 extern fn rt_sysinfo_os() -> str
 extern fn rt_sysinfo_arch() -> str
@@ -532,7 +533,7 @@ fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64
         tm as i64
 
 fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
-    let reloc = if with_str_eq_ref(with_getenv_str("WITH_SESSION_UNWIND"), "1") != 0: LLVM_RelocPIC else: LLVM_RelocDefault
+    let reloc = if runtime_session_unwind_enabled(): LLVM_RelocPIC else: LLVM_RelocDefault
     wl_init_target_machine_mode(mod_ref, level, reloc)
 
 fn wl_init_jit_target_machine(mod_ref: i64, level: i32) -> i64:

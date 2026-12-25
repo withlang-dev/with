@@ -919,8 +919,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     let mf_path = work_dir ++ "/" ++ name ++ ".manifest"
     let out_log = work_dir ++ "/" ++ name ++ ".out"
     let err_log = work_dir ++ "/" ++ name ++ ".err"
-    let prev_su = with_getenv_str("WITH_SESSION_UNWIND")
-    runtime_setenv("WITH_SESSION_UNWIND", "1")
+    let prev_su = runtime_session_unwind_set(true)
     let cap_comp = session_stdio_capture_begin(out_log, err_log)
     comp.session_entry = true
     comp.bundle_manifest_path = with_str_clone_ref(mf_path)
@@ -930,7 +929,7 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     if cap_comp == 0:
         session_stdio_capture_end()
         compile_errors = session_stdio_captured(out_log, err_log).1
-    runtime_setenv("WITH_SESSION_UNWIND", prev_su)
+    runtime_session_unwind_set(prev_su)
     g_sess_inproc_compile_count = g_sess_inproc_compile_count + 1
     if emitted.len() == 0:
         return SessionMatResult { session, ok: false, caught: -1, cell_unit_id: 0, export_addrs: [], compile_error: true, err: compile_errors }
