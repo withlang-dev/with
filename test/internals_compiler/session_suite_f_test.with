@@ -2,10 +2,14 @@
 //! expect-stdout: the session closed: true
 //! expect-stdout: function matrix: 30 scenarios, 0 wrong
 //! expect-stdout: the session closed: true
+//! expect-stdout: type matrix: 21 scenarios, 0 wrong
+//! expect-stdout: the session closed: true
 
 use cases.session_matrix_bindings.run_session_matrix_bindings
 use cases.session_matrix_functions.run_session_matrix_functions
+use cases.session_matrix_types.run_session_matrix_types
 
 fn main:
     run_session_matrix_bindings()
     run_session_matrix_functions()
+    run_session_matrix_types()

@@ -1,0 +1,71 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn holder_cell(holder: &str, n: i32) -> str:
+    if holder == "a let": return f"let h{n} = P{n} \{ x: 5 }\n"
+    if holder == "a var": return f"var h{n} = P{n} \{ x: 5 }\n"
+    if holder == "a list": return f"let h{n} = [P{n} \{ x: 5 }]\n"
+    if holder == "a function parameter": return f"fn f{n}(v: &P{n}) -> i64: v.x\nlet h{n} = P{n} \{ x: 5 }\n"
+    if holder == "a function result": return f"fn f{n}() -> P{n}: P{n} \{ x: 5 }\n"
+    if holder == "a generic instance": return f"fn id{n}[T](v: T) -> T: v\nlet h{n} = id{n}(P{n} \{ x: 5 })\n"
+    f"impl P{n}:\n    fn getx() -> i64: x\nlet h{n} = P{n} \{ x: 5 }\n"
+
+fn holder_read(holder: &str, n: i32) -> str:
+    if holder == "a list": return f"h{n}[0].x\n"
+    if holder == "a function parameter": return f"f{n}(h{n})\n"
+    if holder == "a function result": return f"f{n}().x\n"
+    if holder == "a method": return f"h{n}.getx()\n"
+    f"h{n}.x\n"
+
+fn holder_value(holder: &str, n: i32) -> str:
+    if holder == "a list": return f"h{n}[0]"
+    if holder == "a function result": return f"f{n}()"
+    f"h{n}"
+
+fn redefinition(kind: &str, n: i32) -> str:
+    if kind == "the same fields": return f"type P{n} \{ x: i64 }\n"
+    if kind == "a field added": return f"type P{n} \{ x: i64, y: i64 }\n"
+    f"type P{n} \{ x: str }\n"
+
+fn probe(kind: &str, n: i32) -> str:
+    if kind == "a field retyped": return f"fn nx{n}(v: &P{n}) -> i64: v.x.len()\n"
+    if kind == "a field added": return f"fn nx{n}(v: &P{n}) -> i64: v.y\n"
+    f"fn nx{n}(v: &P{n}) -> i64: v.x\n"
+
+pub fn run_session_matrix_types():
+    let dir = runtime_temp_dir() ++ f"/with-session-matrix-types-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    var scenarios = 0
+    var wrong = 0
+    for holder in ["a let", "a var", "a list", "a function parameter", "a function result", "a generic instance", "a method"]:
+        for kind in ["the same fields", "a field added", "a field retyped"]:
+            scenarios += 1
+            let n = scenarios
+            let label = f"an earlier value held by {holder}, the type declared again with {kind}"
+            let declared = session.submit(f"type P{n} \{ x: i64 }\n")
+            assert(declared.ok, label ++ ": " ++ declared.message)
+            let held = session.submit(holder_cell(holder, n))
+            assert(held.ok, label ++ ": " ++ held.message)
+            let again = session.submit(redefinition(kind, n))
+            if not again.ok:
+                wrong += 1
+                print(f"WRONG {label}: the redefinition was refused: {again.message}")
+                continue
+            let read = session.submit(holder_read(holder, n))
+            let got = if read.ok: read.shown.value ++ "" else: "refused: " ++ read.message
+            if got != "5":
+                wrong += 1
+                print(f"WRONG {label}: the earlier value then read {got}, wanted 5")
+            let probed = session.submit(probe(kind, n))
+            assert(probed.ok, label ++ ": " ++ probed.message)
+            let crossed = session.submit(f"nx{n}({holder_value(holder, n)})\n")
+            if crossed.ok:
+                wrong += 1
+                print(f"WRONG {label}: a function over the new type accepted the earlier value and gave {crossed.shown.value}")
+    print(f"type matrix: {scenarios} scenarios, {wrong} wrong")
+    let closed = session.close()
+    print(f"the session closed: {closed.ok}")
+    assert(runtime_remove_tree(dir) == 0)
