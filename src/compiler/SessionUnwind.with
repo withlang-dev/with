@@ -1452,13 +1452,21 @@ fn session_tasks_reap() -> str:
     g_session_cell_tasks.clear()
     unheard
 
+fn session_task_cancel_state(state: i32) -> i32:
+    let address = wl_search_symbol("with_runtime_current_cancel_state_swap")
+    if address == 0: return 0
+    let swap: extern "C" fn(i32) -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn(i32) -> i32)
+    swap(state)
+
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
     if ctx_addr == 0: return
     g_orc_cell_poll_ticks = g_orc_cell_poll_ticks + 1
     if g_session_watch_fn != 0 and g_orc_cell_poll_ticks % 4096 == 0:
         let watch: extern "C" fn(i64) -> Unit = unsafe *(&g_session_watch_fn as *const i64 as *const extern "C" fn(i64) -> Unit)
+        let cancellation = session_task_cancel_state(0)
         watch(g_session_watch_ctx)
+        session_task_cancel_state(cancellation)
     if g_sess_dbg_poll_fn != 0:
         let cb: extern "C" fn(i64, i64) -> Unit = unsafe *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
         cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)

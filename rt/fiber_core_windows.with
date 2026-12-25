@@ -755,6 +755,18 @@ fn scheduler_worker_entry(arg: *mut u8) -> *mut u8:
 pub fn with_fiber_in_fiber() -> i32:
     if current_worker_fiber() != 0: 1 else: 0
 
+/// Sets the current fiber's cancellation state to `state` (bit 0: cancellation
+/// requested, bit 1: its return marked cancelled) and answers the state it
+/// had. A session runs its own code on a task's stack with the state set
+/// aside, and puts it back.
+pub fn with_runtime_current_cancel_state_swap(state: i32) -> i32:
+    let current = current_worker_fiber()
+    if current == 0: return 0
+    let had = (fiber_cancel_requested(current) != 0) as i32 | ((fiber_cancelled_return(current) != 0) as i32 << 1)
+    fiber_set_cancel_requested(current, state & 1)
+    fiber_set_cancelled_return_flag(current, (state >> 1) & 1)
+    had
+
 pub fn with_runtime_current_cancel_requested() -> i32:
     let current = current_worker_fiber()
     if current == 0:

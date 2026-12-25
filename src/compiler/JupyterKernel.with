@@ -806,7 +806,14 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         cekind = "KernelError"
                         cemsg = "could not start Control service"
                     else:
+                        g_jup_exec_seq.store(k.msg_seq, .Release)
+                        g_jup_task_watch_ns = with_clock_nanos()
+                        let command_watch: extern "C" fn(i64) -> Unit = jup_task_watch_cb
+                        if not evaluates: session_set_watch_hook(command_watch as i64, (&raw mut k) as i64)
                         let (ok_c, pl_c, ek_c, em_c) = jupyter_interactive_command(k.engine, cmd, code, site)
+                        if not evaluates:
+                            session_set_watch_hook(0, 0)
+                            k.msg_seq = g_jup_exec_seq.load(.Acquire)
                         cok = ok_c
                         cplain = pl_c
                         cekind = ek_c

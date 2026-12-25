@@ -1,5 +1,6 @@
 //! expect-stdout: a character a task wrote across two slices was published whole
 //! expect-stdout: Control answered while a task ran without yielding
+//! expect-stdout: Control answered while a command waited for a task to stop
 
 use compiler.JupyterZmtp.*
 use compiler.JupyterProtocol.*
@@ -25,8 +26,19 @@ fn main:
     assert(started, refused)
     assert(kernel.control_answers_within("kernel_info", 1500), "Control did not answer within 1.5 s while a task ran without yielding")
     print("Control answered while a task ran without yielding")
-
     with_usleep(4500000)
+
+    let (lingering, unable) = kernel.execute("let lingering = slow_to_leave()", "ok")
+    assert(lingering, unable)
+    with_usleep(300000)
+    assert(kernel.send_code("%reset"))
+    with_usleep(1000000)
+    let answered = kernel.control_answers_within("kernel_info", 1500)
+    let (replied, frames, _) = kernel.shell.recv_multipart(30000)
+    assert(replied, "no reply to %reset")
+    assert(answered, "Control did not answer within 1.5 s while %reset waited for a task to stop")
+    print("Control answered while a command waited for a task to stop")
+
     assert(kernel.request_control("shutdown"))
     assert(kernel.stop(10000) == 0)
     assert(runtime_remove_tree(dir) == 0)
