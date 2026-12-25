@@ -1,0 +1,30 @@
+use compiler.SessionCompiler
+use compiler.SessionUnwind.{session_pipes, session_pipes_start, session_pipes_stop}
+use compiler.Compilation
+use compiler.Runtime
+
+pub fn run_session_capture_end_fails():
+    let dir = runtime_temp_dir() ++ f"/with-session-capture-end-fails-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    session.capture = dir ++ "/cell"
+    let first = session.submit("fn answer() -> i64: 1\nanswer()\n")
+    assert(first.ok and first.shown.value == "1", first.message)
+
+    var pipes = session_pipes(1048576)
+    assert(session_pipes_start(pipes))
+    let shut = session.submit("extern fn close(fd: i32) -> i32\nfn answer() -> i64: 2\nlet kept = answer()\nlet closed = unsafe { close(1) }\n")
+    let restored = session_pipes_stop(pipes)
+    assert(not shut.ok and shut.message == "the cell's output cannot be restored", shut.message)
+    assert(not restored)
+
+    let after = session.submit("kept + answer()\n")
+    assert(after.ok and after.shown.value == "4", after.message)
+    var versions = 0
+    for named in session.catalog():
+        if named.kind == "fn" and named.name == "answer": versions = named.version
+    assert(versions == 2, f"the session lists version {versions} of the function the cell declared again")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    print("a cell whose output could not be restored still committed what it ran")

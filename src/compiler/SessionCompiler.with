@@ -728,10 +728,11 @@ impl Session:
         if captured and session_stdio_capture_begin(printed, complained, true, true) != 0: return session_run_stopped("execute", "a task's output cannot be captured", [])
         let (caught, origin, unable) = code.drive(budget_ns, everyone, shown, held)
         drove = origin
-        if captured and session_stdio_capture_end_into(shown) != 0: return session_run_stopped("execute", "a task's output cannot be restored", [])
+        let unrestored = captured and session_stdio_capture_end_into(shown) != 0
         if unable.len() > 0: return session_run_stopped("link", unable, [])
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
-        SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "a task stopped before its end", diagnostics: [], caught, shown, output, error_output }
+        let ok = caught == 0 and not unrestored
+        SessionRun { ok, phase: if ok: "" else: "execute", message: if unrestored: "a task's output cannot be restored" else if caught == 0: "" else: "a task stopped before its end", diagnostics: [], caught, shown, output, error_output }
 
     mut fn run_cell(text: &str, release: bool, mut held: SessionExecContext) -> SessionRun:
         if not release: submitted += 1
@@ -796,6 +797,7 @@ impl Session:
             return session_run_stopped("execute", "the cell's output cannot be captured", [])
         code.note_flags(unit, checked)
         var uninitialized = false
+        var unrestored = false
         let before = code.families_now()
         let repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
         if entry.len() > 0:
@@ -805,7 +807,7 @@ impl Session:
             ran_ns = with_clock_nanos() - loaded
             uninitialized = unable.len() == 0 and unwound != 0 and session_statement_reached() == SESSION_INITIALIZING
             if uninitialized and finalizer.len() > 0: code.run_under(finalizer, shown, held)
-            if captured and session_stdio_capture_end_into(shown) != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
+            unrestored = captured and session_stdio_capture_end_into(shown) != 0
             if unable.len() > 0:
                 code.unfollow(repointed, before)
                 code.unload(unit)
@@ -823,7 +825,8 @@ impl Session:
         compiler.commit_ran(checked, comp, code.set_storages(), if caught == 0: reached else: reached - 1)
         pinned = compiler.stale_callers(report.first_decl)
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
-        SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }
+        let ok = caught == 0 and not unrestored
+        SessionRun { ok, phase: if ok: "" else: "execute", message: if unrestored: "the cell's output cannot be restored" else if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }
 
     fn catalog() -> List[SessionNamed]: compiler.catalog()
 
