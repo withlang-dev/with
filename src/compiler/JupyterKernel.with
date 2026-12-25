@@ -614,7 +614,7 @@ fn jup_task_watch_cb(addr: i64):
             jup_live_reply(addr, ct_id, asked.replace("_request", "_reply"), parent, "{\"status\":\"error\",\"ename\":\"Busy\",\"evalue\":\"a background task is running; send the request again\",\"traceback\":[]}")
 
 fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
-    if not k.running or k.engine.state == SESSION_STATE_POISONED or not session_tasks_pending(): return false
+    if not k.running or k.engine.state == SESSION_STATE_POISONED or not session_tasks_owed(): return false
     session_meter_select(k.engine.meter)
     g_jup_exec_seq.store(k.msg_seq, .Release)
     g_jup_task_watch_ns = with_clock_nanos()

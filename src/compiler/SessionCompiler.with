@@ -14,7 +14,7 @@ use compiler.Zcu.package_ids_by_file
 use compiler.foundation.Ids.FileId
 use compiler.OrcSession.*
 use compiler.ProjectConfig.project_config_link_matched
-use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end_into, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, session_statement_cb, session_statement_reached, SessionExecContext, SessionPresentation}
+use compiler.SessionUnwind.{session_register_approved_rt_symbols, session_build_cell_root_obj, session_run_cell_root, session_exec_context_new, session_unwind_capability, session_presentation, session_stdio_capture_begin, session_stdio_capture_end_into, session_stdio_captured, session_meter_refused, session_meter_issue, session_tasks_pending, session_tasks_reap, session_tasks_started_by, session_tasks_cancel, session_tasks_capability, session_drive_root, session_statement_cb, session_statement_reached, SessionExecContext, SessionPresentation}
 use compiler.LlvmBridge.{wl_mem_buf_copy_from_bytes, wl_mem_buf_start, wl_mem_buf_size, wl_mem_buf_dispose}
 use compiler.Runtime
 use compiler.Link.link_stage_undefined_symbols_of
@@ -712,10 +712,11 @@ impl Session:
         (caught, output, error_output)
 
     mut fn stop_tasks(mut own: SessionExecContext) -> SessionRun:
-        if not session_tasks_pending(): return SessionRun { ok: true, phase: "", message: "", diagnostics: [], caught: 0, shown: session_presentation(shown_limit), output: "", error_output: "" }
+        if not session_tasks_pending(): return SessionRun { ok: true, phase: "", message: "", diagnostics: [], caught: 0, shown: session_presentation(shown_limit), output: "", error_output: session_tasks_reap() }
         session_tasks_cancel()
-        let stopped = drive(SESSION_TASKS_STOP_NS, true, own)
+        var stopped = drive(SESSION_TASKS_STOP_NS, true, own)
         if stopped.ok and session_tasks_pending(): return session_run_stopped("execute", "a task did not stop when the session cancelled it", [])
+        if stopped.ok: stopped.error_output ++= session_tasks_reap()
         stopped
 
     mut fn drive(budget_ns: i64, everyone: bool, mut held: SessionExecContext) -> SessionRun:

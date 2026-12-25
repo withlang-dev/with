@@ -1392,7 +1392,63 @@ fn session_spawn_task(entry: *const u8, arg: *mut u8, result: *mut u8, size: i32
             i -= 1
             if with_runtime_fiber_is_live((*ctx).task_ids[i]) == 0: (*ctx).task_ids.remove(i)
         (*ctx).task_ids.push(id)
+        if with_fiber_in_fiber() == 0: g_session_cell_tasks.push(SessionCellTask { id, origin: (*ctx).submission_id, announced: false })
     id
+
+type SessionCellTask {
+    id: i32,
+    origin: i64,
+    announced: bool,
+}
+
+impl Copy for SessionCellTask
+
+var g_session_cell_tasks = List[SessionCellTask].new()
+
+fn session_tasks_owed() -> bool:
+    if session_tasks_pending(): return true
+    for task in &g_session_cell_tasks:
+        if not task.announced: return true
+    false
+
+unsafe fn session_task_failure(text: *const u8, size: i32) -> str:
+    if text == null or size < SESSION_FIBER_HEADER: return "a task stopped before its end"
+    if (*text) as i32 == SESSION_FAIL_INTERRUPT: return "interrupted"
+    with_str_from_bytes(text + SESSION_FIBER_HEADER as u64, (size - SESSION_FIBER_HEADER) as i64)
+
+fn session_tasks_unobserved_panic() -> (i64, str):
+    let address = wl_search_symbol("with_runtime_fiber_panic")
+    if address == 0:
+        g_session_cell_tasks.clear()
+        return (0, "")
+    let panic_of: extern "C" fn(i32, *mut *const u8, *mut i32) -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn(i32, *mut *const u8, *mut i32) -> i32)
+    var at = g_session_cell_tasks.len()
+    while at > 0:
+        at -= 1
+        let task = g_session_cell_tasks[at]
+        if task.announced: continue
+        var text: *const u8 = null
+        var size = 0
+        if panic_of(task.id, &raw mut text, &raw mut size) != 0:
+            g_session_cell_tasks[at].announced = true
+            return (task.origin, unsafe { session_task_failure(text, size) })
+        if with_runtime_fiber_is_live(task.id) == 0 or with_runtime_fiber_is_completed(task.id) != 0: g_session_cell_tasks.remove(at)
+    (0, "")
+
+fn session_tasks_reap() -> str:
+    var unheard = ""
+    loop:
+        let (origin, said) = session_tasks_unobserved_panic()
+        if origin == 0: break
+        unheard ++= "a task stopped on a panic that no cell awaited: " ++ said ++ "\n"
+    for task in &g_session_cell_tasks:
+        var text: *const u8 = null
+        var size = 0
+        var cancelled = 0
+        if unsafe { with_runtime_take_completed_fiber(task.id, &raw mut text, &raw mut size, &raw mut cancelled) } != 0 and text != null:
+            with_free(text as *mut c_void)
+    g_session_cell_tasks.clear()
+    unheard
 
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx

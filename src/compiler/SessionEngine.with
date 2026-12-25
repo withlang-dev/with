@@ -820,7 +820,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     })
 
 fn session_engine_drive(mut eng: SessionEngine, budget_ns: i64) -> (bool, SessionSubmitResult):
-    if eng.state != SESSION_STATE_READY or not session_tasks_pending() or session_out(eng.session_slot):
+    if eng.state != SESSION_STATE_READY or not session_tasks_owed() or session_out(eng.session_slot):
         return (false, SessionSubmitResult { diagnostic: sess_diagnostic("session"), ok: true, submission_id: 0, exec_count: 0, published_revision: eng.revision, error_kind: SESS_ERR_NONE, error_message: "", stale_callers: [], caught_unwind: false, output: "", stderr_output: "", exec_result: "", presentation: session_presentation(0) })
     eng.state = SESSION_STATE_EXECUTING
     eng.exec_ctx.interactive = true
@@ -829,7 +829,15 @@ fn session_engine_drive(mut eng: SessionEngine, budget_ns: i64) -> (bool, Sessio
     var session = g_session_states[eng.session_slot].take()
     session.shown_limit = eng.presentation_limit
     var ran = session.drive(budget_ns, false, eng.exec_ctx)
-    let origin = session.drove
+    var origin = session.drove
+    var unobserved = ""
+    if ran.ok:
+        let (from, said) = session_tasks_unobserved_panic()
+        if from != 0:
+            origin = from
+            unobserved = said
+            ran.ok = false
+            ran.phase = "execute"
     g_session_states[eng.session_slot].put(session)
     eng.state = SESSION_STATE_READY
     if eng.exec_ctx.failure_sequence != failures: eng.exec_ctx.epoch += 1
@@ -841,8 +849,8 @@ fn session_engine_drive(mut eng: SessionEngine, budget_ns: i64) -> (bool, Sessio
     if not ran.ok:
         let place = if count > 0: f"a task started in cell [{count}]" else: "a task"
         if ran.phase == "execute":
-            kind = if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
-            message = if kind == SESS_ERR_RESOURCE_LIMIT: place ++ ": " ++ session_meter_issue() else if kind == SESS_ERR_INTERRUPTED: place ++ ": interrupted" else if eng.exec_ctx.last_msg.len() > 0: place ++ ": " ++ eng.exec_ctx.last_msg else: place ++ " stopped before its end"
+            kind = if unobserved == "interrupted": SESS_ERR_INTERRUPTED else if unobserved.len() > 0: SESS_ERR_PANIC else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
+            message = if unobserved.len() > 0: place ++ ": " ++ unobserved else if kind == SESS_ERR_RESOURCE_LIMIT: place ++ ": " ++ session_meter_issue() else if kind == SESS_ERR_INTERRUPTED: place ++ ": interrupted" else if eng.exec_ctx.last_msg.len() > 0: place ++ ": " ++ eng.exec_ctx.last_msg else: place ++ " stopped before its end"
         else:
             kind = SESS_ERR_LINK
             message = place ++ ": " ++ ran.message

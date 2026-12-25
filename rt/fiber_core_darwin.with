@@ -1146,6 +1146,21 @@ pub unsafe fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *m
     scheduler_unlock()
     1
 
+/// Whether fiber `fiber_id` ended on a panic nobody has taken. The message
+/// stays with the fiber, for whoever joins it.
+pub unsafe fn with_runtime_fiber_panic(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32:
+    *panic_msg_out = 0 as *const u8
+    *panic_msg_len_out = 0
+    scheduler_lock()
+    let f = fiber_lookup(fiber_id)
+    var panicked: i32 = 0
+    if f != 0 and fiber_state(f) == FIBER_STATE_DONE and fiber_has_panic(f) != 0:
+        *panic_msg_out = fiber_panic_msg(f)
+        *panic_msg_len_out = fiber_panic_msg_len(f)
+        panicked = 1
+    scheduler_unlock()
+    panicked
+
 pub unsafe fn with_runtime_take_panicked_fiber(fiber_id_out: *mut i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32:
     *fiber_id_out = 0
     *panic_msg_out = 0 as *const u8
