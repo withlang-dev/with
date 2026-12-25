@@ -251,13 +251,19 @@ fn jup_publish_batch(mut k: JupyterKernel, parent: &str, batch: &JupOutputBatch,
         let body = "{\"name\":\"stdout\",\"text\":" ++ jup_json_quote(batch.diagnostic) ++ "}"
         jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".stream", "stream", parent, body)
 
-fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], key: &str, session_uuid: &str, seq: i64, msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> JZmtpRouter:
+fn jup_send_router_reply(mut router: JZmtpRouter, peer_id: &List[u8], identities: &List[List[u8]], key: &str, session_uuid: &str, seq: i64, msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> JZmtpRouter:
     let hdr = jup_next_header(session_uuid, seq, msg_type)
-    let wire = jupyter_encode_wire([], hdr, parent_raw, metadata_json, content_json, [], key)
+    let wire = jupyter_encode_wire(identities, hdr, parent_raw, metadata_json, content_json, [], key)
     let _err = router.send_to(peer_id, wire)
     router
 
 var g_jup_stdin_parent: str = ""
+var g_jup_stdin_identities = List[List[u8]].new()
+
+fn jup_identities(of: &List[List[u8]]) -> List[List[u8]]:
+    let copied = []
+    for identity in of: copied.push(jzmtp_copy_bytes(identity))
+    copied
 var g_jup_stdin_allow: bool = false
 var g_jup_exec_kernel_ptr: i64 = 0
 var g_jup_exec_active: Atomic[i32]
@@ -315,12 +321,12 @@ fn jup_live_publish(addr: i64, kind: &str, parent: &str, content: &str):
         let wire = jupyter_encode_wire([jzmtp_bytes_from_str(topic)], hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).iopub.publish(wire)
 
-fn jup_live_reply(addr: i64, route: &List[u8], kind: &str, parent: &str, content: &str):
+fn jup_live_reply(addr: i64, route: &List[u8], identities: &List[List[u8]], kind: &str, parent: &str, content: &str):
     unsafe:
         let k = addr as *mut JupyterKernel
         let seq = g_jup_exec_seq.fetch_add(1)
         let hdr = jup_next_header((*k).session_uuid, seq, kind)
-        let wire = jupyter_encode_wire([], hdr, parent, "{}", content, [], (*k).cfg.key)
+        let wire = jupyter_encode_wire(identities, hdr, parent, "{}", content, [], (*k).cfg.key)
         (*k).control.send_to(route, wire)
 
 fn jup_control_execution_error(count: i64, active: bool) -> str:
@@ -330,6 +336,7 @@ fn jup_control_execution_error(count: i64, active: bool) -> str:
 
 unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
     var interrupt_route = List[u8].new()
+    var interrupt_identities = List[List[u8]].new()
     var interrupt_parent = ""
     while g_jup_exec_active.load(.Acquire) != 0:
         let kaddr = g_jup_exec_kernel_ptr
@@ -361,16 +368,17 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         if not shutdown and interrupt_parent.len() == 0:
                             interrupt_parent = cparent ++ ""
                             interrupt_route = jzmtp_copy_bytes(ct_id)
+                            interrupt_identities = jup_identities(cmsg.identities)
                         if shutdown:
                             let body = if cmsg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}"
-                            jup_live_reply(kaddr, ct_id, "shutdown_reply", cparent, body)
+                            jup_live_reply(kaddr, ct_id, cmsg.identities, "shutdown_reply", cparent, body)
                             jup_shutdown_acknowledged()
                         else:
-                            jup_live_reply(kaddr, ct_id, "interrupt_reply", cparent, "{\"status\":\"ok\"}")
+                            jup_live_reply(kaddr, ct_id, cmsg.identities, "interrupt_reply", cparent, "{\"status\":\"ok\"}")
                     else if cmsg.header.msg_type == "kernel_info_request":
-                        jup_live_reply(kaddr, ct_id, "kernel_info_reply", cparent, jup_kernel_info_content())
+                        jup_live_reply(kaddr, ct_id, cmsg.identities, "kernel_info_reply", cparent, jup_kernel_info_content())
                     else if cmsg.header.msg_type == "execute_request":
-                        jup_live_reply(kaddr, ct_id, "execute_reply", cparent, jup_control_execution_error(g_jup_exec_count, true))
+                        jup_live_reply(kaddr, ct_id, cmsg.identities, "execute_reply", cparent, jup_control_execution_error(g_jup_exec_count, true))
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
             let now_ns = with_clock_nanos()
@@ -393,7 +401,7 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                     g_jup_exec_unint_notified = 1
                     let ucontent = "{\"ename\":\"UninterruptibleNativeCall\",\"evalue\":\"native call did not yield within interrupt-grace-ms; restart kernel to terminate\",\"traceback\":[]}"
                     if interrupt_parent.len() > 0:
-                        jup_live_reply(kaddr, interrupt_route, "error", interrupt_parent, ucontent)
+                        jup_live_reply(kaddr, interrupt_route, interrupt_identities, "error", interrupt_parent, ucontent)
                     else:
                         let seq = g_jup_exec_seq.fetch_add(1)
                         let hdr = jup_next_header((*kptr).session_uuid, seq, "error")
@@ -414,7 +422,7 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
         let seq = g_jup_exec_seq.fetch_add(1)
         let expected_id = f"{(*kptr).session_uuid}-msg-{seq}"
         let hdr = jup_next_header((*kptr).session_uuid, seq, "input_request")
-        let wire = jupyter_encode_wire([], hdr, g_jup_stdin_parent, "{}", "{\"prompt\":\"\",\"password\":false}", [], (*kptr).cfg.key)
+        let wire = jupyter_encode_wire(g_jup_stdin_identities, hdr, g_jup_stdin_parent, "{}", "{\"prompt\":\"\",\"password\":false}", [], (*kptr).cfg.key)
         let send_err = (*kptr).stdin.send_to((*kptr).active_stdin_identity, wire)
         if send_err.len() > 0:
             return -1
@@ -460,9 +468,10 @@ fn jup_kernel_info_content() -> str:
     ",\"supported_features\":[]" ++
     ",\"help_links\":" ++ embedded_jupyter_help_data() ++ "}"
 
-fn jup_execution_begin(mut k: JupyterKernel, parent: &str, allow_stdin: bool, count: i64) -> i64:
+fn jup_execution_begin(mut k: JupyterKernel, parent: &str, identities: &List[List[u8]], allow_stdin: bool, count: i64) -> i64:
     g_jup_exec_count = count
     g_jup_stdin_parent = parent.to_owned()
+    g_jup_stdin_identities = jup_identities(identities)
     g_jup_stdin_allow = allow_stdin
     g_jup_exec_parent = parent.to_owned()
     g_jup_exec_seq.store(k.msg_seq, .Release)
@@ -614,17 +623,17 @@ fn jup_task_watch_cb(addr: i64):
         let asked = msg.header.msg_type ++ ""
         if asked == "interrupt_request":
             session_request_active_interrupt()
-            jup_live_reply(addr, ct_id, "interrupt_reply", parent, "{\"status\":\"ok\"}")
+            jup_live_reply(addr, ct_id, msg.identities, "interrupt_reply", parent, "{\"status\":\"ok\"}")
         else if asked == "shutdown_request":
             (*kptr).restart_requested = msg.request.restart
             (*kptr).running = false
             session_request_active_interrupt()
-            jup_live_reply(addr, ct_id, "shutdown_reply", parent, if msg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}")
+            jup_live_reply(addr, ct_id, msg.identities, "shutdown_reply", parent, if msg.request.restart: "{\"status\":\"ok\",\"restart\":true}" else: "{\"status\":\"ok\",\"restart\":false}")
             jup_shutdown_acknowledged()
         else if asked == "kernel_info_request":
-            jup_live_reply(addr, ct_id, "kernel_info_reply", parent, jup_kernel_info_content())
+            jup_live_reply(addr, ct_id, msg.identities, "kernel_info_reply", parent, jup_kernel_info_content())
         else:
-            jup_live_reply(addr, ct_id, asked.replace("_request", "_reply"), parent, "{\"status\":\"error\",\"ename\":\"Busy\",\"evalue\":\"a background task is running; send the request again\",\"traceback\":[]}")
+            jup_live_reply(addr, ct_id, msg.identities, asked.replace("_request", "_reply"), parent, "{\"status\":\"error\",\"ename\":\"Busy\",\"evalue\":\"a background task is running; send the request again\",\"traceback\":[]}")
 
 fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
     if not k.running or k.engine.state == SESSION_STATE_POISONED or not session_tasks_owed(): return false
@@ -682,7 +691,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 k.engine.exec_ctx.interrupt_requested_epoch = k.engine.exec_ctx.epoch
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "interrupt_reply", parent_str, "{}", "{\"status\":\"ok\"}")
+                k.control = jup_send_router_reply(k.control, ct_id, msg.identities, k.cfg.key, k.session_uuid, seq, "interrupt_reply", parent_str, "{}", "{\"status\":\"ok\"}")
             else if msg.header.msg_type == "shutdown_request":
                 let restart = msg.request.restart
                 k.restart_requested = restart
@@ -690,17 +699,17 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 let r_str = if restart: "true" else: "false"
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "shutdown_reply", parent_str, "{}", "{\"status\":\"ok\",\"restart\":" ++ r_str ++ "}")
+                k.control = jup_send_router_reply(k.control, ct_id, msg.identities, k.cfg.key, k.session_uuid, seq, "shutdown_reply", parent_str, "{}", "{\"status\":\"ok\",\"restart\":" ++ r_str ++ "}")
                 jup_shutdown_acknowledged()
             else if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
+                k.control = jup_send_router_reply(k.control, ct_id, msg.identities, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
             else if msg.header.msg_type == "execute_request":
                 let seq = k.msg_seq
                 k.msg_seq += 1
                 let reply = jup_control_execution_error(k.engine.execution_count, false)
-                k.control = jup_send_router_reply(k.control, ct_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
+                k.control = jup_send_router_reply(k.control, ct_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
             jup_pub_status(k, parent_str, "idle")
 
     if not k.running: return handled
@@ -729,17 +738,17 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
             if msg.header.msg_type == "kernel_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "kernel_info_reply", parent_str, "{}", jup_kernel_info_content())
             else if msg.header.msg_type == "comm_info_request":
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "comm_info_reply", parent_str, "{}", "{\"status\":\"ok\",\"comms\":{}}")
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "comm_info_reply", parent_str, "{}", "{\"status\":\"ok\",\"comms\":{}}")
             else if msg.header.msg_type == "is_complete_request":
                 let (st, indent) = jupyter_is_complete(msg.request.code)
                 let rc = if st == "incomplete": "{\"status\":\"incomplete\",\"indent\":" ++ jup_json_quote(indent) ++ "}" else: "{\"status\":" ++ jup_json_quote(st) ++ "}"
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "is_complete_reply", parent_str, "{}", rc)
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "is_complete_reply", parent_str, "{}", rc)
             else if msg.header.msg_type == "complete_request":
                 let (matches, cstart, cend) = jupyter_complete(k.engine, msg.request.code, msg.request.cursor_pos)
                 var marr = "["
@@ -752,7 +761,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 let rc = "{\"status\":\"ok\",\"matches\":" ++ marr ++ f",\"cursor_start\":{cstart},\"cursor_end\":{cend},\"metadata\":{{}}}"
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "complete_reply", parent_str, "{}", rc)
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "complete_reply", parent_str, "{}", rc)
             else if msg.header.msg_type == "inspect_request":
                 let (found, plain, html) = jupyter_inspect(k.engine, msg.request.code, msg.request.cursor_pos, msg.request.detail_level as i32)
                 let rc = if found:
@@ -761,17 +770,17 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     "{\"status\":\"ok\",\"found\":false,\"data\":{},\"metadata\":{}}"
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "inspect_reply", parent_str, "{}", rc)
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "inspect_reply", parent_str, "{}", rc)
             else if msg.header.msg_type == "history_request":
                 let rc = k.history.reply(k.engine.session_id, msg.request.history)
                 let seq = k.msg_seq
                 k.msg_seq = k.msg_seq + 1
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "history_reply", parent_str, "{}", rc)
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "history_reply", parent_str, "{}", rc)
             else if queued and msg.header.msg_type == "execute_request":
                 let seq = k.msg_seq
                 k.msg_seq += 1
                 let reply = f"{{\"status\":\"aborted\",\"execution_count\":{k.engine.execution_count}}}"
-                k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
+                k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply)
             else if msg.header.msg_type == "execute_request":
                 let code = msg.request.code
                 let silent = msg.request.silent
@@ -801,7 +810,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     var cekind = ""
                     var cemsg = ""
                     let evaluates = cmd.ok and msg.request.expressions.len() > 0
-                    let command_watcher = if evaluates: jup_execution_begin(k, parent_str, allow_stdin, next_cnt) else: -1
+                    let command_watcher = if evaluates: jup_execution_begin(k, parent_str, msg.identities, allow_stdin, next_cnt) else: -1
                     if evaluates and command_watcher < 0:
                         cekind = "KernelError"
                         cemsg = "could not start Control service"
@@ -833,7 +842,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         let reply_c = jup_execute_success(next_cnt, results)
                         let seq = k.msg_seq
                         k.msg_seq = k.msg_seq + 1
-                        k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                        k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
                     else:
                         if stop_on_error: k.shell.mark_backlog()
                         let fields = jup_failure_fields(command_id, next_cnt, site, cekind, cemsg)
@@ -843,7 +852,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         let reply_c = f"{{\"status\":\"error\",\"execution_count\":{next_cnt}," ++ fields ++ "}"
                         let seq = k.msg_seq
                         k.msg_seq = k.msg_seq + 1
-                        k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                        k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
                     jup_pub_status(k, parent_str, "idle")
                     return handled
 
@@ -871,18 +880,18 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let reply_c = f"{{\"status\":\"error\",\"execution_count\":{next_cnt}," ++ fields ++ "}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
-                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
                     jup_pub_status(k, parent_str, "idle")
                     return handled
 
                 let program = if cmd.timed(): cmd.source_operand else: code
-                let io_watcher = jup_execution_begin(k, parent_str, allow_stdin, next_cnt)
+                let io_watcher = jup_execution_begin(k, parent_str, msg.identities, allow_stdin, next_cnt)
                 if io_watcher < 0:
                     if stop_on_error: k.shell.mark_backlog()
                     let seq = k.msg_seq
                     k.msg_seq += 1
                     let failure = "{\"status\":\"error\",\"ename\":\"KernelError\",\"evalue\":" ++ jup_json_quote("could not start Control service") ++ f",\"traceback\":[],\"execution_count\":{k.engine.execution_count}}}"
-                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", failure)
+                    k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", failure)
                     jup_pub_status(k, parent_str, "idle")
                     return handled
                 var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, cmd)
@@ -914,7 +923,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let reply_c = jup_execute_success(res.exec_count, uexpr_json, publication)
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
-                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
                 else:
                     if stop_on_error: k.shell.mark_backlog()
                     let fields = jup_error_fields(res)
@@ -925,7 +934,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let reply_c = f"{{\"status\":\"error\",\"execution_count\":{res.exec_count}," ++ fields ++ publication ++ "}"
                     let seq = k.msg_seq
                     k.msg_seq = k.msg_seq + 1
-                    k.shell = jup_send_router_reply(k.shell, sh_id, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
+                    k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", reply_c)
             jup_pub_status(k, parent_str, "idle")
 
     handled

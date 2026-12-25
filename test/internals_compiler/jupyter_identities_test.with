@@ -1,0 +1,64 @@
+//! expect-stdout: a Shell reply carried the request's identities
+//! expect-stdout: a Control reply carried the request's identities
+//! expect-stdout: an input_request and the execute_reply after it carried the request's identities
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn hops() -> List[List[u8]]: [jzmtp_bytes_from_str("hop-1"), jzmtp_bytes_from_str("hop-2")]
+
+fn carried(frames: &List[List[u8]], key: &str, kind: &str) -> str:
+    let (valid, reply, issue) = jupyter_decode_wire(frames, key)
+    if not valid: return "not a valid message: " ++ issue
+    if reply.header.msg_type != kind: return f"a {reply.header.msg_type}, not a {kind}"
+    if reply.identities.len() != 2: return f"{reply.identities.len()} identities"
+    if jzmtp_str_from_bytes(reply.identities[0]) != "hop-1" or jzmtp_str_from_bytes(reply.identities[1]) != "hop-2": return "other identities"
+    ""
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-identities-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+
+    kernel.seq += 1
+    assert(kernel.shell.send_multipart(jupyter_encode_wire(hops(), jup_next_header("frontend", kernel.seq, "kernel_info_request"), "{}", "{}", "{}", [], kernel.key)).len() == 0)
+    let (answered, frames, _) = kernel.shell.recv_multipart(10000)
+    assert(answered, "no kernel_info_reply on Shell")
+    let shell_issue = carried(frames, kernel.key, "kernel_info_reply")
+    assert(shell_issue.len() == 0, "the Shell reply carried " ++ shell_issue)
+    print("a Shell reply carried the request's identities")
+
+    kernel.seq += 1
+    assert(kernel.control.send_multipart(jupyter_encode_wire(hops(), jup_next_header("manager", kernel.seq, "kernel_info_request"), "{}", "{}", "{}", [], kernel.key)).len() == 0)
+    let (controlled, control_frames, _) = kernel.control.recv_multipart(10000)
+    assert(controlled, "no kernel_info_reply on Control")
+    let control_issue = carried(control_frames, kernel.key, "kernel_info_reply")
+    assert(control_issue.len() == 0, "the Control reply carried " ++ control_issue)
+    print("a Control reply carried the request's identities")
+
+    kernel.seq += 1
+    let asking = jup_next_header("frontend", kernel.seq, "execute_request")
+    let content = "{\"code\":" ++ jup_json_quote("use std.io\nprint(io.read_line().unwrap())") ++ ",\"allow_stdin\":true}"
+    assert(kernel.shell.send_multipart(jupyter_encode_wire(hops(), asking, "{}", "{}", content, [], kernel.key)).len() == 0)
+    let (prompted, prompt_frames, _) = kernel.input.recv_multipart(30000)
+    assert(prompted, "no input_request")
+    let prompt_issue = carried(prompt_frames, kernel.key, "input_request")
+    assert(prompt_issue.len() == 0, "the input_request carried " ++ prompt_issue)
+    let (_, prompt, _) = jupyter_decode_wire(prompt_frames, kernel.key)
+    let answer = jup_next_header("frontend", kernel.seq, "input_reply")
+    assert(kernel.input.send_multipart(jupyter_encode_wire([], answer, jzmtp_str_from_bytes(prompt.header_raw), "{}", "{\"value\":\"typed\"}", [], kernel.key)).len() == 0)
+    let (replied, reply_frames, _) = kernel.shell.recv_multipart(30000)
+    assert(replied, "no execute_reply")
+    let reply_issue = carried(reply_frames, kernel.key, "execute_reply")
+    assert(reply_issue.len() == 0, "the execute_reply carried " ++ reply_issue)
+    print("an input_request and the execute_reply after it carried the request's identities")
+
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)
