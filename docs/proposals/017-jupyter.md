@@ -837,8 +837,6 @@ it.
 
 **Command line and example**
 - `with notebook <path>` resolves the project from the launch directory.
-- The example's `%get` cell makes `with check` fail on it and edits a
-  tracked manifest; the dependency belongs in the example's `with.toml`.
 - `with repl` has its own completeness check; the no-argument message,
   the usage text and the REPL help are stale.
 
@@ -853,6 +851,138 @@ it.
   session unwinding is unimplemented.
 - Dead code from the old engine and old REPL remains in four places.
 
+### 6A.6 Work items
+
+The tracked list, macOS only until every item here is closed (Linux and
+Windows are #4037 and are not worked before then). An item is closed when
+it is merged with a test that failed before it. The defects of §6A.5 are
+grouped here by the order they are worked; §6A.5 keeps their wording.
+
+**A. Written, not merged**
+
+- [ ] A1. #4042: the debug allocator reports a double free for a string
+  literal the JIT placed on an unmapped block's address (the exit 134 of
+  `session_gate_allocations_test`); fatal allocator reports are lost in a
+  cell's captured stderr; a session begins with the files of a dead
+  process that had its work directory's name; an `env` step of `with uat`
+  outlives its scenario. Needs one battery on its top commit.
+- [ ] A2. #4041: one binding record (first step), no cell compiling after
+  a function with a generic caller changed signature, the function and
+  type matrices, `session_panic_holes`, `StaleVersion` removed, the
+  example's dependency in its `with.toml`. Battery green; needs review.
+- [ ] A3. Archive extraction restores each member's modification time, so
+  `with get c.harfbuzz` stops rebuilding `libgettext` for 160 s and
+  failing in every battery. The runtime call is on `tar-mtime` and needs
+  its battery; the extractor change (`tar-mtime-extract`) builds only
+  after a seed carries the call.
+
+**B. Safety and ownership (§6A.5)**
+
+- [ ] B1. A module global and a session binding of the same name; a
+  module imported by a cell skips its runtime initializers. A
+  reproduction is written (`session/safety-repros`) and has not been run.
+- [ ] B2. Reset and dispose unload code when a task did not stop. A
+  reproduction is written and has not been run.
+- [ ] B3. An allocation refused while unwinding near the heap limit ends
+  the process.
+- [ ] B4. Disposed sessions stay reachable for the life of the process.
+- [ ] B5. `var x: T` with no initializer (#4040). Settled by the mission
+  and taken as delegated (D237): the variable holds zero when zero is a
+  value of `T` (D101); otherwise it is unassigned, a read before it is
+  definitely assigned is refused, and assigning to it runs no destructor
+  (Laws 4, 11 and 14). Needs the specification words, the change in Sema
+  and MIR, and the decision-log entry.
+- [ ] B6. A process that dies in a cell leaves its work directory behind
+  (811 were found in one temporary directory). A1 stops a later session
+  from using one; nothing removes them.
+
+**C. Runtime and materialization (§6A.5)**
+
+- [ ] C1. The kernel capture change is merged and no test fails without
+  it.
+- [ ] C2. A package's shared library symbols are looked up as if it were
+  not a package's.
+- [ ] C3. `SessionCompiler.emit` sets a process environment variable on
+  every cell while other threads run.
+- [ ] C4. A failed capture end skips the unfollow, the commit and the
+  read of the captured output.
+
+**D. Tasks (§6A.5)**
+
+- [ ] D1. A task asleep or blocked on a channel does not wake on an
+  interrupt.
+- [ ] D2. Attribution: a task asleep when the driver was entered
+  publishes with no parent cell; a finished detached task is reported
+  under another cell; the parent table forgets cells past 256.
+- [ ] D3. Dropping a panicked task held in the frame panics in the drop.
+- [ ] D4. No watcher runs during a task slice or a long command; the
+  slice decoder splits multi-byte characters.
+
+**E. Language features in cells (§6A.5)**
+
+- [ ] E1. The transforms that run before checking do not run for a cell.
+- [ ] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
+  array and variant patterns binding session names.
+- [ ] E3. Redefining between sync and async, a generator, or a function
+  of several clauses; a redefined generic keeps its bounds.
+- [ ] E4. A cell's imports update package visibility; unread interface
+  sections.
+
+**F. Kernel, protocol and error contract (§6A.5)**
+
+- [ ] F1. Replies and `input_request` echo the request's identities.
+- [ ] F2. A reply for a signed message with a protocol error and for an
+  unhandled message type.
+- [ ] F3. A slow subscriber is not dropped on a transient full buffer.
+- [ ] F4. The counter written from two threads.
+- [ ] F5. Output is streamed while a cell runs.
+- [ ] F6. The error contract of §3.6: the line of a blocked move, panic
+  columns in characters, the phase and error names, `with_diagnostic` on
+  every reply, the related submission after a silent cell.
+
+**G. Queries, display and command line (§6A.5)**
+
+- [ ] G1. `%who`, inspection and `%type` report the right line; a `char`
+  can be shown.
+- [ ] G2. The presentation choice is made from the type, not its
+  spelling, and sees through `&T`.
+- [ ] G3. Three display failures report `DisplayError`.
+- [ ] G4. `with notebook <path>` resolves the project from the path.
+- [ ] G5. `with repl`: one completeness check; current messages and help.
+
+**H. Design changes (§6A.2, D292)**
+
+- [ ] H1. The binding record also owns type, mutability and the set and
+  earlier flags.
+- [ ] H2. One transaction for each cell.
+- [ ] H3. Dependencies come from resolved calls, not spelling.
+- [ ] H4. The cache is keyed by declaration.
+
+**I. Documents (§3.9)**
+
+- [ ] I1. The engine executes a `.with` document.
+- [ ] I2. The engine executes an `.ipynb` document.
+- [ ] I3. The engine executes a `.wnb` document; until then nothing opens
+  `examples/jupyter/spiral-notebook.wnb`.
+
+**J. Tests and housekeeping (§6A.5)**
+
+- [ ] J1. The gate check skipped on macOS; a test for stored method
+  values; the task spawned before a redefinition is awaited; the two
+  contracted engines in the admission test.
+- [ ] J2. This document and D287 cite the suites by their current names;
+  the two specification status notes on session unwinding.
+- [ ] J3. Dead code from the old engine and old REPL in four places.
+- [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
+  the released-address path.
+
+**K. Found on the way, outside the engine**
+
+- [ ] K1. #4036: a one-liner takes about 0.4 s to start.
+- [ ] K2. #4043: a build lock whose owner cannot be read is held forever.
+- [ ] K3. #4044: a dependency contract cached in the `c contract` syntax
+  stops the build.
+
 ## 7. Decisions needed
 
 1. **Suspended tasks across a replacement.** A task suspended in cell 2
@@ -865,6 +995,9 @@ it.
 3. **The existing debugger and time-travel code.** *Ruled (D290): removed
    when the old engine is deleted; the old engine is deleted once the
    session compiler is behind the engine API.*
+4. **A `var` with no initializer** (#4040). *Settled by the mission and
+   delegated (D237): zero when zero is a value of the type, otherwise
+   unassigned until first assigned. Item B5 of §6A.6.*
 
 ## 8. References
 
