@@ -1,0 +1,31 @@
+//! expect-stdout: xy 2
+//! expect-stdout: drop 5
+
+// D293 (§29.8a): unsafe code that takes `&raw mut x` of a variable with no
+// value answers for filling it. From there the variable is an ordinary
+// live one: it can be moved out, and it is destroyed at the end of its
+// scope.
+type Named { label: str, at: *mut i64 }
+
+type Guard { id: i64 }
+
+impl Drop for Guard:
+    move fn drop(): print(f"drop {id}")
+
+fn made() -> Named:
+    var named: Named
+    unsafe:
+        let at = &raw mut named
+        (*at).label = "x" ++ "y"
+    named
+
+fn guarded():
+    var guard: Guard
+    unsafe:
+        let at = &raw mut guard
+        (*at).id = 5
+
+fn main:
+    let named = made()
+    print(f"{named.label} {named.label.len()}")
+    guarded()
