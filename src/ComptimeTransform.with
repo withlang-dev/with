@@ -2761,6 +2761,9 @@ impl Sema:
             ct_transform_trait_decl(pool, intern, node)
             return
 
+fn ct_append(mut to: List[i32], from: &List[i32]):
+    for item in from: to.push(item)
+
 type CtDeclOrderBuf:
     decls: List[i32],
     paths: List[str],
@@ -2793,6 +2796,81 @@ impl CtDeclOrderBuf:
         sema.decl_is_c_import = is_c_import
 
 impl Sema:
+    mut fn ct_derived_decls(mut out: AstPool, intern: &InternPool, decl: i32, decl_ci: i32, json: bool, mut json_shapes: List[i32]) -> List[i32]:
+        let all_sym = intern.intern("all")
+        let serialize_trait_sym = intern.intern("Serialize")
+        let deserialize_trait_sym = intern.intern("Deserialize")
+        var derived = List[i32].new()
+        if type_decl_has_derive(decl, intern.intern("Copy")): ct_append(derived, ct_generate_copy_derive(out, intern, decl))
+        if ct_type_decl_should_generate_derive(out, intern, decl, intern.intern("Default"), all_sym): ct_append(derived, ct_generate_default_derive(out, intern, decl))
+        if ct_type_decl_should_generate_derive(out, intern, decl, intern.intern("Eq"), all_sym): ct_append(derived, ct_generate_eq_derive(out, intern, decl))
+        if ct_type_decl_should_generate_derive(out, intern, decl, intern.intern("Ord"), all_sym): ct_append(derived, ct_generate_ord_derive(out, intern, decl))
+        if ct_type_decl_should_generate_derive(out, intern, decl, intern.intern("Debug"), all_sym): ct_append(derived, ct_generate_debug_derive(out, intern, decl))
+        if ct_type_decl_should_generate_derive(out, intern, decl, intern.intern("Display"), all_sym): ct_append(derived, ct_generate_display_derive(out, intern, decl))
+        if type_decl_is_error(out.get_data2(decl as NodeId)) != 0: ct_append(derived, ct_generate_error_decl_impls(out, intern, decl))
+        if ct_type_decl_should_generate_derive(out, intern, decl, intern.intern("Clone"), all_sym): ct_append(derived, ct_generate_clone_derive(out, intern, decl))
+        if type_decl_has_derive(decl, intern.intern("Builder")): ct_append(derived, ct_generate_builder_derive(out, intern, decl))
+        if type_decl_has_derive(decl, intern.intern("SoA")): ct_append(derived, ct_generate_soa_derive(out, intern, decl))
+        var automatic = json and decl_ci == 0
+        let tid = if automatic: type_decl_tids.get(decl) ?? 0 else: 0
+        if automatic and type_is_shape(tid):
+            let shape = resolve_alias(tid as TypeId) as i32
+            if json_shapes.contains(shape): automatic = false
+            else: json_shapes.push(shape)
+        else if type_decl_sub_kind(out.get_data2(decl as NodeId)) != TypeDeclKind.Struct:
+            automatic = false
+        let write_derive = type_decl_has_derive(decl, serialize_trait_sym)
+        let read_derive = type_decl_has_derive(decl, deserialize_trait_sym)
+        if automatic and not write_derive and not read_derive and select_trait_impl_for_type(tid, serialize_trait_sym) == 0 and select_trait_impl_for_type(tid, deserialize_trait_sym) == 0:
+            out.state.implicit_json_records.push(decl)
+        if write_derive or (automatic and ct_json_permitted(tid, serialize_trait_sym, [])): ct_append(derived, ct_generate_serialize_derive(out, intern, decl, ct_json_shape(decl)))
+        if read_derive or (automatic and ct_json_permitted(tid, deserialize_trait_sym, [])): ct_append(derived, ct_generate_deserialize_derive(out, intern, decl, ct_json_shape(decl)))
+        if type_decl_has_derive(decl, intern.intern("ComponentId")): ct_append(derived, ct_generate_component_id_derive(out, intern, decl))
+        ct_append(derived, ct_generate_user_defined_derives(out, intern, decl))
+        derived
+
+    mut fn session_transform_appended(first: i32, intern: &InternPool):
+        var tree = ast.clone()
+        let written = tree.decl_count()
+        tree.prepare_enum_iterables(intern)
+        let json = lookup_trait_for_tier(intern.intern("Serialize"), true) >= 0 and lookup_trait_for_tier(intern.intern("Deserialize"), true) >= 0
+        var json_shapes = List[i32].new()
+        let saved_file_id = local_file_id
+        let saved_path = current_module_path
+        let saved_ci = current_module_has_ci
+        for di in first..written:
+            let decl = tree.get_decl(di)
+            if tree.kind(decl) != NodeKind.NK_TYPE_DECL or decl_is_lazy_skipped(di): continue
+            tree.set_current_file_id(tree.file(decl))
+            update_decl_source_context(di)
+            for made in ct_derived_decls(tree, intern, decl as i32, ct_decl_is_c_import(di), json, json_shapes):
+                tree.add_decl(made as NodeId)
+                decl_source_paths.push(ct_decl_source_path(di))
+                decl_source_file_ids.push(ct_decl_source_file_id(di))
+                decl_is_c_import.push(ct_decl_is_c_import(di))
+        local_file_id = saved_file_id
+        current_module_path = saved_path
+        current_module_has_ci = saved_ci
+        let grown = tree.decl_count()
+        if grown > written:
+            tree.inherit_trait_impl_receivers(intern)
+            tree.clone_default_method_bodies(intern)
+            extend_decl_index()
+            compute_method_origins_range(written, grown)
+            collect_declarations_range(written, grown)
+            collect_declarations_finalize(written)
+        let impl_decls = ct_impl_decl_nodes(tree)
+        for di in first..grown:
+            if decl_is_lazy_skipped(di): continue
+            update_decl_source_context(di)
+            let decl = tree.get_decl(di)
+            tree.set_current_file_id(tree.file(decl))
+            let owner = if tree.kind(decl) == NodeKind.NK_IMPL_DECL: decl as i32 else: ct_enclosing_impl(tree, impl_decls, decl as i32)
+            ct_type_param_syms = ct_type_params_in_scope(tree, owner, decl as i32)
+            ct_transform_decl(tree, intern, decl as i32)
+            ct_type_param_syms = []
+        tree.prepare_enum_iterables(intern)
+
     mut fn comptime_transform_module(source_ast: &AstPool, intern: &InternPool) -> AstPool:
         var out = astpool_clone_deep(source_ast)
         let saved_module_paths = sema_clone_str_list(module_paths)
@@ -2808,22 +2886,11 @@ impl Sema:
             if global_visible_module_paths.contains(module_path):
                 saved_global_module_paths.push(sema_owned_text(module_path))
 
-        let all_sym = intern.intern("all")
-        let copy_trait_sym = intern.intern("Copy")
-        let clone_trait_sym = intern.intern("Clone")
-        let default_trait_sym = intern.intern("Default")
-        let eq_trait_sym = intern.intern("Eq")
-        let ord_trait_sym = intern.intern("Ord")
-        let debug_trait_sym = intern.intern("Debug")
-        let display_trait_sym = intern.intern("Display")
-        let builder_trait_sym = intern.intern("Builder")
-        let soa_trait_sym = intern.intern("SoA")
         let serialize_trait_sym = intern.intern("Serialize")
         let deserialize_trait_sym = intern.intern("Deserialize")
-        let component_id_trait_sym = intern.intern("ComponentId")
 
         let json = lookup_trait_for_tier(serialize_trait_sym, true) >= 0 and lookup_trait_for_tier(deserialize_trait_sym, true) >= 0
-        let json_shapes = []
+        var json_shapes = List[i32].new()
         var buf = CtDeclOrderBuf { decls: [], paths: [], file_ids: [], is_c_import: [], generated_local_count: 0 }
         let base_decl_count = out.decl_count()
         let saved_file_id = local_file_id
@@ -2845,45 +2912,7 @@ impl Sema:
                 continue
             update_decl_source_context(di)
             let is_local = ct_source_decl_is_local(source_ast, di)
-            if type_decl_has_derive(decl as i32, copy_trait_sym):
-                buf.push_generated(ct_generate_copy_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if ct_type_decl_should_generate_derive(out, intern, decl as i32, default_trait_sym, all_sym):
-                buf.push_generated(ct_generate_default_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if ct_type_decl_should_generate_derive(out, intern, decl as i32, eq_trait_sym, all_sym):
-                buf.push_generated(ct_generate_eq_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if ct_type_decl_should_generate_derive(out, intern, decl as i32, ord_trait_sym, all_sym):
-                buf.push_generated(ct_generate_ord_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if ct_type_decl_should_generate_derive(out, intern, decl as i32, debug_trait_sym, all_sym):
-                buf.push_generated(ct_generate_debug_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if ct_type_decl_should_generate_derive(out, intern, decl as i32, display_trait_sym, all_sym):
-                buf.push_generated(ct_generate_display_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if type_decl_is_error(out.get_data2(decl)) != 0:
-                buf.push_generated(ct_generate_error_decl_impls(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if ct_type_decl_should_generate_derive(out, intern, decl as i32, clone_trait_sym, all_sym):
-                buf.push_generated(ct_generate_clone_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if type_decl_has_derive(decl as i32, builder_trait_sym):
-                buf.push_generated(ct_generate_builder_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            if type_decl_has_derive(decl as i32, soa_trait_sym):
-                buf.push_generated(ct_generate_soa_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            var automatic = json and decl_ci == 0
-            let tid = if automatic: type_decl_tids.get(decl as i32) ?? 0 else: 0
-            if automatic and type_is_shape(tid):
-                let shape = resolve_alias(tid as TypeId) as i32
-                if json_shapes.contains(shape): automatic = false
-                else: json_shapes.push(shape)
-            else if type_decl_sub_kind(out.get_data2(decl)) != TypeDeclKind.Struct:
-                automatic = false
-            let write_derive = type_decl_has_derive(decl as i32, serialize_trait_sym)
-            let read_derive = type_decl_has_derive(decl as i32, deserialize_trait_sym)
-            if automatic and not write_derive and not read_derive and select_trait_impl_for_type(tid, serialize_trait_sym) == 0 and select_trait_impl_for_type(tid, deserialize_trait_sym) == 0:
-                out.state.implicit_json_records.push(decl as i32)
-            if write_derive or (automatic and ct_json_permitted(tid, serialize_trait_sym, [])):
-                buf.push_generated(ct_generate_serialize_derive(out, intern, decl as i32, ct_json_shape(decl as i32)), decl_path, decl_file_id, decl_ci, is_local)
-            if read_derive or (automatic and ct_json_permitted(tid, deserialize_trait_sym, [])):
-                buf.push_generated(ct_generate_deserialize_derive(out, intern, decl as i32, ct_json_shape(decl as i32)), decl_path, decl_file_id, decl_ci, is_local)
-            if type_decl_has_derive(decl as i32, component_id_trait_sym):
-                buf.push_generated(ct_generate_component_id_derive(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
-            buf.push_generated(ct_generate_user_defined_derives(out, intern, decl as i32), decl_path, decl_file_id, decl_ci, is_local)
+            buf.push_generated(ct_derived_decls(out, intern, decl as i32, decl_ci, json, json_shapes), decl_path, decl_file_id, decl_ci, is_local)
         local_file_id = saved_file_id
         current_module_path = saved_path
         current_module_has_ci = saved_ci

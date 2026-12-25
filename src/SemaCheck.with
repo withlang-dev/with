@@ -2940,6 +2940,9 @@ impl Sema:
                 let key = sema_pair_key(type_symbol_for_bounds(tid), ast.get_data2(impl_node as NodeId))
                 let idx = trait_idx_for_impl(impl_node)
                 if calls.contains(sym) or bounds.contains(key) or (idx >= 0 and dynamic.contains(trait_identity_symbol(idx))):
+                    unused_json_decls.remove(di)
+                    unused_json_decls.remove(find_decl_index(impl_node))
+                    if session_frame_node > 0: session_revived_decls.insert(di, 1)
                     check_decl_body_in_order(di)
                     progressed = true
             if not progressed: break

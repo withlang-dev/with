@@ -40,6 +40,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_needs_notebook: false,
         session_first_decl: s.session_first_decl,
         session_emitted: [:],
+        session_revived_decls: s.session_revived_decls,
         session_interface_rest_texts: s.session_interface_rest_texts,
         session_cell_moves: s.session_cell_moves,
         session_ownership_refusals: 0,

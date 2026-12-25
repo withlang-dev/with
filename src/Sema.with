@@ -764,6 +764,7 @@ type Sema {
     session_needs_notebook: bool,
     session_first_decl: i32,
     session_emitted: HashMap[str, i32],
+    session_revived_decls: HashMap[i32, i32, Minted],
     session_interface_rest_texts: List[str],
     session_cell_moves: List[i32],
     session_ownership_refusals: i32,
@@ -2862,6 +2863,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_needs_notebook: false,
         session_first_decl: 0,
         session_emitted: [:],
+        session_revived_decls: [:],
         session_interface_rest_texts: [],
         session_cell_moves: [],
         session_ownership_refusals: 0,
@@ -10475,12 +10477,14 @@ impl Sema:
             if ast.kind(decl) == NodeKind.NK_EXTERN_FN or ast.kind(decl) == NodeKind.NK_EXTERN_VAR: names.insert(pool_resolve(ast.get_data0(decl)) ++ "", true)
         names
 
-    mut fn check_appended(first: i32):
+    mut fn collect_appended(first: i32):
         let count = ast.decl_count()
         register_c_import_modules()
         compute_method_origins_range(first, count)
         collect_declarations_range(first, count)
         collect_declarations_finalize(first)
+
+    mut fn check_collected():
         validate_collected()
         check_prepared()
 
@@ -10489,6 +10493,7 @@ impl Sema:
         session_release = release
         module_path_by_file = sema_new_map_i32_str()
         session_move_sites = sema_new_map_i32_i32()
+        session_revived_decls = sema_new_map_i32_i32()
         if session_retired.len() > 0:
             let kept = []
             for sym in &script_slot_syms:
@@ -10537,7 +10542,7 @@ impl Sema:
 
     fn session_skips_body(di: i32, fn_sym: i32) -> bool:
         if session_frame_node <= 0 or session_first_decl <= 0 or di >= session_first_decl: return false
-        if di < decl_source_file_ids.len() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: return true
+        if di < decl_source_file_ids.len() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: return not session_revived_decls.contains(di)
         session_emitted.contains(pool_resolve(fn_sym))
 
     fn session_instance_family(mono: i32) -> str:
