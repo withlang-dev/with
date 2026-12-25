@@ -1025,7 +1025,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   cell that replaced it"). What was wrong instead is D6.
 - [x] D4. No watcher runs during a task slice or a long command; the
   slice decoder splits multi-byte characters. The decoder is fixed in
-  `de8fca1f6`; test `jupyter_task_slices_test`, on a kernel started as a
+  `10a71d1e4`; test `jupyter_task_slices_test`, on a kernel started as a
   process (the character came out as three decode notices before).
   `JupOutputBatch.capture` (`JupyterKernel.with`) declared the end of
   input at the end of every slice. A task slice did not reproduce: the
@@ -1044,20 +1044,20 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   reported on no cell (D291 rule 5), and the process later ends with
   "unhandled panic in fiber #1024:" followed by the session's raw
   failure header, exit status 1. Found while reproducing D3. Fixed in
-  `cf72faafc`; test `cases/session_held_task_panics` in
+  `74b7ef06d`; test `cases/session_held_task_panics` in
   `session_suite_g_test` ("reported 0 times" before). Nothing joins a
   task the program only holds, so nothing took its failure. Not
   covered: a task detached at a statement that panics while another
   cell runs can be reported twice.
 - [x] D7. A cell that awaits a task which panicked in an earlier slice
   stops with "runtime panic unwound cleanly; session ready" instead of
-  the panic's text. Found by D6's test. Fixed in `b6cbbc94a`; same
+  the panic's text. Found by D6's test. Fixed in `6a8220d69`; same
   test ("awaiting a task that had panicked stopped the awaiting cell on
   that panic"). `session_runtime_panic_cb` (`SessionUnwind.with`) gave
   a joined failure's text to the unwind payload only.
 - [x] D8. Control gets no answer while a command waits: `%reset` with a
   task whose `defer` runs four seconds answers `kernel_info_request`
-  only after 3.1 s. Found while testing D4. Fixed in `021b0b02d`; test
+  only after 3.1 s. Found while testing D4. Fixed in `3c324ff7b`; test
   `jupyter_task_slices_test`, third step (no answer within 1.5 s
   before). A command ran with no watcher. With the task-slice watch
   installed, the request was still refused: the watch runs on the stack
