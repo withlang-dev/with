@@ -763,11 +763,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   in the same cell by a change of type cannot occur: the second `let` is
   refused as shadowing.
 
-**Tasks (D291)**
-- Control gets no answer while a command waits (`%reset` with a task
-  whose cleanup is slow): no watcher runs for a command, and a request
-  read during one is judged invalid.
-
 A redeclared type is covered by the type matrix (21 scenarios, none
 wrong): an earlier value keeps its own type through a list, a function, a
 generic instance and a method, and a function over the new type refuses
@@ -1060,16 +1055,16 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   test ("awaiting a task that had panicked stopped the awaiting cell on
   that panic"). `session_runtime_panic_cb` (`SessionUnwind.with`) gave
   a joined failure's text to the unwind payload only.
-- [ ] D8. Control gets no answer while a command waits: `%reset` with a
+- [x] D8. Control gets no answer while a command waits: `%reset` with a
   task whose `defer` runs four seconds answers `kernel_info_request`
-  only after 3.1 s. `lldb` on the kernel during the wait shows no
-  watcher thread. Two fixes were tried and withdrawn: with the cell's
-  watcher thread started for the command, and with the task-slice watch
-  hook installed around it, the request is read, judged invalid, and
-  the Control connection closed (`jup_task_watch_cb`,
-  `JupyterKernel.with:610`). Why a request valid at any other time is
-  invalid there is not yet known. The scenario is written (third step
-  of `jupyter_task_slices_test`, held back until this is fixed).
+  only after 3.1 s. Found while testing D4. Fixed in `021b0b02d`; test
+  `jupyter_task_slices_test`, third step (no answer within 1.5 s
+  before). A command ran with no watcher. With the task-slice watch
+  installed, the request was still refused: the watch runs on the stack
+  of the task `%reset` has just cancelled, where the kernel's own code
+  met cancelled-return checks and its JSON reader returned early
+  (`lldb`: `jupyter_decode_wire`, `JupyterProtocol.with:402`). The
+  session now sets that task's cancellation aside while its watch runs.
 
 **E. Language features in cells (§6A.5)**
 
