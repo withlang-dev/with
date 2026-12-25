@@ -975,6 +975,14 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   a plain enum or a generic record and refused the program. Fixed in
   `542c377da` (`default_value_for_type`, `ComptimeEval.with`). Test:
   `behav_var_without_value` under `test --agreement`.
+- [x] B12. Found by group B's second battery (`self-audit` red): the MIR
+  ownership analysis and the use-after-kill validator did not know that
+  an exclusive reference to a whole cleared variable re-initializes it,
+  and refused the comptime evaluator's own `var taken: Sema`. Fixed in
+  the commit after `e7d6b212d` (`promote_reset_children_for_place` and
+  `validate_use_after_kill_body`, `MirCore.with`). Tests: the
+  `self-audit` lane, and `with check --validate-all` on
+  `behav_var_without_value_filled_through_pointer`.
 
 **C. Runtime and materialization (§6A.5)**
 
