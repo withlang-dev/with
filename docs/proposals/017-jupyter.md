@@ -768,6 +768,37 @@ wrong): an earlier value keeps its own type through a list, a function, a
 generic instance and a method, and a function over the new type refuses
 it.
 
+**Language features in cells**
+- A top-level pattern loses its arity and exhaustiveness checks, and
+  `let`-`else`, array and variant patterns do not bind session names.
+- Redefining between sync and async, a generator, or a function of
+  several clauses does not replace; a redefined generic is instantiated
+  again without its bounds.
+- A cell's imports do not update package visibility, and a cell that
+  loads no module does not merge unread interface sections (not
+  reproduced with sixteen prelude names).
+
+**Kernel and protocol**
+- Replies and `input_request` do not echo the request's identities.
+- A validly signed message with a protocol error is dropped with no
+  reply; message types the kernel does not handle get no reply.
+- A slow subscriber is dropped on a transient full buffer.
+- A counter is written from two threads.
+- Output is not streamed while a cell runs.
+
+**Error contract (§3.6)**
+- A blocked move reports line 1, not the move.
+- Columns of a runtime panic count bytes.
+- `limit` and `session` are reported as phases; several error names are
+  outside the table; `with_diagnostic` is missing on some replies.
+- The related submission is missing when the earlier cell was silent.
+
+**Queries and display**
+- `%who` and inspection print line 0 for a move; `%type` errors report
+  line 1; a `char` cannot be shown.
+- The presentation choice compares a type's spelling with `Unit` and
+  `Never` and does not see through `&T`.
+- Three display failures panic instead of reporting `DisplayError`.
 
 **Command line and example**
 - `with notebook <path>` resolves the project from the launch directory.
@@ -1077,37 +1108,12 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   a cell's declarations straight to checking them. A record's JSON
   methods first used in a later cell were also never compiled
   (`check_automatic_json_methods`, `session_skips_body`).
-- [x] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
-  array and variant patterns binding session names. Fixed in `64097ff8a`;
-  test `cases/session_top_level_patterns` in `session_suite_h_test`,
-  nineteen steps (`let (c, d) = (1, 2, 3)` was accepted, and an array
-  pattern's or a `let`-`else`'s name was "undefined variable" in the
-  next cell, before). `Parser.top_level_pattern_bound` replaced a tuple
-  or record pattern by reads by position and left every other pattern
-  local to its cell. A variant pattern without `else` was already
-  refused. A name beginning with a capital stays local to its cell.
-- [x] E3. Redefining between sync and async, a generator, or a function
-  of several clauses; a redefined generic keeps its bounds. Fixed in
-  `d7207ff44`; test `cases/session_redefined_kinds` in
-  `session_suite_h_test` (before: `sums()` answered 3 after its
-  generator yielded 10, 20, 30; redefined clauses still answered
-  "zeromany"; clauses to one function was "invalid MIR before
-  codegen"). A generator's helper functions and a clause group's
-  dispatcher were not replaceable, and a clause group was never
-  superseded. One part did not reproduce, and the same test shows it:
-  a function made async pins its earlier caller and says so (and
-  the caller stays pinned when the function is made sync again, which
-  `session_gate_ownership` already requires). The generic was closed
-  wrongly: the test kept the bound unchanged, and a tightened bound is
-  not checked for earlier callers (L5).
-- [x] E4. A cell's imports update package visibility; unread interface
-  sections. Fixed in `64a5ae3f4`; test `cases/session_package_visibility`
-  in `session_suite_h_test` (in a project, a cell's `use helper` then
-  `hidden()` gave "symbol 'hidden' is private to its package"
-  before). `Zcu.session_load_imports` gave the files it loaded no
-  package, and `Sema.package_of` fell back to "the program". The
-  unread interface sections are not settled (L7): the test used only
-  names loaded when the session opened.
+- [ ] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
+  array and variant patterns binding session names.
+- [ ] E3. Redefining between sync and async, a generator, or a function
+  of several clauses; a redefined generic keeps its bounds.
+- [ ] E4. A cell's imports update package visibility; unread interface
+  sections.
 
 **F. Kernel, protocol and error contract (§6A.5)**
 
