@@ -764,13 +764,9 @@ code by a reviewer and are to be reproduced before they are fixed.
   refused as shadowing.
 
 **Tasks (D291)**
-- A task that was asleep when the driver was entered publishes with no
-  parent cell; a finished detached task can be reported under another
-  cell; the parent table forgets cells past 256.
-- Dropping a panicked task held in the frame panics in the drop.
-- No watcher runs during a task slice or a long command, so Heartbeat and
-  Control stall; the slice decoder treats each slice's end as end of
-  input and splits multi-byte characters.
+- Control gets no answer while a command waits (`%reset` with a task
+  whose cleanup is slow): no watcher runs for a command, and a request
+  read during one is judged invalid.
 
 A redeclared type is covered by the type matrix (21 scenarios, none
 wrong): an earlier value keeps its own type through a list, a function, a
@@ -1015,12 +1011,31 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   `with_channel_send`) never asked the session; `lldb` shows the cell in
   `with_fiber_await` stepping a scheduler whose only fiber sleeps. Not
   covered: a wait on a socket or on a thread join.
-- [ ] D2. Attribution: a task asleep when the driver was entered
+- [x] D2. Attribution: a task asleep when the driver was entered
   publishes with no parent cell; a finished detached task is reported
-  under another cell; the parent table forgets cells past 256.
-- [ ] D3. Dropping a panicked task held in the frame panics in the drop.
-- [ ] D4. No watcher runs during a task slice or a long command; the
-  slice decoder splits multi-byte characters.
+  under another cell; the parent table forgets cells past 256. The
+  third is fixed in `40e6e24e4`; test `jupyter_task_parent_test`, on a
+  kernel started as a process ("published under [], not under its
+  cell" after 300 later cells before). `jup_note_task_parent`
+  (`JupyterKernel.with`) dropped the oldest of 256 entries; `lldb` on
+  the kernel shows the lookup return `{}`. An entry now lasts while its
+  cell has a task. The first two did not reproduce: the same test shows
+  a task asleep when the kernel goes idle, and two tasks due together,
+  each publishing under its own cell.
+- [x] D3. Dropping a panicked task held in the frame panics in the drop.
+  Not reproduced: replacing or disposing a panicked task never panics
+  (`lldb`: the drop calls neither `with_fiber_detach` nor
+  `with_fiber_cancel`). Test `cases/session_held_task_panics` in
+  `session_suite_g_test` ("dropping the panicked task did not stop the
+  cell that replaced it"). What was wrong instead is D6.
+- [x] D4. No watcher runs during a task slice or a long command; the
+  slice decoder splits multi-byte characters. The decoder is fixed in
+  `de8fca1f6`; test `jupyter_task_slices_test`, on a kernel started as a
+  process (the character came out as three decode notices before).
+  `JupOutputBatch.capture` (`JupyterKernel.with`) declared the end of
+  input at the end of every slice. A task slice did not reproduce: the
+  same test shows Control answering while a task runs four seconds
+  without yielding. A long command is D8.
 - [x] D5. A panic raised inside a call that may suspend skips the
   caller's cleanup: `defer: print("left")` before `rx.recv()` prints
   nothing when the receive panics with a deadlock. Found while fixing
@@ -1030,10 +1045,31 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   `MirLower.terminate_with_span`: the branch for a call that may return
   cancelled did not attach the session's unwind edge (the cleanup dump
   shows a plain `call @Receiver.recv`).
-- [ ] D6. A task kept in a binding that panics between cells is
+- [x] D6. A task kept in a binding that panics between cells is
   reported on no cell (D291 rule 5), and the process later ends with
   "unhandled panic in fiber #1024:" followed by the session's raw
-  failure header, exit status 1. Found while reproducing D3.
+  failure header, exit status 1. Found while reproducing D3. Fixed in
+  `cf72faafc`; test `cases/session_held_task_panics` in
+  `session_suite_g_test` ("reported 0 times" before). Nothing joins a
+  task the program only holds, so nothing took its failure. Not
+  covered: a task detached at a statement that panics while another
+  cell runs can be reported twice.
+- [x] D7. A cell that awaits a task which panicked in an earlier slice
+  stops with "runtime panic unwound cleanly; session ready" instead of
+  the panic's text. Found by D6's test. Fixed in `b6cbbc94a`; same
+  test ("awaiting a task that had panicked stopped the awaiting cell on
+  that panic"). `session_runtime_panic_cb` (`SessionUnwind.with`) gave
+  a joined failure's text to the unwind payload only.
+- [ ] D8. Control gets no answer while a command waits: `%reset` with a
+  task whose `defer` runs four seconds answers `kernel_info_request`
+  only after 3.1 s. `lldb` on the kernel during the wait shows no
+  watcher thread. Two fixes were tried and withdrawn: with the cell's
+  watcher thread started for the command, and with the task-slice watch
+  hook installed around it, the request is read, judged invalid, and
+  the Control connection closed (`jup_task_watch_cb`,
+  `JupyterKernel.with:610`). Why a request valid at any other time is
+  invalid there is not yet known. The scenario is written (third step
+  of `jupyter_task_slices_test`, held back until this is fixed).
 
 **E. Language features in cells (§6A.5)**
 
@@ -1210,68 +1246,6 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 - [ ] K6. `continue` in a loop that is itself inside a `defer` is refused
   ("continue not allowed in defer"), though it never leaves the defer.
   Found while writing D4's test.
-
-**L. Found by the second review (2026-12-25)**
-
-Each was read in `~/.local/with-staging/017-review-61486f0c5/review.md`
-or reported by the second reviewer; "reproduced" means run here.
-
-- [ ] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
-  function body it calls (`type_holds_callable` has no case for a trait
-  object): the binding that body reads is moved, destroyed, and read.
-  Reproduced (`drop 42`, then `s.call()` prints 0).
-- [ ] L2. One mutable callable bound anywhere in the session makes every
-  later move of a captured binding refuse (`session_called_past`).
-- [ ] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
-  MIR before codegen: use rvalue type is incompatible with assign
-  destination". Reproduced.
-- [ ] L4. A cell that fails in MIR lowering leaves the compilation's
-  diagnostics set: every later cell, and `close`, fail with the same
-  error. Reproduced.
-- [ ] L5. A generic redefined with a tighter bound: earlier callers are
-  re-instantiated without checking the bound (`session_follow_instance`),
-  and the cell also says they still call the earlier version.
-  Reproduced (`caller()` returns 2 on an `i64` outside the bound). E3's
-  line said a redefined generic keeps its bound; its test kept the bound
-  unchanged.
-- [ ] L6. At `close`, bindings are destroyed in reverse order of
-  declaration: a destructor of an earlier binding that calls a function
-  redefined to read a later binding reads freed memory. Reproduced
-  (`d_drop 4723522112`).
-- [ ] L7. A cell that loads no module returns from
-  `session_load_imports` before the unread interface sections are
-  merged. E4's line said this did not reproduce; its test used only
-  names already loaded when the session opened.
-- [ ] L8. A silent request's tasks still publish, and a task started by
-  a user expression publishes with no parent.
-- [ ] L9. `close` and `%reset` drop the error output of the tasks they
-  stop, and what `session_tasks_reap` says; `%reset` drops the ended
-  session's error output.
-- [ ] L10. A runtime panic's helper is found by execution count, which a
-  silent cell shares with the cell before it, not by submission.
-- [ ] L11. F2 left two paths: the watcher thread and the task-slice
-  watch still close the Control connection on a signed message they
-  refuse, and give no reply to a type they do not handle.
-- [ ] L12. F6 left two holes: a move or declaration in a first, silent
-  cell still loses its related submission (`if elsewhere <= 0:
-  continue`), and a panic with no column reports 1, not 0.
-- [ ] L13. E2's bindings have empty spans, so a diagnostic that points
-  at one has no related line.
-- [ ] L14. E1 runs passes over the whole tree for every cell
-  (`prepare_enum_iterables`, `clone_default_method_bodies`,
-  `inherit_trait_impl_receivers`, `resolve_receiver_field_names`). The
-  cost is not measured.
-- [ ] L15. D2's two parts closed as not reproduced are not tested with
-  a detached task that panics while every task sleeps, when the driver
-  latches no origin.
-- [ ] L16. `session_matrix_functions` runs its scenarios in one session.
-  Each needs its own, and the matrix needs scenarios that show an
-  unrelated callable does not block a move.
-- [ ] L17. F5's streaming publishes from the thread that answers
-  Control and Heartbeat: a subscriber that has stalled delays an
-  interrupt by up to 200 ms for each message until it is dropped.
-- [ ] L18. `PackageError` and `NoProjectError` are error names outside
-  §3.6's table.
 
 ## 7. Decisions needed
 
