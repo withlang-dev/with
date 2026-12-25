@@ -9151,6 +9151,12 @@ impl ComptimeEvaluator:
         pop_scope()
         result
 
+    mut fn eval_loop_iteration(body: i32, scoped: bool) -> ComptimeControl:
+        let mark = test_temporaries.len()
+        let result = if scoped: eval_scoped_body(body) else: eval_expr(body)
+        if result.kind == ComptimeControlKind.CTL_VALUE or result.kind == ComptimeControlKind.CTL_CONTINUE: test_finish_statement(mark)
+        result
+
     mut fn eval_if(node: i32) -> ComptimeControl:
         let mark = test_temporaries.len()
         let cond_signal = deref_control(eval_expr(ast.get_data0(node as NodeId)), node)
@@ -9464,7 +9470,7 @@ impl ComptimeEvaluator:
         let loop_label = ast.get_data1(node as NodeId)
         loop_labels.push(loop_label)
         while true:
-            var body_signal = eval_scoped_body(ast.get_data0(node as NodeId))
+            var body_signal = eval_loop_iteration(ast.get_data0(node as NodeId), true)
             if body_signal.kind == ComptimeControlKind.CTL_VALUE:
                 continue
             if signal_matches_loop(body_signal, loop_label):
@@ -9498,7 +9504,7 @@ impl ComptimeEvaluator:
             if truthy == 0:
                 loop_labels.pop()
                 return comptime_control_value(comptime_value_void(sema.ty_void as i32))
-            let body_signal = eval_scoped_body(ast.get_data1(node as NodeId))
+            let body_signal = eval_loop_iteration(ast.get_data1(node as NodeId), true)
             if body_signal.kind == ComptimeControlKind.CTL_VALUE:
                 continue
             if signal_matches_loop(body_signal, loop_label):
@@ -9514,7 +9520,7 @@ impl ComptimeEvaluator:
         let loop_label = ast.get_data2(node as NodeId)
         loop_labels.push(loop_label)
         while true:
-            let body_signal = eval_scoped_body(ast.get_data0(node as NodeId))
+            let body_signal = eval_loop_iteration(ast.get_data0(node as NodeId), true)
             if body_signal.kind != ComptimeControlKind.CTL_VALUE:
                 if signal_matches_loop(body_signal, loop_label):
                     if body_signal.kind != ComptimeControlKind.CTL_CONTINUE:
@@ -9649,7 +9655,7 @@ impl ComptimeEvaluator:
                 bind_value(binding, elem, 0, false)
             if index_binding != 0:
                 bind_value(index_binding, comptime_value_int(sema.ty_i64 as i32, i), 0)
-            let body_signal = eval_expr(body)
+            let body_signal = eval_loop_iteration(body, false)
             pop_scope()
             if body_signal.kind == ComptimeControlKind.CTL_VALUE:
                 continue
