@@ -5,6 +5,7 @@ use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
 use InternPool
+use compiler.Runtime.runtime_session_unwind_enabled
 use Mir
 use Sema
 use SemaCheck
@@ -237,7 +238,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         body,
         anonymous_bodies: [],
         cur_bb: entry,
-        session_unwind: mir_session_unwind_enabled(),
+        session_unwind: runtime_session_unwind_enabled(),
         in_session_eh_cleanup: false,
         drop_local_ids: [],
         drop_kinds: [],

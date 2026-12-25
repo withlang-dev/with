@@ -281,10 +281,9 @@ impl SessionCompiler:
         (sema, SessionCellReport { first_decl: first, ok, phase, diagnostics })
 
     fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation) -> i64:
-        let earlier = runtime_getenv("WITH_SESSION_UNWIND")
-        runtime_setenv("WITH_SESSION_UNWIND", "1")
+        let earlier = runtime_session_unwind_set(true)
         let emitted = comp.emit_session_cell(sema_fork(checked, checked.ast.fork()), first_decl)
-        runtime_setenv("WITH_SESSION_UNWIND", earlier)
+        runtime_session_unwind_set(earlier)
         emitted
 
     mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], completed: i32):

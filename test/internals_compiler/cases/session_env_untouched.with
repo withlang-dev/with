@@ -1,0 +1,22 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+pub fn run_session_env_untouched():
+    let dir = runtime_temp_dir() ++ f"/with-session-env-untouched-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    let stop = dir ++ "/stop"
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let started = session.submit("use std.thread\nuse std.fs\nuse std.process\nfn watch() -> i32:\n    var seen = 0\n    while not fs.file_exists(\"" ++ stop ++ "\"):\n        if process.env(\"WITH_SESSION_UNWIND\") == \"1\": seen += 1\n    seen\nlet watcher = thread.spawn_os(watch)\n")
+    assert(started.ok, started.message)
+    for round in 0..12:
+        let ran = session.submit(f"let value{round} = {round} + 1\nvalue{round}\n")
+        assert(ran.ok and ran.shown.value == f"{round + 1}", ran.message)
+    assert(runtime_write_file(stop, "stop") == 0)
+    let joined = session.submit("thread.join(watcher)\n")
+    assert(joined.ok, joined.message)
+    assert(joined.shown.value == "0", f"a thread saw the process environment change {joined.shown.value} times while cells compiled")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    print("a thread reading the environment saw no change while twelve cells compiled")

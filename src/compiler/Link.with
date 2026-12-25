@@ -595,7 +595,7 @@ fn link_stage_make_linux_own_sysroot_command(linker: &str, sysroot: &str, obj_pa
     args.push("-lpthread")
     args.push("-ldl")
     args.push("-lc")
-    if runtime_getenv("WITH_SESSION_UNWIND") == "1":
+    if runtime_session_unwind_enabled():
         if link_stage_file_exists(lib ++ "/libunwind.a"):
             args.push(lib ++ "/libunwind.a")
             inputs.push(lib ++ "/libunwind.a")

@@ -98,6 +98,13 @@ fn runtime_getenv(name: &str):
 fn runtime_setenv(name: &str, value: &str):
     with_setenv_str(name, value)
 
+var runtime_session_unwind_switch: Atomic[i32]
+
+fn runtime_session_unwind_set(on: bool) -> bool: runtime_session_unwind_switch.swap(on as i32) != 0
+
+fn runtime_session_unwind_enabled() -> bool:
+    runtime_session_unwind_switch.load() != 0 or with_getenv_str("WITH_SESSION_UNWIND") == "1"
+
 /// The directory for scratch files, without a trailing slash: TMP, then
 /// TEMP on Windows ("" when neither is set); elsewhere TMPDIR, else /tmp.
 /// TMPDIR is a macOS login's, not a Linux one's: a path built from it
