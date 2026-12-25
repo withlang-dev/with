@@ -1,0 +1,69 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn holder_cell(holder: &str, n: i32) -> str:
+    if holder == "a caller": return f"fn g{n}() -> i64: f{n}()\n"
+    if holder == "a let": return f"let s{n} = f{n}\n"
+    if holder == "a var": return f"var s{n} = f{n}\n"
+    if holder == "a list": return f"let s{n} = [f{n}]\n"
+    if holder == "a record field": return f"type H{n} \{ call: fn() -> i64 }\nlet s{n} = H{n} \{ call: f{n} }\n"
+    ""
+
+fn holder_call(holder: &str, n: i32) -> str:
+    if holder == "a caller": return f"g{n}()\n"
+    if holder == "a let" or holder == "a var": return f"s{n}()\n"
+    if holder == "a list": return f"s{n}[0]()\n"
+    if holder == "a record field": return f"let c{n} = s{n}.call\nc{n}()\n"
+    ""
+
+fn redefinition(kind: &str, n: i32) -> str:
+    if kind == "same signature": return f"fn f{n}() -> i64: 100\n"
+    if kind == "new signature": return f"fn f{n}(k: i64) -> i64: k\n"
+    ""
+
+fn observed(mut session: Session, text: &str) -> str:
+    let ran = session.submit(text)
+    if ran.ok: ran.shown.value ++ "" else: "refused"
+
+pub fn run_session_matrix_functions():
+    let dir = runtime_temp_dir() ++ f"/with-session-matrix-functions-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let prepared = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\n")
+    assert(prepared.ok, prepared.message)
+    var scenarios = 0
+    var wrong = 0
+    for holder in ["nothing", "a caller", "a let", "a var", "a list", "a record field"]:
+        for kind in ["no redefinition", "same signature", "new signature"]:
+            scenarios += 1
+            let n = scenarios
+            let label = f"held by {holder}, {kind}"
+            let declared = session.submit(f"let b{n} = Guard \{ id: 5 }\nfn f{n}() -> i64: b{n}.id\n")
+            assert(declared.ok, label ++ ": " ++ declared.message)
+            let held = holder_cell(holder, n)
+            if held.len() > 0:
+                let kept = session.submit(held)
+                assert(kept.ok, label ++ ": " ++ kept.message)
+            let again = redefinition(kind, n)
+            if again.len() > 0:
+                let redefined = session.submit(again)
+                assert(redefined.ok, label ++ ": " ++ redefined.message)
+            let old_reachable = kind == "no redefinition" or (kind == "new signature" and holder != "nothing")
+            let moved = session.submit(f"eat(move b{n})\n")
+            if moved.ok == old_reachable:
+                wrong += 1
+                print(f"WRONG {label}: the move was {if moved.ok: "accepted" else: "refused"}")
+                continue
+            let call = holder_call(holder, n)
+            if call.len() == 0: continue
+            let wanted = if old_reachable: "5" else: "100"
+            let got = observed(session, call)
+            if got != wanted:
+                wrong += 1
+                print(f"WRONG {label}: the holder then gave {got}, wanted {wanted}")
+    print(f"function matrix: {scenarios} scenarios, {wrong} wrong")
+    let closed = session.close()
+    print(f"the session closed: {closed.ok}")
+    assert(runtime_remove_tree(dir) == 0)
