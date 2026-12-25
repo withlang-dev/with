@@ -761,6 +761,7 @@ type Sema {
     session_frame_moved: HashMap[i32, i32, Minted],
     session_cell_moves: List[i32],
     session_ownership_refusals: i32,
+    session_move_sites: HashMap[i32, i32, Minted],
     session_generations: HashMap[i32, i32, Minted],
     session_cell_revives: List[i32],
     session_release: bool,
@@ -2860,6 +2861,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_frame_moved: sema_new_map_i32_i32(),
         session_cell_moves: [],
         session_ownership_refusals: 0,
+        session_move_sites: sema_new_map_i32_i32(),
         session_generations: sema_new_map_i32_i32(),
         session_cell_revives: [],
         session_release: false,
@@ -8072,6 +8074,7 @@ impl Sema:
                 let site = if move_site_node > 0: move_site_node else: current_fn_decl_node
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
+            if state == VarState.MOVED and session_frame_node > 0 and move_site_node > 0 and session_frame_live.contains(sym): session_move_sites.insert(sym, move_site_node)
             if state == VarState.MOVED:
                 if record_local_uses and move_site_node > 0:
                     let site = move_site_node as NodeId
@@ -10481,6 +10484,7 @@ impl Sema:
         session_frame_node = frame_node
         session_release = release
         module_path_by_file = sema_new_map_i32_str()
+        session_move_sites = sema_new_map_i32_i32()
         if session_retired.len() > 0:
             let kept = []
             for sym in &script_slot_syms:
@@ -10750,14 +10754,33 @@ impl Sema:
             if storage != 0: storages.push(storage)
         storages
 
-    mut fn session_settle_run(before: &Sema, set: &List[i32], rebound: &List[i32]):
+    fn session_statement_ordinal(node: i32) -> i32:
+        let main_sym = pool_lookup_symbol("main")
+        var block = 0
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if decl as i32 >= session_frame_node and ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == main_sym: block = ast.get_data1(decl)
+        if block == 0: return 0
+        let first = ast.get_data0(block as NodeId)
+        let count = ast.get_data1(block as NodeId)
+        for at in 0..count:
+            if node <= ast.get_extra(first + at): return at + 1
+        count + 1
+
+    mut fn session_settle_run(before: &Sema, set: &List[i32], completed: i32):
         session_frame_stale = []
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for sym in &slots:
+            if (session_frame_moved.get(sym) ?? 0) != session_frame_node or before.session_frame_moved.contains(sym) or not before.session_frame_live.contains(sym): continue
+            let site = session_move_sites.get(sym) ?? 0
+            if site == 0 or session_statement_ordinal(site) <= completed: continue
+            session_frame_moved.remove(sym)
+            session_frame_unset.remove(sym)
+        for sym in &slots:
             let binding = session_frame_live.get(sym) ?? 0
             if binding < session_frame_node or (session_rebinds.get(binding) ?? 0) != SessionRebind.KEEPS_STORAGE as i32: continue
-            if rebound.contains(session_frame_storage.get(sym) ?? 0) or not before.session_frame_live.contains(sym): continue
+            if session_statement_ordinal(binding) <= completed or not before.session_frame_live.contains(sym): continue
             session_frame_live.insert(sym, before.session_frame_live.get(sym) ?? 0)
             script_slot_muts.insert(sym, before.script_slot_muts.get(sym) ?? 0)
         for sym in &slots:

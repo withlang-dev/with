@@ -66,7 +66,7 @@ impl SessionCellReport:
 
 const SESSION_OPENING = "extern fn __with_sess_result(kind: i32, value: &str)
 extern fn __with_cell_trace(d: i64)
-extern fn __with_sess_at(line: i32)
+extern fn __with_sess_at(line: i32, ordinal: i32)
 fn __with_cell_show[T](__with_cell_val: &T): return
 fn __with_show_text[T](__with_cell_val: &T) -> str: f\"{__with_cell_val}\"
 fn __with_show_plain[T](__with_cell_val: &T): unsafe { __with_sess_result(1, f\"{__with_cell_val}\") }
@@ -287,9 +287,9 @@ impl SessionCompiler:
         runtime_setenv("WITH_SESSION_UNWIND", earlier)
         emitted
 
-    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], rebound: &List[i32]):
+    mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], completed: i32):
         var settled = checked
-        settled.session_settle_run(committed, set, rebound)
+        settled.session_settle_run(committed, set, completed)
         commit(settled, comp)
 
     mut fn commit(checked: Sema, mut comp: Compilation):
@@ -330,8 +330,6 @@ fn session_code_open(opt_level: i32) -> (SessionCode, str):
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
-
-const SESSION_FLAG_REBOUND: u8 = 2
 
 impl SessionCode:
     mut fn load(object: i64, exports: &List[str], members: &List[i64]) -> (i64, str):
@@ -489,14 +487,6 @@ impl SessionCode:
         for (known, address) in &slots:
             if known == storage: return address
         0
-
-    fn rebound_storages() -> List[i32]:
-        let rebound = []
-        for (storage, address) in &flags:
-            if unsafe { *(address as *const u8) } != SESSION_FLAG_REBOUND: continue
-            rebound.push(storage)
-            unsafe { *(address as *mut u8) = 1 }
-        rebound
 
     fn set_storages() -> List[i32]:
         let set = []
@@ -774,7 +764,7 @@ impl Session:
         let repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
         if entry.len() > 0:
             session_tasks_started_by(held.submission_id)
-            session_statement_cb(0)
+            session_statement_cb(0, 0)
             let (unwound, unable) = code.run_under(entry, shown, held)
             ran_ns = with_clock_nanos() - loaded
             if captured and session_stdio_capture_end_into(shown) != 0: return session_run_stopped("execute", "the cell's output cannot be restored", [])
@@ -784,7 +774,8 @@ impl Session:
                 code.forget_after(bound)
                 return session_run_stopped(if unable.starts_with("ResourceLimit("): "limit" else: "link", unable, [])
             caught = unwound
-        compiler.commit_ran(checked, comp, code.set_storages(), code.rebound_storages())
+        let reached = if entry.len() > 0: session_statement_reached() else: 0
+        compiler.commit_ran(checked, comp, code.set_storages(), if caught == 0: reached else: reached - 1)
         pinned = compiler.stale_callers(report.first_decl)
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
         SessionRun { ok: caught == 0, phase: if caught == 0: "" else: "execute", message: if caught == 0: "" else: "the cell stopped before its end", diagnostics: [], caught, shown, output, error_output }

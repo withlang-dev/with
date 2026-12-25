@@ -1073,9 +1073,13 @@ var g_orc_cell_interrupt_at: i32 = 0
 
 var g_session_statement_line: i32 = 0
 
-fn session_statement_cb(line: i32): g_session_statement_line = line
+var g_session_statement_ordinal: i32 = 0
 
-fn session_statement_reached() -> i32: g_session_statement_line
+fn session_statement_cb(line: i32, ordinal: i32):
+    g_session_statement_line = line
+    g_session_statement_ordinal = ordinal
+
+fn session_statement_reached() -> i32: g_session_statement_ordinal
 
 fn session_orc_trace_cb(digit: i64):
     g_orc_cell_trace = g_orc_cell_trace * 10 + digit
@@ -2196,7 +2200,7 @@ type SessionRuntimeBinding {
 
 fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 = 0) -> List[SessionRuntimeBinding]:
     let admit: extern "C" fn() -> Unit = session_check_task_limit
-    let statement: extern "C" fn(i32) -> Unit = session_statement_cb
+    let statement: extern "C" fn(i32, i32) -> Unit = session_statement_cb
     let aligned: extern "C" fn(i64, i64) -> *mut u8 = with_alloc_aligned
     let release: extern "C" fn(*mut u8, *const u8, i64) -> Unit = with_free_drop_origin
     let lend: extern "C" fn(&str) -> *mut u8 = with_cstr_lend
@@ -2419,7 +2423,7 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "with_notebook_display", addr: display as i64, ret: v, params: [p, i] },
         SessionRuntimeBinding { name: "__with_sess_result", addr: result as i64, ret: v, params: [i, p] },
         SessionRuntimeBinding { name: "__with_sess_admit_task", addr: admit as i64, ret: v, params: [] },
-        SessionRuntimeBinding { name: "__with_sess_at", addr: statement as i64, ret: v, params: [i] },
+        SessionRuntimeBinding { name: "__with_sess_at", addr: statement as i64, ret: v, params: [i, i] },
         SessionRuntimeBinding { name: "with_alloc_zeroed", addr: import_with_alloc_zeroed as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_alloc_origin", addr: import_with_alloc_origin as i64, ret: p, params: [n, n] },
         SessionRuntimeBinding { name: "with_realloc", addr: import_with_realloc as i64, ret: p, params: [p, n, n] },

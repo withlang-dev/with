@@ -3861,10 +3861,10 @@ impl MirBuilder:
     fn local_never_moves_out(local: i32) -> bool:
         body.local_is_global[local] != 0 and not (session_frame_owner and session_frame_locals.contains(local))
 
-    mut fn session_note_statement(stmt: i32):
+    mut fn session_note_statement(stmt: i32, ordinal: i32):
         let hook = sema.pool_lookup_symbol("__with_sess_at")
         if hook == 0 or stmt == 0: return
-        lower_resolved_call_with_operand_args(hook, [int_const_operand(sema.node_line(stmt) as i64, sema.ty_i32 as i32)], sema.ty_void as i32, stmt, false)
+        lower_resolved_call_with_operand_args(hook, [int_const_operand(sema.node_line(stmt) as i64, sema.ty_i32 as i32), int_const_operand(ordinal as i64, sema.ty_i32 as i32)], sema.ty_void as i32, stmt, false)
 
     mut fn session_note_set(local: i32, set: i64):
         if not session_frame_owner or not session_frame_locals.contains(local): return
@@ -6505,13 +6505,11 @@ impl MirBuilder:
             let rhs = lower_expr(rhs_expr)
             expected_type = saved_expected
             finish_assignment_to_place(node, place, earlier_ty, rhs, mark)
-            session_note_set(earlier, 2)
             body.note_let_binding(node, -1)
             return
         if rebind == SessionRebind.KEEPS_STORAGE as i32:
             emit_drop_place_respecting_moved_fields(place_for_local(earlier), earlier_ty)
             lower_plain_let_binding(node)
-            session_note_set(lookup_local(name_sym), 2)
             return
         lower_plain_let_binding(node)
         if copy_is_bits(earlier_ty): return
@@ -6961,7 +6959,7 @@ impl MirBuilder:
         for i in 0..stmt_count:
             let stmt = ast.get_extra(stmt_start + i)
             let sk = ast.kind(stmt as NodeId)
-            if node == session_main_block: session_note_statement(stmt)
+            if node == session_main_block: session_note_statement(stmt, i as i32 + 1)
             let stmt_frame = push_stmt_temp_frame()
             if sk == NodeKind.NK_LET_BINDING:
                 lower_let_binding(stmt)
@@ -7013,7 +7011,7 @@ impl MirBuilder:
 
         var result = unit_operand()
         if tail_expr != 0:
-            if node == session_main_block: session_note_statement(tail_expr)
+            if node == session_main_block: session_note_statement(tail_expr, stmt_count + 1)
             if want_result != 0 and not sema.tail_is_discarded(tail_expr):
                 let tail_read = tail_read_assign_node(tail_expr)
                 if tail_read == 0:
