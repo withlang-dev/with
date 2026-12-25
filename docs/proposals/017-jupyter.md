@@ -931,9 +931,13 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   until a cell assigns it. A global of such a type needs a value, and in
   `unsafe` code `&raw mut x` hands the storage over. The eleven engine
   bundles compile unchanged under the rule.
-- [ ] B6. A process that dies in a cell leaves its work directory behind
+- [x] B6. A process that dies in a cell leaves its work directory behind
   (811 were found in one temporary directory). A1 stops a later session
-  from using one; nothing removes them.
+  from using one; nothing removes them. Fixed in `fb3addfe3`; test
+  `cases/session_dead_work_dirs` in `session_suite_g_test`. A new
+  session lists the siblings of its own work directory and removes each
+  whose owning process no longer exists (`session_engine_create`,
+  `SessionEngine.with`).
 - [x] B7. Found while fixing B5, in every compiled program: a value moved
   out and assigned again in only one branch was never destroyed. Fixed in
   `732200444`; test `behav_reassigned_in_branch_after_move` (five
