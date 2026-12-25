@@ -769,7 +769,6 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 **Kernel and protocol**
-- Output is not streamed while a cell runs.
 
 **Error contract (§3.6)**
 - A blocked move reports line 1, not the move.
@@ -1151,7 +1150,13 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   refusals before). `jup_exec_io_watcher` incremented the kernel's
   `rejected_invalid_count` on the watcher thread while the main thread
   incremented it for Stdin.
-- [ ] F5. Output is streamed while a cell runs.
+- [x] F5. Output is streamed while a cell runs. Fixed in `97dcd27e4`; test
+  `jupyter_stream_live_test`, on a kernel started as a process ("`first`
+  was published 3189 ms after the cell was sent" before). The kernel
+  published a cell's output only after the engine's submit returned
+  (`JupOutputBatch.capture`). Its watcher thread now publishes what the
+  cell has presented every 100 ms. A task's output between cells is
+  still published once per 20 ms slice, as before.
 - [ ] F6. The error contract of §3.6: the line of a blocked move, panic
   columns in characters, the phase and error names, `with_diagnostic` on
   every reply, the related submission after a silent cell. Fixed in
