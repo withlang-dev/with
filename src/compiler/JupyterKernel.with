@@ -571,7 +571,10 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
     true
 
 fn jup_note_task_parent(mut k: JupyterKernel, submission: i64, parent: &str):
-    if k.task_parents.len() >= 256: k.task_parents.remove(0)
+    var at = k.task_parents.len()
+    while at > 0:
+        at -= 1
+        if k.task_parents[at].submission == submission or not session_tasks_live_from(k.task_parents[at].submission): k.task_parents.remove(at)
     k.task_parents.push(JupTaskParent { submission, parent: parent ++ "" })
 
 fn jup_task_parent(k: &JupyterKernel, submission: i64) -> str:

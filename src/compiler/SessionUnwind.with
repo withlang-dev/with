@@ -2173,6 +2173,12 @@ fn session_tasks_cancel():
     let cancel: extern "C" fn() -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn() -> i32)
     cancel()
 
+fn session_tasks_live_from(origin: i64) -> bool:
+    let address = wl_search_symbol("with_runtime_session_ctx_live")
+    if address == 0: return true
+    let live: extern "C" fn(i64) -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn(i64) -> i32)
+    live(origin) != 0
+
 fn session_tasks_next_origin() -> i64:
     let address = wl_search_symbol("with_runtime_next_session_ctx")
     if address == 0: return 0

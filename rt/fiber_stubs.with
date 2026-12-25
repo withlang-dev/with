@@ -49,6 +49,8 @@ pub fn with_runtime_request_cancel(fiber_id: i32) -> i32:
 
 pub fn with_runtime_next_session_ctx() -> i64: 0
 
+pub fn with_runtime_session_ctx_live(ctx: i64) -> i32: 0
+
 pub fn with_runtime_request_cancel_all() -> i32: 0
 
 pub fn with_fiber_detach(fiber_id: i32, result_buf: *mut u8) -> i32:

@@ -1191,6 +1191,19 @@ pub fn with_runtime_next_session_ctx() -> i64:
     scheduler_unlock()
     next
 
+/// 1 while a fiber started under session context `ctx` has not been reaped:
+/// the session still owes that context whatever the fiber prints or fails with.
+pub fn with_runtime_session_ctx_live(ctx: i64) -> i32:
+    scheduler_lock()
+    var live: i32 = 0
+    var slot: i32 = 0
+    while slot < MAX_FIBERS and live == 0:
+        let f = load_i64_index(fibers_by_slot_base(), slot)
+        if f != 0 and load_i64(f, FIBER_OFF_SESSION_CTX) == ctx: live = 1
+        slot = slot + 1
+    scheduler_unlock()
+    live
+
 pub fn with_runtime_request_cancel_all() -> i32:
     scheduler_lock()
     var asked: i32 = 0

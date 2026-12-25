@@ -1,0 +1,53 @@
+//! expect-stdout: a task asleep when the kernel went idle published under the cell that started it
+//! expect-stdout: two tasks due together each published under its own cell
+//! expect-stdout: a task published under its cell after 300 later cells
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn started(mut kernel: JupGateProcess, code: &str) -> str:
+    let (ran, published) = kernel.execute(code, "ok")
+    assert(ran, published)
+    f"frontend-msg-{kernel.seq}"
+
+fn published_under(mut kernel: JupGateProcess, text: &str, cell: &str):
+    let (seen, parent) = kernel.stream_parent(text ++ "\n", 10000)
+    assert(seen, f"`{text}` was never published")
+    assert(parent == cell, f"`{text}` was published under [{parent}], not under its cell [{cell}]")
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-task-parent-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    let go = dir ++ "/go"
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+
+    let asleep = started(kernel, "use std.time\nuse std.fs\nasync fn later(what: str, ms: i64):\n    time.sleep(ms.millis()).await\n    print(what)\nlater(\"slept\", 400)")
+    published_under(kernel, "slept", asleep)
+    print("a task asleep when the kernel went idle published under the cell that started it")
+
+    let first = started(kernel, "later(\"first of two\", 1500)")
+    let second = started(kernel, "later(\"second of two\", 1200)")
+    for _ in 0..2:
+        let (seen, text, parent) = kernel.next_stream(10000)
+        assert(seen, "a task of two was never published")
+        let cell = if text == "first of two\n": first else: second
+        assert((text == "first of two\n" or text == "second of two\n") and parent == cell, f"`{text.trim()}` was published under [{parent}], not under its cell [{cell}]")
+    print("two tasks due together each published under its own cell")
+
+    let early = started(kernel, "async fn nap() -> i32: 1\nasync fn announce(go: str):\n    while not fs.file_exists(go): nap().await\n    print(\"from the early cell\")\nannounce(" ++ jup_json_quote(go) ++ ")")
+    for later in 0..300:
+        let (ran, published) = kernel.execute(f"{later} + 1", "ok")
+        assert(ran, published)
+    assert(runtime_write_file(go, "go") == 0)
+    published_under(kernel, "from the early cell", early)
+    print("a task published under its cell after 300 later cells")
+
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)

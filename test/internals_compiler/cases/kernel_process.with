@@ -227,3 +227,23 @@ impl JupGateProcess:
             with_usleep(20000)
         false
 
+
+    mut fn stream_parent(text: &str, wait_ms: i64) -> (bool, str):
+        let until = with_clock_nanos() + wait_ms * 1000000
+        while with_clock_nanos() < until:
+            let (ok, frames, _) = events.recv_multipart(500)
+            if not ok: continue
+            let (valid, msg, _) = jupyter_decode_wire(frames, key)
+            if valid and msg.header.msg_type == "stream" and jup_obj_get_str(msg.content, "text").1 == text:
+                return (true, jup_obj_get_str(msg.parent_header, "msg_id").1)
+        (false, "")
+
+    mut fn next_stream(wait_ms: i64) -> (bool, str, str):
+        let until = with_clock_nanos() + wait_ms * 1000000
+        while with_clock_nanos() < until:
+            let (ok, frames, _) = events.recv_multipart(500)
+            if not ok: continue
+            let (valid, msg, _) = jupyter_decode_wire(frames, key)
+            if valid and msg.header.msg_type == "stream":
+                return (true, jup_obj_get_str(msg.content, "text").1, jup_obj_get_str(msg.parent_header, "msg_id").1)
+        (false, "", "")
