@@ -765,9 +765,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   it a zeroed value; a compiled program does the same, and assigning to
   it runs `T`'s destructor on that zeroed value. That is a question about
   the language, not the session, and is brought separately.
-- An allocation made while unwinding near the heap limit is refused,
-  which reads as a second panic and ends the process.
-- Disposed sessions stay reachable for the life of the process.
 
 **Runtime and materialization**
 - The kernel writes capture files for every cell instead of keeping
@@ -910,9 +907,21 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   refused; `lldb` stops at a pc inside the unloaded code. Both now
   return the refusal first, and a later reset succeeds once the tasks
   have stopped.
-- [ ] B3. An allocation refused while unwinding near the heap limit ends
-  the process.
-- [ ] B4. Disposed sessions stay reachable for the life of the process.
+- [x] B3. An allocation refused while unwinding near the heap limit ends
+  the process. Fixed in `106263787`; test
+  `cases/session_unwind_near_limit` in `session_suite_g_test` (exit 134
+  before). `session_adjust_allocation` (`SessionUnwind.with`) refused a
+  destructor's allocation during an unwind; the runtime raises a refusal
+  as a panic and `session_claim_panic` exits on a panic inside an unwind
+  (the chain is in the `lldb` backtrace). Cleanup is now charged and not
+  refused; the limit holds for the next cell.
+- [x] B4. Disposed sessions stay reachable for the life of the process.
+  Fixed in `373169058`; test `cases/session_disposed_released` in
+  `session_suite_g_test` (four held before). `session_engine_dispose`
+  put the session back into `g_session_states` and
+  `session_engine_create` always added an entry. A cleanly disposed
+  session is now dropped and its entry reused;
+  `session_gate_allocations_test` passes with the memory really freed.
 - [ ] B5. `var x: T` with no initializer (#4040). Settled by the mission
   and taken as delegated (D237): the variable holds zero when zero is a
   value of `T` (D101); otherwise it is unassigned, a read before it is
