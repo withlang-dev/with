@@ -504,6 +504,8 @@ impl Zcu:
         c_import_cache_keys = held_keys
         c_import_cache_values = held_values
         displace_session_imports(tree, root_path, first)
+        for loaded in first..decl_source_paths.len32():
+            if not sema.package_keys.contains(decl_source_paths[loaded]): sema.package_keys.insert(frontend_owned_text(decl_source_paths[loaded]), zcu_package_key(decl_source_paths[loaded]))
 
         sema.decl_source_paths = move self.decl_source_paths
         sema.decl_source_file_ids = move self.decl_source_file_ids
