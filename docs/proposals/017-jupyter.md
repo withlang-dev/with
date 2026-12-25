@@ -769,8 +769,6 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 **Language features in cells**
-- A top-level pattern loses its arity and exhaustiveness checks, and
-  `let`-`else`, array and variant patterns do not bind session names.
 - Redefining between sync and async, a generator, or a function of
   several clauses does not replace; a redefined generic is instantiated
   again without its bounds.
@@ -1108,8 +1106,15 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   a cell's declarations straight to checking them. A record's JSON
   methods first used in a later cell were also never compiled
   (`check_automatic_json_methods`, `session_skips_body`).
-- [ ] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
-  array and variant patterns binding session names.
+- [x] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
+  array and variant patterns binding session names. Fixed in `64097ff8a`;
+  test `cases/session_top_level_patterns` in `session_suite_h_test`,
+  nineteen steps (`let (c, d) = (1, 2, 3)` was accepted, and an array
+  pattern's or a `let`-`else`'s name was "undefined variable" in the
+  next cell, before). `Parser.top_level_pattern_bound` replaced a tuple
+  or record pattern by reads by position and left every other pattern
+  local to its cell. A variant pattern without `else` was already
+  refused. A name beginning with a capital stays local to its cell.
 - [ ] E3. Redefining between sync and async, a generator, or a function
   of several clauses; a redefined generic keeps its bounds.
 - [ ] E4. A cell's imports update package visibility; unread interface
