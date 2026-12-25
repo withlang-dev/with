@@ -764,7 +764,6 @@ code by a reviewer and are to be reproduced before they are fixed.
   refused as shadowing.
 
 **Tasks (D291)**
-- A task asleep or blocked on a channel does not wake on an interrupt.
 - A task that was asleep when the driver was entered publishes with no
   parent cell; a finished detached task can be reported under another
   cell; the parent table forgets cells past 256.
@@ -772,8 +771,6 @@ code by a reviewer and are to be reproduced before they are fixed.
 - No watcher runs during a task slice or a long command, so Heartbeat and
   Control stall; the slice decoder treats each slice's end as end of
   input and splits multi-byte characters.
-- A panic raised inside a call that may suspend (a channel receive that
-  deadlocks) skips the cleanup of the function that made the call.
 
 A redeclared type is covered by the type matrix (21 scenarios, none
 wrong): an earlier value keeps its own type through a list, a function, a
@@ -1018,16 +1015,21 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   `with_channel_send`) never asked the session; `lldb` shows the cell in
   `with_fiber_await` stepping a scheduler whose only fiber sleeps. Not
   covered: a wait on a socket or on a thread join.
-- [x] D2. Attribution: a task asleep when the driver was entered
+- [ ] D2. Attribution: a task asleep when the driver was entered
   publishes with no parent cell; a finished detached task is reported
   under another cell; the parent table forgets cells past 256.
 - [ ] D3. Dropping a panicked task held in the frame panics in the drop.
 - [ ] D4. No watcher runs during a task slice or a long command; the
   slice decoder splits multi-byte characters.
-- [ ] D5. A panic raised inside a call that may suspend skips the
+- [x] D5. A panic raised inside a call that may suspend skips the
   caller's cleanup: `defer: print("left")` before `rx.recv()` prints
   nothing when the receive panics with a deadlock. Found while fixing
-  D1, whose interrupt is raised inside the same waits.
+  D1, whose interrupt is raised inside the same waits. Fixed in
+  `6ce7a8d1f`; test `cases/session_cleanup_past_suspending_call` in
+  `session_suite_g_test` (the defer printed nothing before).
+  `MirLower.terminate_with_span`: the branch for a call that may return
+  cancelled did not attach the session's unwind edge (the cleanup dump
+  shows a plain `call @Receiver.recv`).
 
 **E. Language features in cells (§6A.5)**
 
