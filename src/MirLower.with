@@ -6567,10 +6567,13 @@ impl MirBuilder:
         let top_level = sema.script_slot_types.contains(slot_sym) and ast.state.script_binding_nodes.contains(node)
         if top_level: body.mark_global_local(local_id)
 
-        let storage_d1 = if rhs_expr == 0: bind_ty else: 0
-        body.push_stmt(cur_bb, StmtKind.StorageLive, local_id, storage_d1, ast.get_start(node as NodeId))
         let unassigned = rhs_expr == 0 and sema.unassigned_lets.contains(node)
-        if unassigned: body.mark_local_ever_moved(local_id)
+        let storage_d1 = if rhs_expr == 0 and not unassigned: bind_ty else: 0
+        body.push_stmt(cur_bb, StmtKind.StorageLive, local_id, storage_d1, ast.get_start(node as NodeId))
+        if unassigned:
+            body.mark_local_ever_moved(local_id)
+            let empty = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(bind_ty), 0, 0)
+            body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(local_id), empty, ast.get_start(node as NodeId))
         var scheduled_drop_kind = DropKind.DK_VALUE
         if sema.is_copy_frozen(bind_ty as TypeId) == 0:
             scheduled_drop_kind = task_drop_kind_for_binding(node, bind_ty)

@@ -16,14 +16,14 @@ fn made() -> Named:
     var named: Named
     unsafe:
         let at = &raw mut named
-        (*at).label = "x" ++ "y"
+        *at = Named { label: "x" ++ "y", at: null }
     named
 
 fn guarded():
     var guard: Guard
     unsafe:
         let at = &raw mut guard
-        (*at).id = 5
+        *at = Guard { id: 5 }
 
 fn main:
     let named = made()
