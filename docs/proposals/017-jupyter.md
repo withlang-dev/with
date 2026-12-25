@@ -753,14 +753,22 @@ code by a reviewer and are to be reproduced before they are fixed.
 - An imported module's global and a session binding of the same name
   collide, and a module imported by a cell skips its runtime
   initializers.
-- A redefined `Drop` impl, a callable inside a `Box[dyn Trait]`, and a
-  callable put into an immutable container bound earlier are not seen as
-  holders of an old function body.
-- After a panic, a cell that only declares functions clears the list of
-  stale slots without emptying them; a view rebinding that a panic
-  skipped loses the binding; a same-storage rebinding followed in the
-  same cell by a change of type resolves to the wrong storage; `var x: T`
-  with no initializer is marked set.
+- Not reproduced, and now covered by the function matrix (30 scenarios):
+  a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
+  immutable list or record bound earlier are each seen as holders of an
+  old function body. The matrix did find one defect, since fixed: after a
+  function with a generic caller changed signature, no later cell
+  compiled.
+- Not reproduced, and now covered by `session_panic_holes`: a binding set
+  before a panic stays and is dropped once; one the panic skipped can be
+  declared after a functions-only cell; a view rebinding the panic
+  skipped leaves the earlier binding. A same-storage rebinding followed
+  in the same cell by a change of type cannot occur: the second `let` is
+  refused as shadowing.
+- `var x: T` with no initializer is marked set because the language gives
+  it a zeroed value; a compiled program does the same, and assigning to
+  it runs `T`'s destructor on that zeroed value. That is a question about
+  the language, not the session, and is brought separately.
 - Reset and dispose unload code even when a task did not stop.
 - An allocation made while unwinding near the heap limit is refused,
   which reads as a second panic and ends the process.
@@ -786,6 +794,11 @@ code by a reviewer and are to be reproduced before they are fixed.
 - No watcher runs during a task slice or a long command, so Heartbeat and
   Control stall; the slice decoder treats each slice's end as end of
   input and splits multi-byte characters.
+
+A redeclared type is covered by the type matrix (21 scenarios, none
+wrong): an earlier value keeps its own type through a list, a function, a
+generic instance and a method, and a function over the new type refuses
+it.
 
 **Language features in cells**
 - The transforms that run before checking (comptime, `derive`, the error
