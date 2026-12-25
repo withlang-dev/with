@@ -10861,7 +10861,7 @@ impl Sema:
         let slots = []
         for slot in &script_slot_syms: slots.push(slot)
         for sym in &slots:
-            if session_moved_in(sym) != session_frame_node or before.session_is_moved(sym) or not before.session_is_live(sym): continue
+            if session_moved_in(sym) < session_frame_node or before.session_is_moved(sym) or not before.session_is_live(sym): continue
             let site = session_move_sites.get(sym) ?? 0
             if site == 0 or session_statement_ordinal(site) <= completed: continue
             session_set_moved(sym, 0)
@@ -10880,7 +10880,8 @@ impl Sema:
             if was != 0 and was != storage and set.contains(was) and before.session_is_live(sym) and not before.session_is_moved(sym):
                 session_restore_binding(sym, before)
                 continue
-            session_set_moved(sym, session_frame_node)
+            let site = session_move_sites.get(sym) ?? 0
+            session_set_moved(sym, if site > 0: site else: session_frame_node)
             session_set_unset(sym, session_frame_node)
             session_frame_stale.push(sym)
 
@@ -10938,12 +10939,13 @@ impl Sema:
             session_set_moved(sym, 0)
             session_set_unset(sym, 0)
         for sym in &moves:
-            session_set_moved(sym, session_frame_node)
+            let site = session_move_sites.get(sym) ?? 0
+            session_set_moved(sym, if site > 0: site else: session_frame_node)
             if unassigned_lets.contains(session_declared(sym)): session_set_unset(sym, session_frame_node)
             let blocker = session_capture_blocker(sym, false, false)
             if blocker == 0: continue
             session_ownership_refusals += 1
-            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", Span { file: local_file_id, start: 0, end: 0 })
+            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", if site > 0: diagnostic_node_span(site) else: Span { file: local_file_id, start: 0, end: 0 })
             diag.add_label(diagnostic_node_span(blocker), f"`{pool_resolve(ast.get_data0(blocker as NodeId))}` is declared here")
             diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
             diags.emit(diag)

@@ -12722,7 +12722,7 @@ impl Sema:
                     session_ownership_refusals += 1
                     let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
                     let mover = session_moved_in(sym)
-                    if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
+                    if mover > 0: moved.add_label(diagnostic_node_span(mover), f"`{pool_resolve(sym)}` was moved in this cell")
                     moved.add_help(f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
                     if suppress_errors == 0: diags.emit(moved)
                 else if unassigned_lets.contains(binding_decl_node(sym)):

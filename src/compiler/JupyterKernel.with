@@ -307,7 +307,7 @@ fn jup_answers_refusal(msg: &JupyterMessage) -> bool: msg.header_raw.len() > 0 a
 fn jup_refuse(mut k: JupyterKernel, control: bool, peer_id: &List[u8], msg: &JupyterMessage, kind: &str, why: &str):
     let seq = k.msg_seq
     k.msg_seq += 1
-    let content = "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ jup_json_quote(why) ++ ",\"traceback\":[]}"
+    let content = jup_refusal_content(kind, why, k.engine.execution_count)
     let answer = msg.header.msg_type.replace("_request", "_reply")
     let parent = jzmtp_str_from_bytes(msg.header_raw)
     if control: k.control = jup_send_router_reply(k.control, peer_id, msg.identities, k.cfg.key, k.session_uuid, seq, answer, parent, "{}", content)
@@ -395,7 +395,7 @@ fn jup_live_reply(addr: i64, route: &List[u8], identities: &List[List[u8]], kind
 fn jup_control_execution_error(count: i64, active: bool) -> str:
     let kind = if active: "UnsupportedFeature" else: "ProtocolError"
     let why = if active: "synchronous execution on Control risks deadlock with the active main-thread executor. Submit on Shell after it returns." else: "execute_request belongs on Shell"
-    "{\"status\":\"error\",\"ename\":" ++ jup_json_quote(kind) ++ ",\"evalue\":" ++ jup_json_quote(why) ++ f",\"traceback\":[],\"execution_count\":{count}}}"
+    jup_refusal_content(kind, why, count)
 
 unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
     var interrupt_route = List[u8].new()
@@ -463,7 +463,7 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                 let grace_ms = if (*kptr).jlim.interrupt_grace_ms > 0: (*kptr).jlim.interrupt_grace_ms else: 2000
                 if (now_ns - g_jup_exec_interrupt_ns) / 1000000 >= grace_ms:
                     g_jup_exec_unint_notified = 1
-                    let ucontent = "{\"ename\":\"UninterruptibleNativeCall\",\"evalue\":\"native call did not yield within interrupt-grace-ms; restart kernel to terminate\",\"traceback\":[]}"
+                    let ucontent = "{" ++ jup_failure_fields(0, g_jup_exec_count, sess_diagnostic("execute"), "UninterruptibleNativeCall", "native call did not yield within interrupt-grace-ms; restart kernel to terminate") ++ "}"
                     if interrupt_parent.len() > 0:
                         jup_live_reply(kaddr, interrupt_route, interrupt_identities, "error", interrupt_parent, ucontent)
                     else:
@@ -512,6 +512,9 @@ fn jup_stdin_hook_cb(ctx: i64, out_vec: *mut u8) -> i32:
 
 fn jup_error_fields(res: &SessionSubmitResult) -> str:
     jup_failure_fields(res.submission_id, res.exec_count, res.diagnostic, res.error_kind, res.error_message)
+
+fn jup_refusal_content(kind: &str, why: &str, count: i64) -> str:
+    f"{{\"status\":\"error\",\"execution_count\":{count}," ++ jup_failure_fields(0, count, sess_diagnostic("session"), kind, why) ++ "}"
 
 fn jup_failure_fields(id: i64, count: i64, d: &SessionDiagnostic, kind: &str, message: &str) -> str:
     let coordinates = f"\"line\":{d.line},\"column\":{d.column}"
@@ -643,7 +646,7 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
     let ms = if k.jlim.shutdown_ms < 100: k.jlim.shutdown_ms else: 100
     let until_ns = with_clock_nanos() + ms * 1000000
     let hdr = jup_next_header(k.session_uuid, k.msg_seq, "error")
-    let body = "{\"ename\":\"PoisonedSession\",\"evalue\":\"Kernel state invalid. Restart required.\",\"traceback\":[]}"
+    let body = "{" ++ jup_failure_fields(0, k.engine.execution_count, sess_diagnostic("session"), "PoisonedSession", "Kernel state invalid. Restart required.") ++ "}"
     let wire = jupyter_encode_wire([], hdr, "{}", "{}", body, [], k.cfg.key)
     if k.control.terminal_notice(wire, until_ns) == 0:
         with_eprint("PoisonedSession: no control peer received the shutdown notice")
@@ -700,7 +703,7 @@ fn jup_task_watch_cb(addr: i64):
         else if asked == "kernel_info_request":
             jup_live_reply(addr, ct_id, msg.identities, "kernel_info_reply", parent, jup_kernel_info_content())
         else:
-            jup_live_reply(addr, ct_id, msg.identities, asked.replace("_request", "_reply"), parent, "{\"status\":\"error\",\"ename\":\"Busy\",\"evalue\":\"a background task is running; send the request again\",\"traceback\":[]}")
+            jup_live_reply(addr, ct_id, msg.identities, asked.replace("_request", "_reply"), parent, jup_refusal_content("UnsupportedFeature", "a background task is running; send the request again", (*kptr).engine.execution_count))
 
 fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
     if not k.running or k.engine.state == SESSION_STATE_POISONED or not session_tasks_owed(): return false
@@ -881,7 +884,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     let evaluates = cmd.ok and msg.request.expressions.len() > 0
                     let command_watcher = if evaluates: jup_execution_begin(k, parent_str, msg.identities, allow_stdin, next_cnt) else: -1
                     if evaluates and command_watcher < 0:
-                        cekind = "KernelError"
+                        cekind = "UnsupportedFeature"
                         cemsg = "could not start Control service"
                     else:
                         g_jup_exec_seq.store(k.msg_seq, .Release)
@@ -959,7 +962,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if stop_on_error: k.shell.mark_backlog()
                     let seq = k.msg_seq
                     k.msg_seq += 1
-                    let failure = "{\"status\":\"error\",\"ename\":\"KernelError\",\"evalue\":" ++ jup_json_quote("could not start Control service") ++ f",\"traceback\":[],\"execution_count\":{k.engine.execution_count}}}"
+                    let failure = jup_refusal_content("UnsupportedFeature", "could not start Control service", k.engine.execution_count)
                     k.shell = jup_send_router_reply(k.shell, sh_id, msg.identities, k.cfg.key, k.session_uuid, seq, "execute_reply", parent_str, "{}", failure)
                     jup_pub_status(k, parent_str, "idle")
                     return handled

@@ -1,0 +1,52 @@
+use compiler.SessionEngine.*
+use compiler.SessionUnwind.{session_meter_limits, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS}
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str, history: bool = true) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, history)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str, history: bool = true) -> i64:
+    let result = ran(eng, cell, history)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result.submission_id
+
+fn told(result: &SessionSubmitResult) -> str:
+    f"{result.error_kind} in {result.diagnostic.phase} at {result.diagnostic.line}:{result.diagnostic.column}, related {result.diagnostic.related_submission}:{result.diagnostic.related_line}"
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let held = accepted(eng, "let owned = [1, 2, 3]\nfn eat(v: List[i64]): return\nfn reads() -> isize: owned.len()\nreads()")
+    let blocked = ran(eng, "let a = 1\nlet b = 2\neat(move owned)\na + b")
+    assert(not blocked.ok and told(blocked) == f"OwnershipError in ownership at 3:5, related {held}:3", "a blocked move: " ++ told(blocked))
+
+    let stopped = ran(eng, "let xs = [1]\nif \"é\" == \"é\": panic(\"stop\")")
+    assert(not stopped.ok and told(stopped) == "RuntimePanic in execute at 2:16, related 0:0", "a panic after two wide characters: " ++ told(stopped))
+
+    accepted(eng, "let v = [4, 5]\nv.len()")
+    let loud = accepted(eng, "let pad = 0\neat(move v)")
+    let after_loud = ran(eng, "v.len()")
+    assert(not after_loud.ok and told(after_loud) == f"OwnershipError in ownership at 1:1, related {loud}:2", "a use after a cell moved the value: " ++ told(after_loud))
+
+    accepted(eng, "let w = [4, 5]\nw.len()")
+    let silent = accepted(eng, "let pad2 = 0\neat(move w)", false)
+    let after_silent = ran(eng, "w.len()")
+    assert(not after_silent.ok and told(after_silent) == f"OwnershipError in ownership at 1:1, related {silent}:2", "a use after a silent cell moved the value: " ++ told(after_silent))
+
+    session_meter_limits(eng.meter, 1, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS)
+    let over = ran(eng, "let big = 1\nbig + 1")
+    session_meter_limits(eng.meter, SESSION_DEFAULT_COMPILER_BYTES, SESSION_DEFAULT_RUNTIME_BYTES, SESSION_DEFAULT_HEAP_BYTES, SESSION_DEFAULT_TASKS)
+    assert(not over.ok and over.error_kind == SESS_ERR_RESOURCE_LIMIT and over.diagnostic.phase == "admission", "a cell over the compiler's memory limit: " ++ told(over))
+    let (after, healthy) = session_engine_submit(eng, "40 + 2", true)
+    eng = after
+    assert(healthy.ok and healthy.exec_result == "42", "a cell after the limit was lifted: " ++ healthy.error_message)
+    let left = session_engine_dispose(eng)
+    assert(left.len() == 0, "dispose said: " ++ left)
+    print(f"-O{opt} an error named the line and column of its cause, its phase, and the cell and line it relates to")
+
+pub fn run_session_error_positions():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

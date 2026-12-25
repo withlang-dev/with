@@ -656,6 +656,18 @@ fn session_line_column(source: &str, offset: i32) -> (i32, i32):
         else if byte < 128 or byte >= 192: column += 1
     (line, column)
 
+fn session_column_in_scalars(source: &str, line: i32, byte_column: i32) -> i32:
+    var at_line = 1
+    var passed = 0
+    var column = 1
+    for byte in source.bytes():
+        if at_line == line:
+            passed += 1
+            if passed >= byte_column or byte == '\n': break
+            if byte < 128 or byte >= 192: column += 1
+        else if byte == '\n': at_line += 1
+    column
+
 fn session_exec_count_of(eng: &SessionEngine, submission: i64) -> i64:
     for entry in &eng.submissions:
         if entry.submission_id == submission: return entry.exec_count
@@ -786,7 +798,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
                 diagnostic.related_line = fault_line
         if within.len() == 0 and fault_cell == exec_cnt and fault_line > 0:
             diagnostic.line = fault_line
-            diagnostic.column = fault_column
+            diagnostic.column = session_column_in_scalars(source, fault_line, fault_column)
         if diagnostic.line > 0: location ++= f", line {diagnostic.line}, column {diagnostic.column}"
         location ++= within
         kind = if ran.shown.issue.len() > 0: "DisplayError" else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
@@ -794,8 +806,10 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     else if ran.ok and ran.shown.issue.len() > 0:
         ran.ok = false
         kind = "DisplayError"
+        diagnostic = sess_diagnostic("execute")
         message = f"cell [{exec_cnt}]: " ++ ran.shown.issue
     else if ran.phase == "limit":
+        diagnostic = sess_diagnostic("admission")
         kind = SESS_ERR_RESOURCE_LIMIT
         message = f"cell [{exec_cnt}]: " ++ ran.message
     else if not ran.ok:

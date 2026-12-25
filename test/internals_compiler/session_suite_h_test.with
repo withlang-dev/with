@@ -6,7 +6,10 @@
 //! expect-stdout: -O2 redefinitions between kinds of function reached or pinned their earlier callers as D286 says
 //! expect-stdout: -O1 a cell saw its own project's package and no other
 //! expect-stdout: -O2 a cell saw its own project's package and no other
+//! expect-stdout: -O1 an error named the line and column of its cause, its phase, and the cell and line it relates to
+//! expect-stdout: -O2 an error named the line and column of its cause, its phase, and the cell and line it relates to
 
+use cases.session_error_positions.run_session_error_positions
 use cases.session_package_visibility.run_session_package_visibility
 use cases.session_redefined_kinds.run_session_redefined_kinds
 use cases.session_top_level_patterns.run_session_top_level_patterns
@@ -17,3 +20,4 @@ fn main:
     run_session_top_level_patterns()
     run_session_redefined_kinds()
     run_session_package_visibility()
+    run_session_error_positions()

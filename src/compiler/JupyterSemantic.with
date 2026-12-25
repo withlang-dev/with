@@ -648,7 +648,7 @@ fn jupyter_exec_command(mut eng: SessionEngine, cmd: &JupCommand) -> (SessionEng
 
 fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: SessionDiagnostic) -> (SessionEngine, bool, str, str, str):
     if not cmd.ok:
-        return (eng, false, "", "UsageError", with_str_clone_ref(cmd.err))
+        return (eng, false, "", "CompileError", with_str_clone_ref(cmd.err))
 
     if cmd.name == "%help":
         return (eng, true, jupyter_help_text(), "", "")
@@ -697,10 +697,10 @@ fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: S
         if not ok: return (eng, false, "", "PackageError", message)
         return (eng, true, f"manifest: {path}\n{message}", "", "")
 
-    (eng, false, "", "UsageError", "unhandled command: " ++ cmd.name)
+    (eng, false, "", "CompileError", "unhandled command: " ++ cmd.name)
 
 fn jupyter_interactive_command(mut eng: SessionEngine, cmd: &JupCommand, code: &str, mut site: SessionDiagnostic) -> (bool, str, str, str):
-    if not cmd.ok: return (false, "", "UsageError", cmd.err ++ "")
+    if not cmd.ok: return (false, "", "CompileError", cmd.err ++ "")
     let (next, ok, text, kind, message) = jupyter_exec_command_at(eng, cmd, site)
     eng = next
     if not ok and cmd.name == "%type":
