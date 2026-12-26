@@ -815,10 +815,10 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 25 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, L1, L3, L4, L5), of which D2, E3 and E4 each have a part
-reopened as an item of L; 35 open (A3, G4, G5, H1 to H4, I1 to I3,
-J1 to J4, J6, K1 to K6, L2, L6 to L18). Of the open ones G4, G5, I, J
+J5); 29 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1, H3, L1 to L6), of which D2, E3 and E4 each have a part
+reopened as an item of L; 31 open (A3, G4, G5, H2, H4, I1 to I3,
+J1 to J4, J6, K1 to K6, L7 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1187,10 +1187,22 @@ and K are with a second agent on the branch `session/group-ijk`.
 
 **H. Design changes (§6A.2, D292)**
 
-- [ ] H1. The binding record also owns type, mutability and the set and
-  earlier flags.
+- [x] H1. The binding record also owns type, mutability and the set and
+  earlier flags. Done in `bef3ea129`: `script_slot_types`,
+  `script_slot_muts`, `session_frame_flags`, `session_retired` and
+  `session_rebound` are deleted, and `SessionBinding` holds their facts.
+  The eight session suites pass and the matrices report the counts
+  they had (80, 30, 21; none wrong); seven script tests pass on a dev
+  compiler built from it.
 - [ ] H2. One transaction for each cell.
-- [ ] H3. Dependencies come from resolved calls, not spelling.
+- [x] H3. Dependencies come from resolved calls, not spelling. Done in
+  `f45ebaed8`: each committed cell records, from its lowered code, which
+  function version calls or takes the value of which
+  (`SessionEdge`); `session_called_past` and `session_stale_callers`
+  read those, and `session_decl_mentions` is deleted. The eight suites
+  pass on a release compiler built from it. The function matrix gained
+  six scenarios and reports 36, none wrong; this is the one count that
+  changed, and it changed because H3 fixes L2.
 - [ ] H4. The cache is keyed by declaration.
 
 **I. Documents (§3.9)**
@@ -1262,8 +1274,13 @@ or reported by the second reviewer; "reproduced" means run here.
   `session_suite_f_test` ("WRONG held by a trait object, new signature:
   the move was accepted" before, once each scenario had its own
   session).
-- [ ] L2. One mutable callable bound anywhere in the session makes every
+- [x] L2. One mutable callable bound anywhere in the session makes every
   later move of a captured binding refuse (`session_called_past`).
+  Fixed by H3 in `f45ebaed8`; test: the holders "an unrelated let" and
+  "an unrelated var" of `cases/session_matrix_functions` ("`b` cannot be
+  moved: the function `f` uses it and can still be called" before). A
+  binding of a callable type now counts only when some body took the
+  function's value.
 - [x] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
   MIR before codegen: use rvalue type is incompatible with assign
   destination". Reproduced. Fixed in `6a8e7c6f0`; tests
@@ -1285,10 +1302,15 @@ or reported by the second reviewer; "reproduced" means run here.
   line said a redefined generic keeps its bound; its test kept the bound
   unchanged. Fixed in `6c03b1d11`; test `cases/session_generic_bounds`
   in `session_suite_h_test` ("gave 2, not 1" before).
-- [ ] L6. At `close`, bindings are destroyed in reverse order of
+- [x] L6. At `close`, bindings are destroyed in reverse order of
   declaration: a destructor of an earlier binding that calls a function
   redefined to read a later binding reads freed memory. Reproduced
-  (`d_drop 4723522112`).
+  (`d_drop 4723522112`). Fixed in `bffc35a21`; test
+  `cases/session_destructor_reaches_later` in `session_suite_h_test`.
+  A script already refuses this shape ("`b` is read before its
+  statement has run", §29.15, D184), so no ruling was needed: a cell
+  that redefines a function is checked against every earlier binding
+  whose destructor reaches it.
 - [ ] L7. A cell that loads no module returns from
   `session_load_imports` before the unread interface sections are
   merged. E4's line said this did not reproduce; its test used only
@@ -1321,7 +1343,8 @@ or reported by the second reviewer; "reproduced" means run here.
   `35eab7e2d` for the function matrix, which then found L1 unaided. Left:
   the binding matrix (80 scenarios) and the type matrix (21) each still
   share one session, and the scenarios for an unrelated callable come
-  with L2.
+  with L2, and did (`f45ebaed8`). Still open: the binding and type
+  matrices.
 - [ ] L17. F5's streaming publishes from the thread that answers
   Control and Heartbeat: a subscriber that has stalled delays an
   interrupt by up to 200 ms for each message until it is dropped.
