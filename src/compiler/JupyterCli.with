@@ -4,6 +4,8 @@ use compiler.JupyterSemantic.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
 use compiler.SessionUnwind.*
+use compiler.ProjectConfig.project_config_absolutize_path
+use Resolve.resolve_dirname
 use compiler.LlvmBridge.wl_search_symbol
 use Lexer
 use Token
@@ -494,9 +496,9 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
         return 1
     let src = runtime_read_file(arg)
     let cells = jupyter_notebook_split_cells(src)
-    let cwd = runtime_getcwd()
+    let notebook_dir = resolve_dirname(project_config_absolutize_path(arg))
     let self_exe = with_self_exe()
-    let created = session_engine_create(self_exe, cwd, 1)
+    let created = session_engine_create(self_exe, notebook_dir, 1)
     var eng = created.0
     if created.1.len() > 0:
         with_eprint("error: notebook session init failed: " ++ created.1)
