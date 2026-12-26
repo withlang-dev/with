@@ -815,10 +815,10 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 82 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 39 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L9, L10, L12, L13, L19, L20), of which D2, E3 and E4 each have a part
-reopened as an item of L; 23 open (A3, G4, G5, I1 to I3,
-J1 to J4, J6, K1 to K5, L8, L11, L14 to L18). Of the open ones G4, G5, I, J
+J5); 40 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L9, L10, L12, L13, L16, L19, L20), of which D2, E3 and E4 each have a part
+reopened as an item of L; 22 open (A3, G4, G5, I1 to I3,
+J1 to J4, J6, K1 to K5, L8, L11, L14, L15, L17, L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1366,14 +1366,16 @@ or reported by the second reviewer; "reproduced" means run here.
 - [ ] L15. D2's two parts closed as not reproduced are not tested with
   a detached task that panics while every task sleeps, when the driver
   latches no origin.
-- [ ] L16. `session_matrix_functions` runs its scenarios in one session.
+- [x] L16. `session_matrix_functions` runs its scenarios in one session.
   Each needs its own, and the matrix needs scenarios that show an
   unrelated callable does not block a move. The first half is done in
   `35eab7e2d` for the function matrix, which then found L1 unaided. Left:
   the binding matrix (80 scenarios) and the type matrix (21) each still
   share one session, and the scenarios for an unrelated callable come
   with L2, and did (`f45ebaed8`). Still open: the binding and type
-  matrices.
+  matrices. Done in `6684e566d`: all three now open a session for each
+  scenario and report 80, 36 and 21 scenarios, none wrong, no session
+  left unclosed.
 - [ ] L17. F5's streaming publishes from the thread that answers
   Control and Heartbeat: a subscriber that has stalled delays an
   interrupt by up to 200 ms for each message until it is dropped.
