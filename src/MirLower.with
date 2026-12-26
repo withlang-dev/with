@@ -3902,7 +3902,7 @@ impl MirBuilder:
 
     mut fn reset_stale_session_slots():
         for sym in &sema.session_frame_stale:
-            let tid: i32 = sema.script_slot_types.get(sym) ?? 0
+            let tid: i32 = sema.slot_type(sym)
             if tid == 0 or copy_is_bits(tid): continue
             let slot = ensure_global_local(sym)
             if slot < 0: continue
@@ -3911,7 +3911,7 @@ impl MirBuilder:
 
     mut fn schedule_session_release():
         for sym in sema.session_live_bindings():
-            let tid: i32 = sema.script_slot_types.get(sym) ?? 0
+            let tid: i32 = sema.slot_type(sym)
             if tid == 0 or copy_is_bits(tid): continue
             schedule_drop(ensure_global_local(sym), DropKind.DK_VALUE)
 
@@ -3971,10 +3971,11 @@ impl MirBuilder:
             body.mark_global_local(local_id)
             bind_global_proxy(sym, local_id)
             return local_id
-        let slot_sym = if session_frame_owner: sema.session_rebound.get(sym) ?? sym else: sym
-        if sema.script_slot_types.contains(slot_sym):
-            let slot_ty = sema.script_slot_types.get(slot_sym) ?? 0
-            let slot_mut = sema.script_slot_muts.get(slot_sym) ?? 0
+        let rebound_from = if session_frame_owner: sema.session_rebound_from(sym) else: 0
+        let slot_sym = if rebound_from != 0: rebound_from else: sym
+        if sema.slot_known(slot_sym):
+            let slot_ty = sema.slot_type(slot_sym)
+            let slot_mut = sema.slot_mutable(slot_sym)
             let slot_local = body.new_local(slot_ty, slot_mut, slot_sym, 1)
             body.mark_global_local(slot_local)
             if sema.session_frame_node > 0:
@@ -6568,7 +6569,7 @@ impl MirBuilder:
         body.note_let_binding(node, -1)
         let slot_sym = if session_frame_owner: sema.session_binding_slots.get(node) ?? name_sym else: name_sym
         let local_id = body.new_local(bind_ty, mutable, slot_sym, 1)
-        let top_level = sema.script_slot_types.contains(slot_sym) and ast.state.script_binding_nodes.contains(node)
+        let top_level = sema.slot_known(slot_sym) and ast.state.script_binding_nodes.contains(node)
         if top_level: body.mark_global_local(local_id)
 
         let unassigned = rhs_expr == 0 and sema.unassigned_lets.contains(node)
