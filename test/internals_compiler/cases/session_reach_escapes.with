@@ -29,6 +29,7 @@ pub fn run_session_reach_escapes():
         ("a generic whose earlier instance could not follow", [GUARD ++ "let b = Guard { id: 42 }\nfn f[T](x: &T) -> i64: b.id\nfn caller() -> i64: f(\"hello\")\ncaller()\n", "fn f[T](x: &T) -> i64: *x + 1\n"], "caller()\n"),
         ("a value sent into a channel bound first", ["use std.channel\nlet (tx, rx) = chan[fn() -> i64](1)\n", GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\ntx.send(f)\n", "fn f(x: i64) -> i64: x\n"], "fn fallback() -> i64: 0\nlet saved = rx.recv() ?? fallback\nsaved()\n"),
         ("a value nine records deep", [GUARD ++ "type W1 { v: fn() -> i64 }\ntype W2 { v: W1 }\ntype W3 { v: W2 }\ntype W4 { v: W3 }\ntype W5 { v: W4 }\ntype W6 { v: W5 }\ntype W7 { v: W6 }\ntype W8 { v: W7 }\ntype W9 { v: W8 }\nlet b = Guard { id: 42 }\nfn f() -> i64: b.id\nlet deep = W9 { v: W8 { v: W7 { v: W6 { v: W5 { v: W4 { v: W3 { v: W2 { v: W1 { v: f } } } } } } } } }\n", "fn f(x: i64) -> i64: x\n"], "(deep.v.v.v.v.v.v.v.v.v)()\n"),
+        ("a clause group replaced by one function", [GUARD ++ "let b = Guard { id: 42 }\nfn f(0: i64) -> i64: b.id\nfn f(n: i64) -> i64: n\n", "fn g() -> i64: f(0)\ng()\n", "fn f(s: str) -> str: s\n"], "g()\n"),
     ]
     for (named, cells, read) in &scenarios:
         let verdict = refuses_the_move(named, cells, read)

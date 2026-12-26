@@ -15,6 +15,8 @@ pub fn run_session_facts_follow_declarations():
     gave(session, "a type with no destructor, used", "type Held { id: i64 }\nfn pass(h: Held) -> i64: h.id\nlet first = Held { id: 1 }\npass(Held { id: 7 })\n", "7")
     let late = session.submit("impl Drop for Held:\n    move fn drop(): print(f\"drop {id}\")\n")
     assert(not late.ok and late.message.contains("a later cell cannot give it one"), "a destructor given to a type in a later cell: " ++ late.message)
+    let aliased = session.submit("type Alias = Held\nimpl Drop for Alias:\n    move fn drop(): print(\"never\")\n")
+    assert(not aliased.ok and aliased.message.contains("a later cell cannot give it one"), "a destructor given through an alias in a later cell: " ++ aliased.message)
     gave(session, "the type declared again with its destructor", "type Held { id: i64 }\nimpl Drop for Held:\n    move fn drop(): print(f\"drop {id}\")\nfn pass(h: Held) -> i64: h.id\npass(Held { id: 8 })\n", "8")
     gave(session, "a method on a type, called", "type Counter { n: i64 }\nimpl Counter:\n    fn twice() -> i64: n * 2\nlet counter = Counter { n: 4 }\ncounter.twice()\n", "8")
     gave(session, "a second method given to that type in a later cell", "impl Counter:\n    fn thrice() -> i64: n * 3\ncounter.thrice() + counter.twice()\n", "20")

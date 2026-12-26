@@ -33,7 +33,7 @@
 //! expect-stdout: an error related to a binding a pattern made named the pattern's line
 //! expect-stdout: an error related to a first, silent cell named that cell and its line
 //! expect-stdout: what a reset and a close destroyed was heard on both streams, a stopped task's value included
-//! expect-stdout: reach escapes: 5 scenarios, 0 wrong
+//! expect-stdout: reach escapes: 6 scenarios, 0 wrong
 //! expect-stdout: drop point 42
 //! expect-stdout: closing: the later binding rebound after the destructor's owner
 //! expect-stdout: d_drop 106

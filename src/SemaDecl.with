@@ -3367,7 +3367,8 @@ impl Sema:
             if drop_conflict != 0:
                 emit_error("type '" ++ pool_resolve(type_name) ++ "' cannot implement Drop because it implements Copy", node)
                 return
-            let declared_at = type_decl_nodes.get(type_name) ?? 0
+            let aliased = if declared_target != 0: type_decl_node_of(resolve_alias(declared_target as TypeId) as i32) else: 0
+            let declared_at = if aliased != 0: aliased else: type_decl_nodes.get(type_name) ?? 0
             if session_frame_node > 0 and node >= session_frame_node and declared_at != 0 and declared_at < session_frame_node and ast.file(declared_at as NodeId) as i32 >= SESSION_CELL_FILES:
                 emit_error_with_help(f"`{pool_resolve(type_name)}` was declared in an earlier cell without a destructor, and a later cell cannot give it one (§29.15, D286)", node, f"earlier cells compiled code that copies and discards `{pool_resolve(type_name)}` without running a destructor; declare `{pool_resolve(type_name)}` again in this cell, with its `impl Drop`")
                 return
