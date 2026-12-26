@@ -3910,7 +3910,11 @@ impl MirBuilder:
             body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(slot), emptied, 0)
 
     mut fn schedule_session_release():
-        for sym in sema.session_live_bindings():
+        var order = sema.session_live_bindings()
+        if sema.session_release_sequence.len() > 0:
+            order = []
+            for planned in &sema.session_release_sequence: order.push(planned)
+        for sym in order:
             let tid = sema.slot_type(sym)
             if tid == 0 or copy_is_bits(tid): continue
             schedule_drop(ensure_global_local(sym), DropKind.DK_VALUE)

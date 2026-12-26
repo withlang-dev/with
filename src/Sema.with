@@ -758,6 +758,7 @@ type Sema {
     session_bindings: List[SessionBinding],
     session_edges: List[SessionEdge],
     session_pinned_templates: List[i32],
+    session_release_sequence: List[i32],
     session_binding_index: HashMap[i32, i32, Minted],
     session_rebinds: HashMap[i32, i32, Minted],
     session_binding_slots: HashMap[i32, i32, Minted],
@@ -2855,6 +2856,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_bindings: [],
         session_edges: [],
         session_pinned_templates: [],
+        session_release_sequence: [],
         session_binding_index: sema_new_map_i32_i32(),
         session_rebinds: sema_new_map_i32_i32(),
         session_binding_slots: sema_new_map_i32_i32(),
@@ -10784,6 +10786,66 @@ impl Sema:
             for di in &callers: stale.push((pool_resolve(ast.get_data0(ast.get_decl(di))) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
         stale
 
+    fn session_current_bodies(body: i32) -> List[i32]:
+        let found = []
+        if body < 0 or body >= sig_names.len32(): return found
+        let named = sig_names[body]
+        let now = sig_lookup.get(named) ?? -1
+        if now >= 0 and now != body: found.push(now)
+        let family = session_instance_family(named)
+        if family.len() == 0: return found
+        for other in &concrete_specialization_syms:
+            if other == named or session_instance_family(other) != family: continue
+            let instance = sig_lookup.get(other) ?? -1
+            if instance >= 0: found.push(instance)
+        found
+
+    mut fn session_plan_release():
+        session_release_sequence = []
+        let live = session_live_bindings()
+        let owners = []
+        let glue = []
+        for slot in &live:
+            if not type_has_user_drop_glue(slot_type(slot)): continue
+            owners.push(slot)
+            glue.push(global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(slot_type(slot) as TypeId) as i32, 0))
+        if owners.len() == 0: return
+        expand_global_dispatchers()
+        let index = global_call_index()
+        let reads = List[(i32, i32)].new()
+        for (at, owner) in owners.enumerate():
+            if type_may_call(slot_type(owner), 0, true):
+                for other in &live:
+                    if other != owner: reads.push((owner, other))
+                continue
+            let reach = session_reached_from(glue[at], index)
+            var record = 0
+            while record + 3 < script_capture_records.len():
+                let reader = script_capture_records[record]
+                let read = script_capture_records[record + 1]
+                record += 4
+                if read != owner and live.contains(read) and reach.contains(reader): reads.push((owner, read))
+        if reads.len() == 0: return
+        var remaining = session_live_bindings()
+        let destroyed = []
+        while remaining.len() > 0:
+            var chosen = remaining.len() - 1
+            var at = remaining.len() - 1
+            var free = false
+            while at >= 0 and not free:
+                var awaited = false
+                for (owner, read) in &reads:
+                    if read == remaining[at] and owner != read and remaining.contains(owner): awaited = true
+                if not awaited:
+                    chosen = at
+                    free = true
+                at -= 1
+            destroyed.push(remaining.remove(chosen))
+        var back = destroyed.len() - 1
+        while back >= 0:
+            session_release_sequence.push(destroyed[back])
+            back -= 1
+
     fn session_reached_from(start: i32, index: &SemaGlobalCallIndex) -> List[i32]:
         let seen = sema_new_map_i32_i32()
         let work = [start]
@@ -10797,6 +10859,10 @@ impl Sema:
                 let target_count = global_calls[call * GLOBAL_CALL_STRIDE + 4]
                 for ti in target_start..target_start + target_count:
                     let target = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
+                    for current in session_current_bodies(target):
+                        if not seen.contains(current):
+                            seen.insert(current, 1)
+                            work.push(current)
                     if not seen.contains(target):
                         seen.insert(target, 1)
                         work.push(target)

@@ -15,6 +15,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_bindings: s.session_bindings,
         session_edges: s.session_edges,
         session_pinned_templates: s.session_pinned_templates,
+        session_release_sequence: s.session_release_sequence,
         session_binding_index: s.session_binding_index,
         session_rebinds: s.session_rebinds,
         session_binding_slots: s.session_binding_slots,

@@ -281,6 +281,7 @@ impl SessionCompiler:
         if not sema.diags.has_errors(): sema.check_collected()
         if not sema.diags.has_errors(): sema = session_follow_generics(sema, first)
         if not sema.diags.has_errors(): sema.session_check_destruction_order(first)
+        if release and not sema.diags.has_errors(): sema.session_plan_release()
         if not sema.diags.has_errors(): sema.session_settle_cell(first)
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])

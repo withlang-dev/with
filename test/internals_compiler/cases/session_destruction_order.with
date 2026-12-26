@@ -1,0 +1,24 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const POINT = "type Point { x: i64, label: str }\nimpl Drop for Point:\n    move fn drop(): print(f\"drop point {x}\")\n"
+
+fn closes(named: &str, cells: &List[str]):
+    let dir = runtime_temp_dir() ++ f"/with-session-destruction-{runtime_getpid()}-{cells.len()}-{named.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    for cell in cells:
+        let ran = session.submit(cell)
+        assert(ran.ok, f"{named}: {ran.message}")
+    print("closing: " ++ named)
+    let closed = session.close()
+    assert(closed.ok, f"{named}: {closed.message}")
+    assert(runtime_remove_tree(dir) == 0)
+
+pub fn run_session_destruction_order():
+    closes("the later binding rebound after the destructor's owner", [POINT ++ "let b = Box.new(Point { x: 42, label: \"heap\" })\n", "fn f() -> i64: b.x + b.label.len()\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f()}\")\nlet d = D { z: 0 }\n", "let b = Box.new(Point { x: 99, label: \"rebound\" })\n"])
+    closes("a function value assigned into the owner", [POINT ++ "fn f() -> i64: 1\ntype D { cb: fn() -> i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {cb()}\")\nvar d = D { cb: f }\n", "let b = Box.new(Point { x: 42, label: \"heap\" })\nfn g() -> i64: b.x + b.label.len()\nd.cb = g\n"])
+    closes("a generic function the destructor calls, redefined", [POINT ++ "fn f[T](x: &T) -> i64: 1\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f(0)}\")\nlet d = D { z: 0 }\n", "let b = Box.new(Point { x: 42, label: \"heap\" })\nfn f[T](x: &T) -> i64: b.x + b.label.len()\n"])
+    print("each destructor ran while every binding it reads was alive")

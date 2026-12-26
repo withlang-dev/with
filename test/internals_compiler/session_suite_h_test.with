@@ -34,7 +34,19 @@
 //! expect-stdout: an error related to a first, silent cell named that cell and its line
 //! expect-stdout: what a reset and a close destroyed was heard on both streams, a stopped task's value included
 //! expect-stdout: reach escapes: 5 scenarios, 0 wrong
+//! expect-stdout: drop point 42
+//! expect-stdout: closing: the later binding rebound after the destructor's owner
+//! expect-stdout: d_drop 106
+//! expect-stdout: drop point 99
+//! expect-stdout: closing: a function value assigned into the owner
+//! expect-stdout: d_drop 46
+//! expect-stdout: drop point 42
+//! expect-stdout: closing: a generic function the destructor calls, redefined
+//! expect-stdout: d_drop 46
+//! expect-stdout: drop point 42
+//! expect-stdout: each destructor ran while every binding it reads was alive
 
+use cases.session_destruction_order.run_session_destruction_order
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
 use cases.session_ended_output.run_session_ended_output
 use cases.session_error_positions.run_session_error_positions
@@ -71,3 +83,4 @@ fn main:
     run_session_error_related_silent()
     run_session_ended_output()
     run_session_reach_escapes()
+    run_session_destruction_order()
