@@ -166,7 +166,7 @@ impl JupOutputBatch:
         if used <= room:
             if kind == "stdout" or kind == "stderr": last = payload.to_owned()
         else:
-            while used > room:
+            while used > room and parts.len() > 0:
                 let removed = parts.remove(parts.len() - 1)
                 used -= removed.payload.len()
                 if used <= room and (removed.kind == "stdout" or removed.kind == "stderr"):
