@@ -1,0 +1,48 @@
+//! expect-stdout: ok
+
+// #4044 (K3): a dependency contract cached in .with/deps/c/<pkg>/<ver>/contract.with
+// in pre-D263 `c contract` (or `c facade`) syntax does not stop checking or
+// building the project; user-authored `c contract` in project source is still
+// refused.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-4044-{pid()}"
+    let _clean = remove_tree(base)
+    let dep = base ++ "/.with/deps/c/demo/1.0"
+    assert(mkdir_p(dep ++ "/include").is_ok())
+    assert(mkdir_p(base ++ "/src").is_ok())
+
+    assert(write_file(base ++ "/with.toml", "[package]\nname = \"k3demo\"\nversion = \"0.1.0\"\n\n[deps]\nc.demo = \"1.0\"\n").is_ok())
+    assert(write_file(dep ++ "/metadata.json", "{\"name\":\"demo\",\"version\":\"1.0\",\"include_paths\":[\"include\"],\"lib_paths\":[],\"libs\":[]}\n").is_ok())
+    assert(write_file(dep ++ "/include/demo.h", "int demo_add(int a, int b);\n").is_ok())
+    assert(write_file(dep ++ "/contract.with", "c contract demo:\n    fn demo_add\n").is_ok())
+    assert(write_file(base ++ "/src/main.with", "use c_import(\"demo.h\")\nfn use_demo(a: i32, b: i32) -> i32:\n    demo_add(a, b)\nfn main:\n    print(\"ok\")\n").is_ok())
+
+    let checked = run_to_files_in(base, &[compiler, "check", "src/main.with"], base ++ "/c1.out", base ++ "/c1.err")
+    let c1_err = read_file(base ++ "/c1.err") ?? ""
+    assert(checked.code == 0, f"check failed with legacy cached `c contract` (rc={checked.code}): {c1_err}")
+
+    assert(write_file(dep ++ "/contract.with", "c facade demo:\n    fn demo_add\n").is_ok())
+    let checked2 = run_to_files_in(base, &[compiler, "check", "src/main.with"], base ++ "/c2.out", base ++ "/c2.err")
+    let c2_err = read_file(base ++ "/c2.err") ?? ""
+    assert(checked2.code == 0, f"check failed with legacy cached `c facade` (rc={checked2.code}): {c2_err}")
+
+    assert(write_file(base ++ "/src/user_old.with", "extern \"C\" fn local_fn()\nc contract local:\n    fn local_fn\nfn main:\n    local_fn()\n").is_ok())
+    let user_bad = run_to_files_in(base, &[compiler, "check", "src/user_old.with"], base ++ "/c3.out", base ++ "/c3.err")
+    let c3_err = read_file(base ++ "/c3.err") ?? ""
+    assert(user_bad.code != 0 and c3_err.contains("`c contract` is now `contract`"),
+        "user-authored `c contract` must still be refused: " ++ c3_err)
+
+    let _done = remove_tree(base)
+    print("ok")

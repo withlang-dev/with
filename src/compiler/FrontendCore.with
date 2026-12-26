@@ -1,6 +1,7 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
+use ContractRename
 use Lexer
 use Parser
 use Source
@@ -1351,7 +1352,7 @@ impl Zcu:
                 continue
             let file_id = mod.file_id
             let path = mod.path
-            let text = frontend_normalize_source_text(module_source_read(path).text)
+            let text = contract_respell_cached_dep_source(path, frontend_normalize_source_text(module_source_read(path).text))
             if text.len() > 0:
                 add_source_text_mapping(file_id, path, text)
 
@@ -2475,7 +2476,7 @@ impl Zcu:
         if runtime_source_is_refused(path, src):
             note_refused_runtime_source(path)
             return target_pool
-        let full_text = frontend_normalize_source_text(src.text)
+        let full_text = contract_respell_cached_dep_source(path, frontend_normalize_source_text(src.text))
         if full_text.len() == 0:
             return target_pool
 

@@ -2,6 +2,7 @@ use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Ast
+use ContractRename
 use Lexer
 use Parser
 use InternPool
@@ -2001,7 +2002,7 @@ impl ResolveState:
                     process_interface_module(work, src.text)
                     work += 1
                     continue
-                let text = resolve_normalize_source_text(src.text)
+                let text = contract_respell_cached_dep_source(path, resolve_normalize_source_text(src.text))
                 if text.len() == 0:
                     emit_import_error(work, "failed to read imported module")
                     module_processed[work] = 1
