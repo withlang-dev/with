@@ -280,6 +280,7 @@ fn jup_source_syntax(code: &str, expression: bool) -> (str, str):
             if d.primary.start == code.len32(): continue
             if d.primary.end == code.len32() and d.message.starts_with("unterminated "): continue
             if d.primary.end == end and d.message.starts_with("expected an indented block after "): continue
+            if d.primary.end == end and d.message.starts_with("expected an indented ") and d.message.ends_with(" body after ':'"): continue
             return ("invalid", "")
         return ("incomplete", "")
     if not expression: return ("complete", "")

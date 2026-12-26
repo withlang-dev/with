@@ -488,7 +488,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
         assert(jupyter_parse_command(valid).ok and jupyter_is_complete(valid).0 == "complete", valid)
     for invalid in ["%type 1; 2", "%type 123\n4", "%type let a = 1", "%type 1)", "%time %reset", "%time %get c.one"]:
         assert(not jupyter_parse_command(invalid).ok and jupyter_is_complete(invalid).0 == "invalid", invalid)
-    for partial in ["%time print(", "%type (2", "%type \"unfinished", "1 +", "let a =", "fn f(): // body\n"]:
+    for partial in ["%time print(", "%type (2", "%type \"unfinished", "1 +", "let a =", "fn f(): // body\n", "impl Foo:", "impl Drop for Guard:", "trait Run:"]:
         assert(jupyter_is_complete(partial).0 == "incomplete", partial)
     for broken in ["let =", "print(]", "let a = )", "fn f():\nprint(2)"]:
         assert(jupyter_is_complete(broken).0 == "invalid", broken)
