@@ -810,8 +810,8 @@ so.
 **Counts.** 122 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 23 open: A3, which waits for the darwin seed
-being cut from main, and O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
+reopened as an item of L; 15 open: A3, which waits for the darwin seed
+being cut from main, and 14 of O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
@@ -1670,15 +1670,32 @@ Several are holes in a fix of group M whose test covered one shape
 only; each line names the item it reopens. A test here is the review's
 probe, run as a scenario of the named case.
 
+Closed so far, each shown failing by the review's run of its probe on
+`37aaeb655` and passing after:
+
+| Item | Commit | Test |
+|---|---|---|
+| O1, O2, O16, O17 | `d22f094a4` | `cases/session_reach_escapes` (17 scenarios) |
+| O7 | `74e379e8d` | `behav_defer_match_arm_and_nested`, `behav_defer_match_arm_reads_pattern`, `behav_defer_untaken_match_arm` |
+| O8 | `a429ceb27` | `test/emit_c/enum_from_int_negatives`, `enum_from_int_past_i32`, `enum_from_int_u64` |
+| O14 | `4ff1638b0` | `jupyter_gate_d1_test` |
+| O15 | `23fb24d27` | `behav_closure_return_and_try_are_its_own` |
+
+O15 also fixed what lay behind the refusal: a closure's `return` and
+`?` were typed against the enclosing function's return type. A `return`
+inside an `async` block inside a `defer` is still refused: the spec
+gives `return` in an `async` block no meaning of its own, so it would
+leave the `defer`.
+
 Reads of destroyed memory, or a leak, from safe code:
 
-- [ ] O1. M2 again. A closure made at the top level of a cell (plain,
+- [x] O1. M2 again. A closure made at the top level of a cell (plain,
   one returning an `async` block, one returning a comprehension) calls
   `f`; a later cell redefines `f` to read `b`, and `b` can be moved.
   The same for a closure returned by a function that is then redefined
   with the same signature, and for a closure inside a live function
   that captures a local and reads `b` (probes 02, 22, 22c).
-- [ ] O2. M4 again. A function value stored in an imported module's
+- [x] O2. M4 again. A function value stored in an imported module's
   global, or held by a pulled generator, is not seen by the reach rule
   (probes 04f, 04d).
 - [ ] O3. M6 again. The order of destruction at close misses a callable
@@ -1699,10 +1716,10 @@ Reads of destroyed memory, or a leak, from safe code:
 
 Wrong behaviour:
 
-- [ ] O7. M12 again. A `defer` that is the whole body of a `match` arm
+- [x] O7. M12 again. A `defer` that is the whole body of a `match` arm
   runs for arms not taken; `Some(s) => defer: ...` fails to lower; the
   inner `defer` of `defer: defer: ...` never runs (probes 12, 12b, 12c).
-- [ ] O8. N3 again. The emitted switch for `from_int` takes the
+- [x] O8. N3 again. The emitted switch for `from_int` takes the
   argument's C type, so a declared value wider than the argument
   collides or matches wrongly, a negative value matches an unsigned
   argument, and a `u64` value prints as a negative number (probes 14 to
@@ -1723,18 +1740,18 @@ Wrong behaviour:
   an internal compiler error; and a binding whose `let` never ran is
   listed by `%who` as uninitialized. Jupyter with Python lists no such
   name (probes 23c, 23d).
-- [ ] O14. `impl Foo:`, `impl Tr for T:` and `trait Tr:` are reported
+- [x] O14. `impl Foo:`, `impl Tr for T:` and `trait Tr:` are reported
   `invalid`, not `incomplete`, so they cannot be typed over several
   lines in the REPL or a console client (probes 24, 25).
-- [ ] O15. `return` or `?` inside a closure, and `return` inside an
+- [x] O15. `return` or `?` inside a closure, and `return` inside an
   `async` block, are refused with E0901 when the closure or block is
   inside a `defer` (probes 21, 21b). This is the case M11's line said
   was not tried.
-- [ ] O16. M5 again. A record nested more than eight deep, or any
+- [x] O16. M5 again. A record nested more than eight deep, or any
   recursive type, is treated as able to hold a callable, so a move is
   refused that nothing forbids (probe 05). The depth limit becomes a
   set of visited types.
-- [ ] O17. M3 again. Renaming a parameter of a redefined generic counts
+- [x] O17. M3 again. Renaming a parameter of a redefined generic counts
   as a change of signature, because the headers are compared as text
   (probe 03).
 - [ ] O18. M10 again. A superseded helper written in a silent cell is
