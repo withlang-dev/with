@@ -3,20 +3,23 @@ use compiler.Compilation
 use compiler.Runtime
 
 const GUARD = "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\n"
+const HOLDER = "pub type BoxedCb { cb: fn() -> i64 }\nvar saved: List[BoxedCb] = []\npub fn put(w: BoxedCb):\n    saved.push(w)\npub fn run() -> i64:\n    if saved.len() == 0: -1 else: (saved[0].cb)()\n"
 
-fn refuses_the_move(named: &str, cells: &List[str], read: &str) -> str:
+fn settles_the_move(named: &str, cells: &List[str], read: &str, refused: bool, shown: &str = "42") -> str:
     let dir = runtime_temp_dir() ++ f"/with-session-reach-{runtime_getpid()}-{named.len()}-{cells.len()}"
     assert(runtime_mkdir_p(dir) == 0)
+    assert(runtime_write_file(dir ++ "/holder.with", HOLDER) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
     for cell in cells:
         let ran = session.submit(cell)
         assert(ran.ok, f"{named}: {ran.message}")
     let moved = session.submit("eat(move b)\n")
-    var verdict = if moved.ok: f"WRONG {named}: the move was accepted" else: ""
-    if not moved.ok:
+    var verdict = ""
+    if moved.ok == refused: verdict = if refused: f"WRONG {named}: the move was accepted" else: f"WRONG {named}: the move was refused: {moved.message}"
+    if verdict.len() == 0:
         let still = session.submit(read)
-        if not still.ok or still.shown.value != "42": verdict = f"WRONG {named}: the earlier body then gave {still.shown.value} {still.message}"
+        if not still.ok or still.shown.value != shown: verdict = f"WRONG {named}: the read then gave {still.shown.value} {still.message}"
     assert(session.close().ok)
     assert(runtime_remove_tree(dir) == 0)
     verdict
@@ -31,10 +34,27 @@ pub fn run_session_reach_escapes():
         ("a value nine records deep", [GUARD ++ "type W1 { v: fn() -> i64 }\ntype W2 { v: W1 }\ntype W3 { v: W2 }\ntype W4 { v: W3 }\ntype W5 { v: W4 }\ntype W6 { v: W5 }\ntype W7 { v: W6 }\ntype W8 { v: W7 }\ntype W9 { v: W8 }\nlet b = Guard { id: 42 }\nfn f() -> i64: b.id\nlet deep = W9 { v: W8 { v: W7 { v: W6 { v: W5 { v: W4 { v: W3 { v: W2 { v: W1 { v: f } } } } } } } } }\n", "fn f(x: i64) -> i64: x\n"], "(deep.v.v.v.v.v.v.v.v.v)()\n"),
         ("a default trait method that calls it", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "trait Runner:\n    fn run(self: &Self) -> i64: f()\ntype W { z: i64 }\nimpl Runner for W {}\nlet w = W { z: 0 }\nw.run()\n", "fn f(x: i64) -> i64: x\n"], "w.run()\n"),
         ("a clause group replaced by one function", [GUARD ++ "let b = Guard { id: 42 }\nfn f(0: i64) -> i64: b.id\nfn f(n: i64) -> i64: n\n", "fn g() -> i64: f(0)\ng()\n", "fn f(s: str) -> str: s\n"], "g()\n"),
+        ("a closure made at the top of a cell", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "let c: fn() -> i64 = () => f()\nc()\n", "fn f(x: i64) -> i64: x\n"], "c()\n"),
+        ("a closure returned by a function then redefined", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "fn g() -> fn() -> i64: () => f()\nlet c = g()\nc()\n", "fn g() -> fn() -> i64: () => 0\nfn f(x: i64) -> i64: x\n"], "c()\n"),
+        ("a closure that captures a local and reads it", [GUARD ++ "let b = Guard { id: 42 }\n", "fn f() -> i64:\n    let k = 0\n    let c: fn() -> i64 = () => k + b.id\n    c()\nf()\n"], "f()\n"),
+        ("a top-level closure that returns an async block", [GUARD ++ "fn f() -> i64: 1\n", "let make: fn() -> Task[i64] = () => async { f() }\nmake().await\n", "let b = Guard { id: 42 }\nfn f() -> i64: b.id\nmake().await\n", "fn f(x: i64) -> i64: x\n"], "make().await\n"),
+        ("a top-level closure that returns a comprehension", [GUARD ++ "gen fn ones() -> i64:\n    yield 1\nfn f() -> i64: 1\n", "let run_comp: fn() -> List[i64] = () => [f() for _ in ones()]\nrun_comp()[0]\n", "let b = Guard { id: 42 }\nfn f() -> i64: b.id\nrun_comp()[0]\n", "fn f(x: i64) -> i64: x\n"], "run_comp()[0]\n"),
+        ("a value stored in an imported module's global", ["use holder.*\n", GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\nput(BoxedCb { cb: f })\n", "fn f(x: i64) -> i64: x\n"], "run()\n"),
+        ("a value held by a pulled generator", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\ngen fn hold(cb: fn() -> i64) -> i64:\n    yield 1\n    yield cb()\nvar gen_pull = hold(f).pull()\ngen_pull.next() ?? -1\n", "fn f(x: i64) -> i64: x\n"], "gen_pull.next() ?? -1\n"),
     ]
     for (named, cells, read) in &scenarios:
-        let verdict = refuses_the_move(named, cells, read)
+        let verdict = settles_the_move(named, cells, read, true)
         if verdict.len() > 0:
             wrong += 1
             print(verdict)
-    print(f"reach escapes: {scenarios.len()} scenarios, {wrong} wrong")
+    let unblocked = [
+        ("a record nine deep that holds no callable", [GUARD ++ "type N1 { v: i64 }\ntype N2 { v: N1 }\ntype N3 { v: N2 }\ntype N4 { v: N3 }\ntype N5 { v: N4 }\ntype N6 { v: N5 }\ntype N7 { v: N6 }\ntype N8 { v: N7 }\ntype N9 { v: N8 }\nlet b = Guard { id: 42 }\nfn f() -> i64: b.id\nlet deep = N9 { v: N8 { v: N7 { v: N6 { v: N5 { v: N4 { v: N3 { v: N2 { v: N1 { v: 1 } } } } } } } } }\n", "fn g() -> i64:\n    let h = f\n    h()\ng()\n", "fn g() -> i64: 7\nfn f(x: i64) -> i64: x\n"], "g()\n", "7"),
+        ("a recursive type that holds no callable", [GUARD ++ "type Node { val: i64, next: Option[Box[Node]] }\nlet b = Guard { id: 42 }\nfn f() -> i64: b.id\nlet chain = Node { val: 1, next: None }\n", "fn g() -> i64:\n    let h = f\n    h()\ng()\n", "fn g() -> i64: 7\nfn f(x: i64) -> i64: x\n"], "g()\n", "7"),
+        ("a generic redefined with a parameter renamed", [GUARD ++ "let b = Guard { id: 42 }\nfn f[T](x: &T) -> i64: b.id\nfn caller() -> i64: f(5)\ncaller()\n", "fn f[T](y: &T) -> i64: *y + 10\n"], "caller()\n", "15"),
+    ]
+    for (named, cells, read, shown) in &unblocked:
+        let verdict = settles_the_move(named, cells, read, false, shown)
+        if verdict.len() > 0:
+            wrong += 1
+            print(verdict)
+    print(f"reach escapes: {scenarios.len() + unblocked.len()} scenarios, {wrong} wrong")

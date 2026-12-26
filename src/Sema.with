@@ -1838,6 +1838,7 @@ type Sema {
     lint_partial_statement_match: i32,
     overflow_mode: i32,
     in_defer: i32,
+    closure_owner_sig_idx: i32,
     defer_label_floor: i32,
     in_unsafe: i32,
     in_bitwise_literal_context: i32,
@@ -3914,6 +3915,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         lint_partial_statement_match: 0,
         overflow_mode: overflow_mode_default(),
         in_defer: 0,
+        closure_owner_sig_idx: -1,
         defer_label_floor: 0,
         in_unsafe: 0,
         in_bitwise_literal_context: 0,
@@ -10664,7 +10666,46 @@ impl Sema:
         let from = ast.get_start(decl as NodeId)
         let to = if body != 0: ast.get_start(body as NodeId) else: ast.get_end(decl as NodeId)
         if from < 0 or to <= from or to > text.len32(): return ""
-        text.slice(from, to).trim() ++ ""
+        let names = []
+        let meta = ast.find_fn_meta(decl as NodeId)
+        if meta >= 0:
+            for at in 0..ast.fn_meta_param_count(meta):
+                names.push(pool_resolve(ast.fn_param_name(ast.fn_meta_param_start(meta), at)) ++ "")
+        session_header_without_presentation(text.slice(from, to).trim(), names)
+
+    fn session_header_without_presentation(header: &str, param_names: &List[str]) -> str:
+        var shape = ""
+        var at = 0
+        var spaced = false
+        var after_word = false
+        while at < header.len():
+            let c = header[at]
+            if c == 32 or c == 9 or c == 10 or c == 13:
+                spaced = true
+                at += 1
+                continue
+            let word_start = at
+            while at < header.len() and session_header_word_byte(header[at]): at += 1
+            if at == word_start:
+                shape ++= header.slice(at, at + 1)
+                at += 1
+                after_word = false
+                spaced = false
+                continue
+            let word = header.slice(word_start, at)
+            if spaced and after_word: shape ++= " "
+            var position = -1
+            for (ni, name) in param_names.enumerate():
+                if name == word:
+                    position = ni
+                    break
+            shape ++= if position >= 0: f"#{position}" else: word ++ ""
+            after_word = true
+            spaced = false
+        shape
+
+    fn session_header_word_byte(c: u8) -> bool:
+        (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
 
     fn session_sig_shape(sig: i32, decl: i32) -> str:
         let meta = ast.find_fn_meta(decl as NodeId)
@@ -10721,9 +10762,11 @@ impl Sema:
             let kind = uses[at + 2]
             let from = session_body_owner(latest, parents, uses[at])
             let to = session_fn_version(latest, uses[at + 1])
+            let from_escapable_body = parents.contains(uses[at]) and session_fn_version(latest, uses[at]) == 0
             at += 3
-            if kind == SessionUse.ENCLOSES as i32 or to == 0 or from == to: continue
-            let value = kind == SessionUse.VALUE as i32
+            if kind == SessionUse.ENCLOSES as i32 or to == 0: continue
+            if from == to and not from_escapable_body: continue
+            let value = kind == SessionUse.VALUE as i32 or from_escapable_body
             var known = false
             for edge in &session_edges:
                 if edge.from == from and edge.to == to and edge.value == value: known = true
@@ -10785,6 +10828,11 @@ impl Sema:
         for slot in &slot_order: slots.push(slot)
         for slot in &slots:
             if session_declared(slot) != 0 and type_may_call(slot_type(slot), 0, true): return true
+        let module_globals = []
+        for di in &global_init_order:
+            if di >= 0 and di < decl_source_file_ids.len() and (decl_source_file_ids[di] as i32) < SESSION_CELL_FILES: module_globals.push(ast.get_decl(di) as i32)
+        for global_decl in &module_globals:
+            if type_may_call(typed_binding_types.get(global_decl) ?? 0, 0, true): return true
         false
 
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:

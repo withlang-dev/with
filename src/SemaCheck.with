@@ -10148,36 +10148,44 @@ impl Sema:
     mut fn type_holds_callable(tid: i32, depth: i32) -> bool: type_may_call(tid, depth, false)
 
     mut fn type_may_call(tid: i32, depth: i32, through_trait_objects: bool) -> bool:
-        if tid > 0 and depth > 8: return through_trait_objects
+        var visited: HashMap[i32, i32, Minted] = [:]
+        type_may_call_unvisited(tid, through_trait_objects, visited)
+
+    mut fn type_may_call_unvisited(tid: i32, through_trait_objects: bool, mut visited: HashMap[i32, i32, Minted]) -> bool:
         if tid <= 0:
             return false
         let resolved = resolve_alias(tid as TypeId)
+        if visited.contains(resolved as i32):
+            return false
+        visited.insert(resolved as i32, 1)
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_FN or (through_trait_objects and tk == TypeKind.TY_TRAIT_OBJ):
+            return true
+        if through_trait_objects and tk == TypeKind.TY_GENERIC_INST and pool_resolve(get_generic_inst_base(resolved as i32)) == "Pulled":
             return true
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
             return false
         if tk == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(resolved)
             for ei in 0..get_type_d1(resolved):
-                if type_may_call(type_extra[(te_start + ei)], depth + 1, through_trait_objects):
+                if type_may_call_unvisited(type_extra[(te_start + ei)], through_trait_objects, visited):
                     return true
             return false
         if tk == TypeKind.TY_ARRAY:
-            return type_may_call(get_type_d0(resolved), depth + 1, through_trait_objects)
+            return type_may_call_unvisited(get_type_d0(resolved), through_trait_objects, visited)
         if tk == TypeKind.TY_GENERIC_INST:
             let arg_start = get_type_d1(resolved)
             for ai in 0..get_type_d2(resolved):
-                if type_may_call(type_extra[(arg_start + ai)], depth + 1, through_trait_objects):
+                if type_may_call_unvisited(type_extra[(arg_start + ai)], through_trait_objects, visited):
                     return true
         for fi in 0..type_reflection_field_count(resolved as i32):
             let field_ty = type_reflection_field_type(resolved as i32, fi)
-            if type_may_call(field_ty, depth + 1, through_trait_objects):
+            if type_may_call_unvisited(field_ty, through_trait_objects, visited):
                 return true
         for vi in 0..type_reflection_variant_count(resolved as i32):
             for pi in 0..type_reflection_variant_payload_count(resolved as i32, vi):
                 let payload_ty = type_reflection_variant_payload_type(resolved as i32, vi, pi)
-                if type_may_call(payload_ty, depth + 1, through_trait_objects):
+                if type_may_call_unvisited(payload_ty, through_trait_objects, visited):
                     return true
         false
 
@@ -12652,8 +12660,9 @@ impl Sema:
             script_capture_records.push(sym)
             script_capture_records.push(node)
             script_capture_records.push(local_file_id as i32)
-            if current_fn_sig_idx >= 0 and global_effect_body() != current_fn_sig_idx:
-                script_capture_records.push(current_fn_sig_idx)
+            let reader_sig = if closure_owner_sig_idx >= 0: closure_owner_sig_idx else: current_fn_sig_idx
+            if reader_sig >= 0 and global_effect_body() != reader_sig:
+                script_capture_records.push(reader_sig)
                 script_capture_records.push(sym)
                 script_capture_records.push(node)
                 script_capture_records.push(local_file_id as i32)
@@ -26040,6 +26049,8 @@ impl Sema:
             refuse_dyn_by_value_params(ast.get_extra(extra_start + cpi * 2 + 1), true)
         let outer_count = bind_names.len()
         let saved_capture_sig_idx = current_fn_sig_idx
+        let saved_closure_owner_sig_idx = closure_owner_sig_idx
+        if closure_owner_sig_idx < 0: closure_owner_sig_idx = saved_capture_sig_idx
         let saved_capture_fn_variadic = current_fn_variadic
         current_fn_variadic = 0
         let saved_capture_syms: List[i32] = []
@@ -26288,6 +26299,7 @@ impl Sema:
             current_fn_param_storage_origins.push(saved_capture_storage_origins[i])
             current_fn_param_view_nodes.push(saved_capture_view_nodes[i])
         current_fn_sig_idx = saved_capture_sig_idx
+        closure_owner_sig_idx = saved_closure_owner_sig_idx
         current_fn_variadic = saved_capture_fn_variadic
         current_effect_body = saved_effect_body
         current_fn_bind_start = saved_closure_bind_start
