@@ -814,10 +814,10 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 30 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1, H3, K6, L1 to L6), of which D2, E3 and E4 each have a part
-reopened as an item of L; 30 open (A3, G4, G5, H2, H4, I1 to I3,
+**Counts.** 81 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+J5); 33 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L6, L19), of which D2, E3 and E4 each have a part
+reopened as an item of L; 28 open (A3, G4, G5, I1 to I3,
 J1 to J4, J6, K1 to K5, L7 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
@@ -1194,7 +1194,11 @@ and K are with a second agent on the branch `session/group-ijk`.
   The eight session suites pass and the matrices report the counts
   they had (80, 30, 21; none wrong); seven script tests pass on a dev
   compiler built from it.
-- [ ] H2. One transaction for each cell.
+- [x] H2. One transaction for each cell. Done in `4da64b4b5`:
+  `SessionCellCode` holds what a cell has added and
+  `SessionCode.abandon` removes it; the five hand-written undo sequences
+  of `Session.run_cell` are deleted. The eight suites pass and the
+  matrices report 80, 36 and 21, none wrong.
 - [x] H3. Dependencies come from resolved calls, not spelling. Done in
   `f45ebaed8`: each committed cell records, from its lowered code, which
   function version calls or takes the value of which
@@ -1203,7 +1207,13 @@ and K are with a second agent on the branch `session/group-ijk`.
   pass on a release compiler built from it. The function matrix gained
   six scenarios and reports 36, none wrong; this is the one count that
   changed, and it changed because H3 fixes L2.
-- [ ] H4. The cache is keyed by declaration.
+- [x] H4. The cache is keyed by declaration. Nothing was re-keyed: the
+  memoized facts a fork copies are keyed by type id, which a redeclared
+  type does not share, or by a key that holds the function's
+  declaration node. Test `cases/session_facts_follow_declarations` in
+  `session_suite_h_test` shows a method and a trait impl given to a type
+  in a later cell are seen. It found the one fact that did not follow
+  its declaration, L19.
 
 **I. Documents (§3.9)**
 
@@ -1351,6 +1361,13 @@ or reported by the second reviewer; "reproduced" means run here.
 - [ ] L17. F5's streaming publishes from the thread that answers
   Control and Heartbeat: a subscriber that has stalled delays an
   interrupt by up to 200 ms for each message until it is dropped.
+- [x] L19. A later cell gives an earlier cell's type `impl Drop`:
+  functions the earlier cells compiled discard its values without the
+  destructor. Found by H4's test. Fixed in `d55d8f034`: the impl is
+  refused, with the help to declare the type again with its destructor
+  (a choice made without a ruling). Test
+  `cases/session_facts_follow_declarations` ("missing expected output:
+  drop 8" before).
 - [ ] L18. `PackageError` and `NoProjectError` are error names outside
   §3.6's table.
 
