@@ -643,7 +643,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
     if eng.project_root.len() > 0:
         let unusable = project_config_load_for_source(eng.project_root ++ "/with.toml").manifest_error
         if unusable.len() > 0: return sess_reject_change(eng, sub_id, source, SESS_ERR_COMPILE, f"cell [{exec_cnt}]: " ++ unusable)
-    session_submit_on_compiler(eng, source, sub_id, exec_cnt)
+    session_submit_on_compiler(eng, source, sub_id, exec_cnt, store_history)
 
 fn session_line_column(source: &str, offset: i32) -> (i32, i32):
     var line = 1
@@ -673,13 +673,23 @@ fn session_exec_count_of(eng: &SessionEngine, submission: i64) -> i64:
         if entry.submission_id == submission: return entry.exec_count
     0
 
-fn session_fault_place(where: &str) -> (i64, i32, i32):
-    if not where.starts_with("cell ["): return (0, 0, 0)
-    let close = where.find("]:")
-    if close < 0: return (0, 0, 0)
-    let parts = where.slice(close + 2, where.len()).split(":")
-    if parts.len() != 2: return (0, 0, 0)
-    (where.slice(6, close).parse() ?? 0, parts[0].parse() ?? 0, parts[1].parse() ?? 0)
+fn session_counted_submission(eng: &SessionEngine, count: i64) -> i64:
+    for entry in &eng.submissions:
+        if entry.exec_count == count and count > 0: return entry.submission_id
+    0
+
+fn session_fault_place(where: &str) -> (i64, i32, i32, i64):
+    if not where.starts_with("cell ["): return (0, 0, 0, 0)
+    let close = where.find("]")
+    if close < 0: return (0, 0, 0, 0)
+    let marked = "] (silent, submission "
+    let quiet = where.slice(close, where.len()).starts_with(marked)
+    let named = if quiet: where.find("):") else: close
+    if named < 0 or not where.slice(named + 1, where.len()).starts_with(":"): return (0, 0, 0, 0)
+    let silent: i64 = if quiet: where.slice(close + marked.len(), named).parse() ?? 0 else: 0
+    let parts = where.slice(named + 2, where.len()).split(":")
+    if parts.len() != 2: return (0, 0, 0, 0)
+    (where.slice(6, close).parse() ?? 0, parts[0].parse() ?? 0, parts[1].parse() ?? 0, silent)
 
 fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
     eng.slots = []
@@ -719,7 +729,7 @@ fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
             eng.types.push(SessionTypeDecl { name: entry.name ++ "", version: entry.version, kind: "type", source: entry.source ++ "", submission_id: submission, active: true })
     g_session_states[eng.session_slot].put(session)
 
-fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64) -> (SessionEngine, SessionSubmitResult):
+fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64, exec_cnt: i64, counted: bool) -> (SessionEngine, SessionSubmitResult):
     eng.state = SESSION_STATE_EXECUTING
     eng.exec_ctx.interactive = true
     eng.exec_ctx.submission_id = sub_id
@@ -734,7 +744,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     var session = g_session_states[eng.session_slot].take()
     session.shown_limit = eng.presentation_limit
     session.code.orc.jit_bytes_limit = eng.orc.jit_bytes_limit
-    session.compiler.label = f"cell [{exec_cnt}]"
+    session.compiler.label = if counted: f"cell [{exec_cnt}]" else: f"cell [{exec_cnt}] (silent, submission {sub_id})"
     session.exe = eng.self_exe ++ ""
     if eng.project_root.len() > 0: session.refresh_project()
     var ran = session.submit_under(source, eng.exec_ctx)
@@ -789,14 +799,15 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     else if ran.phase == "execute":
         diagnostic = sess_statement_diagnostic("execute", source, eng.exec_ctx.fault_caller)
         var location = f"cell [{exec_cnt}]"
-        let (fault_cell, fault_line, fault_column) = session_fault_place(eng.exec_ctx.fault_where)
+        let (fault_cell, fault_line, fault_column, fault_silent) = session_fault_place(eng.exec_ctx.fault_where)
+        let fault_submission = if fault_silent != 0: fault_silent else if fault_cell == exec_cnt and counted: sub_id else: session_counted_submission(eng, fault_cell)
         var within = ""
         for known in &eng.functions:
-            if fault_cell > 0 and known.source_count == fault_cell and known.decl_line <= fault_line and fault_line < known.decl_line + known.raw_text.split("\n").len32():
+            if fault_submission > 0 and known.submission_id == fault_submission and known.decl_line <= fault_line and fault_line < known.decl_line + known.raw_text.split("\n").len32():
                 within = f" in {known.source_name} (cell [{known.source_count}], line {fault_line})"
                 diagnostic.related_submission = known.submission_id
                 diagnostic.related_line = fault_line
-        if within.len() == 0 and fault_cell == exec_cnt and fault_line > 0:
+        if within.len() == 0 and fault_submission == sub_id and fault_line > 0:
             diagnostic.line = fault_line
             diagnostic.column = session_column_in_scalars(source, fault_line, fault_column)
         if diagnostic.line > 0: location ++= f", line {diagnostic.line}, column {diagnostic.column}"

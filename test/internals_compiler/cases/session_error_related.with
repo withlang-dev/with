@@ -1,0 +1,58 @@
+use compiler.SessionEngine.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str, history: bool = true) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, history)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str, history: bool = true) -> i64:
+    let result = ran(eng, cell, history)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result.submission_id
+
+fn related(result: &SessionSubmitResult) -> str: f"{result.error_kind}, related {result.diagnostic.related_submission}:{result.diagnostic.related_line}"
+
+fn first_cell_silent(exe: &str):
+    var (eng, issue) = session_engine_create(exe, "", 1)
+    assert(issue.len() == 0, issue)
+    let silent = accepted(eng, "let w = [4, 5]\nfn eat(v: List[i64]): return\neat(move w)", false)
+    let after = ran(eng, "w.len()")
+    assert(not after.ok and related(after) == f"OwnershipError, related {silent}:3", "a use after a first, silent cell moved the value: " ++ related(after) ++ " " ++ after.error_message)
+    assert(session_column_in_scalars("panic(1)", 1, 0) == 0, "a panic with no column reported one")
+    assert(session_engine_dispose(eng).len() == 0)
+    print("an error related to a first, silent cell named that cell and its line")
+
+fn pattern_bound(exe: &str):
+    var (eng, issue) = session_engine_create(exe, "", 1)
+    assert(issue.len() == 0, issue)
+    let declared = accepted(eng, "fn f() -> i64: 1\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f()}\")\nlet (d, spare) = (D { z: 0 }, 1)\nspare")
+    let refused = ran(eng, "let b = [42]\nfn f() -> i64: b[0]")
+    assert(not refused.ok and related(refused) == f"OwnershipError, related {declared}:5", "an error that points at a binding a pattern made: " ++ related(refused) ++ " " ++ refused.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print("an error related to a binding a pattern made named the pattern's line")
+
+fn shared_count(exe: &str):
+    var (eng, issue) = session_engine_create(exe, "", 1)
+    assert(issue.len() == 0, issue)
+    let counted = accepted(eng, "fn helper(n: i64) -> i64:\n    if n > 0: panic(\"helper stopped\")\n    n\nhelper(0)")
+    let silent = accepted(eng, "fn other(n: i64) -> i64:\n    if n > 100: panic(\"other stopped\")\n    n\nother(1)", false)
+    let in_counted = ran(eng, "helper(5)")
+    assert(not in_counted.ok and related(in_counted) == f"RuntimePanic, related {counted}:2", "a panic in a helper of the counted cell: " ++ related(in_counted) ++ " " ++ in_counted.error_message)
+    let in_silent = ran(eng, "other(500)")
+    assert(not in_silent.ok and related(in_silent) == f"RuntimePanic, related {silent}:2", "a panic in a helper of the silent cell that shares its count: " ++ related(in_silent) ++ " " ++ in_silent.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print("a panic in a helper named the helper's own cell when a silent cell shares its count")
+
+pub fn run_session_error_related_silent():
+    comptime_workspace_native_register()
+    first_cell_silent(env("WITH_TEST_COMPILER"))
+
+pub fn run_session_error_related_pattern():
+    comptime_workspace_native_register()
+    pattern_bound(env("WITH_TEST_COMPILER"))
+
+pub fn run_session_error_related_shared_count():
+    comptime_workspace_native_register()
+    shared_count(env("WITH_TEST_COMPILER"))
