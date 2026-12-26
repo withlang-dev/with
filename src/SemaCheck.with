@@ -1,6 +1,7 @@
 use compiler.foundation.Ids.NodeId
 use compiler.SourceExt
 use compiler.BundleInterfaces
+use compiler.CNameEscape
 use Sema
 use Token
 use Ast
@@ -29122,6 +29123,10 @@ impl Sema:
     fn namespace_c_import_member(offset: i32, member: i32) -> i32:
         if namespace_c_import_decl_at(member, offset):
             return member
+        let written = pool_resolve(member)
+        let escaped = if ci_escape_reserved(written) == written: 0 else: pool_lookup_symbol(ci_escape_reserved(written))
+        if escaped != 0 and namespace_c_import_decl_at(escaped, offset):
+            return escaped
         var i = if displaced_fn_index.contains(member): displaced_fn_index.get(member).unwrap() else: -1
         while i >= 0:
             let dsym = displaced_fn_syms[i]

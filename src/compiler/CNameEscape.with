@@ -1,5 +1,12 @@
 use rt.rt_core
 
+fn ci_names_prelude_function(name: &str) -> bool:
+    name == "print" or name == "eprint" or name == "write" or name == "ewrite" or
+    name == "print_i32" or name == "print_i64" or name == "print_bool" or
+    name == "assert" or name == "require" or name == "check" or
+    name == "assert_eq" or name == "assert_ne" or name == "assert_matches_failed" or
+    name == "panic" or name == "unreachable" or name == "todo" or name == "int_to_string"
+
 fn ci_preamble_runtime_extern(name: &str):
     name == "with_clz" or name == "with_ctz" or name == "with_popcount" or
     name == "with_bswap16" or name == "with_bswap32" or name == "with_bswap64" or
@@ -9,13 +16,14 @@ fn ci_preamble_runtime_extern(name: &str):
     name == "with_memcpy" or name == "with_memmove" or name == "with_memset" or
     name == "with_memcmp"
 
+var g_ci_names_namespaced: bool = false
+
+fn ci_set_namespaced(on: bool): g_ci_names_namespaced = on
+
+fn ci_names_are_namespaced() -> bool: g_ci_names_namespaced
+
 fn ci_escape_reserved(name: &str) -> str:
-    if name == "print" or name == "eprint" or name == "write" or name == "ewrite": return name ++ "_"
-    if name == "print_i32" or name == "print_i64" or name == "print_bool": return name ++ "_"
-    if name == "assert" or name == "require" or name == "check": return name ++ "_"
-    if name == "assert_eq" or name == "assert_ne" or name == "assert_matches_failed": return name ++ "_"
-    if name == "panic" or name == "unreachable" or name == "todo": return name ++ "_"
-    if name == "int_to_string": return name ++ "_"
+    if ci_names_prelude_function(name): return name ++ "_"
     if name == "and": return "and_"
     if name == "as": return "as_"
     if name == "asm": return "asm_"

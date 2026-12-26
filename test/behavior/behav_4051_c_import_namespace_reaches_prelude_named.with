@@ -1,0 +1,13 @@
+//! skip-on: windows unistd.h is the POSIX header; the Windows C runtime spells these calls with other names
+//! expect-stdout: from the prelude
+//! expect-stdout: hi
+//! expect-stdout: 3
+
+use c_import("unistd.h") as posix
+
+fn main:
+    write("from the prelude\n")
+    let text: [u8; 3] = [104, 105, 10]
+    let n = unsafe { posix.write(1, &raw const text as *const c_void, 3) }
+    print(n)
+    posix._exit(0)
