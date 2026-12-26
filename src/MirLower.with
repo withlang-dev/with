@@ -4038,8 +4038,9 @@ impl MirBuilder:
                     return body.new_operand(OperandKind.OK_MOVE, alias_place)
             return body.new_operand(OperandKind.OK_COPY, alias_place)
 
+        let reads_global = node_id != 0 and sema.global_value_ident_nodes.contains(node_id)
         let fn_sym = sema_symbol_for_ast_symbol(sym)
-        let sig_idx = call_sig_for_sym(fn_sym)
+        let sig_idx = if reads_global: -1 else: call_sig_for_sym(fn_sym)
         if sig_idx >= 0:
             var resolved_fn_sym = fn_sym
             if sema.get_sig(resolved_fn_sym) < 0:
@@ -4050,7 +4051,7 @@ impl MirBuilder:
                         resolved_fn_sym = sema_fn_sym
             return fn_const_operand(resolved_fn_sym, if type_id != 0: type_id else: sema.sig_type_ids[sig_idx], node_id)
 
-        if sema.generic_fn_node_for_symbol(fn_sym) != 0:
+        if not reads_global and sema.generic_fn_node_for_symbol(fn_sym) != 0:
             if node_id != 0 and sema.resolved_call_mono_syms.contains(node_id):
                 let mono_sym: i32 = sema.resolved_call_mono_syms.get(node_id).unwrap()
                 let mono_sig = sema.get_sig(mono_sym)
@@ -4086,7 +4087,6 @@ impl MirBuilder:
             let ty = if inferred_ty != 0: inferred_ty else: sema.ty_f64
             return const_operand(ConstKind.CK_FLOAT, float_str_idx, ty)
 
-        let reads_global = node_id != 0 and sema.global_value_ident_nodes.contains(node_id)
         if sema.variant_lookup.contains(sym) and not reads_global:
             let vl_sym = if node_id != 0 and sema.comp_resolved.contains(node_id): sema.comp_resolved.get(node_id).unwrap() else: sym
             let vl_decl_ty: i32 = if sema.variant_type_ids.contains(vl_sym): sema.variant_type_ids.get(vl_sym).unwrap() else: sema.variant_type_ids.get(sym).unwrap()

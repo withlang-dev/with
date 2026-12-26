@@ -1,0 +1,15 @@
+//! expect-stdout: 12
+//! expect-stdout: 13
+
+var count = 10
+
+fn bump() -> i64:
+    let step = 2
+    count + step
+
+fn raise():
+    count = count + 1
+
+print(bump())
+raise()
+print(bump())
