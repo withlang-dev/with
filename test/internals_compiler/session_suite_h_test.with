@@ -24,11 +24,16 @@
 //! expect-stdout: a destructor was not let reach a binding destroyed before its own
 //! expect-stdout: drop 8
 //! expect-stdout: what a later cell declared for an earlier type was seen by every fact about it
+//! expect-stdout: drop crate of 1
+//! expect-stdout: drop crate of 2
+//! expect-stdout: drop crate of 3
+//! expect-stdout: a generic type with a destructor lived across cells and each value was dropped once
 
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
 use cases.session_error_positions.run_session_error_positions
 use cases.session_facts_follow_declarations.run_session_facts_follow_declarations
 use cases.session_generic_bounds.run_session_generic_bounds
+use cases.session_generic_destructor.run_session_generic_destructor
 use cases.session_package_visibility.run_session_package_visibility
 use cases.session_queries_and_display.run_session_queries_and_display
 use cases.session_rebound_twice.*
@@ -49,3 +54,4 @@ fn main:
     run_session_generic_bounds()
     run_session_destructor_reaches_later()
     run_session_facts_follow_declarations()
+    run_session_generic_destructor()

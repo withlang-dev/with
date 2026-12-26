@@ -18192,7 +18192,7 @@ impl MirModule:
                 sema_phase_bug(f"BUG: concrete generic Drop contract is not exactly one move receiver: type={tid} sig={sig_idx}")
             if sema.sig_return_type(sig_idx) != sema.ty_void as i32:
                 sema_phase_bug(f"BUG: concrete generic Drop contract does not return Unit: type={tid} sig={sig_idx}")
-            if find_body(mono_sym) < 0:
+            if find_body(mono_sym) < 0 and not (sema.session_frame_node > 0 and sema.session_emitted.contains(sema.pool_resolve(mono_sym))):
                 sema_phase_bug(f"BUG: concrete generic Drop contract has no prelowered MIR body: type={tid} mono={mono_sym}")
 
 type MirLowerResult {
