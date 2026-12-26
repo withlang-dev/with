@@ -311,6 +311,16 @@ type SessionFnFamily {
     slots: List[u64],
 }
 
+type SessionCellCode {
+    object: i64,
+    engines: List[i64],
+    unit: i64,
+    bound: isize,
+    repointed: List[(u64, u64)],
+    families: List[SessionFnFamily],
+    followed: bool,
+}
+
 type SessionCode {
     orc: OrcSession,
     library: OrcCandidate,
@@ -522,6 +532,15 @@ impl SessionCode:
         let unremoved = unload(rooted)
         if unremoved.len() > 0: with_eprint("the cell's root stayed loaded: " ++ unremoved)
         (caught, "")
+
+    fn begin(object: i64) -> SessionCellCode: SessionCellCode { object, engines: [], unit: 0, bound: loaded.len(), repointed: [], families: [], followed: false }
+
+    mut fn abandon(cell: SessionCellCode):
+        if cell.followed: unfollow(cell.repointed, cell.families)
+        if cell.unit != 0: unload(cell.unit)
+        if cell.object != 0: wl_mem_buf_dispose(cell.object)
+        for engine in &cell.engines: wl_mem_buf_dispose(engine)
+        forget_after(cell.bound)
 
     mut fn unload(unit: i64) -> str:
         let (after, unremoved) = orc_unit_unload(orc, unit)
@@ -766,11 +785,12 @@ impl Session:
             return session_run_stopped("limit", session_meter_issue(), [])
         let entry = comp.zcu.session_entry_symbol ++ ""
         let named = if compiler.label.len() > 0: compiler.label ++ "" else: "the cell"
-        let bound = code.loaded.len()
+        var cell = code.begin(object)
         let (engines, unadmitted) = code.bind_engines(object, named, comp.zcu.session_guarded_functions, comp.zcu.session_imported_data)
         if unadmitted.len() > 0:
-            wl_mem_buf_dispose(object)
+            code.abandon(cell)
             return session_run_stopped("link", unadmitted, [])
+        cell.engines = engines
         comp.zcu.project_config = project_config_link_matched(comp.zcu.project_config)
         let packaged = []
         for library in &comp.zcu.project_config.link_libs: packaged.push(library ++ "")
@@ -780,19 +800,20 @@ impl Session:
             if library.ends_with(".a") or session_is_library_path(library): packaged.push(library ++ "") else: arguments.push(library ++ "")
         let (members, unbound) = code.bind_foreign(object, named, checked, exe, dir, comp.zcu.project_config.link_search_paths, packaged, arguments)
         if unbound.len() > 0:
-            wl_mem_buf_dispose(object)
-            for engine in &engines: wl_mem_buf_dispose(engine)
-            code.forget_after(bound)
+            code.abandon(cell)
             return session_run_stopped("link", unbound, [])
-        for engine in engines: members.push(engine)
+        for engine in &cell.engines: members.push(engine)
+        cell.engines = []
+        cell.object = 0
         let initializes = comp.zcu.session_cell_initializes
         let finalizer = comp.zcu.session_finalizer_symbol ++ ""
         let exported = code.exports(entry, checked)
         if finalizer.len() > 0: exported.push(finalizer ++ "")
         for (_, stub) in &comp.zcu.session_cell_stubs: exported.push(stub ++ "$slot")
         let (unit, unloaded) = code.load(object, exported, members)
+        cell.unit = unit
         if unit == 0:
-            code.forget_after(bound)
+            code.abandon(cell)
             return session_run_stopped(if unloaded.starts_with("ResourceLimit("): "limit" else: "link", unloaded, [])
         let loaded = with_clock_nanos()
         loaded_ns = loaded - compiled
@@ -802,14 +823,14 @@ impl Session:
         let printed = f"{capture}{submitted}.stdout"
         let complained = f"{capture}{submitted}.stderr"
         if captured and session_stdio_capture_begin(printed, complained, true, true) != 0:
-            code.unload(unit)
-            code.forget_after(bound)
+            code.abandon(cell)
             return session_run_stopped("execute", "the cell's output cannot be captured", [])
         code.note_flags(unit, checked)
         var uninitialized = false
         var unrestored = false
-        let before = code.families_now()
-        let repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
+        cell.families = code.families_now()
+        cell.repointed = code.follow(unit, comp.zcu.session_cell_stubs, checked)
+        cell.followed = true
         if entry.len() > 0:
             session_tasks_started_by(held.submission_id)
             session_statement_cb(0, if initializes: SESSION_INITIALIZING else: 0)
@@ -819,15 +840,11 @@ impl Session:
             if uninitialized and finalizer.len() > 0: code.run_under(finalizer, shown, held)
             unrestored = captured and session_stdio_capture_end_into(shown) != 0
             if unable.len() > 0:
-                code.unfollow(repointed, before)
-                code.unload(unit)
-                code.forget_after(bound)
+                code.abandon(cell)
                 return session_run_stopped(if unable.starts_with("ResourceLimit("): "limit" else: "link", unable, [])
             caught = unwound
         if uninitialized:
-            code.unfollow(repointed, before)
-            code.unload(unit)
-            code.forget_after(bound)
+            code.abandon(cell)
             let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
             return SessionRun { ok: false, phase: "execute", message: "a module the cell imports stopped while its globals were initialized; the import did not happen", diagnostics: [], caught, shown, output, error_output }
         if finalizer.len() > 0: finalizers.push(finalizer)
