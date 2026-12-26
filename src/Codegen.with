@@ -388,6 +388,7 @@ type Codegen ephemeral {
     gen_current_yield: i32,
 
     list_cache_map: HashMap[i64, i64, Minted],
+    naming_element_types: i32,
     list_is_list: HashMap[i64, i32, Minted],
     hm_cache_map: HashMap[i64, i64, Minted],
     hm_is_hm: HashMap[i64, i32, Minted],
@@ -1106,6 +1107,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         gen_yield_count: 0,
         gen_current_yield: 0,
         list_cache_map: [:],
+        naming_element_types: 0,
         list_is_list: [:],
         hm_cache_map: [:],
         hm_is_hm: [:],
@@ -3145,7 +3147,7 @@ impl Codegen:
         resolve_user_named_type(shadow_lookup_sym(sym))
 
     mut fn resolve_defined_named_type(sym: i32) -> i64:
-        if type_bodies_pending == 0:
+        if type_bodies_pending == 0 or naming_element_types > 0:
             return resolve_named_type(sym)
         let registered = if sym == sym_Self and current_method_owner_sym != 0: split_owner_sym(shadow_lookup_sym(current_method_owner_sym)) else: shadow_lookup_sym(sym)
         define_type_on_reference(registered)
@@ -3544,8 +3546,14 @@ impl Codegen:
                     return get_dyn_fat_ptr_type()
                 return wl_ptr_type(context)
             if sg == StdGeneric.List and arg_count > 0:
+                if tuple_holds_unfinished_type(sema.get_generic_inst_arg(resolved_tid, 0)):
+                    return get_or_create_list_type(resolved_tid, wl_struct_create_named(context, f"__with.unfinished.{resolved_tid as i32}"))
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
+                let elem_kind = sema.get_type_kind(sema.resolve_alias(elem_tid as TypeId))
+                let elem_named = elem_kind == TypeKind.TY_STRUCT or elem_kind == TypeKind.TY_ENUM
+                if elem_named: naming_element_types += 1
                 let elem_ty = sema_type_to_llvm(elem_tid)
+                if elem_named: naming_element_types -= 1
                 if elem_ty != 0:
                     return get_or_create_list_type(resolved_tid, elem_ty)
             if sg == StdGeneric.HashMap and arg_count > 1:
@@ -3557,12 +3565,20 @@ impl Codegen:
                     return get_or_create_hashmap_type(resolved_tid, key_ty, val_ty)
             if sg == StdGeneric.HashSet and arg_count > 0:
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
+                let elem_kind = sema.get_type_kind(sema.resolve_alias(elem_tid as TypeId))
+                let elem_named = elem_kind == TypeKind.TY_STRUCT or elem_kind == TypeKind.TY_ENUM
+                if elem_named: naming_element_types += 1
                 let elem_ty = sema_type_to_llvm(elem_tid)
+                if elem_named: naming_element_types -= 1
                 if elem_ty != 0:
                     return get_or_create_hashset_type(resolved_tid, elem_ty)
             if sg == StdGeneric.SlotMap and arg_count > 0:
                 let elem_tid = sema.get_generic_inst_arg(resolved_tid, 0)
+                let elem_kind = sema.get_type_kind(sema.resolve_alias(elem_tid as TypeId))
+                let elem_named = elem_kind == TypeKind.TY_STRUCT or elem_kind == TypeKind.TY_ENUM
+                if elem_named: naming_element_types += 1
                 let elem_ty = sema_type_to_llvm(elem_tid)
+                if elem_named: naming_element_types -= 1
                 if elem_ty != 0:
                     return get_or_create_slotmap_type(resolved_tid, elem_ty)
             if cg_base_sym == sym_handle and not inst_is_user_decl:
@@ -6259,6 +6275,18 @@ impl Codegen:
 
     fn collection_wrapper_name_2(prefix: &str, t0: i64, t1: i64) -> str:
         prefix ++ "." ++ deterministic_type_tag(t0) ++ "." ++ deterministic_type_tag(t1)
+
+    mut fn tuple_holds_unfinished_type(tid: i32) -> bool:
+        let resolved = sema.resolve_alias(tid as TypeId)
+        if sema.get_type_kind(resolved) != TypeKind.TY_TUPLE: return false
+        let first = sema.get_type_d0(resolved)
+        for at in 0..sema.get_type_d1(resolved):
+            let member: i32 = sema.type_extra[(first + at)]
+            if tuple_holds_unfinished_type(member): return true
+            if sema.get_type_kind(sema.resolve_alias(member as TypeId)) == TypeKind.TY_TUPLE: continue
+            let member_ty = sema_type_to_llvm(member)
+            if member_ty != 0 and first_opaque_by_value(member_ty, 0) != 0: return true
+        false
 
     mut fn get_or_create_list_type(sema_tid: i32, elem_ty: i64) -> i64:
         if sema_tid > 0:

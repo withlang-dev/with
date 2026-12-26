@@ -1,0 +1,57 @@
+//! expect-stdout: 21
+//! expect-stdout: 10
+
+type Entry {
+    tag: str,
+    node: Tree,
+}
+
+enum Tree {
+    Leaf(i32) |
+    Branch(List[Entry]) |
+    Pair(List[(Tree, i32)])
+}
+
+type Holder {
+    kids: List[Tree2],
+}
+
+enum Tree2 {
+    Val(i32) |
+    Group(Holder)
+}
+
+fn sum_tree(t: &Tree) -> i32:
+    match t:
+        .Leaf(n) => n
+        .Branch(entries) =>
+            var s = 0
+            for e in entries: s += sum_tree(&e.node) + e.tag.len() as i32
+            s
+        .Pair(ps) =>
+            var s = 0
+            for p in ps: s += sum_tree(&p.0) + p.1
+            s
+
+fn sum_tree2(t: &Tree2) -> i32:
+    match t:
+        .Val(n) => n
+        .Group(h) =>
+            var s = 0
+            for k in &h.kids: s += sum_tree2(k)
+            s
+
+fn main:
+    var entries: List[Entry] = []
+    entries.push(Entry { tag: "ab", node: Tree.Leaf(10) })
+    var ps: List[(Tree, i32)] = []
+    ps.push((Tree.Leaf(5), 3))
+    entries.push(Entry { tag: "x", node: Tree.Pair(ps) })
+    let t = Tree.Branch(entries)
+    print(sum_tree(&t))
+
+    var ks: List[Tree2] = []
+    ks.push(Tree2.Val(4))
+    ks.push(Tree2.Val(6))
+    let t2 = Tree2.Group(Holder { kids: ks })
+    print(sum_tree2(&t2))
