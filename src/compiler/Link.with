@@ -2326,7 +2326,7 @@ fn link_stage_link_object_to_binary_plan_with_units(obj_path: &str, extra_object
             let embedded_override = runtime_getenv("WITH_COMPILER_EMBEDDED_OBJECT")
             let embedded_path = if embedded_override.len() > 0: embedded_override else: variant ++ "/embedded_objects.o"
             if runtime_read_file(embedded_path).len() == 0:
-                with_eprint("error: missing or empty compiler embedding object: " ++ embedded_path)
+                with_eprint("error: missing or empty compiler embedding object: " ++ embedded_path ++ " (run `with build :dev` for stage1 or `with build` for the release compiler)")
                 return link_stage_plan_fail()
             extras.push(embedded_path)
             let clang_bridge_path = variant ++ "/clang_bridge.o"
@@ -2335,7 +2335,7 @@ fn link_stage_link_object_to_binary_plan_with_units(obj_path: &str, extra_object
             extras.push("@" ++ rsp_path)
             let all_link_args = link_args
             return link_stage_link_with_llvm_args_plan(obj_path, bin_path, extras, link_libs, all_link_args, ld_path)
-        with_eprint("error: missing LLVM static bridge (need llvm_bridge.o + llvm_ld.rsp + llvm_ld)")
+        with_eprint("error: missing LLVM static bridge (need llvm_bridge.o + llvm_ld.rsp + llvm_ld; run `with build :dev` and test with out/bootstrap/bin/with-stage1, or run `with build` in this checkout)")
         return link_stage_plan_fail()
 
     if extras.len() == 0 and link_libs.len() == 0 and link_args.len() == 0:

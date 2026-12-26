@@ -1485,7 +1485,7 @@ fn import_not_found_message(dotted: &str) -> str:
         return "module '" ++ dotted ++ "' is in this compiler as the '" ++ bundle ++ "' bundle, an object without source; this compilation needs its source (--emit-c compiles every module in-unit), so run it from a With source checkout"
     var msg = "import module not found: '" ++ dotted ++ "'"
     if with_fs_is_dir("out/gen") == 0:
-        msg = msg ++ " (build-generated modules live under out/gen; run `with build` once in a fresh checkout)"
+        msg = msg ++ " (build-generated modules live under out/gen; run `with build :dev` or `with build` once in a fresh checkout)"
     msg
 
 fn resolve_file_exists(path: &str) -> bool:

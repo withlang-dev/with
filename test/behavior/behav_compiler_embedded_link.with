@@ -1,0 +1,77 @@
+//! expect-stdout: ok
+// K4: linking a program that reaches the compiler's LLVM bridge works with the
+// dev compiler (out/bootstrap/bin/with-stage1) after `with build :dev` alone,
+// with no WITH_COMPILER_EMBEDDED_OBJECT override, and missing bridge/embedding
+// errors name the build command to run.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn parent_dir(path: &str) -> str:
+    var i = path.len() - 1
+    while i > 0:
+        if path[i] == '/' or path[i] == '\\': return path.slice(0, i)
+        i -= 1
+    "."
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-k4-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let probe = base ++ "/bridge_probe.with"
+    let exe_suffix = if env("OS") == "Windows_NT": ".exe" else: ""
+    let bin = base ++ "/bridge_probe" ++ exe_suffix
+    assert(write_file(probe, "extern fn LLVMContextCreate() -> i64\nextern fn LLVMContextDispose(ctx: i64)\nfn main:\n    let ctx = unsafe { LLVMContextCreate() }\n    assert(ctx != 0)\n    unsafe { LLVMContextDispose(ctx) }\n    print(\"linked\")\n").is_ok())
+
+    let prev_embed = env("WITH_COMPILER_EMBEDDED_OBJECT")
+    let prev_root = env("WITH_RUNTIME_ROOT")
+    set_env("WITH_COMPILER_EMBEDDED_OBJECT", "")
+    set_env("WITH_RUNTIME_ROOT", "")
+
+    let built = run_to_files(&[compiler, "build", probe, "-O1", "-o", bin], base ++ "/b1.out", base ++ "/b1.err", 60000)
+    let b1_err = read_file(base ++ "/b1.err") ?? ""
+    assert(built.code == 0, f"default bridge link failed (rc={built.code}): {b1_err}")
+    let ran = run_to_files(&[bin], base ++ "/r1.out", base ++ "/r1.err", 20000)
+    let r1_out = read_file(base ++ "/r1.out") ?? ""
+    assert(ran.code == 0 and r1_out.trim() == "linked", f"probe run failed (rc={ran.code}): {r1_out}")
+
+    set_env("WITH_COMPILER_EMBEDDED_OBJECT", base ++ "/absent_embedded_objects.o")
+    let missing_embed = run_to_files(&[compiler, "build", probe, "-O1", "-o", base ++ "/b2"], base ++ "/b2.out", base ++ "/b2.err", 60000)
+    let b2_err = read_file(base ++ "/b2.err") ?? ""
+    set_env("WITH_COMPILER_EMBEDDED_OBJECT", prev_embed)
+    assert(missing_embed.code != 0, "expected missing embedded_objects.o to fail")
+    assert(b2_err.contains("missing or empty compiler embedding object") and b2_err.contains("with build :dev"),
+        "missing embedding object error should name `with build :dev`: " ++ b2_err)
+
+    let gen_run = run_to_files(&[compiler, "version", "--generation"], base ++ "/gen.out", base ++ "/gen.err", 20000)
+    let gen = (read_file(base ++ "/gen.out") ?? "").trim()
+    let lib_dir = parent_dir(parent_dir(compiler)) ++ "/lib"
+    let no_bridge = base ++ "/no-bridge-root"
+    assert(mkdir_p(no_bridge).is_ok())
+    assert(write_file(no_bridge ++ "/.producer", gen ++ "\n").is_ok())
+    for name in ["rt.o", "rt.wi", "rt.manifest", "cimport_stubs.o", "fiber_asm.o"]:
+        let src_path = lib_dir ++ "/" ++ name
+        let fallback_path = "out/lib/" ++ name
+        let from = if file_exists(src_path): src_path else if file_exists(fallback_path): fallback_path else: ""
+        if from.len() > 0:
+            let bytes = read_bytes(from).unwrap()
+            assert(write_bytes(no_bridge ++ "/" ++ name, &bytes).is_ok())
+    set_env("WITH_RUNTIME_ROOT", no_bridge)
+    let missing_bridge = run_to_files(&[compiler, "build", probe, "-O1", "-o", base ++ "/b3"], base ++ "/b3.out", base ++ "/b3.err", 60000)
+    let b3_err = read_file(base ++ "/b3.err") ?? ""
+    set_env("WITH_RUNTIME_ROOT", prev_root)
+    assert(missing_bridge.code != 0, "expected missing LLVM static bridge to fail")
+    assert(b3_err.contains("missing LLVM static bridge") and b3_err.contains("with build :dev"),
+        "missing LLVM static bridge error should name `with build :dev`: " ++ b3_err)
+
+    let _done = remove_tree(base)
+    print("ok")
