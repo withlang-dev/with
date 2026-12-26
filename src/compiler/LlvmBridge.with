@@ -1,6 +1,6 @@
 use rt.rt_core
 use rt.platform
-use compiler.Runtime.runtime_session_unwind_enabled
+use std.libc.abort
 use std.collections.{Order, Atomic}
 extern fn rt_sysinfo_os() -> str
 extern fn rt_sysinfo_arch() -> str
@@ -492,7 +492,7 @@ fn llvm_object_triple(default_triple: *mut u8) -> str:
     llvm_init_lock()
     let active = unsafe { with_str_clone_ref(wl_active_triple) }
     llvm_init_unlock()
-    if active.len() > 0: return active
+    if with_str_len(active) > 0: return active
     if rt_sysinfo_os() == "Macos" and (rt_sysinfo_arch() == "aarch64"):
         return "arm64-apple-macosx11.0.0"
     if rt_sysinfo_os() == "Windows":
@@ -532,8 +532,8 @@ fn wl_init_target_machine_mode(mod_ref: i64, level: i32, reloc_mode: i32) -> i64
         LLVMDisposeMessage(default_triple)
         tm as i64
 
-fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
-    let reloc = if runtime_session_unwind_enabled(): LLVM_RelocPIC else: LLVM_RelocDefault
+fn wl_init_target_machine(mod_ref: i64, level: i32, position_independent: bool) -> i64:
+    let reloc = if position_independent: LLVM_RelocPIC else: LLVM_RelocDefault
     wl_init_target_machine_mode(mod_ref, level, reloc)
 
 fn wl_init_jit_target_machine(mod_ref: i64, level: i32) -> i64:
@@ -1197,33 +1197,42 @@ fn wl_search_symbol(name: &str) -> u64:
     let p = unsafe { LLVMSearchForAddressOfSymbol(cs) }
     p as u64
 
-type WlCallScope { worker: i64, unwind: i64, funclet: i64 }
-var wl_call_scopes = List[WlCallScope].with_capacity(0)
+let WL_CALL_SCOPE_SLOTS: i32 = 64
+var wl_scope_workers: [64]i64 = [0 as i64; 64]
+var wl_scope_unwinds: [64]i64 = [0 as i64; 64]
+var wl_scope_funclets: [64]i64 = [0 as i64; 64]
 var wl_live_scopes: Atomic[i32]
 
 fn wl_call_scope(unwind: bool, install: bool, value: i64) -> (i64, i64):
     if value == 0 and wl_live_scopes.load(.Acquire) == 0: return (0, 0)
-    let worker = rt_thread_id()
+    let thread = rt_thread_id()
+    let worker = if thread != 0: thread else: 1
     llvm_init_lock()
     defer: llvm_init_unlock()
     unsafe:
-        var i: isize = 0
-        for scope in &wl_call_scopes:
-            if scope.worker == worker: break
-            i += 1
-        if i < wl_call_scopes.len():
-            let old_bb = wl_call_scopes[i].unwind
-            let old_pad = wl_call_scopes[i].funclet
+        var held = -1
+        var free = -1
+        for i in 0..WL_CALL_SCOPE_SLOTS:
+            if wl_scope_workers[i] == worker:
+                held = i
+                break
+            if free < 0 and wl_scope_workers[i] == 0: free = i
+        if held >= 0:
+            let old_bb = wl_scope_unwinds[held]
+            let old_pad = wl_scope_funclets[held]
             if install:
-                if unwind: wl_call_scopes[i].unwind = value
-                else: wl_call_scopes[i].funclet = value
-                if wl_call_scopes[i].unwind == 0 and wl_call_scopes[i].funclet == 0:
-                    wl_call_scopes.remove(i)
-                    wl_live_scopes.store(wl_call_scopes.len32(), .Release)
+                if unwind: wl_scope_unwinds[held] = value
+                else: wl_scope_funclets[held] = value
+                if wl_scope_unwinds[held] == 0 and wl_scope_funclets[held] == 0:
+                    wl_scope_workers[held] = 0
+                    wl_live_scopes.store(wl_live_scopes.load(.Acquire) - 1, .Release)
             return (old_bb, old_pad)
         if install and value != 0:
-            wl_call_scopes.push(WlCallScope { worker, unwind: if unwind: value else: 0, funclet: if unwind: 0 else: value })
-            wl_live_scopes.store(wl_call_scopes.len32(), .Release)
+            if free < 0: abort()
+            wl_scope_workers[free] = worker
+            wl_scope_unwinds[free] = if unwind: value else: 0
+            wl_scope_funclets[free] = if unwind: 0 else: value
+            wl_live_scopes.store(wl_live_scopes.load(.Acquire) + 1, .Release)
     (0, 0)
 
 fn wl_set_active_unwind_bb(bb: i64) -> i64:

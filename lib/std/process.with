@@ -166,3 +166,131 @@ impl Command:
 
     /// Run the command and return its exit status.
     pub fn status() -> i32: run(self.args)
+
+    /// Start the command with its standard input, output and error piped to
+    /// this program. `None` when the process could not be created.
+    pub fn spawn() -> Option[Child]: spawn(self.args)
+
+/// A child process whose standard input, output and error are pipes this
+/// program holds.
+///
+/// Dropping a `Child` that still runs kills it and everything it started,
+/// waits for it, and closes the pipes: a child is not left running, and no
+/// pipe is left open, by forgetting it.
+pub type Child {
+    child: i32,
+    input: i64,
+    output: i64,
+    errors: i64,
+    input_open: bool,
+    ended: Option[i32],
+    unread: List[u8],
+}
+
+/// Start an argument vector with its standard input, output and error piped
+/// to this program. The first item is the program name. `None` when the
+/// process could not be created; a program that could not be found exits
+/// with code 127, which `wait` reports.
+pub fn spawn(argv: &List[str]) -> Option[Child]:
+    var handles: [3]i64 = [0, 0, 0]
+    let child = with_exec_argv_piped(argv_blob(argv), &raw mut handles[0] as *mut i64)
+    if child <= 0: return None
+    Some(Child { child, input: handles[0], output: handles[1], errors: handles[2], input_open: true, ended: None, unread: [] })
+
+fn read_pipe(handle: i64, mut into: List[u8]) -> bool:
+    var chunk: [4096]u8 = [0; 4096]
+    let got = with_pipe_read(handle, &raw mut chunk[0] as *mut u8, 4096)
+    for at in 0..got: into.push(chunk[at])
+    got > 0
+
+impl Child:
+    /// Write bytes to the child's standard input. False when the child has
+    /// closed its end, or after `close_input`.
+    pub fn write_bytes(data: []u8) -> bool:
+        if not input_open: return false
+        let ptr: *const u8 = if data.len() > 0: data.as_ptr() else: null
+        with_pipe_write(input, ptr, data.len()) == data.len()
+
+    /// Write text to the child's standard input. False when the child has
+    /// closed its end, or after `close_input`.
+    pub fn write(text: &str) -> bool: write_bytes(text.as_bytes())
+
+    /// Close the child's standard input: the child reads end of file.
+    pub mut fn close_input():
+        if input_open: with_pipe_close(input)
+        input_open = false
+
+    /// Read what the child has written to its standard output, waiting until
+    /// there is something. Empty when the child has closed its output.
+    pub mut fn read() -> List[u8]:
+        if unread.len() == 0: read_pipe(output, unread)
+        let taken = unread
+        unread = []
+        taken
+
+    /// Read one line of the child's standard output, without its newline.
+    /// `None` when the output has ended and no text remains. Panics on text
+    /// that is not UTF-8; `read` returns raw bytes.
+    pub mut fn read_line() -> Option[str]:
+        var ended = false
+        while not ended:
+            for (at, byte) in unread.enumerate():
+                if byte != '\n': continue
+                var line = List[u8].new()
+                var rest = List[u8].new()
+                for (index, kept) in unread.enumerate():
+                    if index < at: line.push(kept) else if index > at: rest.push(kept)
+                unread = rest
+                if line.len() > 0 and line[line.len() - 1] == '\r': line.pop()
+                return Some(child_text(line))
+            ended = not read_pipe(output, unread)
+        if unread.len() == 0: return None
+        let last = unread
+        unread = []
+        Some(child_text(last))
+
+    /// Read the child's standard output until it closes it. Panics on text
+    /// that is not UTF-8.
+    pub mut fn read_to_end() -> str:
+        while read_pipe(output, unread): continue
+        let all = unread
+        unread = []
+        child_text(all)
+
+    /// Read the child's standard error until it closes it. Panics on text
+    /// that is not UTF-8.
+    pub mut fn read_error_to_end() -> str:
+        var all = List[u8].new()
+        while read_pipe(errors, all): continue
+        child_text(all)
+
+    /// The child's exit code if it has ended, without waiting. The code is
+    /// 128 + the signal number when a signal ended it.
+    pub mut fn try_wait() -> Option[i32]:
+        if ended.is_some(): return ended
+        let code = with_exec_try_wait(child)
+        if code != -2: ended = Some(code)
+        ended
+
+    /// Wait for the child to end and return its exit code.
+    pub mut fn wait() -> i32:
+        if ended.is_none(): ended = Some(with_exec_wait(child, 0))
+        ended ?? -1
+
+    /// End the child and everything it started. Does nothing once it has ended.
+    pub mut fn kill():
+        if ended.is_none(): with_exec_kill(child)
+
+fn child_text(bytes: List[u8]) -> str:
+    match str.from_utf8(bytes):
+        Ok(text) => text
+        Err(.InvalidAt(offset)) => panic(f"std.process: a child's output is not UTF-8 at byte {offset}; read() returns raw bytes")
+
+impl Drop for Child:
+    move fn drop():
+        if ended.is_none():
+            with_exec_kill(child)
+            with_exec_wait(child, 0)
+        if input_open: with_pipe_close(input)
+        with_pipe_close(output)
+        with_pipe_close(errors)

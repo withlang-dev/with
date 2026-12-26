@@ -1964,11 +1964,11 @@ fn ci_translate_function(session: i64, idx: i32, known_structs: &str, demoted_ty
     if name.len() == 0:
         return ""
 
-    if name[0] == 95:
+    if name[0] == 95 and not (ci_names_are_namespaced() and (name == "_exit" or name == "_Exit")):
         return ""
 
     if ci_is_system_prelude_collision_decl(session, idx, name):
-        ci_record_omitted_symbol(name, "system declaration collides with With prelude")
+        ci_record_omitted_symbol(name, "system declaration collides with With prelude; import the header under a namespace to reach it: `use c_import(...) as c`, then `c." ++ name ++ "`")
         return ""
 
     if with_cimport_is_name_emitted(name) != 0:
@@ -19463,7 +19463,7 @@ fn ci_is_prelude_surface_name(name: &str) -> bool:
     false
 
 fn ci_is_system_prelude_collision_decl(session: i64, idx: i32, name: &str) -> bool:
-    if not ci_is_prelude_surface_name(name):
+    if ci_names_are_namespaced() or not ci_is_prelude_surface_name(name):
         return false
     let cursor = with_cimport_decl_cursor(session, idx)
     let loc = with_ci_cursor_location(session, cursor)

@@ -26,6 +26,8 @@ extern fn Sleep(ms: u32) -> Unit
 extern fn GetCurrentProcessId() -> i32
 extern fn OpenProcess(access: u32, inherit: i32, pid: i32) -> i64
 extern fn TerminateProcess(handle: i64, code: u32) -> i32
+extern fn CreatePipe(read_end: *mut i64, write_end: *mut i64, attrs: *mut u8, size: u32) -> i32
+extern fn SetHandleInformation(handle: i64, mask: u32, flags: u32) -> i32
 extern fn CreateThread(attrs: *mut u8, stack_size: u64, start: *mut u8, arg: *mut u8, flags: u32, tid: *mut u32) -> i64
 extern fn WaitForSingleObject(handle: i64, ms: u32) -> u32
 extern fn GetExitCodeProcess(handle: i64, code: *mut u32) -> i32
@@ -2178,6 +2180,11 @@ fn win_spawn_argv(args: &str, stdout_path: &str, stderr_path: &str, stdin_path: 
         rc = win_open_redirect(stdout_path, true, &raw mut stdout_h)
         opened_out = rc == 0
         inherit = 1
+    if rc == 0 and win_piped_child[0] != 0:
+        stdin_h = win_piped_child[0]
+        stdout_h = win_piped_child[1]
+        stderr_h = win_piped_child[2]
+        inherit = 1
     if rc == 0 and has_stderr:
         rc = win_open_redirect(stderr_path, true, &raw mut stderr_h)
         opened_err = rc == 0
@@ -2311,6 +2318,80 @@ pub fn rt_compat_exec_argv_capture_cwd(args: &str, stdout_path: &str, stderr_pat
 
 pub fn rt_compat_exec_argv_capture_spawn(args: &str, stdout_path: &str, stderr_path: &str) -> i32:
     win_spawn_argv(args, stdout_path, stderr_path, "", "", false, 0)
+
+let HANDLE_FLAG_INHERIT: u32 = 1
+let ERROR_BROKEN_PIPE: i32 = 109
+var win_piped_child: [3]i64 = [0 as i64; 3]
+
+fn win_close_pipe_pair(read_end: i64, write_end: i64):
+    if read_end != 0:
+        let _close_read = CloseHandle(read_end)
+    if write_end != 0:
+        let _close_write = CloseHandle(write_end)
+
+pub fn rt_compat_exec_argv_piped(args: &str, handles: *mut i64) -> i32:
+    var attrs: [24]u8 = [0; 24]
+    let attrs_base = (&raw mut attrs) as *mut [24]u8 as i64
+    unsafe *(attrs_base as *mut u32) = 24
+    unsafe *((attrs_base + 16) as *mut i32) = 1
+    var in_read: i64 = 0
+    var in_write: i64 = 0
+    var out_read: i64 = 0
+    var out_write: i64 = 0
+    var err_read: i64 = 0
+    var err_write: i64 = 0
+    let piped = CreatePipe(&raw mut in_read, &raw mut in_write, attrs_base as *mut u8, 0 as u32) != 0 and CreatePipe(&raw mut out_read, &raw mut out_write, attrs_base as *mut u8, 0 as u32) != 0 and CreatePipe(&raw mut err_read, &raw mut err_write, attrs_base as *mut u8, 0 as u32) != 0
+    if not piped:
+        win_close_pipe_pair(in_read, in_write)
+        win_close_pipe_pair(out_read, out_write)
+        win_close_pipe_pair(err_read, err_write)
+        return -1
+    let _keep_in = SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0 as u32)
+    let _keep_out = SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0 as u32)
+    let _keep_err = SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0 as u32)
+    win_piped_child = [in_read, out_write, err_write]
+    let slot = win_spawn_argv(args, "", "", "", "", false, 0)
+    win_piped_child = [0 as i64; 3]
+    win_close_pipe_pair(in_read, out_write)
+    let _close_err = CloseHandle(err_write)
+    if slot <= 0:
+        win_close_pipe_pair(out_read, in_write)
+        let _close_err_read = CloseHandle(err_read)
+        return -1
+    unsafe *handles = in_write
+    unsafe *((handles as i64 + 8) as *mut i64) = out_read
+    unsafe *((handles as i64 + 16) as *mut i64) = err_read
+    slot
+
+pub fn rt_compat_pipe_read(handle: i64, buf: *mut u8, cap: i64) -> i64:
+    var got: u32 = 0 as u32
+    let want = if cap > 1073741824: 1073741824 else: cap
+    if ReadFile(handle, buf, want as u32, &raw mut got, 0 as *mut u8) == 0:
+        return if win_error() == ERROR_BROKEN_PIPE: 0 else: -1
+    got as i64
+
+pub fn rt_compat_pipe_write(handle: i64, buf: *const u8, len: i64) -> i64:
+    var done: i64 = 0
+    while done < len:
+        var put: u32 = 0 as u32
+        let want = if len - done > 1073741824: 1073741824 else: len - done
+        if WriteFile(handle, (buf as i64 + done) as *const u8, want as u32, &raw mut put, 0 as *mut u8) == 0:
+            return -1
+        done += put as i64
+    done
+
+pub fn rt_compat_pipe_close(handle: i64) -> i32:
+    if CloseHandle(handle) != 0: 0 else: -1
+
+pub fn rt_compat_exec_kill(pid: i32) -> i32:
+    if pid <= 0 or pid >= 256:
+        return -1
+    let process = process_handles[pid]
+    if process == 0:
+        return -1
+    let job = process_jobs[pid]
+    let ended = if job != 0: TerminateJobObject(job, 137 as u32) else: TerminateProcess(process, 137 as u32)
+    if ended != 0: 0 else: -1
 
 pub fn rt_compat_exec_wait(pid: i32, timeout_ms: i32) -> i32:
     win_wait_process_slot(pid, timeout_ms, true)
@@ -2805,6 +2886,8 @@ contract win32:
     fn GetCurrentProcessId
     fn OpenProcess
     fn TerminateProcess
+    fn CreatePipe
+    fn SetHandleInformation
     fn CreateThread
     fn WaitForSingleObject
     fn GetExitCodeProcess

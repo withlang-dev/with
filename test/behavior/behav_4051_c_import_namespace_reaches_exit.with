@@ -1,0 +1,10 @@
+//! skip-on: windows unistd.h is the POSIX header; the Windows C runtime spells these calls with other names
+//! check-only
+
+use c_import("unistd.h") as posix
+
+fn leave(code: i32) -> Never:
+    posix._exit(code)
+
+fn main:
+    leave(0)

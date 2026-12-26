@@ -18,6 +18,7 @@ use rt.rt_core
 use Diagnostic
 use DiagnosticRender
 use CImport
+use compiler.CNameEscape
 use std.string.StringBuilder
 use render
 use compiler.EmbeddedStdlib
@@ -232,8 +233,10 @@ impl Zcu:
                         nm_types.push(frontend_owned_text(view_type))
                     ci_set_no_methods(c_import_no_methods_all(nm_packed), nm_types)
                     ci_set_migrating(false)
+                    ci_set_namespaced(c_import_is_namespaced_frontend(out, decl))
                     let libclang_result = process_c_import_with_defines(libclang_header_spec, project_config.c_import_defines, c_import_is_cxx_frontend(out, decl))
                     ci_clear_no_methods()
+                    ci_set_namespaced(false)
                     if trace_c_import_cache != 0 and libclang_result.len() > 0:
                         runtime_eprint("c_import generated:")
                         runtime_eprint(libclang_result)
@@ -715,8 +718,15 @@ impl Zcu:
             out = splice_facade_text_frontend(out, text, "<facade " ++ facade_name ++ ">", i)
         out
 
+    fn c_import_is_namespaced_frontend(pool: &AstPool, decl: i32) -> bool:
+        let start = pool.get_start(decl as NodeId)
+        for imp in &last_resolved.imports:
+            if imp.namespace.len() > 0 and imp.module_text.len() == 0 and imp.span_end > imp.span_start and imp.span_start <= start and start <= imp.span_end: return true
+        false
+
     fn c_import_cache_key_frontend(pool: &AstPool, decl: i32, header_spec: &str) -> str:
-        var key = header_spec ++ "\n#format:cimport-v21\n#links:"
+        var key = header_spec ++ "\n#format:cimport-v22\n#links:"
+        if c_import_is_namespaced_frontend(pool, decl): key = key ++ "\n#namespaced\n"
         if c_import_is_cxx_frontend(pool, decl): key = key ++ "\n#lang:c++\n"
         let link_start = pool.get_data1(decl as NodeId)
         let packed_counts = pool.get_data2(decl as NodeId)

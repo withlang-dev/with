@@ -1,4 +1,5 @@
 use compiler.foundation.Ids.NodeId
+use compiler.Runtime.runtime_session_unwind_enabled
 use compiler.foundation.Ids.Symbol
 use Ast
 use InternPool
@@ -863,7 +864,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
     let ctx = wl_context_create()
     let mod = wl_module_create(module_name, ctx)
     let bld = wl_builder_create(ctx)
-    let tm = wl_init_target_machine(mod, opt_level)
+    let tm = wl_init_target_machine(mod, opt_level, runtime_session_unwind_enabled())
     let overflow_mode = sema.overflow_mode
     Codegen {
         context: ctx,
