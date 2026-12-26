@@ -1368,6 +1368,292 @@ fn session_compile_materialize_and_run_keep_with_dispatch(mut session: OrcSessio
     SessionMatResult { session, native_may_escape, ok: true, caught, cell_unit_id: uid1, export_addrs: resolved_addrs, compile_error: false, err: "" }
 
 fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str, work_dir: &str, live_stdio: bool) -> (bool, i32, str, str, str, bool):
+    session_engine_run_program_with_cache(comp, src_path, synthetic_source, opt_level, include_paths, defines, link_libs, argv0, work_dir, live_stdio, "")
+
+fn session_atomic_write_text(path: &str, text: &str) -> bool:
+    let tmp = path ++ f".tmp.{with_getpid()}.{with_clock_nanos()}"
+    if runtime_write_file(tmp, text) != 0:
+        let _rm = runtime_remove_file(tmp)
+        return false
+    if runtime_rename(tmp, path) != 0:
+        let _rm = runtime_remove_file(tmp)
+        return false
+    true
+
+fn session_one_liner_cache_meta_encode(obj_sha: &str, mf_sha: &str, guarded: &List[str], imported_data: &List[str]) -> str:
+    var out = "v1\nobj=" ++ obj_sha ++ "\nmf=" ++ mf_sha ++ "\n"
+    for sym in guarded:
+        if sym.len() > 0: out = out ++ "g=" ++ sym ++ "\n"
+    for sym in imported_data:
+        if sym.len() > 0: out = out ++ "d=" ++ sym ++ "\n"
+    out
+
+fn session_one_liner_cache_meta_decode(meta: &str) -> (bool, str, str, List[str], List[str]):
+    let lines = meta.split("\n")
+    if lines.len() < 3 or lines[0] != "v1":
+        return (false, "", "", [], [])
+    var obj_sha = ""
+    var mf_sha = ""
+    let guarded = List[str].new()
+    let imported_data = List[str].new()
+    for line in lines:
+        if line.starts_with("obj="): obj_sha = line.slice(4, line.len())
+        else if line.starts_with("mf="): mf_sha = line.slice(3, line.len())
+        else if line.starts_with("g="): guarded.push(line.slice(2, line.len()))
+        else if line.starts_with("d="): imported_data.push(line.slice(2, line.len()))
+    if obj_sha.len() == 0 or mf_sha.len() == 0:
+        return (false, "", "", [], [])
+    (true, obj_sha, mf_sha, guarded, imported_data)
+
+fn session_one_liner_save_cache(comp: &Compilation, work_dir: &str, entry: &str, cache_prefix: &str):
+    if cache_prefix.len() == 0: return
+    if comp.zcu.tracked_input_paths.len() > 0: return
+    if comp.zcu.session_header.origins.len() > 0: return
+    if comp.zcu.last_link_lib_names.len() > 0: return
+    if comp.zcu.project_config.link_libs.len() > 0: return
+    if comp.zcu.project_config.dep_link_libs.len() > 0: return
+    if comp.zcu.project_config.dep_link_args.len() > 0: return
+    if comp.zcu.pending_warnings.len() > 0: return
+    if comp.session_object_digest.len() == 0 or comp.session_manifest_digest.len() == 0: return
+    let obj_str = runtime_read_file(work_dir ++ "/" ++ entry ++ ".o")
+    let mf_text = runtime_read_file(work_dir ++ "/" ++ entry ++ ".manifest")
+    if obj_str.len() == 0 or mf_text.len() == 0: return
+    if not session_atomic_write_text(cache_prefix ++ ".o", obj_str): return
+    if not session_atomic_write_text(cache_prefix ++ ".manifest", mf_text): return
+    let meta = session_one_liner_cache_meta_encode(comp.session_object_digest, comp.session_manifest_digest, comp.zcu.session_guarded_functions, comp.zcu.session_imported_data)
+    let _ok = session_atomic_write_text(cache_prefix ++ ".meta", meta)
+
+fn session_engine_run_cached_program(cache_prefix: &str, opt_level: i32, argv0: &str, work_dir: &str) -> (bool, bool, i32, str):
+    let meta_text = runtime_read_file(cache_prefix ++ ".meta")
+    if meta_text.len() == 0: return (false, false, -1, "")
+    let (meta_ok, obj_sha, mf_sha, guarded, imported_data) = session_one_liner_cache_meta_decode(meta_text)
+    if not meta_ok: return (false, false, -1, "")
+    let obj_path = cache_prefix ++ ".o"
+    let obj_str = runtime_read_file(obj_path)
+    let mf_text = runtime_read_file(cache_prefix ++ ".manifest")
+    if obj_str.len() == 0 or mf_text.len() == 0: return (false, false, -1, "")
+    if bundle_text_sha256(obj_str) != obj_sha or bundle_text_sha256(mf_text) != mf_sha:
+        return (false, false, -1, "")
+    let target = target_spec_resolved_name()
+    let proof = session_parse_proof_manifest(mf_text)
+    let root_symbol = "__with_orc_guest"
+    if session_check_fresh_cell(proof, target, compiler_abi_sha(), "cli.o", [], root_symbol, mf_text, obj_sha).len() > 0:
+        return (false, false, -1, "")
+    let (providers, dep_err) = session_check_object_imports(mf_text, root_symbol, target, guarded, imported_data)
+    if dep_err.len() > 0: return (false, false, -1, "")
+
+    let issue = session_unwind_capability()
+    if issue.len() > 0: return (true, false, -1, issue)
+    let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
+    var session = created.0
+    if created.1.len() > 0:
+        return (true, false, -1, created.1)
+    session = session_register_approved_rt_symbols(session)
+    if wl_search_symbol("with_session_set_fault_fd") == 0:
+        let _d = orc_session_dispose(session)
+        return (true, false, -1, "missing runtime guest termination channel")
+    let marker = with_str_to_cstr_ref(work_dir ++ "/terminal")
+    let fd = with_libc_open(marker as *const c_char, 1 | 0x200 | 0x400, 0o600)
+    with_free(marker as *mut c_void)
+    if fd < 0:
+        let _d = orc_session_dispose(session)
+        return (true, false, -1, "could not open guest termination channel")
+
+    var exec_ctx = session_exec_context_new(99, 1, 1)
+    exec_ctx.guest_argv0 = with_str_clone_ref(argv0)
+    let arg = with_str_to_cstr_ref(argv0)
+    var args: [2]i64 = [arg as i64, 0]
+    let argv_addr = (&raw mut args) as i64
+    var status: i32 = 0
+    g_guest_fault_fd = fd
+
+    let members = List[LinkArchiveMember].new()
+    var members_err = ""
+    for owner in &providers:
+        let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(owner) as *const u8, embedded_bundle_object_end(owner) as *const u8)
+        let source_name = embedded_bundle_name(owner) ++ ".wo"
+        if data.starts_with("!<arch>\n"):
+            let (st, contents) = link_stage_scan_archive(data, true)
+            if st.starts_with("<") or contents.len() == 0:
+                members_err = "malformed archive " ++ source_name
+                break
+            for unit in contents:
+                members.push(LinkArchiveMember { name: source_name ++ "(" ++ unit.name ++ ")", data: unit.data, definitions: [], imports: "" })
+        else:
+            members.push(LinkArchiveMember { name: source_name, data, definitions: [], imports: "" })
+    if members_err.len() > 0:
+        g_guest_fault_fd = -1
+        let _c = with_libc_close(fd)
+        with_free(arg as *mut c_void)
+        let _d = orc_session_dispose(session)
+        return (false, false, -1, "")
+
+    var run_ok = true
+    var run_err = ""
+    var caught: i32 = 0
+    if session.provider == "win-pe":
+        let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, root_symbol, argv_addr, (&raw mut status) as i64)
+        if wroot_em.1.len() > 0 or wroot_em.0 == 0:
+            run_ok = false
+            run_err = "win root emit: " ++ wroot_em.1
+        else:
+            let root_obj_path = work_dir ++ "/cli_root.o"
+            let rsz = wl_mem_buf_size(wroot_em.0)
+            let rptr = wl_mem_buf_start(wroot_em.0)
+            let wrc = runtime_write_file(root_obj_path, with_str_from_bytes(rptr as *const u8, rsz))
+            wl_mem_buf_dispose(wroot_em.0)
+            if wrc != 0:
+                run_ok = false
+                run_err = "win write root obj failed"
+            else:
+                let win_objs = List[str].new()
+                win_objs.push(with_str_clone_ref(obj_path))
+                for (index, member) in members.enumerate():
+                    let mp = work_dir ++ f"/cli_member_{index}.obj"
+                    if runtime_write_file(mp, member.data) != 0:
+                        run_ok = false
+                        run_err = "cannot stage " ++ member.name
+                        break
+                    win_objs.push(mp)
+                if run_ok:
+                    win_objs.push(with_str_clone_ref(root_obj_path))
+                    let beg = orc_candidate_begin(session, obj_str.len() + rsz)
+                    session = beg.0
+                    var cand0 = beg.1
+                    if beg.2.len() > 0:
+                        run_ok = false
+                        run_err = "win begin: " ++ beg.2
+                    else:
+                        let mat = orc_win_pe_materialize_objects(session, cand0, win_objs, ["__with_orc_cell_root", "__with_orc_set_import"], "__with_orc_cell_root")
+                        session = mat.0
+                        var cand1 = mat.1
+                        let wuid = mat.2
+                        if mat.3.len() > 0:
+                            let ab = orc_candidate_abort(session, cand1)
+                            session = ab.0
+                            run_ok = false
+                            run_err = "win pe cli: " ++ mat.3
+                        else:
+                            let pub_r = orc_candidate_publish(session, cand1)
+                            session = pub_r.0
+                            if pub_r.2.len() > 0:
+                                run_ok = false
+                                run_err = "win publish: " ++ pub_r.2
+                            else:
+                                let set_addr = orc_unit_lookup_export(session, wuid, "__with_orc_set_import")
+                                let root_addr = orc_unit_lookup_export(session, wuid, "__with_orc_cell_root")
+                                session_win_populate_imports(set_addr)
+                                let prev_ctx = g_active_session_ctx
+                                let prev_cookie = g_session_root_cookie
+                                g_active_session_ctx = (&raw mut exec_ctx) as i64
+                                g_session_root_cookie = exec_ctx.root_cookie
+                                g_sess_stale_triggered = 0
+                                g_sess_current_unit_id = wuid
+                                caught = session_invoke_root(root_addr)
+                                if caught != 0:
+                                    exec_ctx.unwind_active = 0
+                                    exec_ctx.native_eh_depth = 0
+                                g_active_session_ctx = prev_ctx
+                                g_session_root_cookie = prev_cookie
+    else:
+        var obj_buf: i64 = 0
+        unsafe:
+            let raw_bytes = str_copy_bytes(obj_str)
+            obj_buf = wl_mem_buf_copy_from_bytes(raw_bytes as i64, obj_str.len(), "cli")
+            str_free_bytes(raw_bytes)
+        let root_em = session_build_cell_root_obj(opt_level, root_symbol, argv_addr, (&raw mut status) as i64)
+        if root_em.1.len() > 0 or root_em.0 == 0:
+            wl_mem_buf_dispose(obj_buf)
+            run_ok = false
+            run_err = "root emit: " ++ root_em.1
+        else:
+            var total_bytes = wl_mem_buf_size(obj_buf) + wl_mem_buf_size(root_em.0)
+            for member in &members: total_bytes += member.data.len()
+            let beg = orc_candidate_begin_with_imports(session, total_bytes, [])
+            session = beg.0
+            var cand = beg.1
+            if beg.2.len() > 0:
+                wl_mem_buf_dispose(obj_buf)
+                wl_mem_buf_dispose(root_em.0)
+                run_ok = false
+                run_err = "begin: " ++ beg.2
+            else:
+                let extra_bufs = List[i64].new()
+                for member in &members:
+                    var eb: i64 = 0
+                    unsafe:
+                        let rb = str_copy_bytes(member.data)
+                        eb = wl_mem_buf_copy_from_bytes(rb as i64, member.data.len(), member.name)
+                        str_free_bytes(rb)
+                    extra_bufs.push(eb)
+                var eng_err = ""
+                if providers.len() > 0:
+                    eng_err = session_install_engine_imports(session, cand, providers)
+                if eng_err.len() > 0:
+                    wl_mem_buf_dispose(obj_buf)
+                    wl_mem_buf_dispose(root_em.0)
+                    for eb in &extra_bufs: wl_mem_buf_dispose(eb)
+                    let ab = orc_candidate_abort(session, cand)
+                    session = ab.0
+                    run_ok = false
+                    run_err = eng_err
+                else:
+                    let a1 = orc_candidate_add_object_group(session, cand, obj_buf, [root_symbol], extra_bufs)
+                    session = a1.0
+                    cand = a1.1
+                    let uid1 = a1.2
+                    if a1.3.len() > 0:
+                        wl_mem_buf_dispose(root_em.0)
+                        let ab = orc_candidate_abort(session, cand)
+                        session = ab.0
+                        run_ok = false
+                        run_err = "add cli: " ++ a1.3
+                    else:
+                        let a2 = orc_candidate_add_object_buf(session, cand, root_em.0, ["__with_orc_cell_root"])
+                        session = a2.0
+                        cand = a2.1
+                        let uid2 = a2.2
+                        if a2.3.len() > 0:
+                            let ab = orc_candidate_abort(session, cand)
+                            session = ab.0
+                            run_ok = false
+                            run_err = "add root cli: " ++ a2.3
+                        else:
+                            let pub_r = orc_candidate_publish(session, cand)
+                            session = pub_r.0
+                            if pub_r.2.len() > 0:
+                                run_ok = false
+                                run_err = "publish: " ++ pub_r.2
+                            else:
+                                let root_addr = orc_unit_lookup_export(session, uid2, "__with_orc_cell_root")
+                                let prev_ctx = g_active_session_ctx
+                                let prev_cookie = g_session_root_cookie
+                                g_active_session_ctx = (&raw mut exec_ctx) as i64
+                                g_session_root_cookie = exec_ctx.root_cookie
+                                g_sess_stale_triggered = 0
+                                g_sess_current_unit_id = uid1
+                                caught = session_invoke_root(root_addr)
+                                g_active_session_ctx = prev_ctx
+                                g_session_root_cookie = prev_cookie
+                                session = orc_unit_retire(session, uid2)
+                                let rec = orc_reclaim_quiescent(session)
+                                session = rec.0
+                                if rec.2.len() > 0:
+                                    run_ok = false
+                                    run_err = "retire root: " ++ rec.2
+
+    g_guest_fault_fd = -1
+    let closed = with_libc_close(fd)
+    with_free(arg as *mut c_void)
+    let dispose_error = orc_session_dispose(session)
+    if closed != 0: return (true, false, -1, "guest termination channel close failed")
+    if not run_ok: return (true, false, -1, run_err ++ dispose_error)
+    if dispose_error.len() > 0: return (true, false, -1, dispose_error)
+    if caught != 0 and exec_ctx.failure_kind == SESSION_FAIL_MAIN_ERROR:
+        return (true, true, 1, "")
+    (true, true, if caught != 0: 134 else: status, "")
+
+fn session_engine_run_program_with_cache(mut comp: Compilation, src_path: &str, synthetic_source: &str, opt_level: i32, include_paths: &List[str], defines: &List[str], link_libs: &List[str], argv0: &str, work_dir: &str, live_stdio: bool, cache_prefix: &str) -> (bool, i32, str, str, str, bool):
     let issue = session_unwind_capability()
     if issue.len() > 0: return (false, -1, "", "", issue, false)
     let created = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
@@ -1398,6 +1684,8 @@ fn session_engine_run_program(mut comp: Compilation, src_path: &str, synthetic_s
         (&raw mut exec_ctx) as i64, exec_ctx.root_cookie,
         comp, src_path, include_paths, defines, link_libs, argv_addr, (&raw mut status) as i64, live_stdio
     )
+    if mat.ok and cache_prefix.len() > 0:
+        session_one_liner_save_cache(comp, work_dir, entry, cache_prefix)
     g_guest_fault_fd = -1
     let closed = with_libc_close(fd)
     with_free(arg as *mut c_void)

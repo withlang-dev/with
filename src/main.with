@@ -53,6 +53,7 @@ use compiler.EmbeddedSysroot
 use std.process.exit_code
 use compiler.DsymutilDriver
 use compiler.GreenEvidence
+use compiler.PreludeSnapshot
 use compiler.DriverOptions
 use compiler.AbiStamp
 use Overflow
@@ -820,15 +821,30 @@ fn cli_one_liner_source_name(mode: i32, count: isize) -> str:
         return "<cli " ++ name ++ " #1>"
     "<cli " ++ name ++ ">"
 
-fn cli_build_args_binding(args: &List[str]):
+fn cli_pack_list(items: &List[str]) -> str:
     let out = StringBuilder.new()
-    out.push_str("let args: List[str] = List.new()\n")
-    for arg in args:
-        let escaped = cli_escape_with_string(arg)
-        out.push_str("args.push(\"")
-        out.push_str(escaped)
-        out.push_str("\")\n")
+    for item in items:
+        out.push_str(f"{item.len()}:")
+        out.push_str(item)
     out.to_str()
+
+fn cli_emit_unpack_helper(mut source: StringBuilder):
+    source.push_str("fn __cli_unpack(raw: &str) -> List[str] {\n")
+    source.push_str("let out: List[str] = List.new()\n")
+    source.push_str("var pos: isize = 0\n")
+    source.push_str("while pos < raw.len() {\n")
+    source.push_str("var n: isize = 0\n")
+    source.push_str("while pos < raw.len() and raw[pos] != 58 {\n")
+    source.push_str("n = n * 10 + (raw[pos] as isize - 48)\n")
+    source.push_str("pos = pos + 1\n")
+    source.push_str("}\n")
+    source.push_str("if pos >= raw.len() { break }\n")
+    source.push_str("pos = pos + 1\n")
+    source.push_str("out.push(raw.slice(pos, pos + n))\n")
+    source.push_str("pos = pos + n\n")
+    source.push_str("}\n")
+    source.push_str("out\n")
+    source.push_str("}\n")
 
 fn cli_synthetic_source_new -> CliSyntheticSource:
     CliSyntheticSource {
@@ -868,11 +884,16 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     source.push_str("use std.task\n")
     source.push_str("use std.thread\n")
     source.push_str("use std.builtins\n")
-    if one.files.len() > 0: source.push_str("use std.fs\n")
-    if one.files.len() > 0 or one.mode == CliOneLinerMode.Lines or one.mode == CliOneLinerMode.Print:
+    let wants_args = cli_parts_name(one.code_parts, "args") or cli_parts_name(one.pre_parts, "args") or cli_parts_name(one.post_parts, "args")
+    let from_files = one.files.len() > 0
+    if from_files: source.push_str("use std.fs\n")
+    if wants_args or from_files or one.mode == CliOneLinerMode.Lines or one.mode == CliOneLinerMode.Print:
         source.push_str("use std.process\n")
     source.push_str("\n")
-    source.push_str(cli_build_args_binding(one.args))
+    if wants_args or from_files:
+        cli_emit_unpack_helper(source)
+    if wants_args:
+        source.push_str("let args: List[str] = __cli_unpack(env(\"WITH_ONE_LINER_ARGS\"))\n")
     if one.mode == CliOneLinerMode.Eval:
         for i in 0..one.code_parts.len(): syn = cli_append_mapped(syn, source, cli_rewrite_semicolons(one.code_parts[i]), f"<cli -e #{i + 1}>")
         syn.source = source.to_str()
@@ -899,12 +920,9 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     let wants_last = cli_parts_name(rewritten_parts, "last")
     let wants_fnr = cli_parts_name(rewritten_parts, "fnr")
     let wants_filename = cli_parts_name(rewritten_parts, "filename")
-    let from_files = one.files.len() > 0
     source.push_str("var nr: i64 = 0\n")
     if from_files:
-        let quoted = []
-        for file in one.files: quoted.push("\"" ++ cli_escape_with_string(file) ++ "\"")
-        source.push_str("let __files = [" ++ quoted.join(", ") ++ "]\n")
+        source.push_str("let __files = __cli_unpack(env(\"WITH_ONE_LINER_FILES\"))\n")
         source.push_str("var __file_index = 0\n")
         source.push_str("for __file in __files {\n")
         source.push_str("__file_index = __file_index + 1\n")
@@ -978,6 +996,20 @@ fn cli_one_liner_bin_path:
 fn cli_one_liner_out_dir:
     with_user_cache_dir() ++ "/with/one-liners"
 
+fn cli_one_liner_cache_prefix(source: &str, opt_level: i32, release: bool, prelude_mode: i32, alloc_mode: bool) -> str:
+    if with_getenv_str("WITH_NO_ONE_LINER_CACHE").len() > 0 or with_getenv_str("WITH_NO_BUILD_CACHE").len() > 0:
+        return ""
+    let compiler_id = prelude_snapshot_compiler_identity()
+    if compiler_id.len() == 0:
+        return ""
+    let cache_dir = cli_one_liner_out_dir() ++ "/cache"
+    if runtime_mkdir_p(cache_dir) != 0:
+        return ""
+    let rel_i = release as i32
+    let alloc_i = alloc_mode as i32
+    let material = f"one-liner-v1\ncompiler={compiler_id}\nabi={compiler_abi_sha()}\ntarget={target_spec_resolved_name()}\nopt={opt_level}\nrel={rel_i}\nprelude={prelude_mode}\nalloc={alloc_i}\nsrc={source}"
+    cache_dir ++ "/" ++ prelude_snapshot_sha256_text(material)
+
 fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
     if not one.ok:
         with_eprint(one.error_msg)
@@ -998,13 +1030,34 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
         return 1
     defer: runtime_remove_tree(work)
     let saved_out_dir = build_graph_rt_getenv("WITH_OUT_DIR") ++ ""
+    let saved_snap_dir = build_graph_rt_getenv("WITH_PRELUDE_SNAPSHOT_DIR") ++ ""
+    let saved_cli_args = build_graph_rt_getenv("WITH_ONE_LINER_ARGS") ++ ""
+    let saved_cli_files = build_graph_rt_getenv("WITH_ONE_LINER_FILES") ++ ""
+    defer:
+        let _r1 = build_graph_rt_setenv("WITH_OUT_DIR", saved_out_dir)
+        let _r2 = build_graph_rt_setenv("WITH_PRELUDE_SNAPSHOT_DIR", saved_snap_dir)
+        let _r3 = build_graph_rt_setenv("WITH_ONE_LINER_ARGS", saved_cli_args)
+        let _r4 = build_graph_rt_setenv("WITH_ONE_LINER_FILES", saved_cli_files)
     if saved_out_dir.len() == 0:
         let _set_out_dir = build_graph_rt_setenv("WITH_OUT_DIR", cli_one_liner_out_dir())
+    if saved_snap_dir.len() == 0 and runtime_own_tree_root().len() == 0:
+        let _set_snap_dir = build_graph_rt_setenv("WITH_PRELUDE_SNAPSHOT_DIR", cli_one_liner_out_dir() ++ "/prelude-snapshots")
+    let _set_args = build_graph_rt_setenv("WITH_ONE_LINER_ARGS", cli_pack_list(one.args))
+    let _set_files = build_graph_rt_setenv("WITH_ONE_LINER_FILES", cli_pack_list(one.files))
+    let release = cli_release_flag()
+    let cache_prefix = cli_one_liner_cache_prefix(source, one.opt_level, release, prelude_mode, alloc_mode)
+    if cache_prefix.len() > 0:
+        let (hit, ok, rc, err) = session_engine_run_cached_program(cache_prefix, one.opt_level, bin_path, work)
+        if hit:
+            if not ok:
+                with_ewrite(err)
+                return 1
+            return rc
     var comp = Compilation.init()
     comp.configure(one.opt_level, no_std, alloc_mode, runtime_available)
     comp.set_prelude_mode(prelude_mode)
     comp.set_debug_info(false)
-    comp.set_release(cli_release_flag())
+    comp.set_release(release)
     comp.set_statements_entry(true)
     for mi in 0..synthetic.gen_starts.len():
         comp.add_cli_diag_mapping(
@@ -1013,8 +1066,7 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
             synthetic.source_names[mi],
             synthetic.source_texts[mi],
         )
-    let result = session_engine_run_program(comp, source_name, source, one.opt_level, [], [], [], bin_path, work, true)
-    let _restore_out_dir = build_graph_rt_setenv("WITH_OUT_DIR", saved_out_dir)
+    let result = session_engine_run_program_with_cache(comp, source_name, source, one.opt_level, [], [], [], bin_path, work, true, cache_prefix)
     if not result.0:
         with_ewrite(result.4)
         return 1
