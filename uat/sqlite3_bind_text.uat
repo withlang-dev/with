@@ -1,0 +1,34 @@
+scenario: sqlite3 binds text and blobs through the facade, with no unsafe
+requires: network
+
+new directory
+run: with init .
+run: with get c.sqlite3
+expect stderr contains: facade sqlite3:
+write src/main.with:
+    use contracts.sqlite3
+    use c_import("sqlite3.h")
+    
+    fn stored(db: &Database) -> Result[i32, SqliteError]:
+        db.exec("create table t(name text, body blob)")?
+        let insert = db.prepare("insert into t values (?, ?)")?
+        insert.bind_text(1, "it is \"quoted\"; drop table t")?
+        insert.bind_blob(2, "abc".as_bytes())?
+        insert.step()?
+        let read = db.prepare("select name, length(body) from t")?
+        read.step()?
+        match read.column_text(0):
+            Some(text) => print(text.to_str() ?? "not utf8")
+            None => print("none")
+        read.column_int(1)
+    
+    fn main:
+        let Ok(db) = Database.open(":memory:") else:
+            print("open failed")
+            return
+        match stored(&db):
+            Ok(n) => print(n)
+            Err(e) => print("failed")
+run: with run
+expect stdout contains: it is "quoted"; drop table t
+expect stdout contains: 3

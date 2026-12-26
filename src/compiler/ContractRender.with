@@ -2442,7 +2442,9 @@ fn facade_render_literal(pool: &AstPool, node: i32) -> str:
 
 fn facade_render_fixed_value(pool: &AstPool, intern: &InternPool, node: i32, ptype: &str) -> str:
     let kind = pool.kind(node as NodeId)
-    if kind == NodeKind.NK_IDENT: return intern.resolve((pool.get_data0(node as NodeId)) as Symbol)
+    if kind == NodeKind.NK_IDENT:
+        let named = intern.resolve((pool.get_data0(node as NodeId)) as Symbol)
+        return if ptype.contains("fn(") and not ptype.starts_with("Option["): "transmute[" ++ ptype ++ "](" ++ named ++ ")" else: named ++ ""
     if kind == NodeKind.NK_GROUPED: return "sizeof[" ++ intern.resolve((pool.get_data0(pool.get_data0(node as NodeId) as NodeId)) as Symbol) ++ "]() as " ++ ptype
     facade_render_literal(pool, node)
 

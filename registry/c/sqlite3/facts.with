@@ -13,8 +13,10 @@
 //   callback/vtable hooks with retained raw pointers or custom allocators.
 // - sqlite3_malloc*, sqlite3_realloc*, sqlite3_free, sqlite3_msize:
 //   raw memory allocator functions.
-// - sqlite3_bind_text/blob/pointer (destructor function-pointer convention
-//   SQLITE_STATIC/SQLITE_TRANSIENT) and sqlite3_column_blob (interior raw ptr).
+// - sqlite3_bind_pointer, and the 16 and 64 forms of bind_text/blob (destructor
+//   function-pointer convention), and sqlite3_column_blob (interior raw ptr).
+//   sqlite3_bind_text and sqlite3_bind_blob are presented with the destructor
+//   fixed to SQLITE_TRANSIENT, under which SQLite copies the data.
 // - sqlite3_get_table / sqlite3_free_table: legacy double-pointer result table.
 facts sqlite3 error SqliteError:
     resource Database wraps *mut sqlite3
@@ -120,6 +122,16 @@ facts sqlite3 error SqliteError:
         ok SQLITE_OK    // sqlite3.h 3.51.0: returns SQLITE_OK on success
     fn sqlite3_bind_null
         lend    // sqlite3.h 3.51.0: binds NULL parameter
+        ok SQLITE_OK    // sqlite3.h 3.51.0: returns SQLITE_OK on success
+    fn sqlite3_bind_text
+        lend    // sqlite3.h 3.51.0: binds a text value to a host parameter of the statement
+        buffer param 2 len param 3    // sqlite3.h 3.51.0: the third argument is the text and the fourth its length in bytes
+        param 4 fixed SQLITE_TRANSIENT    // sqlite3.h 3.51.0: SQLITE_TRANSIENT makes SQLite take its own private copy of the data before the call returns
+        ok SQLITE_OK    // sqlite3.h 3.51.0: returns SQLITE_OK on success
+    fn sqlite3_bind_blob
+        lend    // sqlite3.h 3.51.0: binds a blob value to a host parameter of the statement
+        buffer param 2 len param 3    // sqlite3.h 3.51.0: the third argument is the blob and the fourth its length in bytes
+        param 4 fixed SQLITE_TRANSIENT    // sqlite3.h 3.51.0: SQLITE_TRANSIENT makes SQLite take its own private copy of the data before the call returns
         ok SQLITE_OK    // sqlite3.h 3.51.0: returns SQLITE_OK on success
     fn sqlite3_bind_parameter_count
         lend    // sqlite3.h 3.51.0: returns index of largest SQL parameter
