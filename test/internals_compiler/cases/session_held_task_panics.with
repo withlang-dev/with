@@ -1,0 +1,56 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use compiler.SessionUnwind.session_tasks_pending
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn reported(mut eng: SessionEngine, go: &str) -> List[str]:
+    assert(runtime_write_file(go, "go") == 0)
+    let said = []
+    for _ in 0..4000:
+        let (driven, slice) = session_engine_drive(eng, 2000000)
+        if driven and not slice.ok:
+            assert(slice.error_kind == SESS_ERR_PANIC, slice.error_kind)
+            said.push(slice.error_message ++ "")
+        if not driven and not session_tasks_pending(): break
+    assert(runtime_remove_file(go) == 0)
+    said
+
+fn exercise(exe: &str, opt: i32, go: &str):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    let started = ran(eng, "use std.fs\nasync fn nap() -> i32: 1\nasync fn fine() -> i64: 7\nasync fn boom(go: str) -> i64:\n    while not fs.file_exists(go): nap().await\n    let xs = [1]\n    xs[5]\nvar held = boom(\"" ++ go ++ "\")")
+    assert(started.ok, started.error_message)
+    let first = reported(eng, go)
+    assert(first.len() == 1 and first[0].contains("a task started in cell [1]") and first[0].contains("index out of bounds"), f"a held task's panic was reported {first.len()} times: {first.join(\" | \")}")
+    print(f"-O{opt} a held task that panicked between cells was reported once, on the cell that started it")
+
+    let replaced = ran(eng, "held = fine()")
+    assert(replaced.ok, f"replacing the panicked task: {replaced.error_kind} {replaced.error_message}")
+    let settled = ran(eng, "held.await")
+    assert(settled.ok and settled.exec_result == "7", settled.error_message)
+    print(f"-O{opt} dropping the panicked task did not stop the cell that replaced it")
+
+    let again = ran(eng, "let later = boom(\"" ++ go ++ "\")")
+    assert(again.ok, again.error_message)
+    let second = reported(eng, go)
+    assert(second.len() == 1 and second[0].contains("a task started in cell [4]"), second.join(" | "))
+    let awaited = ran(eng, "later.await")
+    assert(not awaited.ok and awaited.error_kind == SESS_ERR_PANIC and awaited.error_message.contains("index out of bounds"), f"{awaited.error_kind} {awaited.error_message}")
+    print(f"-O{opt} awaiting a task that had panicked stopped the awaiting cell on that panic")
+
+    let last = ran(eng, "let unheard = boom(\"" ++ go ++ "\")")
+    assert(last.ok, last.error_message)
+    assert(reported(eng, go).len() == 1)
+    assert(session_engine_dispose(eng).len() == 0)
+
+pub fn run_session_held_task_panics():
+    comptime_workspace_native_register()
+    let go = runtime_temp_dir() ++ f"/with-session-held-task-{runtime_getpid()}"
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt, go)
+    print("the process holds no unhandled task panic at its end")

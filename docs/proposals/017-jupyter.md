@@ -288,8 +288,8 @@ each run under the debug allocator with no leak and no double free):*
   outcomes as a rebinding across cells (same storage, new storage, a view).
   The last one is what later cells see. The language's own rule still
   holds inside a cell: a second binding must consume the first, or it is
-  refused as shadowing (`session_frame_twice_test.with`).*
-- *A cell that stops partway (`session_cell_panic_test.with`): a cell runs
+  refused as shadowing (`cases/session_frame_twice` in `session_suite_c_test`).*
+- *A cell that stops partway (`cases/session_cell_panic` in `session_suite_a_test`): a cell runs
   under the session's unwind root, so a panic is caught and the session goes
   on. Each binding's storage has a one-byte record that the cell's code sets
   when the binding gets a value and clears when the value is given away.
@@ -316,7 +316,7 @@ until reset; a replaced function's code is not released, so a session's
 code grows with the cells it has run (a 20-round check in
 `jupyter_gate_f_test` bounds the growth per round and the JIT byte limit
 stops it). Per-cell trackers are not built. The
-cell's object is produced in memory and handed to ORC as a buffer; `session_no_files_test` runs nine cells and finds the session
+cell's object is produced in memory and handed to ORC as a buffer; `cases/session_no_files` (in `session_suite_e_test`) runs nine cells and finds the session
 directory unchanged after each. Two things touch disk and are not code
 materialization. Output of a cell run outside the kernel (the engine API
 used by `with notebook`, the REPL and tests) is captured through a file
@@ -356,7 +356,7 @@ the version it entered. That states behaviour, not mechanism.
   written since the first version with its ABI, in any cell, because each
   same-ABI redefinition repointed their stubs to it. While one of those is
   live, a binding that body uses cannot be moved or change type
-  (`session_capture_holes_test`). The rule over-blocks in one case: a
+  (`cases/session_capture_holes` in `session_suite_a_test`). The rule over-blocks in one case: a
   mutable variable of a function type always counts, whatever it holds. A
   task that had not started when its function was redefined runs the new
   body; one already inside the old body finishes it, so which of the two a
@@ -399,12 +399,12 @@ kernel drives the scheduler in slices of 20 ms between requests and
 publishes what a slice printed under that cell's header; a detached task's
 panic is reported as an error on that cell; `Session.close` cancels every
 live task and drives until none is left, and only then releases the frame
-(`session_gate_native_test`). While a slice runs, the kernel answers
+(`cases/session_gate_native` in `session_suite_d_test`). While a slice runs, the kernel answers
 heartbeat and control requests from the slice's checkpoints, so an
 interrupt reaches a task that does not suspend
 (`jupyter_task_interrupt_test`). A task suspended inside a function blocks
 a rebinding that function's old body reads, until it finishes
-(`session_task_blocks_rebind_test`). A task waiting on something that
+(`cases/session_task_blocks_rebind` in `session_suite_e_test`). A task waiting on something that
 never arrives keeps the kernel's thread busy, as it would keep a compiled
 program's. The scheduler runs the newest task first, so a loop that keeps
 spawning can starve an older task.*
@@ -433,6 +433,7 @@ committed state and never run user code.
 | `UninterruptibleNativeCall` | A native call outlasted the interrupt grace period |
 | `UnsupportedFeature`, `ResourceLimit` | An unavailable operation; a resource bound |
 | `DisplayError` | A value that cannot be presented |
+| `NoProjectError`, `PackageError` | A package command with no project; a manifest or package operation that failed |
 | `ProtocolError`, `SecurityError` | Malformed input; failed authentication (no reply is sent to a failed signature or an unreadable envelope) |
 | `PoisonedSession` | The process must be replaced |
 
@@ -452,7 +453,7 @@ the message text:
 When a changed signature leaves earlier callers on the old version, the
 Shell reply lists them in `with_stale_callers`.
 
-*As built (`session_error_contract_test`, `session_catalog_test`):* a
+*As built (`cases/session_error_contract` in `session_suite_b_test`, `cases/session_catalog` in `session_suite_a_test`):* a
 syntax error reports phase `parse`; a blocked move or rebinding, a use of a
 binding an earlier cell moved or left unset, and a use of an ended view
 report `OwnershipError` in phase `ownership`, with the attempted change as
@@ -545,8 +546,8 @@ lane; the gate programs are no longer compiled into the compiler.
 | `jupyter_gate_f_test` | Two kernels and a 20-round growth check |
 | `jupyter_stop_on_error_test` | Three cells queued behind a failing one are aborted; `kernel_info`, `inspect` and `complete` in the same queue are answered |
 | `jupyter_task_interrupt_test` | An interrupt with no cell running cancels the task running then; its cleanup prints under the cell that started it |
-| `session_gate_*_test` (twelve files) | The old session gate, each check restated as cells a notebook would send |
-| `session_cell_*_test`, `session_frame_*_test`, `session_fn_replace_test`, `session_tasks_between_cells_test`, `session_task_blocks_rebind_test`, `session_no_files_test`, `session_bundle_admission_test` | The session compiler piece by piece: imports, C imports, native libraries, standard engines in bundles, panics, results, async, replacement, the frame, tasks between cells |
+| `session_gate_allocations_test`, `session_suite_c_test`, `session_suite_d_test` (`cases/session_gate_*`) | The old session gate, each check restated as cells a notebook would send |
+| `session_suite_{a..h}_test` (`cases/session_cell_*`, `cases/session_frame_*`, `cases/session_fn_replace`, `cases/session_tasks_between_cells`, `cases/session_task_blocks_rebind`, `cases/session_no_files`, `cases/session_bundle_admission`, and the matrices and defect regressions) | The session compiler piece by piece: imports, C imports, native libraries, standard engines in bundles, panics, results, async, replacement, the frame, tasks between cells |
 | `with test --orc-agreement test/behavior` (lane `orc-agreement-full`) | Native and ORC agreement over the behavior suite |
 
 Linux and Windows have not been run.
@@ -568,7 +569,7 @@ few fixed generic helpers in the session's opening source. A cell is
 checked once, with one exception: the first table or `Present` result in a
 session checks its cell a second time beside a fixed `use std.notebook`
 line, because that module is loaded on first need
-(`session_rich_result_checks_test`).
+(`cases/session_rich_result_checks` in `session_suite_e_test`).
 
 `Backend.with` lowers and generates the cell as one unit with every earlier
 body external, produces the object in memory, and gives each function the
@@ -603,25 +604,28 @@ runner is not the cell path and was not rebuilt here.
 Each step names what proves it.
 
 1. **Carry one cell end to end on the session compiler. Done.**
-   `session_compiler_test`, `session_cell_run_test`,
-   `session_cell_imports_test`.
+   `cases/session_compiler` and `cases/session_cell_run` in
+   `session_suite_b_test`, `cases/session_cell_imports` in
+   `session_suite_a_test`.
 2. **Narrow the documents. Done.** The topics of §1 live in
    `017-time-travel.md`, `017-debugger.md`, `017-repl.md`,
    `017-notebook.md` and `017-kernel-operations.md`; the conformance audit
    that parsed this file is removed (#4033, D290).
 3. **Session frame as a storage class** (§3.2). **Done.**
-   `session_frame_*_test`, `session_gate_frame_test`,
-   `session_gate_ownership_test`.
+   `cases/session_frame_*` in `session_suite_c_test`,
+   `cases/session_gate_frame` and `cases/session_gate_ownership` in
+   `session_suite_d_test`.
 4. **One compilation per cell on the session compiler** (§3.1). **Done.**
    One check per cell, including a shown value; the engine API, the catalog,
    limits, positions, capture, interrupts and tasks sit on it; the old
    engine is deleted. *Proof: the tests of §5.1 and the table of §2.*
 5. **In-memory materialization** (§3.3). **Done** for the cell path.
-   *Proof: `session_no_files_test`.*
+   *Proof: `cases/session_no_files` in `session_suite_e_test`.*
 6. **Stubs for replacement** (§3.4). **Done**, for plain functions, generic
-   functions, methods and trait impls. *Proof: `session_fn_replace_test`,
-   `session_gate_stored_functions_test`, `session_gate_generics_test`,
-   `session_gate_closures_test`.*
+   functions, methods and trait impls. *Proof: `cases/session_fn_replace`
+   and `cases/session_gate_closures` in `session_suite_c_test`,
+   `cases/session_gate_stored_functions` and `cases/session_gate_generics`
+   in `session_suite_d_test`.*
 7. **Lower every library body only when a cell first reaches it, and make
    the whole-session passes incremental. Partly built.** Plain functions
    are lowered on first use; instances of generic functions and methods of
@@ -774,20 +778,9 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 
-**Command line and example**
-- `with notebook <path>` resolves the project from the launch directory.
-- `with repl` has its own completeness check; the no-argument message,
-  the usage text and the REPL help are stale.
-
 **Tests and documents**
 - Linux-only scenarios still expect the old engine's messages or the
   removed debugger (#4037).
-- One gate check is skipped on macOS; stored method values have no test;
-  a task spawned before a redefinition is never awaited in its test; two
-  contracted engines are missing from the admission test.
-- This document and D287 cite test files by names that changed when the
-  session tests became suites; two specification status notes still say
-  session unwinding is unimplemented.
 - Dead code from the old engine and old REPL remains in four places.
 
 ### 6A.6 Work items
@@ -814,11 +807,14 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 21 fixed on the branch `session/group-g`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 39 open (A3, G4, G5, H1 to H4, I1 to I3,
-J1 to J4, J6, K1 to K6, L1 to L18).
+**Counts.** 96 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+J5); 62 fixed on the branch `session/all`, under one battery
+(D to L, all but A3), of which D2, E3 and E4 each have a part
+reopened as an item of L; 2 open: A3, which waits for a seed, and M13;
+M1
+to M12 were found by a third review after the boxes were ticked. G4, G5,
+I, J and K1 to K5 were done by a second agent on the branch
+`session/group-ijk`, whose commits are on `session/all`.
 
 **A. Written, not merged**
 
@@ -1004,7 +1000,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 **D. Tasks (§6A.5)**
 
 - [x] D1. A task asleep or blocked on a channel does not wake on an
-  interrupt. Fixed in `43c9fd81c`; test
+  interrupt. Fixed in `4be45bbdb`; test
   `cases/session_interrupt_wakes_waiting` in `session_suite_g_test`
   ("still waiting 4 s after the interrupt" before). The runtime's sleep
   and channel waits (`with_fiber_sleep_until`, `with_channel_recv`,
@@ -1014,7 +1010,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 - [x] D2. Attribution: a task asleep when the driver was entered
   publishes with no parent cell; a finished detached task is reported
   under another cell; the parent table forgets cells past 256. The
-  third is fixed in `40e6e24e4`; test `jupyter_task_parent_test`, on a
+  third is fixed in `55c508b12`; test `jupyter_task_parent_test`, on a
   kernel started as a process ("published under [], not under its
   cell" after 300 later cells before). `jup_note_task_parent`
   (`JupyterKernel.with`) dropped the oldest of 256 entries; `lldb` on
@@ -1031,7 +1027,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   cell that replaced it"). What was wrong instead is D6.
 - [x] D4. No watcher runs during a task slice or a long command; the
   slice decoder splits multi-byte characters. The decoder is fixed in
-  `10a71d1e4`; test `jupyter_task_slices_test`, on a kernel started as a
+  `62742bc16`; test `jupyter_task_slices_test`, on a kernel started as a
   process (the character came out as three decode notices before).
   `JupOutputBatch.capture` (`JupyterKernel.with`) declared the end of
   input at the end of every slice. A task slice did not reproduce: the
@@ -1041,7 +1037,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   caller's cleanup: `defer: print("left")` before `rx.recv()` prints
   nothing when the receive panics with a deadlock. Found while fixing
   D1, whose interrupt is raised inside the same waits. Fixed in
-  `6ce7a8d1f`; test `cases/session_cleanup_past_suspending_call` in
+  `4fb7a4269`; test `cases/session_cleanup_past_suspending_call` in
   `session_suite_g_test` (the defer printed nothing before).
   `MirLower.terminate_with_span`: the branch for a call that may return
   cancelled did not attach the session's unwind edge (the cleanup dump
@@ -1050,20 +1046,20 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   reported on no cell (D291 rule 5), and the process later ends with
   "unhandled panic in fiber #1024:" followed by the session's raw
   failure header, exit status 1. Found while reproducing D3. Fixed in
-  `74b7ef06d`; test `cases/session_held_task_panics` in
+  `4b2048a30`; test `cases/session_held_task_panics` in
   `session_suite_g_test` ("reported 0 times" before). Nothing joins a
   task the program only holds, so nothing took its failure. Not
   covered: a task detached at a statement that panics while another
   cell runs can be reported twice.
 - [x] D7. A cell that awaits a task which panicked in an earlier slice
   stops with "runtime panic unwound cleanly; session ready" instead of
-  the panic's text. Found by D6's test. Fixed in `6a8220d69`; same
+  the panic's text. Found by D6's test. Fixed in `19d3ac5fc`; same
   test ("awaiting a task that had panicked stopped the awaiting cell on
   that panic"). `session_runtime_panic_cb` (`SessionUnwind.with`) gave
   a joined failure's text to the unwind payload only.
 - [x] D8. Control gets no answer while a command waits: `%reset` with a
   task whose `defer` runs four seconds answers `kernel_info_request`
-  only after 3.1 s. Found while testing D4. Fixed in `3c324ff7b`; test
+  only after 3.1 s. Found while testing D4. Fixed in `e15e0e91c`; test
   `jupyter_task_slices_test`, third step (no answer within 1.5 s
   before). A command ran with no watcher. With the task-slice watch
   installed, the request was still refused: the watch runs on the stack
@@ -1075,7 +1071,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 **E. Language features in cells (§6A.5)**
 
 - [x] E1. The transforms that run before checking do not run for a cell.
-  Fixed in `ccae3324f`; test `cases/session_transforms_in_cells` in
+  Fixed in `0c42f5778`; test `cases/session_transforms_in_cells` in
   `session_suite_h_test`, ten steps (in a cell, `@[derive(Clone)]` gave
   "unknown method 'clone'", a comptime function over an enum gave "BUG:
   no `values()` call was prepared", and a record could not be read
@@ -1084,7 +1080,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   methods first used in a later cell were also never compiled
   (`check_automatic_json_methods`, `session_skips_body`).
 - [x] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
-  array and variant patterns binding session names. Fixed in `64097ff8a`;
+  array and variant patterns binding session names. Fixed in `93be131c4`;
   test `cases/session_top_level_patterns` in `session_suite_h_test`,
   nineteen steps (`let (c, d) = (1, 2, 3)` was accepted, and an array
   pattern's or a `let`-`else`'s name was "undefined variable" in the
@@ -1094,7 +1090,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   refused. A name beginning with a capital stays local to its cell.
 - [x] E3. Redefining between sync and async, a generator, or a function
   of several clauses; a redefined generic keeps its bounds. Fixed in
-  `d7207ff44`; test `cases/session_redefined_kinds` in
+  `c97029fb5`; test `cases/session_redefined_kinds` in
   `session_suite_h_test` (before: `sums()` answered 3 after its
   generator yielded 10, 20, 30; redefined clauses still answered
   "zeromany"; clauses to one function was "invalid MIR before
@@ -1107,7 +1103,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   wrongly: the test kept the bound unchanged, and a tightened bound is
   not checked for earlier callers (L5).
 - [x] E4. A cell's imports update package visibility; unread interface
-  sections. Fixed in `64a5ae3f4`; test `cases/session_package_visibility`
+  sections. Fixed in `7fec63a48`; test `cases/session_package_visibility`
   in `session_suite_h_test` (in a project, a cell's `use helper` then
   `hidden()` gave "symbol 'hidden' is private to its package"
   before). `Zcu.session_load_imports` gave the files it loaded no
@@ -1118,12 +1114,12 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 **F. Kernel, protocol and error contract (§6A.5)**
 
 - [x] F1. Replies and `input_request` echo the request's identities. Fixed
-  in `a59b5d0f8`; test `jupyter_identities_test`, on a kernel started as a
+  in `726ab8bba`; test `jupyter_identities_test`, on a kernel started as a
   process ("the Shell reply carried 0 identities" before). Every reply
   was encoded with an empty identity list (`jup_send_router_reply`,
   `jup_live_reply`).
 - [x] F2. A reply for a signed message with a protocol error and for an
-  unhandled message type. Fixed in `2f77751ec`; test
+  unhandled message type. Fixed in `6a0687a4f`; test
   `jupyter_refusals_test`, on a kernel started as a process ("a signed
   execute_request whose code is a number got no answer" before). The
   kernel closed the connection on any message `jupyter_decode_wire`
@@ -1131,7 +1127,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   now answered with `ProtocolError` or `UnsupportedFeature`; a failed
   signature or an unreadable envelope still gets no reply (§3.6).
 - [x] F3. A slow subscriber is not dropped on a transient full buffer.
-  Fixed in `b10793ea9`; test `jupyter_slow_subscriber_test`, on a kernel
+  Fixed in `0f3588479`; test `jupyter_slow_subscriber_test`, on a kernel
   started as a process ("after 0 bytes, the subscription ended: eof"
   before). `jzmtp_send_all` (`JupyterZmtp.with`) took a send that would
   block for a failure, so a burst larger than the socket buffer dropped
@@ -1139,12 +1135,12 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   taking bytes.
   A subscriber that takes nothing for 200 ms is still closed, as
   `jupyter_protocol_gate_test` (DSP-006) requires.
-- [x] F4. The counter written from two threads. Fixed in `af9a22a60`; test
+- [x] F4. The counter written from two threads. Fixed in `f211011d2`; test
   `jupyter_kernel_counters_test` (the kernel counted 4259843 of 4259864
   refusals before). `jup_exec_io_watcher` incremented the kernel's
   `rejected_invalid_count` on the watcher thread while the main thread
   incremented it for Stdin.
-- [x] F5. Output is streamed while a cell runs. Fixed in `f950bd329`; test
+- [x] F5. Output is streamed while a cell runs. Fixed in `ecfe80190`; test
   `jupyter_stream_live_test`, on a kernel started as a process ("`first`
   was published 3189 ms after the cell was sent" before). The kernel
   published a cell's output only after the engine's submit returned
@@ -1154,7 +1150,7 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 - [x] F6. The error contract of §3.6: the line of a blocked move, panic
   columns in characters, the phase and error names, `with_diagnostic` on
   every reply, the related submission after a silent cell. Fixed in
-  `79502b29c`; tests `cases/session_error_positions` in
+  `bb2480d51`; tests `cases/session_error_positions` in
   `session_suite_h_test` ("a blocked move: OwnershipError in ownership at
   1:1" before; a panic after two wide characters was at column 18, not
   16) and `jupyter_refusals_test` (the record on every reply).
@@ -1169,74 +1165,223 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 **G. Queries, display and command line (§6A.5)**
 
 - [x] G1. `%who`, inspection and `%type` report the right line; a `char`
-  can be shown. Fixed in `9416f0dcf`; test
+  can be shown. Fixed in `f19545734`; test
   `cases/session_queries_and_display` in `session_suite_h_test`
   ("moved (submission #2, line 0)" before). The catalog never filled
   the line of a move, and the type query returned no position. A `char`
   did not reproduce: it is shown as its number, as `print` shows it.
 - [x] G2. The presentation choice is made from the type, not its
-  spelling, and sees through `&T`. Fixed in `9416f0dcf`, same test: a
+  spelling, and sees through `&T`. Fixed in `f19545734`, same test: a
   reference to a record is shown as the record, and a reference to a
   list is refused in the words the list is.
 - [x] G3. Three display failures report `DisplayError`. Fixed in
-  `9416f0dcf`, same test: the engine reported the three panics of
+  `f19545734`, same test: the engine reported the three panics of
   `std.notebook` as `RuntimePanic`.
-- [ ] G4. `with notebook <path>` resolves the project from the path.
-- [ ] G5. `with repl`: one completeness check; current messages and help.
+- [x] G4. `with notebook <path>` resolves the project from the path.
+  Fixed in `3b6635d69`; test `test/behavior/behav_notebook_project_root.with`
+  (failed before with "no with.toml found in project hierarchy").
+  Observed in `lldb` at `jupyter_notebook_cli_main`
+  (`src/compiler/JupyterCli.with:497`), which passed `runtime_getcwd()`
+  instead of `resolve_dirname(project_config_absolutize_path(arg))`.
+- [x] G5. `with repl`: one completeness check; current messages and help.
+  Fixed in `1838540cf`; test `test/behavior/behav_repl_completeness_and_help.with`
+  (failed before with "stale no-arg error still printed: error: REPL not
+  yet available"). Observed in `lldb` at `run_repl_command`
+  (`src/main.with:6578`) calling `repl_unclosed_delims` instead of
+  `jupyter_is_complete`. Now uses `jupyter_is_complete` for multiline
+  completeness, drops the stale no-argument error line, and renders
+  session `%` commands from `jup_command_catalog()` in `:help` and
+  `with repl --help`.
 
 **H. Design changes (§6A.2, D292)**
 
-- [ ] H1. The binding record also owns type, mutability and the set and
-  earlier flags.
-- [ ] H2. One transaction for each cell.
-- [ ] H3. Dependencies come from resolved calls, not spelling.
-- [ ] H4. The cache is keyed by declaration.
+- [x] H1. The binding record also owns type, mutability and the set and
+  earlier flags. Done in `e496977d6`: `script_slot_types`,
+  `script_slot_muts`, `session_frame_flags`, `session_retired` and
+  `session_rebound` are deleted, and `SessionBinding` holds their facts.
+  The eight session suites pass and the matrices report the counts
+  they had (80, 30, 21; none wrong); seven script tests pass on a dev
+  compiler built from it.
+- [x] H2. One transaction for each cell. Done in `65855cb04`:
+  `SessionCellCode` holds what a cell has added and
+  `SessionCode.abandon` removes it; the five hand-written undo sequences
+  of `Session.run_cell` are deleted. The eight suites pass and the
+  matrices report 80, 36 and 21, none wrong.
+- [x] H3. Dependencies come from resolved calls, not spelling. Done in
+  `99e7d6c79`: each committed cell records, from its lowered code, which
+  function version calls or takes the value of which
+  (`SessionEdge`); `session_called_past` and `session_stale_callers`
+  read those, and `session_decl_mentions` is deleted. The eight suites
+  pass on a release compiler built from it. The function matrix gained
+  six scenarios and reports 36, none wrong; this is the one count that
+  changed, and it changed because H3 fixes L2.
+- [x] H4. The cache is keyed by declaration. Nothing was re-keyed: the
+  memoized facts a fork copies are keyed by type id, which a redeclared
+  type does not share, or by a key that holds the function's
+  declaration node. Test `cases/session_facts_follow_declarations` in
+  `session_suite_h_test` shows a method and a trait impl given to a type
+  in a later cell are seen. It found the one fact that did not follow
+  its declaration, L19.
 
 **I. Documents (§3.9)**
 
-- [ ] I1. The engine executes a `.with` document.
-- [ ] I2. The engine executes an `.ipynb` document.
-- [ ] I3. The engine executes a `.wnb` document; until then nothing opens
-  `examples/jupyter/spiral-notebook.wnb`.
+- [x] I1. The engine executes a `.with` document. Fixed in `99e1267ab`;
+  tests `test/internals_compiler/session_document_test.with` (failed
+  before with missing `compiler.SessionDocument`; covers markdown
+  skipping, command cells, stop/continue-on-error, immutability of
+  `.with`, and unmodified `examples/jupyter/spiral-notebook.with`
+  producing `c7=600` with no UI) and
+  `test/behavior/behav_notebook_project_root.with`. Observed in `lldb`
+  at `jupyter_notebook_split_cells` (`src/compiler/JupyterCli.with:449`).
+  Added `src/compiler/SessionDocument.with` in the `driver` layer and
+  wired `with notebook` to call it.
+- [x] I2. The engine executes an `.ipynb` document. Fixed in `1403a2ea5`;
+  test `test/internals_compiler/session_document_test.with` (failed
+  before with unsupported notebook format on `sample.ipynb`; verifies
+  nbformat 4 round-trip with preserved metadata/raw/markdown/error
+  outputs, foreign-kernel and malformed-JSON refusals, and unmodified
+  `examples/jupyter/spiral-notebook.ipynb` writing `c7=600` back).
+  Observed in `lldb` at `session_document_open`
+  (`src/compiler/SessionDocument.with:90`). Added
+  `session_document_open_ipynb` and `session_document_write_ipynb` in
+  `src/compiler/SessionDocument.with`.
+- [x] I3. The engine executes a `.wnb` document. Fixed in `f153c3953`;
+  test `test/internals_compiler/session_document_test.with` (failed before
+  with unsupported notebook format on `examples/jupyter/spiral-notebook.wnb`;
+  verifies `.wnb` extraction into an isolated private directory, attachment
+  access, `outputs/<id>/index.toml` + numbered payload files including
+  binary PNG and SHA-256 `source`/`inputs`/`clean_run` digests, malformed
+  archive refusals, and unmodified `examples/jupyter/spiral-notebook.wnb`
+  writing `outputs/c7/0.txt = 600` back). Observed in `lldb` at
+  `session_document_open` (`src/compiler/SessionDocument.with:323`). Added
+  `session_document_open_wnb`, `session_document_write_wnb`, and
+  `session_document_close` in `src/compiler/SessionDocument.with`.
 
 **J. Tests and housekeeping (§6A.5)**
 
-- [ ] J1. The gate check skipped on macOS; a test for stored method
+- [x] J1. The gate check skipped on macOS; a test for stored method
   values; the task spawned before a redefinition is awaited; the two
-  contracted engines in the admission test.
-- [ ] J2. This document and D287 cite the suites by their current names;
-  the two specification status notes on session unwinding.
-- [ ] J3. Dead code from the old engine and old REPL in four places.
-- [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
-  the released-address path.
+  contracted engines in the admission test. Fixed in `ea9d64b1b`;
+  tests `test/internals_compiler/jupyter_gate_d1_test.with`
+  (`jup_d1_project_boundary` now runs on macOS),
+  `test/internals_compiler/session_suite_d_test.with`
+  (`cases/session_gate_stored_functions` adds `Type.method` capture and
+  replacement checks at `-O1`/`-O2`; `cases/session_gate_tasks` awaits
+  `already_started` — returning `43` as an unscheduled spawn per §3.4/D291 —
+  and adds an in-flight channel-synchronized task finishing its entered
+  version `42`), and `test/internals_compiler/session_suite_a_test.with`
+  (`cases/session_bundle_admission` now exercises `c_algorithms` and
+  `compiler_rt_complex`, covering all eleven contracted engines).
+- [x] J2. This document and D287 cite the suites by their current names;
+  the two specification status notes on session unwinding. Fixed in
+  `1857ae920`: updated every renamed `session_*_test` citation in
+  `docs/proposals/017-jupyter.md` and
+  `docs/meetings/2026-12-22-D287-a-frame-binding-moves-on-one-whole-cell-check.md`
+  to its current `cases/session_*` and `session_suite_{a..h}_test`
+  location, and updated the non-normative `*Implementation status (D285).*`
+  notes in `docs/spec/010_errors.md` and
+  `docs/toolchain/bundles-and-interfaces.md`.
+- [x] J3. Dead code from the old engine and old REPL in four places.
+  Three of four removed in `bfd741c63` (`src/main.with`:
+  `REPL_TURN_SENTINEL`, `repl_default_imports`, `repl_line_is_import`,
+  `repl_line_is_decl`, `repl_line_is_transient_print`,
+  `repl_unclosed_delims`, `repl_strip_line_comment`, `repl_build_unit`,
+  `repl_bin_path`, `check_repl_unit`, `run_repl_unit`;
+  `src/compiler/SessionEngine.with`: `sess_find_active_fn`,
+  `session_product_dir`; `src/compiler/OrcSession.with`:
+  `orc_live_tracker_count`, `orc_live_mapping_bytes`). Remaining fourth
+  place is in off-limits `src/compiler/SessionUnwind.with` (owned by the
+  parallel session): delete `g_sess_dbg_poll_fn` (`:1337`),
+  `g_sess_dbg_poll_ctx` (`:1338`), the poll hook call (`:1470-1472`),
+  `session_rt_frame_active` (`:3707`), `session_rt_unit_pin_enter_cb`
+  (`:3715`), and `session_rt_unit_pin_exit_cb` (`:3739`). Those are
+  deleted in `f09cad0ce`, with `session_rt_frame_count` and the four pin
+  tables, which then had no reader.
+- [x] J4. `da_released_slab_str_double_free_reported` is shown to reach
+  the released-address path. Verified in `lldb` (`dbg_retire_releasing_slabs`
+  at `rt/rt_core.with:2020:17` from `rt_release_empty_slabs` `:1105:9`, then
+  `rt_address_is_mapped` at `rt/darwin_aarch64.with:359:16` from
+  `dbg_str_names_freed_block` at `rt/rt_core.with:2172:37`, reachable only
+  when `state == DBG_RELEASED`). Strengthened in `79cc43754` so
+  `test/debug_alloc/da_released_slab_str_double_free_reported.with` asserts
+  `rt_address_is_mapped(middle - 16)` before freeing and
+  `not rt_address_is_mapped(middle - 16)` after freeing (under
+  `rt_unmap_returns_pages()`); passes `tools/debug_drop.with check` and
+  `with-stage1 check --validate-all`.
 - [x] J5. `test/internals_compiler/session_probe_test.with` on
   `session/group-b` is temporary: its two cases move into a suite and
   the file is deleted before group B lands. Done with B1 and B2
   (`65c3cbace`, `686d4ca13`): the file became
   `session_suite_g_test.with`, which runs both cases with stated
   output.
-- [ ] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
+- [x] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
   and does not know the branches `rt/debug-alloc-fix` and
-  `session/group-b`. This list is the current record.
+  `session/group-b`. This list is the current record. Verified already
+  superseded: `handoff.md` is untracked in git (not present in this
+  worktree; archived `docs/completed/handoff.md` is from 2026-09-25), and
+  the local `/Users/eric/with/handoff.md` (dated `2026-12-25 (evening)`)
+  already designates `docs/proposals/017-jupyter.md §6A.6` as the status
+  record and documents `rt/debug-alloc-fix` (PR #4042, with the exit 134
+  cause) and `session/group-b`.
 
 **K. Found on the way, outside the engine**
 
-- [ ] K1. #4036: a one-liner takes about 0.4 s to start.
-- [ ] K2. #4043: a build lock whose owner cannot be read is held forever.
-- [ ] K3. #4044: a dependency contract cached in the `c contract` syntax
-  stops the build.
-- [ ] K4. `out/bootstrap/bin/with-stage1 test` on a file of
+- [x] K1. #4036: a one-liner takes about 0.4 s to start. Fixed in `594f3d455`;
+  tests `test/behavior/behav_4036_one_liner_cache.with` (failed before
+  with 0 cached objects and ~453 ms warm runs),
+  `behav_2354_one_liner_leaves_no_out_dir.with`,
+  `behav_2268_one_liner_checks_bounds.with`,
+  `behav_960_str_reverse_and_one_liner_sort.with` and
+  `behav_673_html_oneliner_tier5.with`. Observed in `lldb` at
+  `run_one_liner_command` (`src/main.with:991`) and
+  `session_engine_run_program` (`src/compiler/SessionEngine.with:1352`):
+  every invocation recompiled from scratch and deleted `work` on exit,
+  and baked file operands and `--` args into the synthetic source.
+  File operands and `--` args now pass via runtime env packing and
+  pure-With one-liner objects + manifests are cached under
+  `<user-cache>/with/one-liners/cache` keyed by D50 inputs, with the
+  same SHA-256, proof and import checks on hit; warm `with -e 'print(1)'`
+  drops from ~453 ms to 23-24 ms on macOS arm64.
+- [x] K2. #4043: a build lock whose owner cannot be read is held forever.
+  Fixed in `a91e59d16`; test `test/behavior/behav_4043_repo_lock_stale_owner.with`
+  (failed before with "blank owner lock was not reclaimed").
+  `repo_lock_acquire` (`src/main.with:3340-3351`, observed in `lldb`) saw
+  `repo_lock_parse_pid` return `-1` on a blank `owner` file and refused
+  indefinitely. `owner` is now written atomically with process start time
+  (catching PID reuse), and missing, blank, corrupt, dead-PID or
+  start-mismatched locks are moved aside and reclaimed.
+- [x] K3. #4044: a dependency contract cached in the `c contract` syntax
+  stops the build. Fixed in `445522d9a`; test
+  `test/behavior/behav_4044_legacy_cached_contract.with` (failed before
+  with `` `c contract` is now `contract` ``), plus
+  `test/behavior/behav_wcl_fix_contracts.with` and
+  `test/compile_errors/err_wcl_c_contract_is_refused.with`. Observed in
+  `lldb` at `Parser.parse_decl` (`src/Parser.with:1474`) via
+  `ResolveState.run_module_worklist_cached` (`src/Resolve.with:2017`).
+  `contract_respell_cached_dep_source` (`src/ContractRename.with`)
+  transparently respells `.with/deps/c/.../contract.with` in `Resolve`
+  and `FrontendCore` (leaving user-authored `c contract` refused), and
+  `ConanClient` respells restored `dep_dir/contract.with` on build-cache
+  restore.
+- [x] K4. `out/bootstrap/bin/with-stage1 test` on a file of
   `test/internals_compiler` stops with "missing or empty compiler
   embedding object", and a worktree with no release build stops with
-  "missing LLVM static bridge". Every session test therefore needs a
-  full release build of its worktree, about 148 CPU-seconds a test on
-  top. Either the dev compiler runs these tests or the message says
-  which build is needed. Measured 2026-12-25: in a worktree that has
-  been built once, the dev compiler runs a session test and compiles
-  the engine from the tree, so an engine change needs no build at all.
-  What is left is the message in a worktree never built, and a kernel
-  for the tests that start one.
-- [ ] K5. `with check` on one module of a bundled engine
+  "missing LLVM static bridge". Fixed in `5ad8aaade`; tests
+  `test/behavior/behav_compiler_embedded_link.with` (failed before with
+  "missing or empty compiler embedding object"),
+  `test/internals_compiler/llvm_struct_name_lifetime_test.with` and
+  `test/internals_compiler/jupyter_refusals_test.with` all pass on
+  `out/bootstrap/bin/with-stage1` after `with build :dev` alone with no
+  env overrides. `link_stage_link_object_to_binary_plan_with_units`
+  (`src/compiler/Link.with:2326`) looked for `variant ++ "/embedded_objects.o"`
+  (`out/bootstrap/lib/embedded_objects.o`), which `add_stage1_runtime_targets`
+  (`build.with`) built only into `out/stage/lib/embedded_objects.o` and
+  omitted from `stage1-runtime`. `:dev` now builds
+  `out/bootstrap/lib/embedded_objects.o` (host corpus bundles, empty
+  cross slots), and the missing embedding object, missing LLVM static
+  bridge (`src/compiler/Link.with`) and missing `out/gen`
+  (`src/Resolve.with`) errors name `with build :dev` and `with build`.
+- [x] K5. `with check` on one module of a bundled engine
   (`lib/std/engines/pcre2/pcre2_context.with`,
   `lib/std/engines/mlib/facade_shapes.with`) stops with
   `BUG: call of ... has callee kind 0` and exit 134 on the installed
@@ -1244,71 +1389,240 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   module ...)" or "declared twice in this module" on the dev compiler.
   The file is both the program and a module its own bundle provides.
   Found while sweeping the tree for B5.
-- [ ] K6. `continue` in a loop that is itself inside a `defer` is refused
+  Fixed in `41da05d2e`; test `test/behavior/behav_check_bundled_engine_module.with`
+  (failed before with exit 134 `BUG: method call has no Sema lowering record`
+  on `pcre2_context.with`) and `test/behavior/behav_3686_check_a_std_module_as_entry.with`
+  both pass. `Zcu.compile_file_frontend_entry_with_config`
+  (`src/compiler/Frontend.with:1673`) called `module_source_override` without
+  hiding the overridden path in `BundleInterfaces`, so
+  `Sema.prepare_interface_demand` (`src/SemaDecl.with:458`) marked the real
+  source `decl_is_iface=1` and skipped body checking; and when the owning
+  bundle was absent, disk-only engine entries were not routed through a
+  canonical `<embedded-std>/...` override and were parsed twice via the prelude.
+- [x] K6. `continue` in a loop that is itself inside a `defer` is refused
   ("continue not allowed in defer"), though it never leaves the defer.
-  Found while writing D4's test.
+  Found while writing D4's test. Fixed in `ec54272d0`; test
+  `behav_defer_loop_control` ("break not allowed in defer" before). The
+  second agent diagnosed it in `lldb`: `Sema.check_expr` refused on the
+  flag `in_defer` alone.
 
 **L. Found by the second review (2026-12-25)**
 
 Each was read in `~/.local/with-staging/017-review-61486f0c5/review.md`
 or reported by the second reviewer; "reproduced" means run here.
 
-- [ ] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
+- [x] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
   function body it calls (`type_holds_callable` has no case for a trait
   object): the binding that body reads is moved, destroyed, and read.
-  Reproduced (`drop 42`, then `s.call()` prints 0).
-- [ ] L2. One mutable callable bound anywhere in the session makes every
+  Reproduced (`drop 42`, then `s.call()` prints 0). Fixed in
+  `7b184cedd`; test `cases/session_matrix_functions` in
+  `session_suite_f_test` ("WRONG held by a trait object, new signature:
+  the move was accepted" before, once each scenario had its own
+  session).
+- [x] L2. One mutable callable bound anywhere in the session makes every
   later move of a captured binding refuse (`session_called_past`).
-- [ ] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
+  Fixed by H3 in `99e7d6c79`; test: the holders "an unrelated let" and
+  "an unrelated var" of `cases/session_matrix_functions` ("`b` cannot be
+  moved: the function `f` uses it and can still be called" before). A
+  binding of a callable type now counts only when some body took the
+  function's value.
+- [x] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
   MIR before codegen: use rvalue type is incompatible with assign
-  destination". Reproduced.
-- [ ] L4. A cell that fails in MIR lowering leaves the compilation's
+  destination". Reproduced. Fixed in `df800383e`; tests
+  `run_session_rebound_twice` and
+  `run_session_rebound_twice_past_a_panic` in
+  `cases/session_rebound_twice`, in `session_suite_h_test`.
+  `MirLower.lower_let_binding` looked the name up for a rebinding that
+  keeps storage and found the storage the name has at the end of the
+  cell.
+- [x] L4. A cell that fails in MIR lowering leaves the compilation's
   diagnostics set: every later cell, and `close`, fail with the same
-  error. Reproduced.
-- [ ] L5. A generic redefined with a tighter bound: earlier callers are
+  error. Reproduced. Fixed in `0ac2b1ff8`; test
+  `run_session_after_failed_emission` in the same case file.
+  `Compilation.emit_session_cell` never cleared the list.
+- [x] L5. A generic redefined with a tighter bound: earlier callers are
   re-instantiated without checking the bound (`session_follow_instance`),
   and the cell also says they still call the earlier version.
   Reproduced (`caller()` returns 2 on an `i64` outside the bound). E3's
   line said a redefined generic keeps its bound; its test kept the bound
-  unchanged.
-- [ ] L6. At `close`, bindings are destroyed in reverse order of
+  unchanged. Fixed in `dce9e5346`; test `cases/session_generic_bounds`
+  in `session_suite_h_test` ("gave 2, not 1" before).
+- [x] L6. At `close`, bindings are destroyed in reverse order of
   declaration: a destructor of an earlier binding that calls a function
   redefined to read a later binding reads freed memory. Reproduced
-  (`d_drop 4723522112`).
-- [ ] L7. A cell that loads no module returns from
+  (`d_drop 4723522112`). Fixed in `3a3106eaa`; test
+  `cases/session_destructor_reaches_later` in `session_suite_h_test`.
+  A script already refuses this shape ("`b` is read before its
+  statement has run", §29.15, D184), so no ruling was needed: a cell
+  that redefines a function is checked against every earlier binding
+  whose destructor reaches it.
+- [x] L7. A cell that loads no module returns from
   `session_load_imports` before the unread interface sections are
   merged. E4's line said this did not reproduce; its test used only
-  names already loaded when the session opened.
-- [ ] L8. A silent request's tasks still publish, and a task started by
-  a user expression publishes with no parent.
-- [ ] L9. `close` and `%reset` drop the error output of the tasks they
+  names already loaded when the session opened. Not reproduced: test
+  `cases/session_unread_interfaces` in `session_suite_h_test` (`b678d3ee6`)
+  asserts the session opened with sections unread (35: the runtime's
+  and the bundled engines'), then uses a `BTreeMap` and a `Regex` from
+  cells that import nothing. Those sections are reached only through
+  std code, which is read with its mentions when a cell loads it.
+  Writing the test found L20.
+- [x] L8. A silent request's tasks still publish, and a task started by
+  a user expression publishes with no parent. Fixed in `80d232a27`;
+  test `jupyter_second_review_test`, on a kernel started as a process.
+  A silent request's tasks publish nothing, as the protocol says of
+  silent requests.
+- [x] L9. `close` and `%reset` drop the error output of the tasks they
   stop, and what `session_tasks_reap` says; `%reset` drops the ended
-  session's error output.
-- [ ] L10. A runtime panic's helper is found by execution count, which a
-  silent cell shares with the cell before it, not by submission.
-- [ ] L11. F2 left two paths: the watcher thread and the task-slice
+  session's error output. Fixed in `7fa92d4e6`; test
+  `cases/session_ended_output` in `session_suite_h_test` ("a reset's
+  error output: []" before).
+- [x] L10. A runtime panic's helper is found by execution count, which a
+  silent cell shares with the cell before it, not by submission. Fixed
+  in `17cb94cb9`; test `run_session_error_related_shared_count` in
+  `cases/session_error_related` ("in other (cell [1], line 2): helper
+  stopped" before). A silent cell now compiles under its own label,
+  "cell [1] (silent, submission 2)" (a choice made without a ruling).
+- [x] L11. F2 left two paths: the watcher thread and the task-slice
   watch still close the Control connection on a signed message they
-  refuse, and give no reply to a type they do not handle.
-- [ ] L12. F6 left two holes: a move or declaration in a first, silent
+  refuse, and give no reply to a type they do not handle. Fixed in
+  `80d232a27`; same test ("a debug_request on Control while a cell ran
+  got no answer in three seconds" before). The same commit makes a
+  reset's output reach the kernel's streams, the kernel half of L9.
+- [x] L12. F6 left two holes: a move or declaration in a first, silent
   cell still loses its related submission (`if elsewhere <= 0:
-  continue`), and a panic with no column reports 1, not 0.
-- [ ] L13. E2's bindings have empty spans, so a diagnostic that points
-  at one has no related line.
-- [ ] L14. E1 runs passes over the whole tree for every cell
+  continue`), and a panic with no column reports 1, not 0. Fixed in
+  `96eb4846e`; test `run_session_error_related_silent` ("related 0:0"
+  before). A binding declared and moved in one cell also had no move
+  site, so its related line was line 1; fixed with it.
+- [x] L13. E2's bindings have empty spans, so a diagnostic that points
+  at one has no related line. Fixed in `96eb4846e`; test
+  `run_session_error_related_pattern` ("related 1:0" before).
+- [x] L14. E1 runs passes over the whole tree for every cell
   (`prepare_enum_iterables`, `clone_default_method_bodies`,
   `inherit_trait_impl_receivers`, `resolve_receiver_field_names`). The
-  cost is not measured.
-- [ ] L15. D2's two parts closed as not reproduced are not tested with
+  cost is not measured. Measured 2026-12-25 on a release build: a
+  trivial cell checks in 63 ms (mean of 15), of which
+  `inherit_trait_impl_receivers` is 0.34 ms and
+  `clone_default_method_bodies` 0.04 ms: under 1%. Nothing was changed,
+  and there is no test: a bound on time would fail for other reasons.
+- [x] L15. D2's two parts closed as not reproduced are not tested with
   a detached task that panics while every task sleeps, when the driver
-  latches no origin.
-- [ ] L16. `session_matrix_functions` runs its scenarios in one session.
+  latches no origin. Not reproduced: `jupyter_second_review_test`
+  (`80d232a27`) starts a task that panics after 400 ms and another that
+  prints after 1200 ms, and the panic is published under the first
+  cell.
+- [x] L16. `session_matrix_functions` runs its scenarios in one session.
   Each needs its own, and the matrix needs scenarios that show an
-  unrelated callable does not block a move.
-- [ ] L17. F5's streaming publishes from the thread that answers
+  unrelated callable does not block a move. The first half is done in
+  `7b184cedd` for the function matrix, which then found L1 unaided. Left:
+  the binding matrix (80 scenarios) and the type matrix (21) each still
+  share one session, and the scenarios for an unrelated callable come
+  with L2, and did (`99e7d6c79`). Still open: the binding and type
+  matrices. Done in `174c1fd30`: all three now open a session for each
+  scenario and report 80, 36 and 21 scenarios, none wrong, no session
+  left unclosed.
+- [x] L17. F5's streaming publishes from the thread that answers
   Control and Heartbeat: a subscriber that has stalled delays an
-  interrupt by up to 200 ms for each message until it is dropped.
-- [ ] L18. `PackageError` and `NoProjectError` are error names outside
-  §3.6's table.
+  interrupt by up to 200 ms for each message until it is dropped. Not
+  reproduced as harm: a stalled subscriber is closed after its first
+  200 ms, so the delay is paid once. Test
+  `jupyter_stalled_subscriber_control_test` (`de0a382e7`) requires the
+  interrupt's reply within a second and a half. Writing it found L21.
+- [x] L19. A later cell gives an earlier cell's type `impl Drop`:
+  functions the earlier cells compiled discard its values without the
+  destructor. Found by H4's test. Fixed in `c57e6b865`: the impl is
+  refused, with the help to declare the type again with its destructor
+  (a choice made without a ruling). Test
+  `cases/session_facts_follow_declarations` ("missing expected output:
+  drop 8" before).
+- [x] L20. A value of a generic type with `impl Drop` bound in the
+  session stops the process at the next cell ("BUG: concrete generic
+  Drop contract has no prelowered MIR body"); a `BTreeMap` does it.
+  Found by L7's test. Fixed in `331fe6955`; test
+  `cases/session_generic_destructor`.
+  `MirModule.validate_generic_call_contracts` allowed a body an earlier
+  cell emitted for a generic call and not for a generic destructor.
+- [x] L18. `PackageError` and `NoProjectError` are error names outside
+  §3.6's table. They join the table; `cases/session_queries_and_display`
+  checks `NoProjectError` (`9ea50ec3a`).
+- [x] L21. A cell that prints past the output limit takes the kernel
+  down when it is interrupted: `JupOutputBatch.overflow` removed parts
+  from an empty list. A regression of F5, found by L17's test and
+  placed with `lldb`. Fixed in `da3ea9aa1`; test
+  `jupyter_loud_cell_test` ("the kernel closed the connection after the
+  interrupt" before).
+
+**M. Found by the third review (2026-12-26), probes in `~/.local/with-staging/review-2/probes`**
+
+Each was run here on the compiler built from `session/all`. Until these
+are closed the lines of H1, H3, L1, L3, L5 and L6 above claim more than
+is true.
+
+- [x] M1. H3: a caller that also takes the function's value is not
+  counted as a caller; the captured binding is moved, dropped and read
+  (probe 01). Fixed with M2 to M5 in one commit, "whether an earlier
+  body can still be reached fails closed"; test
+  `cases/session_reach_escapes` in `session_suite_h_test`, six scenarios
+  each in a session of its own.
+- [x] M2. H3: a body the edges cannot name (a closure, an async block,
+  a comprehension, a default trait method, a clause of a clause group)
+  is treated as harmless. Probes 03 to 06 did not run as written and
+  are to be rewritten; the rule must fail closed. It now does: a body
+  that holds another is recorded as enclosing it, and a use from a body
+  that still has no declaration blocks the move. The closure and the
+  clause group are scenarios of the test; the default trait method is
+  M13.
+- [x] M3. H3: a generic redefined with the same header, whose earlier
+  instance could not follow, is taken as followed (probe 07).
+- [x] M4. H3: a function value sent into a channel, or any container
+  that is filled through a shared reference, bound earlier with `let`
+  (probe 08).
+- [x] M5. L1: a callable nested more than eight levels deep in a type
+  is not seen (probe 09).
+- [x] M6. L6: a destructor reads a destroyed binding after the later
+  binding is rebound (probe 11), after a function value or trait object
+  held by the earlier binding is assigned (probe 12), and when the
+  function the destructor calls is generic (probe 13); a clause group
+  (probe 14) is to be rewritten. Fixed: the order of destruction at
+  close is computed from what each destructor can reach
+  (`Sema.session_plan_release`); test `cases/session_destruction_order`
+  (probes 11, 12, 13).
+- [x] M7. L3: three rebindings in one cell still stop the compiler with
+  "invalid MIR before codegen" (probe 16). Fixed; test
+  `run_session_rebound_three_times`.
+- [x] M8. L5: a bound written in a `where` clause is not checked when an
+  earlier instance follows (probe 17). Fixed; test
+  `cases/session_generic_bounds`.
+- [x] M9. H1: a view rebinding that a panic skipped leaves the earlier
+  value never dropped (probe 18); whether a completed `var` rebinding
+  keeps its mutability past a panic (probe 22) is to be run through the
+  engine, since `with notebook` stops at the failing cell. Both
+  reproduced and fixed; test `cases/session_skipped_view` ("cannot
+  assign to immutable variable" before).
+- [x] M10. L10: a panic in a superseded helper that a pinned caller
+  still runs names no related cell (probe 20). Fixed; test
+  `run_session_error_related_superseded`.
+- [x] M11. H2: `SessionCode.abandon` does not undo the flags and slots
+  `note_flags` recorded (probe 10 needs a module whose initializer
+  panics; to be rewritten). L19 through a type alias (probe 15) and K6
+  with a closure inside a `defer` (probe 19) are to be rewritten too.
+  The flags and slots are now forgotten with the cell (read in the
+  code; the bad read did not show itself; `cases/session_module_globals`
+  runs the case). The alias reproduced and is fixed
+  (`cases/session_facts_follow_declarations`). A loop inside a `defer`
+  with `break` and `continue` is right; a `return` in a closure inside
+  a `defer` was not tried: no closure form with a block body was found.
+- [x] M12. A `defer` that is the whole body of a loop or branch ran
+  once, when the enclosing block ended, not when the body ended
+  (`for x in 0..3: defer: total += 1` added 1). In the installed
+  compiler too. Found running probe 19. Fixed in `MirLower`
+  (`leave_body_scope`); test `behav_defer_single_statement_body`.
+- [ ] M13. A function cannot be redefined with a new signature while a
+  trait's default method, written in an earlier cell, calls it: that
+  default body is checked again in every cell ("function 'f' expects
+  1 argument(s), found 0"). It fails safe. Skipping earlier impls in
+  `check_trait_default_method_bodies` did not change it; the re-check
+  is somewhere else.
 
 ## 7. Decisions needed
 

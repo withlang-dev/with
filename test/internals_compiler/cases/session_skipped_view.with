@@ -1,0 +1,23 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+pub fn run_session_skipped_view():
+    let dir = runtime_temp_dir() ++ f"/with-session-skipped-view-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let first = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): print(f\"drop {id}\")\nfn take(g: Guard) -> Guard: Guard { id: g.id + 10 }\nfn boom(really: bool):\n    if really: panic(\"stop\")\nlet kept = Guard { id: 1 }\nlet xs = [10, 20]\nlet g = Guard { id: 5 }\n")
+    assert(first.ok, first.message)
+    let stopped = session.submit("boom(true)\nlet kept = &xs[0]\n")
+    assert(not stopped.ok, "the cell that panics before a view rebinding ran to its end")
+    let read = session.submit("kept.id\n")
+    assert(read.ok and read.shown.value == "1", f"after the panic the name held {read.shown.value}: {read.message}")
+    let half = session.submit("var g = take(g)\nboom(true)\nlet g = [move g]\n")
+    assert(not half.ok, "the cell that panics after a var rebinding ran to its end")
+    let assigned = session.submit("g = take(g)\ng.id\n")
+    assert(assigned.ok and assigned.shown.value == "25", f"a rebinding to var that completed before the panic: {assigned.shown.value} {assigned.message}")
+    let closed = session.close()
+    assert(closed.ok, closed.message)
+    assert(runtime_remove_tree(dir) == 0)
+    print("a rebinding a panic skipped left the earlier value, and it was dropped at close")

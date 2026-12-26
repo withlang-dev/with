@@ -84,6 +84,21 @@ fn exercise(exe: &str, opt: i32):
     ]: accepted(eng, cell)
     print(f"-O{opt} a carried function")
 
+    for cell in [
+        "var bias: i64 = 2",
+        "type Counter { n: i64 }",
+        "impl Counter:\n    fn score() -> i64: n + bias",
+        "let saved_method = Counter.score",
+        "assert(saved_method(Counter { n: 40 }) == 42)",
+        "impl Counter:\n    fn score() -> i64: n + bias + 10",
+        "assert(saved_method(Counter { n: 30 }) == 42)",
+        "impl Counter:\n    fn score(s: str) -> str: s",
+        "assert(saved_method(Counter { n: 30 }) == 42)",
+    ]: accepted(eng, cell)
+    refused(eng, "let bias = \"new\"", "score")
+    for cell in ["let saved_method = 0", "let bias = \"new\""]: accepted(eng, cell)
+    print(f"-O{opt} a stored method value keeps its captures")
+
     assert(session_engine_dispose(eng).len() == 0)
 
 pub fn run_session_gate_stored_functions():

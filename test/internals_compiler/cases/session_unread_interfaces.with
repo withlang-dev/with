@@ -1,0 +1,23 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn gave(mut session: Session, named: &str, cell: &str, wanted: &str):
+    let ran = session.submit(cell)
+    assert(ran.ok, f"{named}: {ran.message}")
+    assert(ran.shown.value == wanted, f"{named} gave {ran.shown.value}, not {wanted}")
+
+pub fn run_session_unread_interfaces():
+    let dir = runtime_temp_dir() ++ f"/with-session-unread-interfaces-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    assert(session.compiler.committed.session_interface_rest_paths.len() > 0, "the session opened with every interface section read: this test shows nothing")
+    gave(session, "an engine-backed map in a cell that imports nothing", "use std.collections.BTreeMap\nvar ages = BTreeMap[str, i64].new()\nages.insert(\"b\", 2)\nages.insert(\"a\", 1)\nages.len()\n", "2")
+    gave(session, "a second cell that imports nothing and instantiates the map anew", "var seen = BTreeMap[i64, str].new()\nseen.insert(3, \"c\")\nseen.contains(3)\n", "true")
+    gave(session, "a cell that imports the regex module", "use std.regex\nlet word = Regex.compile(\"[a-z]+\").unwrap()\nword.is_match(\"abc\")\n", "true")
+    gave(session, "a later cell that imports nothing and uses other parts of it", "word.num_captures() + word.capture_names().len() as i32\n", "0")
+    gave(session, "and one that reaches the matcher through captures", "word.find(\"12 abc\").is_some()\n", "true")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    print("cells that import nothing reached engine code whose interface the session had not read when it opened")

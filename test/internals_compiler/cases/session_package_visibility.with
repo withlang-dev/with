@@ -1,0 +1,36 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn shows(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str):
+    let (next, ran) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(ran.ok, f"{named}: {ran.error_kind} {ran.error_message}")
+    assert(ran.exec_result == wanted, f"{named} showed {ran.exec_result}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, named: &str, cell: &str, why: &str):
+    let (next, ran) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(not ran.ok and ran.error_message.contains(why), f"{named}: {ran.exec_result} {ran.error_message}")
+
+fn exercise(exe: &str, opt: i32, project: &str):
+    var (eng, issue) = session_engine_create(exe, project, opt)
+    assert(issue.len() == 0, issue)
+    shows(eng, "a public function of the project's module", "use helper\nshown()", "8")
+    shows(eng, "a package function of the project's module", "hidden()", "7")
+    shows(eng, "a package field of the project's module", "kept().inner", "5")
+    shows(eng, "a record of the project's module built in a cell", "Kept { inner: 2 }.inner", "2")
+    refused(eng, "a package function of the standard library", "use std.json\njson_digit(50)", "private to its package")
+    shows(eng, "names no cell has imported", "\"a,b\".split(\",\").len() + [1, 2, 3].len()", "5")
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"-O{opt} a cell saw its own project's package and no other")
+
+pub fn run_session_package_visibility():
+    comptime_workspace_native_register()
+    let dir = runtime_temp_dir() ++ f"/with-session-package-visibility-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir ++ "/proj") == 0)
+    assert(runtime_write_file(dir ++ "/proj/with.toml", "[package]\nname = \"proj\"\n") == 0)
+    assert(runtime_write_file(dir ++ "/proj/helper.with", "fn hidden() -> i64: 7\n\npub fn shown() -> i64: hidden() + 1\n\npub type Kept { inner: i64 }\n\npub fn kept() -> Kept: Kept { inner: 5 }\n") == 0)
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt, dir ++ "/proj")
+    assert(runtime_remove_tree(dir) == 0)

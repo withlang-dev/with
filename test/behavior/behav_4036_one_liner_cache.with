@@ -1,0 +1,87 @@
+//! expect-stdout: ok
+
+// #4036 (K1): repeated one-liner runs reuse the compiled object+manifest
+// from the user cache keyed by D50 inputs, including across different file
+// operands and `--` arguments, avoiding full recompilation on warm runs
+// while leaving no out/ directory in cwd.
+use std.fs
+use std.process
+use std.time
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn run_timed(work: &str, argv: &List[str], out_p: &str, err_p: &str) -> (i32, str, str, i64):
+    let t0 = Instant.now()
+    let r = run_to_files_in(work, argv, out_p, err_p)
+    let ms = t0.elapsed().as_millis() as i64
+    (r.code, read_file(out_p) ?? "", read_file(err_p) ?? "", ms)
+
+fn count_cached_objects(cache_dir: &str) -> isize:
+    if not file_exists(cache_dir): return 0
+    let listing = list_files_text(cache_dir).unwrap_or("")
+    var count: isize = 0
+    for line in listing.split("\n"):
+        if line.ends_with(".o"): count += 1
+    count
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-4036-{pid()}"
+    let _clean = remove_tree(base)
+    let work = base ++ "/work"
+    let xdg = base ++ "/xdg"
+    assert(mkdir_p(work).is_ok())
+    assert(mkdir_p(xdg).is_ok())
+
+    let prev_xdg = env("XDG_CACHE_HOME")
+    set_env("XDG_CACHE_HOME", xdg)
+    let cache_dir = xdg ++ "/with/one-liners/cache"
+
+    let (rc0, out0, err0, cold_ms) = run_timed(work, &[compiler, "-e", "print(4036)"], base ++ "/e0.out", base ++ "/e0.err")
+    assert(rc0 == 0 and out0 == "4036\n", f"cold -e failed (rc={rc0}): {err0}")
+    let objs_after_e = count_cached_objects(cache_dir)
+    assert(objs_after_e == 1, f"expected 1 cached one-liner object after cold -e, found {objs_after_e}")
+
+    var best_warm: i64 = 999999
+    for i in 0..3:
+        let (rcw, outw, errw, ms) = run_timed(work, &[compiler, "-e", "print(4036)"], base ++ f"/ew{i}.out", base ++ f"/ew{i}.err")
+        assert(rcw == 0 and outw == "4036\n", f"warm -e failed (rc={rcw}): {errw}")
+        if ms < best_warm: best_warm = ms
+    assert(count_cached_objects(cache_dir) == 1, "warm -e should reuse the existing cached object")
+    assert(best_warm * 2 < cold_ms and best_warm < 200,
+        f"warm -e ({best_warm}ms) should be much faster than cold -e ({cold_ms}ms)")
+
+    assert(write_file(work ++ "/a.txt", "one\ntwo\n").is_ok())
+    assert(write_file(work ++ "/b.txt", "three\nfour\n").is_ok())
+    let (rn1, on1, en1, _) = run_timed(work, &[compiler, "-n", "print(line ++ \"!\")", "a.txt"], base ++ "/n1.out", base ++ "/n1.err")
+    assert(rn1 == 0 and on1 == "one!\ntwo!\n", f"-n a.txt failed (rc={rn1}): {en1}")
+    let objs_after_n1 = count_cached_objects(cache_dir)
+    assert(objs_after_n1 == 2, f"expected 2 cached objects after -n a.txt, found {objs_after_n1}")
+    let (rn2, on2, en2, n2_ms) = run_timed(work, &[compiler, "-n", "print(line ++ \"!\")", "b.txt"], base ++ "/n2.out", base ++ "/n2.err")
+    assert(rn2 == 0 and on2 == "three!\nfour!\n", f"-n b.txt failed (rc={rn2}): {en2}")
+    assert(count_cached_objects(cache_dir) == 2, "-n with a different file operand should hit the same cached object")
+    assert(n2_ms < 200, f"warm -n across files took {n2_ms}ms")
+
+    let (ra1, oa1, ea1, _) = run_timed(work, &[compiler, "-e", "print(args.join(\",\"))", "--", "alpha", "beta"], base ++ "/a1.out", base ++ "/a1.err")
+    assert(ra1 == 0 and oa1 == "alpha,beta\n", f"-e args 1 failed (rc={ra1}): {ea1}")
+    let objs_after_a1 = count_cached_objects(cache_dir)
+    assert(objs_after_a1 == 3, f"expected 3 cached objects after args 1, found {objs_after_a1}")
+    let (ra2, oa2, ea2, _) = run_timed(work, &[compiler, "-e", "print(args.join(\",\"))", "--", "gamma", "delta"], base ++ "/a2.out", base ++ "/a2.err")
+    assert(ra2 == 0 and oa2 == "gamma,delta\n", f"-e args 2 failed (rc={ra2}): {ea2}")
+    assert(count_cached_objects(cache_dir) == 3, "-e with different `--` args should hit the same cached object")
+
+    assert(write_file(work ++ "/c.txt", "hello\nworld\n").is_ok())
+    let (rp, _, ep, _) = run_timed(work, &[compiler, "-i", "-p", "line = line.upper()", "c.txt"], base ++ "/p.out", base ++ "/p.err")
+    assert(rp == 0, f"-i -p failed (rc={rp}): {ep}")
+    assert((read_file(work ++ "/c.txt") ?? "") == "HELLO\nWORLD\n", "in-place -p output mismatch")
+    assert(not file_exists(work ++ "/out"), "one-liner left out/ in cwd")
+
+    set_env("XDG_CACHE_HOME", prev_xdg)
+    let _done = remove_tree(base)
+    print("ok")

@@ -1078,7 +1078,7 @@ impl CCodegen:
         let sym = body.local_names[local_id]
         if sym == 0 or body.local_is_global[local_id] == 0:
             return 0
-        if sema.script_slot_types.contains(sym): return sym
+        if sema.slot_known(sym): return sym
         let decl = global_decl_node(sym)
         if decl == 0 as NodeId:
             return 0
@@ -8726,9 +8726,9 @@ impl CCodegen:
                 if ci_libc_symbol_allowed_as(cc_intern_resolve(intern, sym), CI_LIBC_KIND_VAR):
                     continue
                 out.push(CGlobalDef { sym, name: "", text: "extern " ++ c_decl(tid, global_c_name(sym)) ++ ";\n" })
-        for si in 0..sema.script_slot_syms.len():
-            let slot_sym = sema.script_slot_syms[si]
-            let slot_tid: i32 = sema.script_slot_types.get(slot_sym) ?? 0
+        for si in 0..sema.slot_order.len():
+            let slot_sym = sema.slot_order[si]
+            let slot_tid = sema.slot_type(slot_sym)
             if slot_tid == 0: continue
             out.push(CGlobalDef { sym: slot_sym, name: global_c_name(slot_sym), text: "static " ++ c_decl(slot_tid, global_c_name(slot_sym)) ++ " = " ++ global_zero_text(slot_tid) ++ ";\n" })
         out

@@ -1,6 +1,7 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use Ast
+use ContractRename
 use Lexer
 use Parser
 use Source
@@ -504,6 +505,8 @@ impl Zcu:
         c_import_cache_keys = held_keys
         c_import_cache_values = held_values
         displace_session_imports(tree, root_path, first)
+        for loaded in first..decl_source_paths.len32():
+            if not sema.package_keys.contains(decl_source_paths[loaded]): sema.package_keys.insert(frontend_owned_text(decl_source_paths[loaded]), zcu_package_key(decl_source_paths[loaded]))
 
         sema.decl_source_paths = move self.decl_source_paths
         sema.decl_source_file_ids = move self.decl_source_file_ids
@@ -1309,17 +1312,32 @@ impl Zcu:
         if do_profile:
             let read_ns = runtime_clock_nanos() - t_read
             runtime_eprint(f"[profile] frontend.read  {read_ns / 1000000}.{(read_ns % 1000000) / 1000} ms  bytes={raw_text.len()}")
-        let std_rel = frontend_std_tree_rel(path)
-        let embedded = if std_rel.len() > 0: embedded_std_resolve_path(std_rel) else: ""
-        if embedded.len() > 0:
-            module_source_override(embedded, raw_text)
-            diag_show_path_as(embedded, path)
-        let text = if embedded.len() > 0: "use " ++ std_rel.slice(0, std_rel.len() - 5).replace("/", ".") ++ "\n" else: frontend_normalize_source_text(raw_text)
+        let text = prepare_std_entry_text_frontend(path, source_dir, raw_text)
         set_current_source(source_dir, path, text)
         let pool = compile_source_frontend_no_c_import_mode(text, path, 0, 1)
         if pool.decl_count() == 0 and not diagnostics.has_errors():
             runtime_eprint("error: compiler produced an empty module for '" ++ path ++ "'")
         pool
+
+    mut fn prepare_std_entry_text_frontend(path: &str, source_dir: &str, raw_text: &str) -> str:
+        let canon_path = resolve_canonical_module_key(path)
+        let std_rel = frontend_std_tree_rel(canon_path)
+        if std_rel.len() == 0:
+            return frontend_normalize_source_text(raw_text)
+        let dotted = std_rel.slice(0, std_rel.len() - 5).replace("/", ".")
+        let embedded = embedded_std_resolve_path(std_rel)
+        if embedded.len() > 0:
+            module_source_override(embedded, raw_text)
+            diag_show_path_as(embedded, path)
+            return "use " ++ dotted ++ "\n"
+        if prelude_mode != PRELUDE_NONE():
+            let resolved = resolve_module_path_frontend(dotted, source_dir)
+            if resolved.len() > 0 and resolve_canonical_module_key(resolved) == canon_path:
+                let display = embedded_std_display_path(std_rel)
+                module_source_override(display, raw_text)
+                diag_show_path_as(display, path)
+                return "use " ++ dotted ++ "\n"
+        frontend_normalize_source_text(raw_text)
 
     mut fn register_resolved_source_texts():
         for mod in last_resolved.modules:
@@ -1334,7 +1352,7 @@ impl Zcu:
                 continue
             let file_id = mod.file_id
             let path = mod.path
-            let text = frontend_normalize_source_text(module_source_read(path).text)
+            let text = contract_respell_cached_dep_source(path, frontend_normalize_source_text(module_source_read(path).text))
             if text.len() > 0:
                 add_source_text_mapping(file_id, path, text)
 
@@ -2458,7 +2476,7 @@ impl Zcu:
         if runtime_source_is_refused(path, src):
             note_refused_runtime_source(path)
             return target_pool
-        let full_text = frontend_normalize_source_text(src.text)
+        let full_text = contract_respell_cached_dep_source(path, frontend_normalize_source_text(src.text))
         if full_text.len() == 0:
             return target_pool
 

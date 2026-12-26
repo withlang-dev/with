@@ -506,6 +506,9 @@ test/behavior/behav_3700_uat_platform_passes.with	*	excluded: env: reads ambient
 test/behavior/behav_3738_fixed_array_implicit_iter.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_3803_mir_temp_reuse_user_stage.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_3804_iter_element_adaptation.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
+test/behavior/behav_4036_one_liner_cache.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_4043_repo_lock_stale_owner.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_4044_legacy_cached_contract.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_501_fiber_stack_pool_reuse.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_561_receiver_field_append.with	*	excluded: eval-budget: exceeds pure evaluator step or recursion budget
 test/behavior/behav_570_list_new_in_allocator.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
@@ -921,6 +924,7 @@ test/behavior/behav_channel_for_recv.with	*	excluded: fibers: requires async fib
 test/behavior/behav_channel_main_thread_recv.with	*	excluded: fibers: requires async fiber/channel scheduler
 test/behavior/behav_channel_sender_clone_close_on_last.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_channel_sender_clone_outlives_original.with	*	excluded: fibers: requires async fiber/channel scheduler
+test/behavior/behav_check_bundled_engine_module.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_checked_overflow_panic.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_cli_test_command_args.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_cli_test_directive_verdicts.with	*	excluded: subprocess: spawns compiler or host process
@@ -957,6 +961,7 @@ test/behavior/behav_codegen_units_owned_receiver_specialization.with	*	evaluator
 test/behavior/behav_codegen_units_owned_specialization.with	*	evaluator
 test/behavior/behav_coerced_borrow_param_ok.with	*	evaluator
 test/behavior/behav_colon_brace_bare_record.with	*	evaluator
+test/behavior/behav_compiler_embedded_link.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_compiler_hook_capability_generic_value.with	*	evaluator
 test/behavior/behav_compiler_hook_emit_source.with	*	evaluator
 test/behavior/behav_compiler_hook_project_info.with	*	evaluator
@@ -1976,6 +1981,7 @@ test/behavior/behav_not_cond_typing.with	*	evaluator
 test/behavior/behav_notebook_auto_display.with	*	excluded: native-runtime: dispatches presentation through the notebook runtime display hook
 test/behavior/behav_notebook_mime_keys.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
 test/behavior/behav_notebook_present.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_notebook_project_root.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_notebook_validation.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
 test/behavior/behav_null_none.with	*	evaluator
 test/behavior/behav_numeric_literal_suffix.with	*	evaluator
@@ -2092,6 +2098,7 @@ test/behavior/behav_regex_matches_characters.with	*	excluded: eval-unsupported: 
 test/behavior/behav_regex_statement_start.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_regex_std.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_remove_observes_key.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_repl_completeness_and_help.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_repr_packed_n.with	*	evaluator
 test/behavior/behav_resource_reinitialized_in_loop.with	*	evaluator
 test/behavior/behav_result.with	*	evaluator

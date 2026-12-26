@@ -1,0 +1,33 @@
+//! expect-stdout: Control answered an interrupt within a second and a half while a subscriber that reads nothing was being sent a cell's output
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-stalled-control-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+    let (stalled, unconnected) = jzmtp_connect_sub(kernel.iopub_port, "", jzmtp_default_limits(), 3000)
+    assert(unconnected.len() == 0, unconnected)
+
+    assert(kernel.start_blocked(dir ++ "/loud", "let line = \"0123456789abcdef\".repeat(256)\n    while true:\n        print(line)"), "the loud cell did not start")
+    let until = with_clock_nanos() + 2500000000
+    var heard = 0
+    while with_clock_nanos() < until:
+        let (ok, frames, _) = kernel.events.recv_multipart(200)
+        if ok: heard += 1
+    assert(heard > 0, "the reading subscriber heard nothing of the cell while it ran")
+    assert(kernel.control_answers_within("interrupt", 1500), "Control did not answer an interrupt within a second and a half")
+    print("Control answered an interrupt within a second and a half while a subscriber that reads nothing was being sent a cell's output")
+    let (replied, _, _) = kernel.shell.recv_multipart(60000)
+    assert(replied, "the loud cell did not end after the interrupt")
+    assert(kernel.request_control("shutdown"))
+    kernel.stop(10000)
+    assert(stalled.fd >= 0)
+    assert(runtime_remove_tree(dir) == 0)

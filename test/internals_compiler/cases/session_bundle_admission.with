@@ -21,6 +21,8 @@ fn sess_gate_engine_edge(symbol: &str, provider: &str):
 
 fn sess_gate_engine_closure():
     sess_gate_engine_edge("__with_mod_n666356195014214741__br_pem_decoder_init", "bearssl")
+    sess_gate_engine_edge("__with_mod_n2330568944390657573__binary_heap_new", "c_algorithms")
+    sess_gate_engine_edge("__with_mod_5399612118159811967____divdc3", "compiler_rt_complex")
     sess_gate_engine_edge("__with_mod_n2678639055424883492__lxb_tag_name_by_id_noi", "lexbor")
     sess_gate_engine_edge("__with_mod_n8440479008970005494__spng_ctx_new", "libspng")
     sess_gate_engine_edge("__with_mod_n3910387410954232051__llhttp__internal_s.llhttp_should_keep_alive", "llhttp")
@@ -29,7 +31,7 @@ fn sess_gate_engine_closure():
     sess_gate_engine_edge("__with_mod_n4785174080239100500__cbits_count", "stc")
     sess_gate_engine_edge("__with_mod_n862127453007055907__tommy_hashdyn_search", "tommyds")
     sess_gate_engine_edge("__with_mod_1991346504081851557__crc32", "zlib")
-    print("PASS JIT-013: guarded, unguarded and unknown entries across nine engines including libspng -> zlib")
+    print("PASS JIT-013: guarded, unguarded and unknown entries across eleven engines including libspng -> zlib")
 
 fn sess_gate_engine_bindings(mut session: OrcSession) -> OrcSession:
     for target in ["linux_x86_64", "linux_aarch64", "darwin_aarch64", "windows_x86_64", "windows_aarch64"]:

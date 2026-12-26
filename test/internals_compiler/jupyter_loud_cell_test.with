@@ -1,0 +1,38 @@
+//! expect-stdout: a cell that printed past the output limit was interrupted, answered, and the kernel ran the next cell
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-loud-cell-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+    assert(kernel.start_blocked(dir ++ "/loud", "let line = \"0123456789abcdef\".repeat(256)\n    while true:\n        print(line)"), "the loud cell did not start")
+    let loud = f"frontend-msg-{kernel.seq}"
+    var until = with_clock_nanos() + 2500000000
+    while with_clock_nanos() < until: kernel.events.recv_multipart(200)
+    assert(kernel.control_answers_within("interrupt", 5000), "the interrupt was not answered")
+    until = with_clock_nanos() + 60000000000
+    var answer = ""
+    while with_clock_nanos() < until and answer.len() == 0:
+        kernel.events.recv_multipart(50)
+        let (got, frames, issue) = kernel.shell.recv_multipart(50)
+        if got:
+            let (valid, reply, _) = jupyter_decode_wire(frames, kernel.key)
+            assert(valid and jup_obj_get_str(reply.parent_header, "msg_id").1 == loud, "an answer to another request")
+            answer = jup_obj_get_str(reply.content, "ename").1
+        else: assert(issue != "eof", "the kernel closed the connection after the interrupt")
+    assert(answer == "Interrupted", "the loud cell was answered with [" ++ answer ++ "]")
+    until = with_clock_nanos() + 3000000000
+    while with_clock_nanos() < until: kernel.events.recv_multipart(100)
+    assert(kernel.expect_output("print(40 + 2)", "42"), "the kernel did not run the next cell")
+    print("a cell that printed past the output limit was interrupted, answered, and the kernel ran the next cell")
+    assert(kernel.request_control("shutdown"))
+    kernel.stop(10000)
+    assert(runtime_remove_tree(dir) == 0)

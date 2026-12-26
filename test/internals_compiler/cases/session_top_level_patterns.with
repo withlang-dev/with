@@ -1,0 +1,44 @@
+use compiler.SessionEngine.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn shows(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str):
+    let (next, ran) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(ran.ok, f"{named}: {ran.error_kind} {ran.error_message}")
+    assert(ran.exec_result == wanted, f"{named} showed {ran.exec_result}, not {wanted}")
+
+fn refused(mut eng: SessionEngine, named: &str, cell: &str, why: &str):
+    let (next, ran) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(not ran.ok and ran.error_kind == SESS_ERR_COMPILE, f"{named} was accepted and showed {ran.exec_result}")
+    assert(ran.error_message.contains(why), f"{named} was refused with: {ran.error_message}")
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    shows(eng, "a tuple pattern", "let (a, b) = (1, 2)\na + b", "3")
+    shows(eng, "a tuple pattern's names in a later cell", "a * 10 + b", "12")
+    refused(eng, "a tuple pattern with too few names", "let (c, d) = (1, 2, 3)\nc", "tuple pattern arity mismatch")
+    refused(eng, "a tuple pattern with too many names", "let (u1, u2, u3) = (1, 2)\nu1", "tuple pattern arity mismatch")
+    refused(eng, "a nested tuple pattern of the wrong arity", "let ((t1, t2), t3) = ((1, 2, 3), 4)\nt3", "tuple pattern arity mismatch")
+    shows(eng, "an array pattern", "let trio: [3]i32 = [7, 8, 9]\nlet [p, q, r] = trio\np", "7")
+    shows(eng, "an array pattern's names in a later cell", "q + r", "17")
+    refused(eng, "an array pattern of the wrong length", "let [p2, q2] = trio\np2", "never matches")
+    shows(eng, "a let-else", "fn maybe() -> Option[i64]: Some(4)\nlet Some(v) = maybe() else: panic(\"none\")\nv", "4")
+    shows(eng, "a let-else's name in a later cell", "v + 1", "5")
+    refused(eng, "a variant pattern without else", "let Some(w) = maybe()\nw", "requires an else branch")
+    refused(eng, "a tuple pattern holding a variant pattern", "let (Some(x9), y9) = (maybe(), 1)\ny9", "requires an else branch")
+    shows(eng, "a record pattern", "type Req { name: str, email: str }\nlet Req { name, email } = Req { name: \"a\", email: \"b\" }\nname ++ email", "ab")
+    shows(eng, "a record pattern's names in a later cell", "email ++ name", "ba")
+    refused(eng, "a record pattern naming no field", "let Req { name: other, phone } = Req { name: \"a\", email: \"b\" }\nother", "phone")
+    shows(eng, "a var tuple pattern", "var (m1, m2) = (5, 6)\nm1 += 1\nm1 + m2", "12")
+    shows(eng, "a var tuple pattern's names assigned in a later cell", "m2 += 1\nm1 * m2", "42")
+    shows(eng, "a tuple of a tuple and an array", "let pair: [2]i32 = [3, 4]\nlet ((n1, n2), [n3, n4]) = ((1, 2), pair)\nn1 + n2 + n3 + n4", "10")
+    shows(eng, "the nested names in a later cell", "n4 - n1", "3")
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"-O{opt} top-level patterns kept their checks and bound their names for later cells")
+
+pub fn run_session_top_level_patterns():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

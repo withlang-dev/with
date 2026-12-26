@@ -4,6 +4,8 @@ use compiler.Runtime
 
 fn holder_cell(holder: &str, n: i32) -> str:
     if holder == "a caller": return f"fn g{n}() -> i64: f{n}()\n"
+    if holder == "an unrelated let": return f"fn zero{n}() -> i64: 0\nlet u{n} = zero{n}\n"
+    if holder == "an unrelated var": return f"fn zero{n}() -> i64: 0\nvar u{n} = zero{n}\n"
     if holder == "a let": return f"let s{n} = f{n}\n"
     if holder == "a var": return f"var s{n} = f{n}\n"
     if holder == "a list": return f"let s{n} = [f{n}]\n"
@@ -35,18 +37,20 @@ fn observed(mut session: Session, text: &str) -> str:
 
 pub fn run_session_matrix_functions():
     let dir = runtime_temp_dir() ++ f"/with-session-matrix-functions-{runtime_getpid()}"
-    assert(runtime_mkdir_p(dir) == 0)
-    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
-    assert(problem.len() == 0, problem)
-    let prepared = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\n")
-    assert(prepared.ok, prepared.message)
     var scenarios = 0
     var wrong = 0
-    for holder in ["nothing", "a caller", "a let", "a var", "a list", "a record field", "a trait object", "a method", "a generic caller", "a destructor"]:
+    var unclosed = 0
+    for holder in ["nothing", "a caller", "a let", "a var", "a list", "a record field", "a trait object", "a method", "a generic caller", "a destructor", "an unrelated let", "an unrelated var"]:
         for kind in ["no redefinition", "same signature", "new signature"]:
             scenarios += 1
             let n = scenarios
             let label = f"held by {holder}, {kind}"
+            let own = dir ++ f"/{n}"
+            assert(runtime_mkdir_p(own) == 0)
+            var (session, problem) = session_open(own ++ "/notebook.with", own, 1)
+            assert(problem.len() == 0, problem)
+            let prepared = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\n")
+            assert(prepared.ok, prepared.message)
             let declared = session.submit(f"let b{n} = Guard \{ id: 5 }\nfn f{n}() -> i64: b{n}.id\n")
             assert(declared.ok, label ++ ": " ++ declared.message)
             let held = holder_cell(holder, n)
@@ -57,20 +61,18 @@ pub fn run_session_matrix_functions():
             if again.len() > 0:
                 let redefined = session.submit(again)
                 assert(redefined.ok, label ++ ": " ++ redefined.message)
-            let old_reachable = kind == "no redefinition" or (kind == "new signature" and holder != "nothing")
+            let old_reachable = kind == "no redefinition" or (kind == "new signature" and holder != "nothing" and not holder.starts_with("an unrelated"))
             let moved = session.submit(f"eat(move b{n})\n")
+            let call = holder_call(holder, n)
             if moved.ok == old_reachable:
                 wrong += 1
                 print(f"WRONG {label}: the move was {if moved.ok: "accepted" else: "refused"}")
-                continue
-            let call = holder_call(holder, n)
-            if call.len() == 0: continue
-            let wanted = if old_reachable: "5" else: "100"
-            let got = observed(session, call)
-            if got != wanted:
-                wrong += 1
-                print(f"WRONG {label}: the holder then gave {got}, wanted {wanted}")
-    print(f"function matrix: {scenarios} scenarios, {wrong} wrong")
-    let closed = session.close()
-    print(f"the session closed: {closed.ok}")
+            else if call.len() > 0:
+                let wanted = if old_reachable: "5" else: "100"
+                let got = observed(session, call)
+                if got != wanted:
+                    wrong += 1
+                    print(f"WRONG {label}: the holder then gave {got}, wanted {wanted}")
+            if not session.close().ok: unclosed += 1
+    print(f"function matrix: {scenarios} scenarios, each in a session of its own, {wrong} wrong, {unclosed} sessions did not close")
     assert(runtime_remove_tree(dir) == 0)

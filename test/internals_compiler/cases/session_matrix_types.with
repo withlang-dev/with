@@ -33,39 +33,39 @@ fn probe(kind: &str, n: i32) -> str:
     if kind == "a field added": return f"fn nx{n}(v: &P{n}) -> i64: v.y\n"
     f"fn nx{n}(v: &P{n}) -> i64: v.x\n"
 
+fn type_scenario(mut session: Session, n: i32, holder: &str, kind: &str) -> str:
+    let label = f"an earlier value held by {holder}, the type declared again with {kind}"
+    let declared = session.submit(f"type P{n} \{ x: i64 }\n")
+    assert(declared.ok, label ++ ": " ++ declared.message)
+    let held = session.submit(holder_cell(holder, n))
+    assert(held.ok, label ++ ": " ++ held.message)
+    let again = session.submit(redefinition(kind, n))
+    if not again.ok: return f"WRONG {label}: the redefinition was refused: {again.message}"
+    let read = session.submit(holder_read(holder, n))
+    let got = if read.ok: read.shown.value ++ "" else: "refused: " ++ read.message
+    var verdict = if got != "5": f"WRONG {label}: the earlier value then read {got}, wanted 5" else: ""
+    let probed = session.submit(probe(kind, n))
+    assert(probed.ok, label ++ ": " ++ probed.message)
+    let crossed = session.submit(f"nx{n}({holder_value(holder, n)})\n")
+    if crossed.ok: verdict ++= f"WRONG {label}: a function over the new type accepted the earlier value and gave {crossed.shown.value}"
+    verdict
+
 pub fn run_session_matrix_types():
     let dir = runtime_temp_dir() ++ f"/with-session-matrix-types-{runtime_getpid()}"
-    assert(runtime_mkdir_p(dir) == 0)
-    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
-    assert(problem.len() == 0, problem)
     var scenarios = 0
     var wrong = 0
+    var unclosed = 0
     for holder in ["a let", "a var", "a list", "a function parameter", "a function result", "a generic instance", "a method"]:
         for kind in ["the same fields", "a field added", "a field retyped"]:
             scenarios += 1
-            let n = scenarios
-            let label = f"an earlier value held by {holder}, the type declared again with {kind}"
-            let declared = session.submit(f"type P{n} \{ x: i64 }\n")
-            assert(declared.ok, label ++ ": " ++ declared.message)
-            let held = session.submit(holder_cell(holder, n))
-            assert(held.ok, label ++ ": " ++ held.message)
-            let again = session.submit(redefinition(kind, n))
-            if not again.ok:
+            let own = dir ++ f"/{scenarios}"
+            assert(runtime_mkdir_p(own) == 0)
+            var (session, problem) = session_open(own ++ "/notebook.with", own, 1)
+            assert(problem.len() == 0, problem)
+            let verdict = type_scenario(session, scenarios, holder, kind)
+            if verdict.len() > 0:
                 wrong += 1
-                print(f"WRONG {label}: the redefinition was refused: {again.message}")
-                continue
-            let read = session.submit(holder_read(holder, n))
-            let got = if read.ok: read.shown.value ++ "" else: "refused: " ++ read.message
-            if got != "5":
-                wrong += 1
-                print(f"WRONG {label}: the earlier value then read {got}, wanted 5")
-            let probed = session.submit(probe(kind, n))
-            assert(probed.ok, label ++ ": " ++ probed.message)
-            let crossed = session.submit(f"nx{n}({holder_value(holder, n)})\n")
-            if crossed.ok:
-                wrong += 1
-                print(f"WRONG {label}: a function over the new type accepted the earlier value and gave {crossed.shown.value}")
-    print(f"type matrix: {scenarios} scenarios, {wrong} wrong")
-    let closed = session.close()
-    print(f"the session closed: {closed.ok}")
+                print(verdict)
+            if not session.close().ok: unclosed += 1
+    print(f"type matrix: {scenarios} scenarios, each in a session of its own, {wrong} wrong, {unclosed} sessions did not close")
     assert(runtime_remove_tree(dir) == 0)

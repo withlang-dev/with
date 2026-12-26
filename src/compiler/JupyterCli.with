@@ -3,6 +3,7 @@ use compiler.JupyterProtocol.*
 use compiler.JupyterSemantic.*
 use compiler.JupyterKernel.*
 use compiler.SessionEngine.*
+use compiler.SessionDocument.*
 use compiler.SessionUnwind.*
 use compiler.LlvmBridge.wl_search_symbol
 use Lexer
@@ -443,27 +444,6 @@ fn jupyter_kernel_cli_main(argc: i32) -> i32:
     for r in &rest: all_args.push(with_str_clone_ref(r))
     jup_cli_cmd_serve(all_args)
 
-fn jupyter_notebook_split_cells(text: &str) -> List[str]:
-    let cells = List[str].new()
-    let lexer = Lexer.init(text, 0)
-    let tokens = lexer.tokenize_with_comments()
-    var start: isize = 0
-    for (i, tag) in tokens.tags.enumerate():
-        if tag != TokenKind.TK_COMMENT: continue
-        let pos = tokens.get_start(i)
-        let end = tokens.get_end(i)
-        if not text.slice(pos, end).starts_with("// %%"): continue
-        var line = pos
-        while line > start and text.byte_at(line - 1) != 10: line -= 1
-        if text.slice(line, pos).trim().len() > 0: continue
-        let cell = text.slice(start, line)
-        if cell.trim().len() > 0: cells.push(cell)
-        start = end
-        if start < text.len() and text.byte_at(start) == 10: start += 1
-    let last = text.slice(start, text.len())
-    if last.trim().len() > 0: cells.push(last)
-    cells
-
 fn jup_emit_terminal_output(res: &SessionSubmitResult):
     for caller in &res.stale_callers: with_eprint(caller)
     var out: isize = 0
@@ -483,52 +463,74 @@ fn jup_emit_terminal_output(res: &SessionSubmitResult):
 
 fn jupyter_notebook_cli_main(argc: i32) -> i32:
     if argc < 3:
-        with_eprint("usage: with notebook <file.with>")
+        with_eprint("usage: with notebook [--continue] [--write | -o <dest>] <file.with|.ipynb|.wnb>")
         return 2
-    let arg = with_arg_at(2)
-    if arg == "--help" or arg == "-h":
-        print("usage: with notebook <file.with>\nRuns `// %%`-delimited With cells sequentially in one persistent SessionEngine.")
-        return 0
-    if runtime_file_exists(arg) == 0:
-        with_eprint("error: notebook file not found: " ++ arg)
+    var stop_on_error = true
+    var write_back = false
+    var out_path = ""
+    var arg = ""
+    var i = 2
+    while i < argc:
+        let token = with_arg_at(i)
+        if token == "--help" or token == "-h":
+            print("usage: with notebook [--continue] [--write | -o <dest>] <file.with|.ipynb|.wnb>\nRuns a .with, .ipynb or .wnb document sequentially in one persistent SessionEngine.")
+            return 0
+        else if token == "--continue":
+            stop_on_error = false
+        else if token == "--write":
+            write_back = true
+        else if token == "-o" and i + 1 < argc:
+            write_back = true
+            i += 1
+            out_path = with_arg_at(i)
+        else if arg.len() == 0:
+            arg = token
+        else:
+            with_eprint("error: unexpected argument: " ++ token)
+            return 2
+        i += 1
+    if arg.len() == 0:
+        with_eprint("usage: with notebook [--continue] [--write | -o <dest>] <file.with|.ipynb|.wnb>")
+        return 2
+    let (document, unopened) = session_document_open(arg)
+    if unopened.len() > 0:
+        with_eprint("error: " ++ unopened)
         return 1
-    let src = runtime_read_file(arg)
-    let cells = jupyter_notebook_split_cells(src)
-    let cwd = runtime_getcwd()
-    let self_exe = with_self_exe()
-    let created = session_engine_create(self_exe, cwd, 1)
-    var eng = created.0
-    if created.1.len() > 0:
-        with_eprint("error: notebook session init failed: " ++ created.1)
+    defer: session_document_close(document)
+    var (run, unstarted) = session_document_begin(document, with_self_exe())
+    if unstarted.len() > 0:
+        with_eprint("error: notebook session init failed: " ++ unstarted)
         return 1
     var rc: i32 = 0
-    for cell in &cells:
-        let trimmed = cell.trim()
-        if trimmed.len() == 0: continue
-        let cmd = jupyter_parse_command(cell)
-        if cmd.is_command and not cmd.timed():
-            var site = sess_diagnostic("session", 1, 1)
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(eng, cmd, cell, site)
-            if ok_c:
-                if pl_c.len() > 0: print(pl_c)
-            else:
-                if em_c.len() > 0: with_eprint(em_c)
-                rc = 1
-                break
+    var running = true
+    while running:
+        let stepped = run.step(document)
+        if stepped.is_none():
+            running = false
             continue
-        let (eng2, res, timing) = jupyter_submit_source(eng, cell, true, cmd)
-        eng = eng2
-        jup_emit_terminal_output(res)
-        if timing.len() > 0: with_write(timing)
-        if not res.ok:
-            if res.error_message.len() > 0: with_eprint(res.error_message)
+        let cell = stepped.unwrap()
+        if cell.command:
+            if cell.ok and cell.said.len() > 0: print(cell.said)
+            let ended_errors = session_engine_ended().1
+            if ended_errors.len() > 0: with_ewrite(ended_errors)
+            if not cell.ok and cell.refused.len() > 0: with_eprint(cell.refused)
+        else:
+            jup_emit_terminal_output(cell.result)
+            if cell.timing.len() > 0: with_write(cell.timing)
+            if not cell.ok and cell.result.error_message.len() > 0: with_eprint(cell.result.error_message)
+        if not cell.ok:
             rc = 1
-            break
-    let issue = session_engine_dispose(eng)
-    let (printed, complained) = session_engine_ended()
+            if stop_on_error: running = false
+    let (issue, printed, complained) = run.finish()
     if printed.len() > 0: with_write(printed)
     if complained.len() > 0: with_ewrite(complained)
     if issue.len() > 0:
         with_eprint("session shutdown failed: " ++ issue)
         return 1
+    if write_back:
+        let dest = if out_path.len() > 0: out_path else: document.path ++ ""
+        let write_err = session_document_write_results(document, run.results, rc == 0, dest)
+        if write_err.len() > 0:
+            with_eprint("error: " ++ write_err)
+            return 1
     rc

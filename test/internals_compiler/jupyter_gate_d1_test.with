@@ -521,7 +521,7 @@ fn jupyter_gate_d1_cli_main() -> bool:
     let lim = jupyter_limits_to_zmtp(def_lim)
     let nested = inner_dir ++ "/notebooks"
     assert(runtime_mkdir_p(nested) == 0)
-    if target_spec_os() == "Linux": jup_d1_project_boundary(self_exe, outer_dir, inner_dir, nested)
+    if target_spec_os() != "Windows": jup_d1_project_boundary(self_exe, outer_dir, inner_dir, nested)
     let (kok, k0, kerr) = jupyter_kernel_start(cfg, self_exe, nested, 1, lim)
     if not kok:
         with_eprint("FAIL GATE-D-1: kernel start failed: " ++ kerr)

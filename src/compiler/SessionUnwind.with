@@ -1136,6 +1136,8 @@ unsafe fn session_runtime_panic_cb(msg: *const u8, size: i64, file: *const u8, f
         (*ctx).failure_kind = kind
         if kind != SESSION_FAIL_INTERRUPT:
             (*ctx).panic_payload = with_str_from_bytes(msg + SESSION_FIBER_HEADER as u64, size - SESSION_FIBER_HEADER)
+            if (*ctx).interactive and (*ctx).last_msg.len() == 0:
+                (*ctx).last_msg = if (*ctx).panic_payload.starts_with("panic: "): (*ctx).panic_payload.slice(7, (*ctx).panic_payload.len()) else: with_str_clone_ref((*ctx).panic_payload)
         with_free(msg as *mut c_void)
     else:
         session_claim_panic(ctx_addr)
@@ -1296,11 +1298,16 @@ fn session_invoke_root(root_addr: u64) -> i32:
     let cookie = wl_search_symbol("with_session_set_root_cookie")
     let trace = if session_guest_arg_count() != 0: wl_search_symbol("with_session_guest_trace") else: 0 as u64
     let cb: unsafe extern "C" fn(*const u8, i64, *const u8, i64, i32, i32) -> Unit = session_runtime_panic_cb
+    let waits = wl_search_symbol("with_session_set_wait_hooks")
+    let due: extern "C" fn() -> i32 = session_wait_interrupt_due_cb
+    let deliver: extern "C" fn() -> Unit = session_wait_interrupt_deliver_cb
     unsafe:
         let set_hook: extern "C" fn(i64) -> i64 = *(&hook as *const u64 as *const extern "C" fn(i64) -> i64)
         let set_cookie: extern "C" fn(u64) -> u64 = *(&cookie as *const u64 as *const extern "C" fn(u64) -> u64)
         let prev_cookie = if cookie != 0: set_cookie(g_session_root_cookie) else: 0 as u64
         let prev_hook = if hook != 0: set_hook(cb as i64) else: 0 as i64
+        let set_waits: extern "C" fn(i64, i64) -> Unit = *(&waits as *const u64 as *const extern "C" fn(i64, i64) -> Unit)
+        if waits != 0: set_waits(due as i64, deliver as i64)
         let entry: extern "C" fn(i64) -> i32 = *(&root_addr as *const u64 as *const extern "C" fn(i64) -> i32)
         let guest_trace: extern "C" fn(i32) -> Unit = *(&trace as *const u64 as *const extern "C" fn(i32) -> Unit)
         let setter = if session_guest_arg_count() != 0: wl_search_symbol("with_session_set_fault_fd") else: 0 as u64
@@ -1316,6 +1323,7 @@ fn session_invoke_root(root_addr: u64) -> i32:
         if setter != 0: let _old = arm(previous_fd)
         g_guest_main_thread = 0
         if trace != 0: guest_trace(0)
+        if waits != 0: set_waits(0, 0)
         if hook != 0: set_hook(prev_hook)
         if cookie != 0: set_cookie(prev_cookie)
         let ctx = g_active_session_ctx as *mut SessionExecContext
@@ -1326,8 +1334,6 @@ fn session_invoke_root(root_addr: u64) -> i32:
         (*ctx).fiber_outcome = []
         return caught
 
-var g_sess_dbg_poll_fn: i64 = 0
-var g_sess_dbg_poll_ctx: i64 = 0
 var g_session_pending_interrupt: Atomic[i32]
 
 var g_session_execution_ms: i64 = 0
@@ -1386,7 +1392,69 @@ fn session_spawn_task(entry: *const u8, arg: *mut u8, result: *mut u8, size: i32
             i -= 1
             if with_runtime_fiber_is_live((*ctx).task_ids[i]) == 0: (*ctx).task_ids.remove(i)
         (*ctx).task_ids.push(id)
+        if with_fiber_in_fiber() == 0: g_session_cell_tasks.push(SessionCellTask { id, origin: (*ctx).submission_id, announced: false })
     id
+
+type SessionCellTask {
+    id: i32,
+    origin: i64,
+    announced: bool,
+}
+
+impl Copy for SessionCellTask
+
+var g_session_cell_tasks = List[SessionCellTask].new()
+
+fn session_tasks_owed() -> bool:
+    if session_tasks_pending(): return true
+    for task in &g_session_cell_tasks:
+        if not task.announced: return true
+    false
+
+unsafe fn session_task_failure(text: *const u8, size: i32) -> str:
+    if text == null or size < SESSION_FIBER_HEADER: return "a task stopped before its end"
+    if (*text) as i32 == SESSION_FAIL_INTERRUPT: return "interrupted"
+    with_str_from_bytes(text + SESSION_FIBER_HEADER as u64, (size - SESSION_FIBER_HEADER) as i64)
+
+fn session_tasks_unobserved_panic() -> (i64, str):
+    let address = wl_search_symbol("with_runtime_fiber_panic")
+    if address == 0:
+        g_session_cell_tasks.clear()
+        return (0, "")
+    let panic_of: extern "C" fn(i32, *mut *const u8, *mut i32) -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn(i32, *mut *const u8, *mut i32) -> i32)
+    var at = g_session_cell_tasks.len()
+    while at > 0:
+        at -= 1
+        let task = g_session_cell_tasks[at]
+        if task.announced: continue
+        var text: *const u8 = null
+        var size = 0
+        if panic_of(task.id, &raw mut text, &raw mut size) != 0:
+            g_session_cell_tasks[at].announced = true
+            return (task.origin, unsafe { session_task_failure(text, size) })
+        if with_runtime_fiber_is_live(task.id) == 0 or with_runtime_fiber_is_completed(task.id) != 0: g_session_cell_tasks.remove(at)
+    (0, "")
+
+fn session_tasks_reap() -> str:
+    var unheard = ""
+    loop:
+        let (origin, said) = session_tasks_unobserved_panic()
+        if origin == 0: break
+        unheard ++= "a task stopped on a panic that no cell awaited: " ++ said ++ "\n"
+    for task in &g_session_cell_tasks:
+        var text: *const u8 = null
+        var size = 0
+        var cancelled = 0
+        if unsafe { with_runtime_take_completed_fiber(task.id, &raw mut text, &raw mut size, &raw mut cancelled) } != 0 and text != null:
+            with_free(text as *mut c_void)
+    g_session_cell_tasks.clear()
+    unheard
+
+fn session_task_cancel_state(state: i32) -> i32:
+    let address = wl_search_symbol("with_runtime_current_cancel_state_swap")
+    if address == 0: return 0
+    let swap: extern "C" fn(i32) -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn(i32) -> i32)
+    swap(state)
 
 fn session_orc_checkpoint_poll_cb():
     let ctx_addr = g_active_session_ctx
@@ -1394,29 +1462,48 @@ fn session_orc_checkpoint_poll_cb():
     g_orc_cell_poll_ticks = g_orc_cell_poll_ticks + 1
     if g_session_watch_fn != 0 and g_orc_cell_poll_ticks % 4096 == 0:
         let watch: extern "C" fn(i64) -> Unit = unsafe *(&g_session_watch_fn as *const i64 as *const extern "C" fn(i64) -> Unit)
+        let cancellation = session_task_cancel_state(0)
         watch(g_session_watch_ctx)
-    if g_sess_dbg_poll_fn != 0:
-        let cb: extern "C" fn(i64, i64) -> Unit = unsafe *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
-        cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
+        session_task_cancel_state(cancellation)
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        session_take_interrupt_request(ctx_addr)
+        if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
+            (*ctx).interrupt_requested_epoch = (*ctx).epoch
+            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
+        if session_interrupt_should_deliver(ctx): session_deliver_interrupt(ctx_addr)
+
+fn session_take_interrupt_request(ctx_addr: i64):
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         if session_clock_expired(): session_request_active_interrupt()
         if g_session_pending_interrupt.load(.Acquire) != 0 and g_session_pending_interrupt.swap(0) != 0:
             (*ctx).interrupt_requested_epoch = (*ctx).epoch
             session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
-        if g_orc_cell_interrupt_at > 0 and g_orc_cell_poll_ticks == g_orc_cell_interrupt_at:
-            (*ctx).interrupt_requested_epoch = (*ctx).epoch
-            session_record_event(ctx_addr, TT_EV_INTERRUPT_REQ, g_orc_cell_poll_ticks)
-        if session_interrupt_should_deliver(ctx):
-            session_record_event(ctx_addr, TT_EV_INTERRUPT_DELIVER, g_orc_cell_poll_ticks)
-            (*ctx).unwind_active = 1
-            (*ctx).failure_sequence += 1
-            (*ctx).logical_failure_id = (*ctx).failure_sequence
-            (*ctx).failure_kind = SESSION_FAIL_INTERRUPT
-            if target_spec_resolved_name().starts_with("windows_"):
-                session_raise_native_windows(ctx, SESSION_FAIL_INTERRUPT)
-            else:
-                session_raise_native_itanium(ctx, SESSION_FAIL_INTERRUPT)
+
+fn session_deliver_interrupt(ctx_addr: i64):
+    unsafe:
+        let ctx = ctx_addr as *mut SessionExecContext
+        session_record_event(ctx_addr, TT_EV_INTERRUPT_DELIVER, g_orc_cell_poll_ticks)
+        (*ctx).unwind_active = 1
+        (*ctx).failure_sequence += 1
+        (*ctx).logical_failure_id = (*ctx).failure_sequence
+        (*ctx).failure_kind = SESSION_FAIL_INTERRUPT
+        if target_spec_resolved_name().starts_with("windows_"):
+            session_raise_native_windows(ctx, SESSION_FAIL_INTERRUPT)
+        else:
+            session_raise_native_itanium(ctx, SESSION_FAIL_INTERRUPT)
+
+fn session_wait_interrupt_due_cb() -> i32:
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0: return 0
+    session_take_interrupt_request(ctx_addr)
+    session_interrupt_should_deliver(ctx_addr as *mut SessionExecContext) as i32
+
+fn session_wait_interrupt_deliver_cb():
+    let ctx_addr = g_active_session_ctx
+    if ctx_addr == 0: return
+    if session_interrupt_should_deliver(ctx_addr as *mut SessionExecContext): session_deliver_interrupt(ctx_addr)
 
 fn session_orc_suspending_end_cb(exn_addr: i64):
     session_suspending_end_native_eh(g_active_session_ctx, exn_addr)
@@ -1696,6 +1783,31 @@ fn session_rt_display(json: &str, valid: i32):
             return
         (*p).available -= json.len()
         (*p).displays.push(SessionDisplay { stdout_bytes: out, stderr_bytes: err, data: with_str_clone_ref(json), stream_only: false })
+
+type SessionProgress {
+    out: List[u8], err: List[u8], displays: List[SessionDisplay],
+    out_end: isize, err_end: isize, displays_end: isize,
+}
+
+fn session_presented_since(out_from: isize, err_from: isize, displays_from: isize) -> SessionProgress:
+    var progress = SessionProgress { out: [], err: [], displays: [], out_end: out_from, err_end: err_from, displays_end: displays_from }
+    if g_session_presentation == 0 or g_session_pipes == 0: return progress
+    while g_session_present_lock.swap(1, .Acquire) != 0: {}
+    defer: g_session_present_lock.store(0, .Release)
+    session_lock_drain()
+    defer: g_session_drain_lock.store(0, .Release)
+    unsafe:
+        let pipes = g_session_pipes as *mut SessionPipes
+        let shown = g_session_presentation as *mut SessionPresentation
+        if (*pipes).out_path.len() == 0 or not (*pipes).user: return progress
+        progress.out_end = (*pipes).current.out.len()
+        progress.err_end = (*pipes).current.err.len()
+        progress.displays_end = (*shown).displays.len()
+        for at in out_from..progress.out_end: progress.out.push((*pipes).current.out[at])
+        for at in err_from..progress.err_end: progress.err.push((*pipes).current.err[at])
+        for at in displays_from..progress.displays_end:
+            progress.displays.push(SessionDisplay { stdout_bytes: (*shown).displays[at].stdout_bytes - out_from as i64, stderr_bytes: (*shown).displays[at].stderr_bytes - err_from as i64, stream_only: (*shown).displays[at].stream_only, data: with_str_clone_ref((*shown).displays[at].data) })
+    progress
 
 fn session_rt_result(kind: i32, value: &str):
     assert(g_session_presentation != 0, "no active submission for expression result")
@@ -2131,7 +2243,7 @@ var g_session_drive_everyone = false
 fn session_tasks_pending() -> bool: with_runtime_has_fibers() != 0
 
 fn session_tasks_capability() -> str:
-    if wl_search_symbol("with_runtime_next_session_ctx") == 0 or wl_search_symbol("with_runtime_request_cancel_all") == 0 or wl_search_symbol("with_fiber_session_ctx_set") == 0:
+    if wl_search_symbol("with_runtime_next_session_ctx") == 0 or wl_search_symbol("with_runtime_request_cancel_all") == 0 or wl_search_symbol("with_fiber_session_ctx_set") == 0 or wl_search_symbol("with_session_set_wait_hooks") == 0:
         return "this runtime cannot run a session's tasks between cells"
     ""
 
@@ -2146,6 +2258,12 @@ fn session_tasks_cancel():
     if address == 0: return
     let cancel: extern "C" fn() -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn() -> i32)
     cancel()
+
+fn session_tasks_live_from(origin: i64) -> bool:
+    let address = wl_search_symbol("with_runtime_session_ctx_live")
+    if address == 0: return true
+    let live: extern "C" fn(i64) -> i32 = unsafe *(&address as *const u64 as *const extern "C" fn(i64) -> i32)
+    live(origin) != 0
 
 fn session_tasks_next_origin() -> i64:
     let address = wl_search_symbol("with_runtime_next_session_ctx")
@@ -3574,49 +3692,8 @@ let SESS_SLOT_MOVED: i32 = 2
 var g_sess_dispatch_called: [256]i64 = [0; 256]
 var g_sess_access_clock: i64 = 0
 var g_sess_dispatch_units: [256]i64 = [0; 256]
-var g_sess_unit_active_pins: [512]i32 = [0; 512]
-var g_sess_pin_dispatch: [512]i64 = [0; 512]
-var g_sess_pin_unit: [512]i64 = [0; 512]
-var g_sess_pin_extent: i64 = 0
 var g_sess_stale_triggered: i32 = 0
 var g_sess_current_unit_id: i64 = 0
-
-fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
-    session_rt_frame_count(dispatch_id, uid) > 0 or session_rt_frame_count(-dispatch_id, uid) > 0
-
-fn session_rt_frame_count(dispatch_id: i64, uid: i64) -> i32:
-    for i in 0..g_sess_pin_extent:
-        if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return g_sess_unit_active_pins[i]
-    0
-
-fn session_rt_unit_pin_enter_cb(key: i64) -> i64:
-    if key <= -SESS_MAX_DISPATCH or key >= SESS_MAX_DISPATCH: session_os_exit(134)
-    let dispatch_id = if key < 0: -key else: key
-    if g_sess_dispatch_called[dispatch_id] == 0:
-        g_sess_access_clock += 1
-        g_sess_dispatch_called[dispatch_id] = g_sess_access_clock
-    let uid = g_sess_dispatch_units[dispatch_id]
-    var free = g_sess_pin_extent
-    for i in 0..g_sess_pin_extent:
-        if g_sess_unit_active_pins[i] == 0:
-            if free == g_sess_pin_extent: free = i
-        else if g_sess_pin_dispatch[i] == key and g_sess_pin_unit[i] == uid:
-            g_sess_unit_active_pins[i] += 1
-            return i
-    if free >= SESS_MAX_UNITS:
-        with_eprint("ResourceLimit: session frame pin table exhausted")
-        if g_active_session_ctx != 0: session_jit_raise_panic(g_active_session_ctx)
-        session_os_exit(134)
-    if free == g_sess_pin_extent: g_sess_pin_extent += 1
-    g_sess_pin_dispatch[free] = key
-    g_sess_pin_unit[free] = uid
-    g_sess_unit_active_pins[free] = 1
-    free
-
-fn session_rt_unit_pin_exit_cb(token: i64):
-    if token < 0 or token >= SESS_MAX_UNITS or g_sess_unit_active_pins[token] <= 0: session_os_exit(134)
-    g_sess_unit_active_pins[token] -= 1
-    while g_sess_pin_extent > 0 and g_sess_unit_active_pins[g_sess_pin_extent - 1] == 0: g_sess_pin_extent -= 1
 
 type SessionMatResult {
     session: OrcSession,

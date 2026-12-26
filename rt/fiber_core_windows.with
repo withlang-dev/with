@@ -30,6 +30,8 @@ extern fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64
 extern fn rt_thread_join(handle: i64) -> i32
 extern fn rt_nanosleep(ns: i64) -> i32
 extern fn rt_clock_ns() -> i64
+extern fn with_session_wait_interrupt_due() -> i32
+extern fn with_session_wait_interrupt_deliver()
 // The thread a worker runs on, as Win32 numbers it.
 extern fn GetCurrentThreadId() -> u32
 extern fn AcquireSRWLockExclusive(lock: *mut u8)
@@ -753,6 +755,18 @@ fn scheduler_worker_entry(arg: *mut u8) -> *mut u8:
 pub fn with_fiber_in_fiber() -> i32:
     if current_worker_fiber() != 0: 1 else: 0
 
+/// Sets the current fiber's cancellation state to `state` (bit 0: cancellation
+/// requested, bit 1: its return marked cancelled) and answers the state it
+/// had. A session runs its own code on a task's stack with the state set
+/// aside, and puts it back.
+pub fn with_runtime_current_cancel_state_swap(state: i32) -> i32:
+    let current = current_worker_fiber()
+    if current == 0: return 0
+    let had = (fiber_cancel_requested(current) != 0) as i32 | ((fiber_cancelled_return(current) != 0) as i32 << 1)
+    fiber_set_cancel_requested(current, state & 1)
+    fiber_set_cancelled_return_flag(current, (state >> 1) & 1)
+    had
+
 pub fn with_runtime_current_cancel_requested() -> i32:
     let current = current_worker_fiber()
     if current == 0:
@@ -980,6 +994,9 @@ pub fn with_fiber_sleep_until(wake_at: i64) -> i32:
         let wait = wake_at - rt_clock_ns()
         return if wait > 0: rt_nanosleep(wait) else: 0
     while true:
+        // D291 rule 6: a session interrupt finds a sleeping fiber here, with
+        // its wake time cleared, and unwinds it.
+        if with_session_wait_interrupt_due() != 0: with_session_wait_interrupt_deliver()
         if fiber_cancel_requested(current) != 0: return -1
         let now = rt_clock_ns()
         if now >= wake_at:
@@ -1139,6 +1156,21 @@ pub unsafe fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *m
     scheduler_unlock()
     1
 
+/// Whether fiber `fiber_id` ended on a panic nobody has taken. The message
+/// stays with the fiber, for whoever joins it.
+pub unsafe fn with_runtime_fiber_panic(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32:
+    *panic_msg_out = 0 as *const u8
+    *panic_msg_len_out = 0
+    scheduler_lock()
+    let f = fiber_lookup(fiber_id)
+    var panicked: i32 = 0
+    if f != 0 and fiber_state(f) == FIBER_STATE_DONE and fiber_has_panic(f) != 0:
+        *panic_msg_out = fiber_panic_msg(f)
+        *panic_msg_len_out = fiber_panic_msg_len(f)
+        panicked = 1
+    scheduler_unlock()
+    panicked
+
 pub unsafe fn with_runtime_take_panicked_fiber(fiber_id_out: *mut i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32:
     *fiber_id_out = 0
     *panic_msg_out = 0 as *const u8
@@ -1185,6 +1217,19 @@ pub fn with_runtime_next_session_ctx() -> i64:
         if f != 0: next = load_i64(f, FIBER_OFF_SESSION_CTX)
     scheduler_unlock()
     next
+
+/// 1 while a fiber started under session context `ctx` has not been reaped:
+/// the session still owes that context whatever the fiber prints or fails with.
+pub fn with_runtime_session_ctx_live(ctx: i64) -> i32:
+    scheduler_lock()
+    var live: i32 = 0
+    var slot: i32 = 0
+    while slot < MAX_FIBERS and live == 0:
+        let f = load_i64_index(fibers_by_slot_base(), slot)
+        if f != 0 and load_i64(f, FIBER_OFF_SESSION_CTX) == ctx: live = 1
+        slot = slot + 1
+    scheduler_unlock()
+    live
 
 pub fn with_runtime_request_cancel_all() -> i32:
     scheduler_lock()

@@ -2,6 +2,7 @@ use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
 use Ast
+use ContractRename
 use Lexer
 use Parser
 use InternPool
@@ -1485,11 +1486,11 @@ fn import_not_found_message(dotted: &str) -> str:
         return "module '" ++ dotted ++ "' is in this compiler as the '" ++ bundle ++ "' bundle, an object without source; this compilation needs its source (--emit-c compiles every module in-unit), so run it from a With source checkout"
     var msg = "import module not found: '" ++ dotted ++ "'"
     if with_fs_is_dir("out/gen") == 0:
-        msg = msg ++ " (build-generated modules live under out/gen; run `with build` once in a fresh checkout)"
+        msg = msg ++ " (build-generated modules live under out/gen; run `with build :dev` or `with build` once in a fresh checkout)"
     msg
 
 fn resolve_file_exists(path: &str) -> bool:
-    bundle_interface_registered(path) or with_fs_read_file(path).len() > 0
+    bundle_interface_overridden(path) or bundle_interface_registered(path) or with_fs_read_file(path).len() > 0
 
 fn resolve_parent_lib_candidate(module_dir: &str, rel_path: &str) -> str:
     var cur = with_str_clone_ref(module_dir)
@@ -2001,7 +2002,7 @@ impl ResolveState:
                     process_interface_module(work, src.text)
                     work += 1
                     continue
-                let text = resolve_normalize_source_text(src.text)
+                let text = contract_respell_cached_dep_source(path, resolve_normalize_source_text(src.text))
                 if text.len() == 0:
                     emit_import_error(work, "failed to read imported module")
                     module_processed[work] = 1

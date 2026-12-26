@@ -1,0 +1,47 @@
+//! expect-stdout: the kernel counted every refused message while two threads refused them
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+
+let FORGERS = 24
+let OWN_REFUSALS = 3000000
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let conn = jupyter_parse_connection_json("{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"signature_scheme\":\"hmac-sha256\",\"key\":\"secret-test-key-0123456789abcdef\"}", true)
+    assert(conn.0, conn.2)
+    let limits = JZmtpLimits { max_frame_bytes: 1048576, max_message_bytes: 2097152, max_frames: 32 }
+    let (started, opened, issue) = jupyter_kernel_start(conn.1, exe, "", 1, limits)
+    assert(started, issue)
+    var k = opened
+    let forgers = []
+    for n in 0..FORGERS:
+        var (dealer, unable) = jzmtp_begin_dealer(k.cfg.control_port, jzmtp_bytes_from_str(f"forger-{n}"), limits, 1000)
+        jupyter_kernel_accept_channel(k, "control")
+        assert(unable.len() == 0 and dealer.finish_handshake(1000).len() == 0)
+        forgers.push(dealer)
+    let before = k.rejected_invalid_count
+    let watcher = jup_execution_begin(k, "{}", [], false, 1)
+    assert(watcher >= 0)
+    let header = JupyterHeader { msg_id: "forged", session: "forger", username: "test", date: "2026-12-25T00:00:00Z", msg_type: "kernel_info_request", version: "5.5" }
+    for n in 0..FORGERS:
+        assert(forgers[n].send_multipart(jupyter_encode_wire([], jupyter_header_to_json_str(header), "{}", "{}", "{}", [], "another key")).len() == 0)
+    var own = 0
+    var closed = 0
+    while closed < FORGERS or own < OWN_REFUSALS:
+        k.rejected_invalid_count += 1
+        own += 1
+        if runtime_clock_nanos() == 0: break
+        if own % 65536 != 0 or closed == FORGERS: continue
+        closed = 0
+        for n in 0..FORGERS:
+            if forgers[n].closed: closed += 1
+            else if jzmtp_fd_readable(forgers[n].fd, 0) and forgers[n].recv_multipart(1).2 == "eof": forgers[n].close()
+    jup_execution_end(k, watcher)
+    let counted = k.rejected_invalid_count - before
+    assert(counted == own + FORGERS, f"the kernel counted {counted} refusals: its own thread made {own} and its watcher thread {FORGERS}")
+    print("the kernel counted every refused message while two threads refused them")
+    assert(jupyter_kernel_close(k).len() == 0)

@@ -1,0 +1,27 @@
+use compiler.SessionEngine.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+const GUARD = "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        print(f\"stdout drop {id}\")\n        eprint(f\"stderr drop {id}\")\n"
+
+pub fn run_session_ended_output():
+    comptime_workspace_native_register()
+    var (eng, issue) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
+    assert(issue.len() == 0, issue)
+    assert(ran(eng, GUARD ++ "let a = Guard { id: 1 }").ok)
+    let reset = ran(eng, "%reset")
+    assert(reset.ok and reset.output.contains("stdout drop 1"), "a reset printed: " ++ reset.output)
+    assert(reset.stderr_output.contains("stderr drop 1"), "a reset's error output: [" ++ reset.stderr_output ++ "]")
+
+    let started = ran(eng, GUARD ++ "use std.fs\nasync fn nap() -> i32: 1\nasync fn waits(held: Guard) -> i64:\n    while not fs.file_exists(\"/no/such/file\"): nap().await\n    held.id\nvar task = waits(Guard { id: 2 })")
+    assert(started.ok, started.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    let (printed, complained) = session_engine_ended()
+    assert(printed.contains("stdout drop 2"), "closing a session with a task printed: " ++ printed)
+    assert(complained.contains("stderr drop 2"), "closing a session with a task, its error output: [" ++ complained ++ "]")
+    print("what a reset and a close destroyed was heard on both streams, a stopped task's value included")

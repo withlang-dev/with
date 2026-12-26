@@ -44,4 +44,5 @@ tracking lands, not as permitted.
 ## Implementation
 
 `Sema.session_settle_moves` and `Sema.session_capture_blocker`;
-`test/internals_compiler/session_frame_moves_test.with`.
+`test/internals_compiler/cases/session_frame_moves.with` (run by
+`test/internals_compiler/session_suite_c_test.with`).

@@ -1,0 +1,43 @@
+//! expect-stdout: 3
+//! expect-stdout: 18
+//! expect-stdout: 6
+//! expect-stdout: 2
+
+fn once_each() -> i64:
+    var total: i64 = 0
+    for outer in 0..3:
+        defer: total += 1
+    total
+
+fn a_loop_each() -> i64:
+    var total: i64 = 0
+    for outer in 0..3:
+        defer:
+            for inner in 0..4:
+                total += inner
+    total
+
+fn jumps_each() -> i64:
+    var total: i64 = 0
+    for outer in 0..3:
+        defer:
+            for inner in 0..4:
+                if inner == 1: continue
+                if inner == 3: break
+                total += inner
+    total
+
+fn in_a_branch() -> i64:
+    var total: i64 = 0
+    var round: i64 = 0
+    while round < 2:
+        round += 1
+        if round > 0:
+            defer: total += 1
+    total
+
+fn main:
+    print(once_each())
+    print(a_loop_each())
+    print(jumps_each())
+    print(in_a_branch())

@@ -1,0 +1,870 @@
+use compiler.JupyterSemantic.*
+use compiler.SessionEngine.*
+use compiler.SessionUnwind.*
+use compiler.ProjectConfig.project_config_absolutize_path
+use compiler.BundleInterfaces.bundle_text_sha256
+use compiler.LlvmBridge.{wl_open_process_symbols, wl_search_symbol}
+use Resolve.resolve_dirname
+use compiler.Runtime
+use std.json
+use compiler.JupyterZmtp.{JupJsonObj, JupJsonEntry, jup_bootstrap_object, jup_json_items, jup_json_entry, jup_json_compact}
+use std.zip
+use std.crypto.sha256.{sha256_hash, sha256_hex}
+use std.encoding.base64.base64_decode
+use std.string.StringBuilder
+use rt.rt_core
+use Lexer
+use Token
+
+enum DocumentKind:
+    Marked
+    Jupyter
+    Archive
+
+type DocumentCell {
+    id: str,
+    code: bool,
+    kind: str,
+    source: str,
+}
+
+type Document {
+    kind: DocumentKind,
+    path: str,
+    project: str,
+    embedded: bool,
+    work_dir: str,
+    raw_text: str,
+    wnb_toml: str,
+    wnb_with_toml: str,
+    wnb_has_with_toml: bool,
+    wnb_lock_json: str,
+    wnb_has_lock_json: bool,
+    attachment_names: List[str],
+    attachment_bytes: List[List[u8]],
+    cells: List[DocumentCell],
+}
+
+type DocumentCellResult {
+    id: str,
+    position: isize,
+    ok: bool,
+    command: bool,
+    said: str,
+    refused: str,
+    timing: str,
+    result: SessionSubmitResult,
+}
+
+type DocumentRunResult {
+    ok: bool,
+    cells: List[DocumentCellResult],
+    ended_stdout: str,
+    ended_stderr: str,
+    issue: str,
+}
+
+type DocumentRun {
+    engine: SessionEngine,
+    next: isize,
+    open: bool,
+    results: List[DocumentCellResult],
+}
+
+fn session_document_marker(line: &str) -> (bool, bool):
+    if not line.starts_with("// %%"): return (false, false)
+    (true, line.slice(5, line.len()).trim().starts_with("[markdown]"))
+
+fn session_document_marked_cells(text: &str) -> List[DocumentCell]:
+    let cells = List[DocumentCell].new()
+    let lexer = Lexer.init(text, 0)
+    let tokens = lexer.tokenize_with_comments()
+    var start = 0
+    var code = true
+    var seen_marker = false
+    for (i, tag) in tokens.tags.enumerate():
+        if tag != TokenKind.TK_COMMENT: continue
+        let pos = tokens.get_start(i)
+        let end = tokens.get_end(i)
+        let (marks, markdown) = session_document_marker(text.slice(pos, end))
+        if not marks: continue
+        var line = pos
+        while line > start and text.byte_at(line - 1) != 10: line -= 1
+        if text.slice(line, pos).trim().len() > 0: continue
+        let cell = text.slice(start, line)
+        if seen_marker or cell.trim().len() > 0:
+            cells.push(DocumentCell { id: f"c{cells.len() + 1}", code, kind: if code: "code" else: "markdown", source: cell ++ "" })
+        seen_marker = true
+        code = not markdown
+        start = end
+        if start < text.len() and text.byte_at(start) == 13: start += 1
+        if start < text.len() and text.byte_at(start) == 10: start += 1
+    let last = text.slice(start, text.len())
+    if seen_marker or last.trim().len() > 0:
+        cells.push(DocumentCell { id: f"c{cells.len() + 1}", code, kind: if code: "code" else: "markdown", source: last ++ "" })
+    cells
+
+fn session_document_whole(text: &str) -> i64: text.parse() ?? -1
+
+fn session_document_json_source_text(kind: i32, raw: &str) -> (bool, str):
+    if kind == 1: return (true, raw ++ "")
+    let (listed, parts) = jup_json_items(raw)
+    if kind != 6 or not listed: return (false, "")
+    var sb = StringBuilder.new()
+    for part in &parts:
+        if part.kind != 1: return (false, "")
+        sb.push_str(part.raw)
+    (true, sb.to_str())
+
+fn session_document_empty(kind: DocumentKind, path: &str) -> Document:
+    Document {
+        kind, path: path ++ "", project: "", embedded: false, work_dir: "", raw_text: "",
+        wnb_toml: "", wnb_with_toml: "", wnb_has_with_toml: false,
+        wnb_lock_json: "", wnb_has_lock_json: false,
+        attachment_names: [], attachment_bytes: [], cells: [],
+    }
+
+fn session_document_close(document: &Document):
+    if document.work_dir.len() > 0:
+        let _rm = runtime_remove_tree(document.work_dir)
+
+fn session_document_chdir(dir: &str) -> bool:
+    if dir.len() == 0: return false
+    if not wl_open_process_symbols(): return false
+    let sym = if with_sysinfo_os() == "Windows": "_chdir" else: "chdir"
+    let addr = wl_search_symbol(sym)
+    if addr == 0: return false
+    let cdir = with_str_to_cstr_ref(dir)
+    var ok = false
+    unsafe:
+        let cd: extern "C" fn(*const u8) -> i32 = *(&addr as *const u64 as *const extern "C" fn(*const u8) -> i32)
+        ok = cd(cdir as *const u8) == 0
+    with_free(cdir)
+    ok
+
+fn session_document_open_ipynb(path: &str) -> (Document, str):
+    let unopened = session_document_empty(DocumentKind.Jupyter, path)
+    let raw_text = runtime_read_file(path)
+    let root = jup_bootstrap_object(raw_text)
+    if not root.ok: return (unopened, "invalid JSON in notebook: " ++ path)
+    let (has_format, format_kind, format) = jup_json_entry(root, "nbformat")
+    if not has_format: return (unopened, "notebook missing nbformat field: " ++ path)
+    let nbformat = session_document_whole(format)
+    if format_kind != 2 or nbformat < 0: return (unopened, "notebook nbformat must be an integer: " ++ path)
+    if nbformat != 4:
+        return (unopened, f"unsupported nbformat {nbformat} (expected 4): " ++ path)
+    let (has_meta, meta_kind, meta_raw) = jup_json_entry(root, "metadata")
+    if has_meta and meta_kind == 5:
+        let meta = jup_bootstrap_object(meta_raw)
+        let (has_spec, spec_kind, spec_raw) = jup_json_entry(meta, "kernelspec")
+        if has_spec and spec_kind == 5:
+            let spec = jup_bootstrap_object(spec_raw)
+            let (named, name_kind, kname) = jup_json_entry(spec, "name")
+            if named and name_kind == 1 and kname.len() > 0 and kname != "with":
+                return (unopened, "unsupported notebook kernel '" ++ kname ++ "' (expected 'with'): " ++ path)
+    let (has_cells, cells_kind, cells_raw) = jup_json_entry(root, "cells")
+    if not has_cells: return (unopened, "notebook missing cells array: " ++ path)
+    let (listed, cell_values) = jup_json_items(cells_raw)
+    if cells_kind != 6 or not listed: return (unopened, "notebook cells must be an array: " ++ path)
+    let cells = List[DocumentCell].new()
+    for (ci, cell_value) in cell_values.enumerate():
+        let cv = jup_bootstrap_object(cell_value.raw)
+        if cell_value.kind != 5 or not cv.ok: return (unopened, f"malformed cell {ci} in notebook: " ++ path)
+        let (typed, type_kind, ctype) = jup_json_entry(cv, "cell_type")
+        if not typed: return (unopened, f"cell {ci} missing cell_type: " ++ path)
+        if type_kind != 1: return (unopened, f"cell {ci} cell_type must be a string: " ++ path)
+        if ctype != "code" and ctype != "markdown" and ctype != "raw":
+            return (unopened, f"cell {ci} has unsupported cell_type '{ctype}': " ++ path)
+        var cid = f"c{ci + 1}"
+        let (has_id, id_kind, given) = jup_json_entry(cv, "id")
+        if has_id and id_kind == 1 and given.len() > 0: cid = given
+        let (has_source, source_kind, source_raw) = jup_json_entry(cv, "source")
+        if not has_source: return (unopened, f"cell {cid} missing source: " ++ path)
+        let (src_ok, src_text) = session_document_json_source_text(source_kind, source_raw)
+        if not src_ok:
+            return (unopened, f"cell {cid} source must be a string or array of strings: " ++ path)
+        cells.push(DocumentCell { id: cid, code: ctype == "code", kind: ctype, source: src_text })
+    let project = resolve_dirname(project_config_absolutize_path(path))
+    var doc = session_document_empty(DocumentKind.Jupyter, path)
+    doc.project = project
+    doc.raw_text = raw_text
+    doc.cells = cells
+    (doc, "")
+
+fn session_document_json_lines(text: &str) -> str:
+    var sb = StringBuilder.new()
+    sb.push_str("[")
+    var start = 0
+    var first = true
+    var i = 0
+    while i < text.len():
+        if text.byte_at(i) == 10:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str(json_quote(text.slice(start, i + 1)))
+            start = i + 1
+        i += 1
+    if start < text.len():
+        if not first: sb.push_str(",")
+        sb.push_str(json_quote(text.slice(start, text.len())))
+    sb.push_str("]")
+    sb.to_str()
+
+fn session_document_ipynb_outputs(item: &DocumentCellResult) -> str:
+    var sb = StringBuilder.new()
+    sb.push_str("[")
+    var first = true
+    if item.command:
+        if item.ok and item.said.len() > 0:
+            let text = if item.said.ends_with("\n"): item.said ++ "" else: item.said ++ "\n"
+            sb.push_str("{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":" ++ session_document_json_lines(text) ++ "}")
+            first = false
+        else if not item.ok and item.refused.len() > 0:
+            let msg = json_quote(item.refused)
+            sb.push_str("{\"output_type\":\"error\",\"ename\":\"CompileError\",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ msg ++ "]}")
+            first = false
+        sb.push_str("]")
+        return sb.to_str()
+    let res = &item.result
+    var out = 0
+    var err = 0
+    for disp in &res.presentation.displays:
+        if out < disp.stdout_bytes:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str("{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":" ++ session_document_json_lines(res.output.slice(out, disp.stdout_bytes)) ++ "}")
+        if err < disp.stderr_bytes:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str("{\"output_type\":\"stream\",\"name\":\"stderr\",\"text\":" ++ session_document_json_lines(res.stderr_output.slice(err, disp.stderr_bytes)) ++ "}")
+        out = disp.stdout_bytes
+        err = disp.stderr_bytes
+        if not disp.stream_only and disp.data.len() > 0:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str("{\"output_type\":\"display_data\",\"data\":" ++ disp.data ++ ",\"metadata\":{}}")
+    if out < res.output.len():
+        if not first: sb.push_str(",")
+        first = false
+        sb.push_str("{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":" ++ session_document_json_lines(res.output.slice(out, res.output.len())) ++ "}")
+    if err < res.stderr_output.len():
+        if not first: sb.push_str(",")
+        first = false
+        sb.push_str("{\"output_type\":\"stream\",\"name\":\"stderr\",\"text\":" ++ session_document_json_lines(res.stderr_output.slice(err, res.stderr_output.len())) ++ "}")
+    if res.ok and res.exec_result.len() > 0 and res.presentation.kind > 0:
+        if not first: sb.push_str(",")
+        first = false
+        let data_json = if res.presentation.kind == 2: res.exec_result ++ "" else: "{\"text/plain\":" ++ json_quote(res.exec_result) ++ "}"
+        let ec = if res.exec_count > 0: f"{res.exec_count}" else: "null"
+        sb.push_str("{\"output_type\":\"execute_result\",\"execution_count\":" ++ ec ++ ",\"data\":" ++ data_json ++ ",\"metadata\":{}}")
+    if not res.ok:
+        if not first: sb.push_str(",")
+        first = false
+        let ename = if res.error_kind.len() > 0: res.error_kind ++ "" else: "CompileError"
+        let evalue = json_quote(res.error_message)
+        sb.push_str("{\"output_type\":\"error\",\"ename\":" ++ json_quote(ename) ++ ",\"evalue\":" ++ evalue ++ ",\"traceback\":[" ++ evalue ++ "]}")
+    sb.push_str("]")
+    sb.to_str()
+
+fn session_document_write_ipynb(document: &Document, results: &List[DocumentCellResult], dest: &str) -> str:
+    let root = jup_bootstrap_object(document.raw_text)
+    if not root.ok: return "cannot re-parse source notebook JSON for writing: " ++ document.path
+    var sb = StringBuilder.new()
+    sb.push_str("{\n")
+    var first_top = true
+    for top in &root.entries:
+        if not first_top: sb.push_str(",\n")
+        first_top = false
+        if top.key != "cells":
+            sb.push_str(" " ++ json_quote(top.key) ++ ": " ++ jup_json_compact(top.kind, top.raw))
+            continue
+        let (listed, cell_values) = jup_json_items(top.raw)
+        if not listed: return "notebook cells must be an array: " ++ document.path
+        sb.push_str(" \"cells\": [\n")
+        for (ci, cell_value) in cell_values.enumerate():
+            if ci > 0: sb.push_str(",\n")
+            var matched = -1
+            for (ri, r) in results.enumerate():
+                if r.position == ci and matched < 0: matched = ri
+            if matched < 0:
+                sb.push_str("  " ++ cell_value.raw)
+                continue
+            let item = &results[matched]
+            let ec_str = if item.command or item.result.exec_count <= 0: "null" else: f"{item.result.exec_count}"
+            let outs_str = session_document_ipynb_outputs(item)
+            let cv = jup_bootstrap_object(cell_value.raw)
+            sb.push_str("  {")
+            var first_ck = true
+            var wrote_ec = false
+            var wrote_out = false
+            for field in &cv.entries:
+                if not first_ck: sb.push_str(", ")
+                first_ck = false
+                if field.key == "execution_count":
+                    sb.push_str("\"execution_count\": " ++ ec_str)
+                    wrote_ec = true
+                else if field.key == "outputs":
+                    sb.push_str("\"outputs\": " ++ outs_str)
+                    wrote_out = true
+                else:
+                    sb.push_str(json_quote(field.key) ++ ": " ++ jup_json_compact(field.kind, field.raw))
+            if not wrote_ec:
+                if not first_ck: sb.push_str(", ")
+                first_ck = false
+                sb.push_str("\"execution_count\": " ++ ec_str)
+            if not wrote_out:
+                if not first_ck: sb.push_str(", ")
+                sb.push_str("\"outputs\": " ++ outs_str)
+            sb.push_str("}")
+        sb.push_str("\n ]")
+    sb.push_str("\n}\n")
+    if not session_atomic_write_text(dest, sb.to_str()):
+        return "cannot write executed notebook: " ++ dest
+    ""
+
+fn session_document_wnb_name_safe(name: &str) -> bool:
+    if name.len() == 0 or name.starts_with("/") or name.contains("\\") or name.contains(":"): return false
+    for part in name.split("/"):
+        if part == "..": return false
+    true
+
+fn session_document_wnb_id_valid(id: &str) -> bool:
+    if id.len() == 0 or id.len() > 64: return false
+    for b in id.bytes():
+        let ok = (b >= 'a' and b <= 'z') or (b >= '0' and b <= '9')
+        if not ok: return false
+    true
+
+fn session_document_parse_wnb_toml(text: &str) -> (bool, List[str], str):
+    var format_ok = false
+    var saw_cells = false
+    let ids = List[str].new()
+    var in_cells = false
+    var buf = ""
+    for raw_line in text.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0 or line.starts_with("#"): continue
+        if not in_cells:
+            if line.starts_with("format"):
+                let eq = line.find("=")
+                if eq > 0:
+                    let rhs = line.slice(eq + 1, line.len()).trim()
+                    if rhs == "1": format_ok = true
+                    else: return (false, [], "unsupported .wnb format: " ++ rhs)
+            else if line.starts_with("cells"):
+                let eq = line.find("=")
+                if eq > 0:
+                    saw_cells = true
+                    buf = line.slice(eq + 1, line.len()).trim() ++ ""
+                    if buf.contains("]"): in_cells = false else: in_cells = true
+        else:
+            buf = buf ++ " " ++ line
+            if line.contains("]"): in_cells = false
+    if not format_ok: return (false, [], "notebook.toml missing format = 1")
+    if not saw_cells: return (false, [], "notebook.toml missing cells array")
+    let lb = buf.find("[")
+    let rb = buf.find("]")
+    if lb < 0 or rb < lb: return (false, [], "notebook.toml malformed cells array")
+    let inner = buf.slice(lb + 1, rb).trim()
+    if inner.len() > 0:
+        var i = 0
+        while i < inner.len():
+            while i < inner.len() and (inner[i] == ' ' or inner[i] == ',' or inner[i] == '\t' or inner[i] == '\r' or inner[i] == '\n'):
+                i += 1
+            if i >= inner.len(): break
+            if inner[i] != '"': return (false, [], "notebook.toml cells entries must be quoted strings")
+            i += 1
+            let start = i
+            while i < inner.len() and inner[i] != '"': i += 1
+            if i >= inner.len(): return (false, [], "notebook.toml unterminated cell ID string")
+            let id = inner.slice(start, i)
+            if not session_document_wnb_id_valid(id):
+                return (false, [], "notebook.toml invalid cell ID: " ++ id)
+            if ids.contains(id):
+                return (false, [], "notebook.toml duplicate cell ID: " ++ id)
+            ids.push(id ++ "")
+            i += 1
+    (true, ids, "")
+
+fn session_document_open_wnb(path: &str) -> (Document, str):
+    let unopened = session_document_empty(DocumentKind.Archive, path)
+    let archive = match ZipArchive.open(path):
+        Ok(a) => a
+        Err(e) => return (unopened, "cannot open .wnb archive: " ++ e.message)
+    let entries = match archive.entries():
+        Ok(es) => es
+        Err(e) => return (unopened, "cannot list .wnb entries: " ++ e.message)
+    let seen = List[str].new()
+    var has_toml = false
+    var has_with = false
+    var has_proj = false
+    var has_lock = false
+    let att_names = List[str].new()
+    for entry in &entries:
+        if not session_document_wnb_name_safe(entry.name):
+            return (unopened, "unsafe member path in .wnb archive: " ++ entry.name)
+        if seen.contains(entry.name):
+            return (unopened, "duplicate member in .wnb archive: " ++ entry.name)
+        seen.push(entry.name ++ "")
+        if entry.is_dir: continue
+        if entry.name == "notebook.toml": has_toml = true
+        else if entry.name == "notebook.with": has_with = true
+        else if entry.name == "with.toml": has_proj = true
+        else if entry.name == ".with/lock.json": has_lock = true
+        else if entry.name.starts_with("attachments/"): att_names.push(entry.name ++ "")
+    if not has_toml: return (unopened, ".wnb archive missing notebook.toml: " ++ path)
+    if not has_with: return (unopened, ".wnb archive missing notebook.with: " ++ path)
+    let toml_bytes = match archive.read("notebook.toml"):
+        Ok(b) => b
+        Err(e) => return (unopened, "cannot read notebook.toml: " ++ e.message)
+    let toml_text = match str.from_utf8(toml_bytes):
+        Ok(s) => s
+        Err(_) => return (unopened, "notebook.toml is not valid UTF-8: " ++ path)
+    let (toml_ok, ids, toml_err) = session_document_parse_wnb_toml(toml_text)
+    if not toml_ok: return (unopened, toml_err ++ ": " ++ path)
+    let with_bytes = match archive.read("notebook.with"):
+        Ok(b) => b
+        Err(e) => return (unopened, "cannot read notebook.with: " ++ e.message)
+    let nb_with_text = match str.from_utf8(with_bytes):
+        Ok(s) => s
+        Err(_) => return (unopened, "notebook.with is not valid UTF-8: " ++ path)
+    let cells = session_document_marked_cells(nb_with_text)
+    if cells.len() != ids.len():
+        return (unopened, f".wnb cell count mismatch: notebook.toml lists {ids.len()} cells, notebook.with has {cells.len()}")
+    for (ci, id) in ids.enumerate():
+        cells[ci].id = id ++ ""
+    for entry in &entries:
+        if entry.is_dir or not entry.name.starts_with("outputs/"): continue
+        let rest = entry.name.slice(8, entry.name.len())
+        let slash = rest.find("/")
+        if slash <= 0:
+            return (unopened, "malformed outputs member in .wnb archive: " ++ entry.name)
+        let oid = rest.slice(0, slash)
+        if not ids.contains(oid):
+            return (unopened, "outputs member names unknown cell ID '" ++ oid ++ "': " ++ entry.name)
+
+    let work_dir = project_config_absolutize_path(runtime_temp_dir()) ++ f"/with-wnb-{runtime_getpid()}-{with_clock_nanos()}"
+    if runtime_mkdir_p(work_dir) != 0:
+        return (unopened, "cannot create private .wnb working directory: " ++ work_dir)
+    if runtime_write_file(work_dir ++ "/notebook.with", nb_with_text) != 0:
+        let _rm = runtime_remove_tree(work_dir)
+        return (unopened, "cannot stage notebook.with in private directory")
+    var wnb_with_toml = ""
+    if has_proj:
+        let pb = match archive.read("with.toml"):
+            Ok(b) => b
+            Err(e) =>
+                let _rm = runtime_remove_tree(work_dir)
+                return (unopened, "cannot read with.toml: " ++ e.message)
+        wnb_with_toml = match str.from_utf8(pb):
+            Ok(s) => s
+            Err(_) =>
+                let _rm = runtime_remove_tree(work_dir)
+                return (unopened, "with.toml is not valid UTF-8: " ++ path)
+        if runtime_write_file(work_dir ++ "/with.toml", wnb_with_toml) != 0:
+            let _rm = runtime_remove_tree(work_dir)
+            return (unopened, "cannot stage with.toml in private directory")
+    var wnb_lock_json = ""
+    if has_lock:
+        let lb = match archive.read(".with/lock.json"):
+            Ok(b) => b
+            Err(e) =>
+                let _rm = runtime_remove_tree(work_dir)
+                return (unopened, "cannot read .with/lock.json: " ++ e.message)
+        wnb_lock_json = match str.from_utf8(lb):
+            Ok(s) => s
+            Err(_) =>
+                let _rm = runtime_remove_tree(work_dir)
+                return (unopened, ".with/lock.json is not valid UTF-8: " ++ path)
+        if runtime_mkdir_p(work_dir ++ "/.with") != 0 or runtime_write_file(work_dir ++ "/.with/lock.json", wnb_lock_json) != 0:
+            let _rm = runtime_remove_tree(work_dir)
+            return (unopened, "cannot stage .with/lock.json in private directory")
+    let att_bytes = List[List[u8]].new()
+    for aname in &att_names:
+        let ab = match archive.read(aname):
+            Ok(b) => b
+            Err(e) =>
+                let _rm = runtime_remove_tree(work_dir)
+                return (unopened, "cannot read attachment " ++ aname ++ ": " ++ e.message)
+        let target = work_dir ++ "/" ++ aname
+        let parent = resolve_dirname(target)
+        let made = runtime_mkdir_p(parent) == 0
+        let staged = with_fs_write_bytes(target, ab.as_ptr(), ab.len()) == 0
+        if not made or not staged:
+            let _rm = runtime_remove_tree(work_dir)
+            return (unopened, "cannot stage attachment " ++ aname)
+        att_bytes.push(ab)
+    var doc = session_document_empty(DocumentKind.Archive, path)
+    doc.project = work_dir ++ ""
+    doc.embedded = true
+    doc.work_dir = work_dir
+    doc.raw_text = nb_with_text
+    doc.wnb_toml = toml_text
+    doc.wnb_with_toml = wnb_with_toml
+    doc.wnb_has_with_toml = has_proj
+    doc.wnb_lock_json = wnb_lock_json
+    doc.wnb_has_lock_json = has_lock
+    doc.attachment_names = att_names
+    doc.attachment_bytes = att_bytes
+    doc.cells = cells
+    (doc, "")
+
+fn session_document_toml_quote(s: &str) -> str:
+    json_quote(s)
+
+fn session_document_sorted_attachments(names: &List[str]) -> List[isize]:
+    var order = List[isize].new()
+    for (idx, name) in names.enumerate():
+        var next = List[isize].with_capacity(order.len() + 1)
+        var inserted = false
+        for existing in &order:
+            if not inserted and with_str_cmp_ref(name, names[existing]) < 0:
+                next.push(idx)
+                inserted = true
+            next.push(existing)
+        if not inserted: next.push(idx)
+        order = next
+    order
+
+fn session_document_bytes_sha256(bytes: &List[u8]) -> str:
+    let digest: [32]u8 = [0 as u8; 32]
+    let ptr: *const u8 = if bytes.len() > 0: bytes.as_ptr() else: null
+    sha256_hash(ptr, bytes.len(), &raw mut digest[0] as *mut u8)
+    sha256_hex(&digest[0] as *const u8)
+
+fn session_document_wnb_mime_ext(mime: &str) -> str:
+    if mime == "text/plain": return ".txt"
+    if mime == "text/html": return ".html"
+    if mime == "text/markdown": return ".md"
+    if mime == "image/svg+xml": return ".svg"
+    if mime == "image/png": return ".png"
+    if mime == "application/json": return ".json"
+    ".txt"
+
+type WnbCellOutputs {
+    idx: StringBuilder,
+    seq: isize,
+    fnames: List[str],
+    ftexts: List[str],
+    fbins: List[List[u8]],
+    fis_bin: List[bool],
+}
+
+impl WnbCellOutputs:
+    mut fn push_stream(kind: &str, text: &str):
+        let fname = f"{seq}.txt"
+        seq += 1
+        fnames.push(fname ++ "")
+        ftexts.push(text ++ "")
+        fbins.push([])
+        fis_bin.push(false)
+        idx.push_str("\n[[output]]\nkind = " ++ session_document_toml_quote(kind) ++ "\nfile = " ++ session_document_toml_quote(fname) ++ "\n")
+
+    mut fn push_error(ename: &str, message: &str):
+        let fname = f"{seq}.txt"
+        seq += 1
+        fnames.push(fname ++ "")
+        ftexts.push(message ++ "")
+        fbins.push([])
+        fis_bin.push(false)
+        idx.push_str("\n[[output]]\nkind = \"error\"\nname = " ++ session_document_toml_quote(ename) ++ "\nmessage = " ++ session_document_toml_quote(message) ++ "\nfile = " ++ session_document_toml_quote(fname) ++ "\n")
+
+    mut fn push_plain(kind: &str, text: &str):
+        let fname = f"{seq}.txt"
+        seq += 1
+        fnames.push(fname ++ "")
+        ftexts.push(text ++ "")
+        fbins.push([])
+        fis_bin.push(false)
+        idx.push_str("\n[[output]]\nkind = " ++ session_document_toml_quote(kind) ++ "\n\"text/plain\" = " ++ session_document_toml_quote(fname) ++ "\n")
+
+    mut fn push_mime(kind: &str, mjson: &str):
+        let slot = seq
+        seq += 1
+        idx.push_str("\n[[output]]\nkind = " ++ session_document_toml_quote(kind) ++ "\n")
+        var wrote_any = false
+        let bundle = jup_bootstrap_object(mjson)
+        for part in &bundle.entries:
+            if part.kind != 1: continue
+            let fname = f"{slot}" ++ session_document_wnb_mime_ext(part.key)
+            if part.key == "image/png":
+                match base64_decode(part.raw):
+                    Ok(raw) =>
+                        fnames.push(fname ++ "")
+                        ftexts.push("")
+                        fbins.push(raw)
+                        fis_bin.push(true)
+                        idx.push_str(session_document_toml_quote(part.key) ++ " = " ++ session_document_toml_quote(fname) ++ "\n")
+                        wrote_any = true
+                    Err(_) => ()
+            else:
+                fnames.push(fname ++ "")
+                ftexts.push(part.raw ++ "")
+                fbins.push([])
+                fis_bin.push(false)
+                idx.push_str(session_document_toml_quote(part.key) ++ " = " ++ session_document_toml_quote(fname) ++ "\n")
+                wrote_any = true
+        if not wrote_any:
+            let fname = f"{slot}.txt"
+            fnames.push(fname ++ "")
+            ftexts.push(jupyter_mime_plain_text(mjson))
+            fbins.push([])
+            fis_bin.push(false)
+            idx.push_str("\"text/plain\" = " ++ session_document_toml_quote(fname) ++ "\n")
+
+fn session_document_wnb_base_inputs(document: &Document) -> str:
+    var sb = StringBuilder.new()
+    if document.wnb_has_with_toml:
+        sb.push_str("with.toml " ++ bundle_text_sha256(document.wnb_with_toml) ++ "\n")
+    if document.wnb_has_lock_json:
+        sb.push_str(".with/lock.json " ++ bundle_text_sha256(document.wnb_lock_json) ++ "\n")
+    let sorted = session_document_sorted_attachments(document.attachment_names)
+    for idx in &sorted:
+        let name = &document.attachment_names[idx]
+        let bytes = &document.attachment_bytes[idx]
+        let digest = session_document_bytes_sha256(bytes)
+        sb.push_str(name ++ " " ++ digest ++ "\n")
+    sb.to_str()
+
+fn session_document_wnb_cell_files(item: &DocumentCellResult, source_sha: &str, inputs_sha: &str, clean_sha: &str) -> (str, List[str], List[str], List[List[u8]], List[bool]):
+    var acc = WnbCellOutputs { idx: StringBuilder.new(), seq: 0, fnames: [], ftexts: [], fbins: [], fis_bin: [] }
+    if item.command:
+        if item.ok and item.said.len() > 0:
+            acc.push_stream("stdout", if item.said.ends_with("\n"): item.said ++ "" else: item.said ++ "\n")
+        else if not item.ok and item.refused.len() > 0:
+            acc.push_error("CompileError", item.refused)
+    else:
+        let res = &item.result
+        var out = 0
+        var err = 0
+        for disp in &res.presentation.displays:
+            if out < disp.stdout_bytes:
+                acc.push_stream("stdout", res.output.slice(out, disp.stdout_bytes))
+            if err < disp.stderr_bytes:
+                acc.push_stream("stderr", res.stderr_output.slice(err, disp.stderr_bytes))
+            out = disp.stdout_bytes
+            err = disp.stderr_bytes
+            if not disp.stream_only and disp.data.len() > 0:
+                acc.push_mime("display", disp.data)
+        if out < res.output.len():
+            acc.push_stream("stdout", res.output.slice(out, res.output.len()))
+        if err < res.stderr_output.len():
+            acc.push_stream("stderr", res.stderr_output.slice(err, res.stderr_output.len()))
+        if res.ok and res.exec_result.len() > 0 and res.presentation.kind > 0:
+            if res.presentation.kind == 2:
+                acc.push_mime("result", res.exec_result)
+            else:
+                acc.push_plain("result", res.exec_result)
+        if not res.ok:
+            let ename = if res.error_kind.len() > 0: res.error_kind ++ "" else: "CompileError"
+            acc.push_error(ename, res.error_message)
+    if acc.fnames.len() == 0: return ("", [], [], [], [])
+    var header = StringBuilder.new()
+    header.push_str("source = " ++ session_document_toml_quote(source_sha) ++ "\n")
+    header.push_str("inputs = " ++ session_document_toml_quote(inputs_sha) ++ "\n")
+    if clean_sha.len() > 0:
+        header.push_str("clean_run = " ++ session_document_toml_quote(clean_sha) ++ "\n")
+    if not item.command and item.result.exec_count > 0:
+        header.push_str(f"count = {item.result.exec_count}\n")
+    header.push_str(acc.idx.to_str())
+    (header.to_str(), acc.fnames, acc.ftexts, acc.fbins, acc.fis_bin)
+
+fn session_document_write_wnb(document: &Document, results: &List[DocumentCellResult], clean_run: bool, dest: &str) -> str:
+    let base_inputs = session_document_wnb_base_inputs(document)
+    let source_shas = List[str].new()
+    var full_inputs = StringBuilder.new()
+    full_inputs.push_str(base_inputs)
+    for cell in &document.cells:
+        let ssha = bundle_text_sha256(cell.source)
+        source_shas.push(ssha ++ "")
+        if cell.code:
+            full_inputs.push_str(cell.id ++ " " ++ ssha ++ "\n")
+    let clean_sha = if clean_run: bundle_text_sha256(full_inputs.to_str()) else: ""
+    let tmp_zip = dest ++ f".tmp.{runtime_getpid()}.{with_clock_nanos()}"
+    var zw = match ZipWriter.create(tmp_zip):
+        Ok(w) => w
+        Err(e) => return "cannot create .wnb archive: " ++ e.message
+    if zw.add_text("notebook.toml", document.wnb_toml).is_err() or zw.add_text("notebook.with", document.raw_text).is_err():
+        let _rm = runtime_remove_file(tmp_zip)
+        return "cannot write notebook descriptor/source into .wnb archive"
+    if document.wnb_has_with_toml and zw.add_text("with.toml", document.wnb_with_toml).is_err():
+        let _rm = runtime_remove_file(tmp_zip)
+        return "cannot write with.toml into .wnb archive"
+    if document.wnb_has_lock_json and zw.add_text(".with/lock.json", document.wnb_lock_json).is_err():
+        let _rm = runtime_remove_file(tmp_zip)
+        return "cannot write .with/lock.json into .wnb archive"
+    for (ai, aname) in document.attachment_names.enumerate():
+        if zw.add_bytes(aname, document.attachment_bytes[ai]).is_err():
+            let _rm = runtime_remove_file(tmp_zip)
+            return "cannot write attachment " ++ aname ++ " into .wnb archive"
+    for item in results:
+        var prev_inputs = StringBuilder.new()
+        prev_inputs.push_str(base_inputs)
+        for (ci, c) in document.cells.enumerate():
+            if ci >= item.position: break
+            if c.code: prev_inputs.push_str(c.id ++ " " ++ source_shas[ci] ++ "\n")
+        let inputs_sha = bundle_text_sha256(prev_inputs.to_str())
+        let (index_toml, fnames, ftexts, fbins, fis_bin) = session_document_wnb_cell_files(item, source_shas[item.position], inputs_sha, clean_sha)
+        if index_toml.len() == 0: continue
+        let prefix = "outputs/" ++ item.id ++ "/"
+        if zw.add_text(prefix ++ "index.toml", index_toml).is_err():
+            let _rm = runtime_remove_file(tmp_zip)
+            return "cannot write " ++ prefix ++ "index.toml"
+        for (fi, fname) in fnames.enumerate():
+            let wrote = if fis_bin[fi]: zw.add_bytes(prefix ++ fname, fbins[fi]).is_ok() else: zw.add_text(prefix ++ fname, ftexts[fi]).is_ok()
+            if not wrote:
+                let _rm = runtime_remove_file(tmp_zip)
+                return "cannot write " ++ prefix ++ fname
+    match zw.finish():
+        Ok(_) => ()
+        Err(e) =>
+            let _rm = runtime_remove_file(tmp_zip)
+            return "cannot finish .wnb archive: " ++ e.message
+    if runtime_rename(tmp_zip, dest) != 0:
+        let _rm = runtime_remove_file(tmp_zip)
+        return "cannot replace .wnb archive: " ++ dest
+    ""
+
+fn session_document_open(path: &str) -> (Document, str):
+    let unopened = session_document_empty(DocumentKind.Marked, path)
+    if runtime_file_exists(path) == 0: return (unopened, "notebook file not found: " ++ path)
+    if path.ends_with(".ipynb"): return session_document_open_ipynb(path)
+    if path.ends_with(".wnb"): return session_document_open_wnb(path)
+    if not path.ends_with(".with"): return (unopened, "unsupported notebook format (expected .with, .ipynb or .wnb): " ++ path)
+    let raw_text = runtime_read_file(path)
+    let cells = session_document_marked_cells(raw_text)
+    let project = resolve_dirname(project_config_absolutize_path(path))
+    var doc = session_document_empty(DocumentKind.Marked, path)
+    doc.project = project
+    doc.raw_text = raw_text
+    doc.cells = cells
+    (doc, "")
+
+fn session_document_begin(document: &Document, exe: &str, opt_level: i32 = 1) -> (DocumentRun, str):
+    let (engine, issue) = session_engine_create(exe, document.project, opt_level, document.embedded)
+    (DocumentRun { engine, next: 0, open: issue.len() == 0, results: [] }, issue)
+
+fn session_document_no_result() -> SessionSubmitResult:
+    SessionSubmitResult {
+        diagnostic: sess_diagnostic("session"), ok: true, submission_id: 0, exec_count: 0, published_revision: 0,
+        error_kind: SESS_ERR_NONE, error_message: "", stale_callers: [], caught_unwind: false,
+        output: "", stderr_output: "", exec_result: "", presentation: session_presentation(0),
+    }
+
+fn session_document_clone_result(item: &DocumentCellResult) -> DocumentCellResult:
+    let stales = List[str].new()
+    for s in &item.result.stale_callers: stales.push(s ++ "")
+    let displays = List[SessionDisplay].new()
+    for d in &item.result.presentation.displays:
+        displays.push(SessionDisplay { stdout_bytes: d.stdout_bytes, stderr_bytes: d.stderr_bytes, stream_only: d.stream_only, data: d.data ++ "" })
+    let pres = SessionPresentation {
+        streams: session_empty_streams(),
+        piped: item.result.presentation.piped,
+        displays,
+        kind: item.result.presentation.kind,
+        value: item.result.presentation.value ++ "",
+        issue: item.result.presentation.issue ++ "",
+        rejected: item.result.presentation.rejected,
+        available: item.result.presentation.available,
+        refused_bytes: item.result.presentation.refused_bytes,
+        truncated: item.result.presentation.truncated,
+    }
+    let res = SessionSubmitResult {
+        diagnostic: SessionDiagnostic {
+            phase: item.result.diagnostic.phase ++ "",
+            line: item.result.diagnostic.line,
+            column: item.result.diagnostic.column,
+            related_submission: item.result.diagnostic.related_submission,
+            related_line: item.result.diagnostic.related_line,
+        },
+        ok: item.result.ok,
+        submission_id: item.result.submission_id,
+        exec_count: item.result.exec_count,
+        published_revision: item.result.published_revision,
+        error_kind: item.result.error_kind ++ "",
+        error_message: item.result.error_message ++ "",
+        stale_callers: stales,
+        caught_unwind: item.result.caught_unwind,
+        output: item.result.output ++ "",
+        stderr_output: item.result.stderr_output ++ "",
+        exec_result: item.result.exec_result ++ "",
+        presentation: pres,
+    }
+    DocumentCellResult {
+        id: item.id ++ "",
+        position: item.position,
+        ok: item.ok,
+        command: item.command,
+        said: item.said ++ "",
+        refused: item.refused ++ "",
+        timing: item.timing ++ "",
+        result: res,
+    }
+
+impl DocumentRun:
+    mut fn step(document: &Document) -> Option[DocumentCellResult]:
+        while next < document.cells.len() and (not document.cells[next].code or document.cells[next].source.trim().len() == 0):
+            next += 1
+        if not self.open or next >= document.cells.len(): return None
+        let position = next
+        next += 1
+        let source = document.cells[position].source ++ ""
+        let id = document.cells[position].id ++ ""
+        let prev_cwd = runtime_getcwd()
+        let moved = document.embedded and document.project.len() > 0 and session_document_chdir(document.project)
+        defer:
+            if moved and prev_cwd.len() > 0: let _back = session_document_chdir(prev_cwd)
+        let cmd = jupyter_parse_command(source)
+        if cmd.is_command and not cmd.timed():
+            var site = sess_diagnostic("session", 1, 1)
+            let (ok, said, _, refused) = jupyter_interactive_command(engine, cmd, source, site)
+            let out = DocumentCellResult { id, position, ok, command: true, said, refused, timing: "", result: session_document_no_result() }
+            results.push(session_document_clone_result(out))
+            return out
+        let (after, result, timing) = jupyter_submit_source(engine, source, true, cmd)
+        engine = after
+        let out = DocumentCellResult { id, position, ok: result.ok, command: false, said: "", refused: "", timing, result }
+        results.push(session_document_clone_result(out))
+        out
+
+    mut fn finish() -> (str, str, str):
+        if not self.open: return ("", "", "")
+        self.open = false
+        let issue = session_engine_dispose(engine)
+        let (printed, complained) = session_engine_ended()
+        (issue, printed, complained)
+
+fn session_document_write_results(document: &Document, results: &List[DocumentCellResult], clean_run: bool, dest: &str) -> str:
+    match document.kind:
+        DocumentKind.Marked => ""
+        DocumentKind.Jupyter => session_document_write_ipynb(document, results, dest)
+        DocumentKind.Archive => session_document_write_wnb(document, results, clean_run, dest)
+
+fn session_document_run(document: &Document, exe: &str, stop_on_error: bool = true, write_back: bool = false, out_path: &str = "") -> DocumentRunResult:
+    var (run, unstarted) = session_document_begin(document, exe, 1)
+    if unstarted.len() > 0:
+        return DocumentRunResult { ok: false, cells: [], ended_stdout: "", ended_stderr: "", issue: unstarted }
+    var all_ok = true
+    var running = true
+    while running:
+        let stepped = run.step(document)
+        if stepped.is_none():
+            running = false
+            continue
+        let cell = stepped.unwrap()
+        if not cell.ok:
+            all_ok = false
+            if stop_on_error: running = false
+    let (issue, ended_stdout, ended_stderr) = run.finish()
+    var write_issue = ""
+    if write_back:
+        let dest = if out_path.len() > 0: out_path ++ "" else: document.path ++ ""
+        write_issue = session_document_write_results(document, run.results, all_ok and issue.len() == 0, dest)
+    let total_issue = if issue.len() > 0: issue else: write_issue
+    DocumentRunResult {
+        ok: all_ok and total_issue.len() == 0,
+        cells: run.results,
+        ended_stdout,
+        ended_stderr,
+        issue: total_issue,
+    }

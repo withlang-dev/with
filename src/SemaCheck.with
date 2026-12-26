@@ -2940,6 +2940,9 @@ impl Sema:
                 let key = sema_pair_key(type_symbol_for_bounds(tid), ast.get_data2(impl_node as NodeId))
                 let idx = trait_idx_for_impl(impl_node)
                 if calls.contains(sym) or bounds.contains(key) or (idx >= 0 and dynamic.contains(trait_identity_symbol(idx))):
+                    unused_json_decls.remove(di)
+                    unused_json_decls.remove(find_decl_index(impl_node))
+                    if session_frame_node > 0: session_revived_decls.insert(di, 1)
                     check_decl_body_in_order(di)
                     progressed = true
             if not progressed: break
@@ -4097,10 +4100,10 @@ impl Sema:
         let init_index = sema_new_map_i32_i32()
         for si in 0..stmts.len():
             let s = stmts[si]
-            if ast.kind(s as NodeId) == NodeKind.NK_LET_BINDING and script_slot_types.contains(ast.get_data0(s as NodeId)):
+            if ast.kind(s as NodeId) == NodeKind.NK_LET_BINDING and slot_known(ast.get_data0(s as NodeId)):
                 init_index.insert(ast.get_data0(s as NodeId), si as i32)
         let unset = sema_new_map_i32_i32()
-        for slot in &script_slot_syms:
+        for slot in &slot_order:
             if session_is_unset(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
         let valueless = sema_new_map_i32_i32()
         for s in &stmts:
@@ -4210,7 +4213,7 @@ impl Sema:
         for ri in 0..script_capture_records.len() / 4:
             let rbody: i32 = script_capture_records[ri * 4]
             let rsym: i32 = script_capture_records[ri * 4 + 1]
-            let rtid: i32 = script_slot_types.get(rsym) ?? 0
+            let rtid = slot_type(rsym)
             if rtid != 0 and type_is_ephemeral_value(rtid) and not direct.contains(rbody):
                 direct.insert(rbody, rsym)
         if direct.len() == 0:
@@ -10140,36 +10143,39 @@ impl Sema:
                     return true
         false
 
-    mut fn type_holds_callable(tid: i32, depth: i32) -> bool:
-        if tid <= 0 or depth > 8:
+    mut fn type_holds_callable(tid: i32, depth: i32) -> bool: type_may_call(tid, depth, false)
+
+    mut fn type_may_call(tid: i32, depth: i32, through_trait_objects: bool) -> bool:
+        if tid > 0 and depth > 8: return through_trait_objects
+        if tid <= 0:
             return false
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_FN:
+        if tk == TypeKind.TY_FN or (through_trait_objects and tk == TypeKind.TY_TRAIT_OBJ):
             return true
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
             return false
         if tk == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(resolved)
             for ei in 0..get_type_d1(resolved):
-                if type_holds_callable(type_extra[(te_start + ei)], depth + 1):
+                if type_may_call(type_extra[(te_start + ei)], depth + 1, through_trait_objects):
                     return true
             return false
         if tk == TypeKind.TY_ARRAY:
-            return type_holds_callable(get_type_d0(resolved), depth + 1)
+            return type_may_call(get_type_d0(resolved), depth + 1, through_trait_objects)
         if tk == TypeKind.TY_GENERIC_INST:
             let arg_start = get_type_d1(resolved)
             for ai in 0..get_type_d2(resolved):
-                if type_holds_callable(type_extra[(arg_start + ai)], depth + 1):
+                if type_may_call(type_extra[(arg_start + ai)], depth + 1, through_trait_objects):
                     return true
         for fi in 0..type_reflection_field_count(resolved as i32):
             let field_ty = type_reflection_field_type(resolved as i32, fi)
-            if type_holds_callable(field_ty, depth + 1):
+            if type_may_call(field_ty, depth + 1, through_trait_objects):
                 return true
         for vi in 0..type_reflection_variant_count(resolved as i32):
             for pi in 0..type_reflection_variant_payload_count(resolved as i32, vi):
                 let payload_ty = type_reflection_variant_payload_type(resolved as i32, vi, pi)
-                if type_holds_callable(payload_ty, depth + 1):
+                if type_may_call(payload_ty, depth + 1, through_trait_objects):
                     return true
         false
 
@@ -11657,8 +11663,6 @@ impl Sema:
             return check_for(node) as TypeId
 
         if kind == NodeKind.NK_BREAK:
-            if in_defer != 0:
-                emit_error_code("break not allowed in defer", node, "E0901")
             let val = ast.get_data0(node as NodeId)
             let label = ast.get_data1(node as NodeId)
             let target = if label != 0: resolve_labeled_control(label, node) else: resolve_innermost_loop_control(node, "break")
@@ -11666,22 +11670,23 @@ impl Sema:
                 mark_function_label_used(label)
             if target >= 0:
                 break_target_nodes.insert(label_nodes[target], 1)
+            if in_defer != 0 and target < defer_label_floor: emit_error_code("break not allowed in defer", node, "E0901")
             capture_loop_break_move_state(target)
             check_break_value_for_target(target, val, node)
             return ty_never
 
         if kind == NodeKind.NK_CONTINUE:
-            if in_defer != 0:
-                emit_error_code("continue not allowed in defer", node, "E0901")
             let label = ast.get_data0(node as NodeId)
             if label != 0:
                 let target = resolve_labeled_control(label, node)
                 if target >= 0 and label_kinds[target] == LabelFrameKind.LFK_BLOCK:
                     emit_error("cannot continue a labeled block; only loops support continue", node)
                 mark_function_label_used(label)
+                if in_defer != 0 and target < defer_label_floor: emit_error_code("continue not allowed in defer", node, "E0901")
                 check_loop_continue_carried_move(target, node)
             else:
                 let target = resolve_innermost_loop_control(node, "continue")
+                if in_defer != 0 and target < defer_label_floor: emit_error_code("continue not allowed in defer", node, "E0901")
                 check_loop_continue_carried_move(target, node)
             return ty_never
 
@@ -11917,9 +11922,12 @@ impl Sema:
 
         if kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER:
             let saved = in_defer
+            let saved_floor = defer_label_floor
             in_defer = 1
+            defer_label_floor = label_nodes.len32()
             check_expr(ast.get_data0(node as NodeId))
             in_defer = saved
+            defer_label_floor = saved_floor
             return ty_void
 
         if kind == NodeKind.NK_TUPLE:
@@ -12635,10 +12643,8 @@ impl Sema:
         if script_capture_indices.len() == 0: return
         let capture_idx = scope_name_map.get(sym) ?? -1
         if capture_idx >= 0 and script_capture_indices.contains(capture_idx):
-            if not script_slot_types.contains(sym):
-                script_slot_types.insert(sym, tid)
-                script_slot_muts.insert(sym, bind_muts[capture_idx])
-                script_slot_syms.push(sym)
+            if not slot_known(sym):
+                slot_set(sym, tid, bind_muts[capture_idx])
             global_value_ident_nodes.insert(node, sym)
             script_capture_records.push(global_effect_body())
             script_capture_records.push(sym)
@@ -12719,7 +12725,7 @@ impl Sema:
                     session_ownership_refusals += 1
                     let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
                     let mover = session_moved_in(sym)
-                    if mover > 0: moved.add_label(Span { file: ast.file(mover as NodeId), start: 0, end: 0 }, f"`{pool_resolve(sym)}` was moved in this cell")
+                    if mover > 0: moved.add_label(diagnostic_node_span(mover), f"`{pool_resolve(sym)}` was moved in this cell")
                     moved.add_help(f"an earlier cell moved `{pool_resolve(sym)}`; assign it a value again before using it")
                     if suppress_errors == 0: diags.emit(moved)
                 else if unassigned_lets.contains(binding_decl_node(sym)):
@@ -27389,9 +27395,10 @@ impl Sema:
         (fields, "")
 
     mut fn session_shown(tid: i32, node: i32) -> SessionShown:
-        let id = resolve_alias(tid as TypeId) as i32
-        var plan = SessionShown { kind: SessionShow.Nothing, spelling: type_name(tid), fields: [], fields_only: false, refusal: "" }
-        if tid == 0 or plan.spelling == "Unit" or plan.spelling == "Never" or type_is_awaitable_task(tid): return plan
+        var id = resolve_alias(tid as TypeId) as i32
+        while id != 0 and get_type_kind(id as TypeId) == TypeKind.TY_REF: id = resolve_alias(get_type_d0(id as TypeId) as TypeId) as i32
+        var plan = SessionShown { kind: SessionShow.Nothing, spelling: type_name(id), fields: [], fields_only: false, refusal: "" }
+        if id == 0 or id == ty_void as i32 or id == ty_never as i32 or type_is_awaitable_task(tid): return plan
         let present = session_imports_notebook() and type_implements_trait(id, pool_lookup_symbol("Present"))
         let display = type_implements_trait(id, syms.display_trait)
         let debug = type_implements_trait(id, syms.debug_trait)

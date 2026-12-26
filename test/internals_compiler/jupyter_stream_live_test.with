@@ -1,0 +1,48 @@
+//! expect-stdout: what a cell printed before it slept was published while it slept
+//! expect-stdout: the cell's whole output was published once, in order
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-stream-live-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+    assert(kernel.expect_output("use std.time\nprint(\"ready\")", "ready"))
+
+    assert(kernel.send_code("print(\"first\")\neprint(\"aside\")\ntime.sleep_secs(3)\nprint(\"second\")"))
+    let cell = f"frontend-msg-{kernel.seq}"
+    let sent = with_clock_nanos()
+    var first_after: i64 = -1
+    var printed = ""
+    var complained = ""
+    var idle = false
+    while not idle and with_clock_nanos() - sent < 30000000000:
+        let (got, frames, issue) = kernel.events.recv_multipart(500)
+        if not got:
+            assert(issue == "timeout", issue)
+            continue
+        let (valid, event, _) = jupyter_decode_wire(frames, kernel.key)
+        if not valid or jup_obj_get_str(event.parent_header, "msg_id").1 != cell: continue
+        if event.header.msg_type == "stream":
+            let text = jup_obj_get_str(event.content, "text").1
+            if jup_obj_get_str(event.content, "name").1 == "stderr": complained ++= text else: printed ++= text
+            if first_after < 0 and printed.contains("first"): first_after = (with_clock_nanos() - sent) / 1000000
+        idle = event.header.msg_type == "status" and jup_obj_get_str(event.content, "execution_state").1 == "idle"
+    assert(idle, "the cell never went idle")
+    assert(first_after >= 0 and first_after < 2000, f"`first` was published {first_after} ms after the cell was sent; the cell sleeps three seconds after printing it")
+    print("what a cell printed before it slept was published while it slept")
+    assert(printed == "first\nsecond\n" and complained == "aside\n", f"stdout [{printed}] stderr [{complained}]")
+    let (replied, _, _) = kernel.shell.recv_multipart(10000)
+    assert(replied, "no execute_reply")
+    print("the cell's whole output was published once, in order")
+
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)

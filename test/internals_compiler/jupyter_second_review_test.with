@@ -1,0 +1,91 @@
+//! expect-stdout: Control answered a request it does not handle, and one it refuses, while a cell ran
+//! expect-stdout: a task that panicked while every task slept was reported under the cell that started it
+//! expect-stdout: a task started by a silent request published nothing
+//! expect-stdout: a task started by a user expression published under its request
+//! expect-stdout: a reset published what the ended session wrote to error output
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn control_reply(mut kernel: JupGateProcess, asked: &str, body: &str, wanted: &str, named: &str) -> str:
+    kernel.seq += 1
+    if kernel.control.send_multipart(jupyter_encode_wire([], jup_next_header("manager", kernel.seq, asked), "{}", "{}", body, [], kernel.key)).len() != 0: return "not sent"
+    let (answered, frames, _) = kernel.control.recv_multipart(3000)
+    if not answered: return "no answer in three seconds"
+    let (valid, reply, issue) = jupyter_decode_wire(frames, kernel.key)
+    if not valid: return "not a valid message: " ++ issue
+    if reply.header.msg_type != wanted or jup_obj_get_str(reply.parent_header, "msg_id").1 != f"manager-msg-{kernel.seq}": return f"a {reply.header.msg_type}"
+    if jup_obj_get_str(reply.content, "ename").1 != named: return jzmtp_str_from_bytes(reply.content_raw)
+    ""
+
+fn request(mut kernel: JupGateProcess, code: &str, silent: bool, expressions: &str) -> str:
+    kernel.seq += 1
+    let content = "{\"code\":" ++ jup_json_quote(code) ++ f",\"silent\":{silent},\"store_history\":{not silent},\"allow_stdin\":false,\"stop_on_error\":true,\"user_expressions\":" ++ expressions ++ "}"
+    assert(kernel.shell.send_multipart(jupyter_encode_wire([], jup_next_header("frontend", kernel.seq, "execute_request"), "{}", "{}", content, [], kernel.key)).len() == 0)
+    let (replied, frames, _) = kernel.shell.recv_multipart(30000)
+    assert(replied, "no reply to: " ++ code)
+    let (valid, reply, _) = jupyter_decode_wire(frames, kernel.key)
+    assert(valid and jup_obj_get_str(reply.content, "status").1 == "ok", code ++ " -> " ++ jzmtp_str_from_bytes(reply.content_raw))
+    f"frontend-msg-{kernel.seq}"
+
+fn next_of(mut kernel: JupGateProcess, kind: &str, holding: &str, wait_ms: i64) -> (bool, str, str):
+    let until = with_clock_nanos() + wait_ms * 1000000
+    while with_clock_nanos() < until:
+        let (ok, frames, _) = kernel.events.recv_multipart(500)
+        if not ok: continue
+        let (valid, msg, _) = jupyter_decode_wire(frames, kernel.key)
+        let body = jzmtp_str_from_bytes(msg.content_raw)
+        if valid and msg.header.msg_type == kind and body.contains(holding): return (true, jup_obj_get_str(msg.parent_header, "msg_id").1, body)
+    (false, "", "")
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-second-review-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+
+    assert(kernel.start_blocked(dir ++ "/held", "var i: i64 = 0\n    while true:\n        i += 1"), "the long cell did not start")
+    let unhandled = control_reply(kernel, "debug_request", "{}", "debug_reply", "UnsupportedFeature")
+    assert(unhandled.len() == 0, "a debug_request on Control while a cell ran got " ++ unhandled)
+    let refused = control_reply(kernel, "history_request", "{\"hist_access_type\":5}", "history_reply", "ProtocolError")
+    assert(refused.len() == 0, "a history_request on Control while a cell ran got " ++ refused)
+    let wrong_field = control_reply(kernel, "execute_request", "{\"code\":5}", "execute_reply", "ProtocolError")
+    assert(wrong_field.len() == 0, "a signed execute_request with a wrong field, while a cell ran, got " ++ wrong_field)
+    assert(kernel.request_control("interrupt"), "the interrupt was not answered")
+    let (stopped, said) = kernel.collect(kernel.seq - 4, "error")
+    assert(stopped, "the long cell did not end: " ++ said)
+    print("Control answered a request it does not handle, and one it refuses, while a cell ran")
+
+    let failing = request(kernel, "use std.time\nasync fn later(what: str, ms: i64):\n    time.sleep(ms.millis()).await\n    print(what)\nasync fn fails(ms: i64):\n    time.sleep(ms.millis()).await\n    panic(\"detached stopped\")\nfails(400)", false, "{}")
+    let waiting = request(kernel, "later(\"after the panic\", 1200)", false, "{}")
+    let (reported, under, body) = next_of(kernel, "error", "detached stopped", 10000)
+    assert(reported, "the detached task's panic was never published")
+    assert(under == failing, f"the panic was published under [{under}], not under its cell [{failing}]: {body}")
+    let (heard, parent) = kernel.stream_parent("after the panic\n", 10000)
+    assert(heard and parent == waiting, f"the other task published under [{parent}], not [{waiting}]")
+    print("a task that panicked while every task slept was reported under the cell that started it")
+
+    request(kernel, "later(\"from a silent request\", 300)", true, "{}")
+    let (leaked, leaked_under) = kernel.stream_parent("from a silent request\n", 2500)
+    assert(not leaked, "a silent request's task published under [" ++ leaked_under ++ "]")
+    print("a task started by a silent request published nothing")
+
+    let asked = request(kernel, "1", false, "{\"task\":\"later(\\\"from an expression\\\", 300)\"}")
+    let (told, told_under) = kernel.stream_parent("from an expression\n", 10000)
+    assert(told and told_under == asked, f"a user expression's task published under [{told_under}], not under its request [{asked}]")
+    print("a task started by a user expression published under its request")
+
+    request(kernel, "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): eprint(f\"stderr drop {id}\")\nlet kept = Guard { id: 1 }", false, "{}")
+    let reset = request(kernel, "%reset", false, "{}")
+    let (complained, complained_under, _) = next_of(kernel, "stream", "stderr drop 1", 5000)
+    assert(complained and complained_under == reset, f"the reset's error output was published under [{complained_under}], not [{reset}]")
+    print("a reset published what the ended session wrote to error output")
+
+    assert(kernel.request_control("shutdown"))
+    kernel.stop(10000)
+    assert(runtime_remove_tree(dir) == 0)

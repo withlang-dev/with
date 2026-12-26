@@ -354,6 +354,13 @@ fn jup_header_from_json[T](reader: fn(str) -> T, text: &str, obj: &JupJsonObj) -
             Ok(header) => (header, "")
             Err(_) => (empty, "ProtocolError: invalid typed header")
 
+fn jup_refused_msg(header: JupyterHeader, header_raw: List[u8], identities: List[List[u8]]) -> JupyterMessage:
+    var refused = jup_empty_msg()
+    refused.header = header
+    refused.header_raw = header_raw
+    refused.identities = identities
+    refused
+
 /// Decode a Jupyter Protocol 5.5 multipart wire envelope.
 /// Verifies exact-frame HMAC-SHA256 in constant time BEFORE JSON parsing (JUP-004, JUP-005, JUP-016).
 fn jupyter_decode_wire(frames: &List[List[u8]], key: &str) -> (bool, JupyterMessage, str):
@@ -409,16 +416,16 @@ fn jupyter_decode_wire(frames: &List[List[u8]], key: &str) -> (bool, JupyterMess
 
     let (header, header_error) = jup_header_from_json(JsonDocument.parse, h_text, h_obj)
     if header_error.len() > 0: return (false, jup_empty_msg(), header_error)
-    let invalid = jup_validate_input(header.msg_type, c_obj)
-    if invalid.len() > 0: return (false, jup_empty_msg(), "ProtocolError: invalid content/" ++ invalid)
-    let (request, problem) = jup_typed_input(JsonDocument.parse, header.msg_type, c_text, c_obj)
-    if problem.len() > 0: return (false, jup_empty_msg(), "ProtocolError: invalid content/" ++ problem)
-
     let idents = List[List[u8]].new()
     var ii: isize = 0
     while ii < delim_idx:
         idents.push(jzmtp_copy_bytes(frames[ii]))
         ii = ii + 1
+    let invalid = jup_validate_input(header.msg_type, c_obj)
+    if invalid.len() > 0: return (false, jup_refused_msg(header, h_raw, idents), "ProtocolError: invalid content/" ++ invalid)
+    let (request, problem) = jup_typed_input(JsonDocument.parse, header.msg_type, c_text, c_obj)
+    if problem.len() > 0: return (false, jup_refused_msg(header, h_raw, idents), "ProtocolError: invalid content/" ++ problem)
+
     let bufs = List[List[u8]].new()
     var bi: isize = delim_idx + 6
     while bi < frames.len():

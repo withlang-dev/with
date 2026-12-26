@@ -39,6 +39,18 @@ fn contract_rename_apply(source: &str, edits: &List[ContractEdit]):
         from = edit.end
     out ++ source.slice(from, source.len())
 
+fn contract_path_is_cached_dep_contract(path: &str) -> bool:
+    let p = path.replace("\\", "/")
+    ("/" ++ p).contains("/.with/deps/c/") and p.ends_with("/contract.with")
+
+fn contract_respell_cached_dep_source(path: &str, text: &str) -> str:
+    if text.len() == 0 or not contract_path_is_cached_dep_contract(path):
+        return text.to_owned()
+    let edits = contract_rename_edits(text)
+    if edits.len() == 0:
+        return text.to_owned()
+    contract_rename_apply(text, edits)
+
 fn cr_line_of(source: &str, at: i32):
     var line: i32 = 1
     for byte in source.slice(0, at).bytes():

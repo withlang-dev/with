@@ -1,0 +1,43 @@
+//! expect-stdout: ok
+
+// G4: `with notebook <path>` resolves the project and local module imports
+// from the notebook file's directory rather than the launch working directory.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-g4-{pid()}"
+    let _clean = remove_tree(base)
+    let launch = base ++ "/launch"
+    let proj = base ++ "/project"
+    let sub = proj ++ "/sub"
+    assert(mkdir_p(launch).is_ok())
+    assert(mkdir_p(sub).is_ok())
+
+    assert(write_file(proj ++ "/with.toml", "[package]\nname = \"g4proj\"\nversion = \"0.1.0\"\n").is_ok())
+    assert(write_file(sub ++ "/helper.with", "pub fn g4_answer() -> i64: 42\n").is_ok())
+    assert(write_file(sub ++ "/nb.with", "// %%\n%deps\n// %%\nuse helper\ng4_answer()\n").is_ok())
+
+    let rel = run_to_files_in(launch, &[compiler, "notebook", "../project/sub/nb.with"], base ++ "/rel.out", base ++ "/rel.err")
+    let rel_out = read_file(base ++ "/rel.out") ?? ""
+    let rel_err = read_file(base ++ "/rel.err") ?? ""
+    assert(rel.code == 0, f"relative `with notebook` failed (rc={rel.code}): out={rel_out} err={rel_err}")
+    assert(rel_out.contains("42"), f"expected 42 from helper module, got: {rel_out}")
+
+    let abs = run_to_files_in(launch, &[compiler, "notebook", sub ++ "/nb.with"], base ++ "/abs.out", base ++ "/abs.err")
+    let abs_out = read_file(base ++ "/abs.out") ?? ""
+    let abs_err = read_file(base ++ "/abs.err") ?? ""
+    assert(abs.code == 0, f"absolute `with notebook` failed (rc={abs.code}): out={abs_out} err={abs_err}")
+    assert(abs_out.contains("42"), f"expected 42 from absolute path, got: {abs_out}")
+
+    let _done = remove_tree(base)
+    print("ok")

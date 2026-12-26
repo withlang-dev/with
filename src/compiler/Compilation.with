@@ -626,7 +626,7 @@ impl Compilation:
             bundle_register_package_dir(bundle_corpus_base(bundle_corpus), bundle_corpus_pkg_prefix(bundle_corpus))
         else if bundle_corpus_is_named_tree(bundle_corpus):
             bundle_register_named_tree(bundle_corpus)
-        if not register_embedded_bundle_interfaces():
+        if not register_embedded_bundle_interfaces(entry_path):
             return false
         let fallback_tree_dir = if bundle_corpus_is_named_tree(bundle_corpus):
             bundle_corpus_tree_root(bundle_corpus)
@@ -675,7 +675,9 @@ impl Compilation:
                 return false
         true
 
-    fn register_embedded_bundle_interfaces() -> bool:
+    fn register_embedded_bundle_interfaces(entry_path: &str) -> bool:
+        let entry_canonical = if entry_path.len() > 0: bundle_canonical_module_path(resolve_canonical_module_key(entry_path)) else: ""
+        let entry_has_bundle_tree = entry_path.len() > 0 and runtime_file_exists(frontend_dirname(entry_path) ++ "/bundle.with") != 0
         var rt_registered = false
         let missing: List[str] = []
         for bi in 0..embedded_bundle_count():
@@ -692,6 +694,8 @@ impl Compilation:
                 rt_registered = true
             let manifest = embedded_bundle_manifest_text(bi)
             if bundle_corpus.len() > 0 and manifest_lies_under_bundle_corpus(manifest):
+                continue
+            if name != "rt" and entry_has_bundle_tree and entry_canonical.len() > 0 and manifest_contains_path(manifest, entry_canonical):
                 continue
             let wi_text = embedded_bundle_interface_text(bi)
             let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
@@ -722,6 +726,13 @@ impl Compilation:
         let paths = bundle_manifest_paths(manifest)
         for path in paths:
             if bundle_corpus_contains(bundle_corpus, path):
+                return true
+        false
+
+    fn manifest_contains_path(manifest: &str, canonical: &str) -> bool:
+        let paths = bundle_manifest_paths(manifest)
+        for path in paths:
+            if path == canonical:
                 return true
         false
 
@@ -1423,7 +1434,12 @@ impl Compilation:
         let pool = compile_entry_file(source_path)
         finish_entry_object(pool, source_path, obj_path, false)
 
+    mut fn session_note_fn_uses():
+        zcu.session_fn_uses = []
+        for (at, sym) in zcu.last_mir_module.body_fn_syms.enumerate(): mir_body_fn_uses(zcu.last_mir_module.bodies[at], sym, zcu.session_fn_uses)
+
     mut fn emit_session_cell(checked: Sema, first_decl: i32) -> i64:
+        zcu.diagnostics = DiagnosticList.init()
         zcu.session_object = 0
         if zcu.session_cell < 0: zcu.session_cell = 0
         zcu.session_first_decl = first_decl
@@ -1442,6 +1458,7 @@ impl Compilation:
         zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
         run_mir_lower(tree)
         if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0: return 0
+        session_note_fn_uses()
         if zcu.compile_to_object_backend(tree, config.opt_level, "", config.debug_info, config.release, false, false, false) != 0: return 0
         zcu.session_object
 

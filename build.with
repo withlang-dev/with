@@ -703,6 +703,33 @@ fn add_stage1_runtime_targets(out0: Build, ctx: &BuildCtx, host_runtime: &HostRu
     out = out.add_target(embedded)
     out = out.add_target(embedded_obj)
 
+    // Stage1's own embedding object in out/bootstrap/lib beside llvm_bridge.o
+    // so `out/bootstrap/bin/with-stage1 test test/internals_compiler/<any>`
+    // works after `with build :dev` alone without a full release build (K4).
+    // Carries stage1's runtime, the host corpus bundles and the sysroot;
+    // cross-target corpus slots stay empty so :dev never builds cross bundles.
+    var stage1_embedded = target_new(.EmbedObjectFiles, "stage1-embedded-objects-asm", "").output(dir ++ "/embedded_objects.s")
+    for name in names:
+        stage1_embedded = stage1_embedded.input(dir ++ "/" ++ name ++ ".o")
+        stage1_embedded = stage1_embedded.arg(name ++ "_o")
+    stage1_embedded = target_with_rt_bundle_blobs(stage1_embedded, dir, "stage1-rt-bundle")
+    for tag in stage_rt_bundle_tags():
+        stage1_embedded = target_with_rt_bundle_blobs_as(stage1_embedded, dir ++ "/cross/" ++ tag, "stage1-rt-bundle-" ++ tag, "rt_" ++ tag)
+    for obj in objects:
+        stage1_embedded = stage1_embedded.dep(build_owned_text(obj))
+    for plan in corpus_plans:
+        stage1_embedded = target_with_wo_blobs(stage1_embedded, plan)
+    for carried in carried_bundle_tags():
+        for plan in corpus_plans:
+            let slot = plan.name ++ "_" ++ carried
+            out = add_empty_wo_blob_targets(out, "stage1-", dir, slot)
+            stage1_embedded = target_with_empty_wo_blobs(stage1_embedded, "stage1-", dir, slot)
+    stage1_embedded = target_with_darwin_sysroot_blob(stage1_embedded)
+    let stage1_embedded_obj = embedded_objects_object("stage1-embedded-objects-object", &stage1_embedded, "")
+    out = out.add_target(stage1_embedded)
+    out = out.add_target(stage1_embedded_obj)
+    objects.push("stage1-embedded-objects-object")
+
     out = out.add_target(runtime_producer_target("stage1-runtime-producer", stage1, dir, &objects))
     var group = target_new(.Group, "stage1-runtime", "")
     for oi in 0..objects.len():

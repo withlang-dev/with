@@ -17,12 +17,13 @@ pub type JupGateProcess {
     pid_text: str,
     last_prompt: str,
     seq: i64,
+    iopub_port: i32,
 }
 
 pub fn jup_gate_process() -> JupGateProcess:
     let lim = jzmtp_default_limits()
     JupGateProcess {
-        child: -1, key: "", session: "", pid_text: "", last_prompt: "{}", seq: 0,
+        child: -1, key: "", session: "", pid_text: "", last_prompt: "{}", seq: 0, iopub_port: 0,
         shell: JZmtpConn.new(-1, "DEALER", [], lim),
         control: JZmtpConn.new(-1, "DEALER", [], lim),
         input: JZmtpConn.new(-1, "DEALER", [], lim),
@@ -54,6 +55,7 @@ impl JupGateProcess:
             ports.push(with_net_sock_port(fd))
         for fd in &fds: with_net_close(fd)
         if ports.len() != 5: return false
+        iopub_port = ports[2]
         key = f"gate-{runtime_getpid()}-{with_clock_nanos()}"
         let cfg = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(key) ++
             f",\"shell_port\":{ports[0]},\"control_port\":{ports[1]},\"iopub_port\":{ports[2]},\"stdin_port\":{ports[3]},\"hb_port\":{ports[4]}" ++ "}"
@@ -227,3 +229,45 @@ impl JupGateProcess:
             with_usleep(20000)
         false
 
+
+    mut fn stream_parent(text: &str, wait_ms: i64) -> (bool, str):
+        let until = with_clock_nanos() + wait_ms * 1000000
+        while with_clock_nanos() < until:
+            let (ok, frames, _) = events.recv_multipart(500)
+            if not ok: continue
+            let (valid, msg, _) = jupyter_decode_wire(frames, key)
+            if valid and msg.header.msg_type == "stream" and jup_obj_get_str(msg.content, "text").1 == text:
+                return (true, jup_obj_get_str(msg.parent_header, "msg_id").1)
+        (false, "")
+
+    mut fn next_stream(wait_ms: i64) -> (bool, str, str):
+        let until = with_clock_nanos() + wait_ms * 1000000
+        while with_clock_nanos() < until:
+            let (ok, frames, _) = events.recv_multipart(500)
+            if not ok: continue
+            let (valid, msg, _) = jupyter_decode_wire(frames, key)
+            if valid and msg.header.msg_type == "stream":
+                return (true, jup_obj_get_str(msg.content, "text").1, jup_obj_get_str(msg.parent_header, "msg_id").1)
+        (false, "", "")
+
+    mut fn control_answers_within(op: &str, wait_ms: i32) -> bool:
+        seq += 1
+        let hdr = jup_next_header("manager", seq, op ++ "_request")
+        if control.send_multipart(jupyter_encode_wire([], hdr, "{}", "{}", "{}", [], key)).len() != 0: return false
+        let (ok, frames, _) = control.recv_multipart(wait_ms)
+        if not ok:
+            let (late, _, _) = control.recv_multipart(30000)
+            return false
+        let (valid, reply, _) = jupyter_decode_wire(frames, key)
+        valid and reply.header.msg_type == op ++ "_reply" and jup_obj_get_str(reply.parent_header, "msg_id").1 == f"manager-msg-{seq}"
+
+    mut fn streams_under(cell: &str, ending: &str, wait_ms: i64) -> str:
+        let until = with_clock_nanos() + wait_ms * 1000000
+        var text = ""
+        while with_clock_nanos() < until and not text.ends_with(ending):
+            let (ok, frames, _) = events.recv_multipart(500)
+            if not ok: continue
+            let (valid, msg, _) = jupyter_decode_wire(frames, key)
+            if valid and msg.header.msg_type == "stream" and jup_obj_get_str(msg.parent_header, "msg_id").1 == cell:
+                text ++= jup_obj_get_str(msg.content, "text").1
+        text

@@ -1,0 +1,24 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+fn gave(mut session: Session, named: &str, cell: &str, wanted: &str):
+    let ran = session.submit(cell)
+    assert(ran.ok, f"{named}: {ran.message}")
+    assert(ran.shown.value == wanted, f"{named} gave {ran.shown.value}, not {wanted}")
+
+pub fn run_session_generic_bounds():
+    let dir = runtime_temp_dir() ++ f"/with-session-generic-bounds-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    gave(session, "a caller of an unbounded generic", "fn f[T](x: &T) -> i64: 1\nfn caller() -> i64: f(5)\ncaller()\n", "1")
+    gave(session, "that caller after the generic gained a bound its argument does not meet", "trait OnlyCustom:\n    fn tag(self: &Self) -> i64\nfn f[T: OnlyCustom](x: &T) -> i64: 2\ncaller()\n", "1")
+    gave(session, "a caller whose argument meets the bound", "type Custom { z: i64 }\nimpl OnlyCustom for Custom:\n    fn tag() -> i64: z\nfn via() -> i64: f(Custom { z: 7 })\nvia()\n", "2")
+    gave(session, "that caller after the generic is redefined with the same bound", "fn f[T: OnlyCustom](x: &T) -> i64: 3 + x.tag()\nvia()\n", "10")
+    gave(session, "the first caller, still on the body its argument was accepted by", "caller()\n", "1")
+    gave(session, "a caller of a second unbounded generic", "fn w[T](x: &T) -> i64: 1\nfn wcaller() -> i64: w(5)\nwcaller()\n", "1")
+    gave(session, "that caller after the generic gained a where bound its argument does not meet", "fn w[T](x: &T) -> i64 where T: OnlyCustom: 2\nwcaller()\n", "1")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    print("a generic redefined with a bound was followed only by the callers whose arguments meet it")

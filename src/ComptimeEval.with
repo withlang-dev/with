@@ -3130,7 +3130,7 @@ impl ComptimeEvaluator:
         var i = end - 1
         while i >= 0:
             if i < floor and i >= global_end:
-                if depth > 1 and sema.script_slot_types.contains(sym):
+                if depth > 1 and sema.slot_known(sym):
                     if i >= frame_starts[1]: i = frame_starts[1] - 1
                     if i < 0: break
                 else:

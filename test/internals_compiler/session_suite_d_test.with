@@ -63,9 +63,11 @@
 //! expect-stdout: -O1 a stored function keeps its captures
 //! expect-stdout: -O1 a returned function keeps its captures
 //! expect-stdout: -O1 a carried function
+//! expect-stdout: -O1 a stored method value keeps its captures
 //! expect-stdout: -O2 a stored function keeps its captures
 //! expect-stdout: -O2 a returned function keeps its captures
 //! expect-stdout: -O2 a carried function
+//! expect-stdout: -O2 a stored method value keeps its captures
 //! expect-stdout: -O1 a task kept across a redefinition
 //! expect-stdout: -O1 a scope that stops
 //! expect-stdout: -O1 an interrupt through three tasks

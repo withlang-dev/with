@@ -1,0 +1,72 @@
+//! expect-stdout: a signed request with a wrong field was answered with a ProtocolError
+//! expect-stdout: the connection that sent it still worked
+//! expect-stdout: a request the kernel does not handle was answered on Shell and on Control
+//! expect-stdout: a command the kernel could not read was answered with a CompileError
+//! expect-stdout: a message with a wrong signature got no answer
+
+use compiler.JupyterZmtp.*
+use compiler.JupyterProtocol.*
+use compiler.JupyterKernel.*
+use compiler.Runtime
+use cases.kernel_process.*
+
+fn refused(frames: &List[List[u8]], key: &str, kind: &str, named: &str, asked: &str) -> str:
+    let (valid, reply, issue) = jupyter_decode_wire(frames, key)
+    if not valid: return "not a valid message: " ++ issue
+    if reply.header.msg_type != kind: return f"a {reply.header.msg_type}, not a {kind}"
+    if jup_obj_get_str(reply.parent_header, "msg_id").1 != asked: return "an answer to another request"
+    if jup_obj_get_str(reply.content, "status").1 != "error" or jup_obj_get_str(reply.content, "ename").1 != named: return jzmtp_str_from_bytes(reply.content_raw)
+    let (noted, record) = jup_obj_get_raw_obj(reply.content, "with_diagnostic")
+    if not noted or jup_obj_get_str(jup_parse_json_obj(record), "phase").1.len() == 0: return "no with_diagnostic: " ++ jzmtp_str_from_bytes(reply.content_raw)
+    ""
+
+fn main:
+    let exe = runtime_getenv("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-kernel-refusals-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var kernel = jup_gate_process()
+    assert(kernel.start(exe, dir ++ "/kernel"), runtime_read_file(dir ++ "/kernel.err"))
+
+    kernel.seq += 1
+    assert(kernel.shell.send_multipart(jupyter_encode_wire([], jup_next_header("frontend", kernel.seq, "execute_request"), "{}", "{}", "{\"code\":5}", [], kernel.key)).len() == 0)
+    let (answered, frames, _) = kernel.shell.recv_multipart(5000)
+    assert(answered, "a signed execute_request whose code is a number got no answer")
+    let wrong_field = refused(frames, kernel.key, "execute_reply", "ProtocolError", f"frontend-msg-{kernel.seq}")
+    assert(wrong_field.len() == 0, "it was answered with " ++ wrong_field)
+    print("a signed request with a wrong field was answered with a ProtocolError")
+
+    let (ran, published) = kernel.execute("40 + 2", "ok")
+    assert(ran, published)
+    print("the connection that sent it still worked")
+
+    kernel.seq += 1
+    assert(kernel.shell.send_multipart(jupyter_encode_wire([], jup_next_header("frontend", kernel.seq, "debug_request"), "{}", "{}", "{}", [], kernel.key)).len() == 0)
+    let (shell_answered, shell_frames, _) = kernel.shell.recv_multipart(5000)
+    assert(shell_answered, "a debug_request on Shell got no answer")
+    let on_shell = refused(shell_frames, kernel.key, "debug_reply", "UnsupportedFeature", f"frontend-msg-{kernel.seq}")
+    assert(on_shell.len() == 0, "it was answered with " ++ on_shell)
+    kernel.seq += 1
+    assert(kernel.control.send_multipart(jupyter_encode_wire([], jup_next_header("manager", kernel.seq, "debug_request"), "{}", "{}", "{}", [], kernel.key)).len() == 0)
+    let (control_answered, control_frames, _) = kernel.control.recv_multipart(5000)
+    assert(control_answered, "a debug_request on Control got no answer")
+    let on_control = refused(control_frames, kernel.key, "debug_reply", "UnsupportedFeature", f"manager-msg-{kernel.seq}")
+    assert(on_control.len() == 0, "it was answered with " ++ on_control)
+    print("a request the kernel does not handle was answered on Shell and on Control")
+
+    assert(kernel.send_code("%type"))
+    let (usage_answered, usage_frames, _) = kernel.shell.recv_multipart(10000)
+    assert(usage_answered, "a command without its operand got no answer")
+    let usage = refused(usage_frames, kernel.key, "execute_reply", "CompileError", f"frontend-msg-{kernel.seq}")
+    assert(usage.len() == 0, "it was answered with " ++ usage)
+    print("a command the kernel could not read was answered with a CompileError")
+
+    kernel.seq += 1
+    assert(kernel.shell.send_multipart(jupyter_encode_wire([], jup_next_header("frontend", kernel.seq, "kernel_info_request"), "{}", "{}", "{}", [], "another key")).len() == 0)
+    let (forged, _, _) = kernel.shell.recv_multipart(2000)
+    assert(not forged, "a message with a wrong signature was answered")
+    print("a message with a wrong signature got no answer")
+
+    assert(kernel.request_control("shutdown"))
+    assert(kernel.stop(10000) == 0)
+    assert(runtime_remove_tree(dir) == 0)

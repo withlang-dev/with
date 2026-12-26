@@ -1,0 +1,29 @@
+use compiler.SessionEngine.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn shows(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str):
+    let (next, ran) = session_engine_submit(eng, cell, true)
+    eng = next
+    assert(ran.ok, f"{named}: {ran.error_kind} {ran.error_message}")
+    assert(ran.exec_result == wanted, f"{named} showed {ran.exec_result}, not {wanted}")
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    shows(eng, "a derived Clone", "@[derive(Clone)]\ntype Point { x: i32, y: i32 }\nlet p = Point { x: 10, y: 20 }\nlet q = p.clone()\nq.x + q.y", "30")
+    shows(eng, "a derive used by a later cell", "let r = q.clone()\nr.y - r.x", "10")
+    shows(eng, "a comptime function over an enum", "enum Color { Red, Green, Blue }\ncomptime fn count_colors() -> i32:\n    var n = 0\n    for c in Color: n += 1\n    n\ncomptime { count_colors() }", "3")
+    shows(eng, "a comptime constant about an earlier cell's type", "const HAS_CLONE: bool = comptime Point.implements(Clone)\nHAS_CLONE", "true")
+    shows(eng, "a loop over an enum", "var seen = 0\nfor c in Color: seen += 1\nseen", "3")
+    shows(eng, "an enum's values", "Color.values().len()", "3")
+    shows(eng, "an error type", "error Failure =\n    | Status(code: i32)\nfn check(status: i32) -> Result[i32, Failure]:\n    if status >= 500: return Err(.Status(status))\n    status\nmatch check(504):\n    Err(Failure.Status(c)) => c\n    Ok(v) => v", "504")
+    shows(eng, "a record read from JSON", "use std.json\ntype Price { amount: f64 }\ntype Order { items: List[Price] }\nmatch from_json[Order](\"{\\\"items\\\":[{\\\"amount\\\":2.5}]}\"):\n    Ok(o) => o.items.len()\n    Err(_) => -1", "1")
+    shows(eng, "a record written as JSON", "to_json(Order { items: [Price { amount: 1.5 }] }).unwrap()", "{\"items\":[{\"amount\":1.5}]}")
+    shows(eng, "a trait's default method", "trait Sized2:\n    fn size(self: &Self) -> i32\n    fn total(self: &Self) -> i32: self.size() + 1\ntype P { n: i32 }\nimpl Sized2 for P:\n    fn size() -> i32: self.n\nP { n: 4 }.total()", "5")
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"-O{opt} derive, comptime, enum iteration, the error type, JSON records and default methods worked in cells")
+
+pub fn run_session_transforms_in_cells():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)
