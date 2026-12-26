@@ -26035,6 +26035,9 @@ impl Sema:
         current_return_type = saved_return_type
         closure_ty
 
+    fn closure_reaches_without_capture(index: i32, sym: i32) -> bool:
+        binding_index_is_global(index, sym) or (not fn_decl_is_main(current_fn_decl_node) and script_capture_indices.contains(scope_name_map.get(sym) ?? -1))
+
     mut fn check_closure_body_outside_defer(node: i32) -> i32:
         let body = ast.get_data0(node as NodeId)
         let extra_start = ast.get_data1(node as NodeId)
@@ -26076,7 +26079,7 @@ impl Sema:
         let closure_capture_syms: List[i32] = []
         for ci in 0..outer_count:
             let cap_sym: i32 = bind_names[ci]
-            if binding_index_is_global(ci as i32, cap_sym):
+            if closure_reaches_without_capture(ci as i32, cap_sym):
                 continue
             if expr_uses_symbol(body, cap_sym) != 0:
                 closure_capture_syms.push(cap_sym)
@@ -26225,7 +26228,7 @@ impl Sema:
 
         for ici in 0..outer_count:
             let implicit_cap_sym: i32 = bind_names[ici]
-            if binding_index_is_global(ici as i32, implicit_cap_sym) or expr_uses_symbol(body, implicit_cap_sym) == 0:
+            if closure_reaches_without_capture(ici as i32, implicit_cap_sym) or expr_uses_symbol(body, implicit_cap_sym) == 0:
                 continue
             var already_captured = 0
             for closure_capture_sym in closure_capture_syms:

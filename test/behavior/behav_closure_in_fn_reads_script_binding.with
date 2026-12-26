@@ -1,0 +1,32 @@
+//! expect-stdout: 47
+//! expect-stdout: 47
+//! expect-stdout: 46
+//! expect-stdout: 12
+
+type Point { x: i64, label: str }
+let b = Box.new(Point { x: 42, label: "heap" })
+var count = 10
+
+fn plain() -> i64:
+    let k = 1
+    let c: fn() -> i64 = () => k + b.x + b.label.len()
+    c()
+
+fn generic[T](x: &T) -> i64:
+    let k = 1
+    let c: fn() -> i64 = () => k + b.x + b.label.len()
+    c()
+
+fn bare() -> i64:
+    let c: fn() -> i64 = () => b.x + b.label.len()
+    c()
+
+fn bump() -> i64:
+    let step = 2
+    let add: fn() -> i64 = () => count + step
+    add()
+
+print(plain())
+print(generic(0))
+print(bare())
+print(bump())
