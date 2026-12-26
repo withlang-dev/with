@@ -149,7 +149,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "driver",
         "src",
-        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,TestAgreement.with,TestObjectPairs.with,compiler/Backend.with,compiler/Compilation.with,compiler/JupyterCli.with,compiler/JupyterKernel.with,compiler/JupyterProtocol.with,compiler/JupyterSemantic.with,compiler/JupyterZmtp.with,compiler/SessionCompiler.with,compiler/SessionEngine.with,compiler/SessionNative.with",
+        "CeremonyFix.with,ComptimeWorkspaceNative.with,Lsp.with,ReceiverMigration.with,TestAgreement.with,TestObjectPairs.with,compiler/Backend.with,compiler/Compilation.with,compiler/JupyterCli.with,compiler/JupyterKernel.with,compiler/JupyterProtocol.with,compiler/JupyterSemantic.with,compiler/JupyterZmtp.with,compiler/SessionCompiler.with,compiler/SessionDocument.with,compiler/SessionEngine.with,compiler/SessionNative.with",
         "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,cimport,sema,mir,sema-ext,codegen-llvm,codegen-c,frontend",
     ))
     layers

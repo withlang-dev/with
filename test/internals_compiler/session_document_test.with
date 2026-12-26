@@ -1,0 +1,124 @@
+//! expect-stdout: a marked file opens as: c1:markdown c2:code c3:markdown c4:code c5:code c6:code c7:code
+//! expect-stdout: cell c2 ran: shows []
+//! expect-stdout: cell c4 ran: shows [42]
+//! expect-stdout: cell c5 ran: lists base
+//! expect-stdout: cell c6 stopped: CompileError
+//! expect-stdout: continue reached c7: [reached]
+//! expect-stdout: spiral .with ok: c7=600
+
+use compiler.SessionDocument.*
+use compiler.SessionEngine.*
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn install_stub_raylib(exe: &str, root: &str):
+    let dep = root ++ "/.with/deps/c/raylib/6.0"
+    assert(runtime_mkdir_p(dep ++ "/include") == 0)
+    assert(runtime_mkdir_p(dep ++ "/lib") == 0)
+    let hdr =
+        "#ifndef RAYLIB_H\n#define RAYLIB_H\n#include <stdbool.h>\n" ++
+        "#define LOG_WARNING 4\n#define PI 3.14159265358979323846f\n" ++
+        "typedef struct Color { unsigned char r; unsigned char g; unsigned char b; unsigned char a; } Color;\n" ++
+        "typedef struct Vector2 { float x; float y; } Vector2;\n" ++
+        "#define LIGHTGRAY (Color){ 200, 200, 200, 255 }\n" ++
+        "void SetTraceLogLevel(int logLevel);\n" ++
+        "void InitWindow(int width, int height, const char *title);\n" ++
+        "void SetTargetFPS(int fps);\n" ++
+        "Color ColorFromHSV(float hue, float saturation, float value);\n" ++
+        "void DrawCircleV(Vector2 center, float radius, Color color);\n" ++
+        "bool WindowShouldClose(void);\n" ++
+        "void BeginDrawing(void);\n" ++
+        "void ClearBackground(Color color);\n" ++
+        "double GetTime(void);\n" ++
+        "Vector2 GetMousePosition(void);\n" ++
+        "void DrawText(const char *text, int posX, int posY, int fontSize, Color color);\n" ++
+        "void EndDrawing(void);\n" ++
+        "void CloseWindow(void);\n" ++
+        "#endif\n"
+    let src =
+        "#include \"raylib.h\"\n" ++
+        "static int g_draws = 0;\n" ++
+        "void SetTraceLogLevel(int logLevel) { (void)logLevel; }\n" ++
+        "void InitWindow(int width, int height, const char *title) { (void)width; (void)height; (void)title; g_draws = 0; }\n" ++
+        "void SetTargetFPS(int fps) { (void)fps; }\n" ++
+        "Color ColorFromHSV(float h, float s, float v) { (void)h; (void)s; (void)v; Color c = { 100, 120, 140, 255 }; return c; }\n" ++
+        "void DrawCircleV(Vector2 center, float radius, Color color) { (void)center; (void)radius; (void)color; g_draws++; }\n" ++
+        "bool WindowShouldClose(void) { return false; }\n" ++
+        "void BeginDrawing(void) {}\n" ++
+        "void ClearBackground(Color color) { (void)color; }\n" ++
+        "double GetTime(void) { return 1.25; }\n" ++
+        "Vector2 GetMousePosition(void) { Vector2 v = { 300.0f, 300.0f }; return v; }\n" ++
+        "void DrawText(const char *text, int x, int y, int sz, Color c) { (void)text; (void)x; (void)y; (void)sz; (void)c; }\n" ++
+        "void EndDrawing(void) {}\n" ++
+        "void CloseWindow(void) {}\n"
+    let contract_src =
+        "contract raylib:\n" ++
+        "    fn SetTraceLogLevel\n" ++
+        "    fn InitWindow\n" ++
+        "        lend\n" ++
+        "    fn SetTargetFPS\n" ++
+        "    fn ColorFromHSV\n" ++
+        "    fn DrawCircleV\n" ++
+        "    fn WindowShouldClose\n" ++
+        "    fn BeginDrawing\n" ++
+        "    fn ClearBackground\n" ++
+        "    fn GetTime\n" ++
+        "    fn GetMousePosition\n" ++
+        "    fn DrawText\n" ++
+        "        lend\n" ++
+        "    fn EndDrawing\n" ++
+        "    fn CloseWindow\n"
+    assert(runtime_write_file(dep ++ "/include/raylib.h", hdr) == 0)
+    assert(runtime_write_file(dep ++ "/stub.c", src) == 0)
+    assert(runtime_write_file(dep ++ "/contract.with", contract_src) == 0)
+    let lib_path = dep ++ "/lib/libraylib.dylib"
+    let cmd = exe ++ "\0cc\0-shared\0-fPIC\0-I" ++ dep ++ "/include\0" ++ dep ++ "/stub.c\0-o\0" ++ lib_path ++ "\0"
+    let rc = runtime_exec_argv_capture(cmd, dep ++ "/cc.out", dep ++ "/cc.err", 60000)
+    assert(rc == 0, "stub raylib compile failed: " ++ runtime_read_file(dep ++ "/cc.err"))
+    let meta = "{\"name\":\"raylib\",\"version\":\"6.0\",\"include_paths\":[\"include\"],\"lib_paths\":[\"lib\"],\"libs\":[\"" ++ lib_path ++ "\"]}\n"
+    assert(runtime_write_file(dep ++ "/metadata.json", meta) == 0)
+
+fn main:
+    comptime_workspace_native_register()
+    let exe = env("WITH_TEST_COMPILER")
+    assert(exe.len() > 0)
+    let dir = runtime_temp_dir() ++ f"/with-session-document-{runtime_getpid()}"
+    let _clean = runtime_remove_tree(dir)
+    assert(runtime_mkdir_p(dir) == 0)
+    let path = dir ++ "/steps.with"
+    let marked_src = "// %% [markdown]\n// # Steps\n// A note, not code.\n// %%\nlet base = 40\n// %% [markdown]\n// ## Use it\n// %%\nfn plus(n: i64) -> i64: base + n\nplus(2)\n// %%\n%who\n// %%\nmissing_name\n// %%\nprint(\"reached\")\n"
+    assert(runtime_write_file(path, marked_src) == 0)
+    let (document, unopened) = session_document_open(path)
+    assert(unopened.len() == 0, unopened)
+    var kinds = ""
+    for cell in &document.cells: kinds ++= if cell.code: f"{cell.id}:code " else: f"{cell.id}:markdown "
+    print("a marked file opens as: " ++ kinds.trim())
+
+    let stopped = session_document_run(document, exe, true, false, "")
+    assert(not stopped.ok and stopped.issue.len() == 0, stopped.issue)
+    for cell in &stopped.cells:
+        let told = if cell.command: (if cell.said.contains("base"): "lists base" else: "lists nothing") else if cell.ok: "shows [" ++ cell.result.exec_result ++ "]" else: cell.result.error_kind ++ ""
+        print(f"cell {cell.id} {if cell.ok: "ran" else: "stopped"}: {told}")
+    assert(runtime_read_file(path) == marked_src, ".with file must never be rewritten")
+
+    let cont = session_document_run(document, exe, false, false, "")
+    assert(not cont.ok and cont.cells.len() == 5, f"expected 5 executed code cells with continue, got {cont.cells.len()}")
+    print("continue reached c7: [" ++ cont.cells[4].result.output.trim() ++ "]")
+    assert(session_document_open(dir ++ "/absent.with").1.contains("not found"))
+
+    let spiral_dir = dir ++ "/spiral_with"
+    assert(runtime_mkdir_p(spiral_dir) == 0)
+    assert(runtime_write_file(spiral_dir ++ "/with.toml", runtime_read_file("examples/jupyter/with.toml")) == 0)
+    assert(runtime_write_file(spiral_dir ++ "/spiral-notebook.with", runtime_read_file("examples/jupyter/spiral-notebook.with")) == 0)
+    install_stub_raylib(exe, spiral_dir)
+    let (sp_doc, sp_err) = session_document_open(spiral_dir ++ "/spiral-notebook.with")
+    assert(sp_err.len() == 0, sp_err)
+    let sp_res = session_document_run(sp_doc, exe, true, false, "")
+    assert(sp_res.ok, f"spiral .with failed: {sp_res.issue}")
+    var c7_val = ""
+    for c in &sp_res.cells:
+        if c.id == "c7": c7_val = c.result.exec_result ++ ""
+    assert(c7_val == "600", f"expected c7=600, got {c7_val}")
+    print("spiral .with ok: c7=" ++ c7_val)
+    let _done = runtime_remove_tree(dir)
