@@ -773,12 +773,6 @@ wrong): an earlier value keeps its own type through a list, a function, a
 generic instance and a method, and a function over the new type refuses
 it.
 
-**Queries and display**
-- `%who` and inspection print line 0 for a move; `%type` errors report
-  line 1; a `char` cannot be shown.
-- The presentation choice compares a type's spelling with `Unit` and
-  `Never` and does not see through `&T`.
-- Three display failures panic instead of reporting `DisplayError`.
 
 **Command line and example**
 - `with notebook <path>` resolves the project from the launch directory.
@@ -821,9 +815,9 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 18 fixed on the branch `session/group-f`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6), of which D2, E3 and E4 each have a part
-reopened as an item of L; 42 open (A3, G1 to G5, H1 to H4, I1 to I3,
+J5); 21 fixed on the branch `session/group-g`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3), of which D2, E3 and E4 each have a part
+reopened as an item of L; 39 open (A3, G4, G5, H1 to H4, I1 to I3,
 J1 to J4, J6, K1 to K6, L1 to L18).
 
 **A. Written, not merged**
