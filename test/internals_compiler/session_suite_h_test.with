@@ -11,6 +11,12 @@
 //! expect-stdout: -O1 queries named the line of a move, a reference was presented as its value, and display failures were DisplayError
 //! expect-stdout: -O2 queries named the line of a move, a reference was presented as its value, and display failures were DisplayError
 //! expect-stdout: a cell compiled after an earlier cell's code generation had failed
+//! expect-stdout: drop 1
+//! expect-stdout: drop 11
+//! expect-stdout: a name rebound twice in one cell, to its own type and then another, dropped each value once
+//! expect-stdout: drop 1
+//! expect-stdout: drop 11
+//! expect-stdout: a panic between two rebindings left the first one, and its value was dropped once
 
 use cases.session_error_positions.run_session_error_positions
 use cases.session_package_visibility.run_session_package_visibility
@@ -28,3 +34,5 @@ fn main:
     run_session_error_positions()
     run_session_queries_and_display()
     run_session_after_failed_emission()
+    run_session_rebound_twice()
+    run_session_rebound_twice_past_a_panic()
