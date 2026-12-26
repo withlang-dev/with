@@ -17,6 +17,8 @@ pub fn run_session_generic_bounds():
     gave(session, "a caller whose argument meets the bound", "type Custom { z: i64 }\nimpl OnlyCustom for Custom:\n    fn tag() -> i64: z\nfn via() -> i64: f(Custom { z: 7 })\nvia()\n", "2")
     gave(session, "that caller after the generic is redefined with the same bound", "fn f[T: OnlyCustom](x: &T) -> i64: 3 + x.tag()\nvia()\n", "10")
     gave(session, "the first caller, still on the body its argument was accepted by", "caller()\n", "1")
+    gave(session, "a caller of a second unbounded generic", "fn w[T](x: &T) -> i64: 1\nfn wcaller() -> i64: w(5)\nwcaller()\n", "1")
+    gave(session, "that caller after the generic gained a where bound its argument does not meet", "fn w[T](x: &T) -> i64 where T: OnlyCustom: 2\nwcaller()\n", "1")
     assert(session.close().ok)
     assert(runtime_remove_tree(dir) == 0)
     print("a generic redefined with a bound was followed only by the callers whose arguments meet it")

@@ -10607,6 +10607,20 @@ impl Sema:
                 if last >= 0: found.push((decl, session_instance_at(last)))
         found
 
+    mut fn session_where_accepts(template: i32) -> bool:
+        let where_at = ast.find_where_meta(template as NodeId)
+        if where_at < 0: return true
+        var at = ast.state.where_meta[where_at + 1]
+        for _ in 0..ast.state.where_meta[where_at + 2]:
+            let named = ast.get_extra(at)
+            let bounds = ast.get_extra(at + 1)
+            let concrete = if named > 0: lookup_generic_subst(named) else: 0
+            for bound in 0..bounds:
+                let wanted = ast.get_extra(at + 2 + bound)
+                if concrete != 0 and pool_resolve(wanted) != "type" and not type_implements_trait(concrete, wanted): return false
+            at += 2 + bounds
+        true
+
     mut fn session_follow_instance(template: i32, instance_of: i32):
         let earlier = concrete_specialization_by_sym.get(instance_of) ?? -1
         if earlier < 0: return
@@ -10627,7 +10641,7 @@ impl Sema:
         generic_subst_type_ids = sema_clone_i32_list(types)
         let named = fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))
         let instance = generic_specialization_key(named, template, tp_start, tp_count)
-        let meets_bounds = generic_bound_set_accepts(tp_start, tp_count)
+        let meets_bounds = generic_bound_set_accepts(tp_start, tp_count) and session_where_accepts(template)
         generic_subst_param_syms = saved_syms
         generic_subst_type_ids = saved_types
         if not meets_bounds: session_pin_instance(instance_of)
