@@ -815,10 +815,11 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 21 fixed on the branch `session/group-g`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 39 open (A3, G4, G5, H1 to H4, I1 to I3,
-J1 to J4, J6, K1 to K6, L1 to L18).
+J5); 24 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, L1, L3, L4), of which D2, E3 and E4 each have a part
+reopened as an item of L; 36 open (A3, G4, G5, H1 to H4, I1 to I3,
+J1 to J4, J6, K1 to K6, L2, L5 to L18). Of the open ones G4, G5, I, J
+and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
 
@@ -1253,18 +1254,30 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 Each was read in `~/.local/with-staging/017-review-61486f0c5/review.md`
 or reported by the second reviewer; "reproduced" means run here.
 
-- [ ] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
+- [x] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
   function body it calls (`type_holds_callable` has no case for a trait
   object): the binding that body reads is moved, destroyed, and read.
-  Reproduced (`drop 42`, then `s.call()` prints 0).
+  Reproduced (`drop 42`, then `s.call()` prints 0). Fixed in
+  `35eab7e2d`; test `cases/session_matrix_functions` in
+  `session_suite_f_test` ("WRONG held by a trait object, new signature:
+  the move was accepted" before, once each scenario had its own
+  session).
 - [ ] L2. One mutable callable bound anywhere in the session makes every
   later move of a captured binding refuse (`session_called_past`).
-- [ ] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
+- [x] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
   MIR before codegen: use rvalue type is incompatible with assign
-  destination". Reproduced.
-- [ ] L4. A cell that fails in MIR lowering leaves the compilation's
+  destination". Reproduced. Fixed in `6a8e7c6f0`; tests
+  `run_session_rebound_twice` and
+  `run_session_rebound_twice_past_a_panic` in
+  `cases/session_rebound_twice`, in `session_suite_h_test`.
+  `MirLower.lower_let_binding` looked the name up for a rebinding that
+  keeps storage and found the storage the name has at the end of the
+  cell.
+- [x] L4. A cell that fails in MIR lowering leaves the compilation's
   diagnostics set: every later cell, and `close`, fail with the same
-  error. Reproduced.
+  error. Reproduced. Fixed in `acf770b7e`; test
+  `run_session_after_failed_emission` in the same case file.
+  `Compilation.emit_session_cell` never cleared the list.
 - [ ] L5. A generic redefined with a tighter bound: earlier callers are
   re-instantiated without checking the bound (`session_follow_instance`),
   and the cell also says they still call the earlier version.
@@ -1303,7 +1316,11 @@ or reported by the second reviewer; "reproduced" means run here.
   latches no origin.
 - [ ] L16. `session_matrix_functions` runs its scenarios in one session.
   Each needs its own, and the matrix needs scenarios that show an
-  unrelated callable does not block a move.
+  unrelated callable does not block a move. The first half is done in
+  `35eab7e2d` for the function matrix, which then found L1 unaided. Left:
+  the binding matrix (80 scenarios) and the type matrix (21) each still
+  share one session, and the scenarios for an unrelated callable come
+  with L2.
 - [ ] L17. F5's streaming publishes from the thread that answers
   Control and Heartbeat: a subscriber that has stalled delays an
   interrupt by up to 200 ms for each message until it is dropped.
