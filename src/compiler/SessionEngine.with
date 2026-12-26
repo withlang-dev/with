@@ -289,6 +289,11 @@ fn session_engine_ended() -> (str, str):
     g_session_ended_errors = ""
     (printed, complained)
 
+fn session_engine_ended_output() -> str:
+    let printed = g_session_ended_output ++ ""
+    g_session_ended_output = ""
+    printed
+
 fn session_out(slot: i64) -> bool: slot < 0 or g_session_states[slot].out
 
 type SessionEngine {
@@ -613,11 +618,12 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         if reset.1.len() > 0:
             let kind = if eng.state == SESSION_STATE_POISONED: SESS_ERR_POISONED else: SESS_ERR_OWNERSHIP
             return sess_reject_change(eng, sub_id, source, kind, reset.1)
+        let ended = session_engine_ended()
         let res = SessionSubmitResult {
             diagnostic,
             ok: true, submission_id: sub_id, exec_count: exec_cnt,
             published_revision: eng.revision, error_kind: SESS_ERR_NONE,
-            error_message: "", stale_callers: [], caught_unwind: false, output: session_engine_ended().0 ++ "session reset", stderr_output: "", exec_result: "", presentation: session_presentation(),
+            error_message: "", stale_callers: [], caught_unwind: false, output: ended.0 ++ "session reset", stderr_output: ended.1 ++ "", exec_result: "", presentation: session_presentation(),
         }
         return (eng, res)
     if eng.project_root.len() > 0 and runtime_file_exists(eng.project_root ++ "/with.toml") == 0:

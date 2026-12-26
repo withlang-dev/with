@@ -675,7 +675,7 @@ fn jupyter_exec_command_at(mut eng: SessionEngine, cmd: &JupCommand, mut site: S
         if reset.1.len() > 0:
             let kind = if eng.state == SESSION_STATE_POISONED: SESS_ERR_POISONED else: SESS_ERR_OWNERSHIP
             return (eng, false, "", kind, reset.1)
-        return (eng, true, session_engine_ended().0 ++ "session reset", "", "")
+        return (eng, true, session_engine_ended_output() ++ "session reset", "", "")
 
     if cmd.name == "%type":
         site = sess_diagnostic("sema", 1, 1)

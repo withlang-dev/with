@@ -511,6 +511,8 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
             let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(eng, cmd, cell, site)
             if ok_c:
                 if pl_c.len() > 0: print(pl_c)
+                let complained = session_engine_ended().1
+                if complained.len() > 0: with_ewrite(complained)
             else:
                 if em_c.len() > 0: with_eprint(em_c)
                 rc = 1

@@ -708,6 +708,8 @@ impl Session:
         let joined = stop_tasks(own)
         if not joined.ok: return joined
         var released = run_cell("", true, own)
+        released.output = joined.output ++ released.output
+        released.error_output = joined.error_output ++ released.error_output
         if not released.ok: return released
         let (unwound, output, error_output) = finalize_modules(own)
         released.output ++= output
@@ -719,7 +721,10 @@ impl Session:
             released.caught = unwound
             return released
         let settled = stop_tasks(own)
-        if settled.ok: released else: settled
+        if not settled.ok: return settled
+        released.output ++= settled.output
+        released.error_output ++= settled.error_output
+        released
 
     mut fn finalize_modules(mut held: SessionExecContext) -> (i32, str, str):
         if finalizers.len() == 0: return (0, "", "")

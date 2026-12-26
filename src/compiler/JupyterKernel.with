@@ -901,6 +901,8 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         cemsg = em_c
                     var command_batch = jup_output_batch(k.jlim)
                     if cok and not silent: command_batch.stdout(cplain)
+                    let complained = session_engine_ended().1
+                    if cok and not silent and complained.len() > 0: command_batch.add("stderr", complained)
                     let results = if cok: jup_user_expressions(k, msg.request, command_batch.used) else: "{}"
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false

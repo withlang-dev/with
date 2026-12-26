@@ -32,8 +32,10 @@
 //! expect-stdout: a panic in a helper named the helper's own cell when a silent cell shares its count
 //! expect-stdout: an error related to a binding a pattern made named the pattern's line
 //! expect-stdout: an error related to a first, silent cell named that cell and its line
+//! expect-stdout: what a reset and a close destroyed was heard on both streams, a stopped task's value included
 
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
+use cases.session_ended_output.run_session_ended_output
 use cases.session_error_positions.run_session_error_positions
 use cases.session_error_related.*
 use cases.session_facts_follow_declarations.run_session_facts_follow_declarations
@@ -65,3 +67,4 @@ fn main:
     run_session_error_related_shared_count()
     run_session_error_related_pattern()
     run_session_error_related_silent()
+    run_session_ended_output()
