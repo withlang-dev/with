@@ -174,6 +174,7 @@ type MirBuilder ephemeral {
     alias_scope_starts: List[isize],
 
     defer_nodes: List[i32],
+    body_defer_marks: List[isize],
     defer_scope_starts: List[isize],
 
     loop_continue_bbs: List[i32],
@@ -305,6 +306,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         alias_bind_depths: [],
         alias_scope_starts: [],
         defer_nodes: [],
+        body_defer_marks: [],
         defer_scope_starts: [],
         loop_continue_bbs: [],
         loop_break_bbs: [],
@@ -7253,11 +7255,16 @@ impl MirBuilder:
         if body_expr == 0 or ast.kind(body_expr as NodeId) == NodeKind.NK_BLOCK:
             return false
         push_scope()
+        body_defer_marks.push(defer_nodes.len())
         true
 
     mut fn leave_body_scope(scoped: bool):
-        if scoped:
-            pop_scope_inline()
+        if not scoped: return
+        let start = body_defer_marks.pop() ?? defer_nodes.len()
+        if defer_nodes.len() > start:
+            emit_defers_for_range(start, defer_nodes.len())
+            while defer_nodes.len() > start: defer_nodes.pop()
+        pop_scope_inline()
 
     mut fn lower_loop(body_expr: i32, node: i32) -> i32:
         let header_bb = new_block()
