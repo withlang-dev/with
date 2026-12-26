@@ -1,0 +1,30 @@
+//! skip-on: windows sh and sleep are POSIX programs; behav_4050_child_exit_and_kill_windows covers the same calls with cmd
+//! expect-stdout: out
+//! expect-stdout: err
+//! expect-stdout: 3
+//! expect-stdout: true
+//! expect-stdout: 137
+//! expect-stdout: 127
+//! expect-stdout: dropped
+
+use std.process
+
+fn start_and_forget():
+    let Some(left) = spawn(&["sleep", "30"]) else: return
+    print("dropped")
+
+fn main:
+    let Some(started) = spawn(&["sh", "-c", "echo out; echo err 1>&2; exit 3"]) else: return
+    var shell = started
+    print(shell.read_to_end().trim())
+    print(shell.read_error_to_end().trim())
+    print(shell.wait())
+    let Some(slept) = spawn(&["sleep", "30"]) else: return
+    var sleeper = slept
+    print(sleeper.try_wait().is_none())
+    sleeper.kill()
+    print(sleeper.wait())
+    let Some(absent) = spawn(&["no-such-program-4050"]) else: return
+    var missing = absent
+    print(missing.wait())
+    start_and_forget()

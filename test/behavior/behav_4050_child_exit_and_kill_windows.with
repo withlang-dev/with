@@ -1,0 +1,28 @@
+//! only-on: windows
+//! expect-stdout: out
+//! expect-stdout: err
+//! expect-stdout: 3
+//! expect-stdout: true
+//! expect-stdout: 137
+//! expect-stdout: true
+//! expect-stdout: dropped
+
+use std.process
+
+fn start_and_forget():
+    let Some(left) = spawn(&["ping", "-n", "30", "127.0.0.1"]) else: return
+    print("dropped")
+
+fn main:
+    let Some(started) = spawn(&["cmd", "/c", "echo out& echo err 1>&2& exit 3"]) else: return
+    var shell = started
+    print(shell.read_to_end().trim())
+    print(shell.read_error_to_end().trim())
+    print(shell.wait())
+    let Some(slept) = spawn(&["ping", "-n", "30", "127.0.0.1"]) else: return
+    var sleeper = slept
+    print(sleeper.try_wait().is_none())
+    sleeper.kill()
+    print(sleeper.wait())
+    print(spawn(&["no-such-program-4050"]).is_none())
+    start_and_forget()

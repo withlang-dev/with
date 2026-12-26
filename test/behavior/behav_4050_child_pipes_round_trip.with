@@ -1,0 +1,19 @@
+//! expect-stdout: true
+//! expect-stdout: apple
+//! expect-stdout: pear
+//! expect-stdout: true
+//! expect-stdout: 0
+
+use std.process
+
+fn main:
+    let Some(started) = command("sort").spawn() else:
+        print("sort could not be started")
+        return
+    var sorter = started
+    print(sorter.write("pear\napple\n"))
+    sorter.close_input()
+    print(sorter.read_line() ?? "none")
+    print(sorter.read_line() ?? "none")
+    print(sorter.read_line().is_none())
+    print(sorter.wait())

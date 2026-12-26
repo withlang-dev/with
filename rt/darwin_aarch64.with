@@ -1577,6 +1577,7 @@ fn posix_run_argv(blob: *const u8, len: i64, stdout_path: *const c_char, stderr_
     let pid = rt_libc_fork()
     if pid == 0:
         posix_child_common(mask_rc, &prev_mask as *const u32, isolate_pgid)
+        posix_child_take_pipes()
         if stdin_path as i64 != 0:
             if posix_redirect_fd_from_path(stdin_path, 0) != 0:
                 posix_child_fail(c"error: could not open a command's standard input '".ptr, stdin_path)
@@ -1755,6 +1756,89 @@ pub fn rt_compat_exec_argv_capture_spawn(args: &str, stdout_path: &str, stderr_p
     with_free(out_buf)
     with_free(err_buf)
     rc
+
+let POSIX_SIGPIPE: i32 = 13
+let POSIX_SIGKILL: i32 = 9
+let POSIX_F_SETFD: i32 = 2
+let POSIX_FD_CLOEXEC: i32 = 1
+
+@[link_name("pipe")]
+extern fn rt_libc_pipe(fds: *mut i32) -> i32
+@[link_name("signal")]
+extern fn rt_libc_signal(signo: i32, handler: i64) -> i64
+
+var posix_piped_child: [3]i32 = [-1, -1, -1]
+var posix_piped_parent: [3]i32 = [-1, -1, -1]
+
+fn posix_child_take_pipes():
+    if posix_piped_child[0] < 0:
+        return
+    rt_libc_dup2(posix_piped_child[0], 0)
+    rt_libc_dup2(posix_piped_child[1], 1)
+    rt_libc_dup2(posix_piped_child[2], 2)
+    for at in 0..3:
+        rt_libc_close(posix_piped_child[at])
+        rt_libc_close(posix_piped_parent[at])
+
+fn posix_close_pair(pair: [2]i32):
+    if pair[0] >= 0: rt_libc_close(pair[0])
+    if pair[1] >= 0: rt_libc_close(pair[1])
+
+pub fn rt_compat_exec_argv_piped(args: &str, handles: *mut i64) -> i32:
+    let arg_buf = posix_str_to_c_buf(args)
+    if arg_buf as i64 == 0:
+        return -1
+    var to_child: [2]i32 = [-1, -1]
+    var from_out: [2]i32 = [-1, -1]
+    var from_err: [2]i32 = [-1, -1]
+    let piped = rt_libc_pipe(&raw mut to_child[0] as *mut i32) == 0 and rt_libc_pipe(&raw mut from_out[0] as *mut i32) == 0 and rt_libc_pipe(&raw mut from_err[0] as *mut i32) == 0
+    if not piped or posix_interrupted():
+        posix_close_pair(to_child)
+        posix_close_pair(from_out)
+        posix_close_pair(from_err)
+        with_free(arg_buf)
+        return -1
+    rt_libc_signal(POSIX_SIGPIPE, 1)
+    posix_piped_child = [to_child[0], from_out[1], from_err[1]]
+    posix_piped_parent = [to_child[1], from_out[0], from_err[0]]
+    let pid = posix_run_argv(arg_buf as *const u8, rt_str_len(args), 0 as *const c_char, 0 as *const c_char, 0 as *const c_char, 0 as *const c_char, 0, false)
+    for at in 0..3: rt_libc_close(posix_piped_child[at])
+    posix_piped_child = [-1, -1, -1]
+    with_free(arg_buf)
+    if pid <= 0:
+        for at in 0..3: rt_libc_close(posix_piped_parent[at])
+        posix_piped_parent = [-1, -1, -1]
+        return -1
+    for at in 0..3:
+        rt_libc_fcntl(posix_piped_parent[at], POSIX_F_SETFD, POSIX_FD_CLOEXEC)
+        posix_store_i64(handles as i64, at as i64 * 8, posix_piped_parent[at] as i64)
+    posix_piped_parent = [-1, -1, -1]
+    pid
+
+pub fn rt_compat_pipe_read(handle: i64, buf: *mut u8, cap: i64) -> i64:
+    while true:
+        let got = rt_libc_read(handle as i32, buf, cap as u64)
+        if got >= 0 or get_errno() != POSIX_EINTR:
+            return got
+    -1
+
+pub fn rt_compat_pipe_write(handle: i64, buf: *const u8, len: i64) -> i64:
+    var done: i64 = 0
+    while done < len:
+        let put = rt_libc_write(handle as i32, (buf as i64 + done) as *const u8, (len - done) as u64)
+        if put < 0:
+            if get_errno() == POSIX_EINTR: continue
+            return -1
+        done += put
+    done
+
+pub fn rt_compat_pipe_close(handle: i64) -> i32:
+    rt_libc_close(handle as i32)
+
+pub fn rt_compat_exec_kill(pid: i32) -> i32:
+    if pid <= 0:
+        return -1
+    rt_libc_kill(0 - pid, POSIX_SIGKILL)
 
 pub fn rt_compat_exec_wait(pid: i32, timeout_ms: i32) -> i32:
     if pid <= 0:
