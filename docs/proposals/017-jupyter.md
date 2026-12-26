@@ -807,11 +807,12 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 94 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 96 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 12 open: A3, which waits for a seed, and M1
-to M11, found by a third review after the boxes were ticked. G4, G5,
+reopened as an item of L; 2 open: A3, which waits for a seed, and M13;
+M1
+to M12 were found by a third review after the boxes were ticked. G4, G5,
 I, J and K1 to K5 were done by a second agent on the branch
 `session/group-ijk`, whose commits are on `session/all`.
 
@@ -1557,39 +1558,71 @@ Each was run here on the compiler built from `session/all`. Until these
 are closed the lines of H1, H3, L1, L3, L5 and L6 above claim more than
 is true.
 
-- [ ] M1. H3: a caller that also takes the function's value is not
+- [x] M1. H3: a caller that also takes the function's value is not
   counted as a caller; the captured binding is moved, dropped and read
-  (probe 01).
-- [ ] M2. H3: a body the edges cannot name (a closure, an async block,
+  (probe 01). Fixed with M2 to M5 in one commit, "whether an earlier
+  body can still be reached fails closed"; test
+  `cases/session_reach_escapes` in `session_suite_h_test`, six scenarios
+  each in a session of its own.
+- [x] M2. H3: a body the edges cannot name (a closure, an async block,
   a comprehension, a default trait method, a clause of a clause group)
   is treated as harmless. Probes 03 to 06 did not run as written and
-  are to be rewritten; the rule must fail closed.
-- [ ] M3. H3: a generic redefined with the same header, whose earlier
+  are to be rewritten; the rule must fail closed. It now does: a body
+  that holds another is recorded as enclosing it, and a use from a body
+  that still has no declaration blocks the move. The closure and the
+  clause group are scenarios of the test; the default trait method is
+  M13.
+- [x] M3. H3: a generic redefined with the same header, whose earlier
   instance could not follow, is taken as followed (probe 07).
-- [ ] M4. H3: a function value sent into a channel, or any container
+- [x] M4. H3: a function value sent into a channel, or any container
   that is filled through a shared reference, bound earlier with `let`
   (probe 08).
-- [ ] M5. L1: a callable nested more than eight levels deep in a type
+- [x] M5. L1: a callable nested more than eight levels deep in a type
   is not seen (probe 09).
-- [ ] M6. L6: a destructor reads a destroyed binding after the later
+- [x] M6. L6: a destructor reads a destroyed binding after the later
   binding is rebound (probe 11), after a function value or trait object
   held by the earlier binding is assigned (probe 12), and when the
   function the destructor calls is generic (probe 13); a clause group
-  (probe 14) is to be rewritten.
-- [ ] M7. L3: three rebindings in one cell still stop the compiler with
-  "invalid MIR before codegen" (probe 16).
-- [ ] M8. L5: a bound written in a `where` clause is not checked when an
-  earlier instance follows (probe 17).
-- [ ] M9. H1: a view rebinding that a panic skipped leaves the earlier
+  (probe 14) is to be rewritten. Fixed: the order of destruction at
+  close is computed from what each destructor can reach
+  (`Sema.session_plan_release`); test `cases/session_destruction_order`
+  (probes 11, 12, 13).
+- [x] M7. L3: three rebindings in one cell still stop the compiler with
+  "invalid MIR before codegen" (probe 16). Fixed; test
+  `run_session_rebound_three_times`.
+- [x] M8. L5: a bound written in a `where` clause is not checked when an
+  earlier instance follows (probe 17). Fixed; test
+  `cases/session_generic_bounds`.
+- [x] M9. H1: a view rebinding that a panic skipped leaves the earlier
   value never dropped (probe 18); whether a completed `var` rebinding
   keeps its mutability past a panic (probe 22) is to be run through the
-  engine, since `with notebook` stops at the failing cell.
-- [ ] M10. L10: a panic in a superseded helper that a pinned caller
-  still runs names no related cell (probe 20).
-- [ ] M11. H2: `SessionCode.abandon` does not undo the flags and slots
+  engine, since `with notebook` stops at the failing cell. Both
+  reproduced and fixed; test `cases/session_skipped_view` ("cannot
+  assign to immutable variable" before).
+- [x] M10. L10: a panic in a superseded helper that a pinned caller
+  still runs names no related cell (probe 20). Fixed; test
+  `run_session_error_related_superseded`.
+- [x] M11. H2: `SessionCode.abandon` does not undo the flags and slots
   `note_flags` recorded (probe 10 needs a module whose initializer
   panics; to be rewritten). L19 through a type alias (probe 15) and K6
   with a closure inside a `defer` (probe 19) are to be rewritten too.
+  The flags and slots are now forgotten with the cell (read in the
+  code; the bad read did not show itself; `cases/session_module_globals`
+  runs the case). The alias reproduced and is fixed
+  (`cases/session_facts_follow_declarations`). A loop inside a `defer`
+  with `break` and `continue` is right; a `return` in a closure inside
+  a `defer` was not tried: no closure form with a block body was found.
+- [x] M12. A `defer` that is the whole body of a loop or branch ran
+  once, when the enclosing block ended, not when the body ended
+  (`for x in 0..3: defer: total += 1` added 1). In the installed
+  compiler too. Found running probe 19. Fixed in `MirLower`
+  (`leave_body_scope`); test `behav_defer_single_statement_body`.
+- [ ] M13. A function cannot be redefined with a new signature while a
+  trait's default method, written in an earlier cell, calls it: that
+  default body is checked again in every cell ("function 'f' expects
+  1 argument(s), found 0"). It fails safe. Skipping earlier impls in
+  `check_trait_default_method_bodies` did not change it; the re-check
+  is somewhere else.
 
 ## 7. Decisions needed
 
