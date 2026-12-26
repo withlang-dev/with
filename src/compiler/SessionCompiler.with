@@ -137,7 +137,7 @@ fn session_follow_generics(checked: Sema, first: i32) -> Sema:
     for (template, earlier) in &wanted:
         var one = session_trial(kept)
         one.session_follow_instance(template, earlier)
-        if not one.diags.has_errors(): kept = one
+        if not one.diags.has_errors(): kept = one else: kept.session_pin_instance(earlier)
     kept
 
 fn session_trial(checked: &Sema) -> Sema:

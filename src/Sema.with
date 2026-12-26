@@ -78,6 +78,11 @@ type SessionBinding {
     retired: bool,
 }
 
+enum SessionUse: i32:
+    CALLS = 0
+    VALUE = 1
+    ENCLOSES = 2
+
 type SessionEdge {
     from: i32,
     to: i32,
@@ -752,6 +757,7 @@ type Sema {
     superseded_decls: HashMap[i32, i32, Minted],
     session_bindings: List[SessionBinding],
     session_edges: List[SessionEdge],
+    session_pinned_templates: List[i32],
     session_binding_index: HashMap[i32, i32, Minted],
     session_rebinds: HashMap[i32, i32, Minted],
     session_binding_slots: HashMap[i32, i32, Minted],
@@ -2848,6 +2854,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         superseded_decls: sema_new_map_i32_i32(),
         session_bindings: [],
         session_edges: [],
+        session_pinned_templates: [],
         session_binding_index: sema_new_map_i32_i32(),
         session_rebinds: sema_new_map_i32_i32(),
         session_binding_slots: sema_new_map_i32_i32(),
@@ -10618,6 +10625,7 @@ impl Sema:
         let meets_bounds = generic_bound_set_accepts(tp_start, tp_count)
         generic_subst_param_syms = saved_syms
         generic_subst_type_ids = saved_types
+        if not meets_bounds: session_pin_instance(instance_of)
         if not meets_bounds or generic_specialization_cache.contains(instance): return
         let mono = pool_intern(f"{pool_resolve(named)}__sema__{instance}")
         let concrete = []
@@ -10673,23 +10681,48 @@ impl Sema:
         let di = find_decl_index(template)
         if di < 0 or di >= decl_source_file_ids.len() or decl_source_file_ids[di] as i32 < SESSION_CELL_FILES: 0 else: template
 
+    fn session_body_owner(latest: &HashMap[i32, i32, Minted], parents: &HashMap[i32, i32, Minted], body: i32) -> i32:
+        var at = body
+        for _ in 0..64:
+            let known = session_fn_version(latest, at)
+            if known != 0: return known
+            at = parents.get(at) ?? 0
+            if at == 0: return 0
+        0
+
     mut fn session_note_uses(uses: &List[i32]):
         let latest = session_fn_versions()
+        let parents = sema_new_map_i32_i32()
         var at = 0
         while at + 2 < uses.len():
-            let from = session_fn_version(latest, uses[at])
-            let to = session_fn_version(latest, uses[at + 1])
-            let value = uses[at + 2] != 0
+            if uses[at + 2] == SessionUse.ENCLOSES as i32: parents.insert(uses[at + 1], uses[at])
             at += 3
-            if to == 0 or from == to: continue
+        at = 0
+        while at + 2 < uses.len():
+            let kind = uses[at + 2]
+            let from = session_body_owner(latest, parents, uses[at])
+            let to = session_fn_version(latest, uses[at + 1])
+            at += 3
+            if kind == SessionUse.ENCLOSES as i32 or to == 0 or from == to: continue
+            let value = kind == SessionUse.VALUE as i32
             var known = false
             for edge in &session_edges:
                 if edge.from == from and edge.to == to and edge.value == value: known = true
             if not known: session_edges.push(SessionEdge { from, to, value })
 
+    mut fn session_pin_instance(instance_of: i32):
+        let earlier = concrete_specialization_by_sym.get(instance_of) ?? -1
+        if earlier < 0: return
+        let template = concrete_specialization_nodes[earlier]
+        if not session_pinned_templates.contains(template): session_pinned_templates.push(template)
+
     mut fn session_still_called(holder: i32) -> bool:
         var walked = []
         session_called_past(holder, walked)
+
+    fn session_same_function(named: i32, sym: i32, group: i32) -> bool:
+        let other = fn_clause_dispatch_of(named)
+        named == sym or (group != 0 and (named == group or other == group)) or (other != 0 and other == sym)
 
     mut fn session_called_past(holder: i32, mut walked: List[i32]) -> bool:
         if session_tasks_live: return true
@@ -10697,32 +10730,34 @@ impl Sema:
         walked.push(holder)
         let held = ast.get_decl(holder)
         let sym = fn_decl_semantic_symbol_at(held as i32, ast.get_data0(held), holder)
+        let group = fn_clause_dispatch_of(sym)
         var replaced_by = holder
         for di in holder + 1..ast.decl_count():
             let later = ast.get_decl(di)
-            if replaced_by == holder and ast.kind(later) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di) == sym: replaced_by = di
-        if replaced_by == holder or (session_decl_abis.get(holder) ?? "") == (session_decl_abis.get(replaced_by) ?? ""): return false
+            if replaced_by != holder or ast.kind(later) != NodeKind.NK_FN_DECL or decl_source_file_ids[di] == decl_source_file_ids[holder]: continue
+            if session_same_function(fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di), sym, group): replaced_by = di
+        if replaced_by == holder: return false
         let shape = session_decl_abis.get(holder) ?? ""
+        if shape == (session_decl_abis.get(replaced_by) ?? "") and not session_pinned_templates.contains(held as i32): return false
         var family_first = holder
         var back = holder - 1
         var same_family = true
         while back >= 1 and same_family:
             let earlier = ast.get_decl(back)
-            if ast.kind(earlier) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(earlier as i32, ast.get_data0(earlier), back) == sym:
-                if (session_decl_abis.get(back) ?? "") == shape: family_first = back else: same_family = false
+            if ast.kind(earlier) == NodeKind.NK_FN_DECL and session_same_function(fn_decl_semantic_symbol_at(earlier as i32, ast.get_data0(earlier), back), sym, group):
+                if (session_decl_abis.get(back) ?? "") == shape or decl_source_file_ids[back] == decl_source_file_ids[holder]: family_first = back else: same_family = false
             back -= 1
-        var cell_first = family_first
-        while cell_first > 1 and decl_source_file_ids[cell_first - 1] == decl_source_file_ids[family_first]: cell_first -= 1
-        let reaches_from = ast.get_decl(cell_first - 1) as i32
         let family = []
         for di in family_first..replaced_by:
             let version = ast.get_decl(di)
-            if ast.kind(version) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(version as i32, ast.get_data0(version), di) == sym: family.push(version as i32)
+            if ast.kind(version) == NodeKind.NK_FN_DECL and session_same_function(fn_decl_semantic_symbol_at(version as i32, ast.get_data0(version), di), sym, group): family.push(version as i32)
         let callers = []
         var taken = false
         for edge in &session_edges:
             if not family.contains(edge.to): continue
-            if edge.value or edge.from == 0: taken = true else if not family.contains(edge.from): callers.push(edge.from)
+            if edge.value: taken = true
+            if edge.from == 0: return true
+            if not family.contains(edge.from): callers.push(edge.from)
         for node in &callers:
             let di = find_decl_index(node)
             if di >= 0 and (not superseded_decls.contains(di) or session_called_past(di, walked)): return true
@@ -10730,9 +10765,7 @@ impl Sema:
         let slots = []
         for slot in &slot_order: slots.push(slot)
         for slot in &slots:
-            let binding = session_declared(slot)
-            if binding == 0 or not type_may_call(slot_type(slot), 0, true): continue
-            if binding > reaches_from or (slot_mutable(slot)) != 0: return true
+            if session_declared(slot) != 0 and type_may_call(slot_type(slot), 0, true): return true
         false
 
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:

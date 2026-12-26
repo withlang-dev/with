@@ -33,6 +33,7 @@
 //! expect-stdout: an error related to a binding a pattern made named the pattern's line
 //! expect-stdout: an error related to a first, silent cell named that cell and its line
 //! expect-stdout: what a reset and a close destroyed was heard on both streams, a stopped task's value included
+//! expect-stdout: reach escapes: 5 scenarios, 0 wrong
 
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
 use cases.session_ended_output.run_session_ended_output
@@ -43,6 +44,7 @@ use cases.session_generic_bounds.run_session_generic_bounds
 use cases.session_generic_destructor.run_session_generic_destructor
 use cases.session_package_visibility.run_session_package_visibility
 use cases.session_queries_and_display.run_session_queries_and_display
+use cases.session_reach_escapes.run_session_reach_escapes
 use cases.session_rebound_twice.*
 use cases.session_redefined_kinds.run_session_redefined_kinds
 use cases.session_top_level_patterns.run_session_top_level_patterns
@@ -68,3 +70,4 @@ fn main:
     run_session_error_related_pattern()
     run_session_error_related_silent()
     run_session_ended_output()
+    run_session_reach_escapes()

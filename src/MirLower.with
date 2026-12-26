@@ -18515,10 +18515,14 @@ fn mir_body_fn_uses(body: &MirBody, from: i32, mut uses: List[i32]):
         let callee = body.term_data0(bb)
         if callee >= 0 and callee < body.operand_kinds.len() and body.operand_kinds[callee] == OperandKind.OK_CONSTANT: called.insert(body.operand_d0[callee], 1)
     for (constant, kind) in body.const_kinds.enumerate():
+        if kind == ConstKind.CK_CLOSURE or kind == ConstKind.CK_ASYNC_BLOCK:
+            uses.push(from)
+            uses.push(body.const_d1[constant])
+            uses.push(SessionUse.ENCLOSES as i32)
         if kind != ConstKind.CK_FN: continue
         uses.push(from)
         uses.push(body.const_d0[constant])
-        uses.push((not called.contains(constant as i32)) as i32)
+        uses.push(if called.contains(constant as i32): SessionUse.CALLS as i32 else: SessionUse.VALUE as i32)
 
 fn mir_trait_impl_spans(ast_pool: &AstPool) -> List[i32]:
     let spans = []

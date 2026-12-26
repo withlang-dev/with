@@ -10146,7 +10146,8 @@ impl Sema:
     mut fn type_holds_callable(tid: i32, depth: i32) -> bool: type_may_call(tid, depth, false)
 
     mut fn type_may_call(tid: i32, depth: i32, through_trait_objects: bool) -> bool:
-        if tid <= 0 or depth > 8:
+        if tid > 0 and depth > 8: return through_trait_objects
+        if tid <= 0:
             return false
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)

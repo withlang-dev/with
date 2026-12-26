@@ -1,0 +1,38 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const GUARD = "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\n"
+
+fn refuses_the_move(named: &str, cells: &List[str], read: &str) -> str:
+    let dir = runtime_temp_dir() ++ f"/with-session-reach-{runtime_getpid()}-{named.len()}-{cells.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    for cell in cells:
+        let ran = session.submit(cell)
+        assert(ran.ok, f"{named}: {ran.message}")
+    let moved = session.submit("eat(move b)\n")
+    var verdict = if moved.ok: f"WRONG {named}: the move was accepted" else: ""
+    if not moved.ok:
+        let still = session.submit(read)
+        if not still.ok or still.shown.value != "42": verdict = f"WRONG {named}: the earlier body then gave {still.shown.value} {still.message}"
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    verdict
+
+pub fn run_session_reach_escapes():
+    var wrong = 0
+    let scenarios = [
+        ("a caller that takes the value and calls it", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "fn g() -> i64:\n    let h = f\n    h()\ng()\n", "fn f(x: i64) -> i64: x\n"], "g()\n"),
+        ("a caller through a closure", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "fn g() -> i64:\n    let add: fn(i64) -> i64 = x => f() + x\n    add(0)\ng()\n", "fn f(x: i64) -> i64: x\n"], "g()\n"),
+        ("a generic whose earlier instance could not follow", [GUARD ++ "let b = Guard { id: 42 }\nfn f[T](x: &T) -> i64: b.id\nfn caller() -> i64: f(\"hello\")\ncaller()\n", "fn f[T](x: &T) -> i64: *x + 1\n"], "caller()\n"),
+        ("a value sent into a channel bound first", ["use std.channel\nlet (tx, rx) = chan[fn() -> i64](1)\n", GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\ntx.send(f)\n", "fn f(x: i64) -> i64: x\n"], "fn fallback() -> i64: 0\nlet saved = rx.recv() ?? fallback\nsaved()\n"),
+        ("a value nine records deep", [GUARD ++ "type W1 { v: fn() -> i64 }\ntype W2 { v: W1 }\ntype W3 { v: W2 }\ntype W4 { v: W3 }\ntype W5 { v: W4 }\ntype W6 { v: W5 }\ntype W7 { v: W6 }\ntype W8 { v: W7 }\ntype W9 { v: W8 }\nlet b = Guard { id: 42 }\nfn f() -> i64: b.id\nlet deep = W9 { v: W8 { v: W7 { v: W6 { v: W5 { v: W4 { v: W3 { v: W2 { v: W1 { v: f } } } } } } } } }\n", "fn f(x: i64) -> i64: x\n"], "(deep.v.v.v.v.v.v.v.v.v)()\n"),
+    ]
+    for (named, cells, read) in &scenarios:
+        let verdict = refuses_the_move(named, cells, read)
+        if verdict.len() > 0:
+            wrong += 1
+            print(verdict)
+    print(f"reach escapes: {scenarios.len()} scenarios, {wrong} wrong")
