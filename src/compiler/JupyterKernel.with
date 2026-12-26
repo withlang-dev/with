@@ -22,6 +22,7 @@ type JupTaskParent {
     parent: str,
     out_tail: List[u8],
     err_tail: List[u8],
+    silent: bool,
 }
 
 let JUP_TASK_SLICE_NS: i64 = 20000000
@@ -414,8 +415,11 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
 
             let (ct_ok, ct_id, ct_frames, _ct_err) = (*kptr).control.recv_any(5)
             if ct_ok:
-                let (cdok, cmsg, _cderr) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
-                if not cdok:
+                let (cdok, cmsg, refusal) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
+                if not cdok and jup_answers_refusal(cmsg):
+                    jup_live_reply(kaddr, ct_id, cmsg.identities, cmsg.header.msg_type.replace("_request", "_reply"), jzmtp_str_from_bytes(cmsg.header_raw), jup_refusal_content("ProtocolError", refusal, g_jup_exec_count))
+                    g_jup_exec_refused.fetch_add(1)
+                else if not cdok:
                     (*kptr).control.disconnect(ct_id)
                     g_jup_exec_refused.fetch_add(1)
                 else:
@@ -442,6 +446,8 @@ unsafe fn jup_exec_io_watcher(_arg: *mut u8) -> i32:
                         jup_live_reply(kaddr, ct_id, cmsg.identities, "kernel_info_reply", cparent, jup_kernel_info_content())
                     else if cmsg.header.msg_type == "execute_request":
                         jup_live_reply(kaddr, ct_id, cmsg.identities, "execute_reply", cparent, jup_control_execution_error(g_jup_exec_count, true))
+                    else if cmsg.header.msg_type.ends_with("_request"):
+                        jup_live_reply(kaddr, ct_id, cmsg.identities, cmsg.header.msg_type.replace("_request", "_reply"), cparent, jup_refusal_content("UnsupportedFeature", "a cell is running; send the request again when it has finished", g_jup_exec_count))
                     jup_live_publish(kaddr, "status", cparent, "{\"execution_state\":\"idle\"}")
 
             let now_ns = with_clock_nanos()
@@ -594,7 +600,7 @@ fn jup_execution_limit(k: &JupyterKernel) -> str:
         return jupyter_format_resource_limit("tasks", cur_tasks, 0, k.jlim.tasks)
     ""
 
-fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest, queued: i64) -> str:
+fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest, queued: i64, parent: &str, silent: bool) -> str:
     let bound = jup_output_capacity(k.jlim)
     let budget = if k.jlim.queue_bytes < k.jlim.output_bytes: "queue-bytes" else: "output-bytes"
     var used = queued
@@ -613,6 +619,7 @@ fn jup_user_expressions(mut k: JupyterKernel, req: &JupRequest, queued: i64) -> 
         k.engine.presentation_limit = bound - used
         let (next, result) = session_engine_submit(k.engine, expr, false)
         k.engine = next
+        jup_note_task_parent(k, result.submission_id, parent, silent)
         k.engine.presentation_limit = bound
         interrupted = result.error_kind == SESS_ERR_INTERRUPTED
         if result.ok and result.presentation.truncated:
@@ -652,12 +659,12 @@ fn jup_poison_exit(mut k: JupyterKernel) -> bool:
         with_eprint("PoisonedSession: no control peer received the shutdown notice")
     true
 
-fn jup_note_task_parent(mut k: JupyterKernel, submission: i64, parent: &str):
+fn jup_note_task_parent(mut k: JupyterKernel, submission: i64, parent: &str, silent: bool):
     var at = k.task_parents.len()
     while at > 0:
         at -= 1
         if k.task_parents[at].submission == submission or not session_tasks_live_from(k.task_parents[at].submission): k.task_parents.remove(at)
-    k.task_parents.push(JupTaskParent { submission, parent: parent ++ "", out_tail: [], err_tail: [] })
+    k.task_parents.push(JupTaskParent { submission, parent: parent ++ "", out_tail: [], err_tail: [], silent })
 
 fn jup_bytes(of: &List[u8]) -> List[u8]:
     let copied = []
@@ -684,7 +691,11 @@ fn jup_task_watch_cb(addr: i64):
         if hb_ok: (*kptr).hb.send_to(hb_id, hb_frames)
         let (ct_ok, ct_id, ct_frames, _) = (*kptr).control.recv_any(0)
         if not ct_ok: return
-        let (valid, msg, _) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
+        let (valid, msg, refusal) = jupyter_decode_wire(ct_frames, (*kptr).cfg.key)
+        if not valid and jup_answers_refusal(msg):
+            jup_live_reply(addr, ct_id, msg.identities, msg.header.msg_type.replace("_request", "_reply"), jzmtp_str_from_bytes(msg.header_raw), jup_refusal_content("ProtocolError", refusal, (*kptr).engine.execution_count))
+            (*kptr).rejected_invalid_count += 1
+            return
         if not valid:
             (*kptr).control.disconnect(ct_id)
             (*kptr).rejected_invalid_count += 1
@@ -729,6 +740,9 @@ fn jupyter_kernel_drive_tasks(mut k: JupyterKernel) -> bool:
         k.task_parents[known].err_tail = jup_bytes(k.stderr_dec.pending)
     k.stdout_dec.pending = cell_out
     k.stderr_dec.pending = cell_err
+    if known >= 0 and k.task_parents[known].silent:
+        if res.error_kind == SESS_ERR_POISONED: k.engine.state = SESSION_STATE_POISONED
+        return true
     jup_publish_batch(k, parent, batch, res.exec_count)
     if not res.ok:
         jup_pub_iopub(k, "kernel." ++ k.session_uuid ++ ".error", "error", parent, "{" ++ jup_error_fields(res) ++ "}")
@@ -903,7 +917,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                     if cok and not silent: command_batch.stdout(cplain)
                     let complained = session_engine_ended().1
                     if cok and not silent and complained.len() > 0: command_batch.add("stderr", complained)
-                    let results = if cok: jup_user_expressions(k, msg.request, command_batch.used) else: "{}"
+                    let results = if cok: jup_user_expressions(k, msg.request, command_batch.used, parent_str, silent) else: "{}"
                     if command_watcher >= 0: jup_execution_end(k, command_watcher)
                     k.stdin_expected = false
                     if jup_poison_exit(k): return true
@@ -972,7 +986,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                 var (eng2, res, timing) = jupyter_submit_source(k.engine, code, store_history, cmd)
                 jup_stream_stop()
                 k.engine = eng2
-                jup_note_task_parent(k, res.submission_id, parent_str)
+                jup_note_task_parent(k, res.submission_id, parent_str, silent)
                 var batch = jup_output_batch(k.jlim)
                 batch.used = g_jup_stream_used
                 batch.truncated = g_jup_stream_truncated
@@ -987,7 +1001,7 @@ fn jupyter_kernel_poll_once(mut k: JupyterKernel, timeout_ms: i32) -> bool:
                         batch.add("stderr", caller ++ "\n")
                     batch.capture(k, res)
                     if timing.len() > 0: batch.stdout(timing)
-                let uexpr_json = if res.ok: jup_user_expressions(k, msg.request, batch.used) else: "{}"
+                let uexpr_json = if res.ok: jup_user_expressions(k, msg.request, batch.used, parent_str, silent) else: "{}"
 
                 jup_execution_end(k, io_watcher)
                 if res.error_kind == SESS_ERR_POISONED: k.engine.state = SESSION_STATE_POISONED
