@@ -815,10 +815,10 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 82 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 38 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L10, L12, L13, L19, L20), of which D2, E3 and E4 each have a part
-reopened as an item of L; 24 open (A3, G4, G5, I1 to I3,
-J1 to J4, J6, K1 to K5, L8, L9, L11, L14 to L18). Of the open ones G4, G5, I, J
+J5); 39 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L9, L10, L12, L13, L19, L20), of which D2, E3 and E4 each have a part
+reopened as an item of L; 23 open (A3, G4, G5, I1 to I3,
+J1 to J4, J6, K1 to K5, L8, L11, L14 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1336,9 +1336,11 @@ or reported by the second reviewer; "reproduced" means run here.
   Writing the test found L20.
 - [ ] L8. A silent request's tasks still publish, and a task started by
   a user expression publishes with no parent.
-- [ ] L9. `close` and `%reset` drop the error output of the tasks they
+- [x] L9. `close` and `%reset` drop the error output of the tasks they
   stop, and what `session_tasks_reap` says; `%reset` drops the ended
-  session's error output.
+  session's error output. Fixed in `e34d289f8`; test
+  `cases/session_ended_output` in `session_suite_h_test` ("a reset's
+  error output: []" before).
 - [x] L10. A runtime panic's helper is found by execution count, which a
   silent cell shares with the cell before it, not by submission. Fixed
   in `f0b659837`; test `run_session_error_related_shared_count` in
