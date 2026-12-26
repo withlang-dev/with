@@ -18,6 +18,7 @@ use compiler.EmbeddedRuntime
 use std.collections.HashMap
 use MirCore
 use compiler.EmbeddedStdlib
+use compiler.ModuleSource
 use compiler.BundleInterfaces
 use FnAbi
 use rt.rt_core
@@ -583,6 +584,7 @@ impl Zcu:
         prelude_resolve_cache = ResolvePreludeCache.empty()
 
     mut fn reset_for_new_invocation(dir: &str, path: &str, text: &str):
+        module_source_clear_override()
         set_current_source(dir, path, text)
         frontend_sema_completed = 0
         extra_source_names = []

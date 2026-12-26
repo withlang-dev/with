@@ -14,6 +14,13 @@ var g_module_source_override_text: str = ""
 fn module_source_override(path: &str, text: &str):
     g_module_source_override_path = path.to_owned()
     g_module_source_override_text = text.to_owned()
+    bundle_interfaces_set_source_override(path)
+
+fn module_source_clear_override():
+    if g_module_source_override_path.len() == 0: return
+    g_module_source_override_path = ""
+    g_module_source_override_text = ""
+    bundle_interfaces_set_source_override("")
 
 fn module_source_has_override() -> bool:
     g_module_source_override_path.len() > 0

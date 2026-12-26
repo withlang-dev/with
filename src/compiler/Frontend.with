@@ -1667,12 +1667,7 @@ impl Zcu:
             let read_ns = runtime_clock_nanos() - t_read
             runtime_eprint(f"[profile] frontend.read  {read_ns / 1000000}.{(read_ns % 1000000) / 1000} ms  bytes={raw_text.len()}")
 
-        let std_rel = frontend_std_tree_rel(path)
-        let embedded = if std_rel.len() > 0: embedded_std_resolve_path(std_rel) else: ""
-        if embedded.len() > 0:
-            module_source_override(embedded, raw_text)
-            diag_show_path_as(embedded, path)
-        let text = if embedded.len() > 0: "use " ++ std_rel.slice(0, std_rel.len() - 5).replace("/", ".") ++ "\n" else: frontend_normalize_source_text(raw_text)
+        let text = prepare_std_entry_text_frontend(path, source_dir, raw_text)
         set_current_source(source_dir, path, text)
         let pool = compile_source_frontend_mode(text, path, 0, 1)
         if pool.decl_count() == 0 and not diagnostics.has_errors():

@@ -13,6 +13,7 @@ var g_bundle_interface_fp: str = ""
 var g_bundle_embedded_providers: HashMap[str, str] = [:]
 var g_bundle_registering_package = ""
 var g_bundle_registering_embedded: bool = false
+var g_bundle_source_override_path: str = ""
 
 type BundlePkgDirMap {
     dir: str,
@@ -309,6 +310,9 @@ fn bundle_reset_compilation_state():
     g_bundle_init_edges = List[BundleInitEdge].with_capacity(0)
     g_bundle_private_syms = List[BundlePrivateHint].with_capacity(0)
     g_bundle_private_methods = List[BundlePrivateHint].with_capacity(0)
+    if g_bundle_source_override_path.len() > 0:
+        g_bundle_source_override_path = ""
+        g_bundle_interface_fp_ready = false
 
 fn bundle_name_without_module_identity(name: &str) -> str:
     let at = name.find("$m$")
@@ -387,7 +391,16 @@ fn bundle_interface_section_paths(wi_text: &str):
         start = end + 1
     out
 
+fn bundle_interfaces_set_source_override(path: &str):
+    g_bundle_source_override_path = if path.len() > 0: bundle_interface_key(path) else: ""
+    g_bundle_interface_fp_ready = false
+
+fn bundle_interface_overridden(path: &str) -> bool:
+    g_bundle_source_override_path.len() > 0 and bundle_interface_key(path) == g_bundle_source_override_path
+
 fn bundle_interface_text(path: &str) -> str:
+    if bundle_interface_overridden(path):
+        return ""
     let found = g_bundle_interface_texts.get(bundle_interface_key(path))
     if found.is_none():
         return ""
@@ -403,6 +416,8 @@ fn bundle_interface_key(path: &str) -> str:
     if not g_bundle_tree_sections: path ++ "" else: codegen_canonical_module_path(path)
 
 fn bundle_interface_registered(path: &str) -> bool:
+    if bundle_interface_overridden(path):
+        return false
     g_bundle_interface_texts.contains(bundle_interface_key(path))
 
 fn bundle_interface_trim(s: &str):
@@ -444,6 +459,7 @@ fn bundle_corpus_affects_prelude(corpus: &str) -> bool:
 fn bundle_prelude_interfaces_fingerprint() -> str:
     var sorted = List[str].with_capacity(g_bundle_interface_paths.len())
     for p in g_bundle_interface_paths:
+        if g_bundle_source_override_path.len() > 0 and p == g_bundle_source_override_path: continue
         if g_bundle_ephemeral_paths.contains(p) and not bundle_path_is_prelude_or_rt(p): continue
         var next = List[str].with_capacity(sorted.len() + 1)
         var inserted = false
@@ -473,6 +489,7 @@ fn bundle_interfaces_fingerprint() -> str:
         return g_bundle_interface_fp
     var sorted = List[str].with_capacity(g_bundle_interface_paths.len())
     for p in g_bundle_interface_paths:
+        if g_bundle_source_override_path.len() > 0 and p == g_bundle_source_override_path: continue
         var next = List[str].with_capacity(sorted.len() + 1)
         var inserted = false
         for existing in sorted:

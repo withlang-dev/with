@@ -1,0 +1,56 @@
+//! expect-stdout: ok
+
+// K5: `with check` on a single module of a bundled engine (e.g.
+// lib/std/engines/pcre2/pcre2_context.with, lib/std/engines/mlib/facade_shapes.with)
+// checks the file once as real source rather than crashing in MIR lowering
+// (when its embedded bundle interface stayed registered) or reporting duplicate
+// declarations / global shadowing (when compiled without its embedded bundle).
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-k5-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    for rel in [
+        "lib/std/engines/pcre2/pcre2_context.with",
+        "lib/std/engines/mlib/facade_shapes.with",
+        "lib/std/engines/zlib/crc32.with",
+        "lib/std/engines/libspng/spng.with",
+    ]:
+        let tag = rel.replace("/", "_")
+        let res = run_to_files(&[compiler, "check", rel], base ++ "/" ++ tag ++ ".out", base ++ "/" ++ tag ++ ".err", 60000)
+        let err = read_file(base ++ "/" ++ tag ++ ".err") ?? ""
+        assert(res.code == 0, f"check {rel} failed (rc={res.code}): {err}")
+
+    for (corpus, rel) in [
+        ("std/engines/pcre2", "lib/std/engines/pcre2/pcre2_context.with"),
+        ("std/engines/mlib", "lib/std/engines/mlib/facade_shapes.with"),
+    ]:
+        let tag = "corpus_" ++ rel.replace("/", "_")
+        let res = run_to_files(&[compiler, "check", "--bundle-corpus", corpus, rel], base ++ "/" ++ tag ++ ".out", base ++ "/" ++ tag ++ ".err", 60000)
+        let err = read_file(base ++ "/" ++ tag ++ ".err") ?? ""
+        assert(res.code == 0, f"check --bundle-corpus {corpus} {rel} failed (rc={res.code}): {err}")
+
+    let copy_dir = base ++ "/err_case"
+    assert(mkdir_p(copy_dir ++ "/lib/std/engines/zlib").is_ok())
+    let wrong = (read_file("lib/std/engines/zlib/crc32.with") ?? "") ++ "\nfn k5_deliberately_wrong() -> i32: \"text\"\n"
+    assert(write_file(copy_dir ++ "/lib/std/engines/zlib/crc32.with", wrong).is_ok())
+    let bad = run_to_files_in(copy_dir, &[compiler, "check", "lib/std/engines/zlib/crc32.with"], base ++ "/bad.out", base ++ "/bad.err")
+    let bad_err = read_file(base ++ "/bad.err") ?? ""
+    assert(bad.code != 0, "expected deliberate type error in engine module copy to fail")
+    assert(bad_err.contains("return type mismatch"), "expected return type mismatch, got: " ++ bad_err)
+    assert(bad_err.contains(" --> lib/std/engines/zlib/crc32.with:"), "expected copy path in diagnostic, got: " ++ bad_err)
+
+    let _done = remove_tree(base)
+    print("ok")
