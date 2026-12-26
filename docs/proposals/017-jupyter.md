@@ -807,10 +807,11 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 83 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 94 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 1 open: A3, which waits for a seed. G4, G5,
+reopened as an item of L; 12 open: A3, which waits for a seed, and M1
+to M11, found by a third review after the boxes were ticked. G4, G5,
 I, J and K1 to K5 were done by a second agent on the branch
 `session/group-ijk`, whose commits are on `session/all`.
 
@@ -1549,6 +1550,46 @@ or reported by the second reviewer; "reproduced" means run here.
   placed with `lldb`. Fixed in `da3ea9aa1`; test
   `jupyter_loud_cell_test` ("the kernel closed the connection after the
   interrupt" before).
+
+**M. Found by the third review (2026-12-26), probes in `~/.local/with-staging/review-2/probes`**
+
+Each was run here on the compiler built from `session/all`. Until these
+are closed the lines of H1, H3, L1, L3, L5 and L6 above claim more than
+is true.
+
+- [ ] M1. H3: a caller that also takes the function's value is not
+  counted as a caller; the captured binding is moved, dropped and read
+  (probe 01).
+- [ ] M2. H3: a body the edges cannot name (a closure, an async block,
+  a comprehension, a default trait method, a clause of a clause group)
+  is treated as harmless. Probes 03 to 06 did not run as written and
+  are to be rewritten; the rule must fail closed.
+- [ ] M3. H3: a generic redefined with the same header, whose earlier
+  instance could not follow, is taken as followed (probe 07).
+- [ ] M4. H3: a function value sent into a channel, or any container
+  that is filled through a shared reference, bound earlier with `let`
+  (probe 08).
+- [ ] M5. L1: a callable nested more than eight levels deep in a type
+  is not seen (probe 09).
+- [ ] M6. L6: a destructor reads a destroyed binding after the later
+  binding is rebound (probe 11), after a function value or trait object
+  held by the earlier binding is assigned (probe 12), and when the
+  function the destructor calls is generic (probe 13); a clause group
+  (probe 14) is to be rewritten.
+- [ ] M7. L3: three rebindings in one cell still stop the compiler with
+  "invalid MIR before codegen" (probe 16).
+- [ ] M8. L5: a bound written in a `where` clause is not checked when an
+  earlier instance follows (probe 17).
+- [ ] M9. H1: a view rebinding that a panic skipped leaves the earlier
+  value never dropped (probe 18); whether a completed `var` rebinding
+  keeps its mutability past a panic (probe 22) is to be run through the
+  engine, since `with notebook` stops at the failing cell.
+- [ ] M10. L10: a panic in a superseded helper that a pinned caller
+  still runs names no related cell (probe 20).
+- [ ] M11. H2: `SessionCode.abandon` does not undo the flags and slots
+  `note_flags` recorded (probe 10 needs a module whose initializer
+  panics; to be rewritten). L19 through a type alias (probe 15) and K6
+  with a closure inside a `defer` (probe 19) are to be rewritten too.
 
 ## 7. Decisions needed
 
