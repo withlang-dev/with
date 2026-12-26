@@ -10699,7 +10699,7 @@ impl Sema:
         for slot in &script_slot_syms: slots.push(slot)
         for slot in &slots:
             let binding = session_declared(slot)
-            if binding == 0 or not type_holds_callable(script_slot_types.get(slot) ?? 0, 0): continue
+            if binding == 0 or not type_may_call(script_slot_types.get(slot) ?? 0, 0, true): continue
             if binding > reaches_from or (script_slot_muts.get(slot) ?? 0) != 0: return true
         false
 

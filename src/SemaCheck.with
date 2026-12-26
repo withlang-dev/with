@@ -10143,36 +10143,38 @@ impl Sema:
                     return true
         false
 
-    mut fn type_holds_callable(tid: i32, depth: i32) -> bool:
+    mut fn type_holds_callable(tid: i32, depth: i32) -> bool: type_may_call(tid, depth, false)
+
+    mut fn type_may_call(tid: i32, depth: i32, through_trait_objects: bool) -> bool:
         if tid <= 0 or depth > 8:
             return false
         let resolved = resolve_alias(tid as TypeId)
         let tk = get_type_kind(resolved)
-        if tk == TypeKind.TY_FN:
+        if tk == TypeKind.TY_FN or (through_trait_objects and tk == TypeKind.TY_TRAIT_OBJ):
             return true
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
             return false
         if tk == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(resolved)
             for ei in 0..get_type_d1(resolved):
-                if type_holds_callable(type_extra[(te_start + ei)], depth + 1):
+                if type_may_call(type_extra[(te_start + ei)], depth + 1, through_trait_objects):
                     return true
             return false
         if tk == TypeKind.TY_ARRAY:
-            return type_holds_callable(get_type_d0(resolved), depth + 1)
+            return type_may_call(get_type_d0(resolved), depth + 1, through_trait_objects)
         if tk == TypeKind.TY_GENERIC_INST:
             let arg_start = get_type_d1(resolved)
             for ai in 0..get_type_d2(resolved):
-                if type_holds_callable(type_extra[(arg_start + ai)], depth + 1):
+                if type_may_call(type_extra[(arg_start + ai)], depth + 1, through_trait_objects):
                     return true
         for fi in 0..type_reflection_field_count(resolved as i32):
             let field_ty = type_reflection_field_type(resolved as i32, fi)
-            if type_holds_callable(field_ty, depth + 1):
+            if type_may_call(field_ty, depth + 1, through_trait_objects):
                 return true
         for vi in 0..type_reflection_variant_count(resolved as i32):
             for pi in 0..type_reflection_variant_payload_count(resolved as i32, vi):
                 let payload_ty = type_reflection_variant_payload_type(resolved as i32, vi, pi)
-                if type_holds_callable(payload_ty, depth + 1):
+                if type_may_call(payload_ty, depth + 1, through_trait_objects):
                     return true
         false
 
