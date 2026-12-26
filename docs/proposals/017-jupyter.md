@@ -815,10 +815,10 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 82 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 35 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L19, L20), of which D2, E3 and E4 each have a part
-reopened as an item of L; 27 open (A3, G4, G5, I1 to I3,
-J1 to J4, J6, K1 to K5, L8 to L18). Of the open ones G4, G5, I, J
+J5); 38 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L10, L12, L13, L19, L20), of which D2, E3 and E4 each have a part
+reopened as an item of L; 24 open (A3, G4, G5, I1 to I3,
+J1 to J4, J6, K1 to K5, L8, L9, L11, L14 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1339,16 +1339,24 @@ or reported by the second reviewer; "reproduced" means run here.
 - [ ] L9. `close` and `%reset` drop the error output of the tasks they
   stop, and what `session_tasks_reap` says; `%reset` drops the ended
   session's error output.
-- [ ] L10. A runtime panic's helper is found by execution count, which a
-  silent cell shares with the cell before it, not by submission.
+- [x] L10. A runtime panic's helper is found by execution count, which a
+  silent cell shares with the cell before it, not by submission. Fixed
+  in `f0b659837`; test `run_session_error_related_shared_count` in
+  `cases/session_error_related` ("in other (cell [1], line 2): helper
+  stopped" before). A silent cell now compiles under its own label,
+  "cell [1] (silent, submission 2)" (a choice made without a ruling).
 - [ ] L11. F2 left two paths: the watcher thread and the task-slice
   watch still close the Control connection on a signed message they
   refuse, and give no reply to a type they do not handle.
-- [ ] L12. F6 left two holes: a move or declaration in a first, silent
+- [x] L12. F6 left two holes: a move or declaration in a first, silent
   cell still loses its related submission (`if elsewhere <= 0:
-  continue`), and a panic with no column reports 1, not 0.
-- [ ] L13. E2's bindings have empty spans, so a diagnostic that points
-  at one has no related line.
+  continue`), and a panic with no column reports 1, not 0. Fixed in
+  `50c30d007`; test `run_session_error_related_silent` ("related 0:0"
+  before). A binding declared and moved in one cell also had no move
+  site, so its related line was line 1; fixed with it.
+- [x] L13. E2's bindings have empty spans, so a diagnostic that points
+  at one has no related line. Fixed in `50c30d007`; test
+  `run_session_error_related_pattern` ("related 1:0" before).
 - [ ] L14. E1 runs passes over the whole tree for every cell
   (`prepare_enum_iterables`, `clone_default_method_bodies`,
   `inherit_trait_impl_receivers`, `resolve_receiver_field_names`). The
