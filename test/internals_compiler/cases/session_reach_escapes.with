@@ -41,6 +41,8 @@ pub fn run_session_reach_escapes():
         ("a top-level closure that returns a comprehension", [GUARD ++ "gen fn ones() -> i64:\n    yield 1\nfn f() -> i64: 1\n", "let run_comp: fn() -> List[i64] = () => [f() for _ in ones()]\nrun_comp()[0]\n", "let b = Guard { id: 42 }\nfn f() -> i64: b.id\nrun_comp()[0]\n", "fn f(x: i64) -> i64: x\n"], "run_comp()[0]\n"),
         ("a value stored in an imported module's global", ["use holder.*\n", GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\nput(BoxedCb { cb: f })\n", "fn f(x: i64) -> i64: x\n"], "run()\n"),
         ("a value held by a pulled generator", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\ngen fn hold(cb: fn() -> i64) -> i64:\n    yield 1\n    yield cb()\nvar gen_pull = hold(f).pull()\ngen_pull.next() ?? -1\n", "fn f(x: i64) -> i64: x\n"], "gen_pull.next() ?? -1\n"),
+        ("a default trait method never called before", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "trait Runner:\n    fn run(self: &Self) -> i64: f()\ntype W { z: i64 }\nimpl Runner for W {}\nlet w = W { z: 0 }\n", "fn f(x: i64) -> i64: x\n"], "w.run()\n"),
+        ("an impl method never called before", [GUARD ++ "let b = Guard { id: 42 }\nfn f() -> i64: b.id\n", "type W { z: i64 }\nimpl W:\n    fn run() -> i64: f()\nlet w = W { z: 0 }\n", "fn f(x: i64) -> i64: x\n"], "w.run()\n"),
     ]
     for (named, cells, read) in &scenarios:
         let verdict = settles_the_move(named, cells, read, true)
