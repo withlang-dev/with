@@ -759,6 +759,7 @@ type Sema {
     session_edges: List[SessionEdge],
     session_pinned_templates: List[i32],
     session_release_sequence: List[i32],
+    session_storage_writers: List[(i32, i32)],
     session_binding_index: HashMap[i32, i32, Minted],
     session_rebinds: HashMap[i32, i32, Minted],
     session_binding_slots: HashMap[i32, i32, Minted],
@@ -2857,6 +2858,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_edges: [],
         session_pinned_templates: [],
         session_release_sequence: [],
+        session_storage_writers: [],
         session_binding_index: sema_new_map_i32_i32(),
         session_rebinds: sema_new_map_i32_i32(),
         session_binding_slots: sema_new_map_i32_i32(),
@@ -10513,6 +10515,7 @@ impl Sema:
         session_release = release
         module_path_by_file = sema_new_map_i32_str()
         session_move_sites = sema_new_map_i32_i32()
+        session_storage_writers = []
         session_revived_decls = sema_new_map_i32_i32()
         let retired = []
         for sym in &slot_order:
@@ -10962,6 +10965,7 @@ impl Sema:
             session_set_declared(sym, binding)
             slot_set(sym, tid, ast.get_data2(binding as NodeId) % 2)
             session_set_storage(sym, binding)
+            session_storage_writers.push((sym, binding))
             session_note_flag(sym, binding)
         session_settle_moves()
 
@@ -11140,6 +11144,7 @@ impl Sema:
             let writer = if old_mut != 0 and new_mut == 0: session_capture_blocker(sym, true, true) else: 0
             if writer != 0: session_refuse_rebind(sym, binding, writer, "become immutable", "assigns to")
             session_rebinds.insert(binding, SessionRebind.KEEPS_STORAGE as i32)
+            session_storage_writers.push((sym, binding))
             session_set_declared(sym, binding)
             slot_set_mutable(sym, new_mut)
             return true
@@ -11151,6 +11156,10 @@ impl Sema:
         session_set_storage(earlier, session_storage_of(sym))
         session_note_flag(earlier, session_storage_of(sym))
         if held >= session_frame_node: session_binding_slots.insert(held, earlier) else: session_set_rebound_from(sym, earlier)
+        let others = List[(i32, i32)].new()
+        for (named, node) in &session_storage_writers:
+            if named == sym: session_binding_slots.insert(node, earlier) else: others.push((named, node))
+        session_storage_writers = others
         session_retire(earlier)
         session_rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
         if view:

@@ -45,6 +45,10 @@
 //! expect-stdout: d_drop 46
 //! expect-stdout: drop point 42
 //! expect-stdout: each destructor ran while every binding it reads was alive
+//! expect-stdout: drop 1
+//! expect-stdout: drop 11
+//! expect-stdout: drop 21
+//! expect-stdout: a name rebound three times in one cell dropped each value once
 
 use cases.session_destruction_order.run_session_destruction_order
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
@@ -84,3 +88,4 @@ fn main:
     run_session_ended_output()
     run_session_reach_escapes()
     run_session_destruction_order()
+    run_session_rebound_three_times()
