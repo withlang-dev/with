@@ -49,6 +49,11 @@
 //! expect-stdout: drop 11
 //! expect-stdout: drop 21
 //! expect-stdout: a name rebound three times in one cell dropped each value once
+//! expect-stdout: drop 5
+//! expect-stdout: drop 15
+//! expect-stdout: drop 25
+//! expect-stdout: drop 1
+//! expect-stdout: a rebinding a panic skipped left the earlier value, and it was dropped at close
 
 use cases.session_destruction_order.run_session_destruction_order
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
@@ -63,6 +68,7 @@ use cases.session_queries_and_display.run_session_queries_and_display
 use cases.session_reach_escapes.run_session_reach_escapes
 use cases.session_rebound_twice.*
 use cases.session_redefined_kinds.run_session_redefined_kinds
+use cases.session_skipped_view.run_session_skipped_view
 use cases.session_top_level_patterns.run_session_top_level_patterns
 use cases.session_unread_interfaces.run_session_unread_interfaces
 use cases.session_transforms_in_cells.run_session_transforms_in_cells
@@ -89,3 +95,4 @@ fn main:
     run_session_reach_escapes()
     run_session_destruction_order()
     run_session_rebound_three_times()
+    run_session_skipped_view()

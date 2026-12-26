@@ -11122,6 +11122,15 @@ impl Sema:
         count + 1
 
     mut fn session_settle_run(before: &Sema, set: &List[i32], completed: i32):
+        for sym in before.session_live_bindings():
+            let node = ast.script_binding_node(sym)
+            if session_is_live(sym) or node < session_frame_node or (session_rebinds.get(node) ?? 0) != SessionRebind.VIEW as i32 or session_statement_ordinal(node) <= completed: continue
+            let earlier = pool_lookup_symbol(f"{pool_resolve(sym)}$earlier{before.session_declared(sym)}")
+            if earlier != 0:
+                slot_forget(earlier)
+                session_set_storage(earlier, 0)
+            session_restore_binding(sym, before)
+            if not slot_order.contains(sym): slot_order.push(sym)
         session_frame_stale = []
         let slots = []
         for slot in &slot_order: slots.push(slot)
@@ -11144,6 +11153,12 @@ impl Sema:
             let was = before.session_storage_of(sym)
             if was != 0 and was != storage and set.contains(was) and before.session_is_live(sym) and not before.session_is_moved(sym):
                 session_restore_binding(sym, before)
+                var last = 0
+                for (node, slot) in &session_binding_slots:
+                    if node > last and session_statement_ordinal(node) <= completed and (session_rebinds.get(node) ?? 0) == SessionRebind.KEEPS_STORAGE as i32 and session_storage_of(slot) == was: last = node
+                if last != 0:
+                    session_set_declared(sym, last)
+                    slot_set_mutable(sym, ast.get_data2(last as NodeId) % 2)
                 continue
             let site = session_move_sites.get(sym) ?? 0
             session_set_moved(sym, if site > 0: site else: session_frame_node)
