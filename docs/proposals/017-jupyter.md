@@ -821,9 +821,9 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 21 fixed on the branch `session/group-g`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 39 open (A3, G4, G5, H1 to H4, I1 to I3,
+J5); 18 fixed on the branch `session/group-f`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6), of which D2, E3 and E4 each have a part
+reopened as an item of L; 42 open (A3, G1 to G5, H1 to H4, I1 to I3,
 J1 to J4, J6, K1 to K6, L1 to L18).
 
 **A. Written, not merged**
@@ -1025,9 +1025,10 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   cell" after 300 later cells before). `jup_note_task_parent`
   (`JupyterKernel.with`) dropped the oldest of 256 entries; `lldb` on
   the kernel shows the lookup return `{}`. An entry now lasts while its
-  cell has a task. The first two did not reproduce: the same test shows
+  cell has a task. The first two are not settled (L15): the same test shows
   a task asleep when the kernel goes idle, and two tasks due together,
-  each publishing under its own cell.
+  each publishing under its own cell, and does not try a detached task
+  that panics while every task sleeps.
 - [x] D3. Dropping a panicked task held in the frame panics in the drop.
   Not reproduced: replacing or disposing a panicked task never panics
   (`lldb`: the drop calls neither `with_fiber_detach` nor
@@ -1105,19 +1106,20 @@ J1 to J4, J6, K1 to K6, L1 to L18).
   "zeromany"; clauses to one function was "invalid MIR before
   codegen"). A generator's helper functions and a clause group's
   dispatcher were not replaceable, and a clause group was never
-  superseded. Two parts did not reproduce, and the same test shows
-  them: a function made async pins its earlier caller and says so (and
+  superseded. One part did not reproduce, and the same test shows it:
+  a function made async pins its earlier caller and says so (and
   the caller stays pinned when the function is made sync again, which
-  `session_gate_ownership` already requires), and a redefined generic
-  keeps its bound.
+  `session_gate_ownership` already requires). The generic was closed
+  wrongly: the test kept the bound unchanged, and a tightened bound is
+  not checked for earlier callers (L5).
 - [x] E4. A cell's imports update package visibility; unread interface
   sections. Fixed in `64a5ae3f4`; test `cases/session_package_visibility`
   in `session_suite_h_test` (in a project, a cell's `use helper` then
   `hidden()` gave "symbol 'hidden' is private to its package"
   before). `Zcu.session_load_imports` gave the files it loaded no
   package, and `Sema.package_of` fell back to "the program". The
-  unread interface sections did not reproduce: the same test resolves
-  names no cell has imported in a cell that loads no module.
+  unread interface sections are not settled (L7): the test used only
+  names loaded when the session opened.
 
 **F. Kernel, protocol and error contract (§6A.5)**
 
