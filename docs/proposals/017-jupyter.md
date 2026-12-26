@@ -807,11 +807,13 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 96 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 98 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 1 open: A3, which waits for a seed. M13 is
-fixed on the branch `session/m13` and not yet merged;
+reopened as an item of L; 1 open: A3, which waits for the darwin seed
+being cut from main. M13, N1 and N2 are on the branch `session/m13`,
+under one battery; N1 and N2 were found by that seed cut's release
+checks.
 M1
 to M12 were found by a third review after the boxes were ticked. G4, G5,
 I, J and K1 to K5 were done by a second agent on the branch
@@ -1625,10 +1627,27 @@ is true.
   `check_trait_default_method_bodies` did not change it; the re-check
   is somewhere else. It was there after all (the first attempt tested
   a field that is set only when code is generated), and in the
-  lowering too. Fixed in `41a1aff3a` on the branch `session/m13`, not yet
-  merged: one commit does not get a battery of its own, and it lands
-  with the next. Test: the seventh scenario of
+  lowering too. Fixed in `bd6f7663c`. Test: the seventh scenario of
   `cases/session_reach_escapes`.
+
+#### N. Found by the release checks when the seed was cut
+
+The battery does not run these lanes; the release checks do, and no
+seed or release had been cut since v0.16.1.
+
+- [x] N1. Emitting the compiler as C crashed (`emit-c-test`, exit 139).
+  Any enum that holds a list of itself in a variant did it:
+  `enum Tree { Leaf(i32) | Node(List[Tree]) }`, `with build --emit-c`.
+  Root cause, from the lldb stack: `CCodegen.collect_struct_types_from_tid`
+  (`src/CCodegen.with`, the payload-enum branch) walked the payloads of
+  an enum it had already collected, so it never returned. Fixed in
+  `d08cfe3c4`; test `test/emit_c/enum_holds_list_of_itself.with`, shown
+  crashing before the fix.
+- [x] N2. `test/d_acceptance/errdefer_ordering.with` expected errdefers
+  before defers. The spec says they run in LIFO order relative to each
+  other; #3941 made the compiler do so and updated the copy in
+  `test/behavior`, not this one. The expectation now matches the spec
+  (`0a729a6af`). No compiler change.
 
 ## 7. Decisions needed
 
