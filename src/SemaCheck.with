@@ -26016,6 +26016,17 @@ impl Sema:
         ty
 
     mut fn check_closure_body(node: i32) -> i32:
+        let saved_defer = in_defer
+        let saved_return_type = current_return_type
+        in_defer = 0
+        let declared_fn_tid = if has_expected_type != 0 and expected_expr_type != 0: callable_any_fn_type(expected_expr_type) else: 0
+        if declared_fn_tid != 0: current_return_type = get_type_d2(declared_fn_tid as TypeId) as TypeId
+        let closure_ty = check_closure_body_outside_defer(node)
+        in_defer = saved_defer
+        current_return_type = saved_return_type
+        closure_ty
+
+    mut fn check_closure_body_outside_defer(node: i32) -> i32:
         let body = ast.get_data0(node as NodeId)
         let extra_start = ast.get_data1(node as NodeId)
         let param_count = ast.get_data2(node as NodeId)

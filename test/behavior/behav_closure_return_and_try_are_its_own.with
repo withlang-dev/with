@@ -1,0 +1,53 @@
+//! expect-stdout: 21
+//! expect-stdout: 6
+//! expect-stdout: none
+//! expect-stdout: big
+
+fn doubled_in_defer() -> i64:
+    var total: i64 = 0
+    defer:
+        let pick: fn(i64) -> i64 = (x: i64) => {
+            if x > 0: return x * 2
+            0
+        }
+        total += pick(5)
+    total += 1
+    total
+
+fn total_after(seed: i64) -> i64:
+    var total = seed
+    let bump: fn(i64) -> i64 = (x: i64) => {
+        if x > 0: return x * 2
+        0
+    }
+    total += bump(5)
+    total
+
+fn next_of(value: Option[i64]) -> i64:
+    var total: i64 = 0
+    defer:
+        let next: fn(Option[i64]) -> Option[i64] = (x: Option[i64]) => {
+            let v = x?
+            Some(v + 1)
+        }
+        total += next(value) ?? 0
+    total += 1
+    total
+
+fn label(n: i64) -> i64:
+    let name: fn(i64) -> str = (x: i64) => {
+        if x > 9: return "big"
+        "small"
+    }
+    print(name(n))
+    n
+
+fn main:
+    print(doubled_in_defer() + total_after(0))
+    print(next_of(Some(4)))
+    let missing: fn(Option[i64]) -> Option[i64] = (x: Option[i64]) => {
+        let v = x?
+        Some(v)
+    }
+    print(if missing(None).is_none(): "none" else: "some")
+    label(12)
