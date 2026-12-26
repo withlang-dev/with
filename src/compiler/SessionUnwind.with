@@ -1334,8 +1334,6 @@ fn session_invoke_root(root_addr: u64) -> i32:
         (*ctx).fiber_outcome = []
         return caught
 
-var g_sess_dbg_poll_fn: i64 = 0
-var g_sess_dbg_poll_ctx: i64 = 0
 var g_session_pending_interrupt: Atomic[i32]
 
 var g_session_execution_ms: i64 = 0
@@ -1467,9 +1465,6 @@ fn session_orc_checkpoint_poll_cb():
         let cancellation = session_task_cancel_state(0)
         watch(g_session_watch_ctx)
         session_task_cancel_state(cancellation)
-    if g_sess_dbg_poll_fn != 0:
-        let cb: extern "C" fn(i64, i64) -> Unit = unsafe *(&g_sess_dbg_poll_fn as *const i64 as *const extern "C" fn(i64, i64) -> Unit)
-        cb(g_sess_dbg_poll_ctx, g_orc_cell_poll_ticks)
     unsafe:
         let ctx = ctx_addr as *mut SessionExecContext
         session_take_interrupt_request(ctx_addr)
@@ -3697,49 +3692,8 @@ let SESS_SLOT_MOVED: i32 = 2
 var g_sess_dispatch_called: [256]i64 = [0; 256]
 var g_sess_access_clock: i64 = 0
 var g_sess_dispatch_units: [256]i64 = [0; 256]
-var g_sess_unit_active_pins: [512]i32 = [0; 512]
-var g_sess_pin_dispatch: [512]i64 = [0; 512]
-var g_sess_pin_unit: [512]i64 = [0; 512]
-var g_sess_pin_extent: i64 = 0
 var g_sess_stale_triggered: i32 = 0
 var g_sess_current_unit_id: i64 = 0
-
-fn session_rt_frame_active(dispatch_id: i64, uid: i64) -> bool:
-    session_rt_frame_count(dispatch_id, uid) > 0 or session_rt_frame_count(-dispatch_id, uid) > 0
-
-fn session_rt_frame_count(dispatch_id: i64, uid: i64) -> i32:
-    for i in 0..g_sess_pin_extent:
-        if g_sess_unit_active_pins[i] > 0 and g_sess_pin_dispatch[i] == dispatch_id and g_sess_pin_unit[i] == uid: return g_sess_unit_active_pins[i]
-    0
-
-fn session_rt_unit_pin_enter_cb(key: i64) -> i64:
-    if key <= -SESS_MAX_DISPATCH or key >= SESS_MAX_DISPATCH: session_os_exit(134)
-    let dispatch_id = if key < 0: -key else: key
-    if g_sess_dispatch_called[dispatch_id] == 0:
-        g_sess_access_clock += 1
-        g_sess_dispatch_called[dispatch_id] = g_sess_access_clock
-    let uid = g_sess_dispatch_units[dispatch_id]
-    var free = g_sess_pin_extent
-    for i in 0..g_sess_pin_extent:
-        if g_sess_unit_active_pins[i] == 0:
-            if free == g_sess_pin_extent: free = i
-        else if g_sess_pin_dispatch[i] == key and g_sess_pin_unit[i] == uid:
-            g_sess_unit_active_pins[i] += 1
-            return i
-    if free >= SESS_MAX_UNITS:
-        with_eprint("ResourceLimit: session frame pin table exhausted")
-        if g_active_session_ctx != 0: session_jit_raise_panic(g_active_session_ctx)
-        session_os_exit(134)
-    if free == g_sess_pin_extent: g_sess_pin_extent += 1
-    g_sess_pin_dispatch[free] = key
-    g_sess_pin_unit[free] = uid
-    g_sess_unit_active_pins[free] = 1
-    free
-
-fn session_rt_unit_pin_exit_cb(token: i64):
-    if token < 0 or token >= SESS_MAX_UNITS or g_sess_unit_active_pins[token] <= 0: session_os_exit(134)
-    g_sess_unit_active_pins[token] -= 1
-    while g_sess_pin_extent > 0 and g_sess_unit_active_pins[g_sess_pin_extent - 1] == 0: g_sess_pin_extent -= 1
 
 type SessionMatResult {
     session: OrcSession,
