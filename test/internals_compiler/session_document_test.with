@@ -7,12 +7,15 @@
 //! expect-stdout: spiral .with ok: c7=600
 //! expect-stdout: ipynb roundtrip ok
 //! expect-stdout: spiral .ipynb ok: c7=600
+//! expect-stdout: wnb roundtrip ok
+//! expect-stdout: spiral .wnb ok: c7=600
 
 use compiler.SessionDocument.*
 use compiler.SessionEngine.*
 use compiler.Runtime
 use ComptimeWorkspaceNative
 use std.json
+use std.zip
 use std.process.env
 
 fn install_stub_raylib(exe: &str, root: &str):
@@ -190,5 +193,74 @@ fn main:
     let sp_c7_text = sp_c7.field("outputs").unwrap().at(0).unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap()
     assert(sp_c7_text == "600", f"expected written c7=600, got {sp_c7_text}")
     print("spiral .ipynb ok: c7=" ++ sp_c7_text)
+
+    let wnb_path = dir ++ "/sample.wnb"
+    let wnb_out = dir ++ "/sample.executed.wnb"
+    var zw = ZipWriter.create(wnb_path).unwrap()
+    assert(zw.add_text("notebook.toml", "format = 1\ncells = [\"a1\", \"b2\", \"c3\", \"d4\"]\n").is_ok())
+    assert(zw.add_text("notebook.with", "// %%\nvar x = 10\n// %%\nuse std.fs\nlet note = read_file(\"attachments/note.txt\").unwrap().trim()\nprint(f\"{note}:{x}\")\n// %%\nx = 20\n// %%\nprint(x)\nx + 22\n").is_ok())
+    assert(zw.add_text("with.toml", "[package]\nname = \"wnb_sample\"\nversion = \"0.1.0\"\n").is_ok())
+    assert(zw.add_text(".with/lock.json", "{\"version\": 1, \"deps\": {}}\n").is_ok())
+    assert(zw.add_text("attachments/note.txt", "hello\n").is_ok())
+    assert(zw.finish().is_ok())
+
+    let (wnb_doc, wnb_err) = session_document_open(wnb_path)
+    assert(wnb_err.len() == 0, wnb_err)
+    assert(wnb_doc.embedded and wnb_doc.cells.len() == 4 and wnb_doc.cells[1].id == "b2")
+    let wnb_res = session_document_run(wnb_doc, exe, true, true, wnb_out)
+    assert(wnb_res.ok, f"sample .wnb failed: {wnb_res.issue}")
+    session_document_close(wnb_doc)
+
+    let zout = ZipArchive.open(wnb_out).unwrap()
+    assert(str.from_utf8(zout.read("attachments/note.txt").unwrap()).unwrap() == "hello\n")
+    let b2_idx = str.from_utf8(zout.read("outputs/b2/index.toml").unwrap()).unwrap()
+    assert(b2_idx.contains("source = \"") and b2_idx.contains("inputs = \"") and b2_idx.contains("clean_run = \""))
+    assert(b2_idx.contains("kind = \"stdout\""))
+    assert(str.from_utf8(zout.read("outputs/b2/0.txt").unwrap()).unwrap() == "hello:10\n")
+    let d4_idx = str.from_utf8(zout.read("outputs/d4/index.toml").unwrap()).unwrap()
+    assert(d4_idx.contains("clean_run = \"") and d4_idx.contains("kind = \"stdout\"") and d4_idx.contains("kind = \"result\""))
+    assert(str.from_utf8(zout.read("outputs/d4/0.txt").unwrap()).unwrap() == "20\n")
+    assert(str.from_utf8(zout.read("outputs/d4/1.txt").unwrap()).unwrap() == "42")
+    assert(zout.read("outputs/a1/index.toml").is_err())
+
+    let bad_count = dir ++ "/bad_count.wnb"
+    var zbc = ZipWriter.create(bad_count).unwrap()
+    assert(zbc.add_text("notebook.toml", "format = 1\ncells = [\"a1\"]\n").is_ok())
+    assert(zbc.add_text("notebook.with", "// %%\n1\n// %%\n2\n").is_ok())
+    assert(zbc.finish().is_ok())
+    assert(session_document_open(bad_count).1.len() > 0)
+
+    let bad_dup = dir ++ "/bad_dup.wnb"
+    var zbd = ZipWriter.create(bad_dup).unwrap()
+    assert(zbd.add_text("notebook.toml", "format = 1\ncells = [\"a1\", \"a1\"]\n").is_ok())
+    assert(zbd.add_text("notebook.with", "// %%\n1\n// %%\n2\n").is_ok())
+    assert(zbd.finish().is_ok())
+    assert(session_document_open(bad_dup).1.len() > 0)
+
+    let bad_out = dir ++ "/bad_out.wnb"
+    var zbo = ZipWriter.create(bad_out).unwrap()
+    assert(zbo.add_text("notebook.toml", "format = 1\ncells = [\"a1\"]\n").is_ok())
+    assert(zbo.add_text("notebook.with", "// %%\n1\n").is_ok())
+    assert(zbo.add_text("outputs/unknown/index.toml", "provenance = \"unknown\"\n").is_ok())
+    assert(zbo.finish().is_ok())
+    assert(session_document_open(bad_out).1.len() > 0)
+    print("wnb roundtrip ok")
+
+    let spiral_wnb_path = dir ++ "/spiral-notebook.wnb"
+    let orig_wnb = runtime_read_file("examples/jupyter/spiral-notebook.wnb")
+    assert(orig_wnb.len() > 0 and runtime_write_file(spiral_wnb_path, orig_wnb) == 0)
+    let (sp_wnb_doc, sp_wnb_err) = session_document_open(spiral_wnb_path)
+    assert(sp_wnb_err.len() == 0, sp_wnb_err)
+    assert(sp_wnb_doc.embedded and sp_wnb_doc.cells.len() == 9)
+    install_stub_raylib(exe, sp_wnb_doc.project)
+    let sp_wnb_res = session_document_run(sp_wnb_doc, exe, true, true, "")
+    assert(sp_wnb_res.ok, f"spiral .wnb failed: {sp_wnb_res.issue}")
+    session_document_close(sp_wnb_doc)
+    let zsp = ZipArchive.open(spiral_wnb_path).unwrap()
+    let sp_c7_idx = str.from_utf8(zsp.read("outputs/c7/index.toml").unwrap()).unwrap()
+    assert(sp_c7_idx.contains("clean_run = \"") and sp_c7_idx.contains("kind = \"result\""))
+    let sp_wnb_c7 = str.from_utf8(zsp.read("outputs/c7/0.txt").unwrap()).unwrap()
+    assert(sp_wnb_c7 == "600", f"expected .wnb c7=600, got {sp_wnb_c7}")
+    print("spiral .wnb ok: c7=" ++ sp_wnb_c7)
 
     let _done = runtime_remove_tree(dir)

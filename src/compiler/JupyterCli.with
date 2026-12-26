@@ -496,6 +496,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
     if unopened.len() > 0:
         with_eprint("error: " ++ unopened)
         return 1
+    defer: session_document_close(&document)
     var (run, unstarted) = session_document_begin(document, with_self_exe())
     if unstarted.len() > 0:
         with_eprint("error: notebook session init failed: " ++ unstarted)
