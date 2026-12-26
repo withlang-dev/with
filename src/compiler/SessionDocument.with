@@ -7,8 +7,8 @@ use compiler.LlvmBridge.{wl_open_process_symbols, wl_search_symbol}
 use Resolve.resolve_dirname
 use compiler.Runtime
 use std.json
+use compiler.JupyterZmtp.{JupJsonObj, JupJsonEntry, jup_bootstrap_object, jup_json_items, jup_json_entry, jup_json_compact}
 use std.zip
-use std.fs.write_bytes
 use std.crypto.sha256.{sha256_hash, sha256_hex}
 use std.encoding.base64.base64_decode
 use std.string.StringBuilder
@@ -104,24 +104,15 @@ fn session_document_marked_cells(text: &str) -> List[DocumentCell]:
         cells.push(DocumentCell { id: f"c{cells.len() + 1}", code, kind: if code: "code" else: "markdown", source: last ++ "" })
     cells
 
-fn session_document_json_source_text(view: &JsonView) -> (bool, str):
-    match view.as_str():
-        Ok(s) => return (true, s)
-        Err(_) => ()
-    match view.len():
-        Ok(n) =>
-            var sb = StringBuilder.new()
-            var idx: isize = 0
-            while idx < n:
-                match view.at(idx):
-                    Ok(item) =>
-                        match item.as_str():
-                            Ok(part) => sb.push_str(part)
-                            Err(_) => return (false, "")
-                    Err(_) => return (false, "")
-                idx += 1
-            (true, sb.to_str())
-        Err(_) => (false, "")
+fn session_document_json_source_text(kind: i32, raw: &str) -> (bool, str):
+    if kind == 1: return (true, raw ++ "")
+    let (listed, parts) = jup_json_items(raw)
+    if kind != 6 or not listed: return (false, "")
+    var sb = StringBuilder.new()
+    for part in &parts:
+        if part.kind != 1: return (false, "")
+        sb.push_str(part.raw)
+    (true, sb.to_str())
 
 fn session_document_empty(kind: DocumentKind, path: &str) -> Document:
     Document {
@@ -152,68 +143,45 @@ fn session_document_chdir(dir: &str) -> bool:
 fn session_document_open_ipynb(path: &str) -> (Document, str):
     let unopened = session_document_empty(DocumentKind.Jupyter, path)
     let raw_text = runtime_read_file(path)
-    let jdoc = match JsonDocument.parse(raw_text ++ ""):
-        Ok(d) => d
-        Err(_) => return (unopened, "invalid JSON in notebook: " ++ path)
-    let root = jdoc.root()
-    let nbformat = match root.field("nbformat"):
-        Ok(v) =>
-            match v.as_i64():
-                Ok(n) => n
-                Err(_) => return (unopened, "notebook nbformat must be an integer: " ++ path)
-        Err(_) => return (unopened, "notebook missing nbformat field: " ++ path)
+    let root = jup_bootstrap_object(raw_text)
+    if not root.ok: return (unopened, "invalid JSON in notebook: " ++ path)
+    let (has_format, format_kind, format) = jup_json_entry(root, "nbformat")
+    if not has_format: return (unopened, "notebook missing nbformat field: " ++ path)
+    let nbformat: i64 = format.parse() ?? -1
+    if format_kind != 2 or nbformat < 0: return (unopened, "notebook nbformat must be an integer: " ++ path)
     if nbformat != 4:
         return (unopened, f"unsupported nbformat {nbformat} (expected 4): " ++ path)
-    match root.field("metadata"):
-        Ok(meta) =>
-            match meta.field("kernelspec"):
-                Ok(ks) =>
-                    match ks.field("name"):
-                        Ok(kv) =>
-                            match kv.as_str():
-                                Ok(kname) =>
-                                    if kname.len() > 0 and kname != "with":
-                                        return (unopened, "unsupported notebook kernel '" ++ kname ++ "' (expected 'with'): " ++ path)
-                                Err(_) => ()
-                        Err(_) => ()
-                Err(_) => ()
-        Err(_) => ()
-    let cells_v = match root.field("cells"):
-        Ok(v) => v
-        Err(_) => return (unopened, "notebook missing cells array: " ++ path)
-    let cell_count = match cells_v.len():
-        Ok(n) => n
-        Err(_) => return (unopened, "notebook cells must be an array: " ++ path)
+    let (has_meta, meta_kind, meta_raw) = jup_json_entry(root, "metadata")
+    if has_meta and meta_kind == 5:
+        let meta = jup_bootstrap_object(meta_raw)
+        let (has_spec, spec_kind, spec_raw) = jup_json_entry(meta, "kernelspec")
+        if has_spec and spec_kind == 5:
+            let spec = jup_bootstrap_object(spec_raw)
+            let (named, name_kind, kname) = jup_json_entry(spec, "name")
+            if named and name_kind == 1 and kname.len() > 0 and kname != "with":
+                return (unopened, "unsupported notebook kernel '" ++ kname ++ "' (expected 'with'): " ++ path)
+    let (has_cells, cells_kind, cells_raw) = jup_json_entry(root, "cells")
+    if not has_cells: return (unopened, "notebook missing cells array: " ++ path)
+    let (listed, cell_values) = jup_json_items(cells_raw)
+    if cells_kind != 6 or not listed: return (unopened, "notebook cells must be an array: " ++ path)
     let cells = List[DocumentCell].new()
-    var ci: isize = 0
-    while ci < cell_count:
-        let cv = match cells_v.at(ci):
-            Ok(v) => v
-            Err(_) => return (unopened, f"malformed cell {ci} in notebook: " ++ path)
-        let ctype = match cv.field("cell_type"):
-            Ok(tv) =>
-                match tv.as_str():
-                    Ok(s) => s
-                    Err(_) => return (unopened, f"cell {ci} cell_type must be a string: " ++ path)
-            Err(_) => return (unopened, f"cell {ci} missing cell_type: " ++ path)
+    for (ci, cell_value) in cell_values.enumerate():
+        let cv = jup_bootstrap_object(cell_value.raw)
+        if cell_value.kind != 5 or not cv.ok: return (unopened, f"malformed cell {ci} in notebook: " ++ path)
+        let (typed, type_kind, ctype) = jup_json_entry(cv, "cell_type")
+        if not typed: return (unopened, f"cell {ci} missing cell_type: " ++ path)
+        if type_kind != 1: return (unopened, f"cell {ci} cell_type must be a string: " ++ path)
         if ctype != "code" and ctype != "markdown" and ctype != "raw":
             return (unopened, f"cell {ci} has unsupported cell_type '{ctype}': " ++ path)
         var cid = f"c{ci + 1}"
-        match cv.field("id"):
-            Ok(iv) =>
-                match iv.as_str():
-                    Ok(s) =>
-                        if s.len() > 0: cid = s
-                    Err(_) => ()
-            Err(_) => ()
-        let sv = match cv.field("source"):
-            Ok(v) => v
-            Err(_) => return (unopened, f"cell {cid} missing source: " ++ path)
-        let (src_ok, src_text) = session_document_json_source_text(&sv)
+        let (has_id, id_kind, given) = jup_json_entry(cv, "id")
+        if has_id and id_kind == 1 and given.len() > 0: cid = given
+        let (has_source, source_kind, source_raw) = jup_json_entry(cv, "source")
+        if not has_source: return (unopened, f"cell {cid} missing source: " ++ path)
+        let (src_ok, src_text) = session_document_json_source_text(source_kind, source_raw)
         if not src_ok:
             return (unopened, f"cell {cid} source must be a string or array of strings: " ++ path)
         cells.push(DocumentCell { id: cid, code: ctype == "code", kind: ctype, source: src_text })
-        ci += 1
     let project = resolve_dirname(project_config_absolutize_path(path))
     var doc = session_document_empty(DocumentKind.Jupyter, path)
     doc.project = project
@@ -297,58 +265,47 @@ fn session_document_ipynb_outputs(item: &DocumentCellResult) -> str:
     sb.to_str()
 
 fn session_document_write_ipynb(document: &Document, results: &List[DocumentCellResult], dest: &str) -> str:
-    let jdoc = match JsonDocument.parse(document.raw_text ++ ""):
-        Ok(d) => d
-        Err(_) => return "cannot re-parse source notebook JSON for writing: " ++ document.path
-    let root = jdoc.root()
-    let top_keys = match root.keys():
-        Ok(ks) => ks
-        Err(_) => return "notebook root is not a JSON object"
+    let root = jup_bootstrap_object(document.raw_text)
+    if not root.ok: return "cannot re-parse source notebook JSON for writing: " ++ document.path
     var sb = StringBuilder.new()
     sb.push_str("{\n")
     var first_top = true
-    for key in &top_keys:
+    for top in &root.entries:
         if not first_top: sb.push_str(",\n")
         first_top = false
-        if key != "cells":
-            let v = root.field(key).unwrap()
-            sb.push_str(" " ++ json_quote(key) ++ ": " ++ v.compact())
+        if top.key != "cells":
+            sb.push_str(" " ++ json_quote(top.key) ++ ": " ++ jup_json_compact(top.kind, top.raw))
             continue
-        let cells_v = root.field("cells").unwrap()
-        let count = cells_v.len().unwrap()
+        let (listed, cell_values) = jup_json_items(top.raw)
+        if not listed: return "notebook cells must be an array: " ++ document.path
         sb.push_str(" \"cells\": [\n")
-        var ci: isize = 0
-        while ci < count:
+        for (ci, cell_value) in cell_values.enumerate():
             if ci > 0: sb.push_str(",\n")
-            let cv = cells_v.at(ci).unwrap()
             var matched: isize = -1
             for (ri, r) in results.enumerate():
-                if r.position == ci:
-                    matched = ri
-                    break
+                if r.position == ci and matched < 0: matched = ri
             if matched < 0:
-                sb.push_str("  " ++ cv.compact())
-                ci += 1
+                sb.push_str("  " ++ cell_value.raw)
                 continue
             let item = &results[matched]
             let ec_str = if item.command or item.result.exec_count <= 0: "null" else: f"{item.result.exec_count}"
             let outs_str = session_document_ipynb_outputs(item)
-            let ckeys = cv.keys().unwrap()
+            let cv = jup_bootstrap_object(cell_value.raw)
             sb.push_str("  {")
             var first_ck = true
             var wrote_ec = false
             var wrote_out = false
-            for ck in &ckeys:
+            for field in &cv.entries:
                 if not first_ck: sb.push_str(", ")
                 first_ck = false
-                if ck == "execution_count":
+                if field.key == "execution_count":
                     sb.push_str("\"execution_count\": " ++ ec_str)
                     wrote_ec = true
-                else if ck == "outputs":
+                else if field.key == "outputs":
                     sb.push_str("\"outputs\": " ++ outs_str)
                     wrote_out = true
                 else:
-                    sb.push_str(json_quote(ck) ++ ": " ++ cv.field(ck).unwrap().compact())
+                    sb.push_str(json_quote(field.key) ++ ": " ++ jup_json_compact(field.kind, field.raw))
             if not wrote_ec:
                 if not first_ck: sb.push_str(", ")
                 first_ck = false
@@ -357,7 +314,6 @@ fn session_document_write_ipynb(document: &Document, results: &List[DocumentCell
                 if not first_ck: sb.push_str(", ")
                 sb.push_str("\"outputs\": " ++ outs_str)
             sb.push_str("}")
-            ci += 1
         sb.push_str("\n ]")
     sb.push_str("\n}\n")
     if not session_atomic_write_text(dest, sb.to_str()):
@@ -530,7 +486,9 @@ fn session_document_open_wnb(path: &str) -> (Document, str):
                 return (unopened, "cannot read attachment " ++ aname ++ ": " ++ e.message)
         let target = work_dir ++ "/" ++ aname
         let parent = resolve_dirname(target)
-        if runtime_mkdir_p(parent) != 0 or write_bytes(target, &ab).is_err():
+        let made = runtime_mkdir_p(parent) == 0
+        let staged = with_fs_write_bytes(target, ab.as_ptr(), ab.len()) == 0
+        if not made or not staged:
             let _rm = runtime_remove_tree(work_dir)
             return (unopened, "cannot stage attachment " ++ aname)
         att_bytes.push(ab)
@@ -623,36 +581,27 @@ impl WnbCellOutputs:
         seq += 1
         idx.push_str("\n[[output]]\nkind = " ++ session_document_toml_quote(kind) ++ "\n")
         var wrote_any = false
-        match JsonDocument.parse(mjson):
-            Ok(doc) =>
-                match doc.root().keys():
-                    Ok(ks) =>
-                        for k in &ks:
-                            let fld = doc.root().field(k)
-                            if fld.is_err(): continue
-                            let val_res = fld.unwrap().as_str()
-                            if val_res.is_err(): continue
-                            let val = val_res.unwrap()
-                            let fname = f"{slot}" ++ session_document_wnb_mime_ext(k)
-                            if k == "image/png":
-                                match base64_decode(val):
-                                    Ok(raw) =>
-                                        fnames.push(fname ++ "")
-                                        ftexts.push("")
-                                        fbins.push(raw)
-                                        fis_bin.push(true)
-                                        idx.push_str(session_document_toml_quote(k) ++ " = " ++ session_document_toml_quote(fname) ++ "\n")
-                                        wrote_any = true
-                                    Err(_) => ()
-                            else:
-                                fnames.push(fname ++ "")
-                                ftexts.push(val)
-                                fbins.push([])
-                                fis_bin.push(false)
-                                idx.push_str(session_document_toml_quote(k) ++ " = " ++ session_document_toml_quote(fname) ++ "\n")
-                                wrote_any = true
+        let bundle = jup_bootstrap_object(mjson)
+        for part in &bundle.entries:
+            if part.kind != 1: continue
+            let fname = f"{slot}" ++ session_document_wnb_mime_ext(part.key)
+            if part.key == "image/png":
+                match base64_decode(part.raw):
+                    Ok(raw) =>
+                        fnames.push(fname ++ "")
+                        ftexts.push("")
+                        fbins.push(raw)
+                        fis_bin.push(true)
+                        idx.push_str(session_document_toml_quote(part.key) ++ " = " ++ session_document_toml_quote(fname) ++ "\n")
+                        wrote_any = true
                     Err(_) => ()
-            Err(_) => ()
+            else:
+                fnames.push(fname ++ "")
+                ftexts.push(part.raw ++ "")
+                fbins.push([])
+                fis_bin.push(false)
+                idx.push_str(session_document_toml_quote(part.key) ++ " = " ++ session_document_toml_quote(fname) ++ "\n")
+                wrote_any = true
         if not wrote_any:
             let fname = f"{slot}.txt"
             fnames.push(fname ++ "")
@@ -869,12 +818,12 @@ impl DocumentRun:
             let (ok, said, _, refused) = jupyter_interactive_command(engine, cmd, source, site)
             let out = DocumentCellResult { id, position, ok, command: true, said, refused, timing: "", result: session_document_no_result() }
             results.push(session_document_clone_result(&out))
-            return Some(out)
+            return out
         let (after, result, timing) = jupyter_submit_source(engine, source, true, cmd)
         engine = after
         let out = DocumentCellResult { id, position, ok: result.ok, command: false, said: "", refused: "", timing, result }
         results.push(session_document_clone_result(&out))
-        Some(out)
+        out
 
     mut fn finish() -> (str, str, str):
         if not self.open: return ("", "", "")

@@ -274,6 +274,29 @@ fn jup_bootstrap_object(s: &str) -> JupJsonObj:
         p = jup_skip_ws(s, p4 + 1)
     JupJsonObj { ok: false, entries: [], err: "unterminated JSON object" }
 
+fn jup_json_items(raw: &str) -> (bool, List[JupJsonEntry]):
+    var p = jup_skip_ws(raw, 0)
+    var items = List[JupJsonEntry].new()
+    if p >= raw.len() or raw.byte_at(p) != 91: return (false, items)
+    p = jup_skip_ws(raw, p + 1)
+    if p < raw.len() and raw.byte_at(p) == 93: return (true, items)
+    while p < raw.len():
+        let (ok, kind, text, next) = jup_skip_json_value(raw, p, 1)
+        if not ok: return (false, [])
+        items.push(JupJsonEntry { key: "", kind, raw: text })
+        p = jup_skip_ws(raw, next)
+        if p < raw.len() and raw.byte_at(p) == 93: return (true, items)
+        if p >= raw.len() or raw.byte_at(p) != 44: return (false, [])
+        p = jup_skip_ws(raw, p + 1)
+    (false, [])
+
+fn jup_json_entry(obj: &JupJsonObj, key: &str) -> (bool, i32, str):
+    for entry in &obj.entries:
+        if entry.key == key: return (true, entry.kind, entry.raw ++ "")
+    (false, 0, "")
+
+fn jup_json_compact(kind: i32, raw: &str) -> str: if kind == 1: json_quote(raw) else: raw ++ ""
+
 fn jup_parse_json_obj(s: &str) -> JupJsonObj:
     jup_decode_object(JsonDocument.parse, s)
 
