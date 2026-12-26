@@ -1,0 +1,12 @@
+//! expect-stdout: 5
+
+extern fn labs(n: i64) -> i64
+
+var magnitude_addr: u64 = 0
+
+fn main:
+    unsafe:
+        let direct: unsafe extern "C" fn(i64) -> i64 = labs
+        magnitude_addr = direct as u64
+        let magnitude: unsafe extern "C" fn(i64) -> i64 = *(&magnitude_addr as *const u64 as *const unsafe extern "C" fn(i64) -> i64)
+        print(magnitude(-5))

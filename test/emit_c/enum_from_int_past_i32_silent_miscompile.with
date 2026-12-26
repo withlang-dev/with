@@ -1,0 +1,26 @@
+//! expect-stdout: Past32(0i32)=None
+//! expect-stdout: Past32(0u8)=None
+//! expect-stdout: Past32(705032704i32)=None
+//! expect-stdout: Past32(2^32)=Shift32
+
+enum Past32: i64:
+    Shift32 = 4294967296
+    FiveB = 5000000000
+    NegFiveB = -5000000000
+
+fn show_p(o: Option[Past32]) -> str:
+    match o:
+        Some(.Shift32) => "Shift32"
+        Some(.FiveB) => "FiveB"
+        Some(.NegFiveB) => "NegFiveB"
+        None => "None"
+
+fn main:
+    let z32: i32 = 0
+    let z8: u8 = 0
+    let low_5b: i32 = 705032704
+    let big: i64 = 4294967296
+    print("Past32(0i32)=" ++ show_p(Past32.from_int(z32)))
+    print("Past32(0u8)=" ++ show_p(Past32.from_int(z8)))
+    print("Past32(705032704i32)=" ++ show_p(Past32.from_int(low_5b)))
+    print("Past32(2^32)=" ++ show_p(Past32.from_int(big)))

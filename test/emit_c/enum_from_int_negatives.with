@@ -1,0 +1,63 @@
+//! expect-stdout: Neg32(-1i32)=Neg
+//! expect-stdout: Neg32(i32.MIN)=Min
+//! expect-stdout: Neg32(u32.MAX)=None
+//! expect-stdout: Neg64(-1i32)=Neg
+//! expect-stdout: Neg64(-5e9)=BigNeg
+//! expect-stdout: Neg64(u64.MAX)=Neg
+//! expect-stdout: Neg8(255u8)=None
+//! expect-stdout: Neg8(-128i8)=Min
+
+enum Neg32: i32:
+    Min = -2147483648
+    Neg = -1
+    Zero = 0
+    Pos = 5
+
+enum Neg64: i64:
+    Neg = -1
+    BigNeg = -5000000000
+    Zero = 0
+
+enum Neg8: i8:
+    Min = -128
+    Neg = -1
+    One = 1
+
+fn show32(o: Option[Neg32]) -> str:
+    match o:
+        Some(.Min) => "Min"
+        Some(.Neg) => "Neg"
+        Some(.Zero) => "Zero"
+        Some(.Pos) => "Pos"
+        None => "None"
+
+fn show64(o: Option[Neg64]) -> str:
+    match o:
+        Some(.Neg) => "Neg"
+        Some(.BigNeg) => "BigNeg"
+        Some(.Zero) => "Zero"
+        None => "None"
+
+fn show8(o: Option[Neg8]) -> str:
+    match o:
+        Some(.Min) => "Min"
+        Some(.Neg) => "Neg"
+        Some(.One) => "One"
+        None => "None"
+
+fn main:
+    let a: i32 = -1
+    let b: i32 = -2147483648
+    let c: u32 = 4294967295
+    let d: i64 = -5000000000
+    let e: u64 = 18446744073709551615
+    let f: u8 = 255
+    let g: i8 = -128
+    print("Neg32(-1i32)=" ++ show32(Neg32.from_int(a)))
+    print("Neg32(i32.MIN)=" ++ show32(Neg32.from_int(b)))
+    print("Neg32(u32.MAX)=" ++ show32(Neg32.from_int(c)))
+    print("Neg64(-1i32)=" ++ show64(Neg64.from_int(a)))
+    print("Neg64(-5e9)=" ++ show64(Neg64.from_int(d)))
+    print("Neg64(u64.MAX)=" ++ show64(Neg64.from_int(e)))
+    print("Neg8(255u8)=" ++ show8(Neg8.from_int(f)))
+    print("Neg8(-128i8)=" ++ show8(Neg8.from_int(g)))

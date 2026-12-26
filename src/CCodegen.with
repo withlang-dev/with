@@ -2022,7 +2022,7 @@ impl CCodegen:
                 if c_view_is_const(resolved):
                     return "const " ++ array_pointer
                 return array_pointer
-            if inner_kind == TypeKind.TY_FN and tk == TypeKind.TY_PTR:
+            if (inner_kind == TypeKind.TY_FN or inner_kind == TypeKind.TY_EXTERN_FN) and tk == TypeKind.TY_PTR:
                 let pair = fn_type_c_name(inner_resolved as i32)
                 return if sema.get_type_d1(resolved) == 0: "const " ++ pair ++ "*" else: pair ++ "*"
             if inner_kind == TypeKind.TY_FN or inner_kind == TypeKind.TY_EXTERN_FN:
@@ -7175,9 +7175,9 @@ impl CCodegen:
                 let enum_tid = sema.resolve_alias(sema.type_reflection_variant_payload_type_frozen(option_tid, some_variant, 0) as TypeId) as i32
                 let enum_c = c_type(enum_tid, 0)
                 let dst = place_text(body, dest_place)
-                var out = "    switch (" ++ operand_text(body, call_arg_operand(body, args_id, 0)) ++ ") " ++ cc_lbrace() ++ "\n"
+                var out = "    switch ((int64_t)(" ++ operand_text(body, call_arg_operand(body, args_id, 0)) ++ ")) " ++ cc_lbrace() ++ "\n"
                 for vi in 0..sema.type_reflection_variant_count(enum_tid):
-                    let value = f"{sema.type_reflection_variant_discriminant(enum_tid, vi)}"
+                    let value = "(int64_t)" ++ f"{sema.type_reflection_variant_discriminant(enum_tid, vi) as u64}" ++ "ULL"
                     out = out ++ "    case " ++ value ++ ": " ++ dst ++ " = " ++ payload_enum_literal(option_tid, some_variant, "(" ++ enum_c ++ ")" ++ value) ++ "; break;\n"
                 out = out ++ "    default: " ++ dst ++ " = " ++ payload_enum_literal(option_tid, none_variant, "") ++ "; break;\n"
                 out = out ++ "    " ++ cc_rbrace() ++ "\n"

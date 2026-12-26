@@ -1,0 +1,37 @@
+//! expect-stdout: U64(1u64)=Small
+//! expect-stdout: U64(2^32+1)=Past32
+//! expect-stdout: U64(1e19)=Huge
+//! expect-stdout: U64(u64.MAX)=Max
+//! expect-stdout: U64(-1i64)=Max
+//! expect-stdout: U64(-1i32)=Max
+//! expect-stdout: U64(1i32)=Small
+
+enum U64Enum: u64:
+    Small = 1
+    Past32 = 4294967297
+    Huge = 10000000000000000000
+    Max = 18446744073709551615
+
+fn show_u(o: Option[U64Enum]) -> str:
+    match o:
+        Some(.Small) => "Small"
+        Some(.Past32) => "Past32"
+        Some(.Huge) => "Huge"
+        Some(.Max) => "Max"
+        None => "None"
+
+fn main:
+    let a: u64 = 1
+    let b: u64 = 4294967297
+    let c: u64 = 10000000000000000000
+    let d: u64 = 18446744073709551615
+    let neg1_64: i64 = -1
+    let neg1_32: i32 = -1
+    let one_32: i32 = 1
+    print("U64(1u64)=" ++ show_u(U64Enum.from_int(a)))
+    print("U64(2^32+1)=" ++ show_u(U64Enum.from_int(b)))
+    print("U64(1e19)=" ++ show_u(U64Enum.from_int(c)))
+    print("U64(u64.MAX)=" ++ show_u(U64Enum.from_int(d)))
+    print("U64(-1i64)=" ++ show_u(U64Enum.from_int(neg1_64)))
+    print("U64(-1i32)=" ++ show_u(U64Enum.from_int(neg1_32)))
+    print("U64(1i32)=" ++ show_u(U64Enum.from_int(one_32)))
