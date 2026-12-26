@@ -17,12 +17,13 @@ pub type JupGateProcess {
     pid_text: str,
     last_prompt: str,
     seq: i64,
+    iopub_port: i32,
 }
 
 pub fn jup_gate_process() -> JupGateProcess:
     let lim = jzmtp_default_limits()
     JupGateProcess {
-        child: -1, key: "", session: "", pid_text: "", last_prompt: "{}", seq: 0,
+        child: -1, key: "", session: "", pid_text: "", last_prompt: "{}", seq: 0, iopub_port: 0,
         shell: JZmtpConn.new(-1, "DEALER", [], lim),
         control: JZmtpConn.new(-1, "DEALER", [], lim),
         input: JZmtpConn.new(-1, "DEALER", [], lim),
@@ -54,6 +55,7 @@ impl JupGateProcess:
             ports.push(with_net_sock_port(fd))
         for fd in &fds: with_net_close(fd)
         if ports.len() != 5: return false
+        iopub_port = ports[2]
         key = f"gate-{runtime_getpid()}-{with_clock_nanos()}"
         let cfg = "{\"transport\":\"tcp\",\"ip\":\"127.0.0.1\",\"signature_scheme\":\"hmac-sha256\",\"key\":" ++ jup_json_quote(key) ++
             f",\"shell_port\":{ports[0]},\"control_port\":{ports[1]},\"iopub_port\":{ports[2]},\"stdin_port\":{ports[3]},\"hb_port\":{ports[4]}" ++ "}"
