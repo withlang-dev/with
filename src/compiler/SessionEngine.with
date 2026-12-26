@@ -434,14 +434,6 @@ fn sess_find_active_slot(slots: &List[SessionSlot], name: &str) -> i64:
         i = i - 1
     -1
 
-fn sess_find_active_fn(fns: &List[SessionFnDecl], name: &str) -> i64:
-    var i: i64 = fns.len() - 1
-    while i >= 0:
-        if fns[i].active and fns[i].name == name:
-            return i
-        i = i - 1
-    -1
-
 fn session_package_words(s: &str) -> (bool, List[str], str):
     if s.contains("\0"): return (false, [], "NUL in package argument")
     let words = List[str].new()
@@ -583,9 +575,6 @@ fn session_note_submission(mut eng: SessionEngine, entry: SessionSubmission):
     if charge > eng.submission_bytes_limit: return
     eng.submission_bytes += charge
     eng.submissions.push(entry)
-
-fn session_product_dir(eng: &SessionEngine) -> str:
-    eng.work_dir ++ "/candidate"
 
 fn session_engine_submit(mut eng: SessionEngine, source: &str, store_history: bool) -> (SessionEngine, SessionSubmitResult):
     session_submit_cell(eng, source, store_history)

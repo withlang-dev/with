@@ -1129,20 +1129,6 @@ fn orc_unit_unload(mut session: OrcSession, unit_id: i64) -> (OrcSession, str):
     session.units[at].state = ORC_UNIT_RECLAIMED
     (session, "")
 
-fn orc_live_tracker_count(session: &OrcSession) -> i64:
-    var count: i64 = 0
-    for u in &session.units:
-        if u.state != ORC_UNIT_RECLAIMED and (u.rt_handle != 0 or u.pe_module_handle != 0):
-            count += 1
-    count
-
-fn orc_live_mapping_bytes(session: &OrcSession) -> i64:
-    var total: i64 = 0
-    for u in &session.units:
-        if u.state != ORC_UNIT_RECLAIMED:
-            total += u.mapped_bytes
-    total
-
 fn orc_reclaim_quiescent(mut session: OrcSession) -> (OrcSession, i32, str):
     var reclaimed: i32 = 0
     var first_err = ""
