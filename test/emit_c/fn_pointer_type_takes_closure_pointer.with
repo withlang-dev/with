@@ -1,0 +1,7 @@
+//! expect-stdout: 4
+
+type Table { visit: Option[extern "C" fn(*const fn(u16, u16) -> u16, i64) -> i64], count: isize }
+
+fn main:
+    let t = Table { visit: None, count: "four".len() }
+    if t.visit.is_none(): print(t.count)

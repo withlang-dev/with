@@ -6029,6 +6029,9 @@ impl CCodegen:
                 if char_spelled.len() > 0:
                     out = out ++ "((" ++ char_spelled ++ ")" ++ arg_text ++ ")"
                     continue
+                if sema.get_type_kind(sema.resolve_alias(header_p_tid as TypeId)) == TypeKind.TY_PTR and sema.get_type_kind(sema.resolve_alias(operand_tid(body, op_id) as TypeId)) == TypeKind.TY_PTR:
+                    out = out ++ "((void*)" ++ arg_text ++ ")"
+                    continue
             if call_param_expects_c_pointer(body, args_id, callee_operand, i) != 0:
                 if arg_text == "0" or arg_text == "NULL":
                     out = out ++ "NULL"
@@ -7784,6 +7787,8 @@ impl CCodegen:
                 let fat_sym = rvalue_ck_fn_sym(body, d1)
                 if fat_sym != 0:
                     return "    " ++ dst_place ++ " = " ++ fat_fn_literal(fat_sym, dst_resolved as i32) ++ ";"
+            if dst_tk == TypeKind.TY_EXTERN_FN and rvalue_ck_fn_sym(body, d1) != 0:
+                return "    " ++ dst_place ++ " = (" ++ c_type(dst_tid, 0) ++ ")" ++ rvalue_text(body, d1) ++ ";"
             if is_unit_rvalue(body, d1):
                 if dst_tk == TypeKind.TY_ARRAY:
                     return "    memset(" ++ dst_place ++ ", 0, sizeof(" ++ dst_place ++ "));"
@@ -7859,6 +7864,15 @@ impl CCodegen:
                         return storage_copy_assignment(dst_place, rval)
                     if dst_tk == TypeKind.TY_STRUCT:
                         return "    " ++ dst_place ++ " = " ++ zero_value_text(dst_tid) ++ ";"
+                    if dst_tk == TypeKind.TY_TUPLE and rv_tk == TypeKind.TY_TUPLE and sema.get_type_d1(dst_resolved) == sema.get_type_d1(rv_resolved as TypeId):
+                        let dst_start = sema.get_type_d0(dst_resolved)
+                        var fields = ""
+                        for ti in 0..sema.get_type_d1(dst_resolved):
+                            let elem_tid = sema.type_extra[(dst_start + ti)]
+                            let elem_is_int = sema.get_type_kind(sema.resolve_alias(elem_tid as TypeId)) == TypeKind.TY_INT
+                            if ti > 0: fields = fields ++ ", "
+                            fields = fields ++ (if elem_is_int: "(" ++ c_type(elem_tid, 0) ++ ")" else: "") ++ "__with_tuple_src." ++ cc_payload_struct_field(ti as i32)
+                        return "    " ++ cc_lbrace() ++ " __typeof__(" ++ rval ++ ") __with_tuple_src = " ++ rval ++ "; " ++ dst_place ++ " = (" ++ dst_c ++ ")" ++ cc_lbrace() ++ fields ++ cc_rbrace() ++ "; " ++ cc_rbrace()
                     return "    " ++ dst_place ++ " = (" ++ dst_c ++ ")" ++ cc_lbrace() ++ rval ++ cc_rbrace() ++ ";"
             let rv_tid_for_copy = rvalue_tid(body, d1)
             if rv_tid_for_copy != 0 and dst_tid != 0:
@@ -8275,6 +8289,7 @@ impl CCodegen:
         let resolved = sema.resolve_alias(tid as TypeId)
         let kind = sema.get_type_kind(resolved)
         if kind == TypeKind.TY_FN or kind == TypeKind.TY_EXTERN_FN: return resolved as i32
+        if kind == TypeKind.TY_PTR or kind == TypeKind.TY_REF: return fn_type_named_by(sema.get_type_d0(resolved))
         if kind == TypeKind.TY_GENERIC_INST and sema.is_option_pointer_type(resolved as i32):
             return fn_type_named_by(sema.get_generic_inst_arg(resolved as i32, 0))
         0
@@ -8887,6 +8902,10 @@ impl CCodegen:
         if name == "with_arg_at" or name == "with_vec_new" or name == "with_vec_new_out" or name == "with_vec_new_with_capacity_out" or name == "with_vec_append_bytes" or name == "with_vec_push_es" or name == "with_vec_get_ptr_es" or name == "with_vec_remove_es" or name == "with_vec_extend_bits_es" or name == "with_vec_extend_str" or name == "with_vec_take_into_es" or name == "with_vec_take_front_es" or name == "with_vec_restore_front_es" or name == "with_vec_shrink_to_fit_es" or name == "with_vec_free_buffer_at" or name == "with_vec_len" or name == "with_vec_retain" or name == "with_vec_release_last" or name == "with_vec_is_unique" or name == "with_vec_make_unique_bits" or name == "with_vec_clear" or name == "with_vec_push_i32" or name == "with_vec_get_i32" or name == "with_vec_push_i64" or name == "with_vec_get_i64" or name == "with_vec_push_str" or name == "with_vec_get_str" or name == "with_vec_push_bool" or name == "with_vec_get_bool" or name == "with_vec_set_i32" or name == "with_vec_set_i64" or name == "with_vec_str_join" or name == "with_vec_pop_i32":
             return true
         if name == "with_hashmap_new" or name == "with_hashmap_new_keyed" or name == "with_hashmap_new_out" or name == "with_hashmap_new_at" or name == "with_hashmap_insert" or name == "with_hashmap_get" or name == "with_hashmap_contains" or name == "with_hashmap_remove" or name == "with_hashmap_len" or name == "with_hashmap_clear" or name == "with_hashmap_free" or name == "with_hashmap_retain" or name == "with_hashmap_release_last" or name == "with_hashmap_is_unique" or name == "with_hashmap_make_unique" or name == "with_hashmap_increment" or name == "with_hashmap_decrement":
+            return true
+        if name == "with_slotmap_new" or name == "with_slotmap_insert_out" or name == "with_slotmap_get_ptr" or name == "with_slotmap_contains" or name == "with_slotmap_len" or name == "with_slotmap_remove":
+            return true
+        if name == "with_fiber_spawn" or name == "with_runtime_take_completed_fiber" or name == "with_fiber_select_mode" or name == "with_channel_create" or name == "with_channel_recv" or name == "with_channel_send":
             return true
         if name == "mkstemp" or name == "strtod" or name == "realpath" or name == "getenv":
             return true
@@ -9770,6 +9789,9 @@ impl CCodegen:
         out.write("extern uint8_t* with_cstr_lend(with_str);\n")
         out.write("extern void with_cstr_release(uint8_t*);\n")
         out.write("extern void with_str_free(with_str*);\n")
+        out.write("extern void with_str_free_drop_origin(uint8_t*, const uint8_t*, int64_t);\n")
+        out.write("extern uint8_t* with_str_to_cstr_ref(with_str);\n")
+        out.write("extern void with_fmt_buf_write_i64(uint8_t*, int64_t);\n")
         out.write("extern void with_str_retain(const with_str*);\n")
         out.write("extern with_str with_str_own_view(with_str);\n")
         out.write("extern int64_t with_slotmap_capacity(uint8_t*);\n")

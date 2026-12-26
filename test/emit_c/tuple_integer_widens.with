@@ -1,0 +1,15 @@
+//! expect-stdout: 0 boom
+//! expect-stdout: 7 
+
+fn made() -> (i64, str):
+    (7, "")
+
+fn build(problem: str) -> (i64, str):
+    let r = if problem.len() == 0: made() else: (0, problem)
+    r
+
+fn main:
+    let (a, b) = build("boom".to_owned())
+    print(f"{a} {b}")
+    let (c, d) = build("")
+    print(f"{c} {d}")
