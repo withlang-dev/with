@@ -815,10 +815,10 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 29 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1, H3, L1 to L6), of which D2, E3 and E4 each have a part
-reopened as an item of L; 31 open (A3, G4, G5, H2, H4, I1 to I3,
-J1 to J4, J6, K1 to K6, L7 to L18). Of the open ones G4, G5, I, J
+J5); 30 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1, H3, K6, L1 to L6), of which D2, E3 and E4 each have a part
+reopened as an item of L; 30 open (A3, G4, G5, H2, H4, I1 to I3,
+J1 to J4, J6, K1 to K5, L7 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1257,9 +1257,12 @@ and K are with a second agent on the branch `session/group-ijk`.
   module ...)" or "declared twice in this module" on the dev compiler.
   The file is both the program and a module its own bundle provides.
   Found while sweeping the tree for B5.
-- [ ] K6. `continue` in a loop that is itself inside a `defer` is refused
+- [x] K6. `continue` in a loop that is itself inside a `defer` is refused
   ("continue not allowed in defer"), though it never leaves the defer.
-  Found while writing D4's test.
+  Found while writing D4's test. Fixed in `de204a598`; test
+  `behav_defer_loop_control` ("break not allowed in defer" before). The
+  second agent diagnosed it in `lldb`: `Sema.check_expr` refused on the
+  flag `in_defer` alone.
 
 **L. Found by the second review (2026-12-25)**
 
