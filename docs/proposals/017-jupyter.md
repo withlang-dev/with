@@ -810,8 +810,8 @@ so.
 **Counts.** 122 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 15 open: A3, which waits for the darwin seed
-being cut from main, and 14 of O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
+reopened as an item of L; 11 open: A3, which waits for the darwin seed
+being cut from main, and 10 of O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
@@ -1680,6 +1680,10 @@ Closed so far, each shown failing by the review's run of its probe on
 | O8 | `a429ceb27` | `test/emit_c/enum_from_int_negatives`, `enum_from_int_past_i32`, `enum_from_int_u64` |
 | O14 | `4ff1638b0` | `jupyter_gate_d1_test` |
 | O15 | `23fb24d27` | `behav_closure_return_and_try_are_its_own` |
+| O3 | `3a7da2c7f` | `cases/session_destructor_reaches_later` (five orders, one refused cycle) |
+| O9 | `d9401055e` | `cases/session_reach_escapes` (19 scenarios) |
+| O11 | `e77483e27` | `cases/session_generic_bounds` |
+| O18 | `00977651b` | `cases/session_error_related` |
 
 O15 also fixed what lay behind the refusal: a closure's `return` and
 `?` were typed against the enclosing function's return type. A `return`
@@ -1698,7 +1702,7 @@ Reads of destroyed memory, or a leak, from safe code:
 - [x] O2. M4 again. A function value stored in an imported module's
   global, or held by a pulled generator, is not seen by the reach rule
   (probes 04f, 04d).
-- [ ] O3. M6 again. The order of destruction at close misses a callable
+- [x] O3. M6 again. The order of destruction at close misses a callable
   held in another binding or in an imported module's global, and a
   redefined clause group; and when two destructors need each other it
   falls back to reverse order silently, where the cell that closes the
@@ -1724,12 +1728,12 @@ Wrong behaviour:
   collides or matches wrongly, a negative value matches an unsigned
   argument, and a `u64` value prints as a negative number (probes 14 to
   16b).
-- [ ] O9. M13 again. A default trait method that was never called is
+- [x] O9. M13 again. A default trait method that was never called is
   lowered again in the cell that changes the signature of a function it
   calls, and the cell fails LLVM verification (probe 13).
 - [ ] O10. A clause group replaced by a clause group of another
   signature fails LLVM verification (probe 02, case 7).
-- [ ] O11. M8 again. A `where` clause on a compound type
+- [x] O11. M8 again. A `where` clause on a compound type
   (`where List[T]: Tr`), with a generic trait (`where T: Conv[str]`) or
   with a shape (`where T: { z: i64 }`) is not checked when an earlier
   instance follows (probe 08).
@@ -1754,7 +1758,7 @@ Wrong behaviour:
 - [x] O17. M3 again. Renaming a parameter of a redefined generic counts
   as a change of signature, because the headers are compared as text
   (probe 03).
-- [ ] O18. M10 again. A superseded helper written in a silent cell is
+- [x] O18. M10 again. A superseded helper written in a silent cell is
   named by the preceding counted cell, or `cell [0]`, in the panic
   message and in `with_stale_callers` (probes 10, 25).
 
