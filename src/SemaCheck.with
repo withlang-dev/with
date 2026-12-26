@@ -6463,6 +6463,7 @@ impl Sema:
 
     mut fn check_trait_default_method_bodies():
         for di in 0..ast.decl_count():
+            if session_frame_node > 0 and ast.get_decl(di) as i32 < session_frame_node and di < decl_source_file_ids.len32() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: continue
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)

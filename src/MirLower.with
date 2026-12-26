@@ -18618,6 +18618,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
             if sig_idx < 0 or param_start < 0 or sema.sig_get_param_count(sig_idx) != param_count: continue
             let fn_sym = pool.intern(sema.impl_method_symbol_text(impl_node, method_sym)) as i32
             if mir_mod.find_body(fn_sym) >= 0 or seen.contains(fn_sym): continue
+            if sema.session_skips_body(di as i32, 0) and sema.session_emitted.contains(sema.pool_resolve(fn_sym)): continue
             seen.insert(fn_sym, 1)
             let body_node = ast_pool.impl_default_body(impl_node, trait_body)
             let builder = MirBuilder.init(sema, ast_pool, pool, fn_sym)
