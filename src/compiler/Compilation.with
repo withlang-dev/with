@@ -1424,6 +1424,7 @@ impl Compilation:
         finish_entry_object(pool, source_path, obj_path, false)
 
     mut fn emit_session_cell(checked: Sema, first_decl: i32) -> i64:
+        zcu.diagnostics = DiagnosticList.init()
         zcu.session_object = 0
         if zcu.session_cell < 0: zcu.session_cell = 0
         zcu.session_first_decl = first_decl
