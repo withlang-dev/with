@@ -1423,6 +1423,10 @@ impl Compilation:
         let pool = compile_entry_file(source_path)
         finish_entry_object(pool, source_path, obj_path, false)
 
+    mut fn session_note_fn_uses():
+        zcu.session_fn_uses = []
+        for (at, sym) in zcu.last_mir_module.body_fn_syms.enumerate(): mir_body_fn_uses(zcu.last_mir_module.bodies[at], sym, zcu.session_fn_uses)
+
     mut fn emit_session_cell(checked: Sema, first_decl: i32) -> i64:
         zcu.diagnostics = DiagnosticList.init()
         zcu.session_object = 0
@@ -1443,6 +1447,7 @@ impl Compilation:
         zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
         run_mir_lower(tree)
         if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0: return 0
+        session_note_fn_uses()
         if zcu.compile_to_object_backend(tree, config.opt_level, "", config.debug_info, config.release, false, false, false) != 0: return 0
         zcu.session_object
 

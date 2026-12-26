@@ -78,6 +78,12 @@ type SessionBinding {
     retired: bool,
 }
 
+type SessionEdge {
+    from: i32,
+    to: i32,
+    value: bool,
+}
+
 enum SessionRebind: i32:
     KEEPS_STORAGE = 1
     NEW_STORAGE = 2
@@ -745,6 +751,7 @@ type Sema {
     session_frame_node: i32,
     superseded_decls: HashMap[i32, i32, Minted],
     session_bindings: List[SessionBinding],
+    session_edges: List[SessionEdge],
     session_binding_index: HashMap[i32, i32, Minted],
     session_rebinds: HashMap[i32, i32, Minted],
     session_binding_slots: HashMap[i32, i32, Minted],
@@ -2839,6 +2846,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         session_frame_node: 0,
         superseded_decls: sema_new_map_i32_i32(),
         session_bindings: [],
+        session_edges: [],
         session_binding_index: sema_new_map_i32_i32(),
         session_rebinds: sema_new_map_i32_i32(),
         session_binding_slots: sema_new_map_i32_i32(),
@@ -10641,20 +10649,41 @@ impl Sema:
             shape ++= f"{resolve_alias(sig_param_type(sig, at) as TypeId) as i32}:{flags}:{sig_param_uses_value_ref_abi(sig, at)},"
         shape
 
-    fn session_decl_mentions(di: i32, sym: i32) -> bool:
-        if di <= 0: return false
-        let spelled = pool_resolve(sym)
-        let dot = spelled.rfind(".")
-        let member = if dot >= 0: pool_lookup_symbol(spelled.slice(dot + 1, spelled.len())) else: sym
-        let meta = ast.find_fn_meta(ast.get_decl(di))
-        if meta >= 0:
-            for at in 0..ast.fn_meta_param_count(meta):
-                if ast.fn_param_name(ast.fn_meta_param_start(meta), at) == sym: return false
-        for node in ast.get_decl(di - 1) as i32 + 1..ast.get_decl(di) as i32:
-            let kind = ast.kind(node as NodeId)
-            if kind == NodeKind.NK_IDENT and ast.get_data0(node as NodeId) == sym: return true
-            if kind == NodeKind.NK_FIELD_ACCESS and member != 0 and ast.get_data1(node as NodeId) == member: return true
-        false
+    fn session_fn_versions() -> HashMap[i32, i32, Minted]:
+        let latest = sema_new_map_i32_i32()
+        for di in 1..ast.decl_count():
+            if di >= decl_source_file_ids.len() or decl_source_file_ids[di] as i32 < SESSION_CELL_FILES: continue
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL: continue
+            let sym = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            latest.insert(sym, decl as i32)
+            let dispatch = fn_clause_dispatch_of(sym)
+            if dispatch != 0: latest.insert(dispatch, decl as i32)
+            for companion in session_fn_companions(sym): latest.insert(companion, decl as i32)
+        latest
+
+    fn session_fn_version(latest: &HashMap[i32, i32, Minted], sym: i32) -> i32:
+        let plain = latest.get(sym) ?? 0
+        if plain != 0: return plain
+        let instance = concrete_specialization_by_sym.get(sym) ?? -1
+        if instance < 0: return 0
+        let template = concrete_specialization_nodes[instance]
+        let di = find_decl_index(template)
+        if di < 0 or di >= decl_source_file_ids.len() or decl_source_file_ids[di] as i32 < SESSION_CELL_FILES: 0 else: template
+
+    mut fn session_note_uses(uses: &List[i32]):
+        let latest = session_fn_versions()
+        var at = 0
+        while at + 2 < uses.len():
+            let from = session_fn_version(latest, uses[at])
+            let to = session_fn_version(latest, uses[at + 1])
+            let value = uses[at + 2] != 0
+            at += 3
+            if to == 0 or from == to: continue
+            var known = false
+            for edge in &session_edges:
+                if edge.from == from and edge.to == to and edge.value == value: known = true
+            if not known: session_edges.push(SessionEdge { from, to, value })
 
     mut fn session_still_called(holder: i32) -> bool:
         var walked = []
@@ -10683,11 +10712,19 @@ impl Sema:
         var cell_first = family_first
         while cell_first > 1 and decl_source_file_ids[cell_first - 1] == decl_source_file_ids[family_first]: cell_first -= 1
         let reaches_from = ast.get_decl(cell_first - 1) as i32
-        for di in cell_first..replaced_by:
-            let caller = ast.get_decl(di)
-            if ast.kind(caller) != NodeKind.NK_FN_DECL or fn_decl_semantic_symbol_at(caller as i32, ast.get_data0(caller), di) == sym: continue
-            if not session_decl_mentions(di, ast.get_data0(held)): continue
-            if not superseded_decls.contains(di) or session_called_past(di, walked): return true
+        let family = []
+        for di in family_first..replaced_by:
+            let version = ast.get_decl(di)
+            if ast.kind(version) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(version as i32, ast.get_data0(version), di) == sym: family.push(version as i32)
+        let callers = []
+        var taken = false
+        for edge in &session_edges:
+            if not family.contains(edge.to): continue
+            if edge.value or edge.from == 0: taken = true else if not family.contains(edge.from): callers.push(edge.from)
+        for node in &callers:
+            let di = find_decl_index(node)
+            if di >= 0 and (not superseded_decls.contains(di) or session_called_past(di, walked)): return true
+        if not taken: return false
         let slots = []
         for slot in &slot_order: slots.push(slot)
         for slot in &slots:
@@ -10699,11 +10736,17 @@ impl Sema:
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
         let stale = []
         for retyped in &session_cell_retyped:
-            for di in 1..first:
+            let callers = []
+            for edge in &session_edges:
+                let di = find_decl_index(edge.from)
+                let to = find_decl_index(edge.to)
+                if edge.from == 0 or di < 1 or di >= first or to < 1 or to >= first or callers.contains(di): continue
                 if di >= decl_source_file_ids.len() or decl_source_file_ids[di] as i32 < SESSION_CELL_FILES or superseded_decls.contains(di): continue
                 let decl = ast.get_decl(di)
                 if ast.kind(decl) != NodeKind.NK_FN_DECL or fn_decl_is_main(decl as i32): continue
-                if session_decl_mentions(di, retyped): stale.push((pool_resolve(ast.get_data0(decl)) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
+                if fn_decl_semantic_symbol_at(edge.to, ast.get_data0(edge.to as NodeId), to) == retyped: callers.push(di)
+            callers.sort()
+            for di in &callers: stale.push((pool_resolve(ast.get_data0(ast.get_decl(di))) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
         stale
 
     fn fn_clause_dispatch_of(sym: i32) -> i32: fn_clause_body_dispatch.get(sym) ?? 0

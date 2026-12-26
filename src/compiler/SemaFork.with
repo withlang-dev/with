@@ -13,6 +13,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         session_frame_node: s.session_frame_node,
         superseded_decls: s.superseded_decls,
         session_bindings: s.session_bindings,
+        session_edges: s.session_edges,
         session_binding_index: s.session_binding_index,
         session_rebinds: s.session_rebinds,
         session_binding_slots: s.session_binding_slots,

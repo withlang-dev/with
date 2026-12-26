@@ -300,6 +300,7 @@ impl SessionCompiler:
 
     mut fn commit(checked: Sema, mut comp: Compilation):
         committed = checked
+        committed.session_note_uses(comp.zcu.session_fn_uses)
         if committed.session_release: committed.session_note_released()
         if comp.zcu.session_cell >= 0: comp.zcu.session_commit_cell()
 

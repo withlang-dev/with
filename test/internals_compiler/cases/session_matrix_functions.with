@@ -4,6 +4,8 @@ use compiler.Runtime
 
 fn holder_cell(holder: &str, n: i32) -> str:
     if holder == "a caller": return f"fn g{n}() -> i64: f{n}()\n"
+    if holder == "an unrelated let": return f"fn zero{n}() -> i64: 0\nlet u{n} = zero{n}\n"
+    if holder == "an unrelated var": return f"fn zero{n}() -> i64: 0\nvar u{n} = zero{n}\n"
     if holder == "a let": return f"let s{n} = f{n}\n"
     if holder == "a var": return f"var s{n} = f{n}\n"
     if holder == "a list": return f"let s{n} = [f{n}]\n"
@@ -38,7 +40,7 @@ pub fn run_session_matrix_functions():
     var scenarios = 0
     var wrong = 0
     var unclosed = 0
-    for holder in ["nothing", "a caller", "a let", "a var", "a list", "a record field", "a trait object", "a method", "a generic caller", "a destructor"]:
+    for holder in ["nothing", "a caller", "a let", "a var", "a list", "a record field", "a trait object", "a method", "a generic caller", "a destructor", "an unrelated let", "an unrelated var"]:
         for kind in ["no redefinition", "same signature", "new signature"]:
             scenarios += 1
             let n = scenarios
@@ -59,7 +61,7 @@ pub fn run_session_matrix_functions():
             if again.len() > 0:
                 let redefined = session.submit(again)
                 assert(redefined.ok, label ++ ": " ++ redefined.message)
-            let old_reachable = kind == "no redefinition" or (kind == "new signature" and holder != "nothing")
+            let old_reachable = kind == "no redefinition" or (kind == "new signature" and holder != "nothing" and not holder.starts_with("an unrelated"))
             let moved = session.submit(f"eat(move b{n})\n")
             let call = holder_call(holder, n)
             if moved.ok == old_reachable:
