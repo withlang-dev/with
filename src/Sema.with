@@ -10613,9 +10613,10 @@ impl Sema:
         generic_subst_type_ids = sema_clone_i32_list(types)
         let named = fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))
         let instance = generic_specialization_key(named, template, tp_start, tp_count)
+        let meets_bounds = generic_bound_set_accepts(tp_start, tp_count)
         generic_subst_param_syms = saved_syms
         generic_subst_type_ids = saved_types
-        if generic_specialization_cache.contains(instance): return
+        if not meets_bounds or generic_specialization_cache.contains(instance): return
         let mono = pool_intern(f"{pool_resolve(named)}__sema__{instance}")
         let concrete = []
         for _ in 0..ast.fn_meta_param_count(meta): concrete.push(0)
