@@ -814,11 +814,11 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 81 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 33 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L6, L19), of which D2, E3 and E4 each have a part
-reopened as an item of L; 28 open (A3, G4, G5, I1 to I3,
-J1 to J4, J6, K1 to K5, L7 to L18). Of the open ones G4, G5, I, J
+**Counts.** 82 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+J5); 35 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L19, L20), of which D2, E3 and E4 each have a part
+reopened as an item of L; 27 open (A3, G4, G5, I1 to I3,
+J1 to J4, J6, K1 to K5, L8 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1324,10 +1324,16 @@ or reported by the second reviewer; "reproduced" means run here.
   statement has run", §29.15, D184), so no ruling was needed: a cell
   that redefines a function is checked against every earlier binding
   whose destructor reaches it.
-- [ ] L7. A cell that loads no module returns from
+- [x] L7. A cell that loads no module returns from
   `session_load_imports` before the unread interface sections are
   merged. E4's line said this did not reproduce; its test used only
-  names already loaded when the session opened.
+  names already loaded when the session opened. Not reproduced: test
+  `cases/session_unread_interfaces` in `session_suite_h_test` (`6380afb15`)
+  asserts the session opened with sections unread (35: the runtime's
+  and the bundled engines'), then uses a `BTreeMap` and a `Regex` from
+  cells that import nothing. Those sections are reached only through
+  std code, which is read with its mentions when a cell loads it.
+  Writing the test found L20.
 - [ ] L8. A silent request's tasks still publish, and a task started by
   a user expression publishes with no parent.
 - [ ] L9. `close` and `%reset` drop the error output of the tasks they
@@ -1368,6 +1374,13 @@ or reported by the second reviewer; "reproduced" means run here.
   (a choice made without a ruling). Test
   `cases/session_facts_follow_declarations` ("missing expected output:
   drop 8" before).
+- [x] L20. A value of a generic type with `impl Drop` bound in the
+  session stops the process at the next cell ("BUG: concrete generic
+  Drop contract has no prelowered MIR body"); a `BTreeMap` does it.
+  Found by L7's test. Fixed in `d2d2a75c3`; test
+  `cases/session_generic_destructor`.
+  `MirModule.validate_generic_call_contracts` allowed a body an earlier
+  cell emitted for a generic call and not for a generic destructor.
 - [ ] L18. `PackageError` and `NoProjectError` are error names outside
   §3.6's table.
 
