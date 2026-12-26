@@ -1,0 +1,24 @@
+//! expect-stdout: 9
+//! expect-stdout: 8
+//! expect-stdout: 7
+
+trait Run:
+    fn run(self: &Self) -> i64
+type A { z: i64 }
+impl Run for A:
+    fn run() -> i64: z
+enum Held { One(Box[dyn Run]) | Nothing }
+
+fn main:
+    let named = Held.One(Box.new(A { z: 9 }))
+    match named:
+        .One(x) => print(x.run())
+        .Nothing => print(0)
+    let dotted: Held = .One(Box.new(A { z: 8 }))
+    match dotted:
+        .One(x) => print(x.run())
+        .Nothing => print(0)
+    let maybe: Option[Box[dyn Run]] = Some(Box.new(A { z: 7 }))
+    match maybe:
+        Some(x) => print(x.run())
+        None => print(0)

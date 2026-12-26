@@ -1,0 +1,35 @@
+//! expect-stdout: alias1=Read
+//! expect-stdout: deep=Write
+//! expect-stdout: miss=None
+//! expect-stdout: ref=Read
+//! expect-stdout: discard=ok
+
+enum Mode: i32:
+    Off = 0
+    Read = 1
+    Write = 2
+
+type ModeAlias = Mode
+type DeepAlias = ModeAlias
+type OptMode = Option[ModeAlias]
+type Raw = i32
+
+fn show(o: OptMode) -> str:
+    match o:
+        Some(.Off) => "Off"
+        Some(.Read) => "Read"
+        Some(.Write) => "Write"
+        None => "None"
+
+fn via_alias(r: Raw) -> OptMode: DeepAlias.from_int(r)
+
+fn main:
+    let r1: Raw = 1
+    let r2: Raw = 9
+    print("alias1=" ++ show(ModeAlias.from_int(r1)))
+    print("deep=" ++ show(via_alias(2)))
+    print("miss=" ++ show(DeepAlias.from_int(r2)))
+    let ref_val: &i32 = &r1
+    print("ref=" ++ show(ModeAlias.from_int(ref_val)))
+    let _ = ModeAlias.from_int(0)
+    print("discard=ok")

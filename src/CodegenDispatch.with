@@ -4485,8 +4485,9 @@ impl Codegen:
                                 wl_build_store(builder, coerce_value_to_type(ev_val, ev_field_ty), ev_field_ptr)
                         else:
                             let ev_op = body.agg_field_operands[agg_start]
-                            let ev_val = mir_eval_operand(body, ev_op, ev_payload_ty)
-                            var ev_payload_val = coerce_value_to_type(ev_val, ev_payload_ty)
+                            let ev_fat = llvm_type_is_dyn_fat_ptr(ev_payload_ty)
+                            let ev_val = mir_eval_operand(body, ev_op, if ev_fat: 0 else: ev_payload_ty)
+                            var ev_payload_val = if ev_fat: mir_coerce_operand_to_dyn_trait_target(body, ev_op, ev_val, ev_payload_ty, ev_payload_sema) else: coerce_value_to_type(ev_val, ev_payload_ty)
                             var ev_dyn_trait_sym = mir_dyn_trait_symbol_from_sema_type(ev_payload_sema)
                             if ev_dyn_trait_sym == 0 and llvm_type_is_dyn_fat_ptr(ev_payload_ty):
                                 ev_dyn_trait_sym = current_return_option_payload_dyn_trait()
@@ -4607,6 +4608,8 @@ impl Codegen:
                 let resolved_cast_ty = mir_sema_type_to_llvm(d1)
                 if resolved_cast_ty != 0:
                     cast_ty = resolved_cast_ty
+            if d1 > 0 and cast_ty != 0 and body.operand_kinds[d0] == OperandKind.OK_CONSTANT and body.const_kinds[body.operand_d0[d0]] == ConstKind.CK_FN and body.const_d1[body.operand_d0[d0]] == 0 and sema.get_type_kind(sema.resolve_alias(sema.unwrap_builtin_arg_distinct(d1) as TypeId)) == TypeKind.TY_FN:
+                return gen_fn_to_fat_ptr_thunk(mir_eval_operand(body, d0, 0), cast_ty, 0, 0)
             if d1 > 0 and sema.type_layout_is_str_view(d1):
                 let view_src = mir_eval_operand(body, d0, 0)
                 if wl_get_type_kind(wl_type_of(view_src)) == wl_pointer_type_kind():
@@ -11669,7 +11672,9 @@ impl Codegen:
                     let gc_de_self = pool.get_data0(gc_callee_field as NodeId)
                     let gc_de_method_sym = pool.get_data1(gc_callee_field as NodeId)
                     if gc_de_method_sym == sym_from_int and pool.kind(gc_de_self as NodeId) == NodeKind.NK_IDENT:
-                        let gc_de_type_sym = pool.get_data0(gc_de_self as NodeId)
+                        let gc_de_written_sym = pool.get_data0(gc_de_self as NodeId)
+                        let gc_de_aliased = if disc_enum_type_map.contains(gc_de_written_sym): 0 else: sema.lookup_named_type_visible(gc_de_written_sym)
+                        let gc_de_type_sym = if gc_de_aliased != 0: sema.type_symbol_for_bounds(sema.resolve_alias(gc_de_aliased as TypeId) as i32) else: gc_de_written_sym
                         let gc_de_opt = disc_enum_type_map.get(gc_de_type_sym)
                         if gc_de_opt.is_some():
                             let gc_de_type: i32 = gc_de_opt.unwrap()

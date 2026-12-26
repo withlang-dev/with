@@ -1,0 +1,7 @@
+//! expect-stdout: 7
+
+type Cb = distinct fn() -> i64
+fn f() -> i64: 7
+fn main:
+    let w: Cb = f as Cb
+    print((w as fn() -> i64)())
