@@ -10749,6 +10749,70 @@ impl Sema:
             for di in &callers: stale.push((pool_resolve(ast.get_data0(ast.get_decl(di))) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
         stale
 
+    fn session_reached_from(start: i32, index: &SemaGlobalCallIndex) -> List[i32]:
+        let seen = sema_new_map_i32_i32()
+        let work = [start]
+        seen.insert(start, 1)
+        var at = 0
+        while at < work.len():
+            var call: i32 = index.head.get(work[at]) ?? -1
+            at += 1
+            while call >= 0:
+                let target_start: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 3]
+                let target_count: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 4]
+                for ti in target_start..target_start + target_count:
+                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
+                    if not seen.contains(target):
+                        seen.insert(target, 1)
+                        work.push(target)
+                call = index.next[call]
+        work
+
+    mut fn session_check_destruction_order(first: i32):
+        let redefined = []
+        for di in first..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL or fn_decl_is_main(decl as i32): continue
+            let sym = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+            var earlier = false
+            for before in 1..first:
+                let version = ast.get_decl(before)
+                if before < decl_source_file_ids.len() and decl_source_file_ids[before] as i32 >= SESSION_CELL_FILES and ast.kind(version) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(version as i32, ast.get_data0(version), before) == sym: earlier = true
+            if earlier: redefined.push(sym)
+        if redefined.len() == 0: return
+        let owners = []
+        let glue = []
+        for slot in session_live_bindings():
+            let tid = slot_type(slot)
+            if session_declared(slot) >= session_frame_node or not type_has_user_drop_glue(tid): continue
+            owners.push(slot)
+            glue.push(global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(tid as TypeId) as i32, 0))
+        if owners.len() == 0: return
+        expand_global_dispatchers()
+        let index = global_call_index()
+        for (at, owner) in owners.enumerate():
+            for body in session_reached_from(glue[at], index):
+                if body < 0 or body >= sig_names.len32() or not redefined.contains(sig_names[body]): continue
+                let now: i32 = sig_lookup.get(sig_names[body]) ?? -1
+                if now < 0: continue
+                let reads = session_reached_from(now, index)
+                var record = 0
+                while record + 3 < script_capture_records.len():
+                    let read = script_capture_records[record + 1]
+                    let site = script_capture_records[record + 2]
+                    let reader = script_capture_records[record]
+                    record += 4
+                    if read == owner or not reads.contains(reader): continue
+                    let settled = session_declared(read)
+                    let declared = if settled != 0: settled else: ast.script_binding_node(read)
+                    if declared <= session_declared(owner): continue
+                    session_ownership_refusals += 1
+                    let late = Diagnostic.err(f"`{pool_resolve(read)}` is read after it is destroyed: the destructor of `{pool_resolve(owner)}` reaches `{pool_resolve(sig_names[body])}`, and `{pool_resolve(owner)}` was declared first, so it is destroyed last (§29.15, D184)", diagnostic_node_span(site))
+                    late.add_label(diagnostic_node_span(session_declared(owner)), f"`{pool_resolve(owner)}` is declared here")
+                    late.add_help(f"declare `{pool_resolve(owner)}` again after `{pool_resolve(read)}`, or keep this read out of `{pool_resolve(sig_names[body])}`")
+                    diags.emit(late)
+                    return
+
     fn fn_clause_dispatch_of(sym: i32) -> i32: fn_clause_body_dispatch.get(sym) ?? 0
 
     fn session_fn_companions(sym: i32) -> List[i32]:

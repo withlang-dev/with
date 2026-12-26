@@ -1,0 +1,23 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+pub fn run_session_destructor_reaches_later():
+    let dir = runtime_temp_dir() ++ f"/with-session-destructor-reaches-later-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let first = session.submit("type Point { x: i64, label: str }\nimpl Drop for Point:\n    move fn drop(): print(f\"drop point {x}\")\nfn f() -> i64: 1\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f()}\")\nlet d = D { z: 0 }\n")
+    assert(first.ok, first.message)
+    let early = session.submit("let b = Box.new(Point { x: 42, label: \"heap\" })\nfn f() -> i64: b.x + b.label.len()\n")
+    assert(not early.ok and early.message.contains("is read after it is destroyed") and early.message.contains("`d`"), "a destructor made to read a later binding: " ++ early.message)
+    let bound = session.submit("let b = Box.new(Point { x: 42, label: \"heap\" })\n")
+    assert(bound.ok, bound.message)
+    let again = session.submit("let d = D { z: 1 }\n")
+    assert(again.ok, again.message)
+    let late = session.submit("fn f() -> i64: b.x + b.label.len()\nf()\n")
+    assert(late.ok and late.shown.value == "46", "the same function once `d` is declared after `b`: " ++ late.message)
+    let closed = session.close()
+    assert(closed.ok, closed.message)
+    assert(runtime_remove_tree(dir) == 0)
+    print("a destructor was not let reach a binding destroyed before its own")

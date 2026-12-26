@@ -280,6 +280,7 @@ impl SessionCompiler:
             sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
         if not sema.diags.has_errors(): sema.check_collected()
         if not sema.diags.has_errors(): sema = session_follow_generics(sema, first)
+        if not sema.diags.has_errors(): sema.session_check_destruction_order(first)
         if not sema.diags.has_errors(): sema.session_settle_cell(first)
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])
