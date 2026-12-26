@@ -750,18 +750,23 @@ Found by review. "Reproduced" means run here; the rest were read in the
 code by a reviewer and are to be reproduced before they are fixed.
 
 **Safety and ownership**
-- Not reproduced, and now covered by the function matrix (30 scenarios):
-  a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
-  immutable list or record bound earlier are each seen as holders of an
-  old function body. The matrix did find one defect, since fixed: after a
-  function with a generic caller changed signature, no later cell
-  compiled.
-- Not reproduced, and now covered by `session_panic_holes`: a binding set
-  before a panic stays and is dropped once; one the panic skipped can be
-  declared after a functions-only cell; a view rebinding the panic
-  skipped leaves the earlier binding. A same-storage rebinding followed
-  in the same cell by a change of type cannot occur: the second `let` is
-  refused as shadowing.
+- Reproduced by a second review (2026-12-25), and wrongly listed here as
+  not reproduced: a callable inside a `Box[dyn Trait]` is not seen as a
+  holder of an old function body, so the binding that body reads can be
+  moved and the call then reads cleared memory (L1). The function matrix
+  ran its 30 scenarios in one session, where one mutable callable bound
+  early made every later move refuse (L2), and so proved nothing about
+  the scenarios after it (L16). The matrix did find one defect, since
+  fixed: after a function with a generic caller changed signature, no
+  later cell compiled.
+- Covered by `session_panic_holes`: a binding set before a panic stays
+  and is dropped once; one the panic skipped can be declared after a
+  functions-only cell; a view rebinding the panic skipped leaves the
+  earlier binding. Wrongly listed here as unable to occur: a
+  same-storage rebinding followed in the same cell by a change of type
+  (`let g = take(g)` then `let g = [move g]`) passes checking and stops
+  the compiler with "invalid MIR before codegen" (L3), after which no
+  cell of the session compiles (L4).
 
 A redeclared type is covered by the type matrix (21 scenarios, none
 wrong): an earlier value keeps its own type through a list, a function, a
@@ -1246,6 +1251,68 @@ J1 to J4, J6, K1 to K6, L1 to L18).
 - [ ] K6. `continue` in a loop that is itself inside a `defer` is refused
   ("continue not allowed in defer"), though it never leaves the defer.
   Found while writing D4's test.
+
+**L. Found by the second review (2026-12-25)**
+
+Each was read in `~/.local/with-staging/017-review-61486f0c5/review.md`
+or reported by the second reviewer; "reproduced" means run here.
+
+- [ ] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
+  function body it calls (`type_holds_callable` has no case for a trait
+  object): the binding that body reads is moved, destroyed, and read.
+  Reproduced (`drop 42`, then `s.call()` prints 0).
+- [ ] L2. One mutable callable bound anywhere in the session makes every
+  later move of a captured binding refuse (`session_called_past`).
+- [ ] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
+  MIR before codegen: use rvalue type is incompatible with assign
+  destination". Reproduced.
+- [ ] L4. A cell that fails in MIR lowering leaves the compilation's
+  diagnostics set: every later cell, and `close`, fail with the same
+  error. Reproduced.
+- [ ] L5. A generic redefined with a tighter bound: earlier callers are
+  re-instantiated without checking the bound (`session_follow_instance`),
+  and the cell also says they still call the earlier version.
+  Reproduced (`caller()` returns 2 on an `i64` outside the bound). E3's
+  line said a redefined generic keeps its bound; its test kept the bound
+  unchanged.
+- [ ] L6. At `close`, bindings are destroyed in reverse order of
+  declaration: a destructor of an earlier binding that calls a function
+  redefined to read a later binding reads freed memory. Reproduced
+  (`d_drop 4723522112`).
+- [ ] L7. A cell that loads no module returns from
+  `session_load_imports` before the unread interface sections are
+  merged. E4's line said this did not reproduce; its test used only
+  names already loaded when the session opened.
+- [ ] L8. A silent request's tasks still publish, and a task started by
+  a user expression publishes with no parent.
+- [ ] L9. `close` and `%reset` drop the error output of the tasks they
+  stop, and what `session_tasks_reap` says; `%reset` drops the ended
+  session's error output.
+- [ ] L10. A runtime panic's helper is found by execution count, which a
+  silent cell shares with the cell before it, not by submission.
+- [ ] L11. F2 left two paths: the watcher thread and the task-slice
+  watch still close the Control connection on a signed message they
+  refuse, and give no reply to a type they do not handle.
+- [ ] L12. F6 left two holes: a move or declaration in a first, silent
+  cell still loses its related submission (`if elsewhere <= 0:
+  continue`), and a panic with no column reports 1, not 0.
+- [ ] L13. E2's bindings have empty spans, so a diagnostic that points
+  at one has no related line.
+- [ ] L14. E1 runs passes over the whole tree for every cell
+  (`prepare_enum_iterables`, `clone_default_method_bodies`,
+  `inherit_trait_impl_receivers`, `resolve_receiver_field_names`). The
+  cost is not measured.
+- [ ] L15. D2's two parts closed as not reproduced are not tested with
+  a detached task that panics while every task sleeps, when the driver
+  latches no origin.
+- [ ] L16. `session_matrix_functions` runs its scenarios in one session.
+  Each needs its own, and the matrix needs scenarios that show an
+  unrelated callable does not block a move.
+- [ ] L17. F5's streaming publishes from the thread that answers
+  Control and Heartbeat: a subscriber that has stalled delays an
+  interrupt by up to 200 ms for each message until it is dropped.
+- [ ] L18. `PackageError` and `NoProjectError` are error names outside
+  §3.6's table.
 
 ## 7. Decisions needed
 
