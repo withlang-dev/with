@@ -778,20 +778,9 @@ generic instance and a method, and a function over the new type refuses
 it.
 
 
-**Command line and example**
-- `with notebook <path>` resolves the project from the launch directory.
-- `with repl` has its own completeness check; the no-argument message,
-  the usage text and the REPL help are stale.
-
 **Tests and documents**
 - Linux-only scenarios still expect the old engine's messages or the
   removed debugger (#4037).
-- One gate check is skipped on macOS; stored method values have no test;
-  a task spawned before a redefinition is never awaited in its test; two
-  contracted engines are missing from the admission test.
-- This document and D287 cite test files by names that changed when the
-  session tests became suites; two specification status notes still say
-  session unwinding is unimplemented.
 - Dead code from the old engine and old REPL remains in four places.
 
 ### 6A.6 Work items
@@ -819,11 +808,11 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 83 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 47 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L21), of which D2, E3 and E4 each have a part
-reopened as an item of L; 16 open (A3, G4, G5, I1 to I3,
-J1 to J4, J6, K1 to K5). Of the open ones G4, G5, I, J
-and K are with a second agent on the branch `session/group-ijk`.
+J5); 62 fixed on the branch `session/all`, not yet under a battery
+(D to L, all but A3), of which D2, E3 and E4 each have a part
+reopened as an item of L; 1 open: A3, which waits for a seed. G4, G5,
+I, J and K1 to K5 were done by a second agent on the branch
+`session/group-ijk`, whose commits are on `session/all`.
 
 **A. Written, not merged**
 
@@ -1186,8 +1175,21 @@ and K are with a second agent on the branch `session/group-ijk`.
 - [x] G3. Three display failures report `DisplayError`. Fixed in
   `9416f0dcf`, same test: the engine reported the three panics of
   `std.notebook` as `RuntimePanic`.
-- [ ] G4. `with notebook <path>` resolves the project from the path.
-- [ ] G5. `with repl`: one completeness check; current messages and help.
+- [x] G4. `with notebook <path>` resolves the project from the path.
+  Fixed in `a1107be09`; test `test/behavior/behav_notebook_project_root.with`
+  (failed before with "no with.toml found in project hierarchy").
+  Observed in `lldb` at `jupyter_notebook_cli_main`
+  (`src/compiler/JupyterCli.with:497`), which passed `runtime_getcwd()`
+  instead of `resolve_dirname(project_config_absolutize_path(arg))`.
+- [x] G5. `with repl`: one completeness check; current messages and help.
+  Fixed in `b6269d248`; test `test/behavior/behav_repl_completeness_and_help.with`
+  (failed before with "stale no-arg error still printed: error: REPL not
+  yet available"). Observed in `lldb` at `run_repl_command`
+  (`src/main.with:6578`) calling `repl_unclosed_delims` instead of
+  `jupyter_is_complete`. Now uses `jupyter_is_complete` for multiline
+  completeness, drops the stale no-argument error line, and renders
+  session `%` commands from `jup_command_catalog()` in `:help` and
+  `with repl --help`.
 
 **H. Design changes (§6A.2, D292)**
 
@@ -1221,49 +1223,163 @@ and K are with a second agent on the branch `session/group-ijk`.
 
 **I. Documents (§3.9)**
 
-- [ ] I1. The engine executes a `.with` document.
-- [ ] I2. The engine executes an `.ipynb` document.
-- [ ] I3. The engine executes a `.wnb` document; until then nothing opens
-  `examples/jupyter/spiral-notebook.wnb`.
+- [x] I1. The engine executes a `.with` document. Fixed in `b0ee733ca`;
+  tests `test/internals_compiler/session_document_test.with` (failed
+  before with missing `compiler.SessionDocument`; covers markdown
+  skipping, command cells, stop/continue-on-error, immutability of
+  `.with`, and unmodified `examples/jupyter/spiral-notebook.with`
+  producing `c7=600` with no UI) and
+  `test/behavior/behav_notebook_project_root.with`. Observed in `lldb`
+  at `jupyter_notebook_split_cells` (`src/compiler/JupyterCli.with:449`).
+  Added `src/compiler/SessionDocument.with` in the `driver` layer and
+  wired `with notebook` to call it.
+- [x] I2. The engine executes an `.ipynb` document. Fixed in `11dbb3a1e`;
+  test `test/internals_compiler/session_document_test.with` (failed
+  before with unsupported notebook format on `sample.ipynb`; verifies
+  nbformat 4 round-trip with preserved metadata/raw/markdown/error
+  outputs, foreign-kernel and malformed-JSON refusals, and unmodified
+  `examples/jupyter/spiral-notebook.ipynb` writing `c7=600` back).
+  Observed in `lldb` at `session_document_open`
+  (`src/compiler/SessionDocument.with:90`). Added
+  `session_document_open_ipynb` and `session_document_write_ipynb` in
+  `src/compiler/SessionDocument.with`.
+- [x] I3. The engine executes a `.wnb` document. Fixed in `29fdbf370`;
+  test `test/internals_compiler/session_document_test.with` (failed before
+  with unsupported notebook format on `examples/jupyter/spiral-notebook.wnb`;
+  verifies `.wnb` extraction into an isolated private directory, attachment
+  access, `outputs/<id>/index.toml` + numbered payload files including
+  binary PNG and SHA-256 `source`/`inputs`/`clean_run` digests, malformed
+  archive refusals, and unmodified `examples/jupyter/spiral-notebook.wnb`
+  writing `outputs/c7/0.txt = 600` back). Observed in `lldb` at
+  `session_document_open` (`src/compiler/SessionDocument.with:323`). Added
+  `session_document_open_wnb`, `session_document_write_wnb`, and
+  `session_document_close` in `src/compiler/SessionDocument.with`.
 
 **J. Tests and housekeeping (§6A.5)**
 
-- [ ] J1. The gate check skipped on macOS; a test for stored method
+- [x] J1. The gate check skipped on macOS; a test for stored method
   values; the task spawned before a redefinition is awaited; the two
-  contracted engines in the admission test.
-- [ ] J2. This document and D287 cite the suites by their current names;
-  the two specification status notes on session unwinding.
-- [ ] J3. Dead code from the old engine and old REPL in four places.
-- [ ] J4. `da_released_slab_str_double_free_reported` is shown to reach
-  the released-address path.
+  contracted engines in the admission test. Fixed in `f696e7948`;
+  tests `test/internals_compiler/jupyter_gate_d1_test.with`
+  (`jup_d1_project_boundary` now runs on macOS),
+  `test/internals_compiler/session_suite_d_test.with`
+  (`cases/session_gate_stored_functions` adds `Type.method` capture and
+  replacement checks at `-O1`/`-O2`; `cases/session_gate_tasks` awaits
+  `already_started` — returning `43` as an unscheduled spawn per §3.4/D291 —
+  and adds an in-flight channel-synchronized task finishing its entered
+  version `42`), and `test/internals_compiler/session_suite_a_test.with`
+  (`cases/session_bundle_admission` now exercises `c_algorithms` and
+  `compiler_rt_complex`, covering all eleven contracted engines).
+- [x] J2. This document and D287 cite the suites by their current names;
+  the two specification status notes on session unwinding. Fixed in
+  `94b40973b`: updated every renamed `session_*_test` citation in
+  `docs/proposals/017-jupyter.md` and
+  `docs/meetings/2026-12-22-D287-a-frame-binding-moves-on-one-whole-cell-check.md`
+  to its current `cases/session_*` and `session_suite_{a..h}_test`
+  location, and updated the non-normative `*Implementation status (D285).*`
+  notes in `docs/spec/010_errors.md` and
+  `docs/toolchain/bundles-and-interfaces.md`.
+- [x] J3. Dead code from the old engine and old REPL in four places.
+  Three of four removed in `8f22092eb` (`src/main.with`:
+  `REPL_TURN_SENTINEL`, `repl_default_imports`, `repl_line_is_import`,
+  `repl_line_is_decl`, `repl_line_is_transient_print`,
+  `repl_unclosed_delims`, `repl_strip_line_comment`, `repl_build_unit`,
+  `repl_bin_path`, `check_repl_unit`, `run_repl_unit`;
+  `src/compiler/SessionEngine.with`: `sess_find_active_fn`,
+  `session_product_dir`; `src/compiler/OrcSession.with`:
+  `orc_live_tracker_count`, `orc_live_mapping_bytes`). Remaining fourth
+  place is in off-limits `src/compiler/SessionUnwind.with` (owned by the
+  parallel session): delete `g_sess_dbg_poll_fn` (`:1337`),
+  `g_sess_dbg_poll_ctx` (`:1338`), the poll hook call (`:1470-1472`),
+  `session_rt_frame_active` (`:3707`), `session_rt_unit_pin_enter_cb`
+  (`:3715`), and `session_rt_unit_pin_exit_cb` (`:3739`). Those are
+  deleted in `743d17631`, with `session_rt_frame_count` and the four pin
+  tables, which then had no reader.
+- [x] J4. `da_released_slab_str_double_free_reported` is shown to reach
+  the released-address path. Verified in `lldb` (`dbg_retire_releasing_slabs`
+  at `rt/rt_core.with:2020:17` from `rt_release_empty_slabs` `:1105:9`, then
+  `rt_address_is_mapped` at `rt/darwin_aarch64.with:359:16` from
+  `dbg_str_names_freed_block` at `rt/rt_core.with:2172:37`, reachable only
+  when `state == DBG_RELEASED`). Strengthened in `5ef6f720a` so
+  `test/debug_alloc/da_released_slab_str_double_free_reported.with` asserts
+  `rt_address_is_mapped(middle - 16)` before freeing and
+  `not rt_address_is_mapped(middle - 16)` after freeing (under
+  `rt_unmap_returns_pages()`); passes `tools/debug_drop.with check` and
+  `with-stage1 check --validate-all`.
 - [x] J5. `test/internals_compiler/session_probe_test.with` on
   `session/group-b` is temporary: its two cases move into a suite and
   the file is deleted before group B lands. Done with B1 and B2
   (`65c3cbace`, `686d4ca13`): the file became
   `session_suite_g_test.with`, which runs both cases with stated
   output.
-- [ ] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
+- [x] J6. `handoff.md` predates A1: it calls the exit 134 undiagnosed
   and does not know the branches `rt/debug-alloc-fix` and
-  `session/group-b`. This list is the current record.
+  `session/group-b`. This list is the current record. Verified already
+  superseded: `handoff.md` is untracked in git (not present in this
+  worktree; archived `docs/completed/handoff.md` is from 2026-09-25), and
+  the local `/Users/eric/with/handoff.md` (dated `2026-12-25 (evening)`)
+  already designates `docs/proposals/017-jupyter.md §6A.6` as the status
+  record and documents `rt/debug-alloc-fix` (PR #4042, with the exit 134
+  cause) and `session/group-b`.
 
 **K. Found on the way, outside the engine**
 
-- [ ] K1. #4036: a one-liner takes about 0.4 s to start.
-- [ ] K2. #4043: a build lock whose owner cannot be read is held forever.
-- [ ] K3. #4044: a dependency contract cached in the `c contract` syntax
-  stops the build.
-- [ ] K4. `out/bootstrap/bin/with-stage1 test` on a file of
+- [x] K1. #4036: a one-liner takes about 0.4 s to start. Fixed in `bf9859231`;
+  tests `test/behavior/behav_4036_one_liner_cache.with` (failed before
+  with 0 cached objects and ~453 ms warm runs),
+  `behav_2354_one_liner_leaves_no_out_dir.with`,
+  `behav_2268_one_liner_checks_bounds.with`,
+  `behav_960_str_reverse_and_one_liner_sort.with` and
+  `behav_673_html_oneliner_tier5.with`. Observed in `lldb` at
+  `run_one_liner_command` (`src/main.with:991`) and
+  `session_engine_run_program` (`src/compiler/SessionEngine.with:1352`):
+  every invocation recompiled from scratch and deleted `work` on exit,
+  and baked file operands and `--` args into the synthetic source.
+  File operands and `--` args now pass via runtime env packing and
+  pure-With one-liner objects + manifests are cached under
+  `<user-cache>/with/one-liners/cache` keyed by D50 inputs, with the
+  same SHA-256, proof and import checks on hit; warm `with -e 'print(1)'`
+  drops from ~453 ms to 23-24 ms on macOS arm64.
+- [x] K2. #4043: a build lock whose owner cannot be read is held forever.
+  Fixed in `38de73259`; test `test/behavior/behav_4043_repo_lock_stale_owner.with`
+  (failed before with "blank owner lock was not reclaimed").
+  `repo_lock_acquire` (`src/main.with:3340-3351`, observed in `lldb`) saw
+  `repo_lock_parse_pid` return `-1` on a blank `owner` file and refused
+  indefinitely. `owner` is now written atomically with process start time
+  (catching PID reuse), and missing, blank, corrupt, dead-PID or
+  start-mismatched locks are moved aside and reclaimed.
+- [x] K3. #4044: a dependency contract cached in the `c contract` syntax
+  stops the build. Fixed in `189c8d6e9`; test
+  `test/behavior/behav_4044_legacy_cached_contract.with` (failed before
+  with `` `c contract` is now `contract` ``), plus
+  `test/behavior/behav_wcl_fix_contracts.with` and
+  `test/compile_errors/err_wcl_c_contract_is_refused.with`. Observed in
+  `lldb` at `Parser.parse_decl` (`src/Parser.with:1474`) via
+  `ResolveState.run_module_worklist_cached` (`src/Resolve.with:2017`).
+  `contract_respell_cached_dep_source` (`src/ContractRename.with`)
+  transparently respells `.with/deps/c/.../contract.with` in `Resolve`
+  and `FrontendCore` (leaving user-authored `c contract` refused), and
+  `ConanClient` respells restored `dep_dir/contract.with` on build-cache
+  restore.
+- [x] K4. `out/bootstrap/bin/with-stage1 test` on a file of
   `test/internals_compiler` stops with "missing or empty compiler
   embedding object", and a worktree with no release build stops with
-  "missing LLVM static bridge". Every session test therefore needs a
-  full release build of its worktree, about 148 CPU-seconds a test on
-  top. Either the dev compiler runs these tests or the message says
-  which build is needed. Measured 2026-12-25: in a worktree that has
-  been built once, the dev compiler runs a session test and compiles
-  the engine from the tree, so an engine change needs no build at all.
-  What is left is the message in a worktree never built, and a kernel
-  for the tests that start one.
-- [ ] K5. `with check` on one module of a bundled engine
+  "missing LLVM static bridge". Fixed in `a29769f28`; tests
+  `test/behavior/behav_compiler_embedded_link.with` (failed before with
+  "missing or empty compiler embedding object"),
+  `test/internals_compiler/llvm_struct_name_lifetime_test.with` and
+  `test/internals_compiler/jupyter_refusals_test.with` all pass on
+  `out/bootstrap/bin/with-stage1` after `with build :dev` alone with no
+  env overrides. `link_stage_link_object_to_binary_plan_with_units`
+  (`src/compiler/Link.with:2326`) looked for `variant ++ "/embedded_objects.o"`
+  (`out/bootstrap/lib/embedded_objects.o`), which `add_stage1_runtime_targets`
+  (`build.with`) built only into `out/stage/lib/embedded_objects.o` and
+  omitted from `stage1-runtime`. `:dev` now builds
+  `out/bootstrap/lib/embedded_objects.o` (host corpus bundles, empty
+  cross slots), and the missing embedding object, missing LLVM static
+  bridge (`src/compiler/Link.with`) and missing `out/gen`
+  (`src/Resolve.with`) errors name `with build :dev` and `with build`.
+- [x] K5. `with check` on one module of a bundled engine
   (`lib/std/engines/pcre2/pcre2_context.with`,
   `lib/std/engines/mlib/facade_shapes.with`) stops with
   `BUG: call of ... has callee kind 0` and exit 134 on the installed
@@ -1271,6 +1387,16 @@ and K are with a second agent on the branch `session/group-ijk`.
   module ...)" or "declared twice in this module" on the dev compiler.
   The file is both the program and a module its own bundle provides.
   Found while sweeping the tree for B5.
+  Fixed in `690131434`; test `test/behavior/behav_check_bundled_engine_module.with`
+  (failed before with exit 134 `BUG: method call has no Sema lowering record`
+  on `pcre2_context.with`) and `test/behavior/behav_3686_check_a_std_module_as_entry.with`
+  both pass. `Zcu.compile_file_frontend_entry_with_config`
+  (`src/compiler/Frontend.with:1673`) called `module_source_override` without
+  hiding the overridden path in `BundleInterfaces`, so
+  `Sema.prepare_interface_demand` (`src/SemaDecl.with:458`) marked the real
+  source `decl_is_iface=1` and skipped body checking; and when the owning
+  bundle was absent, disk-only engine entries were not routed through a
+  canonical `<embedded-std>/...` override and were parsed twice via the prelude.
 - [x] K6. `continue` in a loop that is itself inside a `defer` is refused
   ("continue not allowed in defer"), though it never leaves the defer.
   Found while writing D4's test. Fixed in `de204a598`; test
