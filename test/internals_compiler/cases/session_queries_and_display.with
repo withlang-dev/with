@@ -36,6 +36,8 @@ fn exercise(exe: &str, opt: i32):
     let (typed, _, kind, complaint) = jupyter_interactive_command(eng, wrong, "%type [kept,\n  nowhere]", site)
     assert(not typed and kind == SESS_ERR_COMPILE and site.line == 2, f"%type said: {kind} {complaint} at line {site.line}, column {site.column}")
     shows(eng, "a char", "'a'", "97")
+    let (listed_deps, _, no_project, _) = commanded(eng, "%deps")
+    assert(not listed_deps and no_project == "NoProjectError", "%deps with no project said: " ++ no_project)
 
     shows(eng, "a record", "type Pair { a: i64, b: str }\nlet pair = Pair { a: 3, b: \"x\" }\npair", "Pair { a: 3, b: x }")
     shows(eng, "a reference to a record", "&pair", "Pair { a: 3, b: x }")
