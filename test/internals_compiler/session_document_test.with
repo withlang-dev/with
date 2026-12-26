@@ -5,11 +5,14 @@
 //! expect-stdout: cell c6 stopped: CompileError
 //! expect-stdout: continue reached c7: [reached]
 //! expect-stdout: spiral .with ok: c7=600
+//! expect-stdout: ipynb roundtrip ok
+//! expect-stdout: spiral .ipynb ok: c7=600
 
 use compiler.SessionDocument.*
 use compiler.SessionEngine.*
 use compiler.Runtime
 use ComptimeWorkspaceNative
+use std.json
 use std.process.env
 
 fn install_stub_raylib(exe: &str, root: &str):
@@ -121,4 +124,71 @@ fn main:
         if c.id == "c7": c7_val = c.result.exec_result ++ ""
     assert(c7_val == "600", f"expected c7=600, got {c7_val}")
     print("spiral .with ok: c7=" ++ c7_val)
+
+    let nb_path = dir ++ "/sample.ipynb"
+    let nb_out = dir ++ "/sample.executed.ipynb"
+    let nb_json =
+        "{\n" ++
+        " \"nbformat\": 4,\n" ++
+        " \"nbformat_minor\": 5,\n" ++
+        " \"metadata\": {\"kernelspec\": {\"name\": \"with\", \"language\": \"with\", \"display_name\": \"With\"}, \"custom_tag\": \"keep-me\"},\n" ++
+        " \"cells\": [\n" ++
+        "  {\"cell_type\": \"markdown\", \"id\": \"m1\", \"metadata\": {\"m\": 1}, \"source\": [\"# Title\"]},\n" ++
+        "  {\"cell_type\": \"raw\", \"id\": \"r1\", \"metadata\": {}, \"source\": \"raw text\"},\n" ++
+        "  {\"cell_type\": \"code\", \"id\": \"k1\", \"metadata\": {\"tag\": \"first\"}, \"execution_count\": null, \"outputs\": [], \"source\": \"let v = 40\\nprint(\\\"hi\\\")\\n\"},\n" ++
+        "  {\"cell_type\": \"code\", \"id\": \"k2\", \"metadata\": {}, \"execution_count\": null, \"outputs\": [], \"source\": [\"v + 2\\n\"]},\n" ++
+        "  {\"cell_type\": \"code\", \"id\": \"k3\", \"metadata\": {}, \"execution_count\": null, \"outputs\": [], \"source\": \"unknown_ident_i2\"}\n" ++
+        " ]\n" ++
+        "}\n"
+    assert(runtime_write_file(nb_path, nb_json) == 0)
+    let (ip_doc, ip_err) = session_document_open(nb_path)
+    assert(ip_err.len() == 0, ip_err)
+    assert(ip_doc.cells.len() == 5 and not ip_doc.cells[0].code and not ip_doc.cells[1].code and ip_doc.cells[2].code)
+    let ip_res = session_document_run(ip_doc, exe, false, true, nb_out)
+    assert(not ip_res.ok and ip_res.issue.len() == 0 and ip_res.cells.len() == 3, ip_res.issue)
+    let written_text = runtime_read_file(nb_out)
+    let parsed_doc = JsonDocument.parse(written_text).unwrap()
+    let root = parsed_doc.root()
+    assert(root.field("metadata").unwrap().field("custom_tag").unwrap().as_str().unwrap() == "keep-me")
+    let out_cells = root.field("cells").unwrap()
+    assert(out_cells.len().unwrap() == 5)
+    assert(out_cells.at(0).unwrap().field("cell_type").unwrap().as_str().unwrap() == "markdown")
+    assert(out_cells.at(1).unwrap().field("cell_type").unwrap().as_str().unwrap() == "raw")
+    let k1_cell = out_cells.at(2).unwrap()
+    assert(k1_cell.field("metadata").unwrap().field("tag").unwrap().as_str().unwrap() == "first")
+    assert(k1_cell.field("execution_count").unwrap().as_i64().unwrap() == 1)
+    assert(k1_cell.field("outputs").unwrap().at(0).unwrap().field("output_type").unwrap().as_str().unwrap() == "stream")
+    let k2_cell = out_cells.at(3).unwrap()
+    assert(k2_cell.field("execution_count").unwrap().as_i64().unwrap() == 2)
+    let k2_out0 = k2_cell.field("outputs").unwrap().at(0).unwrap()
+    assert(k2_out0.field("output_type").unwrap().as_str().unwrap() == "execute_result")
+    assert(k2_out0.field("data").unwrap().field("text/plain").unwrap().as_str().unwrap() == "42")
+    let k3_out0 = out_cells.at(4).unwrap().field("outputs").unwrap().at(0).unwrap()
+    assert(k3_out0.field("output_type").unwrap().as_str().unwrap() == "error")
+    assert(k3_out0.field("ename").unwrap().as_str().unwrap() == "CompileError")
+
+    let foreign_path = dir ++ "/foreign.ipynb"
+    assert(runtime_write_file(foreign_path, "{\"nbformat\":4,\"nbformat_minor\":5,\"metadata\":{\"kernelspec\":{\"name\":\"python3\"}},\"cells\":[]}\n") == 0)
+    assert(session_document_open(foreign_path).1.contains("python3"))
+    let bad_path = dir ++ "/bad.ipynb"
+    assert(runtime_write_file(bad_path, "{not-json") == 0)
+    assert(session_document_open(bad_path).1.len() > 0)
+    print("ipynb roundtrip ok")
+
+    let spiral_ip_dir = dir ++ "/spiral_ipynb"
+    assert(runtime_mkdir_p(spiral_ip_dir) == 0)
+    assert(runtime_write_file(spiral_ip_dir ++ "/with.toml", runtime_read_file("examples/jupyter/with.toml")) == 0)
+    let spiral_ip_path = spiral_ip_dir ++ "/spiral-notebook.ipynb"
+    assert(runtime_write_file(spiral_ip_path, runtime_read_file("examples/jupyter/spiral-notebook.ipynb")) == 0)
+    install_stub_raylib(exe, spiral_ip_dir)
+    let (sp_ip_doc, sp_ip_err) = session_document_open(spiral_ip_path)
+    assert(sp_ip_err.len() == 0, sp_ip_err)
+    let sp_ip_res = session_document_run(sp_ip_doc, exe, true, true, "")
+    assert(sp_ip_res.ok, f"spiral .ipynb failed: {sp_ip_res.issue}")
+    let sp_ip_written = JsonDocument.parse(runtime_read_file(spiral_ip_path)).unwrap()
+    let sp_c7 = sp_ip_written.root().field("cells").unwrap().at(6).unwrap()
+    let sp_c7_text = sp_c7.field("outputs").unwrap().at(0).unwrap().field("data").unwrap().field("text/plain").unwrap().as_str().unwrap()
+    assert(sp_c7_text == "600", f"expected written c7=600, got {sp_c7_text}")
+    print("spiral .ipynb ok: c7=" ++ sp_c7_text)
+
     let _done = runtime_remove_tree(dir)

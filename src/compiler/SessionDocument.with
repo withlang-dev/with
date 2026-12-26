@@ -4,6 +4,8 @@ use compiler.SessionUnwind.*
 use compiler.ProjectConfig.project_config_absolutize_path
 use Resolve.resolve_dirname
 use compiler.Runtime
+use std.json
+use std.string.StringBuilder
 use Lexer
 use Token
 
@@ -24,6 +26,7 @@ type Document {
     path: str,
     project: str,
     embedded: bool,
+    raw_text: str,
     cells: List[DocumentCell],
 }
 
@@ -86,13 +89,245 @@ fn session_document_marked_cells(text: &str) -> List[DocumentCell]:
         cells.push(DocumentCell { id: f"c{cells.len() + 1}", code, kind: if code: "code" else: "markdown", source: last ++ "" })
     cells
 
-fn session_document_open(path: &str) -> (Document, str):
-    let unopened = Document { kind: DocumentKind.Marked, path: path ++ "", project: "", embedded: false, cells: [] }
-    if runtime_file_exists(path) == 0: return (unopened, "notebook file not found: " ++ path)
-    if not path.ends_with(".with"): return (unopened, "unsupported notebook format (expected .with): " ++ path)
-    let cells = session_document_marked_cells(runtime_read_file(path))
+fn session_document_json_source_text(view: &JsonView) -> (bool, str):
+    match view.as_str():
+        Ok(s) => return (true, s)
+        Err(_) => ()
+    match view.len():
+        Ok(n) =>
+            var sb = StringBuilder.new()
+            var idx: isize = 0
+            while idx < n:
+                match view.at(idx):
+                    Ok(item) =>
+                        match item.as_str():
+                            Ok(part) => sb.push_str(part)
+                            Err(_) => return (false, "")
+                    Err(_) => return (false, "")
+                idx += 1
+            (true, sb.to_str())
+        Err(_) => (false, "")
+
+fn session_document_open_ipynb(path: &str) -> (Document, str):
+    let unopened = Document { kind: DocumentKind.Jupyter, path: path ++ "", project: "", embedded: false, raw_text: "", cells: [] }
+    let raw_text = runtime_read_file(path)
+    let jdoc = match JsonDocument.parse(raw_text ++ ""):
+        Ok(d) => d
+        Err(_) => return (unopened, "invalid JSON in notebook: " ++ path)
+    let root = jdoc.root()
+    let nbformat = match root.field("nbformat"):
+        Ok(v) =>
+            match v.as_i64():
+                Ok(n) => n
+                Err(_) => return (unopened, "notebook nbformat must be an integer: " ++ path)
+        Err(_) => return (unopened, "notebook missing nbformat field: " ++ path)
+    if nbformat != 4:
+        return (unopened, f"unsupported nbformat {nbformat} (expected 4): " ++ path)
+    match root.field("metadata"):
+        Ok(meta) =>
+            match meta.field("kernelspec"):
+                Ok(ks) =>
+                    match ks.field("name"):
+                        Ok(kv) =>
+                            match kv.as_str():
+                                Ok(kname) =>
+                                    if kname.len() > 0 and kname != "with":
+                                        return (unopened, "unsupported notebook kernel '" ++ kname ++ "' (expected 'with'): " ++ path)
+                                Err(_) => ()
+                        Err(_) => ()
+                Err(_) => ()
+        Err(_) => ()
+    let cells_v = match root.field("cells"):
+        Ok(v) => v
+        Err(_) => return (unopened, "notebook missing cells array: " ++ path)
+    let cell_count = match cells_v.len():
+        Ok(n) => n
+        Err(_) => return (unopened, "notebook cells must be an array: " ++ path)
+    let cells = List[DocumentCell].new()
+    var ci: isize = 0
+    while ci < cell_count:
+        let cv = match cells_v.at(ci):
+            Ok(v) => v
+            Err(_) => return (unopened, f"malformed cell {ci} in notebook: " ++ path)
+        let ctype = match cv.field("cell_type"):
+            Ok(tv) =>
+                match tv.as_str():
+                    Ok(s) => s
+                    Err(_) => return (unopened, f"cell {ci} cell_type must be a string: " ++ path)
+            Err(_) => return (unopened, f"cell {ci} missing cell_type: " ++ path)
+        if ctype != "code" and ctype != "markdown" and ctype != "raw":
+            return (unopened, f"cell {ci} has unsupported cell_type '{ctype}': " ++ path)
+        var cid = f"c{ci + 1}"
+        match cv.field("id"):
+            Ok(iv) =>
+                match iv.as_str():
+                    Ok(s) =>
+                        if s.len() > 0: cid = s
+                    Err(_) => ()
+            Err(_) => ()
+        let sv = match cv.field("source"):
+            Ok(v) => v
+            Err(_) => return (unopened, f"cell {cid} missing source: " ++ path)
+        let (src_ok, src_text) = session_document_json_source_text(&sv)
+        if not src_ok:
+            return (unopened, f"cell {cid} source must be a string or array of strings: " ++ path)
+        cells.push(DocumentCell { id: cid, code: ctype == "code", kind: ctype, source: src_text })
+        ci += 1
     let project = resolve_dirname(project_config_absolutize_path(path))
-    (Document { kind: DocumentKind.Marked, path: path ++ "", project, embedded: false, cells }, "")
+    (Document { kind: DocumentKind.Jupyter, path: path ++ "", project, embedded: false, raw_text, cells }, "")
+
+fn session_document_json_lines(text: &str) -> str:
+    var sb = StringBuilder.new()
+    sb.push_str("[")
+    var start: isize = 0
+    var first = true
+    var i: isize = 0
+    while i < text.len():
+        if text.byte_at(i) == 10:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str(json_quote(text.slice(start, i + 1)))
+            start = i + 1
+        i += 1
+    if start < text.len():
+        if not first: sb.push_str(",")
+        sb.push_str(json_quote(text.slice(start, text.len())))
+    sb.push_str("]")
+    sb.to_str()
+
+fn session_document_ipynb_outputs(item: &DocumentCellResult) -> str:
+    var sb = StringBuilder.new()
+    sb.push_str("[")
+    var first = true
+    if item.command:
+        if item.ok and item.said.len() > 0:
+            let text = if item.said.ends_with("\n"): item.said ++ "" else: item.said ++ "\n"
+            sb.push_str("{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":" ++ session_document_json_lines(text) ++ "}")
+            first = false
+        else if not item.ok and item.refused.len() > 0:
+            let msg = json_quote(item.refused)
+            sb.push_str("{\"output_type\":\"error\",\"ename\":\"CompileError\",\"evalue\":" ++ msg ++ ",\"traceback\":[" ++ msg ++ "]}")
+            first = false
+        sb.push_str("]")
+        return sb.to_str()
+    let res = &item.result
+    var out: isize = 0
+    var err: isize = 0
+    for disp in &res.presentation.displays:
+        if out < disp.stdout_bytes:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str("{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":" ++ session_document_json_lines(res.output.slice(out, disp.stdout_bytes)) ++ "}")
+        if err < disp.stderr_bytes:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str("{\"output_type\":\"stream\",\"name\":\"stderr\",\"text\":" ++ session_document_json_lines(res.stderr_output.slice(err, disp.stderr_bytes)) ++ "}")
+        out = disp.stdout_bytes
+        err = disp.stderr_bytes
+        if not disp.stream_only and disp.data.len() > 0:
+            if not first: sb.push_str(",")
+            first = false
+            sb.push_str("{\"output_type\":\"display_data\",\"data\":" ++ disp.data ++ ",\"metadata\":{}}")
+    if out < res.output.len():
+        if not first: sb.push_str(",")
+        first = false
+        sb.push_str("{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":" ++ session_document_json_lines(res.output.slice(out, res.output.len())) ++ "}")
+    if err < res.stderr_output.len():
+        if not first: sb.push_str(",")
+        first = false
+        sb.push_str("{\"output_type\":\"stream\",\"name\":\"stderr\",\"text\":" ++ session_document_json_lines(res.stderr_output.slice(err, res.stderr_output.len())) ++ "}")
+    if res.ok and res.exec_result.len() > 0 and res.presentation.kind > 0:
+        if not first: sb.push_str(",")
+        first = false
+        let data_json = if res.presentation.kind == 2: res.exec_result ++ "" else: "{\"text/plain\":" ++ json_quote(res.exec_result) ++ "}"
+        let ec = if res.exec_count > 0: f"{res.exec_count}" else: "null"
+        sb.push_str("{\"output_type\":\"execute_result\",\"execution_count\":" ++ ec ++ ",\"data\":" ++ data_json ++ ",\"metadata\":{}}")
+    if not res.ok:
+        if not first: sb.push_str(",")
+        first = false
+        let ename = if res.error_kind.len() > 0: res.error_kind ++ "" else: "CompileError"
+        let evalue = json_quote(res.error_message)
+        sb.push_str("{\"output_type\":\"error\",\"ename\":" ++ json_quote(ename) ++ ",\"evalue\":" ++ evalue ++ ",\"traceback\":[" ++ evalue ++ "]}")
+    sb.push_str("]")
+    sb.to_str()
+
+fn session_document_write_ipynb(document: &Document, results: &List[DocumentCellResult], dest: &str) -> str:
+    let jdoc = match JsonDocument.parse(document.raw_text ++ ""):
+        Ok(d) => d
+        Err(_) => return "cannot re-parse source notebook JSON for writing: " ++ document.path
+    let root = jdoc.root()
+    let top_keys = match root.keys():
+        Ok(ks) => ks
+        Err(_) => return "notebook root is not a JSON object"
+    var sb = StringBuilder.new()
+    sb.push_str("{\n")
+    var first_top = true
+    for key in &top_keys:
+        if not first_top: sb.push_str(",\n")
+        first_top = false
+        if key != "cells":
+            let v = root.field(key).unwrap()
+            sb.push_str(" " ++ json_quote(key) ++ ": " ++ v.compact())
+            continue
+        let cells_v = root.field("cells").unwrap()
+        let count = cells_v.len().unwrap()
+        sb.push_str(" \"cells\": [\n")
+        var ci: isize = 0
+        while ci < count:
+            if ci > 0: sb.push_str(",\n")
+            let cv = cells_v.at(ci).unwrap()
+            var matched: isize = -1
+            for (ri, r) in results.enumerate():
+                if r.position == ci:
+                    matched = ri
+                    break
+            if matched < 0:
+                sb.push_str("  " ++ cv.compact())
+                ci += 1
+                continue
+            let item = &results[matched]
+            let ec_str = if item.command or item.result.exec_count <= 0: "null" else: f"{item.result.exec_count}"
+            let outs_str = session_document_ipynb_outputs(item)
+            let ckeys = cv.keys().unwrap()
+            sb.push_str("  {")
+            var first_ck = true
+            var wrote_ec = false
+            var wrote_out = false
+            for ck in &ckeys:
+                if not first_ck: sb.push_str(", ")
+                first_ck = false
+                if ck == "execution_count":
+                    sb.push_str("\"execution_count\": " ++ ec_str)
+                    wrote_ec = true
+                else if ck == "outputs":
+                    sb.push_str("\"outputs\": " ++ outs_str)
+                    wrote_out = true
+                else:
+                    sb.push_str(json_quote(ck) ++ ": " ++ cv.field(ck).unwrap().compact())
+            if not wrote_ec:
+                if not first_ck: sb.push_str(", ")
+                first_ck = false
+                sb.push_str("\"execution_count\": " ++ ec_str)
+            if not wrote_out:
+                if not first_ck: sb.push_str(", ")
+                sb.push_str("\"outputs\": " ++ outs_str)
+            sb.push_str("}")
+            ci += 1
+        sb.push_str("\n ]")
+    sb.push_str("\n}\n")
+    if not session_atomic_write_text(dest, sb.to_str()):
+        return "cannot write executed notebook: " ++ dest
+    ""
+
+fn session_document_open(path: &str) -> (Document, str):
+    let unopened = Document { kind: DocumentKind.Marked, path: path ++ "", project: "", embedded: false, raw_text: "", cells: [] }
+    if runtime_file_exists(path) == 0: return (unopened, "notebook file not found: " ++ path)
+    if path.ends_with(".ipynb"): return session_document_open_ipynb(path)
+    if not path.ends_with(".with"): return (unopened, "unsupported notebook format (expected .with or .ipynb): " ++ path)
+    let raw_text = runtime_read_file(path)
+    let cells = session_document_marked_cells(raw_text)
+    let project = resolve_dirname(project_config_absolutize_path(path))
+    (Document { kind: DocumentKind.Marked, path: path ++ "", project, embedded: false, raw_text, cells }, "")
 
 fn session_document_begin(document: &Document, exe: &str, opt_level: i32 = 1) -> (DocumentRun, str):
     let (engine, issue) = session_engine_create(exe, document.project, opt_level, document.embedded)
@@ -187,7 +422,7 @@ impl DocumentRun:
 fn session_document_write_results(document: &Document, results: &List[DocumentCellResult], clean_run: bool, dest: &str) -> str:
     match document.kind:
         DocumentKind.Marked => ""
-        DocumentKind.Jupyter => "writing .ipynb results is not yet implemented"
+        DocumentKind.Jupyter => session_document_write_ipynb(document, results, dest)
         DocumentKind.Archive => "writing .wnb results is not yet implemented"
 
 fn session_document_run(document: &Document, exe: &str, stop_on_error: bool = true, write_back: bool = false, out_path: &str = "") -> DocumentRunResult:
