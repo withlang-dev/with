@@ -7999,10 +7999,11 @@ impl CCodegen:
             return collect_struct_types_from_tid(acc, sema.get_generic_inst_arg(resolved as i32, 0))
         if tk == TypeKind.TY_STRUCT or type_is_payload_enum(resolved as i32):
             let cname = struct_c_name(resolved as i32)
-            if not acc.seen_names.contains(resolved as i32) and not acc.seen_c_names.contains(cname):
-                acc.seen_names.insert(resolved as i32, 1)
-                acc.seen_c_names.insert(cname, 1)
-                acc.out.push(resolved as i32)
+            if acc.seen_names.contains(resolved as i32) or acc.seen_c_names.contains(cname):
+                return acc
+            acc.seen_names.insert(resolved as i32, 1)
+            acc.seen_c_names.insert(cname, 1)
+            acc.out.push(resolved as i32)
             if type_is_payload_enum(resolved as i32):
                 var payload_acc = acc
                 let variant_count = sema.type_reflection_variant_count(resolved as i32)

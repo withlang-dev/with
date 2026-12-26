@@ -1,0 +1,18 @@
+//! expect-stdout: 3
+
+enum Tree { Leaf(i32) | Node(List[Tree]) }
+
+fn count(t: &Tree) -> i32:
+    match t:
+        .Leaf(_) => 1
+        .Node(kids) =>
+            var n = 0
+            for k in kids: n += count(k)
+            n
+
+fn main:
+    var kids: List[Tree] = []
+    kids.push(.Leaf(1))
+    kids.push(.Leaf(2))
+    kids.push(.Leaf(3))
+    print(count(&Tree.Node(kids)))
