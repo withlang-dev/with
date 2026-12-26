@@ -10611,17 +10611,7 @@ impl Sema:
 
     mut fn session_where_accepts(template: i32) -> bool:
         let where_at = ast.find_where_meta(template as NodeId)
-        if where_at < 0: return true
-        var at = ast.state.where_meta[where_at + 1]
-        for _ in 0..ast.state.where_meta[where_at + 2]:
-            let named = ast.get_extra(at)
-            let bounds = ast.get_extra(at + 1)
-            let concrete = if named > 0: lookup_generic_subst(named) else: 0
-            for bound in 0..bounds:
-                let wanted = ast.get_extra(at + 2 + bound)
-                if concrete != 0 and pool_resolve(wanted) != "type" and not type_implements_trait(concrete, wanted): return false
-            at += 2 + bounds
-        true
+        where_at < 0 or check_generic_trait_bounds_silent(ast.state.where_meta[where_at + 1], ast.state.where_meta[where_at + 2])
 
     mut fn session_follow_instance(template: i32, instance_of: i32):
         let earlier = concrete_specialization_by_sym.get(instance_of) ?? -1
