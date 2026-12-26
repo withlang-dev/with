@@ -657,6 +657,7 @@ fn session_line_column(source: &str, offset: i32) -> (i32, i32):
     (line, column)
 
 fn session_column_in_scalars(source: &str, line: i32, byte_column: i32) -> i32:
+    if byte_column <= 0: return 0
     var at_line = 1
     var passed = 0
     var column = 1
@@ -756,17 +757,18 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         for label in &ran.diagnostics[0].labels:
             let from = session.submission_of(label.span.file as i32)
             let elsewhere = if from == sub_id: exec_cnt else: session_exec_count_of(eng, from)
-            if elsewhere <= 0: continue
+            if from == 0: continue
+            let named = if elsewhere > 0: f"cell [{elsewhere}]" else: "a cell run silently"
             var written = source ++ ""
             for entry in &eng.submissions:
                 if entry.submission_id == from: written = entry.source ++ ""
-            let marked = label.span.end > label.span.start
+            let marked = label.span.end > label.span.start or label.span.start > 0
             let at = if marked: session_line_column(written, label.span.start).0 else: 0
             if from != sub_id and related_submission == 0:
                 related_submission = from
                 related_line = at
             let line = if marked: f", line {at}" else: ""
-            notes ++= f"\n  cell [{elsewhere}]{line}: " ++ label.message
+            notes ++= f"\n  {named}{line}: " ++ label.message
         for note in &ran.diagnostics[0].notes: notes ++= "\n  note: " ++ note
         for help in &ran.diagnostics[0].helps: notes ++= "\n  help: " ++ help
     let stale = []

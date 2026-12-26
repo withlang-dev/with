@@ -8088,7 +8088,7 @@ impl Sema:
                 let site = if move_site_node > 0: move_site_node else: current_fn_decl_node
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
-            if state == VarState.MOVED and session_frame_node > 0 and move_site_node > 0 and session_is_live(sym): session_move_sites.insert(sym, move_site_node)
+            if state == VarState.MOVED and session_frame_node > 0 and move_site_node > 0 and (session_is_live(sym) or ast.script_binding_node(sym) >= session_frame_node): session_move_sites.insert(sym, move_site_node)
             if state == VarState.MOVED:
                 if record_local_uses and move_site_node > 0:
                     let site = move_site_node as NodeId
