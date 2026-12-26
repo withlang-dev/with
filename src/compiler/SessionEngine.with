@@ -803,6 +803,10 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
                 within = f" in {known.source_name} (cell [{known.source_count}], line {fault_line})"
                 diagnostic.related_submission = known.submission_id
                 diagnostic.related_line = fault_line
+        if within.len() == 0 and fault_submission > 0 and fault_submission != sub_id and fault_line > 0:
+            within = f" in cell [{fault_cell}], line {fault_line}"
+            diagnostic.related_submission = fault_submission
+            diagnostic.related_line = fault_line
         if within.len() == 0 and fault_submission == sub_id and fault_line > 0:
             diagnostic.line = fault_line
             diagnostic.column = session_column_in_scalars(source, fault_line, fault_column)

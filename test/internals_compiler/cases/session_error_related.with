@@ -56,3 +56,18 @@ pub fn run_session_error_related_pattern():
 pub fn run_session_error_related_shared_count():
     comptime_workspace_native_register()
     shared_count(env("WITH_TEST_COMPILER"))
+
+fn superseded_helper(exe: &str):
+    var (eng, issue) = session_engine_create(exe, "", 1)
+    assert(issue.len() == 0, issue)
+    let first = accepted(eng, "fn helper(n: i64) -> i64:\n    if n > 0: panic(\"old helper stopped\")\n    n\nhelper(0)")
+    accepted(eng, "fn caller() -> i64: helper(5)\n1")
+    accepted(eng, "fn helper(n: i64, m: i64) -> i64: n + m\n2")
+    let stopped = ran(eng, "caller()")
+    assert(not stopped.ok and related(stopped) == f"RuntimePanic, related {first}:2", "a panic in a helper an earlier caller is pinned to: " ++ related(stopped) ++ " " ++ stopped.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print("a panic in a superseded helper named the cell and line it was written at")
+
+pub fn run_session_error_related_superseded():
+    comptime_workspace_native_register()
+    superseded_helper(env("WITH_TEST_COMPILER"))
