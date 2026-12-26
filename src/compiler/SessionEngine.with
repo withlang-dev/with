@@ -181,6 +181,7 @@ type SessionTypeDecl {
 }
 
 type SessionSubmission {
+    counted: bool,
     submission_id: i64,
     exec_count: i64,
     source: str,
@@ -555,7 +556,7 @@ fn sess_reject_change(mut eng: SessionEngine, sub: i64, source: &str, kind: &str
     let count = eng.execution_count
     let diagnostic = sess_diagnostic("admission")
     session_note_submission(eng, SessionSubmission {
-        submission_id: sub, exec_count: count, source: source ++ "", published_revision: eng.revision,
+        counted: true, submission_id: sub, exec_count: count, source: source ++ "", published_revision: eng.revision,
         ok: false, error_kind: kind.to_owned(), error_message: msg ++ "", unit_id: 0, stale_callers: [],
     })
     let res = SessionSubmitResult {
@@ -622,7 +623,7 @@ fn session_submit_cell(mut eng: SessionEngine, source: &str, store_history: bool
         let gr = session_engine_exec_percent_get(eng, arg)
         let ek = if gr.0: SESS_ERR_NONE else: SESS_ERR_COMPILE
         session_note_submission(eng, SessionSubmission {
-            submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
+            counted: true, submission_id: sub_id, exec_count: exec_cnt, source: with_str_clone_ref(source),
             published_revision: eng.revision, ok: gr.0, error_kind: with_str_clone_ref(ek),
             error_message: if gr.0: "" else: with_str_clone_ref(gr.1), unit_id: 0, stale_callers: [],
         })
@@ -668,6 +669,11 @@ fn session_exec_count_of(eng: &SessionEngine, submission: i64) -> i64:
     for entry in &eng.submissions:
         if entry.submission_id == submission: return entry.exec_count
     0
+
+fn session_cell_name(eng: &SessionEngine, submission: i64) -> str:
+    for entry in &eng.submissions:
+        if entry.submission_id == submission: return if entry.counted: f"cell [{entry.exec_count}]" else: f"cell [{entry.exec_count}] (silent, submission {submission})"
+    "cell [0]"
 
 fn session_counted_submission(eng: &SessionEngine, count: i64) -> i64:
     for entry in &eng.submissions:
@@ -767,7 +773,9 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         for help in &ran.diagnostics[0].helps: notes ++= "\n  help: " ++ help
     let stale = []
     for (caller, callee, file) in &session.pinned:
-        stale.push(f"{caller} (cell [{session_exec_count_of(eng, session.submission_of(file))}]) still calls the earlier {callee}")
+        let written_in = session.submission_of(file)
+        let cell_name = if written_in == sub_id: session.compiler.label ++ "" else: session_cell_name(eng, written_in)
+        stale.push(f"{caller} ({cell_name}) still calls the earlier {callee}")
     eng.orc = session.code.jit()
     eng.orc.attempt.compile_ns = session.checked_ns
     eng.orc.attempt.materialize_ns = session.loaded_ns
@@ -800,11 +808,11 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
         var within = ""
         for known in &eng.functions:
             if fault_submission > 0 and known.submission_id == fault_submission and known.decl_line <= fault_line and fault_line < known.decl_line + known.raw_text.split("\n").len32():
-                within = f" in {known.source_name} (cell [{known.source_count}], line {fault_line})"
+                within = f" in {known.source_name} ({session_cell_name(eng, known.submission_id)}, line {fault_line})"
                 diagnostic.related_submission = known.submission_id
                 diagnostic.related_line = fault_line
         if within.len() == 0 and fault_submission > 0 and fault_submission != sub_id and fault_line > 0:
-            within = f" in cell [{fault_cell}], line {fault_line}"
+            within = f" in {session_cell_name(eng, fault_submission)}, line {fault_line}"
             diagnostic.related_submission = fault_submission
             diagnostic.related_line = fault_line
         if within.len() == 0 and fault_submission == sub_id and fault_line > 0:
@@ -830,7 +838,7 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
     let recorded = []
     for caller in &stale: recorded.push(caller ++ "")
     session_note_submission(eng, SessionSubmission {
-        submission_id: sub_id, exec_count: exec_cnt, source: source ++ "", published_revision: eng.revision,
+        counted, submission_id: sub_id, exec_count: exec_cnt, source: source ++ "", published_revision: eng.revision,
         ok: ran.ok, error_kind: kind ++ "", error_message: message ++ "", unit_id: 0, stale_callers: recorded,
     })
     let displayed = ran.shown.value ++ ""

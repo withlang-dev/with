@@ -42,6 +42,12 @@ fn shared_count(exe: &str):
     assert(not in_counted.ok and related(in_counted) == f"RuntimePanic, related {counted}:2", "a panic in a helper of the counted cell: " ++ related(in_counted) ++ " " ++ in_counted.error_message)
     let in_silent = ran(eng, "other(500)")
     assert(not in_silent.ok and related(in_silent) == f"RuntimePanic, related {silent}:2", "a panic in a helper of the silent cell that shares its count: " ++ related(in_silent) ++ " " ++ in_silent.error_message)
+    assert(in_silent.error_message.contains(f"(silent, submission {silent})"), "the message names the silent cell by its own label: " ++ in_silent.error_message)
+    let superseded = accepted(eng, "fn quiet(n: i64) -> i64:\n    if n > 100: panic(\"quiet stopped\")\n    n\nfn calls_quiet() -> i64: quiet(500)", false)
+    let replaced = ran(eng, "fn quiet(n: i64, m: i64) -> i64: n + m")
+    assert(replaced.ok and replaced.stale_callers.len() == 1 and replaced.stale_callers[0].contains(f"(silent, submission {superseded})"), "a pinned caller written in a silent cell is named by that cell: " ++ (if replaced.stale_callers.len() > 0: replaced.stale_callers[0] ++ "" else: replaced.error_message ++ ""))
+    let old_helper = ran(eng, "calls_quiet()")
+    assert(not old_helper.ok and old_helper.error_message.contains(f"(silent, submission {superseded})"), "a panic in a superseded helper of a silent cell names that cell: " ++ old_helper.error_message)
     assert(session_engine_dispose(eng).len() == 0)
     print("a panic in a helper named the helper's own cell when a silent cell shares its count")
 
