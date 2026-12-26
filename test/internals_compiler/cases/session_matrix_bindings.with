@@ -52,15 +52,36 @@ fn observed(mut session: Session, text: &str) -> str:
     let ran = session.submit(text)
     if ran.ok: ran.shown.value ++ "" else: "refused"
 
-pub fn run_session_matrix_bindings():
-    let dir = runtime_temp_dir() ++ f"/with-session-matrix-bindings-{runtime_getpid()}"
-    assert(runtime_mkdir_p(dir) == 0)
-    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
-    assert(problem.len() == 0, problem)
+fn binding_scenario(mut session: Session, scenarios: i32, guarded: bool, starts_mutable: bool, action: &str, ending: &str) -> str:
     let prepared = session.submit("type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\nfn boom(): panic(\"matrix\")\nfn yes() -> bool: true\n")
     assert(prepared.ok, prepared.message)
+    let name = f"m{scenarios}"
+    let held = if guarded: Held.Guarded else: Held.Number
+    let before = Expected { held, value: "1", mutable: starts_mutable, live: true }
+    let declared = session.submit(f"{if starts_mutable: "var" else: "let"} {name} = {literal(held, "1")}\n")
+    assert(declared.ok, declared.message)
+    session.submit(cell_text(ending, action_text(action, name, guarded)))
+    let ran = ending == "runs" or ending == "panics after" or ending == "panics on its line"
+    let wanted = if ran: after_action(before, action) else: before
+    let label = f"{if starts_mutable: "var" else: "let"} {if guarded: "guard" else: "number"}, {action}, cell {ending}"
+    let direct = observed(session, reading(wanted.held, name) ++ "\n")
+    let wanted_read = if wanted.live: wanted.value ++ "" else: "refused"
+    if direct != wanted_read: return f"WRONG {label}: read {direct}, wanted {wanted_read}"
+    if not wanted.live: return ""
+    let through = observed(session, f"fn r{scenarios}() -> {result_type(wanted.held)}: {reading(wanted.held, name)}\nr{scenarios}()\n")
+    if through != wanted_read: return f"WRONG {label}: a new function read {through}, wanted {wanted_read}"
+    let assigned = session.submit(f"{name} = {literal(wanted.held, if wanted.held == Held.Text: "more" else: "3")}\n")
+    if assigned.ok != wanted.mutable: return f"WRONG {label}: assignment {if assigned.ok: "accepted" else: "refused"}, wanted {if wanted.mutable: "accepted" else: "refused"}"
+    let last_read = observed(session, reading(wanted.held, name) ++ "\n")
+    let wanted_finally = if not wanted.mutable: wanted.value ++ "" else if wanted.held == Held.Text: "more" else: "3"
+    if last_read != wanted_finally: return f"WRONG {label}: after the assignment read {last_read}, wanted {wanted_finally}"
+    ""
+
+pub fn run_session_matrix_bindings():
+    let dir = runtime_temp_dir() ++ f"/with-session-matrix-bindings-{runtime_getpid()}"
     var scenarios = 0
     var wrong = 0
+    var unclosed = 0
     for guarded in [false, true]:
         for starts_mutable in [false, true]:
             let actions = ["var again", "let again", "new type"]
@@ -69,38 +90,14 @@ pub fn run_session_matrix_bindings():
             for action in &actions:
                 for ending in ["runs", "panics first", "panics after", "returns first", "panics on its line"]:
                     scenarios += 1
-                    let name = f"m{scenarios}"
-                    let held = if guarded: Held.Guarded else: Held.Number
-                    let before = Expected { held, value: "1", mutable: starts_mutable, live: true }
-                    let declared = session.submit(f"{if starts_mutable: "var" else: "let"} {name} = {literal(held, "1")}\n")
-                    assert(declared.ok, declared.message)
-                    session.submit(cell_text(ending, action_text(action, name, guarded)))
-                    let ran = ending == "runs" or ending == "panics after" or ending == "panics on its line"
-                    let wanted = if ran: after_action(before, action) else: before
-                    let label = f"{if starts_mutable: "var" else: "let"} {if guarded: "guard" else: "number"}, {action}, cell {ending}"
-                    let direct = observed(session, reading(wanted.held, name) ++ "\n")
-                    let wanted_read = if wanted.live: wanted.value ++ "" else: "refused"
-                    if direct != wanted_read:
+                    let own = dir ++ f"/{scenarios}"
+                    assert(runtime_mkdir_p(own) == 0)
+                    var (session, problem) = session_open(own ++ "/notebook.with", own, 1)
+                    assert(problem.len() == 0, problem)
+                    let verdict = binding_scenario(session, scenarios, guarded, starts_mutable, action, ending)
+                    if verdict.len() > 0:
                         wrong += 1
-                        print(f"WRONG {label}: read {direct}, wanted {wanted_read}")
-                        continue
-                    if not wanted.live: continue
-                    let through = observed(session, f"fn r{scenarios}() -> {result_type(wanted.held)}: {reading(wanted.held, name)}\nr{scenarios}()\n")
-                    if through != wanted_read:
-                        wrong += 1
-                        print(f"WRONG {label}: a new function read {through}, wanted {wanted_read}")
-                        continue
-                    let assigned = session.submit(f"{name} = {literal(wanted.held, if wanted.held == Held.Text: "more" else: "3")}\n")
-                    if assigned.ok != wanted.mutable:
-                        wrong += 1
-                        print(f"WRONG {label}: assignment {if assigned.ok: "accepted" else: "refused"}, wanted {if wanted.mutable: "accepted" else: "refused"}")
-                        continue
-                    let last_read = observed(session, reading(wanted.held, name) ++ "\n")
-                    let wanted_finally = if not wanted.mutable: wanted.value ++ "" else if wanted.held == Held.Text: "more" else: "3"
-                    if last_read != wanted_finally:
-                        wrong += 1
-                        print(f"WRONG {label}: after the assignment read {last_read}, wanted {wanted_finally}")
-    print(f"binding matrix: {scenarios} scenarios, {wrong} wrong")
-    let closed = session.close()
-    print(f"the session closed: {closed.ok}")
+                        print(verdict)
+                    if not session.close().ok: unclosed += 1
+    print(f"binding matrix: {scenarios} scenarios, each in a session of its own, {wrong} wrong, {unclosed} sessions did not close")
     assert(runtime_remove_tree(dir) == 0)

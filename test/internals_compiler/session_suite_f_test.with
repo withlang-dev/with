@@ -1,8 +1,6 @@
-//! expect-stdout: binding matrix: 80 scenarios, 0 wrong
-//! expect-stdout: the session closed: true
+//! expect-stdout: binding matrix: 80 scenarios, each in a session of its own, 0 wrong, 0 sessions did not close
 //! expect-stdout: function matrix: 36 scenarios, each in a session of its own, 0 wrong, 0 sessions did not close
-//! expect-stdout: type matrix: 21 scenarios, 0 wrong
-//! expect-stdout: the session closed: true
+//! expect-stdout: type matrix: 21 scenarios, each in a session of its own, 0 wrong, 0 sessions did not close
 //! expect-stdout: a binding set before the panic is still readable: ok
 //! expect-stdout: a binding the panic skipped, declared after a functions-only cell: ok
 //! expect-stdout: closing A
