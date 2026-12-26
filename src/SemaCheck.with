@@ -27392,9 +27392,10 @@ impl Sema:
         (fields, "")
 
     mut fn session_shown(tid: i32, node: i32) -> SessionShown:
-        let id = resolve_alias(tid as TypeId) as i32
-        var plan = SessionShown { kind: SessionShow.Nothing, spelling: type_name(tid), fields: [], fields_only: false, refusal: "" }
-        if tid == 0 or plan.spelling == "Unit" or plan.spelling == "Never" or type_is_awaitable_task(tid): return plan
+        var id = resolve_alias(tid as TypeId) as i32
+        while id != 0 and get_type_kind(id as TypeId) == TypeKind.TY_REF: id = resolve_alias(get_type_d0(id as TypeId) as TypeId) as i32
+        var plan = SessionShown { kind: SessionShow.Nothing, spelling: type_name(id), fields: [], fields_only: false, refusal: "" }
+        if id == 0 or id == ty_void as i32 or id == ty_never as i32 or type_is_awaitable_task(tid): return plan
         let present = session_imports_notebook() and type_implements_trait(id, pool_lookup_symbol("Present"))
         let display = type_implements_trait(id, syms.display_trait)
         let debug = type_implements_trait(id, syms.debug_trait)

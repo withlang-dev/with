@@ -1,0 +1,59 @@
+use compiler.SessionEngine.*
+use compiler.JupyterSemantic.*
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn shows(mut eng: SessionEngine, named: &str, cell: &str, wanted: &str):
+    let result = ran(eng, cell)
+    assert(result.ok, f"{named}: {result.error_kind} {result.error_message}")
+    assert(result.exec_result == wanted, f"{named} showed [{result.exec_result}], not [{wanted}]")
+
+fn commanded(mut eng: SessionEngine, text: &str) -> (bool, str, str, str):
+    let cmd = jupyter_parse_command(text)
+    var site = sess_diagnostic("session", 1, 1)
+    jupyter_interactive_command(eng, cmd, text, site)
+
+fn display_error(mut eng: SessionEngine, named: &str, cell: &str):
+    let result = ran(eng, cell)
+    assert(not result.ok and result.error_kind == "DisplayError", f"{named}: {result.error_kind} {result.error_message}")
+
+fn exercise(exe: &str, opt: i32):
+    var (eng, issue) = session_engine_create(exe, "", opt)
+    assert(issue.len() == 0, issue)
+    assert(ran(eng, "let owned = [1, 2, 3]\nfn eat(v: List[i64]): return\nlet kept = 5").ok)
+    assert(ran(eng, "let pad = 0\neat(move owned)").ok)
+    let (listed, who, _, _) = commanded(eng, "%who")
+    assert(listed and who.contains("owned: List[isize] [moved (submission #2, line 2)"), "%who said: " ++ who)
+    let (found, described, _) = jupyter_inspect(eng, "owned", 2, 0)
+    assert(found and described.contains("line 2"), "inspection said: " ++ described)
+    let wrong = jupyter_parse_command("%type [kept,\n  nowhere]")
+    var site = sess_diagnostic("session", 1, 1)
+    let (typed, _, kind, complaint) = jupyter_interactive_command(eng, wrong, "%type [kept,\n  nowhere]", site)
+    assert(not typed and kind == SESS_ERR_COMPILE and site.line == 2, f"%type said: {kind} {complaint} at line {site.line}, column {site.column}")
+    shows(eng, "a char", "'a'", "97")
+
+    shows(eng, "a record", "type Pair { a: i64, b: str }\nlet pair = Pair { a: 3, b: \"x\" }\npair", "Pair { a: 3, b: x }")
+    shows(eng, "a reference to a record", "&pair", "Pair { a: 3, b: x }")
+    assert(ran(eng, "let xs = [1, 2]").ok)
+    let bare = ran(eng, "xs")
+    let through = ran(eng, "&xs")
+    assert(not bare.ok and not through.ok and through.error_message.contains("cannot implicitly present List[isize]"), "a reference to a list: " ++ through.error_message)
+    shows(eng, "a reference to a number", "let n = 41\n&n", "41")
+    shows(eng, "a function returning an alias of Unit", "type Nothing = Unit\nfn quiet() -> Nothing: return\nquiet()", "")
+
+    display_error(eng, "a table with fewer rows than it says", "use std.notebook\nuse std.json\nlet preview = notebook.present_table_preview([\"a\"], [], 5)")
+    display_error(eng, "a JSON value that is not finite", "notebook.display(Json.Float(f64.inf))")
+    display_error(eng, "a bundle holding a value that is not finite", "var bundle = notebook.mime_text(\"x\")\nbundle.insert(\"application/json\", Json.Float(f64.inf))\nlet text = notebook.mime_bundle_to_json(bundle)")
+    let after = ran(eng, "40 + 2")
+    assert(after.ok and after.exec_result.contains("42"), "a cell after three display failures: " ++ after.error_message)
+    assert(session_engine_dispose(eng).len() == 0)
+    print(f"-O{opt} queries named the line of a move, a reference was presented as its value, and display failures were DisplayError")
+
+pub fn run_session_queries_and_display():
+    comptime_workspace_native_register()
+    for opt in [1, 2]: exercise(env("WITH_TEST_COMPILER"), opt)

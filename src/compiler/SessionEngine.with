@@ -523,8 +523,8 @@ fn session_engine_reset(mut eng: SessionEngine) -> (SessionEngine, str):
     eng.state = SESSION_STATE_READY
     (eng, "")
 
-fn session_engine_type_of(eng: &SessionEngine, expression: &str) -> (bool, str, str):
-    if session_out(eng.session_slot): return (false, "", "the session is running a cell")
+fn session_engine_type_of(eng: &SessionEngine, expression: &str) -> (bool, str, str, isize):
+    if session_out(eng.session_slot): return (false, "", "the session is running a cell", -1)
     var session = g_session_states[eng.session_slot].take()
     let answer = session.type_of(expression)
     g_session_states[eng.session_slot].put(session)
@@ -698,7 +698,7 @@ fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
             eng.slots.push(SessionSlot {
                 storage: [], preview, name: entry.name ++ "", generation: entry.generation, type_str: entry.spelling ++ "",
                 is_mut: entry.mutable, state,
-                origin_submission_id: submission, origin_exec_count: if submission == running: count else: session_exec_count_of(eng, submission), origin_line: entry.line, moved_submission_id: if entry.moved_file != 0: session.submission_of(entry.moved_file) else: 0, moved_line: 0,
+                origin_submission_id: submission, origin_exec_count: if submission == running: count else: session_exec_count_of(eng, submission), origin_line: entry.line, moved_submission_id: if entry.moved_file != 0: session.submission_of(entry.moved_file) else: 0, moved_line: entry.moved_line,
                 storage_addr, byte_size, active: true,
             })
         else if entry.kind == "fn":
@@ -801,8 +801,8 @@ fn session_submit_on_compiler(mut eng: SessionEngine, source: &str, sub_id: i64,
             diagnostic.column = session_column_in_scalars(source, fault_line, fault_column)
         if diagnostic.line > 0: location ++= f", line {diagnostic.line}, column {diagnostic.column}"
         location ++= within
-        kind = if ran.shown.issue.len() > 0: "DisplayError" else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
-        message = if kind == "DisplayError": f"cell [{exec_cnt}]: " ++ ran.shown.issue else if kind == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue() else if kind == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint" else if eng.exec_ctx.last_msg.len() > 0: location ++ ": " ++ eng.exec_ctx.last_msg else: location ++ ": runtime panic unwound cleanly; session ready"
+        kind = if ran.shown.issue.len() > 0 or eng.exec_ctx.last_msg.starts_with("DisplayError: "): "DisplayError" else if g_session_denied != 0: SESS_ERR_RESOURCE_LIMIT else if eng.exec_ctx.failure_kind == SESSION_FAIL_INTERRUPT: SESS_ERR_INTERRUPTED else: SESS_ERR_PANIC
+        message = if ran.shown.issue.len() > 0: f"cell [{exec_cnt}]: " ++ ran.shown.issue else if kind == SESS_ERR_RESOURCE_LIMIT: f"cell [{exec_cnt}]: " ++ session_meter_issue() else if kind == SESS_ERR_INTERRUPTED: f"cell [{exec_cnt}]: interrupted via cooperative checkpoint" else if eng.exec_ctx.last_msg.len() > 0: location ++ ": " ++ eng.exec_ctx.last_msg else: location ++ ": runtime panic unwound cleanly; session ready"
     else if ran.ok and ran.shown.issue.len() > 0:
         ran.ok = false
         kind = "DisplayError"

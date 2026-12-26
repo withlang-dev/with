@@ -604,7 +604,12 @@ fn jupyter_type_of_expr(eng: &SessionEngine, expr: &str) -> (bool, str, str):
 fn jup_type_query(eng: &SessionEngine, expr: &str, mut diagnostic: SessionDiagnostic) -> (bool, str, str):
     let (syntax, t) = jup_source_syntax(expr, true)
     if syntax != "complete": return (false, "", "expected one expression")
-    session_engine_type_of(eng, t)
+    let (typed, spelling, complaint, at) = session_engine_type_of(eng, t)
+    if at >= 0:
+        let (line_at, column_at) = session_line_column(t, at as i32)
+        diagnostic.line = line_at
+        diagnostic.column = column_at
+    (typed, spelling, complaint)
 
 fn jup_map_site(mut site: SessionDiagnostic, message: &str, before: &str, synthetic: i32 = 0) -> str:
     if site.line <= 0: return message ++ ""

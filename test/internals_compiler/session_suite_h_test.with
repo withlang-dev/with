@@ -8,9 +8,12 @@
 //! expect-stdout: -O2 a cell saw its own project's package and no other
 //! expect-stdout: -O1 an error named the line and column of its cause, its phase, and the cell and line it relates to
 //! expect-stdout: -O2 an error named the line and column of its cause, its phase, and the cell and line it relates to
+//! expect-stdout: -O1 queries named the line of a move, a reference was presented as its value, and display failures were DisplayError
+//! expect-stdout: -O2 queries named the line of a move, a reference was presented as its value, and display failures were DisplayError
 
 use cases.session_error_positions.run_session_error_positions
 use cases.session_package_visibility.run_session_package_visibility
+use cases.session_queries_and_display.run_session_queries_and_display
 use cases.session_redefined_kinds.run_session_redefined_kinds
 use cases.session_top_level_patterns.run_session_top_level_patterns
 use cases.session_transforms_in_cells.run_session_transforms_in_cells
@@ -21,3 +24,4 @@ fn main:
     run_session_redefined_kinds()
     run_session_package_visibility()
     run_session_error_positions()
+    run_session_queries_and_display()
