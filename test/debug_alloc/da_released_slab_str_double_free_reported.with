@@ -5,14 +5,20 @@
 extern fn with_alloc(size: i64) -> *mut u8
 extern fn with_free(ptr: *mut c_void)
 extern fn with_str_free(s: *mut u8)
+extern fn rt_unmap_returns_pages() -> bool
+extern fn rt_address_is_mapped(addr: i64) -> bool
 
 fn main:
     var blocks = List.with_capacity(36000)
     unsafe:
         for _ in 0..36000: blocks.push(with_alloc(64) as i64)
     let middle = blocks[18000]
+    if rt_unmap_returns_pages():
+        assert(rt_address_is_mapped(middle - 16), "slab header must be mapped while allocated")
     unsafe:
         for block in &blocks: with_free(block as *mut c_void)
+        if rt_unmap_returns_pages():
+            assert(not rt_address_is_mapped(middle - 16), "slab must be unmapped so str free takes DBG_RELEASED")
         var dangling = ""
         *(&raw mut dangling as *mut i64) = middle
         *((&raw mut dangling as i64 + 8) as *mut i64) = 3
