@@ -1,0 +1,68 @@
+//! expect-stdout: ok
+
+// #4043 (K2): a build lock whose owner file is missing, blank, corrupt, names
+// a dead process, or names a reused PID (different process start time) is
+// reclaimed rather than held forever; a genuinely live owner still refuses a
+// second concurrent build.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn run_noop(compiler: &str, work: &str, tag: &str) -> (i32, str, str):
+    let out_p = work ++ "/" ++ tag ++ ".out"
+    let err_p = work ++ "/" ++ tag ++ ".err"
+    let r = run_to_files_in(work, &[compiler, "build", ":noop"], out_p, err_p)
+    (r.code, read_file(out_p) ?? "", read_file(err_p) ?? "")
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-4043-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    assert(write_file(base ++ "/build.with", "use std.build\npub fn build(ctx: BuildCtx) -> Build:\n    ctx.new_build().add_target(target_new(.Group, \"noop\", \"\")).default(\"noop\")\n").is_ok())
+
+    let prev_locked = env("WITH_REPO_LOCKED")
+    let prev_out = env("WITH_OUT_DIR")
+    set_env("WITH_REPO_LOCKED", "")
+    set_env("WITH_OUT_DIR", base ++ "/out")
+
+    let lock_dir = base ++ "/out/tmp/repo-serial.lock"
+    let owner = lock_dir ++ "/owner"
+
+    assert(mkdir_p(lock_dir).is_ok())
+    assert(write_file(owner, "                     ").is_ok())
+    let (rc1, _, err1) = run_noop(compiler, base, "blank")
+    assert(rc1 == 0, f"blank owner lock was not reclaimed (rc={rc1}): {err1}")
+    assert(not file_exists(lock_dir), "lock dir left behind after blank reclaim")
+
+    assert(mkdir_p(lock_dir).is_ok())
+    let (rc2, _, err2) = run_noop(compiler, base, "missing_owner")
+    assert(rc2 == 0, f"missing owner lock was not reclaimed (rc={rc2}): {err2}")
+
+    assert(mkdir_p(lock_dir).is_ok())
+    assert(write_file(owner, "corrupt-no-pid").is_ok())
+    let (rc3, _, err3) = run_noop(compiler, base, "corrupt")
+    assert(rc3 == 0, f"corrupt owner lock was not reclaimed (rc={rc3}): {err3}")
+
+    assert(mkdir_p(lock_dir).is_ok())
+    assert(write_file(owner, f"target=old pid={pid()} start=1").is_ok())
+    let (rc4, _, err4) = run_noop(compiler, base, "reused_pid")
+    assert(rc4 == 0, f"reused PID lock was not reclaimed (rc={rc4}): {err4}")
+
+    assert(mkdir_p(lock_dir).is_ok())
+    assert(write_file(owner, f"target=live pid={pid()}").is_ok())
+    let (rc5, _, err5) = run_noop(compiler, base, "live")
+    assert(rc5 != 0, "live owner lock should refuse concurrent build")
+    assert(err5.contains("another build is already running"), "expected live lock refusal, got: " ++ err5)
+
+    set_env("WITH_REPO_LOCKED", prev_locked)
+    set_env("WITH_OUT_DIR", prev_out)
+    let _done = remove_tree(base)
+    print("ok")

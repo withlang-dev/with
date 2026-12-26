@@ -3301,26 +3301,124 @@ fn repo_lock_path():
 fn repo_lock_owner_path():
     repo_lock_path() ++ "/owner"
 
+fn repo_lock_parse_field_i64(owner: &str, key: &str) -> i64:
+    var search_from: isize = 0
+    while search_from < owner.len():
+        let at = owner.find(key, search_from)
+        if at < 0: return -1
+        let boundary = at == 0 or owner[at - 1] == 32 or owner[at - 1] == 10 or owner[at - 1] == 9
+        if not boundary:
+            search_from = at + 1
+            continue
+        var pos = at + key.len()
+        let start = pos
+        while pos < owner.len():
+            let ch = owner[pos]
+            if ch < 48 or ch > 57: break
+            pos += 1
+        if pos == start: return -1
+        var val: i64 = 0
+        var i = start
+        while i < pos:
+            val = val * 10 + (owner[i] as i64 - 48)
+            i += 1
+        return val
+    -1
+
 fn repo_lock_parse_pid(owner: &str) -> i32:
-    var start = -1
-    for i in 0..(owner.len() - 4):
-        if owner.slice(i, (i + 4)) == "pid=":
-            start = (i + 4) as i32
-            break
-    if start < 0:
-        return -1
-    var end = start
-    while end < owner.len():
-        let ch = owner[end]
-        if ch < 48 or ch > 57:
-            break
-        end = end + 1
-    if end == start:
-        return -1
-    var pid: i32 = 0
-    for i in start..end:
-        pid = pid * 10 + (owner[i] as i32 - 48)
-    pid
+    let v = repo_lock_parse_field_i64(owner, "pid=")
+    if v <= 0 or v > 2147483647: -1 else: v as i32
+
+fn repo_lock_parse_start(owner: &str) -> i64:
+    repo_lock_parse_field_i64(owner, "start=")
+
+fn repo_lock_process_start(pid: i32) -> i64:
+    if pid <= 0: return 0
+    let os = with_sysinfo_os()
+    if os == "Linux":
+        let stat = with_fs_read_file(f"/proc/{pid}/stat")
+        if stat.len() == 0: return 0
+        var close_at: isize = stat.len() - 1
+        while close_at >= 0 and stat[close_at] != 41:
+            close_at -= 1
+        if close_at < 0 or close_at + 2 >= stat.len(): return 0
+        var pos = close_at + 2
+        var field = 0
+        while pos < stat.len() and field < 19:
+            while pos < stat.len() and stat[pos] != 32: pos += 1
+            while pos < stat.len() and stat[pos] == 32: pos += 1
+            field += 1
+        if field != 19 or pos >= stat.len(): return 0
+        var val: i64 = 0
+        var digits = 0
+        while pos < stat.len() and stat[pos] >= 48 and stat[pos] <= 57:
+            val = val * 10 + (stat[pos] as i64 - 48)
+            pos += 1
+            digits += 1
+        return if digits > 0: val else: 0
+    if os == "Macos":
+        if not wl_open_process_symbols(): return 0
+        let addr = wl_search_symbol("proc_pidinfo")
+        if addr == 0: return 0
+        unsafe:
+            let buf = with_alloc(136)
+            if buf == null: return 0
+            defer: with_free(buf)
+            let query: extern "C" fn(i32, i32, u64, *mut u8, i32) -> i32 = *(&addr as *const u64 as *const extern "C" fn(i32, i32, u64, *mut u8, i32) -> i32)
+            let rc = query(pid, 3, 0 as u64, buf, 136)
+            if rc < 136: return 0
+            let sec = *((buf as i64 + 120) as *const u64)
+            let usec = *((buf as i64 + 128) as *const u64)
+            return (sec * 1000000 + usec) as i64
+    if os == "Windows":
+        if not wl_open_process_symbols(): return 0
+        let open_addr = wl_search_symbol("OpenProcess")
+        let times_addr = wl_search_symbol("GetProcessTimes")
+        let close_addr = wl_search_symbol("CloseHandle")
+        if open_addr == 0 or times_addr == 0 or close_addr == 0: return 0
+        var creation: u64 = 0
+        var exit_t: u64 = 0
+        var kernel_t: u64 = 0
+        var user_t: u64 = 0
+        unsafe:
+            let open_proc: extern "C" fn(u32, i32, u32) -> i64 = *(&open_addr as *const u64 as *const extern "C" fn(u32, i32, u32) -> i64)
+            let get_times: extern "C" fn(i64, *mut u64, *mut u64, *mut u64, *mut u64) -> i32 = *(&times_addr as *const u64 as *const extern "C" fn(i64, *mut u64, *mut u64, *mut u64, *mut u64) -> i32)
+            let close_handle: extern "C" fn(i64) -> i32 = *(&close_addr as *const u64 as *const extern "C" fn(i64) -> i32)
+            let h = open_proc(0x1000 as u32, 0, pid as u32)
+            if h == 0: return 0
+            let ok = get_times(h, &raw mut creation, &raw mut exit_t, &raw mut kernel_t, &raw mut user_t)
+            let _c = close_handle(h)
+            if ok == 0: return 0
+            return creation as i64
+    0
+
+fn repo_lock_write_owner(lock_dir: &str, target_name: &str, pid: i32):
+    let start = repo_lock_process_start(pid)
+    let text = if start > 0: f"target={target_name} pid={pid} start={start}\n" else: f"target={target_name} pid={pid}\n"
+    let tmp = f"{lock_dir}/owner.tmp.{pid}"
+    with_fs_write_file(tmp, text)
+    if with_fs_rename_file(tmp, lock_dir ++ "/owner") != 0:
+        with_fs_write_file(lock_dir ++ "/owner", text)
+        let _rm = with_fs_remove_file(tmp)
+
+fn repo_lock_owner_is_stale(owner: &str, my_pid: i32) -> (bool, bool):
+    let owner_pid = repo_lock_parse_pid(owner)
+    if owner_pid <= 0: return (false, true)
+    if owner_pid == my_pid: return (true, false)
+    if with_process_alive(owner_pid) == 0: return (false, true)
+    let recorded_start = repo_lock_parse_start(owner)
+    if recorded_start > 0:
+        let live_start = repo_lock_process_start(owner_pid)
+        if live_start > 0 and live_start != recorded_start:
+            return (false, true)
+    (false, false)
+
+fn repo_lock_reclaim_dir(lock_dir: &str, my_pid: i32):
+    let stale_dir = f"{lock_dir}.stale.{my_pid}.{with_clock_nanos()}"
+    if with_fs_rename_file(lock_dir, stale_dir) == 0:
+        with_fs_remove_tree(stale_dir)
+    else:
+        with_fs_remove_tree(lock_dir)
 
 fn repo_lock_acquire(target_name: &str) -> bool:
     if with_getenv_str("WITH_REPO_LOCKED").len() > 0:
@@ -3328,37 +3426,47 @@ fn repo_lock_acquire(target_name: &str) -> bool:
     let lock_dir = repo_lock_path()
     let parent = lock_dir.slice(0, lock_dir.len() - "/repo-serial.lock".len())
     with_fs_mkdir_p(parent)
-    let rc = with_fs_mkdir(lock_dir)
-    if rc == 0:
-        let owner_file = repo_lock_owner_path()
-        let pid = with_getpid()
-        with_fs_write_file(owner_file, f"target={target_name} pid={pid}")
+    let my_pid = with_getpid()
+    if with_fs_mkdir(lock_dir) == 0:
+        repo_lock_write_owner(lock_dir, target_name, my_pid)
         with_setenv_str("WITH_REPO_LOCKED", "1")
         return true
-    if with_fs_file_exists(repo_lock_owner_path()) != 0:
-        let owner = with_fs_read_file(repo_lock_owner_path())
-        let owner_pid = repo_lock_parse_pid(owner)
-        if owner_pid > 0 and owner_pid == with_getpid():
+    let owner_path = repo_lock_owner_path()
+    var owner = ""
+    var wait_step: i32 = 0
+    while wait_step < 10:
+        if with_fs_file_exists(owner_path) != 0:
+            owner = with_fs_read_file(owner_path)
+            if repo_lock_parse_pid(owner) > 0: break
+        let _sl = with_usleep(20000)
+        wait_step += 1
+    let (is_self, is_stale) = repo_lock_owner_is_stale(owner, my_pid)
+    if is_self:
+        return true
+    if is_stale:
+        repo_lock_reclaim_dir(lock_dir, my_pid)
+        if with_fs_mkdir(lock_dir) == 0:
+            repo_lock_write_owner(lock_dir, target_name, my_pid)
+            with_setenv_str("WITH_REPO_LOCKED", "1")
             return true
-        if owner_pid > 0 and with_process_alive(owner_pid) == 0:
-            with_fs_remove_tree(lock_dir)
-            let rc2 = with_fs_mkdir(lock_dir)
-            if rc2 == 0:
-                let pid = with_getpid()
-                with_fs_write_file(repo_lock_owner_path(), f"target={target_name} pid={pid}")
-                with_setenv_str("WITH_REPO_LOCKED", "1")
-                return true
-        with_eprint("error: another build is already running: " ++ owner ++ "\n")
+        if with_fs_file_exists(owner_path) != 0:
+            owner = with_fs_read_file(owner_path)
+    if owner.trim().len() > 0:
+        with_eprint("error: another build is already running: " ++ owner.trim() ++ "\n")
     else:
         with_eprint("error: could not acquire build lock\n")
     false
 
 fn repo_lock_release():
     let lock_dir = repo_lock_path()
-    if with_fs_file_exists(repo_lock_owner_path()) != 0:
-        let owner = with_fs_read_file(repo_lock_owner_path())
+    let owner_path = repo_lock_owner_path()
+    if with_fs_file_exists(owner_path) != 0:
+        let owner = with_fs_read_file(owner_path)
+        let my_pid = with_getpid()
         let owner_pid = repo_lock_parse_pid(owner)
-        if owner_pid == with_getpid():
+        let owner_start = repo_lock_parse_start(owner)
+        let my_start = if owner_start > 0: repo_lock_process_start(my_pid) else: 0
+        if owner_pid == my_pid and (owner_start <= 0 or my_start <= 0 or owner_start == my_start):
             with_fs_remove_tree(lock_dir)
 
 fn build_command_apply_project_target_default(options: BuildCommandOptions, cfg: &ProjectConfig):
