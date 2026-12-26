@@ -1474,7 +1474,6 @@ fn main -> Unit:
     comptime_workspace_native_register()
     let argc = with_arg_count()
     if argc < 2:
-        with_eprint("error: REPL not yet available")
         print_usage()
         return
     exit_code(run_cli(argc))
@@ -6516,12 +6515,20 @@ fn run_repl_unit(source: &str, no_std: bool, alloc_mode: bool, runtime_available
         with_write(out_text)
     rc
 
+fn print_repl_session_commands:
+    for (name, operand, description) in jup_command_catalog():
+        var usage = name ++ (if operand.len() > 0: " " ++ operand else: "")
+        while usage.len() < 22: usage = usage ++ " "
+        with_write("  " ++ usage ++ description ++ "\n")
+
 fn print_repl_help:
-    with_write("Commands:\n")
-    with_write("  :help     Show REPL commands\n")
-    with_write("  :reset    Reset session state\n")
-    with_write("  :quit     Exit the REPL\n")
-    with_write("  :exit     Exit the REPL\n")
+    with_write("REPL Commands:\n")
+    with_write("  :help                 Show REPL and session commands\n")
+    with_write("  :reset                Reset session state\n")
+    with_write("  :quit, :exit          Exit the REPL\n")
+    with_write("\n")
+    with_write("Session Commands:\n")
+    print_repl_session_commands()
     with_write("\n")
     with_write("Declarations, imports, and bindings persist across inputs in the session.\n")
 
@@ -6575,14 +6582,21 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
             return 2
 
         var entry = line.trim_end()
-        while repl_unclosed_delims(entry) > 0:
-            with_write("...   ")
-            let next = with_read_line_stdin()
-            if next.len() == 0:
-                break
-            entry = entry ++ "\n" ++ next.trim_end()
-        if repl_unclosed_delims(entry) == 0 and repl_strip_line_comment(entry).ends_with(":"):
-            while true:
+        var collecting_block = false
+        while true:
+            let (status, _) = jupyter_is_complete(entry)
+            if status == "incomplete":
+                let opens_block = jupyter_is_complete(entry ++ "\n1").0 == "invalid"
+                if not opens_block: with_write("...   ")
+                let next = with_read_line_stdin()
+                if next.len() == 0:
+                    break
+                let next_raw = next.trim_end()
+                if opens_block and next_raw.len() > 0 and (next_raw.byte_at(0) == 32 or next_raw.byte_at(0) == 9):
+                    collecting_block = true
+                entry = entry ++ "\n" ++ next_raw
+                continue
+            if collecting_block:
                 let next = with_read_line_stdin()
                 if next.len() == 0:
                     break
@@ -6590,10 +6604,13 @@ fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available
                 if next_raw.trim().len() == 0:
                     break
                 let first_ch = next_raw.byte_at(0)
-                if first_ch != 32 and first_ch != 9:
+                let trimmed_next = next_raw.trim()
+                if first_ch != 32 and first_ch != 9 and not (trimmed_next.starts_with("else") or trimmed_next.starts_with("catch")):
                     pending_line = next
                     break
                 entry = entry ++ "\n" ++ next_raw
+                continue
+            break
 
         let cmd = jupyter_parse_command(entry)
         if cmd.is_command and not cmd.timed():
@@ -6839,18 +6856,21 @@ fn print_doc_usage:
 fn print_repl_usage:
     with_write("Usage: with repl [options]\n")
     with_write("\n")
-    with_write("Starts a line-oriented session. Each input line is compiled and run through the normal compiler pipeline.\n")
+    with_write("Starts an interactive session. Declarations, imports, and bindings persist across inputs.\n")
     with_write("\n")
     with_write("REPL Commands:\n")
     with_write("\n")
-    with_write("  :help            Show REPL commands\n")
-    with_write("  :quit, :exit     Exit the REPL\n")
+    with_write("  :help                 Show REPL and session commands\n")
+    with_write("  :reset                Reset session state\n")
+    with_write("  :quit, :exit          Exit the REPL\n")
     with_write("\n")
-    with_write("Persistent declarations are rejected until session state is implemented.\n")
+    with_write("Session Commands:\n")
+    with_write("\n")
+    print_repl_session_commands()
     with_write("\n")
     with_write("REPL Options:\n")
     with_write("\n")
-    with_write("  -h, --help       Print this help and exit\n")
+    with_write("  -h, --help        Print this help and exit\n")
 
 fn print_build_usage:
     with_write("Usage: with build [source.with|:target] [options]\n")

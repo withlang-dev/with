@@ -1,0 +1,66 @@
+//! expect-stdout: ok
+
+// G5: `with repl` uses the engine's completeness check (`jupyter_is_complete`)
+// rather than its own delimiter counter, and the no-argument output, `with repl
+// --help` usage text and interactive `:help` output are current.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-g5-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let no_arg = run_to_files(&[compiler], base ++ "/noarg.out", base ++ "/noarg.err", 20000)
+    let no_arg_out = read_file(base ++ "/noarg.out") ?? ""
+    let no_arg_err = read_file(base ++ "/noarg.err") ?? ""
+    assert(no_arg.code == 0, f"no-arg `with` failed (rc={no_arg.code}): {no_arg_err}")
+    assert(not no_arg_err.contains("REPL not yet available"), "stale no-arg error still printed: " ++ no_arg_err)
+    assert(no_arg_out.contains("Usage: with"), "expected usage on no-arg `with`: " ++ no_arg_out)
+
+    let repl_usage = run_to_files(&[compiler, "repl", "--help"], base ++ "/usage.out", base ++ "/usage.err", 20000)
+    let usage_out = read_file(base ++ "/usage.out") ?? ""
+    assert(repl_usage.code == 0, f"`with repl --help` failed (rc={repl_usage.code})")
+    assert(usage_out.contains("Usage: with repl [options]") and usage_out.contains(":quit"), "missing repl usage essentials: " ++ usage_out)
+    assert(not usage_out.contains("Persistent declarations are rejected"), "stale repl usage text: " ++ usage_out)
+    assert(usage_out.contains("%who") and usage_out.contains("%type"), "repl usage should list session % commands: " ++ usage_out)
+
+    let input_path = base ++ "/repl.in"
+    let script =
+        ":help\n" ++
+        "let total = 1 +\n" ++
+        "    41\n" ++
+        "total\n" ++
+        "fn twice(n: i64) -> i64:\n" ++
+        "    let doubled = n * 2\n" ++
+        "    doubled\n" ++
+        "twice(21)\n" ++
+        "let quote = \"\"\"hello\n" ++
+        "world\"\"\"\n" ++
+        "quote\n" ++
+        "%type (1 +\n" ++
+        "  2)\n" ++
+        ":quit\n"
+    assert(write_file(input_path, script).is_ok())
+    let ran = run_to_files_stdin(&[compiler, "repl"], input_path, base ++ "/repl.out", base ++ "/repl.err", 60000)
+    let repl_out = read_file(base ++ "/repl.out") ?? ""
+    let repl_err = read_file(base ++ "/repl.err") ?? ""
+    assert(ran.code == 0, f"`with repl` failed (rc={ran.code}): out={repl_out} err={repl_err}")
+    assert(repl_out.contains("%who") and repl_out.contains("%type") and repl_out.contains("%time"),
+        "interactive `:help` should list session % commands: " ++ repl_out)
+    assert(repl_out.contains("42"), f"multiline `1 +\\n41` and `twice(21)` should evaluate to 42: out={repl_out} err={repl_err}")
+    assert(repl_out.contains("hello\nworld"), f"multiline triple-quoted string failed: out={repl_out} err={repl_err}")
+    assert(repl_out.contains("isize"), f"multiline `%type (1 +\\n 2)` failed: out={repl_out} err={repl_err}")
+    assert(repl_out.contains("%type <expression>    Check"), "help alignment missing gap: " ++ repl_out)
+
+    let _done = remove_tree(base)
+    print("ok")
