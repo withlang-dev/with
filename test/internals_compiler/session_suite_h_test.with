@@ -18,10 +18,22 @@
 //! expect-stdout: drop 11
 //! expect-stdout: a panic between two rebindings left the first one, and its value was dropped once
 //! expect-stdout: a generic redefined with a bound was followed only by the callers whose arguments meet it
-//! expect-stdout: d_drop 1
 //! expect-stdout: d_drop 46
 //! expect-stdout: drop point 42
-//! expect-stdout: a destructor was not let reach a binding destroyed before its own
+//! expect-stdout: d_drop 46
+//! expect-stdout: drop point 42
+//! expect-stdout: d1_drop 46
+//! expect-stdout: d2_drop 42
+//! expect-stdout: drop point 42
+//! expect-stdout: d_drop 46
+//! expect-stdout: drop point 42
+//! expect-stdout: d_drop 46
+//! expect-stdout: drop point 42
+//! expect-stdout: d2_drop 13
+//! expect-stdout: drop point 42
+//! expect-stdout: d1_drop 1
+//! expect-stdout: drop point 10
+//! expect-stdout: each destructor ran before what it reads was destroyed, and two that need each other were refused
 //! expect-stdout: drop 8
 //! expect-stdout: what a later cell declared for an earlier type was seen by every fact about it
 //! expect-stdout: drop crate of 1

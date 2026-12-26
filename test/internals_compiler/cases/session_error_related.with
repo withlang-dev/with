@@ -28,7 +28,7 @@ fn pattern_bound(exe: &str):
     var (eng, issue) = session_engine_create(exe, "", 1)
     assert(issue.len() == 0, issue)
     let declared = accepted(eng, "fn f() -> i64: 1\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f()}\")\nlet (d, spare) = (D { z: 0 }, 1)\nspare")
-    let refused = ran(eng, "let b = [42]\nfn f() -> i64: b[0]")
+    let refused = ran(eng, "type E { z: i64 }\nimpl Drop for E:\n    move fn drop(): print(f\"e_drop {d.z}\")\nlet e = E { z: 1 }\nfn f() -> i64: e.z")
     assert(not refused.ok and related(refused) == f"OwnershipError, related {declared}:5", "an error that points at a binding a pattern made: " ++ related(refused) ++ " " ++ refused.error_message)
     assert(session_engine_dispose(eng).len() == 0)
     print("an error related to a binding a pattern made named the pattern's line")

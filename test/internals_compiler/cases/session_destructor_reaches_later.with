@@ -2,22 +2,41 @@ use compiler.SessionCompiler
 use compiler.Compilation
 use compiler.Runtime
 
-pub fn run_session_destructor_reaches_later():
-    let dir = runtime_temp_dir() ++ f"/with-session-destructor-reaches-later-{runtime_getpid()}"
+const POINT = "type Point { x: i64, label: str }\nimpl Drop for Point:\n    move fn drop(): print(f\"drop point {x}\")\n"
+
+fn opened(named: &str) -> (Session, str):
+    let dir = runtime_temp_dir() ++ f"/with-session-destructor-reaches-later-{named}-{runtime_getpid()}"
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    let first = session.submit("type Point { x: i64, label: str }\nimpl Drop for Point:\n    move fn drop(): print(f\"drop point {x}\")\nfn f() -> i64: 1\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f()}\")\nlet d = D { z: 0 }\n")
-    assert(first.ok, first.message)
-    let early = session.submit("let b = Box.new(Point { x: 42, label: \"heap\" })\nfn f() -> i64: b.x + b.label.len()\n")
-    assert(not early.ok and early.message.contains("is read after it is destroyed") and early.message.contains("`d`"), "a destructor made to read a later binding: " ++ early.message)
-    let bound = session.submit("let b = Box.new(Point { x: 42, label: \"heap\" })\n")
-    assert(bound.ok, bound.message)
-    let again = session.submit("let d = D { z: 1 }\n")
-    assert(again.ok, again.message)
-    let late = session.submit("fn f() -> i64: b.x + b.label.len()\nf()\n")
-    assert(late.ok and late.shown.value == "46", "the same function once `d` is declared after `b`: " ++ late.message)
+    (session, dir)
+
+fn closing(mut session: Session, dir: &str, cells: &List[str]):
+    for cell in cells:
+        let ran = session.submit(cell)
+        assert(ran.ok, ran.message)
     let closed = session.close()
     assert(closed.ok, closed.message)
     assert(runtime_remove_tree(dir) == 0)
-    print("a destructor was not let reach a binding destroyed before its own")
+
+pub fn run_session_destructor_reaches_later():
+    var (later, later_dir) = opened("later")
+    closing(later, later_dir, [POINT ++ "fn f() -> i64: 1\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f()}\")\nlet d = D { z: 0 }\n", "let b = Box.new(Point { x: 42, label: \"heap\" })\nfn f() -> i64: b.x + b.label.len()\n"])
+    var (held, held_dir) = opened("held")
+    closing(held, held_dir, [POINT ++ "fn noop() -> i64: 0\nvar cb: fn() -> i64 = noop\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {cb()}\")\nlet d = D { z: 0 }\n", "let b = Box.new(Point { x: 42, label: \"heap\" })\nfn read_b() -> i64: b.x + b.label.len()\ncb = read_b\n"])
+    var (pair, pair_dir) = opened("pair")
+    closing(pair, pair_dir, [POINT ++ "fn noop() -> i64: 0\ntype D1 { cb: fn() -> i64 }\nimpl Drop for D1:\n    move fn drop(): print(f\"d1_drop {cb()}\")\nvar d1 = D1 { cb: noop }\n", "type D2 { p: Box[Point], cb: fn() -> i64 }\nimpl Drop for D2:\n    move fn drop(): print(f\"d2_drop {p.x}\")\nlet d2 = D2 { p: Box.new(Point { x: 42, label: \"heap\" }), cb: noop }\nfn read_d2() -> i64: d2.p.x + d2.p.label.len()\nd1.cb = read_d2\n"])
+    var (clauses, clauses_dir) = opened("clauses")
+    closing(clauses, clauses_dir, [POINT ++ "fn f(0: i64) -> i64: 1\nfn f(n: i64) -> i64: n\ntype D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {f(0)}\")\nlet d = D { z: 0 }\n", "let b = Box.new(Point { x: 42, label: \"heap\" })\nfn f(0: i64) -> i64: b.x + b.label.len()\nfn f(n: i64) -> i64: n\n"])
+    var (module, module_dir) = opened("module")
+    assert(runtime_write_file(module_dir ++ "/holder.with", "pub type BoxedCb { cb: fn() -> i64 }\nvar saved: List[BoxedCb] = []\npub fn put(w: BoxedCb):\n    saved.push(w)\npub fn run() -> i64:\n    if saved.len() == 0: -1 else: (saved[0].cb)()\n") == 0)
+    closing(module, module_dir, ["use holder.*\n" ++ POINT ++ "type D { z: i64 }\nimpl Drop for D:\n    move fn drop(): print(f\"d_drop {run()}\")\nlet d = D { z: 0 }\n", "let b = Box.new(Point { x: 42, label: \"heap\" })\nfn f() -> i64: b.x + b.label.len()\nput(BoxedCb { cb: f })\n"])
+    var (cycle, cycle_dir) = opened("cycle")
+    let one = cycle.submit(POINT ++ "fn f[T](x: &T) -> i64: 1\ntype D1 { p: Box[Point] }\nimpl Drop for D1:\n    move fn drop(): print(f\"d1_drop {f(0)}\")\nlet d1 = D1 { p: Box.new(Point { x: 10, label: \"one\" }) }\n")
+    assert(one.ok, one.message)
+    let two = cycle.submit("type D2 { p: Box[Point] }\nimpl Drop for D2:\n    move fn drop(): print(f\"d2_drop {d1.p.x + d1.p.label.len()}\")\nlet d2 = D2 { p: Box.new(Point { x: 42, label: \"heap\" }) }\n")
+    assert(two.ok, two.message)
+    let closes_it = cycle.submit("fn f[T](x: &T) -> i64: d2.p.x + d2.p.label.len()\n")
+    assert(not closes_it.ok and closes_it.message.contains("no order of destruction serves both"), "two destructors that each read the other's binding: " ++ closes_it.message)
+    closing(cycle, cycle_dir, [])
+    print("each destructor ran before what it reads was destroyed, and two that need each other were refused")

@@ -10855,119 +10855,113 @@ impl Sema:
             if instance >= 0: found.push(instance)
         found
 
-    mut fn session_plan_release():
+    mut fn session_drop_bodies() -> List[i32]:
+        let bodies = []
+        let drop_method = pool_lookup_symbol("drop")
+        for di in 1..ast.decl_count():
+            if di >= decl_source_file_ids.len() or (decl_source_file_ids[di] as i32) < SESSION_CELL_FILES: continue
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_IMPL_DECL or ast.get_data2(decl) == 0 or pool_resolve(ast.get_data2(decl)) != "Drop": continue
+            let body = lookup_method_sig(impl_owner_key_symbol(decl as i32), drop_method)
+            if body >= 0: bodies.push(body)
+        bodies
+
+    mut fn session_plan_release(closing: bool):
         session_release_sequence = []
         let live = session_live_bindings()
         let owners = []
-        let glue = []
         for slot in &live:
-            if not type_has_user_drop_glue(slot_type(slot)): continue
-            owners.push(slot)
-            glue.push(global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(slot_type(slot) as TypeId) as i32, 0))
+            if type_has_user_drop_glue(slot_type(slot)) or type_may_call(slot_type(slot), 0, true): owners.push(slot)
         if owners.len() == 0: return
+        let glue = []
+        for owner in &owners:
+            let tid = slot_type(owner)
+            glue.push(if type_has_user_drop_glue(tid): global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(tid as TypeId) as i32, 0) else: -1)
         expand_global_dispatchers()
         let index = global_call_index()
+        var any_destructor = []
+        var any_destructor_known = false
         let reads = List[(i32, i32)].new()
         for (at, owner) in owners.enumerate():
+            var reach = if glue[at] >= 0: session_reached_from(glue[at], index) else: []
             if type_may_call(slot_type(owner), 0, true):
-                for other in &live:
-                    if other != owner: reads.push((owner, other))
-                continue
-            let reach = session_reached_from(glue[at], index)
+                if not any_destructor_known:
+                    for body in session_drop_bodies():
+                        for reached in session_reached_from(body, index):
+                            if not any_destructor.contains(reached): any_destructor.push(reached)
+                    any_destructor_known = true
+                for reached in &any_destructor:
+                    if not reach.contains(reached): reach.push(reached)
             var record = 0
             while record + 3 < script_capture_records.len():
                 let reader = script_capture_records[record]
                 let read = script_capture_records[record + 1]
                 record += 4
-                if read != owner and live.contains(read) and reach.contains(reader): reads.push((owner, read))
+                if read != owner and live.contains(read) and reach.contains(reader) and not reads.contains((owner, read)): reads.push((owner, read))
         if reads.len() == 0: return
         var remaining = session_live_bindings()
         let destroyed = []
         while remaining.len() > 0:
-            var chosen = remaining.len() - 1
+            var chosen = -1
             var at = remaining.len() - 1
-            var free = false
-            while at >= 0 and not free:
+            while at >= 0 and chosen < 0:
                 var awaited = false
                 for (owner, read) in &reads:
                     if read == remaining[at] and owner != read and remaining.contains(owner): awaited = true
-                if not awaited:
-                    chosen = at
-                    free = true
+                if not awaited: chosen = at
                 at -= 1
+            if chosen < 0 and closing: chosen = remaining.len() - 1
+            if chosen < 0:
+                let read = remaining[remaining.len() - 1]
+                var reader = read
+                for (owner, needed) in &reads:
+                    if needed == read and owner != read and remaining.contains(owner): reader = owner
+                session_ownership_refusals += 1
+                let cycle = Diagnostic.err(f"`{pool_resolve(read)}` would be read after it is destroyed: the destructor of `{pool_resolve(reader)}` reads it, and a destructor that runs after that one needs `{pool_resolve(reader)}` alive, so no order of destruction serves both (§29.15, D184)", diagnostic_node_span(session_frame_node))
+                cycle.add_label(diagnostic_node_span(session_declared(reader)), f"`{pool_resolve(reader)}` is declared here")
+                cycle.add_help(f"keep the read of `{pool_resolve(read)}` out of what the destructor of `{pool_resolve(reader)}` can reach")
+                diags.emit(cycle)
+                session_release_sequence = []
+                return
             destroyed.push(remaining.remove(chosen))
         var back = destroyed.len() - 1
         while back >= 0:
             session_release_sequence.push(destroyed[back])
             back -= 1
 
-    fn session_reached_from(start: i32, index: &SemaGlobalCallIndex) -> List[i32]:
+    mut fn session_reached_from(start: i32, index: &SemaGlobalCallIndex) -> List[i32]:
         let seen = sema_new_map_i32_i32()
         let work = [start]
         seen.insert(start, 1)
         var at = 0
         while at < work.len():
-            var call = index.head.get(work[at]) ?? -1
+            let body = work[at]
             at += 1
+            let joined = []
+            if body >= GLOBAL_DISPATCH_BODY:
+                for held in dispatcher_bodies(body - GLOBAL_DISPATCH_BODY): joined.push(held)
+            else if body >= 0 and body < sig_names.len32():
+                let dispatched = fn_clause_dispatch_of(sig_names[body])
+                let group = if dispatched != 0: dispatched else: sig_names[body]
+                for (clause, dispatch) in &fn_clause_body_dispatch:
+                    if dispatch != group: continue
+                    let clause_body = sig_lookup.get(clause) ?? -1
+                    if clause_body >= 0: joined.push(clause_body)
+            var call = index.head.get(body) ?? -1
             while call >= 0:
                 let target_start = global_calls[call * GLOBAL_CALL_STRIDE + 3]
                 let target_count = global_calls[call * GLOBAL_CALL_STRIDE + 4]
-                for ti in target_start..target_start + target_count:
-                    let target = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    for current in session_current_bodies(target):
-                        if not seen.contains(current):
-                            seen.insert(current, 1)
-                            work.push(current)
-                    if not seen.contains(target):
-                        seen.insert(target, 1)
-                        work.push(target)
+                for ti in target_start..target_start + target_count: joined.push(global_call_targets[ti * GLOBAL_TARGET_STRIDE])
                 call = index.next[call]
+            for target in &joined:
+                for current in session_current_bodies(target):
+                    if not seen.contains(current):
+                        seen.insert(current, 1)
+                        work.push(current)
+                if not seen.contains(target):
+                    seen.insert(target, 1)
+                    work.push(target)
         work
-
-    mut fn session_check_destruction_order(first: i32):
-        let redefined = []
-        for di in first..ast.decl_count():
-            let decl = ast.get_decl(di)
-            if ast.kind(decl) != NodeKind.NK_FN_DECL or fn_decl_is_main(decl as i32): continue
-            let sym = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
-            var earlier = false
-            for before in 1..first:
-                let version = ast.get_decl(before)
-                if before < decl_source_file_ids.len() and decl_source_file_ids[before] as i32 >= SESSION_CELL_FILES and ast.kind(version) == NodeKind.NK_FN_DECL and fn_decl_semantic_symbol_at(version as i32, ast.get_data0(version), before) == sym: earlier = true
-            if earlier: redefined.push(sym)
-        if redefined.len() == 0: return
-        let owners = []
-        let glue = []
-        for slot in session_live_bindings():
-            let tid = slot_type(slot)
-            if session_declared(slot) >= session_frame_node or not type_has_user_drop_glue(tid): continue
-            owners.push(slot)
-            glue.push(global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(tid as TypeId) as i32, 0))
-        if owners.len() == 0: return
-        expand_global_dispatchers()
-        let index = global_call_index()
-        for (at, owner) in owners.enumerate():
-            for body in session_reached_from(glue[at], index):
-                if body < 0 or body >= sig_names.len32() or not redefined.contains(sig_names[body]): continue
-                let now = sig_lookup.get(sig_names[body]) ?? -1
-                if now < 0: continue
-                let reads = session_reached_from(now, index)
-                var record = 0
-                while record + 3 < script_capture_records.len():
-                    let read = script_capture_records[record + 1]
-                    let site = script_capture_records[record + 2]
-                    let reader = script_capture_records[record]
-                    record += 4
-                    if read == owner or not reads.contains(reader): continue
-                    let settled = session_declared(read)
-                    let declared = if settled != 0: settled else: ast.script_binding_node(read)
-                    if declared <= session_declared(owner): continue
-                    session_ownership_refusals += 1
-                    let late = Diagnostic.err(f"`{pool_resolve(read)}` is read after it is destroyed: the destructor of `{pool_resolve(owner)}` reaches `{pool_resolve(sig_names[body])}`, and `{pool_resolve(owner)}` was declared first, so it is destroyed last (§29.15, D184)", diagnostic_node_span(site))
-                    late.add_label(diagnostic_node_span(session_declared(owner)), f"`{pool_resolve(owner)}` is declared here")
-                    late.add_help(f"declare `{pool_resolve(owner)}` again after `{pool_resolve(read)}`, or keep this read out of `{pool_resolve(sig_names[body])}`")
-                    diags.emit(late)
-                    return
 
     fn fn_clause_dispatch_of(sym: i32) -> i32: fn_clause_body_dispatch.get(sym) ?? 0
 
