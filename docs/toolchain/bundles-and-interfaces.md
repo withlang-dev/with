@@ -51,7 +51,10 @@ Stamp explicit cleanup-proof / `nounwind` capability metadata into newly
 produced `.wo` artifacts going forward so admission never relies on
 heuristic unwind-table inspection.
 
-*Implementation status (D285). The four tiers and new manifest records
-are specified in the [implementation plan](../completed/017-orc-session-unwind.md#62-four-tier-bundle-admission).
-Emission, admission and [§10.10](../spec/010_errors.md#1010-structured-session-unwinding)
-remain open. D282 continues to prohibit rebuilding the corpus fleet.*
+*Implementation status (D285). The four tiers and manifest records specified
+in the [implementation plan](../completed/017-orc-session-unwind.md#62-four-tier-bundle-admission),
+emission, admission (`test/internals_compiler/cases/session_bundle_admission.with`
+in `session_suite_a_test.with`), and
+[§10.10](../spec/010_errors.md#1010-structured-session-unwinding) are
+implemented on macOS (Linux and Windows are tracked in #4037). D282 continues
+to prohibit rebuilding the corpus fleet.*

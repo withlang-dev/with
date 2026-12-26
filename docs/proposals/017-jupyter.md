@@ -288,8 +288,8 @@ each run under the debug allocator with no leak and no double free):*
   outcomes as a rebinding across cells (same storage, new storage, a view).
   The last one is what later cells see. The language's own rule still
   holds inside a cell: a second binding must consume the first, or it is
-  refused as shadowing (`session_frame_twice_test.with`).*
-- *A cell that stops partway (`session_cell_panic_test.with`): a cell runs
+  refused as shadowing (`cases/session_frame_twice` in `session_suite_c_test`).*
+- *A cell that stops partway (`cases/session_cell_panic` in `session_suite_a_test`): a cell runs
   under the session's unwind root, so a panic is caught and the session goes
   on. Each binding's storage has a one-byte record that the cell's code sets
   when the binding gets a value and clears when the value is given away.
@@ -316,7 +316,7 @@ until reset; a replaced function's code is not released, so a session's
 code grows with the cells it has run (a 20-round check in
 `jupyter_gate_f_test` bounds the growth per round and the JIT byte limit
 stops it). Per-cell trackers are not built. The
-cell's object is produced in memory and handed to ORC as a buffer; `session_no_files_test` runs nine cells and finds the session
+cell's object is produced in memory and handed to ORC as a buffer; `cases/session_no_files` (in `session_suite_e_test`) runs nine cells and finds the session
 directory unchanged after each. Two things touch disk and are not code
 materialization. Output of a cell run outside the kernel (the engine API
 used by `with notebook`, the REPL and tests) is captured through a file
@@ -356,7 +356,7 @@ the version it entered. That states behaviour, not mechanism.
   written since the first version with its ABI, in any cell, because each
   same-ABI redefinition repointed their stubs to it. While one of those is
   live, a binding that body uses cannot be moved or change type
-  (`session_capture_holes_test`). The rule over-blocks in one case: a
+  (`cases/session_capture_holes` in `session_suite_a_test`). The rule over-blocks in one case: a
   mutable variable of a function type always counts, whatever it holds. A
   task that had not started when its function was redefined runs the new
   body; one already inside the old body finishes it, so which of the two a
@@ -399,12 +399,12 @@ kernel drives the scheduler in slices of 20 ms between requests and
 publishes what a slice printed under that cell's header; a detached task's
 panic is reported as an error on that cell; `Session.close` cancels every
 live task and drives until none is left, and only then releases the frame
-(`session_gate_native_test`). While a slice runs, the kernel answers
+(`cases/session_gate_native` in `session_suite_d_test`). While a slice runs, the kernel answers
 heartbeat and control requests from the slice's checkpoints, so an
 interrupt reaches a task that does not suspend
 (`jupyter_task_interrupt_test`). A task suspended inside a function blocks
 a rebinding that function's old body reads, until it finishes
-(`session_task_blocks_rebind_test`). A task waiting on something that
+(`cases/session_task_blocks_rebind` in `session_suite_e_test`). A task waiting on something that
 never arrives keeps the kernel's thread busy, as it would keep a compiled
 program's. The scheduler runs the newest task first, so a loop that keeps
 spawning can starve an older task.*
@@ -453,7 +453,7 @@ the message text:
 When a changed signature leaves earlier callers on the old version, the
 Shell reply lists them in `with_stale_callers`.
 
-*As built (`session_error_contract_test`, `session_catalog_test`):* a
+*As built (`cases/session_error_contract` in `session_suite_b_test`, `cases/session_catalog` in `session_suite_a_test`):* a
 syntax error reports phase `parse`; a blocked move or rebinding, a use of a
 binding an earlier cell moved or left unset, and a use of an ended view
 report `OwnershipError` in phase `ownership`, with the attempted change as
@@ -546,8 +546,8 @@ lane; the gate programs are no longer compiled into the compiler.
 | `jupyter_gate_f_test` | Two kernels and a 20-round growth check |
 | `jupyter_stop_on_error_test` | Three cells queued behind a failing one are aborted; `kernel_info`, `inspect` and `complete` in the same queue are answered |
 | `jupyter_task_interrupt_test` | An interrupt with no cell running cancels the task running then; its cleanup prints under the cell that started it |
-| `session_gate_*_test` (twelve files) | The old session gate, each check restated as cells a notebook would send |
-| `session_cell_*_test`, `session_frame_*_test`, `session_fn_replace_test`, `session_tasks_between_cells_test`, `session_task_blocks_rebind_test`, `session_no_files_test`, `session_bundle_admission_test` | The session compiler piece by piece: imports, C imports, native libraries, standard engines in bundles, panics, results, async, replacement, the frame, tasks between cells |
+| `session_gate_allocations_test`, `session_suite_c_test`, `session_suite_d_test` (`cases/session_gate_*`) | The old session gate, each check restated as cells a notebook would send |
+| `session_suite_{a..h}_test` (`cases/session_cell_*`, `cases/session_frame_*`, `cases/session_fn_replace`, `cases/session_tasks_between_cells`, `cases/session_task_blocks_rebind`, `cases/session_no_files`, `cases/session_bundle_admission`, and the matrices and defect regressions) | The session compiler piece by piece: imports, C imports, native libraries, standard engines in bundles, panics, results, async, replacement, the frame, tasks between cells |
 | `with test --orc-agreement test/behavior` (lane `orc-agreement-full`) | Native and ORC agreement over the behavior suite |
 
 Linux and Windows have not been run.
@@ -569,7 +569,7 @@ few fixed generic helpers in the session's opening source. A cell is
 checked once, with one exception: the first table or `Present` result in a
 session checks its cell a second time beside a fixed `use std.notebook`
 line, because that module is loaded on first need
-(`session_rich_result_checks_test`).
+(`cases/session_rich_result_checks` in `session_suite_e_test`).
 
 `Backend.with` lowers and generates the cell as one unit with every earlier
 body external, produces the object in memory, and gives each function the
@@ -604,25 +604,28 @@ runner is not the cell path and was not rebuilt here.
 Each step names what proves it.
 
 1. **Carry one cell end to end on the session compiler. Done.**
-   `session_compiler_test`, `session_cell_run_test`,
-   `session_cell_imports_test`.
+   `cases/session_compiler` and `cases/session_cell_run` in
+   `session_suite_b_test`, `cases/session_cell_imports` in
+   `session_suite_a_test`.
 2. **Narrow the documents. Done.** The topics of §1 live in
    `017-time-travel.md`, `017-debugger.md`, `017-repl.md`,
    `017-notebook.md` and `017-kernel-operations.md`; the conformance audit
    that parsed this file is removed (#4033, D290).
 3. **Session frame as a storage class** (§3.2). **Done.**
-   `session_frame_*_test`, `session_gate_frame_test`,
-   `session_gate_ownership_test`.
+   `cases/session_frame_*` in `session_suite_c_test`,
+   `cases/session_gate_frame` and `cases/session_gate_ownership` in
+   `session_suite_d_test`.
 4. **One compilation per cell on the session compiler** (§3.1). **Done.**
    One check per cell, including a shown value; the engine API, the catalog,
    limits, positions, capture, interrupts and tasks sit on it; the old
    engine is deleted. *Proof: the tests of §5.1 and the table of §2.*
 5. **In-memory materialization** (§3.3). **Done** for the cell path.
-   *Proof: `session_no_files_test`.*
+   *Proof: `cases/session_no_files` in `session_suite_e_test`.*
 6. **Stubs for replacement** (§3.4). **Done**, for plain functions, generic
-   functions, methods and trait impls. *Proof: `session_fn_replace_test`,
-   `session_gate_stored_functions_test`, `session_gate_generics_test`,
-   `session_gate_closures_test`.*
+   functions, methods and trait impls. *Proof: `cases/session_fn_replace`
+   and `cases/session_gate_closures` in `session_suite_c_test`,
+   `cases/session_gate_stored_functions` and `cases/session_gate_generics`
+   in `session_suite_d_test`.*
 7. **Lower every library body only when a cell first reaches it, and make
    the whole-session passes incremental. Partly built.** Plain functions
    are lowered on first use; instances of generic functions and methods of
