@@ -433,6 +433,7 @@ committed state and never run user code.
 | `UninterruptibleNativeCall` | A native call outlasted the interrupt grace period |
 | `UnsupportedFeature`, `ResourceLimit` | An unavailable operation; a resource bound |
 | `DisplayError` | A value that cannot be presented |
+| `NoProjectError`, `PackageError` | A package command with no project; a manifest or package operation that failed |
 | `ProtocolError`, `SecurityError` | Malformed input; failed authentication (no reply is sent to a failed signature or an unreadable envelope) |
 | `PoisonedSession` | The process must be replaced |
 
@@ -814,11 +815,11 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 82 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 40 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L7, L9, L10, L12, L13, L16, L19, L20), of which D2, E3 and E4 each have a part
-reopened as an item of L; 22 open (A3, G4, G5, I1 to I3,
-J1 to J4, J6, K1 to K5, L8, L11, L14, L15, L17, L18). Of the open ones G4, G5, I, J
+**Counts.** 83 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+J5); 47 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, H1 to H4, K6, L1 to L21), of which D2, E3 and E4 each have a part
+reopened as an item of L; 16 open (A3, G4, G5, I1 to I3,
+J1 to J4, J6, K1 to K5). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1334,8 +1335,11 @@ or reported by the second reviewer; "reproduced" means run here.
   cells that import nothing. Those sections are reached only through
   std code, which is read with its mentions when a cell loads it.
   Writing the test found L20.
-- [ ] L8. A silent request's tasks still publish, and a task started by
-  a user expression publishes with no parent.
+- [x] L8. A silent request's tasks still publish, and a task started by
+  a user expression publishes with no parent. Fixed in `2cd45d3cf`;
+  test `jupyter_second_review_test`, on a kernel started as a process.
+  A silent request's tasks publish nothing, as the protocol says of
+  silent requests.
 - [x] L9. `close` and `%reset` drop the error output of the tasks they
   stop, and what `session_tasks_reap` says; `%reset` drops the ended
   session's error output. Fixed in `e34d289f8`; test
@@ -1347,9 +1351,12 @@ or reported by the second reviewer; "reproduced" means run here.
   `cases/session_error_related` ("in other (cell [1], line 2): helper
   stopped" before). A silent cell now compiles under its own label,
   "cell [1] (silent, submission 2)" (a choice made without a ruling).
-- [ ] L11. F2 left two paths: the watcher thread and the task-slice
+- [x] L11. F2 left two paths: the watcher thread and the task-slice
   watch still close the Control connection on a signed message they
-  refuse, and give no reply to a type they do not handle.
+  refuse, and give no reply to a type they do not handle. Fixed in
+  `2cd45d3cf`; same test ("a debug_request on Control while a cell ran
+  got no answer in three seconds" before). The same commit makes a
+  reset's output reach the kernel's streams, the kernel half of L9.
 - [x] L12. F6 left two holes: a move or declaration in a first, silent
   cell still loses its related submission (`if elsewhere <= 0:
   continue`), and a panic with no column reports 1, not 0. Fixed in
@@ -1359,13 +1366,20 @@ or reported by the second reviewer; "reproduced" means run here.
 - [x] L13. E2's bindings have empty spans, so a diagnostic that points
   at one has no related line. Fixed in `50c30d007`; test
   `run_session_error_related_pattern` ("related 1:0" before).
-- [ ] L14. E1 runs passes over the whole tree for every cell
+- [x] L14. E1 runs passes over the whole tree for every cell
   (`prepare_enum_iterables`, `clone_default_method_bodies`,
   `inherit_trait_impl_receivers`, `resolve_receiver_field_names`). The
-  cost is not measured.
-- [ ] L15. D2's two parts closed as not reproduced are not tested with
+  cost is not measured. Measured 2026-12-25 on a release build: a
+  trivial cell checks in 63 ms (mean of 15), of which
+  `inherit_trait_impl_receivers` is 0.34 ms and
+  `clone_default_method_bodies` 0.04 ms: under 1%. Nothing was changed,
+  and there is no test: a bound on time would fail for other reasons.
+- [x] L15. D2's two parts closed as not reproduced are not tested with
   a detached task that panics while every task sleeps, when the driver
-  latches no origin.
+  latches no origin. Not reproduced: `jupyter_second_review_test`
+  (`2cd45d3cf`) starts a task that panics after 400 ms and another that
+  prints after 1200 ms, and the panic is published under the first
+  cell.
 - [x] L16. `session_matrix_functions` runs its scenarios in one session.
   Each needs its own, and the matrix needs scenarios that show an
   unrelated callable does not block a move. The first half is done in
@@ -1376,9 +1390,13 @@ or reported by the second reviewer; "reproduced" means run here.
   matrices. Done in `6684e566d`: all three now open a session for each
   scenario and report 80, 36 and 21 scenarios, none wrong, no session
   left unclosed.
-- [ ] L17. F5's streaming publishes from the thread that answers
+- [x] L17. F5's streaming publishes from the thread that answers
   Control and Heartbeat: a subscriber that has stalled delays an
-  interrupt by up to 200 ms for each message until it is dropped.
+  interrupt by up to 200 ms for each message until it is dropped. Not
+  reproduced as harm: a stalled subscriber is closed after its first
+  200 ms, so the delay is paid once. Test
+  `jupyter_stalled_subscriber_control_test` (`4759ecc09`) requires the
+  interrupt's reply within a second and a half. Writing it found L21.
 - [x] L19. A later cell gives an earlier cell's type `impl Drop`:
   functions the earlier cells compiled discard its values without the
   destructor. Found by H4's test. Fixed in `d55d8f034`: the impl is
@@ -1393,8 +1411,15 @@ or reported by the second reviewer; "reproduced" means run here.
   `cases/session_generic_destructor`.
   `MirModule.validate_generic_call_contracts` allowed a body an earlier
   cell emitted for a generic call and not for a generic destructor.
-- [ ] L18. `PackageError` and `NoProjectError` are error names outside
-  §3.6's table.
+- [x] L18. `PackageError` and `NoProjectError` are error names outside
+  §3.6's table. They join the table; `cases/session_queries_and_display`
+  checks `NoProjectError` (`883f724bb`).
+- [x] L21. A cell that prints past the output limit takes the kernel
+  down when it is interrupted: `JupOutputBatch.overflow` removed parts
+  from an empty list. A regression of F5, found by L17's test and
+  placed with `lldb`. Fixed in `d4a50a895`; test
+  `jupyter_loud_cell_test` ("the kernel closed the connection after the
+  interrupt" before).
 
 ## 7. Decisions needed
 
