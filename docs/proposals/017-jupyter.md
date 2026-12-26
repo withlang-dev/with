@@ -810,7 +810,8 @@ so.
 **Counts.** 96 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 2 open: A3, which waits for a seed, and M13;
+reopened as an item of L; 1 open: A3, which waits for a seed. M13 is
+fixed on the branch `session/m13` and not yet merged;
 M1
 to M12 were found by a third review after the boxes were ticked. G4, G5,
 I, J and K1 to K5 were done by a second agent on the branch
@@ -1617,12 +1618,17 @@ is true.
   (`for x in 0..3: defer: total += 1` added 1). In the installed
   compiler too. Found running probe 19. Fixed in `MirLower`
   (`leave_body_scope`); test `behav_defer_single_statement_body`.
-- [ ] M13. A function cannot be redefined with a new signature while a
+- [x] M13. A function cannot be redefined with a new signature while a
   trait's default method, written in an earlier cell, calls it: that
   default body is checked again in every cell ("function 'f' expects
   1 argument(s), found 0"). It fails safe. Skipping earlier impls in
   `check_trait_default_method_bodies` did not change it; the re-check
-  is somewhere else.
+  is somewhere else. It was there after all (the first attempt tested
+  a field that is set only when code is generated), and in the
+  lowering too. Fixed in `41a1aff3a` on the branch `session/m13`, not yet
+  merged: one commit does not get a battery of its own, and it lands
+  with the next. Test: the seventh scenario of
+  `cases/session_reach_escapes`.
 
 ## 7. Decisions needed
 
