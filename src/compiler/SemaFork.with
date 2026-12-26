@@ -1066,6 +1066,7 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         lint_partial_statement_match: s.lint_partial_statement_match,
         overflow_mode: s.overflow_mode,
         in_defer: s.in_defer,
+        defer_label_floor: s.defer_label_floor,
         in_unsafe: s.in_unsafe,
         in_bitwise_literal_context: s.in_bitwise_literal_context,
         in_negated_literal_context: s.in_negated_literal_context,

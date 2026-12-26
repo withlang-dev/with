@@ -11662,8 +11662,6 @@ impl Sema:
             return check_for(node) as TypeId
 
         if kind == NodeKind.NK_BREAK:
-            if in_defer != 0:
-                emit_error_code("break not allowed in defer", node, "E0901")
             let val = ast.get_data0(node as NodeId)
             let label = ast.get_data1(node as NodeId)
             let target = if label != 0: resolve_labeled_control(label, node) else: resolve_innermost_loop_control(node, "break")
@@ -11671,22 +11669,23 @@ impl Sema:
                 mark_function_label_used(label)
             if target >= 0:
                 break_target_nodes.insert(label_nodes[target], 1)
+            if in_defer != 0 and target < defer_label_floor: emit_error_code("break not allowed in defer", node, "E0901")
             capture_loop_break_move_state(target)
             check_break_value_for_target(target, val, node)
             return ty_never
 
         if kind == NodeKind.NK_CONTINUE:
-            if in_defer != 0:
-                emit_error_code("continue not allowed in defer", node, "E0901")
             let label = ast.get_data0(node as NodeId)
             if label != 0:
                 let target = resolve_labeled_control(label, node)
                 if target >= 0 and label_kinds[target] == LabelFrameKind.LFK_BLOCK:
                     emit_error("cannot continue a labeled block; only loops support continue", node)
                 mark_function_label_used(label)
+                if in_defer != 0 and target < defer_label_floor: emit_error_code("continue not allowed in defer", node, "E0901")
                 check_loop_continue_carried_move(target, node)
             else:
                 let target = resolve_innermost_loop_control(node, "continue")
+                if in_defer != 0 and target < defer_label_floor: emit_error_code("continue not allowed in defer", node, "E0901")
                 check_loop_continue_carried_move(target, node)
             return ty_never
 
@@ -11922,9 +11921,12 @@ impl Sema:
 
         if kind == NodeKind.NK_DEFER or kind == NodeKind.NK_ERRDEFER:
             let saved = in_defer
+            let saved_floor = defer_label_floor
             in_defer = 1
+            defer_label_floor = label_nodes.len32()
             check_expr(ast.get_data0(node as NodeId))
             in_defer = saved
+            defer_label_floor = saved_floor
             return ty_void
 
         if kind == NodeKind.NK_TUPLE:
