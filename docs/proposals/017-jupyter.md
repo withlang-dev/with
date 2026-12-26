@@ -810,8 +810,8 @@ so.
 **Counts.** 122 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 11 open: A3, which waits for the darwin seed
-being cut from main, and 10 of O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
+reopened as an item of L; 7 open: A3, which waits for the darwin seed
+being cut from main, and 6 of O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
@@ -1684,12 +1684,23 @@ Closed so far, each shown failing by the review's run of its probe on
 | O9 | `d9401055e` | `cases/session_reach_escapes` (19 scenarios) |
 | O11 | `e77483e27` | `cases/session_generic_bounds` |
 | O18 | `00977651b` | `cases/session_error_related` |
+| O5, O6, O12, O13 | `0f8510639` | `cases/session_stopped_cell` (8 cases) |
 
 O15 also fixed what lay behind the refusal: a closure's `return` and
 `?` were typed against the enclosing function's return type. A `return`
 inside an `async` block inside a `defer` is still refused: the spec
 gives `return` in an `async` block no meaning of its own, so it would
 leave the `defer`.
+
+O13's rule for a binding whose `let` never ran, taken after asking a
+second agent which rule fits D292: the binding is removed when nothing
+committed reads it, and stays declared without a value when a function
+of the stopped cell reads it. Three lines of `session_cell_panic`
+changed from "has no value" to "undefined variable" with it.
+
+O3 removed the refusal L6 added (a redefinition whose destructor reads a
+later binding): the plan now destroys such a pair in the order that
+works, and refuses only a true cycle.
 
 Reads of destroyed memory, or a leak, from safe code:
 
@@ -1711,10 +1722,10 @@ Reads of destroyed memory, or a leak, from safe code:
 - [ ] O4. A closure that captures a local, inside a redefined generic,
   reads a session `Box[Point]` as its raw address while the box is live
   (probe 06b).
-- [ ] O5. M9 again. `eat(move kept); boom(true); let kept = &xs[0]`: the
+- [x] O5. M9 again. `eat(move kept); boom(true); let kept = &xs[0]`: the
   panic skips the view rebinding and `kept` is restored though it was
   moved and destroyed (probes 09, 09b).
-- [ ] O6. M7 again. `let g = [move g]; boom(true); let g = (move g, 2)`:
+- [x] O6. M7 again. `let g = [move g]; boom(true); let g = (move g, 2)`:
   the first rebinding completed, the panic skipped the second, and the
   list is never destroyed and `g` has no value (probe 07).
 
@@ -1737,10 +1748,10 @@ Wrong behaviour:
   (`where List[T]: Tr`), with a generic trait (`where T: Conv[str]`) or
   with a shape (`where T: { z: i64 }`) is not checked when an earlier
   instance follows (probe 08).
-- [ ] O12. M9 again. After `var g = take(g); boom(true); let g = take(g)`
+- [x] O12. M9 again. After `var g = take(g); boom(true); let g = take(g)`
   the binding's mutability is the one from before the cell, not the
   one the completed rebinding gave it (probe 09, cases 9d and 9e).
-- [ ] O13. REPL. After `let x = fail(true)` panics, `let x = "text"` is
+- [x] O13. REPL. After `let x = fail(true)` panics, `let x = "text"` is
   an internal compiler error; and a binding whose `let` never ran is
   listed by `%who` as uninitialized. Jupyter with Python lists no such
   name (probes 23c, 23d).
