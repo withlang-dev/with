@@ -1,4 +1,4 @@
-//! expect-stdout: PASS JIT-013: guarded, unguarded and unknown entries across nine engines including libspng -> zlib
+//! expect-stdout: PASS JIT-013: guarded, unguarded and unknown entries across eleven engines including libspng -> zlib
 //! expect-stdout: PASS JIT-002/004/013: reviewed engine imports bound to the target C and math libraries
 //! expect-stdout: a caller written before the function it calls: refused, then 1
 //! expect-stdout: a function stored in an earlier variable: refused, then 4

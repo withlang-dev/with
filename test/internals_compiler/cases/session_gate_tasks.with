@@ -61,20 +61,25 @@ fn exercise(exe: &str, opt: i32):
     assert(healthy.exec_result == "42" and healthy.output.replace("\r\n", "\n").trim() == "2\n3\n4", healthy.output)
     print(f"-O{opt} an interrupt through three tasks")
 
-    for cell in [
-        "async fn versioned_task(n: i64) -> i64:\n    n + 1",
-        "let saved_async = versioned_task",
-        "fn start_version(n: i64) -> Task[i64]: versioned_task(n)",
-        "saved_async(41).await",
-        "start_version(41).await",
-        "let already_started = saved_async(41)",
-        "async fn versioned_task(n: i64) -> i64:\n    n + 2",
-        "saved_async(40).await",
-        "start_version(40).await",
-        "versioned_task(40).await",
+    for (cell, wanted) in [
+        ("async fn versioned_task(n: i64) -> i64:\n    n + 1", ""),
+        ("let saved_async = versioned_task", ""),
+        ("fn start_version(n: i64) -> Task[i64]: versioned_task(n)", ""),
+        ("saved_async(41).await", "42"),
+        ("start_version(41).await", "42"),
+        ("let already_started = saved_async(41)", ""),
+        ("async fn versioned_task(n: i64) -> i64:\n    n + 2", ""),
+        ("already_started.await", "43"),
+        ("saved_async(40).await", "42"),
+        ("start_version(40).await", "42"),
+        ("versioned_task(40).await", "42"),
+        ("use std.channel\nlet (rtx, rrx) = chan[i64](1)\nlet (gtx, grx) = chan[i64](1)\nasync fn entered_version(n: i64, r: Sender[i64], g: Receiver[i64]) -> i64:\n    r.send(1)\n    (g.recv() ?? 0) + n + 1\nlet in_flight = entered_version(40, rtx, grx)\nassert((rrx.recv() ?? 0) == 1)", ""),
+        ("async fn entered_version(n: i64, r: Sender[i64], g: Receiver[i64]) -> i64:\n    r.send(1)\n    (g.recv() ?? 0) + n + 100", ""),
+        ("gtx.send(1)\nin_flight.await", "42"),
+        ("let (rtx2, rrx2) = chan[i64](1)\nlet (gtx2, grx2) = chan[i64](1)\nlet after_redef = entered_version(40, rtx2, grx2)\ngtx2.send(1)\nassert((rrx2.recv() ?? 0) == 1)\nafter_redef.await", "141"),
     ]:
         let result = accepted(eng, cell)
-        assert(not cell.ends_with(".await") or result.exec_result == "42", f"{cell} showed {result.exec_result}")
+        assert(wanted.len() == 0 or result.exec_result == wanted, f"{cell} showed {result.exec_result}, expected {wanted}")
     print(f"-O{opt} tasks and replacement")
 
     accepted(eng, "var count = 0")
