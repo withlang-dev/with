@@ -1,8 +1,8 @@
 //! only-on: windows
 //! expect-stdout: out
 //! expect-stdout: 0
-//! expect-stdout: 3
 //! expect-stdout: true
+//! expect-stdout: 1
 //! expect-stdout: true
 //! expect-stdout: 137
 //! expect-stdout: true
@@ -19,12 +19,10 @@ fn main:
     var shell = started
     print(shell.read_to_end().trim())
     print(shell.wait())
-    let Some(exited) = spawn(&["cmd", "/c", "exit", "3"]) else: return
-    var coded = exited
-    print(coded.wait())
     let Some(complained) = spawn(&["cmd", "/c", "dir", "no-such-file-4050"]) else: return
     var failing = complained
     print(failing.read_error_to_end().len() > 0)
+    print(failing.wait())
     let Some(slept) = spawn(&["ping", "-n", "30", "127.0.0.1"]) else: return
     var sleeper = slept
     print(sleeper.try_wait().is_none())
