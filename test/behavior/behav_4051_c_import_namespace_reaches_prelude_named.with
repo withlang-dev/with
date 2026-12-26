@@ -10,4 +10,3 @@ fn main:
     let text: [u8; 3] = [104, 105, 10]
     let n = unsafe { posix.write(1, &raw const text as *const c_void, 3) }
     print(n)
-    posix._exit(0)

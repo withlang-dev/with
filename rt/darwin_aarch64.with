@@ -2401,6 +2401,16 @@ contract libsystem:
     fn rt_libc_dup2
         preserves domain environ
         preserves domain locale
+    // POSIX pipe(2): creates a pair of descriptors and writes them into the
+    // caller's array; does not modify the process environment or locale.
+    fn rt_libc_pipe
+        preserves domain environ
+        preserves domain locale
+    // POSIX signal(2): sets the disposition of one signal; does not modify
+    // the process environment or locale.
+    fn rt_libc_signal
+        preserves domain environ
+        preserves domain locale
     // POSIX getrlimit(2): writes a resource limit into the caller's buffer;
     // does not modify the process environment or locale.
     fn rt_libc_getrlimit
