@@ -1,0 +1,66 @@
+//! expect-stdout: else_defer=12
+//! expect-stdout: match_arm_defer=111
+//! expect-stdout: nested_defer_body=3
+//! expect-stdout: errdefer_single ok=true err=true
+//! expect-stdout: errdefer_in_loop err=true
+//! expect-stdout: in-defer 0
+//! expect-stdout: drop 0
+//! expect-stdout: in-defer 1
+//! expect-stdout: drop 1
+//! expect-stdout: in-defer 2
+//! expect-stdout: drop 2
+
+type Guard { id: i64 }
+impl Drop for Guard:
+    move fn drop(): print(f"drop {id}")
+
+fn else_defer() -> i64:
+    var total: i64 = 0
+    for i in 0..3:
+        if i == 1: total += 10
+        else: defer: total += 1
+    total
+
+fn match_arm_defer() -> i64:
+    var total: i64 = 0
+    for i in 0..3:
+        match i:
+            0 => defer: total += 1
+            1 => defer: total += 10
+            _ => defer: total += 100
+    total
+
+fn nested_defer_body() -> i64:
+    var total: i64 = 0
+    for i in 0..3:
+        defer: defer: total += 1
+    total
+
+fn errdefer_single_body(fail: bool) -> Result[i64, str]:
+    if true:
+        errdefer: print("errdefer-ran")
+    if fail: return Err("boom")
+    Ok(7)
+
+fn errdefer_in_loop(fail: bool) -> Result[i64, str]:
+    for i in 0..2:
+        errdefer: print(f"loop-errdefer-{i}")
+    if fail: return Err("boom")
+    Ok(9)
+
+fn guard_in_single_defer():
+    for i in 0..3:
+        defer:
+            let g = Guard { id: i }
+            print(f"in-defer {g.id}")
+
+fn main:
+    print(f"else_defer={else_defer()}")
+    print(f"match_arm_defer={match_arm_defer()}")
+    print(f"nested_defer_body={nested_defer_body()}")
+    let r1 = errdefer_single_body(false)
+    let r2 = errdefer_single_body(true)
+    print(f"errdefer_single ok={r1.is_ok()} err={r2.is_err()}")
+    let r3 = errdefer_in_loop(true)
+    print(f"errdefer_in_loop err={r3.is_err()}")
+    guard_in_single_defer()

@@ -1,0 +1,9 @@
+//! expect-stdout: took arm 0
+//! expect-stdout: after match
+
+fn main:
+    match 0:
+        0 => print("took arm 0")
+        1 => defer: print("BUG: untaken arm 1 defer ran!")
+        _ => defer: print("BUG: untaken arm _ defer ran!")
+    print("after match")

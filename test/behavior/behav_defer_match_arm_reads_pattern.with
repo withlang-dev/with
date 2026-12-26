@@ -1,0 +1,11 @@
+//! expect-stdout: arm-none
+//! expect-stdout: after-match
+
+fn touch(opt: Option[str]):
+    match opt:
+        Some(s) => defer: print(f"arm-some len={s.len()} val={s}")
+        None => print("arm-none")
+    print("after-match")
+
+fn main:
+    touch(None)
