@@ -1,0 +1,17 @@
+//! expect-stdout: ok 5
+
+use std.thread
+fn main:
+    var out = ""
+    var n = 0
+    scope s =>
+        s.spawn(() => 0)
+        if n == 0:
+            out = "ok"
+        else:
+            out = "no"
+    scope s =>
+        s.spawn(() => 0)
+        if n == 0:
+            n += 5
+    print(f"{out} {n}")
