@@ -469,7 +469,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
     var write_back = false
     var out_path = ""
     var arg = ""
-    var i: i32 = 2
+    var i = 2
     while i < argc:
         let token = with_arg_at(i)
         if token == "--help" or token == "-h":
@@ -496,7 +496,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
     if unopened.len() > 0:
         with_eprint("error: " ++ unopened)
         return 1
-    defer: session_document_close(&document)
+    defer: session_document_close(document)
     var (run, unstarted) = session_document_begin(document, with_self_exe())
     if unstarted.len() > 0:
         with_eprint("error: notebook session init failed: " ++ unstarted)
@@ -529,7 +529,7 @@ fn jupyter_notebook_cli_main(argc: i32) -> i32:
         return 1
     if write_back:
         let dest = if out_path.len() > 0: out_path else: document.path ++ ""
-        let write_err = session_document_write_results(document, &run.results, rc == 0, dest)
+        let write_err = session_document_write_results(document, run.results, rc == 0, dest)
         if write_err.len() > 0:
             with_eprint("error: " ++ write_err)
             return 1

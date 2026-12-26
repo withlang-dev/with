@@ -3036,7 +3036,7 @@ fn conan_install_from_source(name: &str, version: &str, project_root: &str, dept
                         let raw_contract = runtime_read_file(dep_contract)
                         let contract_edits = contract_rename_edits(raw_contract)
                         if contract_edits.len() > 0:
-                            let _rewritten = runtime_write_file(dep_contract, contract_rename_apply(raw_contract, &contract_edits))
+                            let _rewritten = runtime_write_file(dep_contract, contract_rename_apply(raw_contract, contract_edits))
                     let report = runtime_read_file(dep_dir ++ "/contract-report.txt")
                     let line_end = report.find("\n")
                     let summary = if line_end >= 0: report.slice(0, line_end) else: report

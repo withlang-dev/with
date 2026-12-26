@@ -10757,13 +10757,13 @@ impl Sema:
         seen.insert(start, 1)
         var at = 0
         while at < work.len():
-            var call: i32 = index.head.get(work[at]) ?? -1
+            var call = index.head.get(work[at]) ?? -1
             at += 1
             while call >= 0:
-                let target_start: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 3]
-                let target_count: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 4]
+                let target_start = global_calls[call * GLOBAL_CALL_STRIDE + 3]
+                let target_count = global_calls[call * GLOBAL_CALL_STRIDE + 4]
                 for ti in target_start..target_start + target_count:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
+                    let target = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
                     if not seen.contains(target):
                         seen.insert(target, 1)
                         work.push(target)
@@ -10795,7 +10795,7 @@ impl Sema:
         for (at, owner) in owners.enumerate():
             for body in session_reached_from(glue[at], index):
                 if body < 0 or body >= sig_names.len32() or not redefined.contains(sig_names[body]): continue
-                let now: i32 = sig_lookup.get(sig_names[body]) ?? -1
+                let now = sig_lookup.get(sig_names[body]) ?? -1
                 if now < 0: continue
                 let reads = session_reached_from(now, index)
                 var record = 0

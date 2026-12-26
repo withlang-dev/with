@@ -28,8 +28,8 @@ fn base64_encoded_len(length: i64):
 fn base64_validate(text: &str) -> Result[i64, DecodeError]:
     if text.len() % 4 != 0:
         return Err(.InvalidLength(text.len()))
-    var first_pad: i64 = -1
-    var i: i64 = 0
+    var first_pad = -1
+    var i = 0
     while i < text.len():
         let byte = text[i]
         if byte == 61:
@@ -55,7 +55,7 @@ fn base64_validate(text: &str) -> Result[i64, DecodeError]:
 /// Encode bytes as canonical padded RFC 4648 Base64.
 pub fn base64_encode(data: []u8) -> str:
     let out = StringBuilder.with_capacity(base64_encoded_len(data.len()))
-    var offset: i64 = 0
+    var offset = 0
     while offset < data.len():
         let remaining = data.len() - offset
         let count = if remaining >= 3: 3 else: remaining
@@ -77,7 +77,7 @@ pub fn base64_encode(data: []u8) -> str:
 pub fn base64_decode(text: &str) -> Result[List[u8], DecodeError]:
     let padding = base64_validate(text)?
     let out = List[u8].with_capacity((text.len() / 4) * 3 - padding)
-    var offset: i64 = 0
+    var offset = 0
     while offset < text.len():
         let final_quantum = offset + 4 == text.len()
         let symbols = if final_quantum: 4 - padding else: 4

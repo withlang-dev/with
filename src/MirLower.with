@@ -3902,7 +3902,7 @@ impl MirBuilder:
 
     mut fn reset_stale_session_slots():
         for sym in &sema.session_frame_stale:
-            let tid: i32 = sema.slot_type(sym)
+            let tid = sema.slot_type(sym)
             if tid == 0 or copy_is_bits(tid): continue
             let slot = ensure_global_local(sym)
             if slot < 0: continue
@@ -3911,7 +3911,7 @@ impl MirBuilder:
 
     mut fn schedule_session_release():
         for sym in sema.session_live_bindings():
-            let tid: i32 = sema.slot_type(sym)
+            let tid = sema.slot_type(sym)
             if tid == 0 or copy_is_bits(tid): continue
             schedule_drop(ensure_global_local(sym), DropKind.DK_VALUE)
 

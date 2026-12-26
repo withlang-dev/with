@@ -8728,7 +8728,7 @@ impl CCodegen:
                 out.push(CGlobalDef { sym, name: "", text: "extern " ++ c_decl(tid, global_c_name(sym)) ++ ";\n" })
         for si in 0..sema.slot_order.len():
             let slot_sym = sema.slot_order[si]
-            let slot_tid: i32 = sema.slot_type(slot_sym)
+            let slot_tid = sema.slot_type(slot_sym)
             if slot_tid == 0: continue
             out.push(CGlobalDef { sym: slot_sym, name: global_c_name(slot_sym), text: "static " ++ c_decl(slot_tid, global_c_name(slot_sym)) ++ " = " ++ global_zero_text(slot_tid) ++ ";\n" })
         out

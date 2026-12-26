@@ -3353,7 +3353,7 @@ fn repo_lock_owner_path():
     repo_lock_path() ++ "/owner"
 
 fn repo_lock_parse_field_i64(owner: &str, key: &str) -> i64:
-    var search_from: isize = 0
+    var search_from = 0
     while search_from < owner.len():
         let at = owner.find(key, search_from)
         if at < 0: return -1
@@ -3368,7 +3368,7 @@ fn repo_lock_parse_field_i64(owner: &str, key: &str) -> i64:
             if ch < 48 or ch > 57: break
             pos += 1
         if pos == start: return -1
-        var val: i64 = 0
+        var val = 0
         var i = start
         while i < pos:
             val = val * 10 + (owner[i] as i64 - 48)
@@ -3389,7 +3389,7 @@ fn repo_lock_process_start(pid: i32) -> i64:
     if os == "Linux":
         let stat = with_fs_read_file(f"/proc/{pid}/stat")
         if stat.len() == 0: return 0
-        var close_at: isize = stat.len() - 1
+        var close_at = stat.len() - 1
         while close_at >= 0 and stat[close_at] != 41:
             close_at -= 1
         if close_at < 0 or close_at + 2 >= stat.len(): return 0
@@ -3400,7 +3400,7 @@ fn repo_lock_process_start(pid: i32) -> i64:
             while pos < stat.len() and stat[pos] == 32: pos += 1
             field += 1
         if field != 19 or pos >= stat.len(): return 0
-        var val: i64 = 0
+        var val = 0
         var digits = 0
         while pos < stat.len() and stat[pos] >= 48 and stat[pos] <= 57:
             val = val * 10 + (stat[pos] as i64 - 48)
@@ -3427,10 +3427,10 @@ fn repo_lock_process_start(pid: i32) -> i64:
         let times_addr = wl_search_symbol("GetProcessTimes")
         let close_addr = wl_search_symbol("CloseHandle")
         if open_addr == 0 or times_addr == 0 or close_addr == 0: return 0
-        var creation: u64 = 0
-        var exit_t: u64 = 0
-        var kernel_t: u64 = 0
-        var user_t: u64 = 0
+        var creation = 0
+        var exit_t = 0
+        var kernel_t = 0
+        var user_t = 0
         unsafe:
             let open_proc: extern "C" fn(u32, i32, u32) -> i64 = *(&open_addr as *const u64 as *const extern "C" fn(u32, i32, u32) -> i64)
             let get_times: extern "C" fn(i64, *mut u64, *mut u64, *mut u64, *mut u64) -> i32 = *(&times_addr as *const u64 as *const extern "C" fn(i64, *mut u64, *mut u64, *mut u64, *mut u64) -> i32)
@@ -3484,7 +3484,7 @@ fn repo_lock_acquire(target_name: &str) -> bool:
         return true
     let owner_path = repo_lock_owner_path()
     var owner = ""
-    var wait_step: i32 = 0
+    var wait_step = 0
     while wait_step < 10:
         if with_fs_file_exists(owner_path) != 0:
             owner = with_fs_read_file(owner_path)

@@ -79,7 +79,7 @@ fn session_document_marked_cells(text: &str) -> List[DocumentCell]:
     let cells = List[DocumentCell].new()
     let lexer = Lexer.init(text, 0)
     let tokens = lexer.tokenize_with_comments()
-    var start: isize = 0
+    var start = 0
     var code = true
     var seen_marker = false
     for (i, tag) in tokens.tags.enumerate():
@@ -103,6 +103,8 @@ fn session_document_marked_cells(text: &str) -> List[DocumentCell]:
     if seen_marker or last.trim().len() > 0:
         cells.push(DocumentCell { id: f"c{cells.len() + 1}", code, kind: if code: "code" else: "markdown", source: last ++ "" })
     cells
+
+fn session_document_whole(text: &str) -> i64: text.parse() ?? -1
 
 fn session_document_json_source_text(kind: i32, raw: &str) -> (bool, str):
     if kind == 1: return (true, raw ++ "")
@@ -147,7 +149,7 @@ fn session_document_open_ipynb(path: &str) -> (Document, str):
     if not root.ok: return (unopened, "invalid JSON in notebook: " ++ path)
     let (has_format, format_kind, format) = jup_json_entry(root, "nbformat")
     if not has_format: return (unopened, "notebook missing nbformat field: " ++ path)
-    let nbformat: i64 = format.parse() ?? -1
+    let nbformat = session_document_whole(format)
     if format_kind != 2 or nbformat < 0: return (unopened, "notebook nbformat must be an integer: " ++ path)
     if nbformat != 4:
         return (unopened, f"unsupported nbformat {nbformat} (expected 4): " ++ path)
@@ -192,9 +194,9 @@ fn session_document_open_ipynb(path: &str) -> (Document, str):
 fn session_document_json_lines(text: &str) -> str:
     var sb = StringBuilder.new()
     sb.push_str("[")
-    var start: isize = 0
+    var start = 0
     var first = true
-    var i: isize = 0
+    var i = 0
     while i < text.len():
         if text.byte_at(i) == 10:
             if not first: sb.push_str(",")
@@ -224,8 +226,8 @@ fn session_document_ipynb_outputs(item: &DocumentCellResult) -> str:
         sb.push_str("]")
         return sb.to_str()
     let res = &item.result
-    var out: isize = 0
-    var err: isize = 0
+    var out = 0
+    var err = 0
     for disp in &res.presentation.displays:
         if out < disp.stdout_bytes:
             if not first: sb.push_str(",")
@@ -281,7 +283,7 @@ fn session_document_write_ipynb(document: &Document, results: &List[DocumentCell
         sb.push_str(" \"cells\": [\n")
         for (ci, cell_value) in cell_values.enumerate():
             if ci > 0: sb.push_str(",\n")
-            var matched: isize = -1
+            var matched = -1
             for (ri, r) in results.enumerate():
                 if r.position == ci and matched < 0: matched = ri
             if matched < 0:
@@ -365,7 +367,7 @@ fn session_document_parse_wnb_toml(text: &str) -> (bool, List[str], str):
     if lb < 0 or rb < lb: return (false, [], "notebook.toml malformed cells array")
     let inner = buf.slice(lb + 1, rb).trim()
     if inner.len() > 0:
-        var i: isize = 0
+        var i = 0
         while i < inner.len():
             while i < inner.len() and (inner[i] == ' ' or inner[i] == ',' or inner[i] == '\t' or inner[i] == '\r' or inner[i] == '\n'):
                 i += 1
@@ -616,7 +618,7 @@ fn session_document_wnb_base_inputs(document: &Document) -> str:
         sb.push_str("with.toml " ++ bundle_text_sha256(document.wnb_with_toml) ++ "\n")
     if document.wnb_has_lock_json:
         sb.push_str(".with/lock.json " ++ bundle_text_sha256(document.wnb_lock_json) ++ "\n")
-    let sorted = session_document_sorted_attachments(&document.attachment_names)
+    let sorted = session_document_sorted_attachments(document.attachment_names)
     for idx in &sorted:
         let name = &document.attachment_names[idx]
         let bytes = &document.attachment_bytes[idx]
@@ -633,8 +635,8 @@ fn session_document_wnb_cell_files(item: &DocumentCellResult, source_sha: &str, 
             acc.push_error("CompileError", item.refused)
     else:
         let res = &item.result
-        var out: isize = 0
-        var err: isize = 0
+        var out = 0
+        var err = 0
         for disp in &res.presentation.displays:
             if out < disp.stdout_bytes:
                 acc.push_stream("stdout", res.output.slice(out, disp.stdout_bytes))
@@ -692,7 +694,7 @@ fn session_document_write_wnb(document: &Document, results: &List[DocumentCellRe
         let _rm = runtime_remove_file(tmp_zip)
         return "cannot write .with/lock.json into .wnb archive"
     for (ai, aname) in document.attachment_names.enumerate():
-        if zw.add_bytes(aname, &document.attachment_bytes[ai]).is_err():
+        if zw.add_bytes(aname, document.attachment_bytes[ai]).is_err():
             let _rm = runtime_remove_file(tmp_zip)
             return "cannot write attachment " ++ aname ++ " into .wnb archive"
     for item in results:
@@ -709,7 +711,7 @@ fn session_document_write_wnb(document: &Document, results: &List[DocumentCellRe
             let _rm = runtime_remove_file(tmp_zip)
             return "cannot write " ++ prefix ++ "index.toml"
         for (fi, fname) in fnames.enumerate():
-            let wrote = if fis_bin[fi]: zw.add_bytes(prefix ++ fname, &fbins[fi]).is_ok() else: zw.add_text(prefix ++ fname, ftexts[fi]).is_ok()
+            let wrote = if fis_bin[fi]: zw.add_bytes(prefix ++ fname, fbins[fi]).is_ok() else: zw.add_text(prefix ++ fname, ftexts[fi]).is_ok()
             if not wrote:
                 let _rm = runtime_remove_file(tmp_zip)
                 return "cannot write " ++ prefix ++ fname
@@ -817,12 +819,12 @@ impl DocumentRun:
             var site = sess_diagnostic("session", 1, 1)
             let (ok, said, _, refused) = jupyter_interactive_command(engine, cmd, source, site)
             let out = DocumentCellResult { id, position, ok, command: true, said, refused, timing: "", result: session_document_no_result() }
-            results.push(session_document_clone_result(&out))
+            results.push(session_document_clone_result(out))
             return out
         let (after, result, timing) = jupyter_submit_source(engine, source, true, cmd)
         engine = after
         let out = DocumentCellResult { id, position, ok: result.ok, command: false, said: "", refused: "", timing, result }
-        results.push(session_document_clone_result(&out))
+        results.push(session_document_clone_result(out))
         out
 
     mut fn finish() -> (str, str, str):
@@ -857,7 +859,7 @@ fn session_document_run(document: &Document, exe: &str, stop_on_error: bool = tr
     var write_issue = ""
     if write_back:
         let dest = if out_path.len() > 0: out_path ++ "" else: document.path ++ ""
-        write_issue = session_document_write_results(document, &run.results, all_ok and issue.len() == 0, dest)
+        write_issue = session_document_write_results(document, run.results, all_ok and issue.len() == 0, dest)
     let total_issue = if issue.len() > 0: issue else: write_issue
     DocumentRunResult {
         ok: all_ok and total_issue.len() == 0,

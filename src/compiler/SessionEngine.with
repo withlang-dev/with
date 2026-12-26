@@ -682,10 +682,9 @@ fn session_fault_place(where: &str) -> (i64, i32, i32, i64):
     let quiet = where.slice(close, where.len()).starts_with(marked)
     let named = if quiet: where.find("):") else: close
     if named < 0 or not where.slice(named + 1, where.len()).starts_with(":"): return (0, 0, 0, 0)
-    let silent: i64 = if quiet: where.slice(close + marked.len(), named).parse() ?? 0 else: 0
     let parts = where.slice(named + 2, where.len()).split(":")
     if parts.len() != 2: return (0, 0, 0, 0)
-    (where.slice(6, close).parse() ?? 0, parts[0].parse() ?? 0, parts[1].parse() ?? 0, silent)
+    (where.slice(6, close).parse() ?? 0, parts[0].parse() ?? 0, parts[1].parse() ?? 0, if quiet: where.slice(close + marked.len(), named).parse() ?? 0 else: 0)
 
 fn session_refresh_catalog(mut eng: SessionEngine, running: i64, count: i64):
     eng.slots = []
@@ -1479,7 +1478,7 @@ fn session_engine_run_cached_program(cache_prefix: &str, opt_level: i32, argv0: 
 
     var run_ok = true
     var run_err = ""
-    var caught: i32 = 0
+    var caught = 0
     if session.provider == "win-pe":
         let wroot_em = session_build_win_cell_root_and_thunks_obj(opt_level, root_symbol, argv_addr, (&raw mut status) as i64)
         if wroot_em.1.len() > 0 or wroot_em.0 == 0:
@@ -1545,7 +1544,7 @@ fn session_engine_run_cached_program(cache_prefix: &str, opt_level: i32, argv0: 
                                 g_active_session_ctx = prev_ctx
                                 g_session_root_cookie = prev_cookie
     else:
-        var obj_buf: i64 = 0
+        var obj_buf = 0
         unsafe:
             let raw_bytes = str_copy_bytes(obj_str)
             obj_buf = wl_mem_buf_copy_from_bytes(raw_bytes as i64, obj_str.len(), "cli")
@@ -1569,7 +1568,7 @@ fn session_engine_run_cached_program(cache_prefix: &str, opt_level: i32, argv0: 
             else:
                 let extra_bufs = List[i64].new()
                 for member in &members:
-                    var eb: i64 = 0
+                    var eb = 0
                     unsafe:
                         let rb = str_copy_bytes(member.data)
                         eb = wl_mem_buf_copy_from_bytes(rb as i64, member.data.len(), member.name)
@@ -1665,7 +1664,7 @@ fn session_engine_run_program_with_cache(mut comp: Compilation, src_path: &str, 
     let arg = with_str_to_cstr_ref(argv0)
     var args: [2]i64 = [arg as i64, 0]
     let argv_addr = (&raw mut args) as i64
-    var status: i32 = 0
+    var status = 0
     g_guest_fault_fd = fd
     let entry = if live_stdio: "cli" else: "orc_agree"
     let mat = session_compile_materialize_and_run_keep_with_dispatch(

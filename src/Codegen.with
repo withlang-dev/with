@@ -6879,7 +6879,7 @@ impl Codegen:
                 module_object_mode = saved_mom
         for si in 0..sema.slot_order.len():
             let slot_sym = sema.slot_order[si]
-            let slot_tid: i32 = sema.slot_type(slot_sym)
+            let slot_tid = sema.slot_type(slot_sym)
             if slot_tid == 0: continue
             let slot_llvm = sema_type_to_llvm(sema.resolve_alias(slot_tid as TypeId))
             if slot_llvm == 0: continue

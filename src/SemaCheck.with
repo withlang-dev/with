@@ -4213,7 +4213,7 @@ impl Sema:
         for ri in 0..script_capture_records.len() / 4:
             let rbody: i32 = script_capture_records[ri * 4]
             let rsym: i32 = script_capture_records[ri * 4 + 1]
-            let rtid: i32 = slot_type(rsym)
+            let rtid = slot_type(rsym)
             if rtid != 0 and type_is_ephemeral_value(rtid) and not direct.contains(rbody):
                 direct.insert(rbody, rsym)
         if direct.len() == 0:
