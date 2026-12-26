@@ -807,11 +807,11 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 98 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 122 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 1 open: A3, which waits for the darwin seed
-being cut from main. M13, N1 and N2 are on the branch `session/m13`,
+reopened as an item of L; 23 open: A3, which waits for the darwin seed
+being cut from main, and O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
@@ -1648,6 +1648,112 @@ seed or release had been cut since v0.16.1.
   other; #3941 made the compiler do so and updated the copy in
   `test/behavior`, not this one. The expectation now matches the spec
   (`0a729a6af`). No compiler change.
+- [x] N3. `emit-c` refused `Enum.from_int`, which the compiler's own
+  sources use. Emitted as a switch (`37aaeb655`); test
+  `test/emit_c/enum_from_int.with`. The switch is wrong for values wider
+  than the argument: O8.
+- [x] N4. The emitted compiler had 102 C errors from code added since
+  the last seed: a runtime function used as a value, three runtime
+  functions never declared, six slotmap, fiber and channel functions
+  declared twice, a function-pointer type written before the closure
+  type its parameter points at, and a tuple assigned to a tuple of
+  another integer width. Fixed in `19f2852b1`; tests
+  `test/emit_c/fn_pointer_type_takes_closure_pointer.with` and
+  `test/emit_c/tuple_integer_widens.with`, shown failing before, and the
+  lane `emit-c-test` for the runtime-function cases, which no user
+  program can write.
+
+#### O. Found by the fourth review (45 probes, branch `session/m13`)
+
+The review ran every probe; its file is `review.md` beside the probes.
+Several are holes in a fix of group M whose test covered one shape
+only; each line names the item it reopens. A test here is the review's
+probe, run as a scenario of the named case.
+
+Reads of destroyed memory, or a leak, from safe code:
+
+- [ ] O1. M2 again. A closure made at the top level of a cell (plain,
+  one returning an `async` block, one returning a comprehension) calls
+  `f`; a later cell redefines `f` to read `b`, and `b` can be moved.
+  The same for a closure returned by a function that is then redefined
+  with the same signature, and for a closure inside a live function
+  that captures a local and reads `b` (probes 02, 22, 22c).
+- [ ] O2. M4 again. A function value stored in an imported module's
+  global, or held by a pulled generator, is not seen by the reach rule
+  (probes 04f, 04d).
+- [ ] O3. M6 again. The order of destruction at close misses a callable
+  held in another binding or in an imported module's global, and a
+  redefined clause group; and when two destructors need each other it
+  falls back to reverse order silently, where the cell that closes the
+  cycle must be refused (probes 06, 04f). The older refusal for a plain
+  `fn` and the newer reordering are two mechanisms for one rule.
+- [ ] O4. A closure that captures a local, inside a redefined generic,
+  reads a session `Box[Point]` as its raw address while the box is live
+  (probe 06b).
+- [ ] O5. M9 again. `eat(move kept); boom(true); let kept = &xs[0]`: the
+  panic skips the view rebinding and `kept` is restored though it was
+  moved and destroyed (probes 09, 09b).
+- [ ] O6. M7 again. `let g = [move g]; boom(true); let g = (move g, 2)`:
+  the first rebinding completed, the panic skipped the second, and the
+  list is never destroyed and `g` has no value (probe 07).
+
+Wrong behaviour:
+
+- [ ] O7. M12 again. A `defer` that is the whole body of a `match` arm
+  runs for arms not taken; `Some(s) => defer: ...` fails to lower; the
+  inner `defer` of `defer: defer: ...` never runs (probes 12, 12b, 12c).
+- [ ] O8. N3 again. The emitted switch for `from_int` takes the
+  argument's C type, so a declared value wider than the argument
+  collides or matches wrongly, a negative value matches an unsigned
+  argument, and a `u64` value prints as a negative number (probes 14 to
+  16b).
+- [ ] O9. M13 again. A default trait method that was never called is
+  lowered again in the cell that changes the signature of a function it
+  calls, and the cell fails LLVM verification (probe 13).
+- [ ] O10. A clause group replaced by a clause group of another
+  signature fails LLVM verification (probe 02, case 7).
+- [ ] O11. M8 again. A `where` clause on a compound type
+  (`where List[T]: Tr`), with a generic trait (`where T: Conv[str]`) or
+  with a shape (`where T: { z: i64 }`) is not checked when an earlier
+  instance follows (probe 08).
+- [ ] O12. M9 again. After `var g = take(g); boom(true); let g = take(g)`
+  the binding's mutability is the one from before the cell, not the
+  one the completed rebinding gave it (probe 09, cases 9d and 9e).
+- [ ] O13. REPL. After `let x = fail(true)` panics, `let x = "text"` is
+  an internal compiler error; and a binding whose `let` never ran is
+  listed by `%who` as uninitialized. Jupyter with Python lists no such
+  name (probes 23c, 23d).
+- [ ] O14. `impl Foo:`, `impl Tr for T:` and `trait Tr:` are reported
+  `invalid`, not `incomplete`, so they cannot be typed over several
+  lines in the REPL or a console client (probes 24, 25).
+- [ ] O15. `return` or `?` inside a closure, and `return` inside an
+  `async` block, are refused with E0901 when the closure or block is
+  inside a `defer` (probes 21, 21b). This is the case M11's line said
+  was not tried.
+- [ ] O16. M5 again. A record nested more than eight deep, or any
+  recursive type, is treated as able to hold a callable, so a move is
+  refused that nothing forbids (probe 05). The depth limit becomes a
+  set of visited types.
+- [ ] O17. M3 again. Renaming a parameter of a redefined generic counts
+  as a change of signature, because the headers are compared as text
+  (probe 03).
+- [ ] O18. M10 again. A superseded helper written in a silent cell is
+  named by the preceding counted cell, or `cell [0]`, in the panic
+  message and in `with_stale_callers` (probes 10, 25).
+
+Compiler defects outside sessions, met by the probes:
+
+- [ ] O19. `from_int` through a type alias crashes native code
+  generation (probe 17).
+- [ ] O20. A `distinct fn` value made with `as`, and an enum holding
+  `Box[dyn Tr]`, abort in `Codegen.coerce_value_to_type` (probe 04).
+- [ ] O21. An enum that holds a list of a struct that holds the enum
+  fails native code generation (probe 18).
+
+Tests that do not test their line:
+
+- [ ] O22. M11's test of `SessionCode.abandon` passes with the fix
+  removed. It needs an assertion on the flag and slot counts.
 
 ## 7. Decisions needed
 
