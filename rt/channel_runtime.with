@@ -15,7 +15,7 @@ extern fn with_fiber_yield() -> Unit
 extern fn with_runtime_has_fibers() -> i32
 extern fn with_runtime_run_one_step() -> Unit
 extern fn with_session_wait_interrupt_due() -> i32
-extern fn with_session_wait_interrupt_deliver() -> Unit
+extern fn with_session_wait_interrupt_deliver()
 extern fn with_runtime_current_cancel_requested() -> i32
 extern fn with_runtime_current_set_cancelled_return() -> Unit
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never

@@ -31,7 +31,7 @@ extern fn rt_thread_join(handle: i64) -> i32
 extern fn rt_nanosleep(ns: i64) -> i32
 extern fn rt_clock_ns() -> i64
 extern fn with_session_wait_interrupt_due() -> i32
-extern fn with_session_wait_interrupt_deliver() -> Unit
+extern fn with_session_wait_interrupt_deliver()
 // The thread a worker runs on, as Win32 numbers it.
 extern fn GetCurrentThreadId() -> u32
 extern fn AcquireSRWLockExclusive(lock: *mut u8)
