@@ -3906,10 +3906,10 @@ impl MirBuilder:
 
     mut fn reset_stale_session_slots():
         for sym in &sema.session_frame_stale:
-            let tid = sema.slot_type(sym)
-            if tid == 0 or copy_is_bits(tid): continue
             let slot = ensure_global_local(sym)
             if slot < 0: continue
+            let tid = body.local_type_ids[slot]
+            if tid == 0 or copy_is_bits(tid): continue
             let emptied = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(tid), 0, 0)
             body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(slot), emptied, 0)
 

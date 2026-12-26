@@ -1,0 +1,34 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const SETUP = "type Guard { id: i64, label: str }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\nfn take(g: Guard) -> Guard: Guard { id: g.id + 10, label: g.label ++ \"!\" }\nfn boom(really: bool):\n    if really: panic(\"stop\")\nfn fail_val(really: bool) -> i64:\n    if really: panic(\"stop\")\n    1\nlet kept = Guard { id: 1, label: \"heap\" }\nlet xs = [10, 20]\nlet g = Guard { id: 5, label: \"five\" }\nvar mg = Guard { id: 7, label: \"seven\" }\n"
+
+fn after_stop(named: &str, stopped: &str, then: &str, ok: bool, wanted: &str) -> i32:
+    let dir = runtime_temp_dir() ++ f"/with-session-stopped-{runtime_getpid()}-{named.len()}-{stopped.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let first = session.submit(SETUP)
+    assert(first.ok, first.message)
+    let stop = session.submit(stopped)
+    assert(not stop.ok and stop.caught != 0, f"{named}: the cell did not stop: {stop.message}")
+    let next = session.submit(then)
+    let told = if ok: next.shown.value ++ "" else: next.message ++ ""
+    let right = next.ok == ok and told.contains(wanted)
+    if not right: print(f"WRONG {named}: ok={next.ok} shown=[{next.shown.value}] message=[{next.message}]")
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    if right: 0 else: 1
+
+pub fn run_session_stopped_cell():
+    var wrong = 0
+    wrong += after_stop("a binding moved before the stop, its view rebinding skipped", "eat(move kept)\nboom(true)\nlet kept = &xs[0]\n", "kept.id\n", false, "`kept` has no value")
+    wrong += after_stop("a rebinding to new storage completed, a second skipped", "let g = [move g]\nboom(true)\nlet g = (move g, 2)\n", "g[0].id\n", true, "5")
+    wrong += after_stop("a var rebinding completed, a let rebinding skipped", "var g = take(g)\nboom(true)\nlet g = take(g)\n", "g = take(g)\ng.id\n", true, "25")
+    wrong += after_stop("a let rebinding completed, a var rebinding skipped", "let mg = take(mg)\nboom(true)\nvar mg = take(mg)\n", "mg = take(mg)\nmg.id\n", false, "cannot assign to immutable variable")
+    wrong += after_stop("a binding whose let never ran, read by nothing", "let fresh = fail_val(true)\n", "fresh\n", false, "undefined variable")
+    wrong += after_stop("that name bound again with another type", "let fresh = fail_val(true)\n", "let fresh = \"text\"\nfresh\n", true, "text")
+    wrong += after_stop("a binding whose let never ran, read by a function of the cell", "fn reads() -> i64: late\nboom(true)\nlet late = 4\n", "reads()\n", false, "`late` has no value")
+    wrong += after_stop("that binding given a value", "fn reads() -> i64: late\nboom(true)\nlet late = 4\n", "let late = 19\nreads()\n", true, "19")
+    print(f"a stopped cell left what its completed statements made: 8 cases, {wrong} wrong")

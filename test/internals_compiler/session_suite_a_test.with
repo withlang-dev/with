@@ -67,8 +67,8 @@
 //! expect-stdout: still here: keep
 //! expect-stdout: b is b
 //! expect-stdout: cell 5 rejected: use of moved value
-//! expect-stdout: cell 6 rejected: `c` has no value
-//! expect-stdout: cell 7 rejected: `missing` has no value
+//! expect-stdout: cell 6 rejected: undefined variable
+//! expect-stdout: cell 7 rejected: undefined variable
 //! expect-stdout: now c2 7
 //! expect-stdout: drop b
 //! expect-stdout: cell 9 unwound: 1
@@ -76,7 +76,7 @@
 //! expect-stdout: b again: b2
 //! expect-stdout: cell 12 unwound: 1
 //! expect-stdout: keep is still keep
-//! expect-stdout: cell 15 rejected: `late` has no value
+//! expect-stdout: cell 15 rejected: undefined variable
 //! expect-stdout: cell 16 unwound: 1
 //! expect-stdout: cell 17 unwound: 1
 //! expect-stdout: close
