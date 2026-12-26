@@ -432,7 +432,8 @@ committed state and never run user code.
 | `RuntimePanic`, `Interrupted` | The two unwind outcomes |
 | `UninterruptibleNativeCall` | A native call outlasted the interrupt grace period |
 | `UnsupportedFeature`, `ResourceLimit` | An unavailable operation; a resource bound |
-| `ProtocolError`, `SecurityError` | Malformed input; failed authentication (no reply is sent) |
+| `DisplayError` | A value that cannot be presented |
+| `ProtocolError`, `SecurityError` | Malformed input; failed authentication (no reply is sent to a failed signature or an unreadable envelope) |
 | `PoisonedSession` | The process must be replaced |
 
 The Shell error reply and the IOPub error carry the same `ename`, `evalue`
@@ -458,7 +459,7 @@ report `OwnershipError` in phase `ownership`, with the attempted change as
 the position and the earlier declaration as the related submission and
 line. A caller left on an earlier signature keeps working and is listed
 in `with_stale_callers`; it is not an error, so there is no kind for it. A value that cannot be
-presented reports `DisplayError`, which the table above does not list.
+presented reports `DisplayError`.
 
 ### 3.7 Kernel host
 
@@ -749,68 +750,29 @@ Found by review. "Reproduced" means run here; the rest were read in the
 code by a reviewer and are to be reproduced before they are fixed.
 
 **Safety and ownership**
-- Not reproduced, and now covered by the function matrix (30 scenarios):
-  a destructor, a callable inside a `Box[dyn Trait]` and a callable in an
-  immutable list or record bound earlier are each seen as holders of an
-  old function body. The matrix did find one defect, since fixed: after a
-  function with a generic caller changed signature, no later cell
-  compiled.
-- Not reproduced, and now covered by `session_panic_holes`: a binding set
-  before a panic stays and is dropped once; one the panic skipped can be
-  declared after a functions-only cell; a view rebinding the panic
-  skipped leaves the earlier binding. A same-storage rebinding followed
-  in the same cell by a change of type cannot occur: the second `let` is
-  refused as shadowing.
-
-**Tasks (D291)**
-- A task asleep or blocked on a channel does not wake on an interrupt.
-- A task that was asleep when the driver was entered publishes with no
-  parent cell; a finished detached task can be reported under another
-  cell; the parent table forgets cells past 256.
-- Dropping a panicked task held in the frame panics in the drop.
-- No watcher runs during a task slice or a long command, so Heartbeat and
-  Control stall; the slice decoder treats each slice's end as end of
-  input and splits multi-byte characters.
+- Reproduced by a second review (2026-12-25), and wrongly listed here as
+  not reproduced: a callable inside a `Box[dyn Trait]` is not seen as a
+  holder of an old function body, so the binding that body reads can be
+  moved and the call then reads cleared memory (L1). The function matrix
+  ran its 30 scenarios in one session, where one mutable callable bound
+  early made every later move refuse (L2), and so proved nothing about
+  the scenarios after it (L16). The matrix did find one defect, since
+  fixed: after a function with a generic caller changed signature, no
+  later cell compiled.
+- Covered by `session_panic_holes`: a binding set before a panic stays
+  and is dropped once; one the panic skipped can be declared after a
+  functions-only cell; a view rebinding the panic skipped leaves the
+  earlier binding. Wrongly listed here as unable to occur: a
+  same-storage rebinding followed in the same cell by a change of type
+  (`let g = take(g)` then `let g = [move g]`) passes checking and stops
+  the compiler with "invalid MIR before codegen" (L3), after which no
+  cell of the session compiles (L4).
 
 A redeclared type is covered by the type matrix (21 scenarios, none
 wrong): an earlier value keeps its own type through a list, a function, a
 generic instance and a method, and a function over the new type refuses
 it.
 
-**Language features in cells**
-- The transforms that run before checking (comptime, `derive`, the error
-  type, implicit JSON records, cloned default methods, enum iterables) do
-  not run for a cell.
-- A top-level pattern loses its arity and exhaustiveness checks, and
-  `let`-`else`, array and variant patterns do not bind session names.
-- Redefining between sync and async, a generator, or a function of
-  several clauses does not replace; a redefined generic is instantiated
-  again without its bounds.
-- A cell's imports do not update package visibility, and a cell that
-  loads no module does not merge unread interface sections (not
-  reproduced with sixteen prelude names).
-
-**Kernel and protocol**
-- Replies and `input_request` do not echo the request's identities.
-- A validly signed message with a protocol error is dropped with no
-  reply; message types the kernel does not handle get no reply.
-- A slow subscriber is dropped on a transient full buffer.
-- A counter is written from two threads.
-- Output is not streamed while a cell runs.
-
-**Error contract (§3.6)**
-- A blocked move reports line 1, not the move.
-- Columns of a runtime panic count bytes.
-- `limit` and `session` are reported as phases; several error names are
-  outside the table; `with_diagnostic` is missing on some replies.
-- The related submission is missing when the earlier cell was silent.
-
-**Queries and display**
-- `%who` and inspection print line 0 for a move; `%type` errors report
-  line 1; a `char` cannot be shown.
-- The presentation choice compares a type's spelling with `Unit` and
-  `Never` and does not see through `&T`.
-- Three display failures panic instead of reporting `DisplayError`.
 
 **Command line and example**
 - `with notebook <path>` resolves the project from the launch directory.
@@ -834,6 +796,29 @@ The tracked list, macOS only until every item here is closed (Linux and
 Windows are #4037 and are not worked before then). An item is closed when
 it is merged with a test that failed before it. The defects of §6A.5 are
 grouped here by the order they are worked; §6A.5 keeps their wording.
+
+**Order from here (2026-12-25).** A to F are done. What is left is
+worked in this order, which is the order of §6 (step 12, the design
+changes, before step 13, the defects) and not the order of the letters:
+
+1. K4, so a session test needs no release build.
+2. L16, so the function matrix tests what it says, then the defects in
+   safe code: L1 to L6.
+3. H1 to H4. An item of L or G that H replaces is closed by H with its
+   own test.
+4. The rest of L, then G, I, J and K.
+
+**Not reproduced** is a way to close an item only when its test runs
+the defect as it is worded, in a session of its own, and a second
+reader has tried to break it. Three items closed that way were wrong
+(L1, L3, L5) and two were not tested (L7, L15); their lines below say
+so.
+
+**Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+J5); 21 fixed on the branch `session/group-g`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3), of which D2, E3 and E4 each have a part
+reopened as an item of L; 39 open (A3, G4, G5, H1 to H4, I1 to I3,
+J1 to J4, J6, K1 to K6, L1 to L18).
 
 **A. Written, not merged**
 
@@ -1018,44 +1003,184 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
 
 **D. Tasks (§6A.5)**
 
-- [ ] D1. A task asleep or blocked on a channel does not wake on an
-  interrupt.
-- [ ] D2. Attribution: a task asleep when the driver was entered
+- [x] D1. A task asleep or blocked on a channel does not wake on an
+  interrupt. Fixed in `43c9fd81c`; test
+  `cases/session_interrupt_wakes_waiting` in `session_suite_g_test`
+  ("still waiting 4 s after the interrupt" before). The runtime's sleep
+  and channel waits (`with_fiber_sleep_until`, `with_channel_recv`,
+  `with_channel_send`) never asked the session; `lldb` shows the cell in
+  `with_fiber_await` stepping a scheduler whose only fiber sleeps. Not
+  covered: a wait on a socket or on a thread join.
+- [x] D2. Attribution: a task asleep when the driver was entered
   publishes with no parent cell; a finished detached task is reported
-  under another cell; the parent table forgets cells past 256.
-- [ ] D3. Dropping a panicked task held in the frame panics in the drop.
-- [ ] D4. No watcher runs during a task slice or a long command; the
-  slice decoder splits multi-byte characters.
+  under another cell; the parent table forgets cells past 256. The
+  third is fixed in `40e6e24e4`; test `jupyter_task_parent_test`, on a
+  kernel started as a process ("published under [], not under its
+  cell" after 300 later cells before). `jup_note_task_parent`
+  (`JupyterKernel.with`) dropped the oldest of 256 entries; `lldb` on
+  the kernel shows the lookup return `{}`. An entry now lasts while its
+  cell has a task. The first two are not settled (L15): the same test shows
+  a task asleep when the kernel goes idle, and two tasks due together,
+  each publishing under its own cell, and does not try a detached task
+  that panics while every task sleeps.
+- [x] D3. Dropping a panicked task held in the frame panics in the drop.
+  Not reproduced: replacing or disposing a panicked task never panics
+  (`lldb`: the drop calls neither `with_fiber_detach` nor
+  `with_fiber_cancel`). Test `cases/session_held_task_panics` in
+  `session_suite_g_test` ("dropping the panicked task did not stop the
+  cell that replaced it"). What was wrong instead is D6.
+- [x] D4. No watcher runs during a task slice or a long command; the
+  slice decoder splits multi-byte characters. The decoder is fixed in
+  `10a71d1e4`; test `jupyter_task_slices_test`, on a kernel started as a
+  process (the character came out as three decode notices before).
+  `JupOutputBatch.capture` (`JupyterKernel.with`) declared the end of
+  input at the end of every slice. A task slice did not reproduce: the
+  same test shows Control answering while a task runs four seconds
+  without yielding. A long command is D8.
+- [x] D5. A panic raised inside a call that may suspend skips the
+  caller's cleanup: `defer: print("left")` before `rx.recv()` prints
+  nothing when the receive panics with a deadlock. Found while fixing
+  D1, whose interrupt is raised inside the same waits. Fixed in
+  `6ce7a8d1f`; test `cases/session_cleanup_past_suspending_call` in
+  `session_suite_g_test` (the defer printed nothing before).
+  `MirLower.terminate_with_span`: the branch for a call that may return
+  cancelled did not attach the session's unwind edge (the cleanup dump
+  shows a plain `call @Receiver.recv`).
+- [x] D6. A task kept in a binding that panics between cells is
+  reported on no cell (D291 rule 5), and the process later ends with
+  "unhandled panic in fiber #1024:" followed by the session's raw
+  failure header, exit status 1. Found while reproducing D3. Fixed in
+  `74b7ef06d`; test `cases/session_held_task_panics` in
+  `session_suite_g_test` ("reported 0 times" before). Nothing joins a
+  task the program only holds, so nothing took its failure. Not
+  covered: a task detached at a statement that panics while another
+  cell runs can be reported twice.
+- [x] D7. A cell that awaits a task which panicked in an earlier slice
+  stops with "runtime panic unwound cleanly; session ready" instead of
+  the panic's text. Found by D6's test. Fixed in `6a8220d69`; same
+  test ("awaiting a task that had panicked stopped the awaiting cell on
+  that panic"). `session_runtime_panic_cb` (`SessionUnwind.with`) gave
+  a joined failure's text to the unwind payload only.
+- [x] D8. Control gets no answer while a command waits: `%reset` with a
+  task whose `defer` runs four seconds answers `kernel_info_request`
+  only after 3.1 s. Found while testing D4. Fixed in `3c324ff7b`; test
+  `jupyter_task_slices_test`, third step (no answer within 1.5 s
+  before). A command ran with no watcher. With the task-slice watch
+  installed, the request was still refused: the watch runs on the stack
+  of the task `%reset` has just cancelled, where the kernel's own code
+  met cancelled-return checks and its JSON reader returned early
+  (`lldb`: `jupyter_decode_wire`, `JupyterProtocol.with:402`). The
+  session now sets that task's cancellation aside while its watch runs.
 
 **E. Language features in cells (§6A.5)**
 
-- [ ] E1. The transforms that run before checking do not run for a cell.
-- [ ] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
-  array and variant patterns binding session names.
-- [ ] E3. Redefining between sync and async, a generator, or a function
-  of several clauses; a redefined generic keeps its bounds.
-- [ ] E4. A cell's imports update package visibility; unread interface
-  sections.
+- [x] E1. The transforms that run before checking do not run for a cell.
+  Fixed in `ccae3324f`; test `cases/session_transforms_in_cells` in
+  `session_suite_h_test`, ten steps (in a cell, `@[derive(Clone)]` gave
+  "unknown method 'clone'", a comptime function over an enum gave "BUG:
+  no `values()` call was prepared", and a record could not be read
+  from JSON, before). `SessionCompiler.check_cell` went from collecting
+  a cell's declarations straight to checking them. A record's JSON
+  methods first used in a later cell were also never compiled
+  (`check_automatic_json_methods`, `session_skips_body`).
+- [x] E2. Top-level patterns: arity and exhaustiveness checks; `let`-`else`,
+  array and variant patterns binding session names. Fixed in `64097ff8a`;
+  test `cases/session_top_level_patterns` in `session_suite_h_test`,
+  nineteen steps (`let (c, d) = (1, 2, 3)` was accepted, and an array
+  pattern's or a `let`-`else`'s name was "undefined variable" in the
+  next cell, before). `Parser.top_level_pattern_bound` replaced a tuple
+  or record pattern by reads by position and left every other pattern
+  local to its cell. A variant pattern without `else` was already
+  refused. A name beginning with a capital stays local to its cell.
+- [x] E3. Redefining between sync and async, a generator, or a function
+  of several clauses; a redefined generic keeps its bounds. Fixed in
+  `d7207ff44`; test `cases/session_redefined_kinds` in
+  `session_suite_h_test` (before: `sums()` answered 3 after its
+  generator yielded 10, 20, 30; redefined clauses still answered
+  "zeromany"; clauses to one function was "invalid MIR before
+  codegen"). A generator's helper functions and a clause group's
+  dispatcher were not replaceable, and a clause group was never
+  superseded. One part did not reproduce, and the same test shows it:
+  a function made async pins its earlier caller and says so (and
+  the caller stays pinned when the function is made sync again, which
+  `session_gate_ownership` already requires). The generic was closed
+  wrongly: the test kept the bound unchanged, and a tightened bound is
+  not checked for earlier callers (L5).
+- [x] E4. A cell's imports update package visibility; unread interface
+  sections. Fixed in `64a5ae3f4`; test `cases/session_package_visibility`
+  in `session_suite_h_test` (in a project, a cell's `use helper` then
+  `hidden()` gave "symbol 'hidden' is private to its package"
+  before). `Zcu.session_load_imports` gave the files it loaded no
+  package, and `Sema.package_of` fell back to "the program". The
+  unread interface sections are not settled (L7): the test used only
+  names loaded when the session opened.
 
 **F. Kernel, protocol and error contract (§6A.5)**
 
-- [ ] F1. Replies and `input_request` echo the request's identities.
-- [ ] F2. A reply for a signed message with a protocol error and for an
-  unhandled message type.
-- [ ] F3. A slow subscriber is not dropped on a transient full buffer.
-- [ ] F4. The counter written from two threads.
-- [ ] F5. Output is streamed while a cell runs.
-- [ ] F6. The error contract of §3.6: the line of a blocked move, panic
+- [x] F1. Replies and `input_request` echo the request's identities. Fixed
+  in `a59b5d0f8`; test `jupyter_identities_test`, on a kernel started as a
+  process ("the Shell reply carried 0 identities" before). Every reply
+  was encoded with an empty identity list (`jup_send_router_reply`,
+  `jup_live_reply`).
+- [x] F2. A reply for a signed message with a protocol error and for an
+  unhandled message type. Fixed in `2f77751ec`; test
+  `jupyter_refusals_test`, on a kernel started as a process ("a signed
+  execute_request whose code is a number got no answer" before). The
+  kernel closed the connection on any message `jupyter_decode_wire`
+  refused, and its Shell dispatch had no last branch. A `*_request` is
+  now answered with `ProtocolError` or `UnsupportedFeature`; a failed
+  signature or an unreadable envelope still gets no reply (§3.6).
+- [x] F3. A slow subscriber is not dropped on a transient full buffer.
+  Fixed in `b10793ea9`; test `jupyter_slow_subscriber_test`, on a kernel
+  started as a process ("after 0 bytes, the subscription ended: eof"
+  before). `jzmtp_send_all` (`JupyterZmtp.with`) took a send that would
+  block for a failure, so a burst larger than the socket buffer dropped
+  a subscriber that was reading. It now waits while the peer keeps
+  taking bytes.
+  A subscriber that takes nothing for 200 ms is still closed, as
+  `jupyter_protocol_gate_test` (DSP-006) requires.
+- [x] F4. The counter written from two threads. Fixed in `af9a22a60`; test
+  `jupyter_kernel_counters_test` (the kernel counted 4259843 of 4259864
+  refusals before). `jup_exec_io_watcher` incremented the kernel's
+  `rejected_invalid_count` on the watcher thread while the main thread
+  incremented it for Stdin.
+- [x] F5. Output is streamed while a cell runs. Fixed in `f950bd329`; test
+  `jupyter_stream_live_test`, on a kernel started as a process ("`first`
+  was published 3189 ms after the cell was sent" before). The kernel
+  published a cell's output only after the engine's submit returned
+  (`JupOutputBatch.capture`). Its watcher thread now publishes what the
+  cell has presented every 100 ms. A task's output between cells is
+  still published once per 20 ms slice, as before.
+- [x] F6. The error contract of §3.6: the line of a blocked move, panic
   columns in characters, the phase and error names, `with_diagnostic` on
-  every reply, the related submission after a silent cell.
+  every reply, the related submission after a silent cell. Fixed in
+  `79502b29c`; tests `cases/session_error_positions` in
+  `session_suite_h_test` ("a blocked move: OwnershipError in ownership at
+  1:1" before; a panic after two wide characters was at column 18, not
+  16) and `jupyter_refusals_test` (the record on every reply).
+  `Sema.session_settle_moves` gave the blocked move an empty span; a
+  binding recorded the cell of its move and not the site; the engine
+  passed a panic's byte column through; `limit` was reported as a
+  phase. `Busy` and `KernelError` are now `UnsupportedFeature`, a
+  command the kernel cannot read is a `CompileError`, and
+  `DisplayError` joins the table of §3.6. The related submission after
+  a silent cell did not reproduce: the same test shows it.
 
 **G. Queries, display and command line (§6A.5)**
 
-- [ ] G1. `%who`, inspection and `%type` report the right line; a `char`
-  can be shown.
-- [ ] G2. The presentation choice is made from the type, not its
-  spelling, and sees through `&T`.
-- [ ] G3. Three display failures report `DisplayError`.
+- [x] G1. `%who`, inspection and `%type` report the right line; a `char`
+  can be shown. Fixed in `9416f0dcf`; test
+  `cases/session_queries_and_display` in `session_suite_h_test`
+  ("moved (submission #2, line 0)" before). The catalog never filled
+  the line of a move, and the type query returned no position. A `char`
+  did not reproduce: it is shown as its number, as `print` shows it.
+- [x] G2. The presentation choice is made from the type, not its
+  spelling, and sees through `&T`. Fixed in `9416f0dcf`, same test: a
+  reference to a record is shown as the record, and a reference to a
+  list is refused in the words the list is.
+- [x] G3. Three display failures report `DisplayError`. Fixed in
+  `9416f0dcf`, same test: the engine reported the three panics of
+  `std.notebook` as `RuntimePanic`.
 - [ ] G4. `with notebook <path>` resolves the project from the path.
 - [ ] G5. `with repl`: one completeness check; current messages and help.
 
@@ -1106,7 +1231,11 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   "missing LLVM static bridge". Every session test therefore needs a
   full release build of its worktree, about 148 CPU-seconds a test on
   top. Either the dev compiler runs these tests or the message says
-  which build is needed.
+  which build is needed. Measured 2026-12-25: in a worktree that has
+  been built once, the dev compiler runs a session test and compiles
+  the engine from the tree, so an engine change needs no build at all.
+  What is left is the message in a worktree never built, and a kernel
+  for the tests that start one.
 - [ ] K5. `with check` on one module of a bundled engine
   (`lib/std/engines/pcre2/pcre2_context.with`,
   `lib/std/engines/mlib/facade_shapes.with`) stops with
@@ -1115,6 +1244,71 @@ grouped here by the order they are worked; §6A.5 keeps their wording.
   module ...)" or "declared twice in this module" on the dev compiler.
   The file is both the program and a module its own bundle provides.
   Found while sweeping the tree for B5.
+- [ ] K6. `continue` in a loop that is itself inside a `defer` is refused
+  ("continue not allowed in defer"), though it never leaves the defer.
+  Found while writing D4's test.
+
+**L. Found by the second review (2026-12-25)**
+
+Each was read in `~/.local/with-staging/017-review-61486f0c5/review.md`
+or reported by the second reviewer; "reproduced" means run here.
+
+- [ ] L1. A callable inside a `Box[dyn Trait]` is not a holder of the
+  function body it calls (`type_holds_callable` has no case for a trait
+  object): the binding that body reads is moved, destroyed, and read.
+  Reproduced (`drop 42`, then `s.call()` prints 0).
+- [ ] L2. One mutable callable bound anywhere in the session makes every
+  later move of a captured binding refuse (`session_called_past`).
+- [ ] L3. `let g = take(g)` then `let g = [move g]` in one cell: "invalid
+  MIR before codegen: use rvalue type is incompatible with assign
+  destination". Reproduced.
+- [ ] L4. A cell that fails in MIR lowering leaves the compilation's
+  diagnostics set: every later cell, and `close`, fail with the same
+  error. Reproduced.
+- [ ] L5. A generic redefined with a tighter bound: earlier callers are
+  re-instantiated without checking the bound (`session_follow_instance`),
+  and the cell also says they still call the earlier version.
+  Reproduced (`caller()` returns 2 on an `i64` outside the bound). E3's
+  line said a redefined generic keeps its bound; its test kept the bound
+  unchanged.
+- [ ] L6. At `close`, bindings are destroyed in reverse order of
+  declaration: a destructor of an earlier binding that calls a function
+  redefined to read a later binding reads freed memory. Reproduced
+  (`d_drop 4723522112`).
+- [ ] L7. A cell that loads no module returns from
+  `session_load_imports` before the unread interface sections are
+  merged. E4's line said this did not reproduce; its test used only
+  names already loaded when the session opened.
+- [ ] L8. A silent request's tasks still publish, and a task started by
+  a user expression publishes with no parent.
+- [ ] L9. `close` and `%reset` drop the error output of the tasks they
+  stop, and what `session_tasks_reap` says; `%reset` drops the ended
+  session's error output.
+- [ ] L10. A runtime panic's helper is found by execution count, which a
+  silent cell shares with the cell before it, not by submission.
+- [ ] L11. F2 left two paths: the watcher thread and the task-slice
+  watch still close the Control connection on a signed message they
+  refuse, and give no reply to a type they do not handle.
+- [ ] L12. F6 left two holes: a move or declaration in a first, silent
+  cell still loses its related submission (`if elsewhere <= 0:
+  continue`), and a panic with no column reports 1, not 0.
+- [ ] L13. E2's bindings have empty spans, so a diagnostic that points
+  at one has no related line.
+- [ ] L14. E1 runs passes over the whole tree for every cell
+  (`prepare_enum_iterables`, `clone_default_method_bodies`,
+  `inherit_trait_impl_receivers`, `resolve_receiver_field_names`). The
+  cost is not measured.
+- [ ] L15. D2's two parts closed as not reproduced are not tested with
+  a detached task that panics while every task sleeps, when the driver
+  latches no origin.
+- [ ] L16. `session_matrix_functions` runs its scenarios in one session.
+  Each needs its own, and the matrix needs scenarios that show an
+  unrelated callable does not block a move.
+- [ ] L17. F5's streaming publishes from the thread that answers
+  Control and Heartbeat: a subscriber that has stalled delays an
+  interrupt by up to 200 ms for each message until it is dropped.
+- [ ] L18. `PackageError` and `NoProjectError` are error names outside
+  §3.6's table.
 
 ## 7. Decisions needed
 
