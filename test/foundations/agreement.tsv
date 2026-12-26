@@ -509,6 +509,8 @@ test/behavior/behav_3804_iter_element_adaptation.with	*	excluded: eval-unsupport
 test/behavior/behav_4036_one_liner_cache.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_4043_repo_lock_stale_owner.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_4044_legacy_cached_contract.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_4051_c_import_namespace_reaches_prelude_named.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
+test/behavior/behav_4053_scope_body_ends_in_unit_if.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_501_fiber_stack_pool_reuse.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_561_receiver_field_append.with	*	excluded: eval-budget: exceeds pure evaluator step or recursion budget
 test/behavior/behav_570_list_new_in_allocator.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
