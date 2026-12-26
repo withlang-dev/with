@@ -815,10 +815,10 @@ reader has tried to break it. Three items closed that way were wrong
 so.
 
 **Counts.** 80 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
-J5); 24 fixed on the branch `session/group-l`, not yet under a battery
-(D1 to D8, E1 to E4, F1 to F6, G1 to G3, L1, L3, L4), of which D2, E3 and E4 each have a part
-reopened as an item of L; 36 open (A3, G4, G5, H1 to H4, I1 to I3,
-J1 to J4, J6, K1 to K6, L2, L5 to L18). Of the open ones G4, G5, I, J
+J5); 25 fixed on the branch `session/group-l`, not yet under a battery
+(D1 to D8, E1 to E4, F1 to F6, G1 to G3, L1, L3, L4, L5), of which D2, E3 and E4 each have a part
+reopened as an item of L; 35 open (A3, G4, G5, H1 to H4, I1 to I3,
+J1 to J4, J6, K1 to K6, L2, L6 to L18). Of the open ones G4, G5, I, J
 and K are with a second agent on the branch `session/group-ijk`.
 
 **A. Written, not merged**
@@ -1278,12 +1278,13 @@ or reported by the second reviewer; "reproduced" means run here.
   error. Reproduced. Fixed in `acf770b7e`; test
   `run_session_after_failed_emission` in the same case file.
   `Compilation.emit_session_cell` never cleared the list.
-- [ ] L5. A generic redefined with a tighter bound: earlier callers are
+- [x] L5. A generic redefined with a tighter bound: earlier callers are
   re-instantiated without checking the bound (`session_follow_instance`),
   and the cell also says they still call the earlier version.
   Reproduced (`caller()` returns 2 on an `i64` outside the bound). E3's
   line said a redefined generic keeps its bound; its test kept the bound
-  unchanged.
+  unchanged. Fixed in `6c03b1d11`; test `cases/session_generic_bounds`
+  in `session_suite_h_test` ("gave 2, not 1" before).
 - [ ] L6. At `close`, bindings are destroyed in reverse order of
   declaration: a destructor of an earlier binding that calls a function
   redefined to read a later binding reads freed memory. Reproduced
