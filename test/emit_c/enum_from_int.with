@@ -1,0 +1,30 @@
+//! expect-stdout: Mut
+//! expect-stdout: none
+//! expect-stdout: Big
+
+enum Mode: i32:
+    None = 0
+    Read = 1
+    Mut = 2
+
+enum Wide: u8:
+    Small = 1
+    Big = 200
+
+fn name(m: Mode) -> str:
+    match m:
+        .None => "None"
+        .Read => "Read"
+        .Mut => "Mut"
+
+fn main:
+    let raw = 2
+    print(name(Mode.from_int(raw).unwrap()))
+    let bad = 7
+    match Mode.from_int(bad):
+        Some(m) => print(name(m))
+        None => print("none")
+    let w: u8 = 200
+    match Wide.from_int(w):
+        Some(.Big) => print("Big")
+        _ => print("other")

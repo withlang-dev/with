@@ -7164,6 +7164,22 @@ impl CCodegen:
             let cell_c = c_type(new_tid, 0)
             return "    " ++ dst ++ " = (" ++ cell_c ++ ")" ++ cc_lbrace() ++ " .val = " ++ value ++ " " ++ cc_rbrace() ++ ";\n" ++ f"    goto bb{next_bb};"
 
+        if name == "from_int" and dest_place >= 0 and call_arg_count(body, args_id) == 1:
+            let option_tid = sema.resolve_alias(place_sema_tid(body, dest_place) as TypeId) as i32
+            let some_variant = payload_enum_single_payload_variant(option_tid)
+            let none_variant = payload_enum_single_unit_variant(option_tid)
+            if some_variant >= 0 and none_variant >= 0:
+                let enum_tid = sema.resolve_alias(sema.type_reflection_variant_payload_type_frozen(option_tid, some_variant, 0) as TypeId) as i32
+                let enum_c = c_type(enum_tid, 0)
+                let dst = place_text(body, dest_place)
+                var out = "    switch (" ++ operand_text(body, call_arg_operand(body, args_id, 0)) ++ ") " ++ cc_lbrace() ++ "\n"
+                for vi in 0..sema.type_reflection_variant_count(enum_tid):
+                    let value = f"{sema.type_reflection_variant_discriminant(enum_tid, vi)}"
+                    out = out ++ "    case " ++ value ++ ": " ++ dst ++ " = " ++ payload_enum_literal(option_tid, some_variant, "(" ++ enum_c ++ ")" ++ value) ++ "; break;\n"
+                out = out ++ "    default: " ++ dst ++ " = " ++ payload_enum_literal(option_tid, none_variant, "") ++ "; break;\n"
+                out = out ++ "    " ++ cc_rbrace() ++ "\n"
+                return out ++ f"    goto bb{next_bb};"
+
         fail("emit-c does not support generic intrinsic " ++ if name.len() > 0: name else: "<unknown>")
         "\n"
 
