@@ -1,0 +1,37 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const PARTS = "type Point { x: i64, label: str }\ntype Pair { a: Box[Point], b: i64 }\nfn eat_box(p: Box[Point]): return\n"
+
+fn keeps_the_binding_whole(named: &str, cells: &List[str], read: &str, shown: &str) -> str:
+    let dir = runtime_temp_dir() ++ f"/with-session-partial-move-{runtime_getpid()}-{named.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    for cell in cells:
+        let ran = session.submit(cell)
+        assert(ran.ok, f"{named}: {ran.message}")
+    let moved = session.submit("eat_box(move pair.a)\n")
+    var verdict = ""
+    if moved.ok: verdict = f"WRONG {named}: a field was moved out of a session binding"
+    else if not moved.message.contains("cannot be moved out"): verdict = f"WRONG {named}: refused with: {moved.message}"
+    if verdict.len() == 0:
+        let still = session.submit(read)
+        if not still.ok or still.shown.value != shown: verdict = f"WRONG {named}: the read then gave {still.shown.value} {still.message}"
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    verdict
+
+pub fn run_session_partial_move():
+    var wrong = 0
+    let scenarios = [
+        ("a function reads the field", [PARTS ++ "var pair = Pair { a: Box.new(Point { x: 42, label: \"heap\" }), b: 2 }\nfn read_a() -> i64: pair.a.x + pair.a.label.len()\nread_a()\n"], "read_a()\n", "46"),
+        ("the next cell reads the field", [PARTS ++ "var pair = Pair { a: Box.new(Point { x: 42, label: \"heap\" }), b: 2 }\n"], "pair.a.x\n", "42"),
+    ]
+    for (named, cells, read, shown) in &scenarios:
+        let verdict = keeps_the_binding_whole(named, cells, read, shown)
+        if verdict.len() > 0:
+            wrong += 1
+            print(verdict)
+    print(f"a part of a session binding is not moved out: {scenarios.len()} scenarios, {wrong} wrong")

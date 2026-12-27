@@ -8004,6 +8004,10 @@ impl Sema:
         for i in 0..moved_field_base_syms.len():
             if moved_field_path_matches(i, base_sym, path_start, path_count):
                 return
+        if session.frame_node > 0 and names_script_place(base_sym):
+            session.ownership_refusals += 1
+            emit_error_with_help(f"a part of the session binding `{pool_resolve(base_sym)}` cannot be moved out: the rest would stay in the frame without it, and a later cell or a function that reads it would find it empty (§29.15, D283)", node, "take the binding apart with a pattern, or move it whole")
+            return
         let stored_start = moved_field_path_syms.len()
         for pi in 0..path_count:
             moved_field_path_syms.push(borrow_path_data[(path_start + pi)])
