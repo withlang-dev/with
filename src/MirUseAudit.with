@@ -552,6 +552,9 @@ fn audit_constant(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body:
                 if not audit_has_takes_body(ctx.uses, target_body):
                     let tag = if audit_has_call_arg_callable(ctx.uses, target_body): "takes:fn_value_only_call_arg" else: "takes:fn_value"
                     ctx.report(sema, body, "TAKES_BODY", tag, f"{target_body as i32}:{name}", span)
+            else if sema.extern_fn_names.contains(fn_sym):
+                if not audit_has_takes_body(ctx.uses, BodyId(0)):
+                    ctx.report(sema, body, "TAKES_BODY", "takes:extern_fn_value", name, span)
             else:
                 ctx.report(sema, body, "TAKES_BODY", "takes:fn_value_no_body", name, span)
         ConstKind.CK_CLOSURE =>

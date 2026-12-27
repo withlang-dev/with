@@ -1,0 +1,36 @@
+//! expect-stdout: 24 7 15 11
+
+use std.collections.BTreeMap
+use std.collections.BTreeSet
+
+fn dbl(x: i64) -> i64: x * 2
+fn add_four(x: i64) -> i64: x + 4
+
+type BoxedVal { v: i64 }
+type Guard { v: i64 }
+impl Scoped[i64] for Guard:
+    fn with_enter() -> i64: self.v
+    fn with_exit(): ()
+
+type Grid { items: List[i64] }
+impl IndexGet[isize, i64] for Grid:
+    fn get(i: isize) -> i64: items[i]
+
+fn apply_i64(f: fn(i64) -> i64, x: i64) -> i64: f(x)
+
+fn main:
+    let p = 10 |> dbl |> add_four
+    let g = Guard { v: 7 }
+    var gv: i64 = 0
+    with g as x:
+        gv = x
+    let bm: BTreeMap[str, i64] = ["a": 10, "b": 5]
+    let bs: BTreeSet[i64] = [1, 2, 3]
+    let gr = Grid { items: [10, 11, 12] }
+    let bx = Box.new(BoxedVal { v: 1 })
+    let opt = Some(gr[1])
+    let Some(iv) = opt else:
+        panic("unreachable")
+    let bm_sum = (bm.get("a") ?? 0) + (bm.get("b") ?? 0) + (bs.len() as i64) - 3
+    let ad = apply_i64(add_four, iv - 4) + bx.v - 1
+    print(f"{p} {gv} {bm_sum} {ad}")

@@ -896,6 +896,9 @@ impl Sema:
             expected_fn_ty: exp_r,
             escaping,
         }
+        if current_body != BodyId(0):
+            record_body_use(current_body, BodyUse { kind: UseKind.CALLS_VALUE, target_a: act_r, target_b: 0, site: NodeId(leaf), file: local_file_id, flags: 0 })
+            note_audit_drop_type(act_r, leaf)
         if callable_adaptation_indices.contains(context_key):
             let existing_index = callable_adaptation_indices.get(context_key).unwrap()
             let existing = callable_adaptations[existing_index]
@@ -4848,10 +4851,11 @@ impl Sema:
         global_target_callable(fn_ty)
 
     mut fn note_callable_value(body: BodyId, tid: i32):
-        if body == BodyId(0) or tid <= 0 or callable_any_fn_type(tid as TypeId) == 0:
+        if tid <= 0 or callable_any_fn_type(tid as TypeId) == 0:
             return
-        global_callable_values.push(body as i32)
-        global_callable_values.push(tid)
+        if body != BodyId(0):
+            global_callable_values.push(body as i32)
+            global_callable_values.push(tid)
         if current_body != BodyId(0):
             record_body_use(current_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: body as i32, target_b: tid, site: body_decl(body), file: local_file_id, flags: 0 })
 
@@ -8675,6 +8679,7 @@ impl Sema:
             return false
         btree_insert_sigs.insert(anchor_node, insert_sig)
         btree_insert_mono_syms.insert(anchor_node, sig_names[insert_sig])
+        record_body_call_edge(current_body, ensure_sig_body(insert_sig), anchor_node)
         true
 
     mut fn record_btree_new_contract(owner_sym: i32, owner_type: i32, anchor_node: i32) -> bool:
@@ -8689,6 +8694,7 @@ impl Sema:
             return false
         btree_new_sigs.insert(anchor_node, new_sig)
         btree_new_mono_syms.insert(anchor_node, sig_names[new_sig])
+        record_body_call_edge(current_body, ensure_sig_body(new_sig), anchor_node)
         true
 
     mut fn record_index_place_contracts(anchor_node: i32, container_ty: i32) -> i32:
@@ -8708,6 +8714,7 @@ impl Sema:
         index_place_get_fns.insert(anchor_node, get_fn)
         index_place_get_sigs.insert(anchor_node, get_sig)
         index_place_get_mono_syms.insert(anchor_node, sig_names[get_sig])
+        record_body_call_edge(current_body, ensure_sig_body(get_sig), anchor_node)
         let set_sym = pool_lookup_symbol("set")
         var set_fn = if set_sym != 0: lookup_method_fn(owner_sym, set_sym) else: 0
         if set_fn == 0 and set_sym != 0:
@@ -8718,6 +8725,7 @@ impl Sema:
                 index_place_set_fns.insert(anchor_node, set_fn)
                 index_place_set_sigs.insert(anchor_node, set_sig)
                 index_place_set_mono_syms.insert(anchor_node, sig_names[set_sig])
+                record_body_call_edge(current_body, ensure_sig_body(set_sig), anchor_node)
         let value_ty = sig_return_type(get_sig)
         if value_ty == 0 or value_ty == ty_void as i32: 0 else: value_ty
 
@@ -8779,6 +8787,9 @@ impl Sema:
         with_enter_mono_syms.insert(node, sig_names[enter_sig])
         with_exit_sigs.insert(node, exit_sig)
         with_exit_mono_syms.insert(node, sig_names[exit_sig])
+        record_body_call_edge(current_body, ensure_sig_body(enter_sig), node)
+        record_body_call_edge(current_body, ensure_sig_body(exit_sig), node)
+        note_audit_drop_type(source_ty, node)
         if is_mut != 0: WithFormKind.GuardedMut else: WithFormKind.Guarded
 
     mut fn fn_symbol_may_suspend(fn_sym: i32) -> bool:
@@ -12589,7 +12600,9 @@ impl Sema:
                 let arm_name = ast.get_extra(extra_start + ai * 3)
                 let task = ast.get_extra(extra_start + ai * 3 + 1)
                 let arm_body = ast.get_extra(extra_start + ai * 3 + 2)
+                let sel_use_start = body_uses.len()
                 let task_ty = check_expr(task)
+                let sel_use_end = body_uses.len()
                 var arm_result_ty = unwrap_task_type(task_ty)
                 if expr_is_awaitable_task_value(task) == false:
                     if task_ty != 0 and not type_is_task(task_ty as i32):
@@ -12599,6 +12612,13 @@ impl Sema:
                         let spawn_task_ty = ensure_generic_inst_type(syms.task, spawn_args, 1)
                         if spawn_task_ty != 0:
                             select_arm_spawn_types.insert(task, spawn_task_ty as i32)
+                            let sel_body = ensure_closure_body(task, current_body, true)
+                            for sui in sel_use_start..sel_use_end:
+                                record_body_use(sel_body, body_uses[sui])
+                            record_synthetic_body_call(current_body, sel_body, task)
+                            note_starts(sel_body, task)
+                            if current_body != BodyId(0):
+                                record_body_use(current_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: sel_body as i32, target_b: spawn_task_ty as i32, site: NodeId(task), file: local_file_id, flags: 0 })
                         arm_result_ty = task_ty
                     else:
                         emit_error("select await arm requires a Task value; this arm is '" ++ type_name(task_ty) ++ "'", task)
@@ -13029,6 +13049,8 @@ impl Sema:
                 let decl = binding_decl_node(sym)
                 if decl != 0: local_use_decl.insert(node, decl)
             return
+        if session.frame_node == 0 and ast.script_binding_node(sym) > 0 and current_body != BodyId(0):
+            record_body_use(current_body, BodyUse { kind: UseKind.READS, target_a: sym, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
         if script_capture_indices.len() == 0: return
         let capture_idx = scope_name_map.get(sym) ?? -1
         if capture_idx >= 0 and script_capture_indices.contains(capture_idx):
@@ -20384,6 +20406,9 @@ impl Sema:
             if implicit_iter_type != 0:
                 stepped_type = implicit_iter_type
                 raw_elem_type = infer_for_element_type(implicit_iter_type)
+        note_audit_drop_type(iter_type as i32, node)
+        if stepped_type != iter_type as i32:
+            note_audit_drop_type(stepped_type, node)
         let is_explicit_iter_ref = ast.kind(iterable as NodeId) == NodeKind.NK_CALL and ast.kind((ast.get_data0(iterable as NodeId)) as NodeId) == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1((ast.get_data0(iterable as NodeId)) as NodeId)) == "iter_ref"
         let already_unwrapped = for_raw_elem_is_already_unwrapped(iterable, iter_type as i32, stepped_type)
         let elem_type = if gen_elem == 0 and raw_elem_type != 0 and not is_explicit_iter_ref and not already_unwrapped: for_element_binding_type(raw_elem_type) else: raw_elem_type
@@ -23878,6 +23903,7 @@ impl Sema:
         let comprehension_carrier = if is_comprehension_lowering != 0: option_result_carrier_family(subject_type) else: 0
         if is_comprehension_lowering != 0:
             enter_comprehension_clause(node, subject_type, comprehension_carrier)
+        note_audit_drop_type(subject_type as i32, node)
         var result_type = 0 as TypeId
         let is_infer_tail = infer_tail_node == node
         let saved_infer_tail = infer_tail_node
@@ -28051,6 +28077,8 @@ impl Sema:
             if arg_nodes[ai] > 0:
                 mark_moved_if_consumed(arg_nodes[ai])
         note_call_resolution(node, fn_sym)
+        if resolved_call_sigs.contains(node):
+            record_body_call_edge(current_body, ensure_sig_body(resolved_call_sigs.get(node).unwrap()), node)
         typed_expr_types.insert(node, ret)
         ret
 
@@ -28243,6 +28271,7 @@ impl Sema:
         if rhs_ty != 0 and ast.kind(rhs as NodeId) == NodeKind.NK_IDENT and fn_value_ident_sigs.contains(rhs):
             let stage_sig: i32 = fn_value_ident_sigs.get(rhs).unwrap()
             let stage_sym = ast.get_data0(rhs as NodeId)
+            record_body_call_edge(current_body, ensure_sig_body(stage_sig), node)
             if sig_get_param_count(stage_sig) > 0 and lhs_ty != 0:
                 let p0_ty = sig_param_type(stage_sig, 0) as i32
                 if p0_ty != 0 and call_arg_type_compatible(p0_ty, lhs_ty as i32) == 0:
@@ -28754,6 +28783,7 @@ impl Sema:
         if not rhs_has_copy_adj and val_type != 0 and val_type != ty_void:
             typed_expr_types.insert(value, val_type as i32)
         let slice_mismatch = report_fixed_array_slice_mismatch(pattern, val_type as i32)
+        note_audit_drop_type(val_type as i32, node)
         if else_body == 0 and not slice_mismatch and pattern_is_refutable_for(pattern, val_type as i32):
             emit_error("let ... else requires an else branch for refutable patterns", node)
         if else_body != 0:
@@ -36337,7 +36367,10 @@ impl Sema:
             concrete_eq_mono_syms.insert(resolved, mono_sym)
 
     mut fn ensure_user_deref_specialization(deref_fn: i32, source_ty: i32, expr: i32):
-        if expr == 0 or deref_fn == 0 or resolved_call_sigs.contains(expr):
+        if expr == 0 or deref_fn == 0:
+            return
+        if resolved_call_sigs.contains(expr):
+            record_body_call_edge(current_body, ensure_sig_body(resolved_call_sigs.get(expr).unwrap()), expr)
             return
         let fn_node = generic_fn_node_for_symbol(deref_fn)
         if fn_node == 0:
@@ -36345,6 +36378,7 @@ impl Sema:
             if plain_sig >= 0:
                 resolved_call_sigs.insert(expr, plain_sig)
                 resolved_call_mono_syms.insert(expr, deref_fn)
+                record_body_call_edge(current_body, ensure_sig_body(plain_sig), expr)
             return
         if not method_impl_nodes.contains(deref_fn):
             return
@@ -36381,6 +36415,7 @@ impl Sema:
             return
         resolved_call_sigs.insert(expr, sig_idx)
         resolved_call_mono_syms.insert(expr, mono_sym)
+        record_body_call_edge(current_body, ensure_sig_body(sig_idx), expr)
 
     mut fn check_generic_method_call(owner_sym: i32, owner_type: i32, method_fn_sym: i32, is_static: i32, recv_node: i32, arg_types: &List[i32], extra_start: i32, arg_count: i32, node: i32) -> i32:
         if method_fn_sym == 0:
@@ -45038,11 +45073,10 @@ impl Sema:
                 if src_tk == TypeKind.TY_SLICE:
                     if type_code_class(get_type_d0(src_res)).names_code:
                         record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: src_res as i32, target_b: 0, site: NodeId(cast_node), file: local_file_id, flags: 0 })
-                else if type_code_class(src_res as i32).names_code:
-                    record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: src_res as i32, target_b: 0, site: NodeId(cast_node), file: local_file_id, flags: 0 })
+                else:
+                    note_hands_out(src_res as i32, false, cast_node)
         else if dst_tk == TypeKind.TY_INT:
-            if type_code_class(src_res as i32).names_code:
-                record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: src_res as i32, target_b: 0, site: NodeId(cast_node), file: local_file_id, flags: 0 })
+            note_hands_out(src_res as i32, false, cast_node)
 
     mut fn note_transmute_hands_out(source_ty: i32, target_ty: i32, site: i32):
         if current_body == BodyId(0) or source_ty <= 0 or target_ty <= 0: return
