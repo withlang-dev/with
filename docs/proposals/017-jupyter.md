@@ -750,9 +750,9 @@ Each with a test that failed first; merged in #4039.
 
 ### 6A.5 Defects still open
 
-Ten, on macOS. Archive extraction does not restore a member's
-modification time until a seed carries the runtime call (A3 below). Nine
-are group P: four reads of freed or unset memory from safe code, two
+Eleven, on macOS. Archive extraction does not restore a member's
+modification time until a seed carries the runtime call (A3 below). Ten
+are group P: five reads of freed or unset memory from safe code, two
 wrong behaviours and three defects read in the code, found by the fifth
 review and by `docs/proposals/017-jupyter-surgery.md`, which proposes
 the change that closes them.
@@ -785,12 +785,12 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 134 items, 10 open (A3 and P1 to P9): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 135 items, 11 open (A3 and P1 to P10): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
 main. O1 to O25, found by a fourth review and by the release checks, are
-fixed on the branch `session/m13`. P1 to P9, found by a fifth review, are
+fixed on the branch `session/m13`. P1 to P10, found by a fifth review, are
 open and wait for the surgery of `017-jupyter-surgery.md`. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
@@ -1826,6 +1826,10 @@ Reads of freed or unset memory from safe code:
 - [ ] P4. A view into a list is held across a call to an earlier function
   whose callee was redefined to push to that list; the view reads the
   freed buffer. (Step 5e.)
+- [ ] P10. A generator is pulled and left suspended; its function is
+  redefined with the same shape and without the read; the binding the
+  old body reads is moved; the resumed generator reads freed memory.
+  (Step 6.)
 
 Wrong behaviour:
 
