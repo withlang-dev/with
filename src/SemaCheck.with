@@ -12375,6 +12375,8 @@ impl Sema:
             let ab_task_args: List[i32] = []
             ab_task_args.push(ab_body_ty as i32)
             let ab_task_ty = ensure_generic_inst_type(syms.task, ab_task_args, 1)
+            if ab_saved_body != BodyId(0):
+                record_body_use(ab_saved_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: ab_body as i32, target_b: if ab_task_ty != 0: ab_task_ty as i32 else: ab_body_ty as i32, site: NodeId(node), file: local_file_id, flags: 0 })
             if ab_task_ty != 0:
                 typed_expr_types.insert(node, ab_task_ty as i32)
                 return ab_task_ty
@@ -12594,12 +12596,16 @@ impl Sema:
                     if chain_ty != 0:
                         typed_expr_types.insert(node, chain_ty)
                     return chain_ty as TypeId
+            var first_use_start: isize = 0
+            var first_use_end: isize = 0
             if carrier_alt != 0 and clause_count > 0 and not untyped_list_literal_iterable(ast.get_extra(comp_start + 1)):
                 let first_iterable = ast.get_extra(comp_start + 1)
                 if not enum_name_iterable(first_iterable): return 0 as TypeId
                 let saved_loop_iterable = loop_iterable_node
                 loop_iterable_node = first_iterable
+                first_use_start = body_uses.len()
                 first_ty = check_expr_value_context(first_iterable) as i32
+                first_use_end = body_uses.len()
                 loop_iterable_node = saved_loop_iterable
                 if first_ty != 0 and option_result_carrier_family(first_ty) != 0:
                     for_carrier_matches.insert(node, carrier_alt)
@@ -12636,6 +12642,8 @@ impl Sema:
             let gen_outer_counts = []
             let comp_saved_body = current_body
             let comp_body = ensure_closure_body(node, comp_saved_body, false)
+            for fui in first_use_start..first_use_end:
+                record_body_use(comp_body, body_uses[fui])
             current_body = comp_body
             for ci in 0..clause_count:
                 let base = comp_start + ci * 3
@@ -12676,8 +12684,15 @@ impl Sema:
             for _ in 0..pushed_scopes:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count)
+            let comp_push_ty = comp_push_fn_type(result_elem)
+            record_body_use(comp_body, BodyUse { kind: UseKind.CALLS_PARAM, target_a: comp_body as i32, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+            if comp_push_ty != 0:
+                record_body_use(comp_body, BodyUse { kind: UseKind.CALLS_VALUE, target_a: comp_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+                record_body_use(comp_body, BodyUse { kind: UseKind.DROPS, target_a: comp_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             current_body = comp_saved_body
             record_synthetic_body_call(comp_saved_body, comp_body, node)
+            if comp_saved_body != BodyId(0):
+                record_body_use(comp_saved_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: comp_body as i32, target_b: comp_push_ty, site: NodeId(node), file: local_file_id, flags: 0 })
             record_comprehension_captures(node, comp_outer_count)
             let result_ty = if target_ty != 0: target_ty else: ensure_list_type_for(result_elem)
             if not resolve_comprehension_from_iter(node, result_ty, result_elem):
@@ -12769,13 +12784,20 @@ impl Sema:
             for _ in 0..pushed_scopes2:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count2)
+            let pair_elems = [stored_key_ty, stored_val_ty]
+            let pair_ty = ensure_tuple_type(pair_elems, 2) as i32
+            let map_push_ty = comp_push_fn_type(pair_ty)
+            record_body_use(comp_body2, BodyUse { kind: UseKind.CALLS_PARAM, target_a: comp_body2 as i32, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+            if map_push_ty != 0:
+                record_body_use(comp_body2, BodyUse { kind: UseKind.CALLS_VALUE, target_a: map_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+                record_body_use(comp_body2, BodyUse { kind: UseKind.DROPS, target_a: map_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             current_body = comp_saved_body2
             record_synthetic_body_call(comp_saved_body2, comp_body2, node)
+            if comp_saved_body2 != BodyId(0):
+                record_body_use(comp_saved_body2, BodyUse { kind: UseKind.TAKES_BODY, target_a: comp_body2 as i32, target_b: map_push_ty, site: NodeId(node), file: local_file_id, flags: 0 })
             if map_view_error:
                 return 0
             record_comprehension_captures(node, comp_outer_count2)
-            let pair_elems = [stored_key_ty, stored_val_ty]
-            let pair_ty = ensure_tuple_type(pair_elems, 2) as i32
             if map_target_ty == 0:
                 let map_args: List[i32] = []
                 map_args.push(stored_key_ty)
@@ -20088,7 +20110,10 @@ impl Sema:
             let canon = canonical_symbol_by_text(owner_sym)
             if canon != 0 and type_decl_nodes.contains(canon):
                 owner_sym = canon
-        if lookup_method_sig(owner_sym, next_sym) >= 0:
+        let non_gen_next = lookup_method_sig(owner_sym, next_sym)
+        if non_gen_next >= 0:
+            let mode = sig_receiver_mode(non_gen_next)
+            note_call_global_effects(key_node, global_target_body(ensure_sig_body(non_gen_next)), 1, iterable, mode == ReceiverMode.Read or mode == ReceiverMode.Mut, [], [])
             return
         let next_fn = lookup_generic_method_fn(owner_sym, next_sym)
         if next_fn == 0:
@@ -20810,6 +20835,7 @@ impl Sema:
         let is_explicit_iter_ref = ast.kind(iterable as NodeId) == NodeKind.NK_CALL and ast.kind((ast.get_data0(iterable as NodeId)) as NodeId) == NodeKind.NK_FIELD_ACCESS and pool_resolve(ast.get_data1((ast.get_data0(iterable as NodeId)) as NodeId)) == "iter_ref"
         let already_unwrapped = for_raw_elem_is_already_unwrapped(iterable, iter_ty as i32, stepped_type)
         let elem = if raw_elem != 0 and not is_explicit_iter_ref and not already_unwrapped: for_element_binding_type(raw_elem) else: raw_elem
+        note_iter_next_global_effects(stepped_type, iterable, iterable)
         demand_generic_iter_next(stepped_type as TypeId, iterable, iterable)
         if elem == 0:
             report_not_iterable(iterable, iter_ty as i32, comp_iter_key)
@@ -39338,6 +39364,12 @@ impl Sema:
             if named_types.contains(syms.scoped_join_handle):
                 call_builtins.insert(node, CallBuiltin.ScopeSpawn as i32)
                 note_starts(BodyId(0), node)
+                let worker_arg = if mc_has_resolved_args: get_resolved_call_arg(node, 0) else: ast.get_extra(extra_start)
+                let worker_target = arg_callable_target(worker_arg)
+                if worker_target.valid:
+                    note_call_global_effects(node, worker_target, 0, 0, false, [], [])
+                else if worker_fn_ty != 0:
+                    note_call_global_effects(node, global_target_callable(worker_fn_ty), 0, 0, false, [], [])
                 return named_types.get(syms.scoped_join_handle).unwrap()
             emit_error("ScopedJoinHandle is missing from the prelude", node)
             return 0
