@@ -167,6 +167,7 @@ type MirBuilder ephemeral {
     global_proxy_locals: List[i32],
     session_frame_owner: bool,
     session_armed: List[i32],
+    unwind_drop_limit: isize,
     session_frame_locals: List[i32],
     session_main_block: i32,
     alias_syms: List[i32],
@@ -295,6 +296,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         global_proxy_locals: [],
         session_frame_owner: false,
         session_armed: [],
+        unwind_drop_limit: -1,
         session_frame_locals: [],
         session_main_block: 0,
         bind_local_ids: [],
@@ -1479,10 +1481,25 @@ impl MirBuilder:
             alias_bind_depths.pop()
         alias_scope_starts.pop()
 
+    mut fn emit_scheduled_drop(index: isize):
+        if not session_unwind or in_session_eh_cleanup:
+            emit_drop_entry(drop_local_ids[index], drop_kinds[index])
+            return
+        let drop_bb = new_block()
+        terminate(TermKind.TK_GOTO, drop_bb as i32, 0, 0, 0)
+        switch_to(drop_bb)
+        let outer = unwind_drop_limit
+        unwind_drop_limit = index
+        emit_drop_entry(drop_local_ids[index], drop_kinds[index])
+        let after_bb = new_block()
+        terminate(TermKind.TK_GOTO, after_bb as i32, 0, 0, 0)
+        unwind_drop_limit = outer
+        switch_to(after_bb)
+
     mut fn emit_drops_for_break(loop_info: LoopInfo):
         var i = drop_local_ids.len() - 1
         while i >= loop_info.break_drop_depth:
-            emit_drop_entry(drop_local_ids[i], drop_kinds[i])
+            emit_scheduled_drop(i)
             i = i - 1
 
     mut fn emit_deferred_body(node: i32):
@@ -1584,19 +1601,23 @@ impl MirBuilder:
 
     mut fn emit_drops_for_return():
         let drop_start = body.stmt_count()
-        var i = drop_local_ids.len() - 1
+        let limited = in_session_eh_cleanup and unwind_drop_limit >= 0
+        var i = if limited: unwind_drop_limit - 1 else: drop_local_ids.len() - 1
         var temp = stmt_temp_locals.len() - 1
         while temp >= 0:
             let depth = stmt_temp_drop_depths[temp]
+            if limited and depth > unwind_drop_limit:
+                temp -= 1
+                continue
             while i >= depth:
-                emit_drop_entry(drop_local_ids[i], drop_kinds[i])
+                emit_scheduled_drop(i)
                 i -= 1
             let local_id: i32 = stmt_temp_locals[temp]
             if local_id >= 0:
                 emit_drop_entry(local_id, DropKind.DK_VALUE)
             temp -= 1
         while i >= 0:
-            emit_drop_entry(drop_local_ids[i], drop_kinds[i])
+            emit_scheduled_drop(i)
             i = i - 1
         for si in drop_start..body.stmt_count():
             if body.stmt_kinds[si] == StmtKind.Drop:
@@ -11640,6 +11661,7 @@ impl MirBuilder:
         let drop_local = mir_place_plain_local(body, place)
         if drop_local >= 0:
             materialize_str_views_of_consumed_base(drop_local)
+            session_note_set(drop_local, 0)
         emit_drop_stmt(place, origin, ast.get_start(recv_node as NodeId))
         let mv = body.new_operand(OperandKind.OK_MOVE, place)
         consume_moved_operand(mv)

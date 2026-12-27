@@ -1,0 +1,39 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const BOMBS = "type Bomb { id: i64 }\nimpl Drop for Bomb:\n    move fn drop():\n        print(f\"bomb {self.id} destroyed\")\n        panic(\"in the destructor\")\ntype Quiet { id: i64 }\nimpl Drop for Quiet:\n    move fn drop(): print(f\"quiet {self.id} destroyed\")\n"
+
+fn stops_once(named: &str, setup: &str, stopping: &str, after: &str, wanted: &str) -> str:
+    let dir = runtime_temp_dir() ++ f"/with-session-destructor-panics-{runtime_getpid()}-{named.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    let made = session.submit(BOMBS ++ setup)
+    assert(made.ok, f"{named}: {made.message}")
+    let stopped = session.submit(stopping)
+    var verdict = ""
+    if stopped.ok or stopped.phase != "execute": verdict = f"WRONG {named}: the cell did not stop on the panic: {stopped.phase} {stopped.message}"
+    if verdict.len() == 0:
+        let next = session.submit(after)
+        let got = if next.ok: next.shown.value ++ "" else: next.message ++ ""
+        if not got.contains(wanted): verdict = f"WRONG {named}: the next cell gave {got}"
+    let closed = session.close()
+    if verdict.len() == 0 and not closed.ok: verdict = f"WRONG {named}: the session did not close: {closed.message}"
+    assert(runtime_remove_tree(dir) == 0)
+    verdict
+
+pub fn run_session_destructor_panics():
+    var wrong = 0
+    let scenarios = [
+        ("a parameter the function consumes", "fn eat(x: Bomb): return\n", "eat(Bomb { id: 1 })\n", "20 + 22\n", "42"),
+        ("a binding dropped by name", "var b = Bomb { id: 2 }\n", "drop(b)\n", "b.id\n", "`b` has no value"),
+        ("a parameter between two others", "fn eat2(q: Quiet, x: Bomb, r: Quiet): return\n", "eat2(Quiet { id: 10 }, Bomb { id: 3 }, Quiet { id: 11 })\n", "20 + 22\n", "42"),
+        ("a return out of a loop", "fn find() -> i64:\n    for i in 0..3:\n        let q = Quiet { id: 20 + i }\n        let x = Bomb { id: 4 }\n        if i == 0: return i\n    -1\n", "find()\n", "20 + 22\n", "42"),
+    ]
+    for (named, setup, stopping, after, wanted) in &scenarios:
+        let verdict = stops_once(named, setup, stopping, after, wanted)
+        if verdict.len() > 0:
+            wrong += 1
+            print(verdict)
+    print(f"a destructor that panics runs once: {scenarios.len()} scenarios, {wrong} wrong")
