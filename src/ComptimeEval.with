@@ -11404,10 +11404,10 @@ impl Sema:
         top_level_let_current = di
         check_callee_bodies_first(di)
         update_decl_source_context(di)
-        let saved_effect_body = current_effect_body
-        current_effect_body = global_init_body(di)
+        let saved_body = current_body
+        current_body = ensure_init_body(di)
         check_top_level_let_initializer(di, decl, value)
-        current_effect_body = saved_effect_body
+        current_body = saved_body
         top_level_let_current = outer
         top_level_let_state.insert(decl as i32, 2)
 

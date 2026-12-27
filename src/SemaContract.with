@@ -5351,7 +5351,7 @@ impl Sema:
         for (f, node) in described:
             let sig = if f != 0: get_sig(f) else: -1
             if sig < 0 or said.contains(f): continue
-            let written = fn_global_effects(sig, index)
+            let written = fn_global_effects(body_for_sig(sig), index)
             for hook in hooks:
                 if not written.contains(hook): continue
                 said.push(f)

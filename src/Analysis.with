@@ -7,6 +7,7 @@ use Ast
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use Diagnostic
 use InternPool
 use Mir
@@ -649,29 +650,38 @@ fn analysis_collect_global_effects(mut report: AnalysisReport, sema: &Sema, sour
         let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.GlobalEffect)
         fact.id = wi as i32
         fact.owner = sema.global_write_records[at]
-        fact.body_sym = if fact.owner >= 0 and fact.owner < sema.sig_names.len(): sema.sig_names[fact.owner] else: 0
+        let owner_sig = sema.body_sig(BodyId(fact.owner))
+        fact.body_sym = if owner_sig >= 0 and owner_sig < sema.sig_names.len32(): sema.sig_names[owner_sig] else: 0
         fact.symbol = sema.global_write_records[(at + 1)]
         fact.flags = sema.global_write_records[(at + 4)]
         fact.name = sema.pool_resolve(fact.symbol)
-        fact.detail = f"write body={sema.global_effect_body_name(fact.owner)} body-id={fact.owner} kind={fact.flags}"
+        fact.detail = f"write body={sema.body_display_name(BodyId(fact.owner))} body-id={fact.owner} kind={fact.flags}"
         report.add(analysis_global_location(fact, sema, sema.global_write_records[(at + 2)], source_path, source_text))
-    for ci in 0..sema.global_calls.len() / 8:
-        let at = ci * 8
+    for ci in 0..sema.global_calls.len() / 10:
+        let at = ci * 10
         let fact = AnalysisFact.new(AnalysisStage.Sema, AnalysisFactKind.GlobalEffect)
         fact.id = ci as i32
         fact.index = 1
         fact.owner = sema.global_calls[at]
-        fact.body_sym = if fact.owner >= 0 and fact.owner < sema.sig_names.len(): sema.sig_names[fact.owner] else: 0
-        fact.parent = sema.global_calls[(at + 5)]
-        fact.flags = sema.global_calls[(at + 6)]
-        fact.symbol = sema.global_calls[(at + 7)]
-        fact.name = sema.global_effect_body_name(fact.owner)
+        let owner_sig = sema.body_sig(BodyId(fact.owner))
+        fact.body_sym = if owner_sig >= 0 and owner_sig < sema.sig_names.len32(): sema.sig_names[owner_sig] else: 0
+        let callee_kind = sema.global_calls[(at + 5)]
+        let callee_a = sema.global_calls[(at + 6)]
+        let callee_b = sema.global_calls[(at + 7)]
+        fact.parent = callee_a
+        fact.flags = sema.global_calls[(at + 8)]
+        fact.symbol = sema.global_calls[(at + 9)]
+        fact.name = sema.body_display_name(BodyId(fact.owner))
         let target_start = sema.global_calls[(at + 3)]
         let target_count = sema.global_calls[(at + 4)]
-        fact.detail = f"call callee={sema.global_effect_body_name(fact.parent)} site-kind={fact.flags} subject={sema.pool_resolve(fact.symbol)}"
+        let callee_desc = if callee_kind >= 0: sema.use_target_name(use_kind_from_i32(callee_kind), callee_a, callee_b) else: "a callable"
+        fact.detail = f"call callee={callee_desc} site-kind={fact.flags} subject={sema.pool_resolve(fact.symbol)}"
         for ti in target_start..target_start + target_count:
-            let target = sema.global_call_targets[ti * 3]
-            fact.detail = fact.detail ++ f" target={target}:{sema.global_effect_body_name(target)}"
+            let tb = ti * 5
+            let tk = use_kind_from_i32(sema.global_call_targets[tb])
+            let ta = sema.global_call_targets[tb + 1]
+            let tb2 = sema.global_call_targets[tb + 2]
+            fact.detail = fact.detail ++ f" target={ta}:{sema.use_target_name(tk, ta, tb2)}"
         report.add(analysis_global_location(fact, sema, sema.global_calls[(at + 1)], source_path, source_text))
     for vi in 0..sema.global_view_call_checks.len() / 6:
         let at = vi * 6

@@ -15,6 +15,8 @@ use CapabilityRegistry
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
+use compiler.foundation.Ids.CellId
 use Diagnostic
 use InternPool
 use TypeLayout
@@ -3653,43 +3655,38 @@ impl Sema:
         if script_capture_indices.len() > 0:
             let idx = scope_name_map.get(root) ?? -1
             if idx >= 0 and script_capture_indices.contains(idx):
-                let body = global_effect_body()
-                script_capture_writes.push((body, root))
-                let writer_sig = if closure_owner_sig_idx >= 0: closure_owner_sig_idx else: current_fn_sig_idx
-                if writer_sig >= 0 and body != writer_sig:
-                    script_capture_writes.push((writer_sig, root))
+                if current_body != BodyId(0):
+                    script_capture_writes.push((current_body as i32, root))
+                    record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: root, target_b: 0, site: NodeId(report_node), file: local_file_id, flags: 0 })
         record_global_data_race_access(root, report_node, GLOBAL_RACE_ACCESS_WRITE)
 
-    fn global_effect_body() -> i32:
-        if current_effect_body != -1: current_effect_body else: current_fn_sig_idx
-
     mut fn record_body_global_write(sym: i32, node: i32):
-        let body = global_effect_body()
-        if body == -1:
+        if current_body == BodyId(0):
             return
-        push_global_write_record(body, sym, node, local_file_id, GLOBAL_WRITE_PLACE)
-
-    fn global_init_body(di: i32): GLOBAL_INIT_BODY + di
+        push_global_write_record(current_body, sym, node, local_file_id, GLOBAL_WRITE_PLACE)
 
     mut fn push_global_read_record(sym: i32, node: i32):
-        let body = global_effect_body()
-        if body == -1: return
-        global_read_records.push(body)
+        if current_body == BodyId(0): return
+        global_read_records.push(current_body as i32)
         global_read_records.push(sym)
         global_read_records.push(node)
         global_read_records.push(local_file_id as i32)
+        record_body_use(current_body, BodyUse { kind: UseKind.READS, target_a: sym, target_b: 0, site: NodeId(node), file: local_file_id, flags: 1 })
 
-    mut fn push_global_write_record(body: i32, sym: i32, node: i32, file: i32, kind: i32):
-        global_write_records.push(body)
+    mut fn push_global_write_record(body: BodyId, sym: i32, node: i32, file: i32, kind: i32):
+        if body == BodyId(0): return
+        global_write_records.push(body as i32)
         global_write_records.push(sym)
         global_write_records.push(node)
         global_write_records.push(file)
         global_write_records.push(kind)
+        record_body_use(body, BodyUse { kind: UseKind.WRITES, target_a: sym, target_b: 0, site: NodeId(node), file: FileId(file), flags: kind })
 
     mut fn apply_interface_global_effects(node: i32, sig: i32):
         let declared = declared_global_write_syms(node)
+        let bid = ensure_sig_body(sig)
         for declared_item in declared:
-            push_global_write_record(sig, declared_item, node, local_file_id, GLOBAL_WRITE_BUNDLE)
+            push_global_write_record(bid, declared_item, node, local_file_id, GLOBAL_WRITE_BUNDLE)
 
     mut fn resolve_declared_global_writes(node: i32, interface_decl: bool):
         let count = ast.fn_global_write_count(node as NodeId)
@@ -3873,7 +3870,7 @@ impl Sema:
 
     mut fn note_returned_global_origins(deps: &List[i32], expr_node: i32):
         let sig = current_fn_sig_idx
-        if sig < 0 or current_effect_body <= -2:
+        if sig < 0 or body_is_closure_expr(current_body):
             return
         for dep in deps:
             let sym = dep
@@ -4058,23 +4055,28 @@ impl Sema:
             head.insert(caller, ci as i32)
         SemaGlobalCallIndex { head, next }
 
-    fn fn_global_effects(sig: i32, index: &SemaGlobalCallIndex) -> List[i32]:
+    fn fn_global_effects(start: BodyId, index: &SemaGlobalCallIndex) -> List[i32]:
+        if start == BodyId(0): return []
         let seen = sema_new_map_i32_i32()
-        let work: List[i32] = []
-        seen.insert(sig, 1)
-        work.push(sig)
+        let work = []
+        seen.insert(start as i32, 1)
+        work.push(start)
         var k = 0
         while k < work.len():
-            var ci: i32 = index.head.get(work[k]) ?? -1
+            var ci: i32 = index.head.get(work[k] as i32) ?? -1
             k = k + 1
             while ci >= 0:
                 let target_start: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
                 let target_count: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
                 for ti in target_start..target_start + target_count:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    if not seen.contains(target):
-                        seen.insert(target, 1)
-                        work.push(target)
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    let tb = global_call_targets[tbase + 2]
+                    for target in expand_use_targets_frozen(tkind, ta, tb):
+                        if target != BodyId(0) and not seen.contains(target as i32):
+                            seen.insert(target as i32, 1)
+                            work.push(target)
                 ci = index.next[ci]
         var out: List[i32] = []
         for wi in 0..global_write_records.len() / GLOBAL_WRITE_STRIDE:
@@ -4121,36 +4123,46 @@ impl Sema:
             if (unset.get(assigned) ?? -1) == stmts.len32(): unset.insert(assigned, si as i32)
         if init_index.len() == 0 and unset.len() == 0: return
         let main_sig = get_sig(fn_decl_semantic_symbol_at(main_decl, main_sym, main_di))
+        let main_body = body_for_sig(main_sig)
+        if main_body == BodyId(0): return
         let index = global_call_index()
         for si in 0..stmts.len():
             let s = stmts[si]
             let s_start = ast.get_start(s as NodeId)
             let s_end = ast.get_end(s as NodeId)
             let seen = sema_new_map_i32_i32()
-            let work: List[i32] = []
+            let work = []
             for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
-                if global_calls[ci * GLOBAL_CALL_STRIDE] != main_sig: continue
+                if global_calls[ci * GLOBAL_CALL_STRIDE] != main_body as i32: continue
                 let call_node: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 1]
                 if ast.get_start(call_node as NodeId) < s_start or ast.get_end(call_node as NodeId) > s_end: continue
                 let target_start: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
                 let target_count: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
                 for ti in target_start..target_start + target_count:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    if not seen.contains(target):
-                        seen.insert(target, 1)
-                        work.push(target)
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    let tb = global_call_targets[tbase + 2]
+                    for target in expand_use_targets(tkind, ta, tb):
+                        if target != BodyId(0) and not seen.contains(target as i32):
+                            seen.insert(target as i32, 1)
+                            work.push(target)
             var w = 0
             while w < work.len():
-                var ci2: i32 = index.head.get(work[w]) ?? -1
+                var ci2: i32 = index.head.get(work[w] as i32) ?? -1
                 w = w + 1
                 while ci2 >= 0:
                     let ts: i32 = global_calls[ci2 * GLOBAL_CALL_STRIDE + 3]
                     let tc: i32 = global_calls[ci2 * GLOBAL_CALL_STRIDE + 4]
                     for ti in ts..ts + tc:
-                        let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                        if not seen.contains(target):
-                            seen.insert(target, 1)
-                            work.push(target)
+                        let tbase = ti * GLOBAL_TARGET_STRIDE
+                        let tkind = use_kind_from_i32(global_call_targets[tbase])
+                        let ta = global_call_targets[tbase + 1]
+                        let tb = global_call_targets[tbase + 2]
+                        for target in expand_use_targets(tkind, ta, tb):
+                            if target != BodyId(0) and not seen.contains(target as i32):
+                                seen.insert(target as i32, 1)
+                                work.push(target)
                     ci2 = index.next[ci2]
             for ri in 0..script_capture_records.len() / 4:
                 let rbody: i32 = script_capture_records[ri * 4]
@@ -4176,27 +4188,32 @@ impl Sema:
                 diags.emit(diag)
                 return
 
-    fn script_body_captured_ephemeral_sym(start_body: i32, direct: &HashMap[i32, i32, Minted], index: &SemaGlobalCallIndex) -> i32:
-        if direct.contains(start_body):
-            return direct.get(start_body).unwrap()
+    fn script_body_captured_ephemeral_sym(start_body: BodyId, direct: &HashMap[i32, i32, Minted], index: &SemaGlobalCallIndex) -> i32:
+        if start_body == BodyId(0): return 0
+        if direct.contains(start_body as i32):
+            return direct.get(start_body as i32).unwrap()
         let seen = sema_new_map_i32_i32()
-        let work: List[i32] = []
-        seen.insert(start_body, 1)
+        let work = []
+        seen.insert(start_body as i32, 1)
         work.push(start_body)
         var w = 0
         while w < work.len():
-            var ci: i32 = index.head.get(work[w]) ?? -1
+            var ci: i32 = index.head.get(work[w] as i32) ?? -1
             w = w + 1
             while ci >= 0:
                 let ts: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
                 let tc: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
                 for ti in ts..ts + tc:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    if direct.contains(target):
-                        return direct.get(target).unwrap()
-                    if not seen.contains(target):
-                        seen.insert(target, 1)
-                        work.push(target)
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    let tb = global_call_targets[tbase + 2]
+                    for target in expand_use_targets_frozen(tkind, ta, tb):
+                        if direct.contains(target as i32):
+                            return direct.get(target as i32).unwrap()
+                        if target != BodyId(0) and not seen.contains(target as i32):
+                            seen.insert(target as i32, 1)
+                            work.push(target)
                 ci = index.next[ci]
         0
 
@@ -4213,24 +4230,35 @@ impl Sema:
             return
         let direct = sema_new_map_i32_i32()
         for ri in 0..script_capture_records.len() / 4:
-            let rbody: i32 = script_capture_records[ri * 4]
+            let rbody = BodyId(script_capture_records[ri * 4])
             let rsym: i32 = script_capture_records[ri * 4 + 1]
             let rtid = slot_type(rsym)
-            if rtid != 0 and type_is_ephemeral_value(rtid) and not direct.contains(rbody):
-                direct.insert(rbody, rsym)
+            if rtid != 0 and type_is_ephemeral_value(rtid):
+                if rbody != BodyId(0) and not direct.contains(rbody as i32):
+                    direct.insert(rbody as i32, rsym)
+                let owner = enclosing_non_closure_body(rbody)
+                if owner != BodyId(0) and body_kind(owner) != BodyKind.CELL and not direct.contains(owner as i32):
+                    direct.insert(owner as i32, rsym)
         if direct.len() == 0:
             return
         if session.frame_node > 0:
             let main_sym = pool_lookup_symbol("main")
+            let reported_holders = sema_new_map_i32_i32()
             for ri in 0..script_capture_records.len() / 4:
-                let holder = script_capture_records[ri * 4]
-                if holder < 0 or holder >= sig_names.len32(): continue
-                let viewed = direct.get(holder) ?? 0
-                if viewed == 0 or script_capture_records[ri * 4 + 1] != viewed or sig_names[holder] == main_sym: continue
-                let declared = receiver_decl_node_for_sig(holder)
+                let rbody = BodyId(script_capture_records[ri * 4])
+                let owner = enclosing_non_closure_body(rbody)
+                let owner_rec = body_record(owner)
+                if owner_rec.kind == BodyKind.OPAQUE or owner_rec.kind == BodyKind.CELL: continue
+                let holder_sig = owner_rec.sig
+                if holder_sig < 0 or holder_sig >= sig_names.len32() or sig_names[holder_sig] == main_sym: continue
+                if reported_holders.contains(owner as i32): continue
+                let viewed = direct.get(owner as i32) ?? 0
+                if viewed == 0 or script_capture_records[ri * 4 + 1] != viewed: continue
+                let declared = if owner_rec.decl as i32 > 0: owner_rec.decl as i32 else: receiver_decl_node_for_sig(holder_sig)
                 if declared < session.frame_node: continue
+                reported_holders.insert(owner as i32, 1)
                 session.ownership_refusals += 1
-                let diag = Diagnostic.err(f"`{pool_resolve(decl_call_name(sig_names[holder]))}` uses `{pool_resolve(viewed)}`, a view that ends with this cell, and a function stays for later cells (§29.15, D286)", diagnostic_node_span(declared))
+                let diag = Diagnostic.err(f"`{pool_resolve(decl_call_name(sig_names[holder_sig]))}` uses `{pool_resolve(viewed)}`, a view that ends with this cell, and a function stays for later cells (§29.15, D286)", diagnostic_node_span(declared))
                 diag.add_help(f"bind the value itself to `{pool_resolve(viewed)}`, or take the view inside the function")
                 diags.emit(diag)
         let index = global_call_index()
@@ -4247,7 +4275,7 @@ impl Sema:
             let vsig: i32 = fn_value_ident_sigs.get(vnode) ?? -1
             if vsig < 0 or reported.contains(vnode):
                 continue
-            let view_sym = script_body_captured_ephemeral_sym(vsig, direct, index)
+            let view_sym = script_body_captured_ephemeral_sym(body_for_sig(vsig), direct, index)
             if view_sym != 0:
                 reported.insert(vnode, 1)
                 let ident_sym = if ast.kind(vnode as NodeId) == NodeKind.NK_IDENT: ast.get_data0(vnode as NodeId) else: sig_names[vsig]
@@ -4255,27 +4283,37 @@ impl Sema:
 
         let reported_async_sigs = sema_new_map_i32_i32()
         for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
-            let caller: i32 = global_calls[ci * GLOBAL_CALL_STRIDE]
-            let call_node: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 1]
-            let call_file: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 2]
-            let ts: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
-            let tc: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
-            let callee: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 5]
-            if callee >= 0 and callee < sig_names.len() and task_fns.contains(sig_names[callee]):
-                let async_view = script_body_captured_ephemeral_sym(callee, direct, index)
-                if async_view != 0:
-                    reported_async_sigs.insert(callee, 1)
-                    if not reported.contains(call_node):
-                        reported.insert(call_node, 1)
-                        emit_script_nonescaping_helper_error(sig_names[callee], async_view, call_node, call_file)
-            if caller < -1 and not ast.is_non_escaping_closure((-2 - caller) as NodeId):
-                for ti in ts..ts + tc:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    if target >= 0 and target < sig_names.len() and not reported.contains(call_node):
-                        let cl_view = script_body_captured_ephemeral_sym(target, direct, index)
-                        if cl_view != 0:
+            let base = ci * GLOBAL_CALL_STRIDE
+            let caller = BodyId(global_calls[base])
+            let call_node: i32 = global_calls[base + 1]
+            let call_file: i32 = global_calls[base + 2]
+            let ts: i32 = global_calls[base + 3]
+            let tc: i32 = global_calls[base + 4]
+            let callee_kind: i32 = global_calls[base + 5]
+            let callee_a: i32 = global_calls[base + 6]
+            if callee_kind == UseKind.CALLS_BODY as i32 and callee_a > 0:
+                let callee_body = BodyId(callee_a)
+                let callee_sig = body_sig(callee_body)
+                if callee_sig >= 0 and callee_sig < sig_names.len32() and task_fns.contains(sig_names[callee_sig]):
+                    let async_view = script_body_captured_ephemeral_sym(callee_body, direct, index)
+                    if async_view != 0:
+                        reported_async_sigs.insert(callee_sig, 1)
+                        if not reported.contains(call_node):
                             reported.insert(call_node, 1)
-                            emit_script_nonescaping_helper_error(sig_names[target], cl_view, call_node, call_file)
+                            emit_script_nonescaping_helper_error(sig_names[callee_sig], async_view, call_node, call_file)
+            if body_is_closure_expr(caller) and not ast.is_non_escaping_closure(body_decl(caller)):
+                for ti in ts..ts + tc:
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    if tkind == UseKind.CALLS_BODY and ta > 0 and not reported.contains(call_node):
+                        let target_body = BodyId(ta)
+                        let target_sig = body_sig(target_body)
+                        if target_sig >= 0 and target_sig < sig_names.len32():
+                            let cl_view = script_body_captured_ephemeral_sym(target_body, direct, index)
+                            if cl_view != 0:
+                                reported.insert(call_node, 1)
+                                emit_script_nonescaping_helper_error(sig_names[target_sig], cl_view, call_node, call_file)
 
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
@@ -4286,7 +4324,7 @@ impl Sema:
             let fn_sym = fn_decl_semantic_symbol_at(decl, ast.get_data0(decl), di)
             let sig = get_sig(fn_sym)
             if sig >= 0 and not reported_async_sigs.contains(sig) and not reported.contains(decl as i32):
-                let decl_view = script_body_captured_ephemeral_sym(sig, direct, index)
+                let decl_view = script_body_captured_ephemeral_sym(body_for_sig(sig), direct, index)
                 if decl_view != 0:
                     reported.insert(decl as i32, 1)
                     emit_script_nonescaping_helper_error(fn_sym, decl_view, decl as i32, ast.file(decl) as i32)
@@ -4296,22 +4334,32 @@ impl Sema:
             let ab_node: i32 = script_async_blocks[abi]
             let ab_file: i32 = script_async_blocks[abi + 1]
             abi += 2
+            let ab_body = body_for_node(ab_node)
             let ab_start = ast.get_start(ab_node as NodeId)
             let ab_end = ast.get_end(ab_node as NodeId)
             for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
-                let call_node: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 1]
-                let call_file: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 2]
-                if call_file != ab_file or ast.get_start(call_node as NodeId) < ab_start or ast.get_end(call_node as NodeId) > ab_end:
+                let base = ci * GLOBAL_CALL_STRIDE
+                let caller = BodyId(global_calls[base])
+                let call_node: i32 = global_calls[base + 1]
+                let call_file: i32 = global_calls[base + 2]
+                let inside = if ab_body != BodyId(0): body_is_within(caller, ab_body)
+                    else: call_file == ab_file and ast.get_start(call_node as NodeId) >= ab_start and ast.get_end(call_node as NodeId) <= ab_end
+                if not inside:
                     continue
-                let ts: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
-                let tc: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
+                let ts: i32 = global_calls[base + 3]
+                let tc: i32 = global_calls[base + 4]
                 for ti in ts..ts + tc:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    if target >= 0 and target < sig_names.len() and not reported.contains(call_node):
-                        let ab_view = script_body_captured_ephemeral_sym(target, direct, index)
-                        if ab_view != 0:
-                            reported.insert(call_node, 1)
-                            emit_script_nonescaping_helper_error(sig_names[target], ab_view, call_node, call_file)
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    if tkind == UseKind.CALLS_BODY and ta > 0 and not reported.contains(call_node):
+                        let target_body = BodyId(ta)
+                        let target_sig = body_sig(target_body)
+                        if target_sig >= 0 and target_sig < sig_names.len32():
+                            let ab_view = script_body_captured_ephemeral_sym(target_body, direct, index)
+                            if ab_view != 0:
+                                reported.insert(call_node, 1)
+                                emit_script_nonescaping_helper_error(sig_names[target_sig], ab_view, call_node, call_file)
 
     mut fn order_global_initializers():
         global_init_order = []
@@ -4338,28 +4386,32 @@ impl Sema:
         let dep_reads: List[List[isize]] = []
         for init in inits:
             let seen = sema_new_map_i32_i32()
-            let work: List[i32] = []
-            let root = GLOBAL_INIT_BODY + init
-            seen.insert(root, 1)
+            let work = []
+            let root = ensure_init_body(init)
+            seen.insert(root as i32, 1)
             work.push(root)
             var w = 0
             while w < work.len():
-                var ci: i32 = index.head.get(work[w]) ?? -1
+                var ci: i32 = index.head.get(work[w] as i32) ?? -1
                 w = w + 1
                 while ci >= 0:
                     let target_start: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
                     let target_count: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
                     for ti in target_start..target_start + target_count:
-                        let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                        if not seen.contains(target):
-                            seen.insert(target, 1)
-                            work.push(target)
+                        let tbase = ti * GLOBAL_TARGET_STRIDE
+                        let tkind = use_kind_from_i32(global_call_targets[tbase])
+                        let ta = global_call_targets[tbase + 1]
+                        let tb = global_call_targets[tbase + 2]
+                        for target in expand_use_targets(tkind, ta, tb):
+                            if target != BodyId(0) and not seen.contains(target as i32):
+                                seen.insert(target as i32, 1)
+                                work.push(target)
                     ci = index.next[ci]
             let mine: List[isize] = []
             let mine_reads: List[isize] = []
             let have: HashMap[isize, i32] = [:]
             for body in work:
-                var ri = read_head.get(body) ?? -1
+                var ri = read_head.get(body as i32) ?? -1
                 while ri >= 0:
                     var pos = sym_head.get(global_read_records[ri * GLOBAL_READ_STRIDE + 1]) ?? -1
                     while pos >= 0:
@@ -4427,11 +4479,12 @@ impl Sema:
         diag.add_note("a global's initializer runs after every global it reads, through every function it calls")
         diags.emit(diag)
 
-    fn fn_global_write_chain(sig: i32, sym: i32, index: &SemaGlobalCallIndex) -> str:
+    fn fn_global_write_chain(start: BodyId, sym: i32, index: &SemaGlobalCallIndex) -> str:
+        if start == BodyId(0): return "a callable, which writes it"
         let parent = sema_new_map_i32_i32()
-        let work: List[i32] = []
-        parent.insert(sig, sig)
-        work.push(sig)
+        let work = []
+        parent.insert(start as i32, start as i32)
+        work.push(start)
         let writers = sema_new_map_i32_i32()
         for wi in 0..global_write_records.len() / GLOBAL_WRITE_STRIDE:
             if global_write_records[wi * GLOBAL_WRITE_STRIDE + 1] == sym:
@@ -4439,27 +4492,31 @@ impl Sema:
         var found: i32 = -1
         var k = 0
         while k < work.len() and found == -1:
-            let body: i32 = work[k]
+            let body = work[k]
             k = k + 1
-            if writers.contains(body):
-                found = body
+            if writers.contains(body as i32):
+                found = body as i32
                 break
-            var ci: i32 = index.head.get(body) ?? -1
+            var ci: i32 = index.head.get(body as i32) ?? -1
             while ci >= 0:
                 let target_start: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 3]
                 let target_count: i32 = global_calls[ci * GLOBAL_CALL_STRIDE + 4]
                 for ti in target_start..target_start + target_count:
-                    let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                    if not parent.contains(target):
-                        parent.insert(target, body)
-                        work.push(target)
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    let tb = global_call_targets[tbase + 2]
+                    for target in expand_use_targets_frozen(tkind, ta, tb):
+                        if target != BodyId(0) and not parent.contains(target as i32):
+                            parent.insert(target as i32, body as i32)
+                            work.push(target)
                 ci = index.next[ci]
         if found == -1:
-            return global_effect_body_name(sig) ++ ", which writes it"
+            return body_display_name(start) ++ ", which writes it"
         let names: List[str] = []
         var cur = found
         while true:
-            names.push(global_effect_body_name(cur))
+            names.push(body_display_name(BodyId(cur)))
             let up: i32 = parent.get(cur).unwrap()
             if up == cur:
                 break
@@ -4477,14 +4534,32 @@ impl Sema:
         let bound = scope_name_map.get(sym)
         bound.is_none() or binding_index_is_global(bound.unwrap(), sym)
 
-    mut fn arg_callable_body(arg: i32) -> i32:
+    fn global_target_none() -> GlobalCallTarget:
+        GlobalCallTarget { kind: UseKind.CALLS_BODY, a: 0, b: 0, valid: false }
+
+    fn global_target_body(id: BodyId) -> GlobalCallTarget:
+        GlobalCallTarget { kind: UseKind.CALLS_BODY, a: id as i32, b: 0, valid: id != BodyId(0) }
+
+    fn global_target_param(owner: BodyId, pi: i32) -> GlobalCallTarget:
+        GlobalCallTarget { kind: UseKind.CALLS_PARAM, a: owner as i32, b: pi, valid: owner != BodyId(0) and pi >= 0 }
+
+    fn global_target_dyn(trait_sym: i32, method_sym: i32) -> GlobalCallTarget:
+        GlobalCallTarget { kind: UseKind.CALLS_DYN, a: trait_sym, b: method_sym, valid: trait_sym != 0 and method_sym != 0 }
+
+    fn global_target_callable(fn_ty: i32) -> GlobalCallTarget:
+        GlobalCallTarget { kind: UseKind.CALLS_VALUE, a: fn_ty, b: 0, valid: fn_ty > 0 }
+
+    fn global_target_drop(tid: i32) -> GlobalCallTarget:
+        GlobalCallTarget { kind: UseKind.DROPS, a: tid, b: 0, valid: tid > 0 }
+
+    mut fn arg_callable_target(arg: i32) -> GlobalCallTarget:
         var node = arg
         while node > 0 and (ast.kind(node as NodeId) == NodeKind.NK_GROUPED or ast.kind(node as NodeId) == NodeKind.NK_MOVE_ARG or ast.kind(node as NodeId) == NodeKind.NK_COPY_ARG):
             node = ast.get_data0(node as NodeId)
         if node <= 0:
-            return -1
+            return global_target_none()
         if ast.kind(node as NodeId) == NodeKind.NK_CLOSURE:
-            return -2 - node
+            return global_target_body(body_for_closure(current_body, node))
         let value_node = node
         if ast.kind(node as NodeId) == NodeKind.NK_CALL and ast.get_data2(node as NodeId) == 0:
             let callee = ast.get_data0(node as NodeId)
@@ -4494,26 +4569,29 @@ impl Sema:
             let sym = ast.get_data0(node as NodeId)
             if scope_binding_is_local(sym) and binding_closure_nodes.contains(sym):
                 let closure: i32 = binding_closure_nodes.get(sym).unwrap()
-                return -2 - closure
+                return global_target_body(body_for_closure(current_body, closure))
             if fn_value_ident_sigs.contains(node):
                 let sig: i32 = fn_value_ident_sigs.get(node).unwrap()
-                return sig
-            let param = callable_param_body(sym)
-            if param != -1:
+                return global_target_body(ensure_sig_body(sig))
+            let param = callable_param_target(sym)
+            if param.valid:
                 return param
         let value_ty: i32 = typed_expr_types.get(value_node) ?? 0
-        callable_type_body(value_ty)
+        callable_type_target(value_ty)
 
-    fn callable_param_body(sym: i32) -> i32:
+    fn callable_param_target(sym: i32) -> GlobalCallTarget:
         let sig = current_fn_sig_idx
-        if current_effect_body != -1 or sig < 0:
-            return -1
+        if sig < 0 or body_is_closure_expr(current_body) or body_kind(current_body) == BodyKind.INITIALIZER:
+            return global_target_none()
+        let owner = body_for_sig(sig)
+        if owner == BodyId(0):
+            return global_target_none()
         let pi = param_index_for_sym(sym)
-        if pi < 0 or pi >= 32 or pi >= sig_get_param_count(sig):
-            return -1
+        if pi < 0 or pi >= sig_get_param_count(sig):
+            return global_target_none()
         if callable_any_fn_type(sig_param_type(sig, pi) as TypeId) == 0:
-            return -1
-        GLOBAL_PARAM_BODY + sig * 32 + pi
+            return global_target_none()
+        global_target_param(owner, pi)
 
     fn type_takes_place(tid: i32) -> bool:
         if tid <= 0:
@@ -4535,47 +4613,104 @@ impl Sema:
                 out.push(root)
         out
 
-    mut fn push_global_call_binding(callee: i32, param: i32, bound: i32, call: i32):
-        global_call_bindings.push(callee)
+    mut fn push_global_call_binding(callee: GlobalCallTarget, param: i32, bound: GlobalCallTarget, call: i32):
+        if not callee.valid or not bound.valid or param < 0: return
+        global_call_bindings.push(callee.kind as i32)
+        global_call_bindings.push(callee.a)
+        global_call_bindings.push(callee.b)
         global_call_bindings.push(param)
-        global_call_bindings.push(bound)
+        global_call_bindings.push(bound.kind as i32)
+        global_call_bindings.push(bound.a)
+        global_call_bindings.push(bound.b)
         global_call_bindings.push(call)
 
-    fn is_param_body(body: i32) -> bool: body >= GLOBAL_PARAM_BODY and body < GLOBAL_DISPATCH_BODY
+    fn fn_types_match_frozen(expected: i32, actual: i32) -> bool:
+        if get_type_d1(expected as TypeId) != get_type_d1(actual as TypeId) or fn_type_is_variadic(expected) != fn_type_is_variadic(actual):
+            return false
+        let param_count = get_type_d1(expected as TypeId)
+        let exp_start = get_type_d0(expected as TypeId)
+        let act_start = get_type_d0(actual as TypeId)
+        for pi in 0..param_count:
+            let exp_param: i32 = type_extra[(exp_start + pi)]
+            let act_param: i32 = type_extra[(act_start + pi)]
+            if not types_identical(exp_param, act_param):
+                return false
+        types_identical(get_type_d2(expected as TypeId), get_type_d2(actual as TypeId))
 
-    fn is_dispatch_body(body: i32) -> bool: body >= GLOBAL_DISPATCH_BODY
-
-    mut fn global_dispatcher(kind: i32, a: i32, b: i32) -> i32:
-        var di: i32 = global_dispatcher_heads.get(a) ?? -1
-        while di >= 0:
-            if global_dispatchers[di * GLOBAL_DISPATCH_STRIDE] == kind and global_dispatchers[di * GLOBAL_DISPATCH_STRIDE + 2] == b:
-                return GLOBAL_DISPATCH_BODY + di
-            di = global_dispatcher_next[di]
-        let index = global_dispatchers.len() as i32 / GLOBAL_DISPATCH_STRIDE
-        global_dispatchers.push(kind)
-        global_dispatchers.push(a)
-        global_dispatchers.push(b)
-        global_dispatcher_next.push(global_dispatcher_heads.get(a) ?? -1)
-        global_dispatcher_heads.insert(a, index)
-        (GLOBAL_DISPATCH_BODY + index) as i32
-
-    fn push_fn_bodies(out0: List[i32], fn_sym: i32, fn_node: i32) -> List[i32]:
+    fn push_fn_bodies_frozen(out0: List[BodyId], fn_sym: i32, fn_node: i32) -> List[BodyId]:
         let out = out0
         let sig = if fn_sym != 0: get_sig(fn_sym) else: -1
         if sig >= 0:
-            out.push(sig)
+            let bid = body_for_sig(sig)
+            if bid != BodyId(0): out.push(bid)
         if fn_node != 0:
-            for si in 0..concrete_specialization_nodes.len():
-                if concrete_specialization_nodes[si] == fn_node and concrete_specialization_sigs[si] >= 0:
-                    out.push(concrete_specialization_sigs[si])
+            for (si, spec_node) in concrete_specialization_nodes.enumerate():
+                if spec_node == fn_node and concrete_specialization_sigs[si] >= 0:
+                    let bid = body_for_sig(concrete_specialization_sigs[si])
+                    if bid != BodyId(0): out.push(bid)
         out
 
-    mut fn dispatcher_bodies(index: i32) -> List[i32]:
-        var out: List[i32] = []
-        let kind: i32 = global_dispatchers[index * GLOBAL_DISPATCH_STRIDE]
-        let a: i32 = global_dispatchers[index * GLOBAL_DISPATCH_STRIDE + 1]
-        let b: i32 = global_dispatchers[index * GLOBAL_DISPATCH_STRIDE + 2]
-        if kind == GLOBAL_DISPATCH_DYN:
+    mut fn push_fn_bodies(out0: List[BodyId], fn_sym: i32, fn_node: i32) -> List[BodyId]:
+        let out = out0
+        let sig = if fn_sym != 0: get_sig(fn_sym) else: -1
+        if sig >= 0:
+            let bid = ensure_sig_body(sig)
+            if bid != BodyId(0): out.push(bid)
+        if fn_node != 0:
+            for (si, spec_node) in concrete_specialization_nodes.enumerate():
+                if spec_node == fn_node and concrete_specialization_sigs[si] >= 0:
+                    let bid = ensure_sig_body(concrete_specialization_sigs[si])
+                    if bid != BodyId(0): out.push(bid)
+        out
+
+    fn expand_use_targets_frozen(kind: UseKind, a: i32, b: i32) -> List[BodyId]:
+        var out = []
+        if kind == UseKind.CALLS_BODY:
+            if a > 0: out.push(BodyId(a))
+            return out
+        if kind == UseKind.CALLS_DYN:
+            for di in 0..ast.decl_count():
+                let decl = ast.get_decl(di)
+                if ast.kind(decl) != NodeKind.NK_IMPL_DECL or ast.get_data2(decl) != a:
+                    continue
+                let method_node = impl_decl_method_node(decl, b)
+                if method_node != 0:
+                    out = push_fn_bodies_frozen(out, fn_decl_semantic_symbol(method_node, ast.get_data0(method_node as NodeId)), method_node)
+                else:
+                    let default_sig = lookup_method_sig(impl_owner_key_symbol(decl), b)
+                    if default_sig >= 0:
+                        let bid = body_for_sig(default_sig)
+                        if bid != BodyId(0): out.push(bid)
+            return out
+        if kind == UseKind.CALLS_VALUE:
+            let value_count = global_callable_values.len() / 2
+            for vi in 0..value_count:
+                let value_ty = callable_any_fn_type(global_callable_values[vi * 2 + 1] as TypeId)
+                if value_ty != 0 and get_type_kind(value_ty as TypeId) == get_type_kind(a as TypeId) and fn_types_match_frozen(a, value_ty):
+                    let bid = BodyId(global_callable_values[vi * 2])
+                    if bid != BodyId(0): out.push(bid)
+            return out
+        if kind == UseKind.DROPS:
+            let resolved = resolve_alias(a as TypeId) as i32
+            let start = drop_glue_starts.get(resolved) ?? -1
+            let count = drop_glue_counts.get(resolved) ?? 0
+            if start >= 0:
+                for i in 0..count:
+                    let bid = BodyId(drop_glue_bodies[start + i])
+                    if bid != BodyId(0): out.push(bid)
+            else:
+                let own_sig = own_drop_signature_frozen(resolved)
+                if own_sig >= 0:
+                    let bid = body_for_sig(own_sig)
+                    if bid != BodyId(0): out.push(bid)
+        out
+
+    mut fn expand_use_targets(kind: UseKind, a: i32, b: i32) -> List[BodyId]:
+        var out = []
+        if kind == UseKind.CALLS_BODY:
+            if a > 0: out.push(BodyId(a))
+            return out
+        if kind == UseKind.CALLS_DYN:
             for di in 0..ast.decl_count():
                 let decl = ast.get_decl(di)
                 if ast.kind(decl) != NodeKind.NK_IMPL_DECL or ast.get_data2(decl) != a:
@@ -4586,16 +4721,33 @@ impl Sema:
                 else:
                     let default_sig = lookup_method_sig(impl_owner_key_symbol(decl), b)
                     if default_sig >= 0:
-                        out.push(default_sig)
-        else if kind == GLOBAL_DISPATCH_CALLABLE:
+                        let bid = ensure_sig_body(default_sig)
+                        if bid != BodyId(0): out.push(bid)
+            return out
+        if kind == UseKind.CALLS_VALUE:
             let value_count = global_callable_values.len() / 2
             for vi in 0..value_count:
                 let value_ty = callable_any_fn_type(global_callable_values[vi * 2 + 1] as TypeId)
                 if value_ty != 0 and get_type_kind(value_ty as TypeId) == get_type_kind(a as TypeId) and fn_types_compatible(a, value_ty):
-                    out.push(global_callable_values[vi * 2])
-        else if kind == GLOBAL_DISPATCH_DROP:
-            out = push_drop_glue_bodies(out, a)
+                    let bid = BodyId(global_callable_values[vi * 2])
+                    if bid != BodyId(0): out.push(bid)
+            return out
+        if kind == UseKind.DROPS:
+            let resolved = resolve_alias(a as TypeId) as i32
+            out = push_drop_glue_bodies(out, resolved)
+            let start = drop_glue_bodies.len32()
+            for bid in &out: drop_glue_bodies.push(bid as i32)
+            drop_glue_starts.insert(resolved, start)
+            drop_glue_counts.insert(resolved, out.len32())
         out
+
+    fn own_drop_signature_frozen(tid: i32) -> i32:
+        if tid <= 0: return -1
+        let t = resolve_alias(tid as TypeId)
+        if get_type_kind(t) == TypeKind.TY_GENERIC_INST:
+            return concrete_drop_sigs.get(t as i32) ?? -1
+        if not type_has_drop_impl(tid): return -1
+        lookup_method_sig(method_owner_symbol_for_type(t as i32), pool_lookup_symbol("drop"))
 
     mut fn own_drop_signature(tid: i32) -> i32:
         if tid <= 0: return -1
@@ -4605,7 +4757,7 @@ impl Sema:
         if not type_has_drop_impl(tid): return -1
         lookup_method_sig(method_owner_symbol_for_type(t as i32), pool_lookup_symbol("drop"))
 
-    mut fn push_drop_glue_bodies(out0: List[i32], tid: i32) -> List[i32]:
+    mut fn push_drop_glue_bodies(out0: List[BodyId], tid: i32) -> List[BodyId]:
         let out = out0
         let seen = sema_new_map_i32_i32()
         let work: List[i32] = []
@@ -4619,7 +4771,9 @@ impl Sema:
             seen.insert(t, 1)
             let tk = get_type_kind(t as TypeId)
             let sig = own_drop_signature(t)
-            if sig >= 0: out.push(sig)
+            if sig >= 0:
+                let bid = ensure_sig_body(sig)
+                if bid != BodyId(0): out.push(bid)
             if tk == TypeKind.TY_GENERIC_INST:
                 for ai in 0..get_generic_inst_arg_count(t):
                     work.push(resolve_alias(get_generic_inst_arg(t, ai) as TypeId) as i32)
@@ -4653,40 +4807,31 @@ impl Sema:
                         work.push(resolve_alias(type_reflection_variant_payload_type(t, vi, pi) as TypeId) as i32)
         out
 
-    mut fn callable_type_body(tid: i32) -> i32:
+    fn callable_type_target(tid: i32) -> GlobalCallTarget:
         let fn_ty = if tid > 0: callable_any_fn_type(tid as TypeId) else: 0
         if fn_ty == 0:
-            return -1
-        global_dispatcher(GLOBAL_DISPATCH_CALLABLE, fn_ty, 0)
+            return global_target_none()
+        global_target_callable(fn_ty)
 
-    mut fn note_callable_value(body: i32, tid: i32):
-        if tid <= 0 or callable_any_fn_type(tid as TypeId) == 0:
+    mut fn note_callable_value(body: BodyId, tid: i32):
+        if body == BodyId(0) or tid <= 0 or callable_any_fn_type(tid as TypeId) == 0:
             return
-        global_callable_values.push(body)
+        global_callable_values.push(body as i32)
         global_callable_values.push(tid)
+        if current_body != BodyId(0):
+            record_body_use(current_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: body as i32, target_b: tid, site: body_decl(body), file: local_file_id, flags: 0 })
 
-    mut fn expand_global_dispatchers():
-        var di = global_dispatchers_expanded
-        while di < global_dispatchers.len() / GLOBAL_DISPATCH_STRIDE:
-            global_dispatchers_expanded = di + 1
-            let dispatcher = GLOBAL_DISPATCH_BODY + di
-            let bodies = dispatcher_bodies(di)
-            for bodie in bodies:
-                let call = global_calls.len() as i32 / GLOBAL_CALL_STRIDE
-                global_call_targets.push(bodie)
-                global_call_targets.push(call)
-                global_call_targets.push(0)
-                push_global_call_record(dispatcher, 0, 0, (global_call_targets.len() / GLOBAL_TARGET_STRIDE - 1) as i32, 1, bodie, GLOBAL_SITE_CALL, 0)
-            for gi in 0..global_call_bindings.len() / GLOBAL_BINDING_STRIDE:
-                if global_call_bindings[gi * GLOBAL_BINDING_STRIDE] != dispatcher:
-                    continue
-                let param: i32 = global_call_bindings[gi * GLOBAL_BINDING_STRIDE + 1]
-                let bound: i32 = global_call_bindings[gi * GLOBAL_BINDING_STRIDE + 2]
-                let call: i32 = global_call_bindings[gi * GLOBAL_BINDING_STRIDE + 3]
-                for bodie in bodies:
-                    if bodie >= 0 and bodie < GLOBAL_PARAM_BODY:
-                        push_global_call_binding(bodie, param, bound, call)
-            di = di + 1
+    mut fn record_synthetic_body_call(caller: BodyId, target: BodyId, site_node: i32):
+        if caller == BodyId(0) or target == BodyId(0) or site_node <= 0: return
+        let call = global_calls.len() as i32 / GLOBAL_CALL_STRIDE
+        let target_start = global_call_targets.len() as i32 / GLOBAL_TARGET_STRIDE
+        global_call_targets.push(UseKind.CALLS_BODY as i32)
+        global_call_targets.push(target as i32)
+        global_call_targets.push(0)
+        global_call_targets.push(call)
+        global_call_targets.push(0)
+        push_global_call_record(caller, site_node, local_file_id, target_start, 1, global_target_body(target), GLOBAL_SITE_CALL, 0)
+        record_body_use(caller, BodyUse { kind: UseKind.CALLS_BODY, target_a: target as i32, target_b: 0, site: NodeId(site_node), file: local_file_id, flags: 0 })
 
     mut fn push_global_view_check(call: i32, sym: i32, view_sym: i32, view_node: i32, last_use: i32, flags: i32):
         global_view_call_checks.push(call)
@@ -4696,26 +4841,35 @@ impl Sema:
         global_view_call_checks.push(last_use)
         global_view_call_checks.push(flags)
 
-    mut fn note_call_global_effects(call_node: i32, callee: i32, first_param: i32, recv_node: i32, recv_by_place: bool, args: &List[i32], args_by_place: &List[bool]):
+    mut fn note_call_global_effects(call_node: i32, callee: GlobalCallTarget, first_param: i32, recv_node: i32, recv_by_place: bool, args: &List[i32], args_by_place: &List[bool]):
         if call_node <= 0:
             return
         let call = global_calls.len() as i32 / GLOBAL_CALL_STRIDE
         let target_start = global_call_targets.len() as i32 / GLOBAL_TARGET_STRIDE
         var target_count: i32 = 0
-        if callee != -1:
-            global_call_targets.push(callee)
+        if callee.valid:
+            global_call_targets.push(callee.kind as i32)
+            global_call_targets.push(callee.a)
+            global_call_targets.push(callee.b)
             global_call_targets.push(call)
             global_call_targets.push(0)
             target_count = target_count + 1
+            if current_body != BodyId(0):
+                record_body_use(current_body, BodyUse { kind: callee.kind, target_a: callee.a, target_b: callee.b, site: NodeId(call_node), file: local_file_id, flags: 0 })
         for ai in 0..args.len():
-            let bound = arg_callable_body(args[ai])
-            if bound != -1:
-                global_call_targets.push(bound)
+            let bound = arg_callable_target(args[ai])
+            if bound.valid:
+                let is_cl = (ast.kind((*args[ai]) as NodeId) == NodeKind.NK_CLOSURE) as i32
+                global_call_targets.push(bound.kind as i32)
+                global_call_targets.push(bound.a)
+                global_call_targets.push(bound.b)
                 global_call_targets.push(call)
-                global_call_targets.push((ast.kind((*args[ai]) as NodeId) == NodeKind.NK_CLOSURE) as i32)
+                global_call_targets.push(is_cl)
                 target_count = target_count + 1
                 push_global_call_binding(callee, (first_param + ai) as i32, bound, call)
-        push_global_call_record(global_effect_body(), call_node, local_file_id, target_start, target_count, callee, GLOBAL_SITE_CALL, 0)
+                if current_body != BodyId(0):
+                    record_body_use(current_body, BodyUse { kind: bound.kind, target_a: bound.a, target_b: bound.b, site: NodeId(call_node), file: local_file_id, flags: 1 + is_cl })
+        push_global_call_record(current_body, call_node, local_file_id, target_start, target_count, callee, GLOBAL_SITE_CALL, 0)
         for ai in 0..args.len():
             if args[ai] > 0 and not args_by_place[ai]:
                 global_consumed_args.insert(args[ai], 1)
@@ -4732,13 +4886,15 @@ impl Sema:
             push_global_view_check(call, views[vi + 1], 0, views[vi], 0, 0)
             vi = vi + 2
 
-    mut fn push_global_call_record(caller: i32, node: i32, file: i32, target_start: i32, target_count: i32, callee: i32, kind: i32, subject: i32):
-        global_calls.push(caller)
+    mut fn push_global_call_record(caller: BodyId, node: i32, file: i32, target_start: i32, target_count: i32, callee: GlobalCallTarget, kind: i32, subject: i32):
+        global_calls.push(caller as i32)
         global_calls.push(node)
         global_calls.push(file)
         global_calls.push(target_start)
         global_calls.push(target_count)
-        global_calls.push(callee)
+        global_calls.push(if callee.valid: callee.kind as i32 else: -1)
+        global_calls.push(if callee.valid: callee.a else: 0)
+        global_calls.push(if callee.valid: callee.b else: 0)
         global_calls.push(kind)
         global_calls.push(subject)
 
@@ -4769,13 +4925,18 @@ impl Sema:
     mut fn note_drop_global_effects(site_node: i32, display: i32, kind: i32, subject: i32, tid: i32, views: &List[i32], scan_rows: bool):
         if site_node <= 0 or not type_has_user_drop_glue(tid):
             return
-        let drop_body = global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(tid as TypeId) as i32, 0)
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let drop_target = global_target_drop(resolved)
         let call = global_calls.len() as i32 / GLOBAL_CALL_STRIDE
         let target_start = global_call_targets.len() as i32 / GLOBAL_TARGET_STRIDE
-        global_call_targets.push(drop_body)
+        global_call_targets.push(drop_target.kind as i32)
+        global_call_targets.push(drop_target.a)
+        global_call_targets.push(drop_target.b)
         global_call_targets.push(call)
         global_call_targets.push(0)
-        push_global_call_record(global_effect_body(), display, local_file_id, target_start, 1, drop_body, kind, subject)
+        push_global_call_record(current_body, display, local_file_id, target_start, 1, drop_target, kind, subject)
+        if current_body != BodyId(0):
+            record_body_use(current_body, BodyUse { kind: UseKind.DROPS, target_a: resolved, target_b: 0, site: NodeId(display), file: local_file_id, flags: kind })
         if suppress_errors != 0:
             return
         if scan_rows:
@@ -4889,82 +5050,106 @@ impl Sema:
             by_place.push(ai + param_offset < param_count and type_takes_place(sig_param_type(sig_idx, ai + param_offset)))
         let mode = sig_receiver_mode(sig_idx)
         let recv_by_place = param_offset == 1 and param_count > 0 and (mode == ReceiverMode.Read or mode == ReceiverMode.Mut)
-        note_call_global_effects(call_node, sig_idx, param_offset, recv_node, recv_by_place, args, by_place)
+        note_call_global_effects(call_node, global_target_body(ensure_sig_body(sig_idx)), param_offset, recv_node, recv_by_place, args, by_place)
 
-    fn global_effect_body_name(body: i32) -> str:
-        if body <= -2:
+    fn body_display_name(body: BodyId) -> str:
+        let rec = body_record(body)
+        if rec.kind == BodyKind.CLOSURE:
             return "a closure"
-        if body >= GLOBAL_INIT_BODY and body < GLOBAL_PARAM_BODY:
-            return "the initializer of `" ++ with_str_clone_ref(pool_resolve(ast.get_data0(ast.get_decl(body - GLOBAL_INIT_BODY)))) ++ "`"
-        if is_dispatch_body(body):
-            let index = body - GLOBAL_DISPATCH_BODY
-            let kind: i32 = global_dispatchers[index * GLOBAL_DISPATCH_STRIDE]
-            let a: i32 = global_dispatchers[index * GLOBAL_DISPATCH_STRIDE + 1]
-            let b: i32 = global_dispatchers[index * GLOBAL_DISPATCH_STRIDE + 2]
-            if kind == GLOBAL_DISPATCH_DYN:
-                return "`dyn " ++ with_str_clone_ref(pool_resolve(a)) ++ "." ++ with_str_clone_ref(pool_resolve(b)) ++ "`"
-            if kind == GLOBAL_DISPATCH_CALLABLE:
-                return "a callable of type `" ++ type_name(a) ++ "`"
-            if kind == GLOBAL_DISPATCH_DROP:
-                return "the drop of `" ++ type_name(a) ++ "`"
-            return "a callable"
-        if body < 0 or body >= sig_names.len():
-            return "a callable"
-        "`" ++ sig_source_name(body) ++ "`"
+        if rec.kind == BodyKind.INITIALIZER:
+            if rec.decl as i32 > 0:
+                return "the initializer of `" ++ with_str_clone_ref(pool_resolve(ast.get_data0(rec.decl))) ++ "`"
+            return "an initializer"
+        if rec.sig >= 0 and rec.sig < sig_names.len32():
+            return "`" ++ sig_source_name(rec.sig) ++ "`"
+        "a callable"
+
+    fn use_target_name(kind: UseKind, a: i32, b: i32) -> str:
+        if kind == UseKind.CALLS_BODY:
+            return body_display_name(BodyId(a))
+        if kind == UseKind.CALLS_DYN:
+            return "`dyn " ++ with_str_clone_ref(pool_resolve(a)) ++ "." ++ with_str_clone_ref(pool_resolve(b)) ++ "`"
+        if kind == UseKind.CALLS_VALUE:
+            return "a callable of type `" ++ type_name(a) ++ "`"
+        if kind == UseKind.DROPS:
+            return "the drop of `" ++ type_name(a) ++ "`"
+        if kind == UseKind.CALLS_PARAM:
+            return global_param_name(BodyId(a), b)
+        "a callable"
 
     fn sig_source_name(sig: isize) -> str:
         let full = with_str_clone_ref(pool_resolve(sig_names[sig]))
         full.split("__sema__")[0].split("__receiver__")[0].split("$ext$")[0].split("$in$")[0]
 
-    fn global_param_body_name(param_body: i32) -> str:
-        let sig = (param_body - GLOBAL_PARAM_BODY) / 32
-        let pi = (param_body - GLOBAL_PARAM_BODY) % 32
-        let fn_node = receiver_decl_node_for_sig(sig)
+    fn global_param_name(owner: BodyId, pi: i32) -> str:
+        let sig = body_sig(owner)
+        let fn_node = if body_decl(owner) as i32 > 0: body_decl(owner) as i32 else if sig >= 0: receiver_decl_node_for_sig(sig) else: 0
         let meta = if fn_node != 0: ast.find_fn_meta(fn_node as NodeId) else: -1
-        if meta < 0 or pi >= ast.fn_meta_param_count(meta):
+        if meta < 0 or pi < 0 or pi >= ast.fn_meta_param_count(meta):
             return "its callable parameter"
         "`" ++ with_str_clone_ref(pool_resolve(ast.fn_param_name(ast.fn_meta_param_start(meta), pi))) ++ "`"
 
     fn global_call_callee_name(call: i32) -> str:
-        let callee: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 5]
-        let call_node: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 1]
+        let base = call * GLOBAL_CALL_STRIDE
+        let callee_kind: i32 = global_calls[base + 5]
+        let callee_a: i32 = global_calls[base + 6]
+        let callee_b: i32 = global_calls[base + 7]
+        let call_node: i32 = global_calls[base + 1]
         let callee_expr = if call_node > 0 and ast.kind(call_node as NodeId) == NodeKind.NK_CALL: ast.get_data0(call_node as NodeId) else: 0
-        let through_value = is_dispatch_body(callee) and global_dispatchers[(callee - GLOBAL_DISPATCH_BODY) * GLOBAL_DISPATCH_STRIDE] == GLOBAL_DISPATCH_CALLABLE
-        if (callee >= 0 and callee < GLOBAL_PARAM_BODY) or (is_dispatch_body(callee) and not through_value):
-            return global_effect_body_name(callee)
+        let through_value = callee_kind == UseKind.CALLS_VALUE as i32
+        if (callee_kind == UseKind.CALLS_BODY as i32 and body_kind(BodyId(callee_a)) != BodyKind.CLOSURE) or callee_kind == UseKind.CALLS_DYN as i32 or callee_kind == UseKind.DROPS as i32:
+            return use_target_name(use_kind_from_i32(callee_kind), callee_a, callee_b)
         if callee_expr != 0 and ast.kind(callee_expr as NodeId) == NodeKind.NK_IDENT:
             return "`" ++ with_str_clone_ref(pool_resolve(ast.get_data0(callee_expr as NodeId))) ++ "`"
         if callee_expr != 0 and ast.kind(callee_expr as NodeId) == NodeKind.NK_FIELD_ACCESS and ast.kind((ast.get_data0(callee_expr as NodeId)) as NodeId) == NodeKind.NK_IDENT:
             return "`" ++ with_str_clone_ref(pool_resolve(ast.get_data0((ast.get_data0(callee_expr as NodeId)) as NodeId))) ++ "." ++ with_str_clone_ref(pool_resolve(ast.get_data1(callee_expr as NodeId))) ++ "`"
         if through_value:
-            return global_effect_body_name(callee)
+            return use_target_name(UseKind.CALLS_VALUE, callee_a, callee_b)
         "the callable"
 
     mut fn check_calls_against_live_global_views():
-        expand_global_dispatchers()
         expand_placeholder_view_checks()
+        let target_count = global_call_targets.len() / GLOBAL_TARGET_STRIDE
+        for ti in 0..target_count:
+            let tbase = ti * GLOBAL_TARGET_STRIDE
+            if global_call_targets[tbase] == UseKind.DROPS as i32:
+                expand_use_targets(UseKind.DROPS, global_call_targets[tbase + 1], global_call_targets[tbase + 2])
         if global_view_call_checks.len() == 0:
             return
         let check_count = global_view_call_checks.len() / GLOBAL_VIEW_CHECK_STRIDE
         let runs_head = sema_new_map_i32_i32()
-        let runs_next: List[i32] = []
-        let target_count = global_call_targets.len() / GLOBAL_TARGET_STRIDE
+        let runs_ti = []
+        let runs_body = []
+        let runs_next = []
         for ti in 0..target_count:
-            let body: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-            runs_next.push(runs_head.get(body) ?? -1)
-            runs_head.insert(body, ti as i32)
-        let bound_head = sema_new_map_i32_i32()
-        let bound_next: List[i32] = []
+            let tbase = ti * GLOBAL_TARGET_STRIDE
+            let tkind = use_kind_from_i32(global_call_targets[tbase])
+            let ta = global_call_targets[tbase + 1]
+            let tb = global_call_targets[tbase + 2]
+            for target in expand_use_targets(tkind, ta, tb):
+                if target == BodyId(0): continue
+                let edge_idx = runs_ti.len32()
+                runs_ti.push(ti as i32)
+                runs_body.push(target as i32)
+                runs_next.push(runs_head.get(target as i32) ?? -1)
+                runs_head.insert(target as i32, edge_idx)
+        let bound_head: HashMap[i64, i32, Minted] = [:]
+        let bound_bi = []
+        let bound_next = []
         let binding_count = global_call_bindings.len() / GLOBAL_BINDING_STRIDE
         for bi in 0..binding_count:
-            let callee: i32 = global_call_bindings[bi * GLOBAL_BINDING_STRIDE]
-            let param: i32 = global_call_bindings[bi * GLOBAL_BINDING_STRIDE + 1]
-            if callee < 0 or callee >= GLOBAL_PARAM_BODY or param >= 32:
-                bound_next.push(-1)
-                continue
-            let key = GLOBAL_PARAM_BODY + callee * 32 + param
-            bound_next.push(bound_head.get(key) ?? -1)
-            bound_head.insert(key, bi as i32)
+            let bbase = bi * GLOBAL_BINDING_STRIDE
+            let ckind = use_kind_from_i32(global_call_bindings[bbase])
+            let ca = global_call_bindings[bbase + 1]
+            let cb = global_call_bindings[bbase + 2]
+            let param = global_call_bindings[bbase + 3]
+            for owner in expand_use_targets(ckind, ca, cb):
+                if owner == BodyId(0): continue
+                let key = sema_pair_key(owner as i32, param)
+                let entry = bound_bi.len32()
+                bound_bi.push(bi as i32)
+                bound_next.push(bound_head.get(key) ?? -1)
+                bound_head.insert(key, entry)
         let write_count = global_write_records.len() / GLOBAL_WRITE_STRIDE
         let judged = sema_new_map_i32_i32()
         let reported: List[i32] = []
@@ -4973,21 +5158,26 @@ impl Sema:
             if judged.contains(sym):
                 continue
             judged.insert(sym, 1)
-            let via = sema_new_map_i32_i32()
+            let via_edge = sema_new_map_i32_i32()
+            let via_body = sema_new_map_i32_i32()
             let work: List[i32] = []
             for wi in 0..write_count:
                 let writer: i32 = global_write_records[wi * GLOBAL_WRITE_STRIDE]
-                if global_write_records[wi * GLOBAL_WRITE_STRIDE + 1] == sym and not via.contains(writer):
-                    via.insert(writer, (-1 - wi) as i32)
+                if writer > 0 and global_write_records[wi * GLOBAL_WRITE_STRIDE + 1] == sym and not via_edge.contains(writer):
+                    via_edge.insert(writer, (-1 - wi) as i32)
+                    via_body.insert(writer, 0)
                     work.push(writer)
             var k = 0
             while k < work.len():
                 var e: i32 = runs_head.get(work[k]) ?? -1
                 k = k + 1
                 while e >= 0:
-                    let caller: i32 = global_calls[global_call_targets[e * GLOBAL_TARGET_STRIDE + 1] * GLOBAL_CALL_STRIDE]
-                    if caller != -1 and not via.contains(caller):
-                        via.insert(caller, e)
+                    let ti = runs_ti[e]
+                    let call_idx = global_call_targets[ti * GLOBAL_TARGET_STRIDE + 3]
+                    let caller: i32 = global_calls[call_idx * GLOBAL_CALL_STRIDE]
+                    if caller > 0 and not via_edge.contains(caller):
+                        via_edge.insert(caller, ti)
+                        via_body.insert(caller, runs_body[e])
                         work.push(caller)
                     e = runs_next[e]
             for cj in ci..check_count:
@@ -5000,31 +5190,42 @@ impl Sema:
                     if reported[ri] == call_node and reported[ri + 1] == sym:
                         seen = true
                     ri = ri + 2
-                if not seen and report_global_view_call_check(cj as i32, via, bound_head, bound_next):
+                if not seen and report_global_view_call_check(cj as i32, via_edge, via_body, bound_head, bound_bi, bound_next):
                     reported.push(call_node)
                     reported.push(sym)
 
-    fn param_binding_writer(param_body: i32, via: &HashMap[i32, i32, Minted], bound_head: &HashMap[i32, i32, Minted], bound_next: &List[i32]) -> i32:
-        let seen = sema_new_map_i32_i32()
-        let work: List[i32] = []
-        seen.insert(param_body, 1)
-        work.push(param_body)
+    mut fn param_binding_writer(owner_body: i32, param: i32, via_edge: &HashMap[i32, i32, Minted], bound_head: &HashMap[i64, i32, Minted], bound_bi: &List[i32], bound_next: &List[i32]) -> (i32, i32):
+        let seen: HashMap[i64, i32, Minted] = [:]
+        let work_owner = []
+        let work_param = []
+        seen.insert(sema_pair_key(owner_body, param), 1)
+        work_owner.push(owner_body)
+        work_param.push(param)
         var k = 0
-        while k < work.len():
-            var b: i32 = bound_head.get(work[k]) ?? -1
+        while k < work_owner.len():
+            let key = sema_pair_key(work_owner[k], work_param[k])
+            var entry: i32 = bound_head.get(key) ?? -1
             k = k + 1
-            while b >= 0:
-                let bound: i32 = global_call_bindings[b * GLOBAL_BINDING_STRIDE + 2]
-                if is_param_body(bound):
-                    if not seen.contains(bound):
-                        seen.insert(bound, 1)
-                        work.push(bound)
-                else if via.contains(bound):
-                    return b
-                b = bound_next[b]
-        -1
+            while entry >= 0:
+                let b = bound_bi[entry]
+                let bbase = b * GLOBAL_BINDING_STRIDE
+                let bkind = use_kind_from_i32(global_call_bindings[bbase + 4])
+                let ba = global_call_bindings[bbase + 5]
+                let bb = global_call_bindings[bbase + 6]
+                if bkind == UseKind.CALLS_PARAM:
+                    let nk = sema_pair_key(ba, bb)
+                    if not seen.contains(nk):
+                        seen.insert(nk, 1)
+                        work_owner.push(ba)
+                        work_param.push(bb)
+                else:
+                    for tb in expand_use_targets(bkind, ba, bb):
+                        if via_edge.contains(tb as i32):
+                            return (b, tb as i32)
+                entry = bound_next[entry]
+        (-1, 0)
 
-    mut fn report_global_view_call_check(ci: i32, via: &HashMap[i32, i32, Minted], bound_head: &HashMap[i32, i32, Minted], bound_next: &List[i32]) -> bool:
+    mut fn report_global_view_call_check(ci: i32, via_edge: &HashMap[i32, i32, Minted], via_body: &HashMap[i32, i32, Minted], bound_head: &HashMap[i64, i32, Minted], bound_bi: &List[i32], bound_next: &List[i32]) -> bool:
         let base = ci * GLOBAL_VIEW_CHECK_STRIDE
         let call: i32 = global_view_call_checks[base]
         let sym: i32 = global_view_call_checks[base + 1]
@@ -5032,49 +5233,79 @@ impl Sema:
         let view_node: i32 = global_view_call_checks[base + 3]
         let last_use: i32 = global_view_call_checks[base + 4]
         let flags: i32 = global_view_call_checks[base + 5]
-        let call_node: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 1]
-        let file: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 2]
-        let target_start: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 3]
-        let target_count: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 4]
-        let callee: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 5]
-        var body: i32 = -1
+        let cbase = call * GLOBAL_CALL_STRIDE
+        let call_node: i32 = global_calls[cbase + 1]
+        let file: i32 = global_calls[cbase + 2]
+        let target_start: i32 = global_calls[cbase + 3]
+        let target_count: i32 = global_calls[cbase + 4]
+        let callee_kind: i32 = global_calls[cbase + 5]
+        var body: i32 = 0
         var hit = -1
         var binding = -1
         for ti in target_start..target_start + target_count:
-            let target: i32 = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-            if hit >= 0 or (view_sym != 0 and global_call_targets[ti * GLOBAL_TARGET_STRIDE + 2] != 0):
+            let tbase = ti * GLOBAL_TARGET_STRIDE
+            let tkind = use_kind_from_i32(global_call_targets[tbase])
+            let ta = global_call_targets[tbase + 1]
+            let tb = global_call_targets[tbase + 2]
+            if hit >= 0 or (view_sym != 0 and global_call_targets[tbase + 4] != 0):
                 continue
-            if is_param_body(target):
-                let b = param_binding_writer(target, via, bound_head, bound_next)
-                if b >= 0:
+            if tkind == UseKind.CALLS_PARAM:
+                let found = param_binding_writer(ta, tb, via_edge, bound_head, bound_bi, bound_next)
+                if found.0 >= 0:
                     hit = ti
-                    binding = b
-                    body = global_call_bindings[b * GLOBAL_BINDING_STRIDE + 2]
-            else if via.contains(target):
-                hit = ti
-                body = target
+                    binding = found.0
+                    body = found.1
+            else:
+                for cand in expand_use_targets(tkind, ta, tb):
+                    if via_edge.contains(cand as i32):
+                        hit = ti
+                        body = cand as i32
+                        break
         if hit < 0:
             return false
         let name = with_str_clone_ref(pool_resolve(sym))
         let callee_name = global_call_callee_name(call)
-        let hit_target: i32 = global_call_targets[hit * GLOBAL_TARGET_STRIDE]
-        var chain = if binding >= 0 and hit == target_start and callee != -1: callee_name ++ " runs the callable a caller passes for it"
-            else if binding >= 0: callee_name ++ " runs " ++ global_param_body_name(hit_target) ++ ", the callable a caller passes for it"
-            else if hit != target_start or callee == -1: callee_name ++ " runs " ++ global_effect_body_name(hit_target) ++ " it is handed"
-            else: global_effect_body_name(body)
-        var step: i32 = via.get(body) ?? -1
+        let hbase = hit * GLOBAL_TARGET_STRIDE
+        let hit_kind = use_kind_from_i32(global_call_targets[hbase])
+        let hit_a = global_call_targets[hbase + 1]
+        let hit_b = global_call_targets[hbase + 2]
+        var chain = if binding >= 0 and hit == target_start and callee_kind >= 0: callee_name ++ " runs the callable a caller passes for it"
+            else if binding >= 0: callee_name ++ " runs " ++ global_param_name(BodyId(hit_a), hit_b) ++ ", the callable a caller passes for it"
+            else if hit != target_start or callee_kind < 0: callee_name ++ " runs " ++ use_target_name(hit_kind, hit_a, hit_b) ++ " it is handed"
+            else: use_target_name(hit_kind, hit_a, hit_b)
+        if binding >= 0:
+            let bbase = binding * GLOBAL_BINDING_STRIDE
+            let bkind = use_kind_from_i32(global_call_bindings[bbase + 4])
+            let ba = global_call_bindings[bbase + 5]
+            let bb = global_call_bindings[bbase + 6]
+            if bkind == UseKind.CALLS_DYN or bkind == UseKind.CALLS_VALUE:
+                chain = chain ++ ", which may be " ++ body_display_name(BodyId(body))
+            else if bkind == UseKind.DROPS:
+                chain = chain ++ ", which runs " ++ body_display_name(BodyId(body))
+        else if hit_kind == UseKind.DROPS:
+            chain = chain ++ ", which runs " ++ body_display_name(BodyId(body))
+        else if hit_kind == UseKind.CALLS_DYN or hit_kind == UseKind.CALLS_VALUE:
+            chain = chain ++ ", which may be " ++ body_display_name(BodyId(body))
+        var step: i32 = via_edge.get(body) ?? -1
         while step >= 0:
-            let runs = if not is_dispatch_body(body): ", which calls "
-                else if global_dispatchers[(body - GLOBAL_DISPATCH_BODY) * GLOBAL_DISPATCH_STRIDE] == GLOBAL_DISPATCH_DROP: ", which runs "
-                else: ", which may be "
-            body = global_call_targets[step * GLOBAL_TARGET_STRIDE]
-            chain = chain ++ runs ++ global_effect_body_name(body)
-            step = via.get(body) ?? -1
+            let next_body: i32 = via_body.get(body) ?? 0
+            let sbase = step * GLOBAL_TARGET_STRIDE
+            let skind = use_kind_from_i32(global_call_targets[sbase])
+            let sa = global_call_targets[sbase + 1]
+            let sb = global_call_targets[sbase + 2]
+            if skind == UseKind.CALLS_BODY:
+                chain = chain ++ ", which calls " ++ body_display_name(BodyId(next_body))
+            else if skind == UseKind.DROPS:
+                chain = chain ++ ", which calls " ++ use_target_name(skind, sa, sb) ++ ", which runs " ++ body_display_name(BodyId(next_body))
+            else:
+                chain = chain ++ ", which calls " ++ use_target_name(skind, sa, sb) ++ ", which may be " ++ body_display_name(BodyId(next_body))
+            body = next_body
+            step = via_edge.get(body) ?? -1
         let write = -1 - step
         let call_file = FileId(file)
         let call_span = Span { file: call_file, start: ast.get_start(call_node as NodeId), end: ast.get_end(call_node as NodeId) }
-        let site_kind: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 6]
-        let subject: i32 = global_calls[call * GLOBAL_CALL_STRIDE + 7]
+        let site_kind: i32 = global_calls[cbase + 8]
+        let subject: i32 = global_calls[cbase + 9]
         let subject_name = if subject != 0: "`" ++ with_str_clone_ref(pool_resolve(subject)) ++ "`" else: "the place"
         let site = if site_kind == GLOBAL_SITE_SCOPE_DROP: "the drop of " ++ subject_name ++ " at the end of its scope"
             else if site_kind == GLOBAL_SITE_REASSIGN_DROP: "the drop of " ++ subject_name ++ "'s old value at this assignment"
@@ -5088,7 +5319,7 @@ impl Sema:
             diag.add_label(Span { file: call_file, start: ast.get_start(view_node as NodeId), end: ast.get_end(view_node as NodeId) }, view_label)
         diag.add_label(call_span, (if site_kind == GLOBAL_SITE_CALL: "this call mutates `" else: "this drop mutates `") ++ name ++ "`: " ++ chain ++ ", which writes it")
         if binding >= 0:
-            let bind_call: i32 = global_call_bindings[binding * GLOBAL_BINDING_STRIDE + 3]
+            let bind_call: i32 = global_call_bindings[binding * GLOBAL_BINDING_STRIDE + 7]
             let bind_node: i32 = global_calls[bind_call * GLOBAL_CALL_STRIDE + 1]
             let bind_file = FileId(global_calls[bind_call * GLOBAL_CALL_STRIDE + 2])
             diag.add_label(Span { file: bind_file, start: ast.get_start(bind_node as NodeId), end: ast.get_end(bind_node as NodeId) }, "the callable is passed here")
@@ -5674,9 +5905,9 @@ impl Sema:
             return
         check_fn_body_with_sig_at_settled(node, sig_idx, decl_index, demands_start, diags_start)
 
-    fn script_helper_writes(body: i32, sym: i32) -> bool:
+    fn script_helper_writes(body: BodyId, sym: i32) -> bool:
         for write in &script_capture_writes:
-            if write.0 == body and write.1 == sym: return true
+            if write.1 == sym and enclosing_non_closure_body(BodyId(write.0)) == body: return true
         false
 
     fn script_function_values(first: isize, end: isize, include_calls: bool = false) -> List[(i32, i32)]:
@@ -5688,24 +5919,27 @@ impl Sema:
             if sig >= 0: uses.push((n, sig))
         for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
             let base = ci * GLOBAL_CALL_STRIDE
-            if not include_calls and global_calls[base] >= -1: continue
+            if not include_calls and not body_is_closure_expr(BodyId(global_calls[base])): continue
             let call = global_calls[base + 1] as NodeId
             if call == 0 or ast.file(call) as i32 != 0 or ast.get_start(call) < first or ast.get_start(call) >= end: continue
             let start = global_calls[base + 3]
             for ti in start..(start + global_calls[base + 4]):
-                let target = global_call_targets[ti * GLOBAL_TARGET_STRIDE]
-                if target >= 0 and target < sig_names.len(): uses.push((call as i32, target))
+                let tbase = ti * GLOBAL_TARGET_STRIDE
+                if global_call_targets[tbase] == UseKind.CALLS_BODY as i32:
+                    let tsig = body_sig(BodyId(global_call_targets[tbase + 1]))
+                    if tsig >= 0 and tsig < sig_names.len32(): uses.push((call as i32, tsig))
         uses
 
-    fn script_helper_calls(body: i32, target: i32) -> bool:
-        if body < 0 or target < 0: return false
+    fn script_helper_calls(body: BodyId, target: BodyId) -> bool:
+        if body == BodyId(0) or target == BodyId(0): return false
         for ci in 0..global_calls.len() / GLOBAL_CALL_STRIDE:
             let base = ci * GLOBAL_CALL_STRIDE
-            if global_calls[base] != body: continue
+            if global_calls[base] != body as i32: continue
             let start = global_calls[base + 3]
             let count = global_calls[base + 4]
             for ti in start..(start + count):
-                if global_call_targets[ti * GLOBAL_TARGET_STRIDE] == target: return true
+                let tbase = ti * GLOBAL_TARGET_STRIDE
+                if global_call_targets[tbase] == UseKind.CALLS_BODY as i32 and global_call_targets[tbase + 1] == target as i32: return true
         false
 
     mut fn inject_script_captures(helper_decl: i32) -> i32:
@@ -6000,8 +6234,12 @@ impl Sema:
         let saved_fn_decl_node = current_fn_decl_node
         current_fn_decl_node = node
         let saved_fn_variadic = current_fn_variadic
-        let saved_effect_body = current_effect_body
-        current_effect_body = -1
+        let saved_body = current_body
+        let fn_body_kind = if sig_idx >= 0 and sig_idx < sig_names.len32() and concrete_specialization_by_sym.contains(sig_names[sig_idx]): BodyKind.INSTANCE
+            else if session_cell_main(node) or (ast.script_binding_count() > 0 and fn_decl_is_main(node)): BodyKind.CELL
+            else: BodyKind.FUNCTION
+        let fn_body_suspends = task_fns.contains(fn_name) or (flags / FnFlags.GEN) % 2 == 1 or suspending_fns.contains(fn_name)
+        current_body = ensure_fn_body(sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
         let saved_eff_param_syms = sema_clone_i32_list(current_fn_param_syms)
         let saved_eff_param_effs = sema_clone_i32_list(current_fn_param_effs)
         let saved_eff_param_direct_effs = sema_clone_i32_list(current_fn_param_direct_effs)
@@ -6200,7 +6438,7 @@ impl Sema:
         current_fn_variadic = saved_fn_variadic
         fn_param_invocations = saved_invocations
         fn_param_many_nodes = saved_many_nodes
-        current_effect_body = saved_effect_body
+        current_body = saved_body
         while current_fn_param_syms.len() > 0:
             current_fn_param_syms.pop()
             current_fn_param_effs.pop()
@@ -6435,8 +6673,8 @@ impl Sema:
         current_fn_symbol = fn_sym
         let saved_ceremony_elems_tm = move self.ceremony_fn_elem_syms
         ceremony_fn_elem_syms = sema_new_map_i32_i32()
-        let saved_effect_body = current_effect_body
-        current_effect_body = sig_idx
+        let saved_body = current_body
+        current_body = ensure_fn_body(sig_idx, BodyKind.INHERITED, body, BodyId(0), false)
         let saved_default_sig_idx = current_fn_sig_idx
         let saved_default_ctx_sig_idx = current_contextual_sig_idx
         current_fn_sig_idx = sig_idx
@@ -6444,7 +6682,7 @@ impl Sema:
         let checked = check_body_under_return(body, ret_tid as TypeId, ret_tid, true, false, fn_sym, saved_fn_bind_start)
         current_fn_sig_idx = saved_default_sig_idx
         current_contextual_sig_idx = saved_default_ctx_sig_idx
-        current_effect_body = saved_effect_body
+        current_body = saved_body
         check_annotated_body_result(body, checked.ty, ret_tid as TypeId, checked.materializes_copy, sig_idx)
 
         pop_scope()
@@ -7629,6 +7867,7 @@ impl Sema:
         concrete_specialization_nodes.push(fn_node)
         concrete_specialization_syms.push(mono_sym)
         concrete_specialization_sigs.push(sig_idx)
+        ensure_fn_body(sig_idx, BodyKind.INSTANCE, fn_node, BodyId(0), false)
         concrete_specialization_subst_starts.push(concrete_specialization_subst_syms.len())
         concrete_specialization_subst_counts.push(tp_syms.len())
         for ti in 0..tp_syms.len():
@@ -7677,6 +7916,7 @@ impl Sema:
             for pi in 0..p_count:
                 p_tys.push(concrete_specialization_param_types[p_start + pi])
             register_concrete_specialization(fn_node, new_mono_sym, new_sig, tp_syms, tp_tys, p_tys)
+        ensure_sig_body(new_sig)
         new_sig
 
     mut fn enter_callee_lexical_env() -> SemaLexicalEnv:
@@ -10929,23 +11169,16 @@ impl Copy for SemaBorrowLiveness
 const GLOBAL_WRITE_STRIDE: i32 = 5
 const GLOBAL_WRITE_PLACE: i32 = 0
 const GLOBAL_WRITE_BUNDLE: i32 = 1
-const GLOBAL_CALL_STRIDE: i32 = 8
+const GLOBAL_CALL_STRIDE: i32 = 10
 const GLOBAL_SITE_CALL: i32 = 0
 const GLOBAL_SITE_SCOPE_DROP: i32 = 1
 const GLOBAL_SITE_REASSIGN_DROP: i32 = 2
 const GLOBAL_SITE_TEMP_DROP: i32 = 3
 const GLOBAL_SITE_RETURN_DROP: i32 = 4
-const GLOBAL_TARGET_STRIDE: i32 = 3
-const GLOBAL_BINDING_STRIDE: i32 = 4
+const GLOBAL_TARGET_STRIDE: i32 = 5
+const GLOBAL_BINDING_STRIDE: i32 = 8
 const GLOBAL_VIEW_CHECK_STRIDE: i32 = 6
-const GLOBAL_INIT_BODY: i32 = 268435456
 const GLOBAL_READ_STRIDE: i32 = 4
-const GLOBAL_PARAM_BODY: i32 = 536870912
-const GLOBAL_DISPATCH_BODY: i32 = 1073741824
-const GLOBAL_DISPATCH_STRIDE: i32 = 3
-const GLOBAL_DISPATCH_DYN: i32 = 1
-const GLOBAL_DISPATCH_CALLABLE: i32 = 2
-const GLOBAL_DISPATCH_DROP: i32 = 3
 
 impl Sema:
     fn int_literal_i64_value(node: i32) -> SemaIntLiteralValue:
@@ -12063,7 +12296,12 @@ impl Sema:
             let ab_outer_count = bind_names.len()
             let ab_states_before: List[i32] = []
             for ci in 0..ab_outer_count: ab_states_before.push(bind_states[ci])
+            let ab_saved_body = current_body
+            let ab_body = ensure_closure_body(node, ab_saved_body, true)
+            current_body = ab_body
             let ab_body_ty = check_expr(ast.get_data0(node as NodeId))
+            current_body = ab_saved_body
+            record_synthetic_body_call(ab_saved_body, ab_body, node)
             record_async_block_captures(node, ast.get_data0(node as NodeId), ab_outer_count, ab_states_before)
             pop_label_frame()
             emit_unused_label_warnings()
@@ -12327,6 +12565,9 @@ impl Sema:
             var comp_entry_states = save_scope_states()
             let comp_view_count = for_view_binding_syms.len()
             let gen_outer_counts = []
+            let comp_saved_body = current_body
+            let comp_body = ensure_closure_body(node, comp_saved_body, false)
+            current_body = comp_body
             for ci in 0..clause_count:
                 let base = comp_start + ci * 3
                 let binding = ast.get_extra(base)
@@ -12366,6 +12607,8 @@ impl Sema:
             for _ in 0..pushed_scopes:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count)
+            current_body = comp_saved_body
+            record_synthetic_body_call(comp_saved_body, comp_body, node)
             record_comprehension_captures(node, comp_outer_count)
             let result_ty = if target_ty != 0: target_ty else: ensure_list_type_for(result_elem)
             if not resolve_comprehension_from_iter(node, result_ty, result_elem):
@@ -12402,6 +12645,9 @@ impl Sema:
             var comp_entry_states2 = save_scope_states()
             let comp_view_count2 = for_view_binding_syms.len()
             let gen_outer_counts2 = []
+            let comp_saved_body2 = current_body
+            let comp_body2 = ensure_closure_body(node, comp_saved_body2, false)
+            current_body = comp_body2
             for ci2 in 0..clause_count2:
                 let base3 = comp_start2 + 2 + ci2 * 3
                 let binding2 = ast.get_extra(base3)
@@ -12454,6 +12700,8 @@ impl Sema:
             for _ in 0..pushed_scopes2:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count2)
+            current_body = comp_saved_body2
+            record_synthetic_body_call(comp_saved_body2, comp_body2, node)
             if map_view_error:
                 return 0
             record_comprehension_captures(node, comp_outer_count2)
@@ -12659,16 +12907,12 @@ impl Sema:
             if not slot_known(sym):
                 slot_set(sym, tid, bind_muts[capture_idx])
             global_value_ident_nodes.insert(node, sym)
-            script_capture_records.push(global_effect_body())
-            script_capture_records.push(sym)
-            script_capture_records.push(node)
-            script_capture_records.push(local_file_id as i32)
-            let reader_sig = if closure_owner_sig_idx >= 0: closure_owner_sig_idx else: current_fn_sig_idx
-            if reader_sig >= 0 and global_effect_body() != reader_sig:
-                script_capture_records.push(reader_sig)
+            if current_body != BodyId(0):
+                script_capture_records.push(current_body as i32)
                 script_capture_records.push(sym)
                 script_capture_records.push(node)
                 script_capture_records.push(local_file_id as i32)
+                record_body_use(current_body, BodyUse { kind: UseKind.READS, target_a: sym, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             if type_is_ephemeral_value(tid): script_nonescaping_helpers.insert(current_fn_decl_node, 1)
             let binding = ast.script_binding_node(sym)
             if binding != 0 and not int_local_decisions.contains(binding) and script_binding_is_int_literal(binding):
@@ -12799,7 +13043,7 @@ impl Sema:
                         script_fn_value_uses.push(node)
                         script_fn_value_uses.push(local_file_id as i32)
                         script_fn_value_uses.push(0)
-                    note_callable_value(mono_sig, mono_tid)
+                    note_callable_value(ensure_sig_body(mono_sig), mono_tid)
                     return mono_tid
             emit_error("generic function `" ++ pool_resolve(sym) ++ "` as a value needs an expected function type to instantiate it (§12): annotate the binding or parameter, or call it", node)
             return 0
@@ -12846,7 +13090,7 @@ impl Sema:
                         script_fn_value_uses.push(node)
                         script_fn_value_uses.push(local_file_id as i32)
                         script_fn_value_uses.push(1)
-                    note_callable_value(sig_idx, expected as i32)
+                    note_callable_value(ensure_sig_body(sig_idx), expected as i32)
                     return expected as i32
             fn_callable_values.insert(node, 1)
             typed_expr_types.insert(node, value_tid)
@@ -12855,7 +13099,7 @@ impl Sema:
                 script_fn_value_uses.push(node)
                 script_fn_value_uses.push(local_file_id as i32)
                 script_fn_value_uses.push(0)
-            note_callable_value(sig_idx, value_tid)
+            note_callable_value(ensure_sig_body(sig_idx), value_tid)
             return value_tid
         if (sig_idx >= 0 or generic_fn_node_for_symbol(sym) != 0) and symbol_visible_from_current(sym) == false:
             emit_private_symbol_error(sym, node)
@@ -13483,6 +13727,7 @@ impl Sema:
         debug_fmt_sigs[entry] = sig
         debug_fmt_monos[entry] = fn_sym
         debug_fmt_synth_syms.insert(fn_sym, entry)
+        ensure_fn_body(sig, BodyKind.FUNCTION, 0, BodyId(0), false)
         if debug_fmt_transparent_owner(resolved):
             debug_fmt_bind_aux(entry, resolved, "as_ref", node)
         else if base == syms.hashset:
@@ -14496,7 +14741,7 @@ impl Sema:
         let by_place: List[bool] = []
         args.push(operand_node)
         by_place.push(type_takes_place(expected_operand))
-        note_call_global_effects(node, candidate.sig, 0, 0, false, args, by_place)
+        note_call_global_effects(node, global_target_body(ensure_sig_body(candidate.sig)), 0, 0, false, args, by_place)
         let unary_ret = sig_return_type(candidate.sig)
         typed_expr_types.insert(node, unary_ret)
         unary_ret
@@ -14574,7 +14819,7 @@ impl Sema:
         args.push(selected_rhs_node)
         by_place.push(type_takes_place(expected_lhs))
         by_place.push(type_takes_place(expected_rhs))
-        note_call_global_effects(node, selected.sig, 0, 0, false, args, by_place)
+        note_call_global_effects(node, global_target_body(ensure_sig_body(selected.sig)), 0, 0, false, args, by_place)
         typed_expr_types.insert(node, ret)
         ret
 
@@ -17504,7 +17749,7 @@ impl Sema:
         if sym == 0: return ""
         let sig = get_sig(sym)
         if sig >= 0:
-            let writes = fn_global_effects(sig, global_call_index())
+            let writes = fn_global_effects(body_for_sig(sig), global_call_index())
             if writes.len() > 0: return pool_resolve(sym) ++ " writes " ++ pool_resolve(writes[0])
         checked_callable_chain(sym, true)
 
@@ -19754,7 +19999,7 @@ impl Sema:
         let no_args: List[i32] = []
         let no_places: List[bool] = []
         let mode = sig_receiver_mode(sig)
-        note_call_global_effects(node, sig, 1, iterable, mode == ReceiverMode.Read or mode == ReceiverMode.Mut, no_args, no_places)
+        note_call_global_effects(node, global_target_body(ensure_sig_body(sig)), 1, iterable, mode == ReceiverMode.Read or mode == ReceiverMode.Mut, no_args, no_places)
 
     mut fn demand_generic_iter_next(iter_type: TypeId, iterable: i32, key_node: i32) -> Unit:
         let it_resolved = resolve_alias(iter_type)
@@ -20825,7 +21070,7 @@ impl Sema:
         let no_args: List[i32] = []
         let no_places: List[bool] = []
         let mode = sig_receiver_mode(each_sig)
-        note_call_global_effects(node, each_sig, 1, iterable, mode == ReceiverMode.Read or mode == ReceiverMode.Mut, no_args, no_places)
+        note_call_global_effects(node, global_target_body(ensure_sig_body(each_sig)), 1, iterable, mode == ReceiverMode.Read or mode == ReceiverMode.Mut, no_args, no_places)
         elem
 
     mut fn demand_generic_gen_each(owner_sym: i32, owner_type: i32, each_fn: i32, iterable: i32, key_node: i32) -> i32:
@@ -20942,7 +21187,7 @@ impl Sema:
         for_iter_types.insert(key_node, iterator_type)
         let no_args: List[i32] = []
         let no_places: List[bool] = []
-        note_call_global_effects(if key_node > 0: key_node else: iterable, iter_sig, 1, iterable, true, no_args, no_places)
+        note_call_global_effects(if key_node > 0: key_node else: iterable, global_target_body(ensure_sig_body(iter_sig)), 1, iterable, true, no_args, no_places)
         iterator_type
 
     mut fn refuse_unsteppable_range(range_type: i32, node: i32) -> bool:
@@ -25777,8 +26022,10 @@ impl Sema:
         deferred_closure_arg_checks.push(by_place_sym)
 
     fn sig_writes_global_directly(sig: i32) -> bool:
+        let bid = body_for_sig(sig) as i32
+        if bid <= 0: return false
         for wi in 0..global_write_records.len() / GLOBAL_WRITE_STRIDE:
-            if global_write_records[wi * GLOBAL_WRITE_STRIDE] == sig: return true
+            if global_write_records[wi * GLOBAL_WRITE_STRIDE] == bid: return true
         false
 
     mut fn finalize_closure_arg_checks():
@@ -26027,8 +26274,6 @@ impl Sema:
             refuse_dyn_by_value_params(ast.get_extra(extra_start + cpi * 2 + 1), true)
         let outer_count = bind_names.len()
         let saved_capture_sig_idx = current_fn_sig_idx
-        let saved_closure_owner_sig_idx = closure_owner_sig_idx
-        if closure_owner_sig_idx < 0: closure_owner_sig_idx = saved_capture_sig_idx
         let saved_capture_fn_variadic = current_fn_variadic
         current_fn_variadic = 0
         let saved_capture_syms: List[i32] = []
@@ -26065,8 +26310,9 @@ impl Sema:
                 current_fn_param_storage_origins.push(0)
                 current_fn_param_view_nodes.push(0)
         current_fn_sig_idx = if closure_capture_syms.len() > 0: 0 else: saved_capture_sig_idx
-        let saved_effect_body = current_effect_body
-        current_effect_body = -2 - node
+        let saved_body = current_body
+        let closure_body = ensure_closure_body(node, saved_body, false)
+        current_body = closure_body
 
         var expected_fn_tid: i32 = 0
         if has_expected_type != 0 and expected_expr_type != 0:
@@ -26277,9 +26523,8 @@ impl Sema:
             current_fn_param_storage_origins.push(saved_capture_storage_origins[i])
             current_fn_param_view_nodes.push(saved_capture_view_nodes[i])
         current_fn_sig_idx = saved_capture_sig_idx
-        closure_owner_sig_idx = saved_closure_owner_sig_idx
         current_fn_variadic = saved_capture_fn_variadic
-        current_effect_body = saved_effect_body
+        current_body = saved_body
         current_fn_bind_start = saved_closure_bind_start
 
         while borrow_kinds.len() > saved_borrow_len:
@@ -26362,7 +26607,7 @@ impl Sema:
         let closure_ty = add_type(closure_kind, te_start, param_count, closure_ret_ty) as i32
         if closure_mut_mask != 0 and closure_kind == TypeKind.TY_FN: mut_param_fn_type_masks.insert(closure_ty, closure_mut_mask)
         typed_expr_types.insert(node, closure_ty)
-        note_callable_value(-2 - node, closure_ty)
+        note_callable_value(closure_body, closure_ty)
         closure_ty
 
     fn arg_waits_for_fn_demand(node: i32) -> bool:
@@ -28823,12 +29068,12 @@ impl Sema:
             global_args.push(if gai == 0 and arg0_node_override > 0: arg0_node_override else if has_resolved: get_resolved_call_arg(node, gai) else: ast.get_extra(extra_start + gai))
             global_by_place.push(type_takes_place(fn_type_param_type(fn_tid, gai + param_offset)))
         let callee_expr = if callee_expr_override > 0: callee_expr_override else: ast.get_data0(node as NodeId)
-        var called_body = if closure_node > 0: -2 - closure_node
-            else if ast.kind(callee_expr as NodeId) == NodeKind.NK_IDENT: callable_param_body(ast.get_data0(callee_expr as NodeId))
-            else: -1
-        if called_body == -1:
-            called_body = callable_type_body(fn_tid)
-        note_call_global_effects(node, called_body, param_offset, 0, false, global_args, global_by_place)
+        var called_target = if closure_node > 0: global_target_body(body_for_closure(current_body, closure_node))
+            else if ast.kind(callee_expr as NodeId) == NodeKind.NK_IDENT: callable_param_target(ast.get_data0(callee_expr as NodeId))
+            else: global_target_none()
+        if not called_target.valid:
+            called_target = callable_type_target(fn_tid)
+        note_call_global_effects(node, called_target, param_offset, 0, false, global_args, global_by_place)
         if closure_node == 0:
             let cv_ret = get_type_d2(fn_tid as TypeId)
             if cv_ret > 0 and (get_type_kind(resolve_alias(cv_ret as TypeId)) == TypeKind.TY_REF or type_is_ephemeral_value(cv_ret)):
@@ -31711,7 +31956,7 @@ impl Sema:
         for ai in 0..arg_count:
             args.push(if ai < arg_nodes.len(): arg_nodes[ai] else: 0)
             by_place.push(ai < param_count and type_takes_place(sig_param_type(sig_idx, ai)))
-        note_call_global_effects(call_node, sig_idx, 0, 0, false, args, by_place)
+        note_call_global_effects(call_node, global_target_body(ensure_sig_body(sig_idx)), 0, 0, false, args, by_place)
 
     mut fn bind_literal_arg_type_params(literal_params: &List[i32], literal_arg_types: &List[i32], param_start: i32, tp_start: i32, tp_count: i32, ret_node: i32, call_node: i32, is_async: bool):
         if literal_params.len() == 0: return
@@ -35669,7 +35914,7 @@ impl Sema:
                 if part_sig >= 0:
                     let no_args: List[i32] = []
                     let no_places: List[bool] = []
-                    note_call_global_effects(node, part_sig, 0, 0, false, no_args, no_places)
+                    note_call_global_effects(node, global_target_body(ensure_sig_body(part_sig)), 0, 0, false, no_args, no_places)
                 continue
             if tk == TypeKind.TY_TUPLE:
                 for ei in 0..get_type_d1(t as TypeId): work.push(type_extra[(get_type_d0(t as TypeId) + ei)])
@@ -37940,8 +38185,7 @@ impl Sema:
             let dyn_param_node = if dai + 1 < info.param_count: ast.fn_param_type(info.param_start, dai + 1) else: 0
             dyn_by_place.push(dyn_param_node != 0 and ast.kind(dyn_param_node as NodeId) == NodeKind.NK_TYPE_REF)
         let dyn_recv_by_place = fn_param_is_move_self(receiver_flags) == 0
-        let dyn_body = global_dispatcher(GLOBAL_DISPATCH_DYN, trait_sym, method_sym)
-        note_call_global_effects(node, dyn_body, 1, receiver_expr, dyn_recv_by_place, dyn_args, dyn_by_place)
+        note_call_global_effects(node, global_target_dyn(trait_sym, method_sym), 1, receiver_expr, dyn_recv_by_place, dyn_args, dyn_by_place)
         let ret_ty = trait_method_effective_return_type(info.method_flags, info.ret_node)
         if ret_ty != 0:
             typed_expr_types.insert(node, ret_ty)
@@ -43961,7 +44205,7 @@ impl Sema:
         fn_callable_values.insert(node, 1)
         fn_value_ident_sigs.insert(node, sig)
         method_value_fns.insert(node, method_fn)
-        note_callable_value(sig, fn_tid)
+        note_callable_value(ensure_sig_body(sig), fn_tid)
         typed_expr_types.insert(node, fn_tid)
         fn_tid
 

@@ -1,5 +1,6 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
+use compiler.foundation.Ids.BodyId
 use Ast
 use InternPool
 use compiler.Runtime.runtime_session_unwind_enabled
@@ -115,6 +116,7 @@ type MirLocalInfo {
 
 type MirBody {
     fn_sym: i32,
+    body: BodyId,
     source_file: i32,
     lowering_failed: i32,
     anonymous_type: i32,
@@ -371,6 +373,7 @@ impl MirModule:
 fn MirBody.init_for_fn(fn_sym: i32) -> MirBody:
     let body = MirBody {
         fn_sym,
+        body: BodyId(0),
         source_file: 0,
         lowering_failed: 0,
         anonymous_type: 0,

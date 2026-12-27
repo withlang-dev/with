@@ -7,6 +7,10 @@ use BorrowCfg
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
+use compiler.foundation.Ids.SlotId
+use compiler.foundation.Ids.FamilyId
+use compiler.foundation.Ids.CellId
 use Diagnostic
 use InternPool
 use render
@@ -863,6 +867,72 @@ impl SymTable:
     mut fn remove(k: i32):
         if k >= 0 and k < slots.len(): slots[k] = -1
 
+enum BodyKind: i32:
+    OPAQUE = 0
+    FUNCTION = 1
+    INSTANCE = 2
+    INHERITED = 3
+    DISPATCH = 4
+    CLOSURE = 5
+    CELL = 6
+    INITIALIZER = 7
+
+impl Copy for BodyKind
+
+type BodyRecord {
+    kind: BodyKind,
+    cell: CellId,
+    decl: NodeId,
+    parent: BodyId,
+    family: FamilyId,
+    sig: i32,
+    may_suspend: bool,
+    first_use: i32,
+    use_count: i32,
+}
+
+impl Copy for BodyRecord
+
+enum UseKind: i32:
+    CALLS_BODY = 0
+    CALLS_FAMILY = 1
+    CALLS_PARAM = 2
+    CALLS_DYN = 3
+    CALLS_VALUE = 4
+    DROPS = 5
+    READS = 6
+    WRITES = 7
+    TAKES_BODY = 8
+    TAKES_FAMILY = 9
+    MAKES_OBJECT = 10
+    STARTS = 11
+    HANDS_OUT = 12
+
+impl Copy for UseKind
+
+fn use_kind_from_i32(raw: i32) -> UseKind:
+    UseKind.from_int(raw) ?? UseKind.CALLS_BODY
+
+type BodyUse {
+    kind: UseKind,
+    target_a: i32,
+    target_b: i32,
+    site: NodeId,
+    file: FileId,
+    flags: i32,
+}
+
+impl Copy for BodyUse
+
+type GlobalCallTarget {
+    kind: UseKind,
+    a: i32,
+    b: i32,
+    valid: bool,
+}
+
+impl Copy for GlobalCallTarget
+
 type Sema {
     pool: InternPool,
     diags: DiagnosticList,
@@ -1268,9 +1338,20 @@ type Sema {
     global_call_targets: List[i32],
     global_call_bindings: List[i32],
     global_view_call_checks: List[i32],
-    current_effect_body: i32,
+    bodies: List[BodyRecord],
+    body_uses: List[BodyUse],
+    body_use_head: List[i32],
+    body_use_next: List[i32],
+    body_by_sig: HashMap[i32, i32, Minted],
+    body_by_node: HashMap[i32, i32, Minted],
+    body_by_closure: HashMap[i64, i32, Minted],
+    body_by_init_decl: HashMap[i32, i32, Minted],
+    drop_glue_starts: HashMap[i32, i32, Minted],
+    drop_glue_counts: HashMap[i32, i32, Minted],
+    drop_glue_bodies: List[i32],
+    current_body: BodyId,
+    current_cell: CellId,
     fn_value_ident_sigs: HashMap[i32, i32, Minted],
-    global_dispatchers_expanded: i32,
     global_drop_impl_targets: List[i32],
     global_drop_impl_contexts: List[str],
     declared_write_starts: HashMap[i32, isize, Minted],
@@ -1307,9 +1388,6 @@ type Sema {
     predicate_one_results: HashMap[i32, i32, Minted],
     predicate_other_results: HashMap[i32, i32, Minted],
     declared_from_checks: List[i32],
-    global_dispatchers: List[i32],
-    global_dispatcher_heads: HashMap[i32, i32, Minted],
-    global_dispatcher_next: List[i32],
     global_callable_values: List[i32],
     global_consumed_args: HashMap[i32, i32, Minted],
     current_fn_bind_start: isize,
@@ -1911,7 +1989,6 @@ type Sema {
     lint_partial_statement_match: i32,
     overflow_mode: i32,
     in_defer: i32,
-    closure_owner_sig_idx: i32,
     defer_label_floor: i32,
     in_unsafe: i32,
     in_bitwise_literal_context: i32,
@@ -3313,9 +3390,20 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         global_call_targets: [],
         global_call_bindings: [],
         global_view_call_checks: [],
-        current_effect_body: -1,
+        bodies: [BodyRecord { kind: BodyKind.OPAQUE, cell: CellId(0), decl: NodeId(0), parent: BodyId(0), family: FamilyId(0), sig: -1, may_suspend: false, first_use: 0, use_count: 0 }],
+        body_uses: [],
+        body_use_head: [-1],
+        body_use_next: [],
+        body_by_sig: sema_new_map_i32_i32(),
+        body_by_node: sema_new_map_i32_i32(),
+        body_by_closure: [:],
+        body_by_init_decl: sema_new_map_i32_i32(),
+        drop_glue_starts: sema_new_map_i32_i32(),
+        drop_glue_counts: sema_new_map_i32_i32(),
+        drop_glue_bodies: [],
+        current_body: BodyId(0),
+        current_cell: CellId(0),
         fn_value_ident_sigs: sema_new_map_i32_i32(),
-        global_dispatchers_expanded: 0,
         global_drop_impl_targets: [],
         global_drop_impl_contexts: [],
         declared_write_starts: [:],
@@ -3352,9 +3440,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         predicate_one_results: [:],
         predicate_other_results: [:],
         declared_from_checks: [],
-        global_dispatchers: [],
-        global_dispatcher_heads: sema_new_map_i32_i32(),
-        global_dispatcher_next: [],
         global_callable_values: [],
         global_consumed_args: sema_new_map_i32_i32(),
         current_fn_bind_start: 0,
@@ -3944,7 +4029,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         lint_partial_statement_match: 0,
         overflow_mode: overflow_mode_default(),
         in_defer: 0,
-        closure_owner_sig_idx: -1,
         defer_label_floor: 0,
         in_unsafe: 0,
         in_bitwise_literal_context: 0,
@@ -10523,6 +10607,7 @@ impl Sema:
         check_prepared()
 
     mut fn session_begin_cell(first: i32, frame_node: i32, file: FileId, release: bool):
+        current_cell = CellId((current_cell as i32) + 1)
         session.frame_node = frame_node
         session.release = release
         module_path_by_file = sema_new_map_i32_str()
@@ -10851,30 +10936,174 @@ impl Sema:
             for di in &callers: stale.push((pool_resolve(ast.get_data0(ast.get_decl(di))) ++ "", pool_resolve(retyped) ++ "", decl_source_file_ids[di] as i32))
         stale
 
-    fn session_current_bodies(body: i32) -> List[i32]:
+    fn body_record(id: BodyId) -> BodyRecord:
+        let idx = id as i32
+        if idx >= 0 and idx < bodies.len32(): bodies[idx] else: bodies[0]
+
+    fn body_kind(id: BodyId) -> BodyKind: body_record(id).kind
+
+    fn body_sig(id: BodyId) -> i32: body_record(id).sig
+
+    fn body_decl(id: BodyId) -> NodeId: body_record(id).decl
+
+    fn body_parent(id: BodyId) -> BodyId: body_record(id).parent
+
+    fn body_is_closure_expr(id: BodyId) -> bool:
+        let rec = body_record(id)
+        rec.kind == BodyKind.CLOSURE and rec.decl as i32 > 0 and ast.kind(rec.decl) == NodeKind.NK_CLOSURE
+
+    fn body_is_within(body: BodyId, ancestor: BodyId) -> bool:
+        var cur = body
+        var steps = 0
+        while cur != BodyId(0) and steps < 64:
+            if cur == ancestor: return true
+            cur = body_parent(cur)
+            steps += 1
+        false
+
+    fn enclosing_non_closure_body(id: BodyId) -> BodyId:
+        var cur = id
+        var steps = 0
+        while cur != BodyId(0) and body_kind(cur) == BodyKind.CLOSURE and steps < 64:
+            cur = body_parent(cur)
+            steps += 1
+        cur
+
+    fn body_for_sig(sig: i32) -> BodyId:
+        if sig < 0: return BodyId(0)
+        BodyId(body_by_sig.get(sig) ?? 0)
+
+    fn body_for_node(node: i32) -> BodyId:
+        if node <= 0: return BodyId(0)
+        BodyId(body_by_node.get(node) ?? 0)
+
+    fn body_for_closure(parent: BodyId, node: i32) -> BodyId:
+        if node <= 0: return BodyId(0)
+        let exact = body_by_closure.get(sema_pair_key(parent as i32, node)) ?? 0
+        if exact > 0: return BodyId(exact)
+        BodyId(body_by_node.get(node) ?? 0)
+
+    fn body_for_init_decl(di: i32) -> BodyId:
+        if di < 0: return BodyId(0)
+        BodyId(body_by_init_decl.get(di) ?? 0)
+
+    mut fn alloc_body(kind: BodyKind, decl: i32, parent: BodyId, sig: i32, may_suspend: bool) -> BodyId:
+        let id = bodies.len32()
+        bodies.push(BodyRecord { kind, cell: current_cell, decl: NodeId(decl), parent, family: FamilyId(0), sig, may_suspend, first_use: 0, use_count: 0 })
+        body_use_head.push(-1)
+        BodyId(id)
+
+    mut fn ensure_sig_body(sig: i32) -> BodyId:
+        if sig < 0 or sig >= sig_names.len32(): return BodyId(0)
+        let existing = body_by_sig.get(sig) ?? 0
+        if existing > 0: return BodyId(existing)
+        let kind = if concrete_specialization_by_sym.contains(sig_names[sig]): BodyKind.INSTANCE
+            else if fn_clause_group_index(sig_names[sig]) >= 0: BodyKind.DISPATCH
+            else: BodyKind.FUNCTION
+        let decl = receiver_decl_node_for_sig(sig)
+        let bid = alloc_body(kind, decl, BodyId(0), sig, false)
+        body_by_sig.insert(sig, bid as i32)
+        if decl > 0 and kind != BodyKind.INSTANCE and not body_by_node.contains(decl):
+            body_by_node.insert(decl, bid as i32)
+        bid
+
+    mut fn ensure_fn_body(sig: i32, kind: BodyKind, decl: i32, parent: BodyId, may_suspend: bool) -> BodyId:
+        if sig < 0 or sig >= sig_names.len32(): return BodyId(0)
+        let existing = body_by_sig.get(sig) ?? 0
+        if existing > 0:
+            var rec = bodies[existing]
+            rec.kind = kind
+            if decl > 0: rec.decl = NodeId(decl)
+            if parent != BodyId(0): rec.parent = parent
+            if may_suspend: rec.may_suspend = true
+            if rec.cell == CellId(0) and current_cell != CellId(0): rec.cell = current_cell
+            bodies[existing] = rec
+            if decl > 0 and kind != BodyKind.INSTANCE:
+                body_by_node.insert(decl, existing)
+            return BodyId(existing)
+        let bid = alloc_body(kind, decl, parent, sig, may_suspend)
+        body_by_sig.insert(sig, bid as i32)
+        if decl > 0 and kind != BodyKind.INSTANCE:
+            body_by_node.insert(decl, bid as i32)
+        bid
+
+    mut fn ensure_closure_body(node: i32, parent: BodyId, may_suspend: bool) -> BodyId:
+        if node <= 0: return BodyId(0)
+        let key = sema_pair_key(parent as i32, node)
+        let existing = body_by_closure.get(key) ?? 0
+        if existing > 0: return BodyId(existing)
+        let bid = alloc_body(BodyKind.CLOSURE, node, parent, -1, may_suspend)
+        body_by_closure.insert(key, bid as i32)
+        body_by_node.insert(node, bid as i32)
+        bid
+
+    mut fn ensure_init_body(di: i32) -> BodyId:
+        if di < 0 or di >= ast.decl_count(): return BodyId(0)
+        let existing = body_by_init_decl.get(di) ?? 0
+        if existing > 0: return BodyId(existing)
+        let decl = ast.get_decl(di) as i32
+        let bid = alloc_body(BodyKind.INITIALIZER, decl, BodyId(0), -1, false)
+        body_by_init_decl.insert(di, bid as i32)
+        if decl > 0: body_by_node.insert(decl, bid as i32)
+        bid
+
+    mut fn record_body_use(body: BodyId, u: BodyUse):
+        let idx = body as i32
+        if idx < 0 or idx >= body_use_head.len32(): return
+        let uid = body_uses.len32()
+        body_uses.push(u)
+        body_use_next.push(body_use_head[idx])
+        body_use_head[idx] = uid
+        var rec = bodies[idx]
+        rec.use_count += 1
+        bodies[idx] = rec
+
+    fn uses_of(body: BodyId) -> List[BodyUse]:
+        let idx = body as i32
+        if idx < 0 or idx >= body_use_head.len32(): return []
+        let rev = []
+        var cur = body_use_head[idx]
+        while cur >= 0:
+            rev.push(body_uses[cur])
+            cur = body_use_next[cur]
+        let out = []
+        var ri = rev.len() - 1
+        while ri >= 0:
+            out.push(rev[ri])
+            ri -= 1
+        out
+
+    fn session_current_bodies(body: BodyId) -> List[BodyId]:
         let found = []
-        if body < 0 or body >= sig_names.len32(): return found
-        let named = sig_names[body]
-        let now = sig_lookup.get(named) ?? -1
-        if now >= 0 and now != body: found.push(now)
+        let sig = body_sig(body)
+        if sig < 0 or sig >= sig_names.len32(): return found
+        let named = sig_names[sig]
+        let now_sig = sig_lookup.get(named) ?? -1
+        if now_sig >= 0 and now_sig != sig:
+            let now_body = body_for_sig(now_sig)
+            if now_body != BodyId(0) and now_body != body: found.push(now_body)
         let family = session_instance_family(named)
         if family.len() == 0: return found
         for other in &concrete_specialization_syms:
             if other == named or session_instance_family(other) != family: continue
             let instance = sig_lookup.get(other) ?? -1
-            if instance >= 0: found.push(instance)
+            if instance >= 0:
+                let inst_body = body_for_sig(instance)
+                if inst_body != BodyId(0): found.push(inst_body)
         found
 
-    mut fn session_drop_bodies() -> List[i32]:
-        let bodies = []
+    mut fn session_drop_bodies() -> List[BodyId]:
+        let out = []
         let drop_method = pool_lookup_symbol("drop")
         for di in 1..ast.decl_count():
             if di >= decl_source_file_ids.len() or (decl_source_file_ids[di] as i32) < SESSION_CELL_FILES: continue
             let decl = ast.get_decl(di)
             if ast.kind(decl) != NodeKind.NK_IMPL_DECL or ast.get_data2(decl) == 0 or pool_resolve(ast.get_data2(decl)) != "Drop": continue
-            let body = lookup_method_sig(impl_owner_key_symbol(decl as i32), drop_method)
-            if body >= 0: bodies.push(body)
-        bodies
+            let sig = lookup_method_sig(impl_owner_key_symbol(decl as i32), drop_method)
+            if sig >= 0:
+                let bid = ensure_sig_body(sig)
+                if bid != BodyId(0): out.push(bid)
+        out
 
     mut fn session_plan_release(closing: bool):
         session.release_sequence = []
@@ -10883,28 +11112,23 @@ impl Sema:
         for slot in &live:
             if type_has_user_drop_glue(slot_type(slot)) or type_may_call(slot_type(slot), 0, true): owners.push(slot)
         if owners.len() == 0: return
-        let glue = []
-        for owner in &owners:
-            let tid = slot_type(owner)
-            glue.push(if type_has_user_drop_glue(tid): global_dispatcher(GLOBAL_DISPATCH_DROP, resolve_alias(tid as TypeId) as i32, 0) else: -1)
-        expand_global_dispatchers()
         let index = global_call_index()
         var any_destructor = []
         var any_destructor_known = false
         let reads = List[(i32, i32)].new()
-        for (at, owner) in owners.enumerate():
-            var reach = if glue[at] >= 0: session_reached_from(glue[at], index) else: []
-            if type_may_call(slot_type(owner), 0, true):
+        for owner in &owners:
+            let tid = slot_type(owner)
+            let start_bodies = if type_has_user_drop_glue(tid): expand_use_targets(UseKind.DROPS, resolve_alias(tid as TypeId) as i32, 0) else: []
+            var reach = session_reached_from_many(start_bodies, index)
+            if type_may_call(tid, 0, true):
                 if not any_destructor_known:
-                    for body in session_drop_bodies():
-                        for reached in session_reached_from(body, index):
-                            if not any_destructor.contains(reached): any_destructor.push(reached)
+                    for reached in session_reached_from_many(session_drop_bodies(), index): any_destructor.push(reached)
                     any_destructor_known = true
                 for reached in &any_destructor:
                     if not reach.contains(reached): reach.push(reached)
             var record = 0
             while record + 3 < script_capture_records.len():
-                let reader = script_capture_records[record]
+                let reader = BodyId(script_capture_records[record])
                 let read = script_capture_records[record + 1]
                 record += 4
                 if read != owner and live.contains(read) and reach.contains(reader) and not reads.contains((owner, read)): reads.push((owner, read))
@@ -10939,37 +11163,46 @@ impl Sema:
             session.release_sequence.push(destroyed[back])
             back -= 1
 
-    mut fn session_reached_from(start: i32, index: &SemaGlobalCallIndex) -> List[i32]:
+    mut fn session_reached_from_many(starts: &List[BodyId], index: &SemaGlobalCallIndex) -> List[BodyId]:
         let seen = sema_new_map_i32_i32()
-        let work = [start]
-        seen.insert(start, 1)
+        let work = []
+        for s in starts:
+            if s != BodyId(0) and not seen.contains(s as i32):
+                seen.insert(s as i32, 1)
+                work.push(s)
         var at = 0
         while at < work.len():
             let body = work[at]
             at += 1
             let joined = []
-            if body >= GLOBAL_DISPATCH_BODY:
-                for held in dispatcher_bodies(body - GLOBAL_DISPATCH_BODY): joined.push(held)
-            else if body >= 0 and body < sig_names.len32():
-                let dispatched = fn_clause_dispatch_of(sig_names[body])
-                let group = if dispatched != 0: dispatched else: sig_names[body]
+            let sig = body_sig(body)
+            if sig >= 0 and sig < sig_names.len32():
+                let dispatched = fn_clause_dispatch_of(sig_names[sig])
+                let group = if dispatched != 0: dispatched else: sig_names[sig]
                 for (clause, dispatch) in &fn_clause_body_dispatch:
                     if dispatch != group: continue
-                    let clause_body = sig_lookup.get(clause) ?? -1
-                    if clause_body >= 0: joined.push(clause_body)
-            var call = index.head.get(body) ?? -1
+                    let clause_sig = sig_lookup.get(clause) ?? -1
+                    if clause_sig >= 0:
+                        let cb = body_for_sig(clause_sig)
+                        if cb != BodyId(0): joined.push(cb)
+            var call = index.head.get(body as i32) ?? -1
             while call >= 0:
                 let target_start = global_calls[call * GLOBAL_CALL_STRIDE + 3]
                 let target_count = global_calls[call * GLOBAL_CALL_STRIDE + 4]
-                for ti in target_start..target_start + target_count: joined.push(global_call_targets[ti * GLOBAL_TARGET_STRIDE])
+                for ti in target_start..target_start + target_count:
+                    let tbase = ti * GLOBAL_TARGET_STRIDE
+                    let tkind = use_kind_from_i32(global_call_targets[tbase])
+                    let ta = global_call_targets[tbase + 1]
+                    let tb = global_call_targets[tbase + 2]
+                    for tb_id in expand_use_targets(tkind, ta, tb): joined.push(tb_id)
                 call = index.next[call]
             for target in &joined:
                 for current in session_current_bodies(target):
-                    if not seen.contains(current):
-                        seen.insert(current, 1)
+                    if not seen.contains(current as i32):
+                        seen.insert(current as i32, 1)
                         work.push(current)
-                if not seen.contains(target):
-                    seen.insert(target, 1)
+                if target != BodyId(0) and not seen.contains(target as i32):
+                    seen.insert(target as i32, 1)
                     work.push(target)
         work
 
@@ -11300,21 +11533,25 @@ impl Sema:
         let main_sym = pool_lookup_symbol("main")
         for ri in 0..script_capture_records.len() / 4:
             if script_capture_records[ri * 4 + 1] != sym: continue
-            let body = script_capture_records[ri * 4]
-            if body < 0 or body >= sig_names.len() or sig_names[body] == main_sym: continue
-            if writers_only and not script_helper_writes(body, sym): continue
-            let use_node = script_capture_records[ri * 4 + 2]
-            var holder = -1
-            var holder_node = 0
-            for di in 0..ast.decl_count():
-                let decl = ast.get_decl(di) as i32
-                if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL or decl <= use_node: continue
-                if fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di) != sig_names[body]: continue
-                if holder < 0 or decl < holder_node:
-                    holder = di
-                    holder_node = decl
+            let rbody = BodyId(script_capture_records[ri * 4])
+            let owner = enclosing_non_closure_body(rbody)
+            let rec = body_record(owner)
+            if rec.kind == BodyKind.OPAQUE or rec.kind == BodyKind.CELL: continue
+            if rec.sig < 0 or rec.sig >= sig_names.len32() or sig_names[rec.sig] == main_sym: continue
+            if writers_only and not script_helper_writes(owner, sym): continue
+            var holder_node = rec.decl as i32
+            var holder = if holder_node > 0: find_decl_index(holder_node) else: -1
             if holder < 0:
-                let instance = concrete_specialization_by_sym.get(sig_names[body]) ?? -1
+                let use_node = script_capture_records[ri * 4 + 2]
+                for di in 0..ast.decl_count():
+                    let decl = ast.get_decl(di) as i32
+                    if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL or decl <= use_node: continue
+                    if fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di) != sig_names[rec.sig]: continue
+                    if holder < 0 or decl < holder_node:
+                        holder = di
+                        holder_node = decl
+            if holder < 0:
+                let instance = concrete_specialization_by_sym.get(sig_names[rec.sig]) ?? -1
                 if instance >= 0:
                     holder_node = concrete_specialization_nodes[instance]
                     holder = find_decl_index(holder_node)
