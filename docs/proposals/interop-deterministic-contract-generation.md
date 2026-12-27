@@ -91,11 +91,11 @@ module initializer.
    apply the transformations below. Track which original arguments,
    results and effects each candidate accounts for. A hidden argument
    still needs a value, its justification and a place in the call.
-5. **Resolve competing presentations together.** Decide names and
-   collisions over the full set of candidates. Verify the resulting
-   WCL against the original declarations. Every exported declaration
-   must be accounted for in the report, including raw entries and
-   unavailable operations.
+5. **Resolve competing presentations together.** Apply the
+   [naming rules](#deterministic-naming-and-progressive-shortening)
+   to all candidates. Verify the effective WCL contract against the
+   original declarations. Account for every export in the report,
+   including raw entries and unavailable operations.
 6. **Publish atomically.** Install the checked contract, evidence report,
    interface and corresponding artifacts together. Failed validation
    leaves the prior installation usable. `use` reads the installed
@@ -144,6 +144,23 @@ has no such authority. Even an empty `fn f` can assert that the callee
 keeps and frees nothing under [§31.9](../spec/031_contract-language.md#319-claims).
 Never emit it just to make a discovered name visible.
 
+### Audit the effective contract
+
+Check what the caller will be allowed to do after WCL applies its
+rules. For each operation, expand the explicit clauses, inherited
+facts, implications and defaults. Use the verifier's result for
+the interface, the evidence report and the semantic comparison on
+update. Record the rule and the evidence behind each effective fact,
+including the source of an assertion implied by another clause.
+
+For example, deleting `lend` from a described function can leave
+the same assertion in force through the enclosing `fn` item. Test
+that the report still attributes that assertion. Then withdraw the
+only evidence that the callee neither keeps nor frees the argument.
+Regeneration must lose the unsupported loan even if the proposed
+method name and parameter types still look right. A restrictive
+default grants nothing. A rename cannot supply the missing evidence.
+
 ## Choosing the With operation
 
 Apply explicit WCL presentations first. For automatic candidates, work
@@ -185,7 +202,21 @@ item's lifetime enforces that restriction. A scoped operation can be
 safe where collecting the views would be invalid. Never invent a deep
 copy to make collection work.
 
-### Receiver and naming rules
+### Deterministic naming and progressive shortening
+
+Consider a library named `ink`. Its declarations establish the image
+type, and its annotations establish how to produce, observe and destroy
+an image. The programmer should be able to write the following.
+
+```with
+let image = Image.open(path)?
+let width = image.width()
+```
+
+The generator has two decisions to make. Which type owns the operation?
+Which words can the caller leave out without losing a distinction?
+
+#### Choose the receiver
 
 1. Retain the provider's public module boundaries and the imported
    identity. Respect an explicit `of` or `rename` and existing With
@@ -198,25 +229,72 @@ copy to make collection work.
    prefix is `image_buffer_`. Require the receiver position and type to
    match. A candidate without a receiver needs production evidence
    before it can construct an owner.
-3. Remove one matching redundant prefix at a word boundary. For a free
-   function, a library prefix needs an established namespace or profile.
-   Never derive it from the longest common substring of today's exports.
-   Keep the remaining spelling, including version suffixes. Only an
-   explicit rule can turn `prepare_v2` into `prepare`.
-4. Among eligible C receiver prefixes, the longest matching prefix
-   wins. Equal best matches omit the automatic method. Omit an empty
-   or unrepresentable automatic name. Follow the existing identifier
-   rules for the relevant position.
-5. Group the resulting candidates by scope and name. Coalesce identical
-   re-exports. Keep overloads only where ordinary With resolution can
-   distinguish the intended operations without changing dispatch.
-   A written With method takes priority over automatic sugar. Two
-   conflicting explicit presentations are an error naming both sources.
-   If automatic candidates still compete, omit the contested shorthand
-   for all of them and report their qualified imported spellings.
+3. Among eligible C receiver prefixes, the longest matching prefix
+   wins. Equal best matches omit the automatic method. Restoring a
+   word can resolve a spelling conflict. It cannot choose a receiver.
 
-Do not use discovery order, numerical suffixes assigned by traversal
-or the lexicographically first candidate to break a semantic tie.
+#### Build the candidate names
+
+Honor an explicit WCL name under §31 precedence. Otherwise remove
+leading words already supplied by the established module and receiver,
+once each, at whole-word boundaries. In `ink_image_get_width`, `ink`
+comes from the module and `image` from the type. The unshortened
+member name is `get_width`. For a free function, only a proven
+namespace or adopted naming rule can supply the prefix. Never compute
+it from the common prefix of today's exports.
+
+Apply the following additional rules once to the unshortened member.
+Keep each intermediate spelling for collision resolution. The list
+for `ink_image_get_width`, in order of preference, is `width`,
+`get_width`, `image_get_width`, `ink_image_get_width`.
+
+| Foreign operation | Preferred With spelling | Condition |
+| --- | --- | --- |
+| `ink_image_open` | `Image.open(path)` | The operation constructs an image. Preserve its failure channel. |
+| `ink_image_new_from_file` | `Image.from_file(path)` | Remove `new_` from `new_from_x` only for an established constructor with a named source. |
+| `ink_image_get_width` | `image.width()` | Remove `get_` only for an observing query with a scalar result and no argument beyond the receiver. |
+| `ink_image_set_width` | `image.set_width(width)` | Keep the verb that identifies the mutation. |
+| `ink_image_get_next_id` | `image.get_next_id()` | This fixture advances a counter. The scalar return and argument count alone would misclassify it. |
+| `ink_image_free` | Automatic `Drop` | A matching release contract establishes destruction. The name contributes no evidence. |
+
+If the effect of a query is unknown, keep `get_`. A loan alone does
+not establish observation. Preserve qualifiers that distinguish
+operations, including units, versions and ownership modes. Only an
+explicit rule can turn `prepare_v2` into `prepare`. Skip empty or
+illegal candidates under the identifier rules for that position.
+
+#### Resolve a collision in rounds
+
+Group candidates by scope and spelling. Coalesce re-exports of the
+same operation. Keep an overload set only where ordinary With lookup
+distinguishes the intended calls without changing dispatch.
+
+1. Fix explicit WCL presentations and respect existing With methods.
+   A written method takes precedence over automatic sugar. Diagnose
+   incompatible explicit declarations together, without silently
+   renaming either.
+2. Try the first justified spelling of every remaining operation.
+   Fixed names win, then exact unshortened members, then all other
+   inferred spellings at equal priority. Thus `width` wins over a
+   query that reached `width` by removing `get_`.
+3. In each contested group, advance every loser to its next longer
+   candidate. If the best inferred candidates tie, advance all tied
+   candidates as well. Undo the last shortening first. Restore
+   redundant type and module words in reverse order if needed.
+4. Apply all advances together. Regroup with the other candidates,
+   including provisional winners. Every advance consumes a candidate,
+   so the process terminates. Never choose a winner by traversal order,
+   alphabetical order or an invented numeric suffix.
+
+For example, when both `ink_image_width` and `ink_image_get_width`
+exist, the first keeps `width` and the second gets `get_width`.
+If an explicit method already occupies `get_width`, try
+`image_get_width` next. The report records each contested name,
+the declarations involved and the final choice.
+
+When a candidate list runs out, omit that automatic shorthand and
+report the qualified imported spelling. If even that spelling is
+ambiguous, diagnose the conflict with both declarations.
 Under [D215](../meetings/2026-11-18-D215-a-described-functions-c-name-means-the-modeled-operation.md)
 the imported C name of a described operation still means its modeled
 operation. A naming collision cannot turn a safe call into a raw call.
@@ -365,6 +443,7 @@ addition. Never infer nominal type equality from similar signatures.
 | --- | --- |
 | Independent addition | List the addition. Existing operations retain their meanings. |
 | Removed name, changed receiver, overload choice, result, error or generic requirement | Show the old and new With declarations and affected callers. |
+| Same spelling and signature, different defining operation | Report a breaking change. Show both targets and the spelling that still reaches the old operation, if available. |
 | Changed fixed value, mutation, borrow origin, retention, validity, destructor, thread or cancellation behavior | Show the changed guarantee even when the signatures print identically. Recheck affected uses. |
 | Changed proof, claim, override, runtime identity or reachable implementation | Re-evaluate admission and invalidate dependent compiled code where the assumption no longer holds. |
 | Different artifact or generator with equivalent checked meaning | Refresh integrity and cache records. A digest change alone establishes no source incompatibility. |
@@ -381,6 +460,26 @@ caller ignores the result. Exercise all three updates and compare
 each with a clean installation. In the last case, run both the success
 and failure paths with a destruction counter. Require one destruction
 in total on each path, including any performed by the library.
+
+### An unchanged caller can call the wrong function
+
+In version 1 of `ink`, the only width query is `ink_image_get_width`.
+It returns the width of the visible region. Version 2 adds
+`ink_image_width` for the entire image. Both return the same integer
+type. Use a fixture with a 320-pixel region in a 640-pixel image.
+
+| With call | Version 1 | Version 2 |
+| --- | --- | --- |
+| `image.width()` | `ink_image_get_width` returns 320 | `ink_image_width` returns 640 |
+| `image.get_width()` | No such member | `ink_image_get_width` returns 320 |
+
+The version 2 naming decision is deterministic. The update is still
+breaking. Before replacing the lock, show that `image.width()` would
+change targets and offer `image.get_width()` to preserve the original
+choice. Verify that declining leaves the old caller returning 320.
+After accepting the change, compare the installed interface with a
+fresh version 2 installation and run both calls. A check that merely
+recompiles the unchanged caller would miss the regression.
 
 ## Guarantees that outlive installation
 
@@ -470,12 +569,26 @@ and destruction. Record the upstream version, target, features, public
 entry points and an ordinary upstream caller. Cache the inputs, then
 disconnect the network.
 
-Before inspecting the output, write the expected With caller and the
-facts a reviewer can substantiate from the same inputs. Keep that
-reference separate from the generator. Run the caller unchanged where
-the expected interface is justified. Compare output, errors, observable
-mutation, view validity and destruction with the upstream program.
-Keep adversarial controls separate from the untouched upstream library.
+Apply [the same caller test](interop-packages-and-rust-interop.md#the-same-caller)
+to the unseen library.
+
+1. Before running the generator, have the evaluator write a native With
+   fixture for the operations justified by the available evidence.
+   Record the supporting facts. Run the intended caller against the
+   fixture and verify its behavior against the upstream program.
+2. Freeze the caller, fixture, inputs and expected observations. Keep
+   them outside the generator's inputs. Generate the foreign interface
+   offline, with no package-specific fixes.
+3. Change only the import. For example, the `ink` control would
+   replace `use pictures` with `use c.ink`. Require the rest of the
+   file to remain byte for byte identical. Compare results, failures,
+   mutation, view validity and cleanup on ordinary and early exits.
+4. Count a required rename, extra argument, wrapper or changed error
+   check as a deviation even when a modified caller would run. Record
+   missing evidence separately from a missed transformation. Never
+   weaken a safety check to make the fixture pass.
+
+Keep `ink` and other known controls separate from the unseen library.
 One control should contain a misleadingly named function that would
 make an unsafe constructor or destroyer if selected by spelling alone.
 
@@ -526,6 +639,14 @@ a thrown exception and a failed With conversion have different meanings.
 * Shuffle discovery order without changing declaration semantics.
   Vary worker count, cache state and installation path. Compare the
   canonical contract, report, interface and fingerprints.
+* Run the `ink` naming cases in every declaration order. Include a
+  fixed `get_width`, two equally ranked candidates and a collision
+  introduced by restoring a word. Require the same names and
+  diagnostics in every order. Keep `get_next_id` intact when its
+  mutation is known and when its effects are unknown.
+* Compare the verifier's effective guarantees before and after removing
+  an explicit `lend`. Then remove its supporting evidence as well.
+  Check that an implied assertion cannot survive without attribution.
 * Remove one proof, then introduce a conflicting annotation, two
   matching profile rules and a name collision in separate runs.
   Check the exact operation that loses a guarantee or shorthand and
