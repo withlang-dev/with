@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 140 items, 6 open (A3, P6, P10, P11, P12, P14); steps 4, 5, 7, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 142 items, 5 open (A3, P6, P10, P11, P12); steps 4, 5, 7, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1872,7 +1872,7 @@ P1 to P5, P7 and P10):
 - [x] P13. Every cell with a `c_import` leaks compiler memory: the table
   of emitted names is cleared when an import begins and never freed
   when it ends (matrix 39, 40, 105 to 108, 135, 152).
-- [ ] P14. A panic inside a pulled generator's body, resumed in a later
+- [x] P14. A panic inside a pulled generator's body, resumed in a later
   cell, ends the whole process (exit 134). Found when the presence
   check tripped inside P10's generator; it happens with no redefinition
   (`gen fn` that yields once and then panics).
@@ -1882,6 +1882,17 @@ P1 to P5, P7 and P10):
   flag set, since the flag is also its drop flag and the rest must still
   be destroyed. A body in a later cell that reads the moved part reads
   zeroed storage.
+
+- [x] P16. Found while fixing P14. A value whose destructor panics was
+  destroyed again by the unwind: a parameter the function consumes, a
+  `return` or `break` past it, and `drop(b)` on a binding, after which
+  the session still held `b` as having a value and destroyed it a third
+  time at close. The drops of a return or a break shared one unwind
+  region, and an explicit drop cleared the binding's flag after the
+  destructor ran.
+- [x] P17. Found while fixing P14. When stopping a pulled generator
+  panics (a `defer` or a destructor in its body), the `Pulled`'s own
+  destructor left before it freed the coroutine's stack and its header.
 
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
@@ -1919,6 +1930,9 @@ right after:
 | P5 | `d4b065298` | 169 |
 | P7 | `9846bf4c1` | 170; `cases/session_gate_native` (a load refused for size) |
 | P13 | `480c5e0e2` | 39, 40, 105 to 108, 135, 152 |
+| P14 | `8d0c1f6e1` | `cases/session_pulled_generator_panics` (nine scenarios at two levels); matrix 73, 137 and 154 no longer end the process |
+| P16 | `2c7401f48` | `cases/session_destructor_panics` (4 scenarios) |
+| P17 | `d72113eb9` | `session_gate_allocations_test`: a generator that panics while it is stopped leaves nothing on the heap (a probe showed three blocks before) |
 | P15 | `b0f28ddf8` | `cases/session_partial_move` (2 scenarios); before it, the call after the move ended in a segmentation fault |
 | P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
 | P9 | `2caf0cc95` | (read) the fields and every path gated on them are deleted |
@@ -1939,7 +1953,10 @@ right, 29 wrong).
 In hand on 2026-12-27, each on a branch of its own cut from
 `session/surgery`: step 4 (the audit and the four new recorders) on
 `session/surgery-audit`; step 7's switch (the frame as the stored
-state) on `session/surgery-frame-switch`; P14 on `session/surgery-coro`.
+state) on `session/surgery-frame-switch`. P14 came back from
+`session/surgery-coro` and is merged: a coroutine's entry now has the
+catch the two other stack switches have, and the panic is raised again
+in the cell that resumed it.
 
 Still open, and what each waits for:
 
@@ -1956,9 +1973,6 @@ Still open, and what each waits for:
   with a pattern or moved whole. D283 asks the same of a caller who
   wants one part of a record. The alternative, a flag for each part kept
   across cells, was not built.
-- P14 needs a catch at the coroutine's entry and a re-raise after the
-  resume, as the two other stack switches (a task's fiber, a function
-  run on the foreign stack) already have.
 - Step 7's switch: the frame as slots and names with ordered effects and
   a forward fold runs beside today's commit on `session/surgery-frame`
   and agrees with it on every cell of the eight suites. Making it the
