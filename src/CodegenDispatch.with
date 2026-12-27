@@ -1451,6 +1451,7 @@ impl Codegen:
                 active_variant_idx = -1
             else if pk == 1:
                 let idx_ptr_opt = mir_local_ptrs.get(pd)
+                if idx_ptr_opt.is_some(): require_present(idx_ptr_opt.unwrap() as i64)
                 var idx_val = wl_const_int(wl_i64_type(context), 0, 0)
                 let idx_sema_ty: i32 = body.local_type_ids[pd]
                 if idx_ptr_opt.is_some():
@@ -1640,6 +1641,7 @@ impl Codegen:
                     let ptr_opt = mir_local_ptrs.get(li)
                     if ptr_opt.is_some():
                         let ptr: i64 = ptr_opt.unwrap()
+                        require_present(ptr)
                         local_allocas.insert(name_sym, ptr)
                         let ty_opt = mir_local_types.get(li)
                         if ty_opt.is_some():
@@ -1661,6 +1663,7 @@ impl Codegen:
                     let ab_ptr_opt = mir_local_ptrs.get(ab_li)
                     if ab_ptr_opt.is_some():
                         let ab_ptr: i64 = ab_ptr_opt.unwrap()
+                        require_present(ab_ptr)
                         local_allocas.insert(ab_name_sym, ab_ptr)
                         let ab_ty_opt = mir_local_types.get(ab_li)
                         if ab_ty_opt.is_some():
@@ -6890,8 +6893,7 @@ impl Codegen:
         let flag = presence_flags.get(storage) ?? 0
         if flag == 0: return
         let within = wl_get_insert_function(builder)
-        if within == 0 or within == presence_exempt or presence_checked.contains((within, storage)): return
-        presence_checked.push((within, storage))
+        if within == 0 or within == presence_exempt or presence_checked.contains((wl_get_insert_block(builder), storage)): return
         let byte = wl_i8_type(context)
         let absent = wl_build_icmp(builder, wl_int_eq(), wl_build_load(builder, byte, flag), wl_const_int(byte, 0, 0))
         let absent_bb = wl_append_bb(context, within, "presence.absent")
@@ -6901,6 +6903,7 @@ impl Codegen:
         let named = sema.pool_resolve(presence_names.get(storage) ?? 0)
         emit_runtime_panic(f"BUG: `{named}` has no value where `{intern.resolve(current_function_name_sym as Symbol)}` uses it; the session's checks should have refused this before the cell ran (§29.15, D294)")
         wl_position_at_end(builder, present_bb)
+        presence_checked.push((present_bb, storage))
 
     mut fn mir_bind_global_locals(body: &MirBody):
         if body.session_frame_owner: presence_exempt = current_function
@@ -13853,10 +13856,11 @@ impl Codegen:
             wl_position_at_end(builder, saved_bb)
         drop_fn
 
-    fn mir_capture_source_ptr(parent: &MirBody, local_id: i32) -> i64:
+    mut fn mir_capture_source_ptr(parent: &MirBody, local_id: i32) -> i64:
         if local_id < 0:
             return 0
         let slot_opt = mir_local_ptrs.get(local_id)
+        if slot_opt.is_some(): require_present(slot_opt.unwrap() as i64)
         if mir_indirect_value_local_types.get(local_id).is_some():
             var address: i64 = 0
             if slot_opt.is_some():

@@ -1073,9 +1073,8 @@ impl MirBuilder:
         if local_id >= 0:
             materialize_str_views_of_consumed_base(local_id)
             let needs_reset = sema.type_needs_drop_frozen(local_type(local_id)) != 0
-            if needs_reset:
-                body.mark_local_ever_moved(local_id)
-                session_note_set(local_id, 0)
+            if needs_reset: body.mark_local_ever_moved(local_id)
+            session_note_set(local_id, 0)
             mark_local_value_moved(local_id)
             let temp_cancelled = cancel_stmt_temp_for_local(local_id)
             if needs_reset:
@@ -6548,12 +6547,13 @@ impl MirBuilder:
             body.note_let_binding(node, -1)
             return
         if rebind == SessionRebind.KEEPS_STORAGE as i32:
+            session_note_set(earlier, 0)
             emit_drop_place_respecting_moved_fields(place_for_local(earlier), earlier_ty)
             lower_plain_let_binding(node)
             return
         lower_plain_let_binding(node)
         if copy_is_bits(earlier_ty):
-            if rebind != SessionRebind.VIEW as i32: session_note_set(earlier, 0)
+            session_note_set(earlier, 0)
             return
         if rebind == SessionRebind.VIEW as i32: schedule_drop(earlier, DropKind.DK_VALUE) else: emit_drop_entry(earlier, DropKind.DK_VALUE)
 
@@ -14998,8 +14998,10 @@ impl MirBuilder:
                 if is_async:
                     if sema.closure_capture_consumes(node, ci):
                         body.mark_local_ever_moved(consumed_local)
+                        session_note_set(consumed_local, 0)
                 else if sema.is_copy_frozen(local_type(consumed_local) as TypeId) == 0 and (not sema.closure_capture_by_place(node, ci) or sema.closure_capture_consumes(node, ci)):
                     body.mark_local_ever_moved(consumed_local)
+                    session_note_set(consumed_local, 0)
         let capture_sources: List[ClosureCaptureSource] = []
         if not is_async:
             for ci in 0..captures.len():
