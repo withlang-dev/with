@@ -131,6 +131,10 @@ fn session_slot_global(node: i32) -> str: f"__with_frame$binding{node}"
 
 fn session_flag_global(node: i32) -> str: f"__with_frame_set$binding{node}"
 
+pub fn session_global_is_slot(name: &str) -> bool: name.starts_with("__with_frame$binding")
+
+pub fn session_global_is_flag(name: &str) -> bool: name.starts_with("__with_frame_set$binding")
+
 impl SessionFrame:
     fn named(name: i32) -> isize:
         for (at, bound) in names.enumerate():

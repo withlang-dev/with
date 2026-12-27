@@ -420,10 +420,9 @@ impl BodyAuditCtx:
         })
 
 fn audit_global_kind_tag(sema: &Sema, body: &MirBody, name_sym: i32) -> str:
-    if sema.session_binding(name_sym).flagged: return ""
     let name_text = sema.pool_resolve(name_sym)
-    if name_text.contains("$earlier"): return "rebound_earlier"
-    if sema.slot_known(name_sym):
+    if session_global_is_flag(name_text): return ""
+    if sema.slot_known(name_sym) or session_global_is_slot(name_text):
         return if body.session_frame_owner: "session_slot_in_owner" else: "session_slot"
     if sema.extern_var_texts.contains(name_text): return "extern_var"
     if sema.const_global_syms.contains(name_sym): return "const_global"
@@ -638,7 +637,7 @@ fn audit_drop_place(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_id
     let tid = audit_place_type(sema, body, place_id)
     if body.session_frame_owner and base_local >= 0 and base_local < body.local_is_global.len() and body.local_is_global[base_local] != 0 and body.place_proj_counts[place_id] == 0:
         let gtag = audit_global_kind_tag(sema, body, body.local_names[base_local])
-        if gtag == "session_slot_in_owner" or gtag == "rebound_earlier":
+        if gtag == "session_slot_in_owner":
             if tid <= 0: return
             let res = sema.resolve_alias(tid as TypeId) as i32
             let user_drop = (sema.carries_user_drop_cache.get(res) ?? 0) != 0
@@ -1250,7 +1249,7 @@ pub fn audit_mir_module_uses(mir_mod: &MirModule, _ast_pool: &AstPool, sema: &Se
     findings
 
 pub fn mir_audit_is_deferred_step7(finding: &MirAuditFinding) -> bool:
-    finding.construct.ends_with(":session_slot_in_owner") or finding.construct.ends_with(":rebound_earlier")
+    finding.construct.ends_with(":session_slot_in_owner")
 
 pub fn mir_use_audit_report_enabled(sema: &Sema) -> bool:
     let mode = with_getenv_str("WITH_MIR_USE_AUDIT")
