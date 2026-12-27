@@ -11508,11 +11508,11 @@ impl Sema:
                 continue
             let held = frame.named(op.name)
             if op.kind == FrameOpKind.DEFINE as i32 or op.kind == FrameOpKind.REBIND_NEW as i32:
-                frame.bind(op.name, op.tid, op.at, op.mutable, not op.empty)
+                frame.bind(op.name, op.tid, op.at, op.mutable, true)
             else if op.kind == FrameOpKind.REBIND_SAME as i32 and held >= 0:
                 frame.names[held].declared = op.at
                 frame.names[held].mutable = op.mutable
-                frame.slots[frame.names[held].slot].has_value = not op.empty
+                frame.slots[frame.names[held].slot].has_value = true
             else if op.kind == FrameOpKind.REBIND_VIEW as i32:
                 frame.unbind(op.name)
             else if op.kind == FrameOpKind.MOVE as i32 and held >= 0:
