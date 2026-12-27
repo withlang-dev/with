@@ -750,9 +750,9 @@ Each with a test that failed first; merged in #4039.
 
 ### 6A.5 Defects still open
 
-Thirteen, on macOS. Archive extraction does not restore a member's
-modification time until a seed carries the runtime call (A3 below). Twelve
-are group P: five reads of freed or unset memory from safe code, two
+Seven, on macOS. Archive extraction does not restore a member's
+modification time until a seed carries the runtime call (A3 below). Six
+are group P: two reads of freed or unset memory from safe code, two
 wrong behaviours and three defects read in the code, found by the fifth
 review and by `docs/proposals/017-jupyter-surgery.md`, which proposes
 the change that closes them.
@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 139 items, 13 open (A3 and twelve of P1 to P14): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 140 items, 7 open (A3, P6, P10, P11, P12, P14, P15); steps 4, 5, 7, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1811,11 +1811,11 @@ step.
 
 Reads of freed or unset memory from safe code:
 
-- [ ] P1. A cell redefines `f` to read a new binding and panics before
+- [x] P1. A cell redefines `f` to read a new binding and panics before
   the binding's statement. `f`'s earlier callers already call the new
   body; the next cell's call ends in a segmentation fault. The same
   through `let g = f; g()`. (Surgery step 6a.)
-- [ ] P2. A generic redefined with the same header and another inferred
+- [x] P2. A generic redefined with the same header and another inferred
   return type, or a return type alias that changed: the earlier instance
   keeps its callers, nothing records that it is still called, a binding
   it reads is moved, and the call reads freed memory. (Step 5.)
@@ -1824,7 +1824,7 @@ Reads of freed or unset memory from safe code:
   through an earlier function that takes the trait object: the later
   body is called before a binding it reads has a value. No panic and no
   redefinition is needed. Segmentation fault. (Step 6a.)
-- [ ] P4. A view into a list is held across a call to an earlier function
+- [x] P4. A view into a list is held across a call to an earlier function
   whose callee was redefined to push to that list; the view reads the
   freed buffer. (Step 6e.)
 - [ ] P10. A generator is pulled and left suspended; its function is
@@ -1834,7 +1834,7 @@ Reads of freed or unset memory from safe code:
 
 Wrong behaviour:
 
-- [ ] P5. `let g = keep(&Bomb { z: 0 })`, where the temporary's destructor
+- [x] P5. `let g = keep(&Bomb { z: 0 })`, where the temporary's destructor
   panics after `g` is stored: the stored value's destructor never runs.
   (Step 7.)
 - [ ] P6. Two closures and one value whose destructor calls both are
@@ -1842,7 +1842,7 @@ Wrong behaviour:
 
 Read, not run:
 
-- [ ] P7. A cell that fails to load leaves its native libraries and
+- [x] P7. A cell that fails to load leaves its native libraries and
   absolute symbols behind (`SessionCode.abandon`). (Step 2.) Tried
   2026-12-27 and not reproduced as first written: a cell that names a
   library and then fails in an imported module's initializer never
@@ -1851,10 +1851,10 @@ Read, not run:
   failed to load left no native name behind"). A cell that fails after
   the define (a load refused for size, or output that cannot be
   captured) is still to be built; the item stays open until then.
-- [ ] P8. The list of global initializers grows by the whole session on
+- [x] P8. The list of global initializers grows by the whole session on
   every cell; generator functions are declared from the oldest signature
   of a name. (Steps 1 and 3.)
-- [ ] P9. About ten fields of the first engine, and their readers, are
+- [x] P9. About ten fields of the first engine, and their readers, are
   still in Sema, MirLower and Zcu. (Step 1.)
 
 Found by the generated matrix (`cases/session_reach_matrix`, 174
@@ -1877,6 +1877,12 @@ P1 to P5, P7 and P10):
   check tripped inside P10's generator; it happens with no redefinition
   (`gen fn` that yields once and then panics).
 
+- [ ] P15. Found by the reviewer reading the presence check. A field or a
+  variant's payload moved out of a session binding leaves the binding's
+  flag set, since the flag is also its drop flag and the rest must still
+  be destroyed. A body in a later cell that reads the moved part reads
+  zeroed storage.
+
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
 37). That is the frames root of the surgery's §5.4 and stays refused.
@@ -1895,21 +1901,57 @@ Done of the surgery, on the branch `session/surgery`:
 | Step | Commit | What |
 |---|---|---|
 | 1 | `2caf0cc95` | One `SessionState` on Sema; the first engine's dead fields gone; the initializer list rebuilt for each cell |
-| 3 | `c87ea14a8` | Body identity (`BodyId`, `BodyRecord`, `MirBody.body`); the effect tables keyed by it; dispatch expanded when asked. By the reviewer, with `1b5966d73` and `af395dca2`, two defects its inventory found, each with a test |
-| 8 | `2ba4a5bf6`, `30701f204`, `0819a2e6e` | The presence check, and a binding's flag cleared wherever its value is destroyed or its storage given up |
+| 2 | `9846bf4c1` | What a cell bound of C names is rolled back when it fails to load; what the JIT library defines is kept apart and only grows |
+| 3 | `c87ea14a8` | Body identity (`BodyId`, `BodyRecord`, `MirBody.body`); the effect tables keyed by it; dispatch expanded when asked. By the reviewer, with `1b5966d73` and `af395dca2` |
+| 6, in part | `06887d96a`, `3b5d9af97` | Every reach question follows a redefined function to the body its callers now reach; a view of a top-level binding is checked against the calls made while it is live |
+| 7, in part | `d4b065298` | A value stored into a new binding is destroyed in the unwind if its statement fails after the store |
+| 8 | `2ba4a5bf6`, `30701f204`, `0819a2e6e`, `19852c09e` | The presence check; a binding's flag cleared wherever its value is destroyed, moved or its storage given up |
 
-Step 3 closed P3: a dispatcher is no longer expanded once, so a callable
-or an impl a later cell adds is seen, and both programs are refused
-before the cell runs (matrix 171, 172). P13 is fixed in `480c5e0e2`. P12
-is not body identity: the generator's state type and its run and each
-functions are registered once for a name and reused for the new
-signature (`ensure_generator_state_type`, `register_generator_functions`
-in `src/SemaDecl.with`); it goes with step 10. Step 2 and P5 are fixed on
-`session/surgery-step2` and wait for their suites on the merged base.
-Step 4 is with the reviewer on `session/surgery-audit`. Step 7 has
-begun on `session/surgery-frame`: the frame as slots and names, the
-ordered effects and their forward fold, run beside today's commit and
-reported when they disagree.
+Closed by these, each shown wrong by the generated matrix before and
+right after:
+
+| Item | Commit | Matrix scenarios |
+|---|---|---|
+| P1 | `06887d96a` | 163 to 166: refused before the cell runs, `x has no value, and this cell reaches a function that reads it` |
+| P2 | `3afcff55f` | 90 to 93; `cases/session_reach_escapes` (22 scenarios) |
+| P3 | `c87ea14a8` | 171, 172 |
+| P4 | `3b5d9af97` | 173; `err_script_binding_view_across_writing_callee`, `behav_script_binding_view_ends_before_writing_call` |
+| P5 | `d4b065298` | 169 |
+| P7 | `9846bf4c1` | 170; `cases/session_gate_native` (a load refused for size) |
+| P13 | `480c5e0e2` | 39, 40, 105 to 108, 135, 152 |
+| P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
+| P9 | `2caf0cc95` | (read) the fields and every path gated on them are deleted |
+
+P4 was not a session defect: the same program as a plain script, with
+no notebook, was accepted by the installed compiler and read a freed
+buffer. The check that refuses a call which writes a place under a live
+view covered module globals only; it now covers top-level bindings.
+
+P2's fix is the check side reading the fact the loader reads (the two
+instances' concrete shapes). The one family table of the surgery's step
+5, which replaces both readers and the comparison of header text, is
+still to do.
+
+The generated matrix on the branch: 163 right, 2 over-blocking, 9 wrong (it began at 143
+right, 29 wrong).
+
+Still open, and what each waits for:
+
+- P6, P10, P11 wait for the recorders of step 4 (what a callable owns, a
+  generator made, a value handed out), which the reviewer is writing on
+  `session/surgery-audit`. Its first audit report found ten localized
+  gaps in Sema's recorder over 2,700 behaviour tests, the eight suites
+  and the matrix, and none in dynamic calls; Sema stays the writer.
+- P12 is not body identity: with a redefined `gen fn` given fresh run and
+  each functions and a fresh state type, code generation still gives the
+  new state type no body in the redefining cell. It goes with step 10.
+- P14 needs a catch at the coroutine's entry and a re-raise after the
+  resume, as the two other stack switches (a task's fiber, a function
+  run on the foreign stack) already have.
+- Step 7's switch: the frame as slots and names with ordered effects and
+  a forward fold runs beside today's commit on `session/surgery-frame`
+  and agrees with it on every cell of the eight suites. Making it the
+  stored state, and deleting the records keyed by name, is next.
 
 Not reproduced: the fifth review's third defect, an inherited default
 method that reads a session binding. Such a method is refused at check
