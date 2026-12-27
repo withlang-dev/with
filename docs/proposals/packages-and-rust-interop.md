@@ -4,6 +4,14 @@
 of use. The programmer chooses the library. With finds its public interface,
 checks the calls and links the binary.
 
+**Direct Rust calls are feasible.** A With executable called
+`regex::Regex::new`, `is_match` and `find` at their native Rust entry
+points. This proposal makes that the path for ordinary crates. The
+compiler needs the exact build's calling convention, the code rustc
+would emit in a caller and the rules for using the returned value.
+The [experiments below](#direct-calls-to-rust) obtained those by hand.
+The feature automates them.
+
 ```sh
 with get geometry
 with get r.regex
@@ -41,25 +49,25 @@ function frees a compiled pattern.
 
 ## What works today
 
-Three experiments on macOS arm64 with With 0.16.1 and rustc 1.97.1
-separate the working pieces from the proposed ones.
+The following are observations from With 0.16.1 on macOS arm64.
 
 * **With to With.** The [shapes fixture](../../test/package_bundle/lib/shapes.with)
   was compiled once. With the library source out of reach, the consumers
   ran with `--link-bundle`. Ordinary calls and a generic calling a private
   helper worked. The compiler still rejected a returned view that could
   outlive its local origin. The interface carried both possible origins.
-* **With to a Rust binary.** Cargo built [`rure` 0.2.5](https://docs.rs/crate/rure/0.2.5/source/Cargo.toml).
+* **A Rust crate that publishes a C API.** Cargo built [`rure` 0.2.5](https://docs.rs/crate/rure/0.2.5/source/Cargo.toml).
   Its published header and the resulting static library worked through
   `c_import` with hand-supplied package metadata and a small With contract.
   A match, a miss and a named capture returned the expected answers.
   LLDB stopped once in `rure_free`, called by With's generated drop.
   A With module exposing the constructor made `use r.rure` work. One
   executable called both this library and the compiled shapes package.
-* **With to an ordinary Rust crate.** Building `regex` 1.12.3 as a
-  `cdylib` produced zero exported symbols. The same inspection found 33
-  on `rure`. A choice of output format cannot supply a foreign interface.
-  `rure` is a separate package with its own API and failure behavior.
+* **An ordinary crate.** Building `regex` 1.12.3 as a `cdylib` produced
+  zero exported symbols. That measured the library's foreign exports.
+  The `.rlib` contained native code for the constructor. A downstream
+  compilation supplied the inline method and cleanup. With called all
+  three directly on builds from three versions of rustc.
 
 Today `with get r.rure@0.2.5` rejects the package name. The With registry
 is still unavailable. The C provider already installs a package and
@@ -70,7 +78,7 @@ exposes its modeled API through `use contracts.sqlite3`.
 | Request and import | Source | What the compiler consumes |
 | --- | --- | --- |
 | `geometry` | With package registry | Verified With interface, manifest and object |
-| `r.regex` | crates.io | Checked With declarations and the native library built for those declarations |
+| `r.regex` | crates.io | Checked declarations, Rust call and layout information, the crate and the required downstream code |
 | `c.sqlite3` | Conan Center | Installed headers, checked contract and native link inputs |
 
 The prefix selects the provider. The version belongs in the dependency
@@ -158,76 +166,225 @@ dependency's source, With verifies its hash against the bundle. Ordinary
 callers can use the binary directly while that rule stands. Distributing
 a library without source would require revisiting D235.
 
-## Calling a Rust binary
-
-The Rust provider has two jobs. Cargo resolves and builds the crate.
-The importer establishes which calls With can make and what each call
-promises. Successful compilation of the crate answers only the first
-question.
-
-### A crate with a foreign interface
-
-A crate such as `rure` publishes an interface for other languages.
-Take the header, exported symbols and [`staticlib` or `cdylib`](https://doc.rust-lang.org/reference/linkage.html)
-from the same version, target and feature selection. Check the declared
-entry points against the linked artifact. Feed the declarations through
-the existing C ABI machinery and apply package contracts and cited
-registry facts. Record which facts came from which source.
-
-For example, the `rure` contract pairs the compiled pattern with
-`rure_free` and lends it to `rure_is_match`. The header alone cannot
-prove either relationship. Running the C proof engine over a header
-cannot establish what a Rust implementation stores, frees or runs on
-another thread. Preserve the distinction between evidence and proof
-in [§31.8.5](../spec/031_contract-language.md).
-
-### A crate with a Rust interface
+## Direct calls to Rust
 
 `with get r.regex` means the requested `regex` crate. It must exercise
 `Regex::new` and `Regex::is_match` from that crate. Silently fetching
 `rure` would change the API. For example, `rure_compile_must` aborts on
 an invalid pattern where `Regex::new` returns an error.
 
-Rust gives its [native calling convention](https://doc.rust-lang.org/reference/items/external-blocks.html#abi)
-no stability guarantee. Its [library metadata](https://rustc-dev-guide.rust-lang.org/backend/libs-and-metadata.html)
-belongs to rustc. A symbol table cannot tell With how to instantiate a
-generic or which input a result borrows. Keep rustc responsible for both
-sides of each native Rust call.
+Here **direct** means that the call instruction in With targets the
+Rust implementation. The function may live in the original archive or
+in an object rustc would normally emit for a downstream crate. There is
+no C entry point, argument-converting function or second process between
+the caller and the callee. The application can run without Cargo or rustc.
 
-1. **Resolve the crate as built.** Use [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
-   for package identities, targets, dependencies and features. The public
-   items also depend on conditional compilation, re-exports and macro
-   expansion. Discover candidates from compiler-produced information
-   for that configuration. Cargo metadata alone has no function signatures.
-2. **Check the public API.** Prototype discovery with version-matched
-   [rustdoc JSON](https://doc.rust-lang.org/rustdoc/unstable-features.html#json).
-   Its format is experimental and documentation can see a different
-   configuration. Have rustc check each selected path, receiver, lifetime
-   and concrete signature as a downstream user of the actual library.
-   Check that the call is legal in safe Rust. An `unsafe fn` needs
-   independent evidence for its preconditions. A documentation-only
-   item grants nothing. Establish a supported
-   toolchain and repeatable extraction test before promising automatic
-   coverage of ordinary crates.
-3. **Compile the boundary.** A generator written in With produces a
-   Rust adapter as temporary input to the user's Cargo build. The adapter
-   calls the crate and exports a small, versioned C ABI. It keeps Rust
-   values in Rust storage. With generates the matching checked module
-   and contract from the same description. Neither the compiler nor the
-   application maintains a per-crate shim.
-4. **Link the result.** Build the project's Rust adapters together so
-   they share one resolved graph and one Rust runtime in the final static
-   library. Record the exact exports and native link requirements.
-   A normal executable calls the linked code in process. It needs no
-   Rust compiler, Cargo process or interpreter at run time.
+### What the binaries showed
 
-An existing compatible Rust library can supply the Rust side of the
-adapter through the matching rustc. Arbitrary `.rlib` files cannot be
-handed directly to the With linker. Calling the native Rust ABI from
-With codegen without an adapter would require a separate demonstration
-of agreement on layouts, call lowering, instantiation, destruction and
-unwinding for each supported toolchain. Keep that question independent
-of the package syntax.
+| Test on macOS arm64 | Observed result |
+| --- | --- |
+| [`unicode-ident` 1.0.24](https://docs.rs/unicode-ident/1.0.24/unicode_ident/), ordinary `.rlib` | Two native `char -> bool` functions linked directly. All 12 checks passed, including a digit, a combining mark, lambda and an emoji. |
+| [`memchr` 2.7.6](https://docs.rs/memchr/2.7.6/memchr/fn.memchr.html), `u8` and a borrowed byte slice returning `Option<usize>` | All five checks passed, including byte index zero, absence, empty input, embedded zero and a byte following a multibyte character. |
+| `regex` 1.12.3, constructor, match and destruction | With called binaries from rustc 1.95.0, 1.97.1 and 1.98.0. Each build needed its own symbol bindings. A 1.98.0 consumer refused the 1.97.1 archive with [E0514](https://doc.rust-lang.org/stable/error_codes/E0514.html). |
+| `regex` 1.12.3, borrowed match, rustc 1.97.1 | After dropping the regex, `Match::as_str` still returned the original haystack pointer plus three bytes, with length four, for `λλ` in `boxλλ-tail`. With rejected a view escaping a local haystack. |
+
+The probes used With's `@[link_name]` and low-level extern declarations
+to match particular machine calls. They contained handwritten storage,
+validity checks and ownership rules. The borrowed result used an explicit
+`from text` origin and projected a checked slice of the original input.
+This demonstrates that With can enforce the origin once supplied. It
+does not demonstrate automatic extraction of Rust lifetimes.
+
+### Where the code lives
+
+The ordinary `regex` build emitted `Regex::new`. The `#[inline]`
+`Regex::is_match` had no definition in the archive. Compiling the
+published crate's own [regression tests](https://docs.rs/crate/regex/1.12.3/source/tests/regression.rs)
+as a downstream consumer produced both the method and the destructor
+for the concrete result. This is how a crate can offer a public method
+without shipping a callable symbol for it. [Rust monomorphization](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
+also places code for concrete generic uses in consumers.
+
+For the ordinary 1.97.1 build, LLDB counted three constructor calls,
+five `is_match` calls and three drops of `Result<Regex, Error>`.
+Two drops reached the regex destructor and one reached the error
+destructor after the invalid pattern `(`. The program exited successfully.
+The separate borrow test also reached `find` twice, once for each arm
+of the option.
+
+[`-C link-dead-code=yes`](https://doc.rust-lang.org/rustc/codegen-options/index.html#link-dead-code)
+made the inline method available in the producer on this build. The
+archive grew from about 1.2 to 3.8 MiB and still lacked the required
+result destructor. Asking for the code the caller needs is preferable
+to retaining every function. A production import must work for a crate
+whose archive contains no tests.
+
+### Why matching a C signature fails
+
+For `memchr`, rustc received the byte, a pointer and a length and
+returned two words. Compare that call with the code With emits for
+an extern returning a two-word C record. These are observations of
+the compiler outputs for this signature.
+
+| Target | Rust return | With C record return | Verification |
+| --- | --- | --- | --- |
+| macOS arm64 | `{i64, i64}` | `[2 x i64]` | Different IR types. Machine call ran successfully. |
+| Linux x86-64 GNU | `{i64, i64}` | `{i64, i64}` | Cross-compiled IR only. |
+| Windows x86-64 GNU | `{i64, i64}` | Hidden result pointer (`sret`) | Cross-compiled IR and Rust assembly only. |
+
+On Windows the Rust assembly puts the tag in `RAX` and the index,
+when present, in `RDX`. With's [C aggregate rule](../../src/FnAbi.with)
+puts a destination pointer in the first argument position for this
+record. That shifts every argument.
+
+Even the successful macOS `regex` call exposed a difference. Rust
+defined `is_match` with a `zeroext i1` return. The handwritten With
+declaration produced a plain `i1` call. The executable passed all five
+checks with separately compiled objects. That result gives us no
+guarantee under cross-language optimization. The importer must preserve
+rustc's return attributes as well as the register assignments.
+
+### Reproducing the regex experiment
+
+1. Use the published `regex` 1.12.3 source and its Cargo lock. The crate
+   archive SHA-256 was `e10754a14b9137dd7b1e3e5b0493cc9171fdd105e0ab477f51b72e7f3ac0e276`.
+   Use rustc 1.97.1 (`8bab26f4f`), target `aarch64-apple-darwin`,
+   one codegen unit, optimization level 1, debug info 2 and
+   `panic=abort` for the Cargo release libraries.
+2. Run `cargo rustc --locked --release --lib --crate-type rlib,staticlib -- --emit=llvm-ir,link --print=native-static-libs`.
+   Inspect the `.rlib` members and the matching LLVM definitions. For
+   the other two compiler versions and the extended borrow test, add
+   `-C link-dead-code=yes` to the final crate.
+3. Compile `tests/regression.rs` with the same rustc, `--edition 2021`,
+   `--test`, `--extern regex=<rlib>`, `-L dependency=<release/deps>`,
+   the `unicode` and `unicode-perl` feature cfgs, `--emit=llvm-ir,obj`,
+   `-C opt-level=1 -C codegen-units=1 -C debuginfo=2 -C no-prepopulate-passes`.
+   Only the object is needed. The test harness uses its own unwind
+   settings. These runs exercised ordinary returns and typed errors,
+   never a panic crossing a frame.
+4. In a copy of that object, use the SDK's `llvm-objcopy` to localize
+   the test `main` and globalize the specific local result drop and,
+   where needed, the inline method. Remove the duplicate crate code
+   member from a copy of the static archive with `llvm-ar`. The copy
+   supplies dependencies and runtime support. The constructor must
+   come from the `.rlib`. Link those three inputs with `--link-object`.
+5. Bind the exact names found in the IR. Inspect the caller's `with ir`
+   and the callee definitions before executing. Break on each entry,
+   including the two variant drops. Symbol visibility changes and
+   reading debug layouts were laboratory techniques. Neither establishes
+   a public API or provides a production compatibility guarantee.
+
+## How With imports a Rust crate
+
+Use **the matching rustc as the authority for each concrete Rust call**.
+With owns the caller. Rust's [native ABI](https://doc.rust-lang.org/reference/items/external-blocks.html#abi)
+provides no stability guarantee. Its [crate metadata](https://rustc-dev-guide.rust-lang.org/backend/libs-and-metadata.html)
+belongs to a particular compiler. This gives us a usable unit of
+compatibility, the actual crate build together with the downstream code
+and interface produced against it.
+
+### 1. Resolve names and check signatures
+
+`with get` gives Cargo the Rust roots together and reads
+[package and feature resolution](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html).
+Use compiler-resolved public paths after macro expansion, re-exports
+and conditional compilation. [Rustdoc JSON](https://doc.rust-lang.org/rustdoc/unstable-features.html#json)
+can enumerate candidates on a supported toolchain. Its experimental
+format and documentation configuration make it insufficient to
+authorize a call. Cargo metadata has no function signatures.
+
+For each selected item have the matching rustc check the path as a
+downstream user against the exact installed archive. Require the
+receiver mode, concrete arguments, return type, lifetime relationships,
+trait bounds and safety of the call. A function that requires
+`unsafe` needs independent evidence for its preconditions. A private
+function with a visible symbol stays private. Record an unavailable
+item and the reason when any required fact is missing.
+
+### 2. Ask rustc for the code a caller needs
+
+Make one downstream compilation for the program's Rust graph. The With
+package provider generates temporary compiler input identifying the
+requested function items, type arguments, type layouts and
+[`drop_in_place<T>`](https://doc.rust-lang.org/std/ptr/fn.drop_in_place.html)
+instances. Taking typed function addresses forces rustc to resolve
+concrete instances. Keep those references live through code generation.
+Compare them with the actual call sites rustc emits for the requested
+signatures. An address can designate a compiler shim, for example for
+`#[track_caller]`. Bind only the entry whose ABI was checked.
+
+The output is a set of symbol references, any code rustc had to
+instantiate, and the evidence for importing it. The compiled With
+program calls those entries directly. The temporary input contains no
+application logic. It belongs to the user's package build, like the
+crate it consumes. The generator, interface reader and compiler are
+written in With.
+
+Install the concrete surface at package resolution. A new generic
+instantiation becomes known only once Sema has the application's type
+arguments. Batch those demands in the user's build against the locked
+graph, with network access disabled. Key each specialization by the
+resolved item, concrete types and build identity. A cache hit requires
+no rustc invocation. An ordinary import during name lookup executes
+no package code.
+
+This second compilation replaces the test object used in the experiment.
+Its first acceptance test removes all upstream tests and examples, then
+obtains the missing inline method and destructor for `regex`. Reject a
+requested instance whose definition or cleanup is absent.
+
+### 3. Record each call once
+
+The compiler already has much of the information we need. In the Rust
+reference tree, `compiler/rustc_public/src/mir/mono.rs` exposes
+[`Instance::fn_abi`, `mangled_name` and `resolve_drop_in_place`](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_public/mir/mono/struct.Instance.html).
+The [pass modes](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_public/abi/enum.PassMode.html)
+include direct, pair, cast, indirect and ignored arguments. Some
+attribute and cast details there are opaque. This is a compiler API,
+with no promise that a stock Cargo command returns it.
+
+Use [rustc's emitted IR](https://doc.rust-lang.org/rustc/command-line-arguments.html#--emit-specifies-the-types-of-output-files-to-generate)
+for the physical calls. Read it structurally with the With SDK's LLVM.
+Require a reader compatible with that producer. Compare the definition
+and downstream call wherever both exist. An optimized-away call is
+missing evidence. For layouts require compiler-supplied facts or a
+checked projection that keeps the value opaque. Debug info and symbol
+names alone cannot establish validity, ownership or a lifetime.
+
+| Record | Information required |
+| --- | --- |
+| Build | Crate identity and digest, resolved graph, full rustc identity and sysroot, host, target and data layout, features, codegen options, panic strategy and artifact digests |
+| Item | Public path, resolved instance, concrete type arguments, symbol, defining object, receiver, input and output modes, lifetimes, effects and provenance |
+| Call | Calling convention, hidden arguments, physical parameter order, splitting and casts, extensions, register or memory return, alignment, ABI attributes and unwind behavior |
+| Value | Size, alignment, valid representations, initialization state, variant encoding and payload offsets where observed, owner, borrow origins, permitted moves and exact drop instance |
+
+Extend [With's `FnAbi`](../../src/FnAbi.with) with a Rust convention
+and enough information to express each checked call. A slice can occupy
+two physical arguments, a zero-sized value can occupy none and a return
+can add an argument. Preserve the source-level effect in all three
+cases. Both declarations and calls consume that one descriptor
+([D6](../meetings/2026-07-06-D6-fnabi-is-the-single-abi-source-of-truth-compute-once-both.md)).
+The C aggregate classifier never decides a Rust call. Reject a target,
+attribute or backend that cannot express the descriptor.
+
+### 4. Link the closure
+
+Let rustc resolve one graph including the allocator, panic runtime,
+standard library, native dependencies and required downstream instances.
+Use the resulting object set or a single static archive carrying that
+closure. Preserve native link order. An unrelated archive of the same
+name cannot satisfy a recorded import. A prebuilt `.rlib` is usable
+when the matching compiler accepts its metadata, its dependencies are
+available and the same verification succeeds. Diagnose the missing
+piece for a bare incompatible binary. Never search for a similar
+demangled name.
+
+Test each supported compiler and target with two callers, one built by
+rustc and one by With, against the same fixture objects. Check values,
+moves, both arms of each result and cleanup counts. Repeat after a
+compiler upgrade. Installation verifies the descriptors and artifact
+digests without invoking arbitrary library entry points. Keep
+cross-language LTO disabled until the IR declarations themselves agree.
 
 ### What crosses the boundary
 
@@ -239,15 +396,27 @@ UTF-8 input, a scalar result and destruction.
 | --- | --- | --- |
 | `Regex::new(&str) -> Result<Regex, Error>` | `Regex.new(pattern)` returning a typed `Result` | Construct one owner for the active variant. Preserve the Rust error on failure. |
 | `Regex::is_match(&self, &str) -> bool` | `pattern.is_match(text)` | Borrow the pattern and text for the call. A second call remains legal. |
-| Drop of the compiled regex | Ordinary scope exit, including early return | Invoke the matching Rust destructor exactly once, in the library that owns the allocation. |
-| `Regex::find<'h>(&self, &'h str) -> Option<Match<'h>>` | A later coverage test for a borrowed result | The match borrows the haystack. Reject an escaping match even if the pattern lives forever. |
+| Drop of the compiled regex | Ordinary scope exit, including early return | Invoke the exact Rust drop instance once, including any fields whose type needs cleanup. |
+| `Regex::find<'h>(&self, &'h str) -> Option<Match<'h>>` | An optional match with its origin in the text argument | The match borrows the haystack. Reject an escaping match even if the pattern lives forever. |
 
 Pass text as bytes and a length. Preserve embedded zeros and use a valid
 empty slice for the empty string. [With strings are UTF-8](../spec/015_strings.md).
 A byte buffer needs its own validity check before it can become text.
-Encode `Option` and `Result` with explicit tags and only the active
-payload. Rust constructs and destroys its own values. With never copies
-a Rust `Vec` layout or releases a Rust allocation through its allocator.
+
+The measured macOS arm64 `Regex::new` returned indirectly into 32 bytes
+aligned to eight. On the 1.97.1 build a zero first word selected `Err`
+with its payload eight bytes into the result. `Ok` occupied the whole
+record. The compiled Rust drop code tested exactly that distinction.
+An explicit tag added by With would corrupt this layout. `memchr` used
+a different representation, a tag followed by an index meaningful
+only for `Some`.
+
+Test the recorded discriminator before reading a payload. Never read
+inactive bytes. Keep the Rust value in aligned storage while it is
+owned there. If With moves out an active payload, disarm the original
+drop and arm the new owner's drop exactly once. Otherwise drop the
+original result in place. With never releases a Rust allocation
+through its allocator.
 
 A consuming method transfers its receiver once. A mutable borrow needs
 exclusive access for its full duration. Keep resources with identity
@@ -256,25 +425,37 @@ threads, that a callback is synchronous or that a returned reference is
 independent. Carry the checked facts into Sema. MIR schedules moves and
 drops, and codegen uses the existing `FnAbi` for each foreign entry.
 
-Contain panics on the Rust side. For an unwinding build, translate a
-caught panic to a distinct terminal failure after Rust cleanup. Preserve
-an aborting build's behavior and report it in the contract. A panic
-cannot become `Err`, `None` or a failed match. Never unwind across the
-foreign frame. Interactive recovery additionally requires the existing
+For the first direct calls require evidence that no unwind can enter
+With, including through destructors and callbacks. An aborting build
+retains its terminal behavior. Record it in the contract. Silently
+changing an unwinding build to abort would change the program. Reject a
+potentially unwinding call until its cleanup path is supported. A panic
+cannot become `Err`, `None` or a failed match. Interactive recovery
+additionally requires the existing
 [bundle admission checks](../toolchain/bundles-and-interfaces.md#session-admission).
 
 Report unsupported items individually in `with contract report r.regex`
-and at a call that needs one. For example, before borrowed matches work,
-the following diagnostic leaves `is_match` usable.
+and at a call that needs one. If an importer cannot prove where a
+match borrows from, the following diagnostic leaves `is_match` usable.
 
 ```text
-error: r.regex.Regex.find returns a match that borrows its haystack
-       this adapter cannot preserve the match's lifetime
+error: r.regex.Regex.find returns a borrowed match
+       the importer could not verify which argument owns the matched text
 ```
 
-If a package provides only an executable, the adapter is incompatible
+If a package provides only an executable, the ABI is incompatible
 or no library surface can be used, fail installation before updating
 the project. Never emit a stub or ask the application to add `unsafe`.
+
+### Crates that publish a C API
+
+`with get r.rure` selects a different package. Take its header, exports
+and [`staticlib` or `cdylib`](https://doc.rust-lang.org/reference/linkage.html)
+from the same version, target and feature selection. Use the existing
+C ABI machinery for those declared C entries. Package contracts or
+cited facts establish that the pattern is lent to `rure_is_match` and
+released by `rure_free`. The C proof engine cannot establish what a
+Rust body does by reading its header. Preserve [§31.8.5](../spec/031_contract-language.md).
 
 ## Installation and restore
 
@@ -314,7 +495,7 @@ c.sqlite3 = "3.51.0"
   dependency paths. Link order cannot choose the owner of a symbol.
 * **Reuse.** Key artifacts by the inputs that produced them, including
   the locked graph, source digests, target, features, toolchain, profile,
-  panic strategy, relevant build inputs, adapter version and contract
+  panic strategy, relevant build inputs, importer version and contract
   facts. Where a build script's inputs cannot be bounded, withhold
   cross-project reuse of that build. A verified hit needs no network
   or producer invocation.
@@ -331,8 +512,7 @@ current C-specific paths in [the CLI](../../src/main.with),
 [lock restore](../../src/compiler/LockFile.with) and
 [module resolution](../../src/Resolve.with) around that result. The
 [With bundle cache](../../src/compiler/PackageBundles.with) keeps its
-native compatibility checks. An adapter and its Rust dependencies
-remain foreign code.
+native compatibility checks. Rust objects remain foreign code.
 
 ## Order of work and acceptance
 
@@ -349,18 +529,26 @@ remain foreign code.
    in each artifact in turn, then change the target and an imported ABI.
    Refuse every mismatch. Separately exercise D235 from `build.with`.
    A public registry still needs a publication and trust policy.
-3. **Rust with an existing ABI.** From an empty project, run
+3. **Native Rust calls.** Link `unicode-ident` directly. Check a digit,
+   a combining mark and an invalid Unicode scalar. Refuse the invalid
+   scalar before entering Rust. Run `memchr` on all three hosts. Assert
+   that the Windows call returns its pair in registers. Use a deliberate
+   C-style hidden return pointer as a negative descriptor test and
+   reject it before execution.
+4. **Ordinary Rust.** Run the opening program against the actual
+   `regex` crate without any C exports or upstream test objects. Verify
+   the linked symbols and their defining objects. Test an invalid
+   pattern, empty input, non-ASCII text and an embedded zero. Compare
+   results and drop counts against a Rust caller. Exercise an aborting
+   panic in a separate process and refuse an unverified unwind. Reject
+   a stale descriptor and an item enabled only for docs. Repeat with
+   a second Rust dependency sharing a transitive crate.
+5. **Rust with an existing C API.** From an empty project, run
    `with get r.rure@0.2.5` and `use r.rure`. Reproduce the match, miss,
    capture and single drop without supplying project metadata or a
    contract. Check early return and a failed constructor. Remove the
    ownership evidence and require a diagnostic at the affected operation.
-4. **Ordinary Rust.** Run the opening program against the actual
-   `regex` crate. Verify the linked package identity. Test an invalid
-   pattern, empty input, non-ASCII text and an embedded zero. Compare
-   results with the crate's own API. Exercise a panic in a separate
-   process. Reject a stale adapter and an item enabled only for docs.
-   Repeat with a second Rust dependency sharing a transitive crate.
-5. **Restore and portability.** Restore a mixed lock offline into a
+6. **Restore and portability.** Restore a mixed lock offline into a
    fresh project. Exercise an update, a failed update and removal.
    Change a Cargo feature and verify the affected interface and link
    inputs change together. Check macOS, Linux and Windows targets,
@@ -368,7 +556,7 @@ remain foreign code.
    missing target or native library is diagnosed before publication.
    Keep host-Cargo integration tests separate from the self-hosting
    build and D171's tool-free release scenarios.
-6. **Broaden the Rust surface by evidence.** Take borrowed matches
+7. **Broaden the Rust surface by evidence.** Take borrowed matches
    first. Keep the haystack alive and drop the pattern, then try the
    reverse. Only the first program may keep using its match. For
    generics, let rustc instantiate each demanded concrete signature
