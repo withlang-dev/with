@@ -296,7 +296,10 @@ impl SessionCompiler:
 
     mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], completed: i32):
         var settled = checked
+        let predicted = settled.session_fold(committed.session_frame_now(), set, completed)
         settled.session_settle_run(committed, set, completed)
+        let differs = settled.session_frame_differs(predicted)
+        if differs.len() > 0: with_eprint("BUG: the frame fold disagrees with the commit: " ++ differs)
         commit(settled, comp)
 
     mut fn commit(checked: Sema, mut comp: Compilation):
