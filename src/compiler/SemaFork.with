@@ -10,7 +10,6 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         ast: tree,
         decl_index_by_node: s.decl_index_by_node,
         decl_index_by_node_count: s.decl_index_by_node_count,
-        slot_order: s.slot_order,
         session: s.session.carried(),
         superseded_decls: s.superseded_decls,
         script_capture_records: s.script_capture_records,

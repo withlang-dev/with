@@ -168,6 +168,7 @@ type MirBuilder ephemeral {
     session_frame_owner: bool,
     session_armed: List[i32],
     session_frame_locals: List[i32],
+    session_frame_slots: List[i32],
     session_main_block: i32,
     alias_syms: List[i32],
     alias_places: List[i32],
@@ -296,6 +297,7 @@ fn MirBuilder.init(sema: &Sema, ast: &AstPool, pool: &InternPool, fn_sym: i32) -
         session_frame_owner: false,
         session_armed: [],
         session_frame_locals: [],
+        session_frame_slots: [],
         session_main_block: 0,
         bind_local_ids: [],
         bind_prev_sym_local: [],
@@ -3897,8 +3899,8 @@ impl MirBuilder:
         lower_resolved_call_with_operand_args(hook, [int_const_operand(sema.node_line(stmt) as i64, sema.ty_i32 as i32), int_const_operand(ordinal as i64, sema.ty_i32 as i32)], sema.ty_void as i32, stmt, false)
 
     mut fn session_note_set(local: i32, set: i64):
-        if not session_frame_owner or not session_frame_locals.contains(local): return
-        let flag_sym = sema.session_flag_of(body.local_names[local])
+        if not session_frame_owner: return
+        let flag_sym = sema.session_slot_flag(frame_slot_of(local))
         if flag_sym == 0: return
         var flag = lookup_local(flag_sym)
         if flag < 0:
@@ -3909,23 +3911,18 @@ impl MirBuilder:
         body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(flag), stored, 0)
 
     mut fn reset_stale_session_slots():
-        for sym in &sema.session.frame_stale:
-            let slot = ensure_global_local(sym)
-            if slot < 0: continue
+        for stale in sema.session_stale_slots():
+            let slot = ensure_slot_local(stale)
             let tid = body.local_type_ids[slot]
             if tid == 0 or copy_is_bits(tid): continue
             let emptied = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(tid), 0, 0)
             body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(slot), emptied, 0)
 
     mut fn schedule_session_release():
-        var order = sema.session_live_bindings()
-        if sema.session.release_sequence.len() > 0:
-            order = []
-            for planned in &sema.session.release_sequence: order.push(planned)
-        for sym in order:
-            let tid = sema.slot_type(sym)
+        for slot in sema.session_release_slots():
+            let tid = sema.session_slot_type(slot)
             if tid == 0 or copy_is_bits(tid): continue
-            schedule_drop(ensure_global_local(sym), DropKind.DK_VALUE)
+            schedule_drop(ensure_slot_local(slot), DropKind.DK_VALUE)
 
     mut fn ensure_global_local(sym: i32) -> i32:
         let existing = lookup_local(sym)
@@ -3983,19 +3980,35 @@ impl MirBuilder:
             body.mark_global_local(local_id)
             bind_global_proxy(sym, local_id)
             return local_id
-        let rebound_from = if session_frame_owner: sema.session_rebound_from(sym) else: 0
-        let slot_sym = if rebound_from != 0: rebound_from else: sym
-        if sema.slot_known(slot_sym):
-            let slot_ty = sema.slot_type(slot_sym)
-            let slot_mut = sema.slot_mutable(slot_sym)
-            let slot_local = body.new_local(slot_ty, slot_mut, slot_sym, 1)
-            body.mark_global_local(slot_local)
-            if sema.session.frame_node > 0:
-                body.mark_local_ever_moved(slot_local)
-                session_frame_locals.push(slot_local)
-            bind_global_proxy(sym, slot_local)
-            return slot_local
         -1
+
+    fn frame_slot_of(local: i32) -> i32:
+        for (at, held) in session_frame_locals.enumerate():
+            if held == local: return session_frame_slots[at]
+        0
+
+    mut fn ensure_slot_local(slot: i32) -> i32:
+        let carrier = sema.session_slot_carrier(slot)
+        if carrier == 0: sema_phase_bug(f"BUG: a body uses a session slot the frame does not hold: slot={slot}")
+        let known = lookup_local(carrier)
+        if known >= 0: return known
+        let local = body.new_local(sema.session_slot_type(slot), sema.session_slot_mutable(slot), carrier, 1)
+        body.mark_global_local(local)
+        if sema.session.frame_node > 0:
+            body.mark_local_ever_moved(local)
+            session_frame_locals.push(local)
+            session_frame_slots.push(slot)
+        bind_global_proxy(carrier, local)
+        local
+
+    mut fn named_slot_local(sym: i32, slot: i32) -> i32:
+        let local = ensure_slot_local(slot)
+        if lookup_local(sym) != local: bind_global_proxy(sym, local)
+        local
+
+    mut fn ident_global_local(sym: i32, node: i32) -> i32:
+        let slot = if node > 0: sema.session_slot_at(node) else: 0
+        if slot != 0: named_slot_local(sym, slot) else: ensure_global_local(sym)
 
     mut fn bind_global_proxy(sym: i32, local_id: i32):
         bind_local(sym, local_id)
@@ -4107,7 +4120,7 @@ impl MirBuilder:
             let vl_fields: List[i32] = []
             return emit_enum_variant_temp(vl_result_ty, vl_variant_idx, vl_fields, 0)
 
-        let gv_local = ensure_global_local(sym)
+        let gv_local = ident_global_local(sym, node_id)
         if gv_local >= 0:
             let gv_place = body.new_place(gv_local)
             if sema.is_copy_frozen(local_type(gv_local) as TypeId) != 0 or local_never_moves_out(gv_local):
@@ -6251,7 +6264,7 @@ impl MirBuilder:
                         let made_place = place_for_local(made_tmp)
                         assign_operand_to_place(made_place, rhs, ast.get_start(place_expr as NodeId))
                         stored = body.new_operand(OperandKind.OK_MOVE, made_place)
-                if sema.session.frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned) and not sema.session_is_moved(body.local_names[assigned]) and not sema.session.revived.contains(body.local_names[assigned]):
+                if sema.session.frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned) and sema.session_slot_valued(frame_slot_of(assigned)):
                     let displaced = body.new_local(dest_ty, 0, 0, 1)
                     body.push_stmt(cur_bb, StmtKind.StorageLive, displaced, 0, ast.get_start(place_expr as NodeId))
                     body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(displaced), body.new_rvalue(RvalueKind.RK_USE, body.new_operand(OperandKind.OK_COPY, place), 0, 0), ast.get_start(place_expr as NodeId))
@@ -6434,7 +6447,7 @@ impl MirBuilder:
             let alias_place = lookup_alias_place(sym)
             if alias_place >= 0:
                 return alias_place
-            let gv_local = ensure_global_local(sym)
+            let gv_local = ident_global_local(sym, node)
             if gv_local >= 0:
                 return place_for_local(gv_local)
             let magic_kind = magic_ident_kind(node)
@@ -6525,18 +6538,16 @@ impl MirBuilder:
         p
 
     mut fn lower_let_binding(node: i32):
-        let rebind = if session_frame_owner: sema.session.rebinds.get(node) ?? 0 else: 0
-        if rebind == 0:
+        let rebind = if session_frame_owner: sema.session_binding_op(node).kind else: 0
+        if rebind != FrameOpKind.REBIND_SAME as i32 and rebind != FrameOpKind.REBIND_NEW as i32 and rebind != FrameOpKind.REBIND_VIEW as i32:
             lower_plain_let_binding(node)
             return
         let name_sym = ast.get_data0(node as NodeId)
         let rhs_expr = ast.get_data1(node as NodeId)
-        let own_slot = if rebind == SessionRebind.KEEPS_STORAGE as i32: sema.session.binding_slots.get(node) ?? 0 else: 0
-        let earlier = ensure_global_local(if own_slot != 0: own_slot else: name_sym)
-        if earlier < 0: sema_phase_bug(f"BUG: a session rebinding has no earlier storage: node={node}")
-        if own_slot != 0: bind_local(name_sym, earlier)
+        let op = sema.session_binding_op(node)
+        let earlier = named_slot_local(name_sym, if rebind == FrameOpKind.REBIND_SAME as i32: op.slot else: op.earlier)
         let earlier_ty = local_type(earlier)
-        if rebind == SessionRebind.KEEPS_STORAGE as i32 and rhs_expr != 0:
+        if rebind == FrameOpKind.REBIND_SAME as i32 and rhs_expr != 0:
             let place = place_for_local(earlier)
             let saved_expected = expected_type
             let mark = reset_mark()
@@ -6546,7 +6557,7 @@ impl MirBuilder:
             finish_assignment_to_place(node, place, earlier_ty, rhs, mark)
             body.note_let_binding(node, -1)
             return
-        if rebind == SessionRebind.KEEPS_STORAGE as i32:
+        if rebind == FrameOpKind.REBIND_SAME as i32:
             session_note_set(earlier, 0)
             emit_drop_place_respecting_moved_fields(place_for_local(earlier), earlier_ty)
             lower_plain_let_binding(node)
@@ -6555,7 +6566,7 @@ impl MirBuilder:
         if copy_is_bits(earlier_ty):
             session_note_set(earlier, 0)
             return
-        if rebind == SessionRebind.VIEW as i32: schedule_drop(earlier, DropKind.DK_VALUE) else: emit_drop_entry(earlier, DropKind.DK_VALUE)
+        if rebind == FrameOpKind.REBIND_VIEW as i32: schedule_drop(earlier, DropKind.DK_VALUE) else: emit_drop_entry(earlier, DropKind.DK_VALUE)
 
     mut fn lower_plain_let_binding(node: i32):
         let name_sym = ast.get_data0(node as NodeId)
@@ -6576,10 +6587,9 @@ impl MirBuilder:
                     body.note_let_binding(node, alias_place)
                     return
         body.note_let_binding(node, -1)
-        let stored = if session_frame_owner: sema.session.binding_slots.get(node) ?? name_sym else: name_sym
-        let slot_sym = if stored != 0: stored else: name_sym
-        let local_id = body.new_local(bind_ty, mutable, slot_sym, 1)
-        let top_level = stored != 0 and sema.slot_known(slot_sym) and ast.state.script_binding_nodes.contains(node)
+        let slot = sema.session_slot_at(node)
+        let top_level = slot != 0
+        let local_id = body.new_local(bind_ty, mutable, if top_level: sema.session_slot_carrier(slot) else: name_sym, 1)
         if top_level: body.mark_global_local(local_id)
 
         let unassigned = rhs_expr == 0 and sema.unassigned_lets.contains(node)
@@ -6623,9 +6633,11 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
-        if sema.session.frame_node > 0 and top_level and (sema.session_is_live(name_sym) or slot_sym != name_sym):
+        if sema.session.frame_node > 0 and top_level:
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
+            session_frame_slots.push(slot)
+            bind_global_proxy(body.local_names[local_id], local_id)
             session_note_set(local_id, (not unassigned) as i64)
             if unassigned: mark_local_value_moved(local_id)
             if session_frame_owner and not unassigned and not copy_is_bits(bind_ty) and rhs_is_view_if == 0:
@@ -10001,6 +10013,7 @@ impl MirBuilder:
                 let scrutinee_ty = place_local_type(variant_subject_place)
                 let saved_expected = expected_type
                 expected_type = scrutinee_ty
+                if lookup_local(value_sym) < 0 and lookup_alias_place(value_sym) < 0 and sema.session_slot_at(pat_node) != 0: bind_global_proxy(value_sym, ensure_slot_local(sema.session_slot_at(pat_node)))
                 let value_op = lower_var(value_sym, scrutinee_ty, 0)
                 expected_type = saved_expected
                 lower_pattern_eq_operand(variant_subject_place, value_op, pat_node, arm_bb, fail_bb)
@@ -14909,7 +14922,9 @@ impl MirBuilder:
 
     mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
         let known = lookup_local(sym)
-        let local = if known < 0 and lookup_alias_place(sym) < 0 and sema.session.frame_node > 0: ensure_global_local(sym) else: known
+        let reaches = known < 0 and lookup_alias_place(sym) < 0 and sema.session.frame_node > 0
+        let slot = if reaches: sema.session_capture_slot(node, index) else: 0
+        let local = if slot != 0: named_slot_local(sym, slot) else if reaches: ensure_global_local(sym) else: known
         if local >= 0:
             let ty = local_type(local)
             if sema.type_needs_drop_frozen(ty) == 0 or sema.is_copy_frozen(ty as TypeId) == 0 or sema.closure_capture_by_place(node, index):

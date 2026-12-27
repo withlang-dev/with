@@ -173,7 +173,7 @@ impl SessionCompiler:
 
     fn catalog() -> List[SessionNamed]:
         let named = []
-        for sym in &committed.slot_order:
+        for sym in committed.session_slot_names():
             let binding = committed.session_declared(sym)
             let spelled = committed.pool_resolve(sym)
             if binding == 0 or spelled.contains("$"): continue
@@ -296,10 +296,7 @@ impl SessionCompiler:
 
     mut fn commit_ran(checked: Sema, mut comp: Compilation, set: &List[i32], completed: i32):
         var settled = checked
-        let predicted = settled.session_fold(committed.session_frame_now(), set, completed)
-        settled.session_settle_run(committed, set, completed)
-        let differs = settled.session_frame_differs(predicted)
-        if differs.len() > 0: with_eprint("BUG: the frame fold disagrees with the commit: " ++ differs)
+        settled.session_commit_run(set, completed)
         commit(settled, comp)
 
     mut fn commit(checked: Sema, mut comp: Compilation):
@@ -522,18 +519,18 @@ impl SessionCode:
     fn exports(entry: &str, checked: &Sema) -> List[str]:
         let names = []
         if entry.len() > 0: names.push(entry ++ "")
-        for storage in checked.session_flag_storages():
+        for storage in checked.session_flagged_slots():
             if knows_flag(storage): continue
-            names.push(f"__with_frame_set$binding{storage}")
-            names.push(f"__with_frame$binding{storage}")
+            names.push(session_flag_global(storage))
+            names.push(session_slot_global(storage))
         names
 
     mut fn note_flags(unit: i64, checked: &Sema):
-        for storage in checked.session_flag_storages():
+        for storage in checked.session_flagged_slots():
             if knows_flag(storage): continue
-            let address = orc_unit_lookup_export(orc, unit, f"__with_frame_set$binding{storage}")
+            let address = orc_unit_lookup_export(orc, unit, session_flag_global(storage))
             if address != 0: flags.push((storage, address))
-            let held = orc_unit_lookup_export(orc, unit, f"__with_frame$binding{storage}")
+            let held = orc_unit_lookup_export(orc, unit, session_slot_global(storage))
             if held != 0: slots.push((storage, held))
 
     fn slot_address(storage: i32) -> u64:
@@ -893,8 +890,8 @@ impl Session:
             let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
             return SessionRun { ok: false, phase: "execute", message: "a module the cell imports stopped while its globals were initialized; the import did not happen", diagnostics: [], caught, shown, output, error_output }
         if finalizer.len() > 0: finalizers.push(finalizer)
-        let reached = if entry.len() > 0: session_statement_reached() else: 0
-        compiler.commit_ran(checked, comp, code.set_storages(), if caught == 0: reached else: reached - 1)
+        let completed = if entry.len() == 0: 0 else if caught == 0: session_statement_reached() else: session_statement_reached() - 1
+        compiler.commit_ran(checked, comp, code.set_storages(), completed)
         pinned = compiler.stale_callers(report.first_decl)
         let (output, error_output) = if captured: session_stdio_captured(printed, complained) else: ("", "")
         let ok = caught == 0 and not unrestored
