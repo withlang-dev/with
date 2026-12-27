@@ -20,10 +20,17 @@ file edits, linker flags, interpreter setup or `unsafe` blocks. The
 same rules apply when a library author publishes a With package that
 uses one of these dependencies internally.
 
-This extends [Packages and Rust interoperability](packages-and-rust-interop.md).
-That proposal owns the package model, With binaries, C contracts and
-Rust compilation. This one asks what else we should support, what each
-ecosystem brings into a program and how to tell when the experience works.
+**One contract language, many generators.** At installation, `with get`
+generates and checks a [With Contract Language (WCL)](../spec/031_contract-language.md)
+contract for each foreign library. The contract applied to the library's
+declarations gives the programmer the With interface. An ordinary `use`
+reads the installed result.
+
+Adopt that architecture with the Rust work in
+[Packages and Rust interoperability](packages-and-rust-interop.md).
+Python, C++ and JavaScript can follow in a later release. The
+[`tiles` release test](#the-tiles-release-test) puts OpenCV and NumPy
+behind a single With import.
 
 **Status.** The table is the target. Today the C installer works and
 `use contracts.sqlite3` exposes the modeled API. Reading a header
@@ -32,6 +39,120 @@ ecosystem brings into a program and how to tell when the experience works.
 hand-matched declarations. The additional providers and their spellings
 below are proposals. None of the acceptance programs below has passed
 through those providers yet.
+
+## How a contract becomes the interface
+
+Consider one line of the SQLite caller.
+
+```with
+let row = db.prepare("SELECT 4, 5").unwrap()
+```
+
+Where did the method, the result and the lifetime of `row` come from?
+Here is an excerpt from the [SQLite registry facts](../../registry/c/sqlite3/facts.with).
+The file also describes the database, its errors and its close operation.
+The citations on the individual clauses are omitted here.
+
+```with
+    resource Statement wraps *mut sqlite3_stmt
+        from sqlite3_prepare_v2(out param 3)
+        drop sqlite3_finalize
+        borrows param 0
+        ok SQLITE_OK
+        message sqlite3_errmsg
+        thread creator
+    fn sqlite3_prepare_v2
+        rename prepare
+        param nByte fixed -1
+        param pzTail fixed null
+        lend
+```
+
+The database is the receiver. The contract names the method, tells
+SQLite to read to the end of the string and declines the unused tail
+pointer. The output slot produces a `Statement`. The status determines success, the
+statement depends on the database and its drop calls `sqlite3_finalize`.
+The programmer supplies just the SQL.
+
+[D263](../meetings/2026-11-29-D263-wcl-is-general-and-drops-the-c-prefix.md)
+already gives WCL scope across languages. [Section 31.2](../spec/031_contract-language.md)
+defines concrete subjects and checking rules for C imports today.
+Generalize the [C installation process](../spec/016_ffi.md#162b15-contracts-for-fetched-packages)
+by teaching each provider to identify its declarations and establish
+the facts WCL needs. Keep one meaning for a borrow, a retained callback
+or a transfer of ownership across all providers.
+
+Each generator should recover the most idiomatic interface the evidence
+supports. A producer and destroyer give a constructor and automatic
+`Drop`. A pointer and its verified element count can become a slice.
+A nullable result can become `Option` when absence has one meaning.
+An iterator can use ordinary With iteration once the contract establishes
+which values survive the next step. Naming a method is presentation.
+Letting a value outlive its source requires a separate guarantee.
+
+| Provider | What its generator reads | What the caller should see |
+| --- | --- | --- |
+| C | Headers, annotations, implementation proofs and reviewed facts | `db.prepare(sql)` produces a dependent statement with automatic cleanup |
+| Rust | Compatible crate metadata, signatures, bounds, lifetimes and MIR | `Regex.new(pattern)?`, a method on the regex and a match borrowing the input text |
+| Python | Distribution metadata, stubs, annotations, source and extension contracts | `np.max(readings)` with a checked scalar result |
+| C++ | Clang declarations, overloads, template definitions, implementation evidence and contracts | A matrix value with methods, destruction and a view tied to its backing storage |
+| JavaScript | Module exports, TypeScript declarations, source and host contracts | A callable `d3.max` and a listener that owns its With captures while registered |
+
+### What installation establishes
+
+1. **Identify the declarations.** Bind each operation to its defining
+   package instance, target and declaration. A re-export or a local
+   spelling cannot change the contract. Obtain the evidence without
+   importing Python modules or evaluating JavaScript to discover names.
+2. **Generate WCL.** Apply the [provenance and precedence rules](../spec/031_contract-language.md).
+   Record who vouches for each fact. A producer guarantee applies to the
+   admitted producer and artifact. A proof applies to the build it
+   analyzed. Preserve the authorship of annotations, package claims,
+   cited registry facts and explicitly adopted profiles.
+3. **Check the result.** Verify that each clause applies to its subject
+   and that every safe operation has the guarantees its presentation
+   requires. Reject unresolved contradictions. For missing evidence,
+   keep the strongest supported operation and report what is missing
+   for the requested one. Preserve unavailable names so lookup cannot
+   silently select a different library.
+4. **Install once.** Publish the readable `contract.with`, its evidence
+   report and the checked module together with the artifacts. Fingerprint
+   the contract, evidence, generator version, producer, target and inputs
+   in the lock. A verified cached or distributed result with the same
+   inputs is reusable offline. Keep project overrides separate, attributed
+   and checked against the pinned evidence. Include them in the effective
+   interface fingerprint so a local override cannot change a shared cache.
+
+**A generator cannot make a claim on the user's behalf.** Under
+[§31.9](../spec/031_contract-language.md), even an empty `fn f` can
+assert that a resource parameter is neither kept nor freed. Generating
+one for every discovered function would quietly manufacture safety
+guarantees. A name, documentation heuristic or AI suggestion may propose
+a clause for review. It grants nothing on its own. Remove the only
+evidence for a grant and verify that regeneration loses the capability,
+names the missing fact and attributes no new claim to the application.
+
+Regenerate twice from identical inputs and compare contracts and
+fingerprints. Change one cited fact and check that the affected
+interface and its consumers are rechecked. Import the installed package
+with the generator unavailable. Completion, checking and compilation
+must still work from the installed graph.
+
+### What waits for a caller
+
+Install a generic operation once with its parameters, constraints and
+conditional obligations. The With caller may later introduce a type
+that didn't exist at installation. Sema checks the concrete arguments
+against those obligations and selects the conversion for the actual
+call. The provider supplies the producer-specific facts and code needed
+for that instance. This doesn't regenerate the package contract.
+
+Keep Rust trait solving, layout and MIR compilation in the
+[Rust importer](packages-and-rust-interop.md#how-with-imports-a-rust-crate).
+WCL can refer to the resolved declaration and its guarantees. Copying
+the Rust trait system into WCL would leave two owners for each answer.
+With MIR schedules transfers, borrows and cleanup. `FnAbi` remains the
+authority for native calls, including calls into a hosted runtime.
 
 ## What should feel the same?
 
@@ -80,6 +201,32 @@ is comparable. Here `undefined` has one meaning and can become `None`.
 An exception thrown by JavaScript is still an `Err`. Choosing the library
 is how the programmer chose those behaviors. With must preserve them.
 
+### Dynamic results in a statically typed program
+
+| Evidence for this operation | With interface |
+| --- | --- |
+| Verified type and contract | An ordinary typed operation with the established guarantees |
+| A declared result shape, such as a Python `.pyi` or TypeScript `.d.ts` entry | A typed operation that validates the returned value before constructing the With result |
+| Unknown result type, safe to hold | An opaque `PyObject` or `JsValue` belonging to its host, with checked extraction |
+
+In the readings examples, `PythonError` and `JsError` have distinct
+variants for a foreign failure and a failed conversion. Test three
+operations in each host.
+
+* Raise an exception. Preserve the original foreign error and its context.
+* Declare a floating-point result and return text. Report a conversion
+  error naming the operation, expected type and observed type. Never
+  construct an `f64` from that text.
+* Return an unknown object without a declaration. Keep its handle and
+  let the caller request a checked conversion.
+
+An untrusted hint predicting the wrong type is an expected way for
+conversion to fail. A violated trusted guarantee, such as a null result
+from a producer contracted `nonnull`, follows the existing
+[contract failure rules](../spec/031_contract-language.md). A runtime
+type check cannot prove a native pointer safe or recover a loan already
+violated. Where even the handle cannot be held safely, refuse the call.
+
 ## Which ecosystems earn a place?
 
 Start with the libraries a programmer would otherwise have to leave With
@@ -90,16 +237,16 @@ ecosystem unlocks. Actual demand is still an open question.
 | --- | --- | --- |
 | C | SQLite, codecs, operating system libraries | A safe resource API over the installed binary |
 | Rust | Regex, parsers, data structures and systems libraries | A new With type passed through a Rust generic offline |
-| C++ | OpenCV, geometry, simulation and existing native SDKs | A class, a template and a view over someone else's storage |
 | Python | NumPy, scientific computing, machine learning and notebooks | A real wheel with native extensions on a machine without Python |
+| C++ | OpenCV, geometry, simulation and existing native SDKs | A class, a template and a view over someone else's storage |
 | JavaScript and TypeScript | D3, visualization and the browser's application ecosystem | A browser bundle calling npm code and receiving a callback in With |
 
-**C++ is the next native investigation.** It can reuse Conan and the
-header work. It tests whether we can carry the C experience through
-classes, overloaded calls and shared storage. **Python is the first
-hosted investigation.** NumPy forces us to solve distribution and array
-ownership together. **Start JavaScript in the browser.** The target
-already supplies the execution engine, and D3 gives a visible result.
+**After Rust, start with Python.** A [With notebook](017-notebook.md)
+that can use NumPy on a clean machine gives scientists a reason to try
+With on their existing data. Follow with a SciPy operation and a pandas
+table in the same kernel. Then bring in C++ through Conan and the SDK
+to test shared storage across OpenCV and NumPy. Start JavaScript in the
+browser, where the target already supplies the execution engine.
 
 Keep the [100% Cargo compatibility goal](packages-and-rust-interop.md#cargo-package-coverage).
 Measure coverage independently for each ecosystem. For example, a
@@ -146,26 +293,59 @@ re-exported by two modules keeps the defining instance's identity.
 Objects in two interpreters can have identical class names and still
 belong to different interpreters.
 
+### One runtime graph per application
+
+Resolve the interpreter, JavaScript host and native library requirements
+of the whole application, including dependencies hidden behind With
+packages. Record which packages share a runtime and which target supplies
+it. Compatible requirements share an instance by default. Diagnose
+incompatible requirements with both dependency paths unless the project
+explicitly selects a supported isolation mechanism.
+
+At run time enforce the owning instance on each handle, including after
+a notebook kernel restarts. Verify that two packages sharing an interpreter
+can exchange the same object. Reject a handle crossing into an isolated
+interpreter or a replacement kernel before invoking any code on it.
+Transporting a value by serialization requires a defined, requested
+conversion.
+
 Check the combined application as well. Two interfaces to one compatible
 Conan binary share it. If a wheel and a native dependency bring conflicting
 copies of a library into one process, show both dependency paths and the
 conflict. Never merge them on the strength of a filename or pass an
 object allocated by one to the other's destructor.
 
-### From a package to a call
+## Where WCL needs to grow
 
-The provider gives the compiler a module with declarations, the evidence
-behind each operation and the files required to link or run it. Keep
-host-specific representations private to that provider. Sema checks the
-ordinary With call and selects any conversion. MIR schedules borrows,
-transfers and cleanup. Code generation uses `FnAbi` for every native
-call, including a call into an interpreter.
+Start with the desired contract for each caller. Try the current
+[clause vocabulary](../spec/031_contract-language.md) first. The table
+identifies the facts to test, with existing clauses shown in code.
+Only the SQLite example above has a C subject for every clause today.
 
-This works in both directions. A With resource can implement an imported
-Rust trait. A With closure can handle a browser event. In each case
-the provider must establish how the foreign code can use the With value
-and when it is finished with it. Matching method names alone proves
-neither.
+| Caller | What carries over | What the exercise must establish |
+| --- | --- | --- |
+| SQLite `prepare` | `from`, `drop`, `borrows param`, `ok`, `rename` and fixed parameters | Recover the existing interface and provenance unchanged under `use c.sqlite3`. No new clause. |
+| Rust `Regex` | Resource construction and destruction, `returns borrow … from param …` | Bind the clauses to Rust declarations, including a match whose origin is the haystack. Preserve the typed error and the producer's drop semantics. |
+| Rust `measure[T]` | Consumption, borrowing and transfer of an owned result | Refer to a family of declarations. Check the trait and associated output for the caller's `T`, including a new With resource. |
+| OpenCV region | `borrows param`, `preserves param` and invalidation | Carry the actual backing owner's lifetime through a header copy. Distinguish shared storage from an independent allocation. |
+| NumPy slice and reduction | `buffer param … len param …` describes a flat input. `thread creator` restricts a resource. | Establish strided access, permission to borrow across aliases, interpreter identity and a checked result conversion. |
+| D3 listener and hosted promise | `callback`, `retains` and `callback_thread` | Describe which event stops future calls, when in-flight use ends and whether cancellation can stop the operation. |
+| `tiles` | Compose the contracts at each call | The consumer sees a With function. No special clause for a mixed-language package. |
+
+First extend how WCL identifies a subject, including an overload or a
+generic family. Reuse ordinary With types for typed errors, optional
+values and asynchronous results. Add a general clause only where an
+observable guarantee cannot be represented, such as the end of foreign
+access after cancellation. Keep wheel selection, template compilation,
+Rust layout and event-loop scheduling in their providers.
+
+For each foreign operation, first write the reference contract by hand
+using today's WCL. Record the first declaration or guarantee the checker
+cannot express. Extend the subject or clause and run that case again.
+Then compare the generator's output with the reference contract and
+its expected With interface. Remove one piece of evidence and check the
+weaker interface or the precise rejection. Reference contracts are
+compiler tests. A package user never writes them.
 
 ## Five tests of the design
 
@@ -181,10 +361,17 @@ It cannot tell us how long the library keeps it.
 
 ### Rust. The consumer invents a type
 
+Generate the contract for `r.regex` and compare it with the
+[borrowed match experiment](packages-and-rust-interop.md#what-the-binaries-showed).
+Reading a match after dropping the regex must work. Returning a match
+into local text must fail. Both results should follow from the same
+origin in the contract.
+
 Apply [D294](../meetings/2026-12-27-D294-independent-rust-consumers.md)
-in full. After installation, remove access to Cargo, rustc, Rust compiler
-libraries and the crate sources. Define a new resource in With, implement
-an imported Rust trait for it and pass it to a previously uninstantiated
+to the `r.operations` fixture. After installation, remove access to
+Cargo, rustc, Rust compiler libraries and the crate sources. Define a
+new resource in With, implement an imported Rust trait for it and pass
+it to a previously uninstantiated
 generic. Check the result, the associated type and destruction on every
 exit. The [three Rust feasibility tests](packages-and-rust-interop.md#rust-feasibility-tests)
 remain the measure of success. Generating a downstream Rust crate to
@@ -214,8 +401,9 @@ Two objects with the same C++ type demand different lifetime checks.
   beyond the buffer's lifetime. Keep the restriction across a C++ header
   copy. An explicit deep copy can have an independent lifetime.
 
-The first implementation should investigate the SDK's Clang facilities
-for C++ declarations, overload resolution and template instantiation.
+Use Clang facilities supplied by the With SDK for C++ declarations,
+overload resolution and template instantiation. D294's choice to
+implement Rust downstream compilation independently is specific to Rust.
 [Swift's C++ importer](https://www.swift.org/documentation/cxx-interop/)
 is a useful precedent. Pin the target ABI, compiler configuration,
 standard library, headers and definitions used by the binary. Check
@@ -226,8 +414,8 @@ installation. Compare overload choice and results with a C++ caller.
 Exercise a move-only value, a failing constructor and cleanup after an
 exception. Permit compiler-generated native helpers for construction,
 calls and exception handling. No exception may unwind through a With
-frame. Repeat with the host compiler removed. This last step measures
-what the SDK would have to supply.
+frame. A clean machine with the With SDK and the installed package
+must compile the new caller without a separately installed C++ toolchain.
 
 ### Python. Ship the environment with the program
 
@@ -283,41 +471,105 @@ Preserve the distinction between `null` and `undefined` whenever the
 API distinguishes them. Reject a lossy integer conversion to a JavaScript
 `Number` unless the programmer has requested that conversion.
 
-## What every provider has to prove
+## Guarantees shared by all providers
 
-**A signature is a starting point.** For each operation record where
-the compiler learned its types, ownership, valid representations, lifetime
-relationships, thread restrictions, error behavior and cleanup. Use the
-producer's semantics, a checked contract or a proof. A Python `.pyi`
-or TypeScript `.d.ts` file can guide lookup. It cannot guarantee that a
-runtime result has the advertised shape or that a callee releases a
-callback before returning.
+### Who else can touch the storage?
 
-Validate a dynamic result before constructing a typed With value.
-For an unknown but safely retainable object, keep an opaque handle and
-offer checked operations. If the requested call would lend a pointer to
-code of unknown retention, reject that call and name the missing fact.
-An unsupported export remains visible with its diagnostic. No lookup
-through to a same-named standard library function.
+A reference count can keep pixels alive while a second matrix writes
+them. Before lending a With view, establish the owner's lifetime, address
+stability and permitted access for the entire loan, including through
+foreign aliases, callbacks, other threads and the host itself. A shared
+read needs protection from incompatible writes. An exclusive mutable
+borrow also needs protection from other readers. The proof must cover
+the bytes accessed, including overlaps through different strides.
 
-**One value has one history.** A borrowed carrier keeps its storage.
-An owned one may transfer its live parts into a With value under a
-defined conversion. A callback the library retains needs an owner until
-the last possible invocation. Test cancellation during a callback,
-re-entry and teardown with a call in flight. If a host can run the
-callback on another thread, check every capture against that fact.
+An interpreter lock, a reference count or the absence of other With
+references alone cannot establish exclusivity. Where the required access
+cannot be established, keep an opaque owner and expose only operations
+that can be checked safely. Apply the rule in both directions. With
+cannot lend its own buffer to a foreign call of unknown retention.
 
-## The test that crosses three ecosystems
+Test a second writable NumPy alias invisible to With. Keep a valid
+handle and refuse an exclusive With borrow even when the first handle
+is its only apparent owner. Repeat with two OpenCV matrix headers and
+with JavaScript views over the same buffer. Verify the positive case
+when the provider can exclude conflicting access for the entire loan.
 
-Build a With test package `tiles` that obtains a
-grayscale region from OpenCV and computes its maximum with NumPy. The
-consumer writes only `with get tiles` and `use tiles`. Use an image with
-a bright border outside the region so a mistaken contiguous read gives
-the wrong answer. Check the result, strides and last release against
-the original libraries. Ship Python and OpenCV transitively and show
-the consumer why both are present. Reject a browser build if this graph
-has no compatible browser artifacts. Never send the pixels to a server
-as an implicit way to run the call.
+### What did the conversion cost?
+
+| Conversion | Rule |
+| --- | --- |
+| Scalar or small value | Convert automatically when precision, validity, identity and ownership are preserved. |
+| Compatible borrowed buffer | Share storage when all loan guarantees hold. Keep borrowed carriers in their original storage. |
+| Owned carrier | Transfer the live components under a defined conversion, with one owner for each resource. |
+| Whole collection | Allow an allocation and copy under a documented conversion rule when the caller cannot observe a change in semantics. |
+| Mutable copy-in and copy-out | Never insert implicitly. Aliases and partial writes can make the difference observable. |
+| Device or network transfer | Require an explicit operation that authorizes the transfer. |
+
+The package's `with contract report` should show the available conversions
+and their conditions. Extend `with analyze` to show the choice at each
+call site, including allocations, copies and any runtime-dependent path.
+For `np.max(readings)`, distinguish a temporary array of `n` elements
+from a borrowed buffer. Test both against allocation and copy counts at
+the boundary. Keep work internal to NumPy out of those counts.
+
+### When is foreign work finished?
+
+A synchronous call stays synchronous. A promise or compatible future
+offers an awaitable typed result. Map rejection to a foreign error and
+validate fulfillment before delivering the value. Never block the
+browser event loop to make a promise look synchronous.
+
+Follow [With task cancellation](../spec/014_concurrency.md) for the
+waiter. Cancelling a wait does not prove the underlying operation
+stopped. Invoke foreign cancellation only under a contract that defines
+its effects. Even a successful request may need a later acknowledgement
+before storage can be released. With cancellation remains a control
+transfer, separate from the foreign operation's error result.
+
+For a retained callback, identify the owner, allowed execution context,
+unregistration operation and last possible use of its captures. Check
+re-entry and thread access. Reject a borrowed capture that might expire
+before that use. Test cancellation while a callback is running, then
+deliver a late completion. No cancelled waiter resumes, no released
+storage is touched and the last owner runs cleanup exactly once.
+
+## The tiles release test
+
+Require this test before claiming that foreign packages compose through
+With libraries. Install the package with `with get tiles`. This is the
+entire caller.
+
+```with
+use tiles
+
+fn main:
+    assert(tiles.interior_peak("tile.png").unwrap() == 9)
+```
+
+Build `tiles` as a With package. It reads an 8-bit grayscale image with
+OpenCV, skips a one-pixel border and passes the interior to NumPy for
+the maximum. Use the following pixels.
+
+```text
+255  255  255  255  255
+255    2    5    3  255
+255    7    1    9  255
+255  255  255  255  255
+```
+
+The interior is two rows of three pixels. With a five-byte row stride,
+reading six consecutive bytes from the first interior pixel would
+return 255. Require the actual stride to survive a shared view, or
+report an authorized conversion that packs the rows. Check the answer
+and final release on both paths. Force a Python error and verify cleanup
+again. The caller never sees a matrix, an interpreter or a foreign handle.
+
+Install transitively on a clean machine, explain why OpenCV and Python
+are present and repeat offline. Adding a direct compatible NumPy
+dependency must reuse the interpreter. Reject a browser build when the
+graph has no compatible browser artifacts. Never send the pixels to a
+server as an implicit way to run the call.
 
 ## When code runs
 
@@ -328,9 +580,9 @@ runtime companions and build inputs.
 
 | Operation | Work it authorizes |
 | --- | --- |
-| `with get` | Resolve, download and verify. List the resulting runtime dependencies and why they are needed. |
+| `with get` | Resolve, download and verify. Generate and check WCL, install the interface and explain the runtime dependencies. |
 | Authorized package build | Execute the identified build steps under the user's trust policy. Check transitive recipes, Python build backends and npm lifecycle scripts too. |
-| `use`, completion, checking or opening a notebook | Read installed declarations. No network, install hooks, Python imports or JavaScript module evaluation. |
+| `use`, completion, checking or opening a notebook | Read installed declarations. No regeneration, network, install hooks, Python imports or JavaScript module evaluation. |
 | Compile a caller | Check calls, supply demanded specializations and assemble the selected target's code and runtime files. |
 | Run | Initialize the required modules under the host's normal rules and execute the program. Surface initialization failures through the documented error path. |
 
