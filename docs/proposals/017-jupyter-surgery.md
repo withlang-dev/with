@@ -1517,8 +1517,8 @@ assertion hold on every cell of every suite.
 where it was a node number; a test that prints it changes. O13's rule is
 kept as it is until §9 question 1 is ruled.
 
-*State on 2026-12-27.* Two parts of this step are done and one is
-validated.
+*State on 2026-12-27.* The switch is made, on
+`session/surgery-frame-switch`.
 
 - Done: a slot a statement creates is armed on its unwind path until the
   statement's temporaries are done (`d4b065298`; `finish_stmt_temp_frame`
@@ -1527,49 +1527,81 @@ validated.
 - Done: the presence byte is cleared wherever a binding's value is
   destroyed, moved or its storage given up (`30701f204`, `0819a2e6e`,
   `19852c09e`).
-- Validated, on `session/surgery-frame`: `FrameOp`, `FrameSlot`,
-  `FrameName`, `SessionFrame` and `Sema.session_fold` exist and run
-  beside `session_settle_run`. Sema emits one op where
-  `session_settle_rebind` decides (same storage, new storage, view),
-  where `session_settle_cell` defines a name, and where
-  `session_settle_moves` records a move or a revival. The fold applies
-  the ops whose statement completed, in source order, then the reserved
-  rule (a name whose define did not complete stays, without a value,
-  when `session_capture_blocker` finds a reader), then the bytes (a slot
-  whose byte is clear has no value). `session_frame_differs` compares
-  the result with what `session_settle_run` produced and prints a `BUG:`
-  line. Over the eight suites it prints none.
+- Done: `SessionFrame` is the stored state (`session.frame`). A slot is
+  identified by the node of the binding that made its storage and holds
+  its type, whether it has a value, where it lost it, whether its bytes
+  are to be zeroed before the next cell's code, and the two symbols MIR
+  and code generation key its global and its byte by. `Sema.session_slot`
+  is the one function that makes those symbols, from
+  `session_slot_global` and `session_flag_global`, and nothing reads
+  their text. A name maps to a slot, with the mutability and the
+  declaring node of its latest binding. `SessionBinding`,
+  `session.bindings`, `session.binding_index`, `slot_order`, the `$set`
+  and `$earlier` symbols and the maps of §5.7's first frame row are
+  deleted, except `session.move_sites` (below).
+- Done: the accessors are the interface and read the frame.
+- Done: Sema records the slot of each binding node, of each identifier
+  it resolves to a session binding, and of each such capture of a
+  closure (`session.slot_uses`; an identifier in a function of the cell
+  is resolved when the cell's bindings are settled, since it reads the
+  name's storage after the cell). MIR lowers from that
+  (`MirBuilder.ensure_slot_local`); `ensure_global_local` has no session
+  tail.
+- Done: a cell that ran commits `Sema.session_commit_run`: the frame
+  before the cell, the ops whose statement completed, the reserved rule,
+  then the bytes. `session_settle_run`, `session_settle_stopped_binding`
+  and `session_restore_binding` are deleted, and `commit_ran` takes the
+  number of completed statements.
+- Done: `session_assert_replay` replays every op over the frame before
+  the cell and compares the result with the frame the checker ended
+  with. It runs when the cell is checked, so a difference is a `BUG:`
+  diagnostic that refuses the cell before it runs.
 
-What the switch still has to do, in this order:
+Where the code is not §5.5:
 
-1. Make `SessionFrame` the stored state. `session.bindings`,
-   `session.binding_index` and `slot_order` go; a slot is identified by
-   the node of the binding that created its storage (what
-   `session_storage_of` returns today, and what the frame globals are
-   already named by: `__with_frame$binding{node}`,
-   `__with_frame_set$binding{node}`).
-2. Keep the accessors as the interface and reimplement them over the
-   frame: `slot_known`, `slot_type`, `slot_mutable`, `session_declared`,
-   `session_is_live`, `session_storage_of`, `session_is_moved`,
-   `session_is_unset`, `session_moved_in`, `session_generation_of`,
-   `session_live_bindings`. Outside `src/Sema.with` they are used in
-   `SemaCheck.with` (about ten sites, `inject_script_captures` first),
-   `MirLower.with` (about eight), `Codegen.with` and `CCodegen.with`
-   (the slot loops), `SessionCompiler.with` (the catalog) and
-   `ComptimeEval.with` (one).
-3. Give MIR the slot, not the name: Sema records the slot of each
-   identifier it resolves to a session binding beside
-   `global_value_ident_nodes` (in `note_binding_read`) and of each
-   binding node; `ensure_global_local` loses its session tail and the
-   `rebound_from` and `binding_slots` lookups. The `$earlier` and `$set`
-   symbols go: an earlier storage is a slot with no name, and the flag
-   is the slot's own byte.
-4. Replace `session_settle_run`, `session_settle_stopped_binding`,
-   `session_restore_binding` and `session_statement_ordinal`'s use in
-   them by adopting the fold's result, and delete the `reached - 1`
-   argument of `commit_ran` in favour of the completed count.
-5. Assert, where the shadow now reports, that the fold of a completed
-   cell equals the checker's working copy.
+- A name's generation is kept by name, beside the frame
+  (`session.generations`). It counts every binding of the name that a
+  cell that ran checked, also one that unbound it, so it outlives a
+  `FrameName`.
+- There is no `CellPlan`. `ops` and `slot_uses` are fields of
+  `SessionState`.
+- A binding's op is still emitted when the cell's bindings are settled
+  after the check, and a `MOVE` or `REVIVE` where the cell's scope ends,
+  with the site of the move, not for each statement by the move checker.
+  `session_statement_ordinal` stays to stamp an op with its statement,
+  and `session.move_sites` stays as the checker's note of where a name
+  was last moved.
+- A reserved slot has no field that says so: it is a bound name whose
+  slot has no value.
+- A script's slot (a top-level binding a helper function reads) is
+  keyed by the binding's name, as its global is named.
+- Commit step 4's assertion, that a slot whose defining statement did
+  not complete has a clear byte, is not made.
+- Names are listed in the order they were bound. Before, a binding read
+  by a function of its own cell came before the cell's other bindings.
+
+Found on the way and fixed, each in its own commit with a scenario in
+`cases/session_frame_slots.with`:
+
+- a cell that stopped between two rebindings to other types left the
+  name on the first, guarded by the byte of the second, so a function
+  that read it tripped the presence check;
+- a view and then a value bound under one name in one cell stored the
+  view into the value's storage;
+- an assignment to a binding that had been moved, in a cell that then
+  bound the name to another type, ran the destructor on the storage that
+  had been moved out;
+- storage a stopped cell left with unknown bytes was zeroed by the next
+  cell's statements, and never if the next cell had none.
+
+Open, found by the switch and not in it: a function declared by a cell
+that stopped, which reads a binding the cell was to rebind to another
+type, is compiled against the storage that was never made, while the
+question "are the bindings it reads set" is asked by name and finds the
+earlier binding. A later call trips the presence check with a `BUG:`.
+D294 ruling 2 has the answer (the reserved storage has no name, and a
+cell that reaches the function is refused); `check_script_capture_order`
+has to ask it by slot.
 
 **Step 8. The second line.** After §9 question 2.
 *Added:* the presence check in bodies other than the running cell's.
