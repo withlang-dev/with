@@ -26036,7 +26036,7 @@ impl Sema:
         closure_ty
 
     fn closure_reaches_without_capture(index: i32, sym: i32) -> bool:
-        binding_index_is_global(index, sym) or (not fn_decl_is_main(current_fn_decl_node) and script_capture_indices.contains(scope_name_map.get(sym) ?? -1))
+        binding_index_is_global(index, sym) or (not (current_fn_decl_node > 0 and fn_decl_is_main(current_fn_decl_node)) and script_capture_indices.contains(scope_name_map.get(sym) ?? -1))
 
     mut fn check_closure_body_outside_defer(node: i32) -> i32:
         let body = ast.get_data0(node as NodeId)
