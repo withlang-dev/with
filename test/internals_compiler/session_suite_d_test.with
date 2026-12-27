@@ -22,6 +22,7 @@
 //! expect-stdout: -O2 types under one name
 //! expect-stdout: -O2 generic replacement
 //! expect-stdout: -O2 a generic that reads the frame
+//! expect-stdout: a cell that failed to load left no native name behind
 //! expect-stdout: -O1 a shared library named by path
 //! expect-stdout: -O1 a library named in the project's search paths
 //! expect-stdout: -O1 a library the project names, and one the cell names first

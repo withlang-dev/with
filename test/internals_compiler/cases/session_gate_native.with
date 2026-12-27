@@ -1,3 +1,4 @@
+use compiler.SessionCompiler
 use compiler.SessionEngine.*
 use compiler.Runtime
 use ComptimeWorkspaceNative
@@ -136,6 +137,31 @@ fn exercise(exe: &str, opt: i32, dir: &str, shared: &str):
         assert(runtime_read_file(log) == "123", f"teardown with reset={reset} ran in order " ++ runtime_read_file(log))
     print(f"-O{opt} tasks are joined before the frame is released")
 
+let BROKEN_IMPORT = "let made = build(true)\nfn build(really: bool) -> List[i64]:\n    if really: panic(\"no table\")\n    [1]\npub fn first() -> i64: made[0]\n"
+
+fn failed_load_leaves_no_native(dir: &str, shared: &str):
+    let root = dir ++ "/failed-load"
+    assert(runtime_mkdir_p(root) == 0)
+    assert(runtime_write_file(root ++ "/broken.with", BROKEN_IMPORT) == 0)
+    let header = dir ++ "/adder.h"
+    let unnamed = f"use c_import(\"{header}\")\nc_lib_add(1, 2)\n"
+    var (fresh, unopened) = session_open(root ++ "/notebook.with", root, 1)
+    assert(unopened.len() == 0, unopened)
+    let alone = fresh.submit(unnamed)
+    assert(not alone.ok, "a function no library provides ran")
+    assert(fresh.close().ok)
+    var (session, problem) = session_open(root ++ "/notebook.with", root, 1)
+    assert(problem.len() == 0, problem)
+    let failed = session.submit(f"use c_import(\"{header}\", link: \"{shared}\")\nuse broken\nc_lib_add(1, 2)\n")
+    assert(not failed.ok and failed.message.contains("the import did not happen"), failed.message)
+    let after = session.submit(unnamed)
+    assert(not after.ok, "after a cell that failed to load, a function its library provides ran with no library named")
+    assert(after.phase == alone.phase and after.message == alone.message, f"after a cell that failed to load: {after.message}; a new session says: {alone.message}")
+    let named = session.submit(f"use c_import(\"{header}\", link: \"{shared}\")\nc_lib_add(12, 30)\n")
+    assert(named.ok and named.shown.value == "142", named.message)
+    assert(session.close().ok)
+    print("a cell that failed to load left no native name behind")
+
 pub fn run_session_gate_native():
     comptime_workspace_native_register()
     let exe = env("WITH_TEST_COMPILER")
@@ -172,5 +198,6 @@ pub fn run_session_gate_native():
     assert(linked == 0, runtime_read_file(shared ++ ".err"))
     assert(runtime_mkdir_p(dir ++ "/shared-package-project") == 0)
     assert(runtime_write_file(dir ++ "/shared-package-project/with.toml", "[package]\nname = \"shipped\"\n[deps.c.fixture]\nlink = [\"" ++ shared ++ "\"]\n") == 0)
+    failed_load_leaves_no_native(dir, shared)
     for opt in [1, 2]: exercise(exe, opt, dir, shared)
     assert(runtime_remove_tree(dir) == 0)

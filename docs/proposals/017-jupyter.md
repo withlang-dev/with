@@ -1843,7 +1843,14 @@ Wrong behaviour:
 Read, not run:
 
 - [ ] P7. A cell that fails to load leaves its native libraries and
-  absolute symbols behind (`SessionCode.abandon`). (Step 2.)
+  absolute symbols behind (`SessionCode.abandon`). (Step 2.) Tried
+  2026-12-27 and not reproduced as first written: a cell that names a
+  library and then fails in an imported module's initializer never
+  reaches the define, and a later cell that does not name the library is
+  refused as in a new session (`cases/session_gate_native`, "a cell that
+  failed to load left no native name behind"). A cell that fails after
+  the define (a load refused for size, or output that cannot be
+  captured) is still to be built; the item stays open until then.
 - [ ] P8. The list of global initializers grows by the whole session on
   every cell; generator functions are declared from the oldest signature
   of a name. (Steps 1 and 3.)
