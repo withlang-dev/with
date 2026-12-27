@@ -1084,6 +1084,13 @@ fn audit_check_debug_fmt_for_tid(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirB
     var res = sema.resolve_alias(tid as TypeId) as i32
     if sema.get_type_kind(res as TypeId) == TypeKind.TY_REF:
         res = sema.resolve_alias(sema.get_type_d0(res as TypeId) as TypeId) as i32
+    if construct == "intrinsic:fmt_to_str" and sema.display_fmt_sigs.contains(res):
+        let dsig = sema.display_fmt_sigs.get(res).unwrap()
+        let dtarget = sema.body_for_sig(dsig)
+        if dtarget != BodyId(0) and not audit_has_calls_body_any_flags(ctx.uses, dtarget):
+            let dfname = if dsig >= 0 and dsig < sema.sig_names.len32(): sema.pool_resolve(sema.sig_names[dsig]) else: sema.type_name(res)
+            ctx.report(sema, body, "CALLS_BODY", construct, f"{dtarget as i32}:{dfname}", span)
+        return
     let entry_opt = sema.debug_fmt_index.get(res)
     if entry_opt.is_none(): return
     let entry = entry_opt.unwrap()
