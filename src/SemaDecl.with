@@ -1823,7 +1823,8 @@ impl Sema:
         let run_fn_tid = add_type(TypeKind.TY_FN, run_fn_extra, param_count + 1, ty_void as i32)
         add_sig(run_sym, run_fn_tid as i32, ty_void as i32, run_param_start, param_count + 1, 0)
         let run_sig_idx = get_sig(run_sym)
-        ensure_fn_body(run_sig_idx, BodyKind.FUNCTION, receiver_decl_node_for_sig(get_sig(fn_sym)), BodyId(0), true)
+        let gen_decl = receiver_decl_node_for_sig(get_sig(fn_sym))
+        let run_body = ensure_fn_body(run_sig_idx, BodyKind.FUNCTION, gen_decl, BodyId(0), true)
         set_sig_param_invoke_many(run_sig_idx, param_count, 1)
         let views = generator_fn_view_params.get(fn_sym) ?? 0
         for pi in 0..param_count:
@@ -1839,7 +1840,11 @@ impl Sema:
         let each_fn_tid = add_type(TypeKind.TY_FN, each_fn_extra, 2, ty_void as i32)
         add_sig(each_sym, each_fn_tid as i32, ty_void as i32, each_param_start, 2, 0)
         let each_sig_idx = get_sig(each_sym)
-        ensure_fn_body(each_sig_idx, BodyKind.FUNCTION, receiver_decl_node_for_sig(get_sig(fn_sym)), BodyId(0), false)
+        let each_body = ensure_fn_body(each_sig_idx, BodyKind.FUNCTION, gen_decl, BodyId(0), false)
+        if gen_decl > 0:
+            record_synthetic_body_call(each_body, run_body, gen_decl)
+        else:
+            record_body_use(each_body, BodyUse { kind: UseKind.CALLS_BODY, target_a: run_body as i32, target_b: 0, site: NodeId(0), file: local_file_id, flags: 0 })
         set_sig_receiver_mode(each_sig_idx, ReceiverMode.Move)
         set_sig_param_effect(each_sig_idx, 0, EFF_CONSUME)
         set_sig_param_direct_effect(each_sig_idx, 0, EFF_CONSUME)

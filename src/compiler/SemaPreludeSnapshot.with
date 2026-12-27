@@ -2,6 +2,7 @@ use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
 use compiler.foundation.Ids.BodyId
+use compiler.foundation.Ids.FileId
 use Ast
 use InternPool
 use Sema
@@ -1133,10 +1134,27 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
         let gsig = sema.get_sig(gfn_sym)
         if gsig >= 0:
             sema.ensure_sig_body(gsig)
+    for (gsrc_sym, grun_sym) in &sema.generator_fn_run_syms:
+        let geach_sym = sema.generator_fn_each_syms.get(gsrc_sym) ?? 0
+        if geach_sym != 0:
+            let run_body = sema.body_for_sig(sema.get_sig(grun_sym))
+            let each_body = sema.body_for_sig(sema.get_sig(geach_sym))
+            if run_body != BodyId(0) and each_body != BodyId(0):
+                sema.record_body_use(each_body, BodyUse { kind: UseKind.CALLS_BODY, target_a: run_body as i32, target_b: 0, site: NodeId(0), file: FileId(0), flags: 0 })
     for gname in &sema.fn_clause_group_names:
         let dsig = sema.get_sig(gname)
         if dsig >= 0:
-            sema.ensure_fn_body(dsig, BodyKind.DISPATCH, 0, BodyId(0), false)
+            let dbody = sema.ensure_fn_body(dsig, BodyKind.DISPATCH, 0, BodyId(0), false)
+            let gi = sema.fn_clause_group_index(gname)
+            if gi >= 0:
+                for ci in 0..sema.fn_clause_group_clause_count(gi):
+                    let cdecl = sema.fn_clause_group_clause(gi, ci)
+                    let csym = sema.fn_decl_semantic_symbol(cdecl, sema.ast.get_data0(cdecl as NodeId))
+                    let csig = sema.get_sig(csym)
+                    if csig >= 0:
+                        let cbody = sema.ensure_sig_body(csig)
+                        if cbody != BodyId(0):
+                            sema.record_body_use(dbody, BodyUse { kind: UseKind.CALLS_BODY, target_a: cbody as i32, target_b: 0, site: NodeId(cdecl), file: FileId(0), flags: 0 })
 
     sema.extern_fn_names = extern_fn_names
     sema.extern_decl_sigs = extern_decl_sigs

@@ -19771,6 +19771,9 @@ fn mir_materialize_steal_clone(
         if child_mono == 0 or child_sig < 0:
             return (s, mm, c_syms, c_sigs, 0, -1)
         cloned.set_call_contract(plan.call_id, child_sig, child_mono)
+        let child_body = s.body_for_sig(child_sig)
+        if cloned.body != BodyId(0) and child_body != BodyId(0):
+            s.record_body_use(cloned.body, BodyUse { kind: UseKind.CALLS_BODY, target_a: child_body as i32, target_b: 0, site: NodeId(0), file: FileId(0), flags: 0 })
     mm.add_body(cloned)
     (s, mm, c_syms, c_sigs, new_mono, new_sig)
 
@@ -20077,7 +20080,11 @@ fn mir_optimize_temp_list_reuse(input_sema: Sema, pool: &InternPool, input_mod: 
                         var b_upd = slot.get()
                         b_upd.set_call_contract(cid, new_sig, new_mono)
                         b_upd = mir_clear_stack_literal_for_local(b_upd, dead_list)
+                        let caller_body = b_upd.body
                         slot.set(b_upd)
+                        let new_body = sema.body_for_sig(new_sig)
+                        if caller_body != BodyId(0) and new_body != BodyId(0):
+                            sema.record_body_use(caller_body, BodyUse { kind: UseKind.CALLS_BODY, target_a: new_body as i32, target_b: 0, site: NodeId(0), file: FileId(0), flags: 0 })
                 break
         bi = bi + 1
     (sema, mir_mod)

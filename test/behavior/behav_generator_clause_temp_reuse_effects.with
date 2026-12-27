@@ -1,0 +1,38 @@
+//! expect-stdout: 35 16 14
+
+let base = 10
+
+gen fn shifted(n: i64) -> i64:
+    for i in 0..n:
+        yield base + i
+
+gen fn pair_of[T](a: T, b: T) -> T:
+    yield a
+    yield b
+
+fn climb(0) -> i64:
+    base
+
+fn climb(n: i64) -> i64:
+    n + climb(n - 1)
+
+fn scale_all(xs: List[i64], factor: i64) -> List[i64]:
+    var out = []
+    for x in xs:
+        out.push(x * factor)
+    out
+
+var s1 = 0
+for v in shifted(3):
+    s1 += v
+for p in pair_of(1, 1):
+    s1 += p
+
+let s2 = climb(3)
+
+let doubled = scale_all([1, 2, 4], 2)
+var s3 = 0
+for d in doubled:
+    s3 += d
+
+print(f"{s1} {s2} {s3}")

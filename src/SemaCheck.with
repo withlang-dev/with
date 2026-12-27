@@ -5104,7 +5104,9 @@ impl Sema:
         "a callable"
 
     fn sig_source_name(sig: isize) -> str:
-        let full = with_str_clone_ref(pool_resolve(sig_names[sig]))
+        let sym = sig_names[sig]
+        let source_sym = generator_mir_only_fns.get(sym) ?? sym
+        let full = with_str_clone_ref(pool_resolve(source_sym))
         full.split("__sema__")[0].split("__receiver__")[0].split("$ext$")[0].split("$in$")[0]
 
     fn global_param_name(owner: BodyId, pi: i32) -> str:
@@ -6271,8 +6273,19 @@ impl Sema:
         let fn_body_kind = if sig_idx >= 0 and sig_idx < sig_names.len32() and concrete_specialization_by_sym.contains(sig_names[sig_idx]): BodyKind.INSTANCE
             else if session_cell_main(node) or (ast.script_binding_count() > 0 and fn_decl_is_main(node)): BodyKind.CELL
             else: BodyKind.FUNCTION
-        let fn_body_suspends = task_fns.contains(fn_name) or (flags / FnFlags.GEN) % 2 == 1 or suspending_fns.contains(fn_name)
-        current_body = ensure_fn_body(sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
+        let is_gen_fn = (flags / FnFlags.GEN) % 2 == 1
+        let fn_body_suspends = task_fns.contains(fn_name) or is_gen_fn or suspending_fns.contains(fn_name)
+        var body_sig_idx = sig_idx
+        if is_gen_fn and generator_fn_run_syms.contains(fn_name):
+            let run_s = get_sig(generator_fn_run_syms.get(fn_name).unwrap())
+            if run_s >= 0: body_sig_idx = run_s
+        current_body = ensure_fn_body(body_sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
+        if fn_clause_body_dispatch.contains(fn_name):
+            let d_sym = fn_clause_body_dispatch.get(fn_name).unwrap()
+            let d_sig = get_sig(d_sym)
+            if d_sig >= 0:
+                let d_body = ensure_fn_body(d_sig, BodyKind.DISPATCH, node, BodyId(0), false)
+                record_synthetic_body_call(d_body, current_body, node)
         let saved_eff_param_syms = sema_clone_i32_list(current_fn_param_syms)
         let saved_eff_param_effs = sema_clone_i32_list(current_fn_param_effs)
         let saved_eff_param_direct_effs = sema_clone_i32_list(current_fn_param_direct_effs)
@@ -7949,7 +7962,11 @@ impl Sema:
             for pi in 0..p_count:
                 p_tys.push(concrete_specialization_param_types[p_start + pi])
             register_concrete_specialization(fn_node, new_mono_sym, new_sig, tp_syms, tp_tys, p_tys)
-        ensure_sig_body(new_sig)
+        let orig_body = body_for_sig(orig_sig_idx)
+        let new_body = ensure_sig_body(new_sig)
+        if orig_body != BodyId(0) and new_body != BodyId(0):
+            for u in uses_of(orig_body):
+                record_body_use(new_body, u)
         new_sig
 
     mut fn enter_callee_lexical_env() -> SemaLexicalEnv:
@@ -12376,6 +12393,9 @@ impl Sema:
             if current_gen_yield_type != 0:
                 call_callable_types.insert(node, generator_body_fn_type(current_gen_yield_type as i32))
                 note_generator_local_view_yield(node, inner_node)
+                let y_sig = body_sig(current_body)
+                if current_body != BodyId(0) and y_sig >= 0 and sig_get_param_count(y_sig) > 0:
+                    record_body_use(current_body, BodyUse { kind: UseKind.CALLS_PARAM, target_a: current_body as i32, target_b: sig_get_param_count(y_sig) - 1, site: NodeId(node), file: local_file_id, flags: 0 })
             return ty_void
 
         if kind == NodeKind.NK_COMPTIME:
@@ -44884,7 +44904,11 @@ impl Sema:
                 return
             RuntimeFnClass.NOT_RUNTIME =>
                 if generator_fn_state_types.contains(fn_sym):
-                    note_starts(ensure_sig_body(sig_idx), call_node)
+                    var gen_sig = sig_idx
+                    if generator_fn_run_syms.contains(fn_sym):
+                        let rs = get_sig(generator_fn_run_syms.get(fn_sym).unwrap())
+                        if rs >= 0: gen_sig = rs
+                    note_starts(ensure_sig_body(gen_sig), call_node)
                 if task_fns.contains(fn_sym):
                     note_starts(ensure_sig_body(sig_idx), call_node)
                 let is_extern = extern_fn_names.contains(fn_sym)
