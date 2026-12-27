@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 147 items, 3 open (A3, P20, P22); steps 5, 6, 9 and 10 of the surgery and its checks in §8.2 to §8.6 are still to do: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 154 items, 9 open (A3, P20, P23 to P29); steps 5, 6, 9 and 10 of the surgery and its checks in §8.2 to §8.6 are still to do: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1936,7 +1936,7 @@ P1 to P5, P7 and P10):
   the translator's three pools. An import served from the cache skips
   all three, which is why the matrix saw them in some runs only.
 
-- [ ] P22. Found by a probe on 2026-12-27, after the reviewer reported the
+- [x] P22. Found by a probe on 2026-12-27, after the reviewer reported the
   checker giving an earlier type the destructor of a later type of the
   same name. A type declared again with another layout: a value of the
   earlier type calls the later type's method and reads a field it does
@@ -1949,7 +1949,37 @@ P1 to P5, P7 and P10):
   their source path, which every cell shares
   (`compute_colliding_decl_identities_range`). The destructor itself is
   not misapplied when the session closes; the checker's record of it
-  is.
+  is. Fixed at the root the outside review named: a type declared again
+  in a later cell gets an identity of its own when it is created, the
+  earlier type keeps the bare name for good, and nothing becomes
+  ambiguous after the fact. Four errors in the first version of the
+  fix, three in the second and three in the third were found by that
+  review before any of it was committed.
+- [ ] P23. Read by the reviewer, not run. A trait declared again while a
+  `Box[dyn Trait]` of the earlier trait is alive: the earlier trait and
+  its impls are marked superseded and the later one takes the same
+  identity.
+- [ ] P24. Read, not run. A cell declares a type name that a module the
+  notebook imported already declares, or imports such a module in the
+  cell that declares the name. The range scan can make the earlier
+  cell's name ambiguous after the fact; the two registrations in
+  `record_named_type_with_pub` are now exclusive, and the fix for P22
+  is limited to a name declared again in the notebook itself.
+- [ ] P25. Read, not run. A generic type template declared again:
+  `default_generic_template_tid` answers 0 when two templates share a
+  name, and an instance made with no template matches either.
+- [ ] P26. Read, not run. An enum declared again: its variants and its
+  `.values()` are found by the enum's bare name.
+- [ ] P27. Read, not run. The catalog lists both declarations of a type
+  declared again, as version 1 and version 2.
+- [ ] P28. Known wrong, left by P22's fix. A function written `fn Tag.f()`
+  in a cell where `Tag` is an alias, with `Tag` later declared as a
+  type of its own: asked in a later cell, its owner is the later type.
+  The fix is to record such a function's target type when it is
+  collected, as an impl block's is.
+- [ ] P29. Read, not run. A cell declares a type name that a std file
+  declares: a method added in a later cell cannot use a bare field
+  name and must write `self.`.
 
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
@@ -1996,6 +2026,7 @@ right after:
 | P10, P12 | `5fe2d37e6` | `cases/session_generator_versions` (8 scenarios); matrix 73, 74, 85, 86, 137 and 154. One root: a generator's helper functions were registered once per name, so a later declaration reused the first one's body and signature |
 | P6 | `04dca7262` | matrix 103: two closures and one value whose destructor calls both close without a refusal |
 | P21 | `62e0b50c0`, `d4cf718e0`, `41bed2f20` | `session_gate_allocations_test` imports a header it writes itself and requires no leak (55 blocks before); matrix 105 to 108 |
+| P22 | `77f137729` | `cases/session_facts_follow_declarations`, `run_session_type_declared_again`: each value keeps its own methods directly, through an earlier function, as a trait object, in a derive and at close; a name that was an alias and one that becomes an alias |
 | P15 | `b0f28ddf8` | `cases/session_partial_move` (2 scenarios); before it, the call after the move ended in a segmentation fault |
 | P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
 | P9 | `2caf0cc95` | (read) the fields and every path gated on them are deleted |
@@ -2052,7 +2083,12 @@ Still open, and what each waits for:
   `session/m13` (the C-import leaks, the `Pulled` leak, the view across
   a writing call, and fourteen on `session/m13`). They move to one
   branch cut from main, which is batteried and merged first; both
-  session branches are then rebased, and stay drafts until then.
+  session branches are then rebased, and stay drafts until then. Two
+  more belong there and are not fixed: a method given through an alias
+  (`type Tag = Other`, `impl Tag`) cannot use a bare field name, in a
+  plain program too; and a closure whose parameter has the name of an
+  outer binding is taken to capture that binding (matrix 198, 200,
+  202 of the larger matrix).
 - P15's rule is a choice not ruled: a field or a payload cannot be moved
   out of a top-level binding of a session; the binding is taken apart
   with a pattern or moved whole. D283 asks the same of a caller who
