@@ -11121,9 +11121,29 @@ impl Sema:
         if decl > 0: body_by_node.insert(decl, bid as i32)
         bid
 
+    fn audit_use_omitted(kind: UseKind, flags: i32) -> bool:
+        if session.frame_node <= 0: return false
+        let omit = with_getenv_str("WITH_MIR_AUDIT_OMIT_USE")
+        if omit.len() == 0: return false
+        match kind:
+            UseKind.CALLS_BODY => omit == "CALLS_BODY"
+            UseKind.CALLS_FAMILY => omit == "CALLS_FAMILY"
+            UseKind.CALLS_PARAM => omit == "CALLS_PARAM"
+            UseKind.CALLS_DYN => omit == "CALLS_DYN"
+            UseKind.CALLS_VALUE => omit == "CALLS_VALUE"
+            UseKind.DROPS => omit == "DROPS"
+            UseKind.READS => omit == "READS"
+            UseKind.WRITES => omit == "WRITES"
+            UseKind.TAKES_BODY => (flags == 0 and omit == "TAKES_BODY") or (flags == 1 and omit == "OWNED_BY_CALLABLE")
+            UseKind.TAKES_FAMILY => omit == "TAKES_FAMILY"
+            UseKind.MAKES_OBJECT => omit == "MAKES_OBJECT"
+            UseKind.STARTS => omit == "STARTS"
+            UseKind.HANDS_OUT => omit == "HANDS_OUT"
+
     mut fn record_body_use(body: BodyId, u: BodyUse):
         let idx = body as i32
         if idx < 0 or idx >= body_use_head.len32(): return
+        if audit_use_omitted(u.kind, u.flags): return
         let uid = body_uses.len32()
         body_uses.push(u)
         body_use_next.push(body_use_head[idx])
