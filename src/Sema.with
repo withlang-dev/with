@@ -10732,12 +10732,16 @@ impl Sema:
         generic_subst_param_syms = saved_syms
         generic_subst_type_ids = saved_types
         if not meets_bounds: session_pin_instance(instance_of)
-        if not meets_bounds or generic_specialization_cache.contains(instance): return
+        if not meets_bounds: return
         let mono = pool_intern(f"{pool_resolve(named)}__sema__{instance}")
-        let concrete = []
-        for _ in 0..ast.fn_meta_param_count(meta): concrete.push(0)
-        let sig = check_fn_body_concrete(template, tp_syms, types, mono, concrete, template)
-        if sig >= 0: generic_specialization_cache.insert(sema_owned_text(instance), sig_return_type(sig))
+        let known = concrete_specialization_by_sym.get(mono) ?? -1
+        var sig = if known >= 0: concrete_specialization_sigs[known] else: -1
+        if not generic_specialization_cache.contains(instance):
+            let concrete = []
+            for _ in 0..ast.fn_meta_param_count(meta): concrete.push(0)
+            sig = check_fn_body_concrete(template, tp_syms, types, mono, concrete, template)
+            if sig >= 0: generic_specialization_cache.insert(sema_owned_text(instance), sig_return_type(sig))
+        if sig >= 0 and session_sig_shape(sig, template) != session_instance_abi(instance_of): session_pin_instance(instance_of)
 
     fn session_fn_abi(sym: i32, decl: i32) -> str:
         let sig: i32 = sig_lookup.get(sym) ?? -1
