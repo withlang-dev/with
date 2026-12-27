@@ -750,9 +750,9 @@ Each with a test that failed first; merged in #4039.
 
 ### 6A.5 Defects still open
 
-Fifteen, on macOS. Archive extraction does not restore a member's
-modification time until a seed carries the runtime call (A3 below). Fourteen
-are group P: six reads of freed or unset memory from safe code, two
+Thirteen, on macOS. Archive extraction does not restore a member's
+modification time until a seed carries the runtime call (A3 below). Twelve
+are group P: five reads of freed or unset memory from safe code, two
 wrong behaviours and three defects read in the code, found by the fifth
 review and by `docs/proposals/017-jupyter-surgery.md`, which proposes
 the change that closes them.
@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 139 items, 15 open (A3 and P1 to P14): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 139 items, 13 open (A3 and twelve of P1 to P14): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1819,7 +1819,7 @@ Reads of freed or unset memory from safe code:
   return type, or a return type alias that changed: the earlier instance
   keeps its callers, nothing records that it is still called, a binding
   it reads is moved, and the call reads freed memory. (Step 5.)
-- [ ] P3. A function value assigned, in a later cell, to a variable an
+- [x] P3. A function value assigned, in a later cell, to a variable an
   earlier function calls; or an impl written in a later cell and called
   through an earlier function that takes the trait object: the later
   body is called before a binding it reads has a value. No panic and no
@@ -1869,7 +1869,7 @@ P1 to P5, P7 and P10):
 - [ ] P12. A `gen fn` redefined with another signature stops the
   compiler with invalid MIR: its synthesized run function takes the
   earlier signature (matrix 85, 86). (Step 3.)
-- [ ] P13. Every cell with a `c_import` leaks compiler memory: the table
+- [x] P13. Every cell with a `c_import` leaks compiler memory: the table
   of emitted names is cleared when an import begins and never freed
   when it ends (matrix 39, 40, 105 to 108, 135, 152).
 - [ ] P14. A panic inside a pulled generator's body, resumed in a later
@@ -1890,9 +1890,26 @@ is that the check before the cell runs refuses them. P4 is not covered
 by it (a view into what a binding owns), and P10 trips it and then meets
 P14.
 
-Done of the surgery: step 1 (`2caf0cc95`), step 8 (`2ba4a5bf6`). Step 2
-waits for matrix scenario 170 as its test. Step 3 is with the reviewer
-on `session/surgery-bodies`.
+Done of the surgery, on the branch `session/surgery`:
+
+| Step | Commit | What |
+|---|---|---|
+| 1 | `2caf0cc95` | One `SessionState` on Sema; the first engine's dead fields gone; the initializer list rebuilt for each cell |
+| 3 | `c87ea14a8` | Body identity (`BodyId`, `BodyRecord`, `MirBody.body`); the effect tables keyed by it; dispatch expanded when asked. By the reviewer, with `1b5966d73` and `af395dca2`, two defects its inventory found, each with a test |
+| 8 | `2ba4a5bf6`, `30701f204`, `0819a2e6e` | The presence check, and a binding's flag cleared wherever its value is destroyed or its storage given up |
+
+Step 3 closed P3: a dispatcher is no longer expanded once, so a callable
+or an impl a later cell adds is seen, and both programs are refused
+before the cell runs (matrix 171, 172). P13 is fixed in `480c5e0e2`. P12
+is not body identity: the generator's state type and its run and each
+functions are registered once for a name and reused for the new
+signature (`ensure_generator_state_type`, `register_generator_functions`
+in `src/SemaDecl.with`); it goes with step 10. Step 2 and P5 are fixed on
+`session/surgery-step2` and wait for their suites on the merged base.
+Step 4 is with the reviewer on `session/surgery-audit`. Step 7 has
+begun on `session/surgery-frame`: the frame as slots and names, the
+ordered effects and their forward fold, run beside today's commit and
+reported when they disagree.
 
 Not reproduced: the fifth review's third defect, an inherited default
 method that reads a session binding. Such a method is refused at check
