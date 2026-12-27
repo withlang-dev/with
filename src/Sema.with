@@ -66,22 +66,6 @@ enum VarState: i32:
     LIVE = 0
     MOVED = 1
 
-type SessionBinding {
-    declared: i32,
-    storage: i32,
-    moved_in: i32,
-    unset_in: i32,
-    generation: i32,
-    tid: i32,
-    mutable: i32,
-    slot: bool,
-    flagged: bool,
-    guards: i32,
-    rebound_from: i32,
-    rebound_in: i32,
-    retired: bool,
-}
-
 enum SessionUse: i32:
     CALLS = 0
     VALUE = 1
@@ -104,66 +88,157 @@ enum FrameOpKind: i32:
 type FrameOp {
     kind: i32,
     at: i32,
+    statement: i32,
     name: i32,
+    slot: i32,
+    earlier: i32,
     tid: i32,
     mutable: i32,
     empty: bool,
 }
+impl Copy for FrameOp
 
 type FrameSlot {
-    tid: i32,
     node: i32,
+    tid: i32,
     has_value: bool,
+    emptied_at: i32,
+    unset: bool,
+    stale: bool,
+    carrier: i32,
+    flag: i32,
 }
+impl Copy for FrameSlot
 
 type FrameName {
     name: i32,
-    slot: isize,
+    slot: i32,
     mutable: i32,
     declared: i32,
 }
+impl Copy for FrameName
 
 type SessionFrame {
     slots: List[FrameSlot],
     names: List[FrameName],
 }
 
+const SESSION_EVERY_STATEMENT: i32 = 2147483647
+
+fn session_frame_new() -> SessionFrame: SessionFrame { slots: [], names: [] }
+
+fn session_slot_global(node: i32) -> str: f"__with_frame$binding{node}"
+
+fn session_flag_global(node: i32) -> str: f"__with_frame_set$binding{node}"
+
 impl SessionFrame:
     fn named(name: i32) -> isize:
-        for (at, held) in names.enumerate():
-            if held.name == name: return at
+        for (at, bound) in names.enumerate():
+            if bound.name == name: return at
         -1
 
-    mut fn bind(name: i32, tid: i32, node: i32, mutable: i32, has_value: bool):
-        slots.push(FrameSlot { tid, node, has_value })
+    fn slot_at(node: i32) -> isize:
+        if node == 0: return -1
+        for (at, slot) in slots.enumerate():
+            if slot.node == node: return at
+        -1
+
+    fn held(name: i32) -> isize:
         let at = named(name)
-        if at >= 0: unbind(name)
-        names.push(FrameName { name, slot: slots.len() - 1, mutable, declared: node })
+        if at < 0: -1 else: slot_at(names[at].slot)
+
+    fn copied() -> SessionFrame:
+        let kept_slots = []
+        for slot in &slots: kept_slots.push(slot)
+        let kept_names = []
+        for bound in &names: kept_names.push(bound)
+        SessionFrame { slots: kept_slots, names: kept_names }
+
+    fn owner(node: i32) -> i32:
+        for bound in &names:
+            if bound.slot == node: return bound.name
+        0
+
+    mut fn bind(name: i32, slot: FrameSlot, mutable: i32, declared: i32):
+        let at = named(name)
+        if at >= 0 and names[at].declared == 0: drop_slot(names[at].slot)
+        slots.push(slot)
+        if at < 0:
+            names.push(FrameName { name, slot: slot.node, mutable, declared })
+            return
+        names[at] = FrameName { name, slot: slot.node, mutable, declared }
+
+    mut fn rebind(name: i32, mutable: i32, declared: i32):
+        let at = named(name)
+        if at < 0: return
+        names[at].mutable = mutable
+        names[at].declared = declared
 
     mut fn unbind(name: i32):
         let kept = []
-        for held in &names:
-            if held.name != name: kept.push(held)
+        for bound in &names:
+            if bound.name != name: kept.push(bound)
         names = kept
+
+    mut fn vacate(name: i32, emptied_at: i32, unset: bool):
+        let at = held(name)
+        if at < 0: return
+        slots[at].has_value = false
+        slots[at].emptied_at = emptied_at
+        slots[at].unset = unset
+
+    mut fn fill(name: i32):
+        let at = held(name)
+        if at < 0: return
+        slots[at].has_value = true
+        slots[at].emptied_at = 0
+        slots[at].unset = false
+
+    mut fn stale(name: i32):
+        let at = held(name)
+        if at >= 0: slots[at].stale = true
+
+    mut fn freshen():
+        let fresh = []
+        for slot in &slots: fresh.push(FrameSlot { node: slot.node, tid: slot.tid, has_value: slot.has_value, emptied_at: slot.emptied_at, unset: slot.unset, stale: false, carrier: slot.carrier, flag: slot.flag })
+        slots = fresh
+
+    mut fn drop_slot(node: i32):
+        let kept = []
+        for slot in &slots:
+            if slot.node != node: kept.push(slot)
+        slots = kept
+
+    mut fn drop_unnamed():
+        let kept = []
+        for slot in &slots:
+            if owner(slot.node) != 0: kept.push(slot)
+        slots = kept
+
+    mut fn forget_promised():
+        let kept = []
+        let promised = []
+        for bound in &names:
+            if bound.declared != 0: kept.push(bound) else: promised.push(bound.slot)
+        names = kept
+        for node in &promised: drop_slot(node)
 
 type SessionState {
     frame_node: i32,
+    frame: SessionFrame,
+    before: SessionFrame,
     ops: List[FrameOp],
-    bindings: List[SessionBinding],
+    generations: HashMap[i32, i32, Minted],
+    slot_uses: HashMap[i64, i32, Minted],
+    slot_reads: List[(i64, i32)],
     edges: List[SessionEdge],
     pinned_templates: List[i32],
     release_sequence: List[i32],
-    storage_writers: List[(i32, i32)],
-    binding_index: HashMap[i32, i32, Minted],
-    rebinds: HashMap[i32, i32, Minted],
-    binding_slots: HashMap[i32, i32, Minted],
-    frame_stale: List[i32],
     imported_paths: List[str],
     interface_rest_paths: List[str],
     c_import_keys: List[str],
     link_libs: List[str],
     view_bindings: HashMap[i32, i32, Minted],
-    revived: HashMap[i32, i32, Minted],
     global_nodes: HashMap[i32, i32, Minted],
     file_labels: HashMap[i32, str, Minted],
     fn_abis: HashMap[i32, str, Minted],
@@ -178,32 +253,28 @@ type SessionState {
     emitted: HashMap[str, i32],
     revived_decls: HashMap[i32, i32, Minted],
     interface_rest_texts: List[str],
-    cell_moves: List[i32],
     ownership_refusals: i32,
     move_sites: HashMap[i32, i32, Minted],
-    cell_revives: List[i32],
     release: bool,
 }
 
 fn session_state_new() -> SessionState:
     SessionState {
         frame_node: 0,
+        frame: session_frame_new(),
+        before: session_frame_new(),
         ops: [],
-        bindings: [],
+        generations: sema_new_map_i32_i32(),
+        slot_uses: sema_new_map_i64_i32(),
+        slot_reads: [],
         edges: [],
         pinned_templates: [],
         release_sequence: [],
-        storage_writers: [],
-        binding_index: sema_new_map_i32_i32(),
-        rebinds: sema_new_map_i32_i32(),
-        binding_slots: sema_new_map_i32_i32(),
-        frame_stale: [],
         imported_paths: [],
         interface_rest_paths: [],
         c_import_keys: [],
         link_libs: [],
         view_bindings: sema_new_map_i32_i32(),
-        revived: sema_new_map_i32_i32(),
         global_nodes: sema_new_map_i32_i32(),
         file_labels: sema_new_map_i32_str(),
         fn_abis: sema_new_map_i32_str(),
@@ -218,10 +289,8 @@ fn session_state_new() -> SessionState:
         emitted: [:],
         revived_decls: [:],
         interface_rest_texts: [],
-        cell_moves: [],
         ownership_refusals: 0,
         move_sites: sema_new_map_i32_i32(),
-        cell_revives: [],
         release: false,
     }
 
@@ -229,22 +298,20 @@ impl SessionState:
     fn carried() -> SessionState:
         SessionState {
             frame_node,
-            ops: [],
-            bindings,
+            frame,
+            before,
+            ops,
+            generations,
+            slot_uses,
+            slot_reads,
             edges,
             pinned_templates,
             release_sequence,
-            storage_writers,
-            binding_index,
-            rebinds,
-            binding_slots,
-            frame_stale,
             imported_paths,
             interface_rest_paths,
             c_import_keys,
             link_libs,
             view_bindings,
-            revived,
             global_nodes,
             file_labels,
             fn_abis,
@@ -259,17 +326,10 @@ impl SessionState:
             emitted: [:],
             revived_decls,
             interface_rest_texts,
-            cell_moves,
             ownership_refusals: 0,
             move_sites,
-            cell_revives,
             release,
         }
-
-enum SessionRebind: i32:
-    KEEPS_STORAGE = 1
-    NEW_STORAGE = 2
-    VIEW = 3
 
 type BindingProvenance {
     view_origin_mask: i32,
@@ -995,7 +1055,6 @@ type Sema {
     ast: AstPool,
     decl_index_by_node: HashMap[i32, i32, Minted],
     decl_index_by_node_count: i32,
-    slot_order: List[i32],
     session: SessionState,
     superseded_decls: HashMap[i32, i32, Minted],
     script_capture_records: List[i32],
@@ -3058,7 +3117,6 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         ast: ast.clone(),
         decl_index_by_node: sema_new_map_i32_i32(),
         decl_index_by_node_count: 0,
-        slot_order: [],
         session: session_state_new(),
         superseded_decls: sema_new_map_i32_i32(),
         script_capture_records: [],
@@ -7727,8 +7785,7 @@ impl Sema:
             let removed_sym: i32 = bind_names[bind_names.len() - 1]
             let removed_node = binding_decl_node(removed_sym)
             if removed_node > 0: ended_bindings.insert(removed_sym, removed_node)
-            if session.frame_node > 0 and removed_node >= session.frame_node and ast.script_binding_node(removed_sym) == removed_node and session_cell_main(current_fn_decl_node):
-                if bind_states[bind_states.len() - 1] == VarState.MOVED: session.cell_moves.push(removed_sym) else: session.cell_revives.push(removed_sym)
+            if session.frame_node > 0 and removed_node >= session.frame_node and ast.script_binding_node(removed_sym) == removed_node and session_cell_main(current_fn_decl_node): session_note_scope_end(removed_sym, bind_states[bind_states.len() - 1] == VarState.MOVED)
             check_live_views_for_origin(removed_sym, removed_node)
             poison_live_views_for_origin(removed_sym, removed_node)
             if pending_generic_binding_base.contains(removed_sym):
@@ -9380,6 +9437,7 @@ impl Sema:
             closure_capture_summary_data.push(capture_syms[i])
             closure_capture_summary_data.push(capture_effs[i])
             closure_capture_summary_data.push(scope_lookup(capture_syms[i]))
+            if session.frame_node > 0 and script_capture_indices.contains(scope_name_map.get(capture_syms[i]) ?? -1): session_note_slot_use(sema_pair_key(closure_node, i + 1), capture_syms[i])
         closure_capture_summary_starts.insert(closure_node, start)
         closure_capture_summary_counts.insert(closure_node, count)
 
@@ -10670,26 +10728,13 @@ impl Sema:
         current_cell = CellId((current_cell as i32) + 1)
         session.frame_node = frame_node
         session.ops = []
+        session.slot_reads = []
         session.release = release
         module_path_by_file = sema_new_map_i32_str()
         session.move_sites = sema_new_map_i32_i32()
-        session.storage_writers = []
         session.revived_decls = sema_new_map_i32_i32()
-        let retired = []
-        for sym in &slot_order:
-            if session_binding(sym).retired: retired.push(sym)
-        if retired.len() > 0:
-            for sym in &retired:
-                let flag = session_flag_of(sym)
-                slot_forget(sym)
-                session_set_storage(sym, 0)
-                slot_forget(flag)
-            let live = []
-            for sym in &slot_order:
-                if slot_known(sym): live.push(sym)
-            slot_order = live
-        session.rebinds = sema_new_map_i32_i32()
-        session.binding_slots = sema_new_map_i32_i32()
+        session.frame.drop_unnamed()
+        session.before = session.frame.copied()
         for bi in 0..ast.script_binding_count():
             let binding = ast.state.script_binding_nodes[bi]
             if binding < frame_node: continue
@@ -10974,9 +11019,7 @@ impl Sema:
             let di = find_decl_index(node)
             if di >= 0 and (not superseded_decls.contains(di) or session_called_past(di, walked)): return true
         if not taken: return false
-        let slots = []
-        for slot in &slot_order: slots.push(slot)
-        for slot in &slots:
+        for slot in session_slot_names():
             if session_declared(slot) != 0 and type_may_call(slot_type(slot), 0, true): return true
         let module_globals = []
         for di in &global_init_order:
@@ -11325,146 +11368,158 @@ impl Sema:
             let sym = ast.state.script_binding_syms[bi]
             let binding = ast.state.script_binding_nodes[bi]
             if binding < session.frame_node or pool_resolve(sym) == "_": continue
-            session_bump_generation(sym)
+            session.generations.insert(sym, session_generation_of(sym) + 1)
             let tid: i32 = typed_binding_types.get(binding) ?? 0
             let view = tid == 0 or type_is_ephemeral_value(tid) or session.view_bindings.contains(binding)
-            let held = session_declared(sym)
-            if held != 0 and session_settle_rebind(sym, binding, tid, view): continue
-            if view:
-                session.binding_slots.insert(binding, 0)
-                continue
-            if held == 0: session.ops.push(FrameOp { kind: FrameOpKind.DEFINE as i32, at: binding, name: sym, tid, mutable: ast.get_data2(binding as NodeId) % 2, empty: unassigned_lets.contains(binding) })
-            session_set_declared(sym, binding)
-            slot_set(sym, tid, ast.get_data2(binding as NodeId) % 2)
-            session_set_storage(sym, binding)
-            session.storage_writers.push((sym, binding))
-            session_note_flag(sym, binding)
+            if session_is_live(sym): session_settle_rebind(sym, binding, tid, view)
+            else if not view: session_emit(FrameOp { kind: FrameOpKind.DEFINE as i32, at: binding, statement: session_statement_ordinal(binding), name: sym, slot: binding, earlier: 0, tid, mutable: ast.get_data2(binding as NodeId) % 2, empty: false })
         session_settle_moves()
+        session.frame.forget_promised()
+        session_settle_uses()
+        session_assert_replay()
 
-    fn session_binding(sym: i32) -> SessionBinding:
-        let at = session.binding_index.get(sym) ?? -1
-        if at < 0: SessionBinding { declared: 0, storage: 0, moved_in: 0, unset_in: 0, generation: 0, tid: 0, mutable: 0, slot: false, flagged: false, guards: 0, rebound_from: 0, rebound_in: 0, retired: false } else: session.bindings[at]
+    fn slot_known(sym: i32) -> bool: session.frame.named(sym) >= 0
 
-    mut fn session_bind(sym: i32, record: SessionBinding):
-        let at = session.binding_index.get(sym) ?? -1
-        if at >= 0:
-            session.bindings[at] = record
-            return
-        session.binding_index.insert(sym, session.bindings.len32())
-        session.bindings.push(record)
+    fn slot_type(sym: i32) -> i32:
+        let at = session.frame.held(sym)
+        if at < 0: 0 else: session.frame.slots[at].tid
 
-    fn slot_known(sym: i32) -> bool: session_binding(sym).slot
-
-    fn slot_type(sym: i32) -> i32: session_binding(sym).tid
-
-    fn slot_mutable(sym: i32) -> i32: session_binding(sym).mutable
+    fn slot_mutable(sym: i32) -> i32:
+        let at = session.frame.named(sym)
+        if at < 0: 0 else: session.frame.names[at].mutable
 
     mut fn slot_set(sym: i32, tid: i32, mutable: i32):
-        var record = session_binding(sym)
-        if not record.slot: slot_order.push(sym)
-        record.slot = true
-        record.tid = tid
-        record.mutable = mutable
-        session_bind(sym, record)
+        let node = ast.script_binding_node(sym)
+        session.frame.bind(sym, FrameSlot { node, tid, has_value: true, emptied_at: 0, unset: false, stale: false, carrier: sym, flag: 0 }, mutable, 0)
+        if session.frame_node > 0: return
+        for (at, bound) in ast.state.script_binding_syms.enumerate():
+            if bound == sym: session.slot_uses.insert(sema_pair_key(ast.state.script_binding_nodes[at], 0), node)
 
-    mut fn slot_set_mutable(sym: i32, mutable: i32):
-        var record = session_binding(sym)
-        record.mutable = mutable
-        session_bind(sym, record)
+    fn session_declared(sym: i32) -> i32:
+        let at = session.frame.named(sym)
+        if at < 0: 0 else: session.frame.names[at].declared
 
-    mut fn slot_forget(sym: i32):
-        if not session.binding_index.contains(sym): return
-        var record = session_binding(sym)
-        record.slot = false
-        record.tid = 0
-        record.mutable = 0
-        record.flagged = false
-        record.guards = 0
-        record.retired = false
-        session_bind(sym, record)
+    fn session_is_live(sym: i32) -> bool: session_declared(sym) != 0
 
-    mut fn session_retire(sym: i32):
-        var record = session_binding(sym)
-        record.retired = true
-        session_bind(sym, record)
+    fn session_storage_of(sym: i32) -> i32:
+        let at = session.frame.named(sym)
+        if at < 0 or session.frame.names[at].declared == 0: 0 else: session.frame.names[at].slot
 
-    mut fn session_set_rebound_from(sym: i32, earlier: i32):
-        var record = session_binding(sym)
-        record.rebound_from = earlier
-        record.rebound_in = session.frame_node
-        session_bind(sym, record)
+    fn session_moved_in(sym: i32) -> i32:
+        let at = session.frame.held(sym)
+        if at < 0 or session.frame.slots[at].has_value: 0 else: session.frame.slots[at].emptied_at
 
-    fn session_rebound_from(sym: i32) -> i32:
-        let record = session_binding(sym)
-        if record.rebound_in == session.frame_node: record.rebound_from else: 0
+    fn session_is_moved(sym: i32) -> bool:
+        let at = session.frame.held(sym)
+        at >= 0 and not session.frame.slots[at].has_value
 
-    fn session_declared(sym: i32) -> i32: session_binding(sym).declared
+    fn session_is_unset(sym: i32) -> bool:
+        let at = session.frame.held(sym)
+        at >= 0 and session.frame.slots[at].unset
 
-    fn session_is_live(sym: i32) -> bool: session_binding(sym).declared != 0
+    fn session_generation_of(sym: i32) -> i32: session.generations.get(sym) ?? 0
 
-    fn session_storage_of(sym: i32) -> i32: session_binding(sym).storage
+    fn session_slot_names() -> List[i32]:
+        let names = []
+        for held in &session.frame.names: names.push(held.name)
+        names
 
-    fn session_moved_in(sym: i32) -> i32: session_binding(sym).moved_in
+    fn session_slot_at(node: i32) -> i32: session.slot_uses.get(sema_pair_key(node, 0)) ?? 0
 
-    fn session_is_moved(sym: i32) -> bool: session_binding(sym).moved_in != 0
+    fn session_capture_slot(closure: i32, index: isize) -> i32: session.slot_uses.get(sema_pair_key(closure, index + 1)) ?? 0
 
-    fn session_is_unset(sym: i32) -> bool: session_binding(sym).unset_in != 0
+    fn session_slot_carrier(slot: i32) -> i32:
+        let at = session.frame.slot_at(slot)
+        if at < 0: 0 else: session.frame.slots[at].carrier
 
-    fn session_generation_of(sym: i32) -> i32: session_binding(sym).generation
+    fn session_slot_flag(slot: i32) -> i32:
+        let at = session.frame.slot_at(slot)
+        if at < 0: 0 else: session.frame.slots[at].flag
 
-    mut fn session_set_declared(sym: i32, node: i32):
-        var record = session_binding(sym)
-        record.declared = node
-        session_bind(sym, record)
+    fn session_slot_type(slot: i32) -> i32:
+        let at = session.frame.slot_at(slot)
+        if at < 0: 0 else: session.frame.slots[at].tid
 
-    mut fn session_set_storage(sym: i32, node: i32):
-        var record = session_binding(sym)
-        record.storage = node
-        session_bind(sym, record)
+    fn session_slot_mutable(slot: i32) -> i32:
+        let name = session.frame.owner(slot)
+        if name == 0: 1 else: slot_mutable(name)
 
-    mut fn session_set_moved(sym: i32, cell: i32):
-        var record = session_binding(sym)
-        record.moved_in = cell
-        session_bind(sym, record)
+    fn session_slot_name(slot: i32) -> i32:
+        let name = session.frame.owner(slot)
+        if name == 0: session_slot_carrier(slot) else: name
 
-    mut fn session_set_unset(sym: i32, cell: i32):
-        var record = session_binding(sym)
-        record.unset_in = cell
-        session_bind(sym, record)
+    fn session_slot_valued(slot: i32) -> bool:
+        let name = session.frame.owner(slot)
+        if name == 0: return true
+        let was = session.before.held(name)
+        not session_is_moved(name) and (was < 0 or session.before.slots[was].has_value)
 
-    mut fn session_restore_binding(sym: i32, before: &Sema):
-        var record = before.session_binding(sym)
-        let now = session_binding(sym)
-        record.generation = now.generation
-        record.rebound_from = now.rebound_from
-        record.rebound_in = now.rebound_in
-        record.slot = true
-        session_bind(sym, record)
-        session_note_flag(sym, record.storage)
+    fn session_flagged_slots() -> List[i32]:
+        let nodes = []
+        for slot in &session.frame.slots:
+            if slot.flag != 0: nodes.push(slot.node)
+        nodes
 
-    mut fn session_bump_generation(sym: i32):
-        var record = session_binding(sym)
-        record.generation += 1
-        session_bind(sym, record)
+    fn session_stale_slots() -> List[i32]:
+        let nodes = []
+        for slot in &session.frame.slots:
+            if slot.stale: nodes.push(slot.node)
+        nodes
 
-    mut fn session_note_flag(slot: i32, storage: i32):
-        let flag = pool_intern(f"{pool_resolve(slot)}$set")
-        slot_set(flag, ty_u8 as i32, 1)
-        var record = session_binding(flag)
-        record.flagged = true
-        record.guards = storage
-        session_bind(flag, record)
+    fn session_release_slots() -> List[i32]:
+        let nodes = []
+        let order = if session.release_sequence.len() > 0: session.release_sequence else: session_live_bindings()
+        for name in &order: nodes.push(session_storage_of(name))
+        nodes
 
-    fn session_flag_of(slot: i32) -> i32:
-        let flag = pool_lookup_symbol(f"{pool_resolve(slot)}$set")
-        if flag != 0 and session_binding(flag).flagged: flag else: 0
+    fn session_binding_op(binding: i32) -> FrameOp:
+        for op in &session.ops:
+            if op.at == binding and op.kind >= FrameOpKind.DEFINE as i32 and op.kind <= FrameOpKind.REBIND_VIEW as i32: return op
+        FrameOp { kind: 0, at: 0, statement: 0, name: 0, slot: 0, earlier: 0, tid: 0, mutable: 0, empty: false }
 
-    fn session_flag_storages() -> List[i32]:
-        let storages = []
-        for slot in &slot_order:
-            let storage = session_binding(slot).guards
-            if storage != 0: storages.push(storage)
-        storages
+    mut fn session_note_slot_use(key: i64, sym: i32):
+        if session.frame_node > 0 and not session_cell_main(current_fn_decl_node):
+            session.slot_reads.push((key, sym))
+            return
+        let at = session.frame.named(sym)
+        if at >= 0: session.slot_uses.insert(key, session.frame.names[at].slot)
+
+    mut fn session_settle_uses():
+        let reads = []
+        for read in &session.slot_reads: reads.push(read)
+        session.slot_reads = []
+        for (key, sym) in &reads:
+            let at = session.frame.named(sym)
+            if at >= 0: session.slot_uses.insert(key, session.frame.names[at].slot)
+
+    mut fn session_note_scope_end(sym: i32, moved: bool):
+        let bound = ast.script_binding_node(sym)
+        let latest = if bound >= session.frame_node: bound else: session_declared(sym)
+        let moved_at = if moved: session.move_sites.get(sym) ?? 0 else: 0
+        let site = if moved_at > bound or bound < session.frame_node: moved_at else: 0
+        session.ops.push(FrameOp { kind: if moved: FrameOpKind.MOVE as i32 else: FrameOpKind.REVIVE as i32, at: site, statement: if site > 0: session_statement_ordinal(site) else: 0, name: sym, slot: 0, earlier: 0, tid: 0, mutable: 0, empty: moved and unassigned_lets.contains(latest) })
+
+    mut fn session_slot(node: i32, tid: i32) -> FrameSlot:
+        FrameSlot { node, tid, has_value: true, emptied_at: 0, unset: false, stale: false, carrier: pool_intern(session_slot_global(node)), flag: pool_intern(session_flag_global(node)) }
+
+    mut fn session_emit(op: FrameOp):
+        if op.slot != 0: session.slot_uses.insert(sema_pair_key(op.at, 0), op.slot)
+        session_apply(op)
+        session.ops.push(op)
+
+    mut fn session_apply(op: &FrameOp):
+        if op.kind == FrameOpKind.DEFINE as i32 or op.kind == FrameOpKind.REBIND_NEW as i32:
+            let made = session_slot(op.at, op.tid)
+            session.frame.bind(op.name, made, op.mutable, op.at)
+        else if op.kind == FrameOpKind.REBIND_SAME as i32:
+            session.frame.rebind(op.name, op.mutable, op.at)
+            session.frame.fill(op.name)
+        else if op.kind == FrameOpKind.REBIND_VIEW as i32:
+            session.frame.unbind(op.name)
+        else if op.kind == FrameOpKind.MOVE as i32:
+            session.frame.vacate(op.name, if op.at > 0: op.at else: session.frame_node, op.empty)
+        else if op.kind == FrameOpKind.REVIVE as i32:
+            session.frame.fill(op.name)
 
     fn session_statement_ordinal(node: i32) -> i32:
         let main_sym = pool_lookup_symbol("main")
@@ -11479,183 +11534,92 @@ impl Sema:
             if node <= ast.get_extra(first + at): return at + 1
         count + 1
 
-    fn session_frame_now() -> SessionFrame:
-        var frame = SessionFrame { slots: [], names: [] }
-        for sym in &slot_order:
-            let declared = session_declared(sym)
-            if declared == 0: continue
-            frame.bind(sym, slot_type(sym), session_storage_of(sym), slot_mutable(sym), not session_is_moved(sym))
-            frame.names[frame.names.len() - 1].declared = declared
-        frame
-
-    mut fn session_fold(before: SessionFrame, set: &List[i32], completed: i32) -> SessionFrame:
-        var frame = before
+    fn session_ordered_ops() -> List[FrameOp]:
         let ordered = []
         for op in &session.ops:
             if op.at == 0 and op.kind == FrameOpKind.REVIVE as i32: ordered.push(op)
-        var placed = ordered.len()
-        while placed < session.ops.len():
-            var next = -1
-            for (at, op) in session.ops.enumerate():
-                if op.at == 0: continue
-                var taken = false
-                for earlier in &ordered:
-                    if earlier.at == op.at and earlier.kind == op.kind and earlier.name == op.name: taken = true
-                if not taken and (next < 0 or op.at < session.ops[next].at): next = at
-            if next < 0: break
-            ordered.push(session.ops[next])
-            placed += 1
+        let sited = ordered.len()
+        for op in &session.ops:
+            if op.at == 0: continue
+            var at = ordered.len()
+            ordered.push(op)
+            while at > sited and ordered[at - 1].at > op.at:
+                ordered[at] = ordered[at - 1]
+                at -= 1
+            ordered[at] = op
         for op in &session.ops:
             if op.at == 0 and op.kind == FrameOpKind.MOVE as i32: ordered.push(op)
+        ordered
+
+    mut fn session_replay(completed: i32) -> List[i32]:
+        session.frame = session.before.copied()
         let skipped = []
-        for op in &ordered:
-            if op.at != 0 and session_statement_ordinal(op.at) > completed:
+        for op in session_ordered_ops():
+            if op.statement > completed:
                 if op.kind != FrameOpKind.MOVE as i32 and not skipped.contains(op.name): skipped.push(op.name)
                 continue
-            let held = frame.named(op.name)
-            if op.kind == FrameOpKind.DEFINE as i32 or op.kind == FrameOpKind.REBIND_NEW as i32:
-                frame.bind(op.name, op.tid, op.at, op.mutable, true)
-            else if op.kind == FrameOpKind.REBIND_SAME as i32 and held >= 0:
-                frame.names[held].declared = op.at
-                frame.names[held].mutable = op.mutable
-                frame.slots[frame.names[held].slot].has_value = true
-            else if op.kind == FrameOpKind.REBIND_VIEW as i32:
-                frame.unbind(op.name)
-            else if op.kind == FrameOpKind.MOVE as i32 and held >= 0:
-                if op.at != 0 or not skipped.contains(op.name): frame.slots[frame.names[held].slot].has_value = false
-            else if op.kind == FrameOpKind.REVIVE as i32 and held >= 0:
-                frame.slots[frame.names[held].slot].has_value = true
-        for name in &skipped:
-            if frame.named(name) >= 0 or session_capture_blocker(name, false, false) == 0: continue
-            for op in &ordered:
-                if op.name != name or (op.kind != FrameOpKind.DEFINE as i32 and op.kind != FrameOpKind.REBIND_NEW as i32 and op.kind != FrameOpKind.REBIND_SAME as i32): continue
-                if op.kind == FrameOpKind.REBIND_SAME as i32 and frame.named(name) >= 0:
-                    frame.names[frame.named(name)].declared = op.at
-                    frame.names[frame.named(name)].mutable = op.mutable
-                else: frame.bind(op.name, op.tid, op.at, op.mutable, false)
-        for held in &frame.names:
-            if frame.slots[held.slot].has_value and frame.slots[held.slot].node != 0 and not set.contains(frame.slots[held.slot].node): frame.slots[held.slot].has_value = false
-        frame
+            if op.kind == FrameOpKind.MOVE as i32 and op.at == 0 and skipped.contains(op.name): continue
+            session_apply(op)
+        skipped
 
-    fn session_frame_differs(predicted: &SessionFrame) -> str:
-        let actual = session_frame_now()
-        for held in &actual.names:
-            let at = predicted.named(held.name)
-            if at < 0: return f"`{pool_resolve(held.name)}` is bound after the cell and the fold unbinds it"
-            let slot = actual.slots[held.slot]
-            let wanted = predicted.slots[predicted.names[at].slot]
-            if slot.node != wanted.node or resolve_alias(slot.tid as TypeId) != resolve_alias(wanted.tid as TypeId) or slot.has_value != wanted.has_value or held.mutable != predicted.names[at].mutable or held.declared != predicted.names[at].declared:
-                return f"`{pool_resolve(held.name)}`: storage {slot.node} type {slot.tid} value {slot.has_value} mutable {held.mutable} declared {held.declared}; the fold says storage {wanted.node} type {wanted.tid} value {wanted.has_value} mutable {predicted.names[at].mutable} declared {predicted.names[at].declared}"
-        for held in &predicted.names:
-            if actual.named(held.name) < 0: return f"`{pool_resolve(held.name)}` is unbound after the cell and the fold binds it"
+    mut fn session_assert_replay():
+        let checked = session.frame.copied()
+        let skipped = session_replay(SESSION_EVERY_STATEMENT)
+        let differs = if skipped.len() > 0: f"an effect on `{pool_resolve(skipped[0])}` is recorded past the cell's last statement" else: session_frame_differs(checked)
+        session.frame = checked
+        if differs.len() > 0: diags.emit(Diagnostic.err(f"BUG: the effects the checker recorded for this cell do not replay to the frame it ended with: {differs}", diagnostic_node_span(session.frame_node)))
+
+    fn session_frame_differs(checked: &SessionFrame) -> str:
+        for held in &checked.names:
+            let at = session.frame.named(held.name)
+            if at < 0: return f"`{pool_resolve(held.name)}` is bound after the cell and the replay unbinds it"
+            let replayed = session.frame.names[at]
+            if checked.slot_at(held.slot) < 0 or session.frame.slot_at(replayed.slot) < 0: return f"`{pool_resolve(held.name)}` names storage {held.slot}, and the replay storage {replayed.slot}, and the frame does not hold both"
+            let slot = checked.slots[checked.slot_at(held.slot)]
+            let wanted = session.frame.slots[session.frame.slot_at(replayed.slot)]
+            if held.slot != replayed.slot or resolve_alias(slot.tid as TypeId) != resolve_alias(wanted.tid as TypeId) or slot.has_value != wanted.has_value or slot.emptied_at != wanted.emptied_at or slot.unset != wanted.unset or held.mutable != replayed.mutable or held.declared != replayed.declared:
+                return f"`{pool_resolve(held.name)}`: storage {held.slot} type {slot.tid} value {slot.has_value} emptied at {slot.emptied_at} unset {slot.unset} mutable {held.mutable} declared {held.declared}; the replay says storage {replayed.slot} type {wanted.tid} value {wanted.has_value} emptied at {wanted.emptied_at} unset {wanted.unset} mutable {replayed.mutable} declared {replayed.declared}"
+        for held in &session.frame.names:
+            if checked.named(held.name) < 0: return f"`{pool_resolve(held.name)}` is unbound after the cell and the replay binds it"
         ""
 
-    mut fn session_settle_run(before: &Sema, set: &List[i32], completed: i32):
-        session.frame_stale = []
-        let stopped = []
-        for bi in 0..ast.script_binding_count():
-            let sym = ast.state.script_binding_syms[bi]
-            let node = ast.state.script_binding_nodes[bi]
-            if node >= session.frame_node and session_statement_ordinal(node) > completed and not stopped.contains(sym) and pool_resolve(sym) != "_": stopped.push(sym)
-        for sym in &stopped: session_settle_stopped_binding(sym, before, completed)
-        let slots = []
-        for slot in &slot_order: slots.push(slot)
-        for sym in &slots:
-            if stopped.contains(sym) or session_moved_in(sym) < session.frame_node or before.session_is_moved(sym) or not before.session_is_live(sym): continue
-            let site = session.move_sites.get(sym) ?? 0
-            if site == 0 or session_statement_ordinal(site) <= completed: continue
-            session_set_moved(sym, 0)
-            session_set_unset(sym, 0)
-        for sym in &slots:
-            if not session_is_live(sym) or session_is_moved(sym): continue
-            let storage = session_storage_of(sym)
-            if storage == 0 or set.contains(storage): continue
-            let site = session.move_sites.get(sym) ?? 0
-            session_set_moved(sym, if site > 0: site else: session.frame_node)
-            session_set_unset(sym, session.frame_node)
-            session.frame_stale.push(sym)
+    mut fn session_commit_run(set: &List[i32], completed: i32):
+        let skipped = session_replay(completed)
+        session.frame.freshen()
+        for name in &skipped:
+            if session.frame.named(name) >= 0 or session_capture_blocker(name, false, false) == 0: continue
+            for op in session_ordered_ops():
+                if op.name != name or op.kind < FrameOpKind.DEFINE as i32 or op.kind > FrameOpKind.REBIND_NEW as i32: continue
+                if op.kind == FrameOpKind.REBIND_SAME as i32 and session.frame.named(name) >= 0:
+                    session.frame.rebind(name, op.mutable, op.at)
+                    continue
+                let reserved = session_slot(op.at, op.tid)
+                session.frame.bind(name, reserved, op.mutable, op.at)
+                session.frame.vacate(name, session.frame_node, true)
+                session.frame.stale(name)
+        let emptied = []
+        for held in &session.frame.names:
+            let at = session.frame.slot_at(held.slot)
+            if at >= 0 and session.frame.slots[at].has_value and session.frame.slots[at].flag != 0 and not set.contains(held.slot): emptied.push(held.name)
+        for name in &emptied:
+            let site = session.move_sites.get(name) ?? 0
+            session.frame.vacate(name, if site > 0: site else: session.frame_node, true)
+            session.frame.stale(name)
 
-    mut fn session_settle_stopped_binding(sym: i32, before: &Sema, completed: i32):
-        var last = 0
-        var storage = before.session_storage_of(sym)
-        for bi in 0..ast.script_binding_count():
-            let node = ast.state.script_binding_nodes[bi]
-            if ast.state.script_binding_syms[bi] != sym or node < session.frame_node or session_statement_ordinal(node) > completed: continue
-            let kind = session.rebinds.get(node) ?? 0
-            last = node
-            if kind == SessionRebind.VIEW as i32: storage = 0 else if kind != SessionRebind.KEEPS_STORAGE as i32: storage = node
-        let held = if last != 0: last else: before.session_declared(sym)
-        let parked = pool_lookup_symbol(f"{pool_resolve(sym)}$earlier{held}")
-        if parked != 0:
-            let parked_flag = session_flag_of(parked)
-            slot_forget(parked)
-            session_set_storage(parked, 0)
-            if parked_flag != 0: slot_forget(parked_flag)
-        if last == 0 and before.session_is_live(sym):
-            session_restore_binding(sym, before)
-        else if last == 0 and session_capture_blocker(sym, false, false) != 0:
-            return
-        else if last == 0 or storage == 0:
-            session_set_declared(sym, 0)
-            slot_forget(sym)
-            session_set_storage(sym, 0)
-            let kept = []
-            for slot in &slot_order:
-                if slot != sym: kept.push(slot)
-            slot_order = kept
-            return
-        else:
-            slot_set(sym, typed_binding_types.get(last) ?? 0, ast.get_data2(last as NodeId) % 2)
-            session_set_storage(sym, storage)
-            session_set_declared(sym, last)
-            session_set_moved(sym, 0)
-            session_set_unset(sym, 0)
-            session_note_flag(sym, storage)
-        if not slot_order.contains(sym): slot_order.push(sym)
-        let site = session.move_sites.get(sym) ?? 0
-        if site >= session.frame_node and site > last and session_statement_ordinal(site) <= completed:
-            session_set_moved(sym, site)
-            session_set_unset(sym, session.frame_node)
-
-    mut fn session_settle_rebind(sym: i32, binding: i32, tid: i32, view: bool) -> bool:
+    mut fn session_settle_rebind(sym: i32, binding: i32, tid: i32, view: bool):
         let old_tid = slot_type(sym)
         let old_mut = slot_mutable(sym)
         let new_mut = ast.get_data2(binding as NodeId) % 2
+        let held = session_storage_of(sym)
+        let statement = session_statement_ordinal(binding)
         if not view and resolve_alias(old_tid as TypeId) == resolve_alias(tid as TypeId):
             let writer = if old_mut != 0 and new_mut == 0: session_capture_blocker(sym, true, true) else: 0
             if writer != 0: session_refuse_rebind(sym, binding, writer, "become immutable", "assigns to")
-            session.rebinds.insert(binding, SessionRebind.KEEPS_STORAGE as i32)
-            session.ops.push(FrameOp { kind: FrameOpKind.REBIND_SAME as i32, at: binding, name: sym, tid, mutable: new_mut, empty: unassigned_lets.contains(binding) })
-            session.storage_writers.push((sym, binding))
-            session_set_declared(sym, binding)
-            slot_set_mutable(sym, new_mut)
-            return true
+            session_emit(FrameOp { kind: FrameOpKind.REBIND_SAME as i32, at: binding, statement, name: sym, slot: held, earlier: 0, tid, mutable: new_mut, empty: false })
+            return
         let user = session_capture_blocker(sym, true, false)
         if user != 0: session_refuse_rebind(sym, binding, user, if view: "become a view" else: "change type", "uses")
-        let held = session_declared(sym)
-        let earlier = pool_intern(f"{pool_resolve(sym)}$earlier{held}")
-        slot_set(earlier, old_tid, old_mut)
-        session_set_storage(earlier, session_storage_of(sym))
-        session_note_flag(earlier, session_storage_of(sym))
-        if held >= session.frame_node: session.binding_slots.insert(held, earlier) else: session_set_rebound_from(sym, earlier)
-        let others = List[(i32, i32)].new()
-        for (named, node) in &session.storage_writers:
-            if named == sym: session.binding_slots.insert(node, earlier) else: others.push((named, node))
-        session.storage_writers = others
-        session_retire(earlier)
-        session.rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
-        session.ops.push(FrameOp { kind: if view: FrameOpKind.REBIND_VIEW as i32 else: FrameOpKind.REBIND_NEW as i32, at: binding, name: sym, tid, mutable: new_mut, empty: unassigned_lets.contains(binding) })
-        if view:
-            let flag = session_flag_of(sym)
-            if flag != 0: slot_forget(flag)
-            session_set_declared(sym, 0)
-            slot_forget(sym)
-            session_set_storage(sym, 0)
-            let kept = []
-            for slot in &slot_order:
-                if slot != sym: kept.push(slot)
-            slot_order = kept
-        false
+        session_emit(FrameOp { kind: if view: FrameOpKind.REBIND_VIEW as i32 else: FrameOpKind.REBIND_NEW as i32, at: binding, statement, name: sym, slot: if view: 0 else: binding, earlier: held, tid, mutable: new_mut, empty: false })
 
     mut fn session_refuse_rebind(sym: i32, binding: i32, blocker: i32, change: &str, does: &str):
         session.ownership_refusals += 1
@@ -11665,27 +11629,18 @@ impl Sema:
         diags.emit(diag)
 
     mut fn session_settle_moves():
-        let moves = []
-        for sym in &session.cell_moves: moves.push(sym)
-        let revives = []
-        for sym in &session.cell_revives: revives.push(sym)
-        session.cell_moves = []
-        session.cell_revives = []
-        session.revived = sema_new_map_i32_i32()
-        for sym in &revives:
-            session.ops.push(FrameOp { kind: FrameOpKind.REVIVE as i32, at: 0, name: sym, tid: 0, mutable: 0, empty: false })
-            if session_is_moved(sym): session.revived.insert(sym, 1)
-            session_set_moved(sym, 0)
-            session_set_unset(sym, 0)
-        for sym in &moves:
-            let site = session.move_sites.get(sym) ?? 0
-            session.ops.push(FrameOp { kind: FrameOpKind.MOVE as i32, at: site, name: sym, tid: 0, mutable: 0, empty: false })
-            session_set_moved(sym, if site > 0: site else: session.frame_node)
-            if unassigned_lets.contains(session_declared(sym)): session_set_unset(sym, session.frame_node)
-            let blocker = session_capture_blocker(sym, false, false)
+        let ended = []
+        for op in &session.ops:
+            if op.kind == FrameOpKind.REVIVE as i32 or op.kind == FrameOpKind.MOVE as i32: ended.push(op)
+        for op in &ended:
+            if op.kind == FrameOpKind.REVIVE as i32: session_apply(op)
+        for op in &ended:
+            if op.kind != FrameOpKind.MOVE as i32: continue
+            session_apply(op)
+            let blocker = session_capture_blocker(op.name, false, false)
             if blocker == 0: continue
             session.ownership_refusals += 1
-            let diag = Diagnostic.err(f"`{pool_resolve(sym)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", if site > 0: diagnostic_node_span(site) else: Span { file: local_file_id, start: 0, end: 0 })
+            let diag = Diagnostic.err(f"`{pool_resolve(op.name)}` cannot be moved: the function `{pool_resolve(ast.get_data0(blocker as NodeId))}` uses it and can still be called (§29.15, D286)", if op.at > 0: diagnostic_node_span(op.at) else: Span { file: local_file_id, start: 0, end: 0 })
             diag.add_label(diagnostic_node_span(blocker), f"`{pool_resolve(ast.get_data0(blocker as NodeId))}` is declared here")
             diag.add_help("declare the function again in this cell without the use, or leave the binding in place")
             diags.emit(diag)
@@ -11722,7 +11677,7 @@ impl Sema:
         0
 
     mut fn session_note_released():
-        for sym in session_live_bindings(): session_set_declared(sym, 0)
+        session.frame = session_frame_new()
         session.release = false
 
     fn session_live_bindings() -> List[i32]:
@@ -11731,15 +11686,14 @@ impl Sema:
         var found = true
         while found:
             var next = 0
-            var chosen = -1
-            for (at, sym) in slot_order.enumerate():
-                let binding = session_declared(sym)
-                if binding > after and (next == 0 or binding < next):
-                    next = binding
-                    chosen = at
-            found = chosen >= 0
+            var chosen = 0
+            for held in &session.frame.names:
+                if held.declared > after and (next == 0 or held.declared < next):
+                    next = held.declared
+                    chosen = held.name
+            found = next != 0
             if found:
-                live.push(slot_order[chosen])
+                live.push(chosen)
                 after = next
         live
 

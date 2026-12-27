@@ -4107,7 +4107,7 @@ impl Sema:
             if ast.kind(s as NodeId) == NodeKind.NK_LET_BINDING and slot_known(ast.get_data0(s as NodeId)):
                 init_index.insert(ast.get_data0(s as NodeId), si as i32)
         let unset = sema_new_map_i32_i32()
-        for slot in &slot_order:
+        for slot in session_slot_names():
             if session_is_unset(slot) and not init_index.contains(slot): unset.insert(slot, stmts.len32())
         let valueless = sema_new_map_i32_i32()
         for s in &stmts:
@@ -6013,8 +6013,8 @@ impl Sema:
         for _ in 0..count:
             let removed_sym = bind_names[bind_names.len() - 1]
             if frame_owner and ast.script_binding_node(removed_sym) < session.frame_node:
-                if bind_states[bind_states.len() - 1] != VarState.MOVED: session.cell_revives.push(removed_sym)
-                else if not session_is_moved(removed_sym): session.cell_moves.push(removed_sym)
+                let moved = bind_states[bind_states.len() - 1] == VarState.MOVED
+                if not moved or not session_is_moved(removed_sym): session_note_scope_end(removed_sym, moved)
             script_capture_indices.remove(scope_name_map.get(removed_sym) ?? -1)
             scope_name_map.remove(removed_sym)
             bind_names.pop()
@@ -12930,6 +12930,7 @@ impl Sema:
             if not slot_known(sym):
                 slot_set(sym, tid, bind_muts[capture_idx])
             global_value_ident_nodes.insert(node, sym)
+            session_note_slot_use(sema_pair_key(node, 0), sym)
             if current_body != BodyId(0):
                 script_capture_records.push(current_body as i32)
                 script_capture_records.push(sym)

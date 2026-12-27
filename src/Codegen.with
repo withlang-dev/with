@@ -6963,24 +6963,18 @@ impl Codegen:
                     module_object_mode = 1
                 gen_module_constant(decl)
                 module_object_mode = saved_mom
-        for si in 0..sema.slot_order.len():
-            let slot_sym = sema.slot_order[si]
-            let slot_tid = sema.slot_type(slot_sym)
-            if slot_tid == 0: continue
-            let slot_llvm = sema_type_to_llvm(sema.resolve_alias(slot_tid as TypeId))
+        let byte_llvm = sema_type_to_llvm(sema.resolve_alias(sema.ty_u8))
+        for slot in &sema.session.frame.slots:
+            if slot.tid == 0: continue
+            let slot_llvm = sema_type_to_llvm(sema.resolve_alias(slot.tid as TypeId))
             if slot_llvm == 0: continue
-            let slot = record_module_binding_global(slot_sym, slot_llvm, build_default_value(slot_llvm), 1)
-            let storage = sema.session_storage_of(slot_sym)
-            if storage != 0: wl_set_value_name(slot, f"__with_frame$binding{storage}")
-            let flagged = sema.session_binding(slot_sym).guards
-            if flagged != 0: wl_set_value_name(slot, f"__with_frame_set$binding{flagged}")
-        for slot_sym in &sema.slot_order:
-            let flag_sym = sema.session_flag_of(slot_sym)
-            let held = module_constants.get(slot_sym) ?? 0
-            let flag = if flag_sym != 0: module_constants.get(flag_sym) ?? 0 else: 0
-            if held == 0 or flag == 0: continue
+            let held = record_module_binding_global(slot.carrier, slot_llvm, build_default_value(slot_llvm), 1)
+            if slot.flag == 0: continue
+            wl_set_value_name(held, session_slot_global(slot.node))
+            let flag = record_module_binding_global(slot.flag, byte_llvm, build_default_value(byte_llvm), 1)
+            wl_set_value_name(flag, session_flag_global(slot.node))
             presence_flags.insert(held, flag)
-            presence_names.insert(held, slot_sym)
+            presence_names.insert(held, sema.session_slot_name(slot.node))
 
 
         for i in 0..pool.decl_count():
