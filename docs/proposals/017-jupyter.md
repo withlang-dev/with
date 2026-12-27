@@ -750,8 +750,12 @@ Each with a test that failed first; merged in #4039.
 
 ### 6A.5 Defects still open
 
-One, on macOS: archive extraction does not restore a member's
-modification time until a seed carries the runtime call (A3 below).
+Ten, on macOS. Archive extraction does not restore a member's
+modification time until a seed carries the runtime call (A3 below). Nine
+are group P: four reads of freed or unset memory from safe code, two
+wrong behaviours and three defects read in the code, found by the fifth
+review and by `docs/proposals/017-jupyter-surgery.md`, which proposes
+the change that closes them.
 Every other defect this section listed is closed in §6A.6, where its
 line names the commit and the test. The scenarios that run only on
 Linux and still expect the old engine's messages are #4037, outside
@@ -781,12 +785,13 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 123 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 134 items, 10 open (A3 and P1 to P9): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 1 open: A3, which waits for the darwin seed
-being cut from main. O1 to O22, found by a fourth review, are fixed on
-the branch `session/m13`. M13 and N1 to N4 are on the branch `session/m13`,
+reopened as an item of L. A3 waits for the darwin seed being cut from
+main. O1 to O25, found by a fourth review and by the release checks, are
+fixed on the branch `session/m13`. P1 to P9, found by a fifth review, are
+open and wait for the surgery of `017-jupyter-surgery.md`. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
@@ -1776,10 +1781,76 @@ Compiler defects outside sessions, met by the probes:
   `behav_defer_runs_after_tail_value_is_read`, which the installed
   compiler fails.
 
+- [x] O24. Found by the release checks. O4's change stopped the compiler
+  (index out of bounds) on a closure inside a default method an impl
+  inherits, where the body has no function node of its own. Fixed in
+  `88b93eedd`; test `behav_3343_default_method_body_is_the_modules`,
+  which failed in `validate-all-tests-full`.
+- [x] O25. Found by the release checks. The emitted C declared `labs`
+  again with `int64_t`, against the system header's `long`. Fixed in
+  `00c28e3a2`: `abs`, `labs`, `llabs` and the `ato` family are among the
+  names the included headers declare; test
+  `test/emit_c/fn_address_read_from_global`.
+
 Tests that do not test their line:
 
 - [x] O22. M11's test of `SessionCode.abandon` passes with the fix
   removed. It needs an assertion on the flag and slot counts.
+
+#### P. Found by the fifth review and the surgery proposal (2026-12-26)
+
+The fifth review read the branch and concluded that reach, the commit of
+a cell and the identity of a function version are each answered in
+several places that disagree, so a fix in one place leaves the next
+shape open. `docs/proposals/017-jupyter-surgery.md` proposes one model
+for each and found more defects by the same reading. Each line below was
+run on `00c28e3a2`, in a session of its own, unless it says "read". These
+are closed by the surgery's steps, not one at a time; a line names the
+step.
+
+Reads of freed or unset memory from safe code:
+
+- [ ] P1. A cell redefines `f` to read a new binding and panics before
+  the binding's statement. `f`'s earlier callers already call the new
+  body; the next cell's call ends in a segmentation fault. The same
+  through `let g = f; g()`. (Surgery step 5a.)
+- [ ] P2. A generic redefined with the same header and another inferred
+  return type, or a return type alias that changed: the earlier instance
+  keeps its callers, nothing records that it is still called, a binding
+  it reads is moved, and the call reads freed memory. (Step 4.)
+- [ ] P3. A function value assigned, in a later cell, to a variable an
+  earlier function calls; or an impl written in a later cell and called
+  through an earlier function that takes the trait object: the later
+  body is called before a binding it reads has a value. No panic and no
+  redefinition is needed. Segmentation fault. (Step 5a.)
+- [ ] P4. A view into a list is held across a call to an earlier function
+  whose callee was redefined to push to that list; the view reads the
+  freed buffer. (Step 5e.)
+
+Wrong behaviour:
+
+- [ ] P5. `let g = keep(&Bomb { z: 0 })`, where the temporary's destructor
+  panics after `g` is stored: the stored value's destructor never runs.
+  (Step 6.)
+- [ ] P6. Two closures and one value whose destructor calls both are
+  refused as a cycle of destruction that does not exist. (Step 5c.)
+
+Read, not run:
+
+- [ ] P7. A cell that fails to load leaves its native libraries and
+  absolute symbols behind (`SessionCode.abandon`).
+- [ ] P8. The list of global initializers grows by the whole session on
+  every cell; generator functions are declared from the oldest signature
+  of a name. (Steps 1 and 2.)
+- [ ] P9. About ten fields of the first engine, and their readers, are
+  still in Sema, MirLower and Zcu. (Step 1.)
+
+Not reproduced: the fifth review's third defect, an inherited default
+method that reads a session binding. Such a method is refused at check
+("undefined variable"), in a script too; an impl's own method that reads
+a binding is seen and the move refused. A trait object whose destructor
+or method reads a binding also refuses the move today; the surgery keeps
+both as scenarios.
 
 ## 7. Decisions needed
 
