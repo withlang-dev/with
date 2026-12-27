@@ -225,6 +225,12 @@ fn audit_has_drops_containing(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bo
     for u in uses:
         if u.kind != UseKind.DROPS or u.target_a <= 0: continue
         let outer = sema.resolve_alias(u.target_a as TypeId) as i32
+        let ok = sema.get_type_kind(outer as TypeId)
+        if ok == TypeKind.TY_TUPLE:
+            let tstart = sema.get_type_d0(outer as TypeId)
+            for ti in 0..sema.get_type_d1(outer as TypeId):
+                let ety = sema.resolve_alias(sema.type_extra[tstart + ti] as TypeId) as i32
+                if ety == res or (ety > 0 and sema.types_identical(ety, res)): return true
         for fi in 0..sema.type_reflection_field_count(outer):
             let fty = sema.resolve_alias(sema.type_reflection_field_type_frozen_or_template(outer, fi) as TypeId) as i32
             if fty == res or (fty > 0 and sema.types_identical(fty, res)): return true
@@ -255,7 +261,9 @@ fn audit_has_starts(uses: &List[BodyUse], target: i32) -> bool:
     false
 
 fn audit_has_hands_out(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bool:
-    let res = sema.resolve_alias(tid as TypeId) as i32
+    var res = sema.resolve_alias(tid as TypeId) as i32
+    while sema.get_type_kind(res as TypeId) == TypeKind.TY_REF:
+        res = sema.resolve_alias(sema.get_type_d0(res as TypeId) as TypeId) as i32
     for u in uses:
         if u.kind == UseKind.HANDS_OUT:
             if u.target_a == res or (u.target_a > 0 and res > 0 and sema.types_identical(u.target_a, res)):
@@ -610,7 +618,7 @@ fn audit_drop_type(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, tid: i32,
     let tc = sema.type_code_class(res)
     if not user_drop and not has_trait and not has_fn and not tc.has_unnamed_storage: return
     if audit_has_drops(sema, ctx.uses, res): return
-    if user_drop and audit_has_drops_containing(sema, ctx.uses, res): return
+    if audit_has_drops_containing(sema, ctx.uses, res): return
     let kind_tag = if user_drop: "user_drop"
         else if has_trait: "trait_obj"
         else if has_fn: "callable"
@@ -619,7 +627,22 @@ fn audit_drop_type(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, tid: i32,
 
 fn audit_drop_place(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_id: i32, prefix: &str, span: i32):
     if place_id < 0 or place_id >= body.place_locals.len(): return
+    let base_local = body.place_locals[place_id]
     let tid = audit_place_type(sema, body, place_id)
+    if body.session_frame_owner and base_local >= 0 and base_local < body.local_is_global.len() and body.local_is_global[base_local] != 0 and body.place_proj_counts[place_id] == 0:
+        let gtag = audit_global_kind_tag(sema, body, body.local_names[base_local])
+        if gtag == "session_slot_in_owner" or gtag == "rebound_earlier":
+            if tid <= 0: return
+            let res = sema.resolve_alias(tid as TypeId) as i32
+            let user_drop = (sema.carries_user_drop_cache.get(res) ?? 0) != 0
+            let has_trait = sema.type_owns_kind(res, TypeKind.TY_TRAIT_OBJ)
+            let has_fn = sema.type_owns_kind(res, TypeKind.TY_FN)
+            let tc = sema.type_code_class(res)
+            if not user_drop and not has_trait and not has_fn and not tc.has_unnamed_storage: return
+            if audit_has_drops(sema, ctx.uses, res): return
+            if audit_has_drops_containing(sema, ctx.uses, res): return
+            ctx.report(sema, body, "DROPS", f"{prefix}:{gtag}", sema.type_name(res), span)
+            return
     audit_drop_type(ctx, sema, body, tid, prefix, span)
 
 fn audit_rvalue(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, dst_place: i32, rval_id: i32, span: i32) -> Unit:
@@ -1079,18 +1102,37 @@ fn audit_call_terminator(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema
         MirIntrinsic.LIST_CAN_STEAL => return
         MirIntrinsic.LIST_STEAL => return
 
+fn audit_check_display_enum_payloads(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, enum_ty: i32, construct: &str, span: i32, depth: i32) -> Unit:
+    if depth >= 32: return
+    for vi in 0..sema.type_reflection_variant_count(enum_ty):
+        for pi in 0..sema.type_reflection_variant_payload_count(enum_ty, vi):
+            var payload = sema.resolve_alias(sema.type_reflection_variant_payload_type_frozen_or_template(enum_ty, vi, pi) as TypeId) as i32
+            while sema.get_type_kind(payload as TypeId) == TypeKind.TY_REF:
+                payload = sema.resolve_alias(sema.get_type_d0(payload as TypeId) as TypeId) as i32
+            let pk = sema.get_type_kind(payload as TypeId)
+            if pk == TypeKind.TY_ERR or pk == TypeKind.TY_VOID or sema.debug_fmt_is_inline(pk):
+                continue
+            if sema.debug_fmt_enum_base(payload) != 0:
+                audit_check_display_enum_payloads(ctx, sema, body, payload, construct, span, depth + 1)
+                continue
+            audit_check_debug_fmt_for_tid(ctx, sema, body, payload, "intrinsic:fmt_debug", span)
+
 fn audit_check_debug_fmt_for_tid(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, tid: i32, construct: &str, span: i32):
     if tid <= 0: return
     var res = sema.resolve_alias(tid as TypeId) as i32
     if sema.get_type_kind(res as TypeId) == TypeKind.TY_REF:
         res = sema.resolve_alias(sema.get_type_d0(res as TypeId) as TypeId) as i32
-    if construct == "intrinsic:fmt_to_str" and sema.display_fmt_sigs.contains(res):
-        let dsig = sema.display_fmt_sigs.get(res).unwrap()
-        let dtarget = sema.body_for_sig(dsig)
-        if dtarget != BodyId(0) and not audit_has_calls_body_any_flags(ctx.uses, dtarget):
-            let dfname = if dsig >= 0 and dsig < sema.sig_names.len32(): sema.pool_resolve(sema.sig_names[dsig]) else: sema.type_name(res)
-            ctx.report(sema, body, "CALLS_BODY", construct, f"{dtarget as i32}:{dfname}", span)
-        return
+    if construct == "intrinsic:fmt_to_str":
+        if sema.display_fmt_sigs.contains(res):
+            let dsig = sema.display_fmt_sigs.get(res).unwrap()
+            let dtarget = sema.body_for_sig(dsig)
+            if dtarget != BodyId(0) and not audit_has_calls_body_any_flags(ctx.uses, dtarget):
+                let dfname = if dsig >= 0 and dsig < sema.sig_names.len32(): sema.pool_resolve(sema.sig_names[dsig]) else: sema.type_name(res)
+                ctx.report(sema, body, "CALLS_BODY", construct, f"{dtarget as i32}:{dfname}", span)
+            return
+        if sema.debug_fmt_enum_base(res) != 0:
+            audit_check_display_enum_payloads(ctx, sema, body, res, construct, span, 0)
+            return
     let entry_opt = sema.debug_fmt_index.get(res)
     if entry_opt.is_none(): return
     let entry = entry_opt.unwrap()

@@ -19797,7 +19797,10 @@ fn mir_materialize_steal_clone(
     c_syms.insert(key, new_mono)
     c_sigs.insert(key, new_sig)
     var cloned = mir_clone_body(mm.bodies[orig_idx], new_mono)
+    let orig_body_id = cloned.body
     cloned.body = s.body_for_sig(new_sig)
+    if cloned.body != BodyId(0) and orig_body_id != BodyId(0) and cloned.body != orig_body_id:
+        s.record_body_use(cloned.body, BodyUse { kind: UseKind.TAKES_BODY, target_a: orig_body_id as i32, target_b: 0, site: NodeId(0), file: FileId(0), flags: 0 })
     if plan.kind == 1 or plan.kind == 2:
         cloned = mir_prepend_list_steal_prologue(s, cloned, plan)
     else if plan.kind == 3:

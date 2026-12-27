@@ -10,7 +10,7 @@ gen fn pair_of[T](a: T, b: T) -> T:
     yield a
     yield b
 
-fn climb(0) -> i64:
+fn climb(0: i64) -> i64:
     base
 
 fn climb(n: i64) -> i64:

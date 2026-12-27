@@ -1822,6 +1822,7 @@ impl Sema:
             type_extra.push(sig_params[(run_param_start + pi)])
         let run_fn_tid = add_type(TypeKind.TY_FN, run_fn_extra, param_count + 1, ty_void as i32)
         add_sig(run_sym, run_fn_tid as i32, ty_void as i32, run_param_start, param_count + 1, 0)
+        generator_mir_only_fns.insert(run_sym, fn_sym)
         let run_sig_idx = get_sig(run_sym)
         let gen_decl = receiver_decl_node_for_sig(get_sig(fn_sym))
         let run_body = ensure_fn_body(run_sig_idx, BodyKind.FUNCTION, gen_decl, BodyId(0), true)
@@ -1839,6 +1840,7 @@ impl Sema:
         type_extra.push(body_ty)
         let each_fn_tid = add_type(TypeKind.TY_FN, each_fn_extra, 2, ty_void as i32)
         add_sig(each_sym, each_fn_tid as i32, ty_void as i32, each_param_start, 2, 0)
+        generator_mir_only_fns.insert(each_sym, fn_sym)
         let each_sig_idx = get_sig(each_sym)
         let each_body = ensure_fn_body(each_sig_idx, BodyKind.FUNCTION, gen_decl, BodyId(0), false)
         if gen_decl > 0:
@@ -1856,8 +1858,6 @@ impl Sema:
 
         generator_fn_run_syms.insert(fn_sym, run_sym)
         generator_fn_each_syms.insert(fn_sym, each_sym)
-        generator_mir_only_fns.insert(run_sym, fn_sym)
-        generator_mir_only_fns.insert(each_sym, fn_sym)
         method_symbol_flags.insert(each_sym, 1)
         fn_decl_source_paths.insert(run_sym, with_str_clone_ref(current_module_path))
         fn_decl_source_paths.insert(each_sym, with_str_clone_ref(current_module_path))

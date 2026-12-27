@@ -4604,7 +4604,7 @@ impl Sema:
         let sig = current_fn_sig_idx
         if sig < 0 or body_is_closure_expr(current_body) or body_kind(current_body) == BodyKind.INITIALIZER:
             return global_target_none()
-        let owner = body_for_sig(sig)
+        let owner = if current_body != BodyId(0): current_body else: body_for_sig(sig)
         if owner == BodyId(0):
             return global_target_none()
         let pi = param_index_for_sym(sym)
@@ -5020,6 +5020,8 @@ impl Sema:
             return collect_drop_temporaries(ast.get_data0(node as NodeId), owned, out)
         if kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_LET_BINDING:
             return collect_drop_temporaries(ast.get_data1(node as NodeId), is_discard_binding_symbol(ast.get_data0(node as NodeId)) == false, out)
+        if kind == NodeKind.NK_TUPLE_DESTRUCTURE:
+            return collect_drop_temporaries(ast.get_data2(node as NodeId), false, out)
         if kind == NodeKind.NK_ASSIGN:
             out = collect_drop_temporaries(ast.get_data0(node as NodeId), false, out)
             return collect_drop_temporaries(ast.get_data1(node as NodeId), true, out)
@@ -5887,11 +5889,22 @@ impl Sema:
         let checked_body_ty = width_at_demand(body, body_expected_ret, raw_body_ty)
         let body_discarded = discard_body_tail(source_body, body_tail_discards, body_tail_is_statement) != 0
         let body_value = if ast.kind(source_body as NodeId) == NodeKind.NK_BLOCK: ast.get_data2(source_body as NodeId) else: source_body
-        note_statement_temporary_drops(body_value, body_expected_ret != ty_void as i32 and not body_tail_is_statement and not body_discarded, false)
+        let body_tail_owned = body_can_fall_through(source_body) != 0 and body_expected_ret != ty_void as i32 and not body_tail_is_statement and not body_discarded
+        note_statement_temporary_drops(body_value, body_tail_owned, false)
         let body_views: List[i32] = []
         if body_value != 0 and body_expected_ret != ty_void as i32 and not body_discarded and not tail_value_discarded(body_value) and expr_views_global(body_value):
             body_views.push(body_value)
         note_scope_exit_drops(source_body, GLOBAL_SITE_SCOPE_DROP, current_fn_bind_start, body_views, false)
+        if body_expected_ret != 0 and body_expected_ret != ty_void as i32:
+            var has_exit_drop = false
+            for dbi in current_fn_bind_start..bind_names.len():
+                let dsym = bind_names[dbi]
+                let dtid = bind_types[dbi]
+                if not binding_index_is_global(dbi, dsym) and is_copy(dtid as TypeId) == 0:
+                    has_exit_drop = true
+                    break
+            if has_exit_drop:
+                note_audit_drop_type(body_expected_ret, source_body)
         current_fn_bind_start = outer_bind_start
         body_tail_block = saved_body_tail_block
         body_tail_holder = saved_body_tail_holder
@@ -6291,16 +6304,23 @@ impl Sema:
             else: BodyKind.FUNCTION
         let is_gen_fn = (flags / FnFlags.GEN) % 2 == 1
         let fn_body_suspends = task_fns.contains(fn_name) or is_gen_fn or suspending_fns.contains(fn_name)
+        let own_body = ensure_fn_body(sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
+        let sig_fn_sym = if sig_idx >= 0 and sig_idx < sig_names.len32(): sig_names[sig_idx] else: fn_name
         var body_sig_idx = sig_idx
-        if is_gen_fn and generator_fn_run_syms.contains(fn_name):
-            let run_s = get_sig(generator_fn_run_syms.get(fn_name).unwrap())
+        if is_gen_fn and generator_fn_run_syms.contains(sig_fn_sym):
+            let run_s = get_sig(generator_fn_run_syms.get(sig_fn_sym).unwrap())
             if run_s >= 0: body_sig_idx = run_s
-        current_body = ensure_fn_body(body_sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
+        current_body = if body_sig_idx == sig_idx: own_body else: ensure_fn_body(body_sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
+        if body_sig_idx != sig_idx and sig_get_param_count(body_sig_idx) > 0:
+            note_audit_drop_type(sig_param_type(body_sig_idx, sig_get_param_count(body_sig_idx) - 1), node)
+        if fn_body_kind == BodyKind.CELL and session.release:
+            for rel_slot in &session.release_sequence:
+                note_audit_drop_type(slot_type(rel_slot), node)
         if fn_clause_body_dispatch.contains(fn_name):
             let d_sym = fn_clause_body_dispatch.get(fn_name).unwrap()
             let d_sig = get_sig(d_sym)
             if d_sig >= 0:
-                let d_body = ensure_fn_body(d_sig, BodyKind.DISPATCH, node, BodyId(0), false)
+                let d_body = ensure_fn_body(d_sig, BodyKind.DISPATCH, receiver_decl_node_for_sig(d_sig), BodyId(0), false)
                 record_synthetic_body_call(d_body, current_body, node)
         let saved_eff_param_syms = sema_clone_i32_list(current_fn_param_syms)
         let saved_eff_param_effs = sema_clone_i32_list(current_fn_param_effs)
@@ -12694,10 +12714,14 @@ impl Sema:
                 pop_scope()
             truncate_for_view_bindings(comp_view_count)
             let comp_push_ty = comp_push_fn_type(result_elem)
+            let comp_yield_ty = generator_body_fn_type(result_elem)
             record_body_use(comp_body, BodyUse { kind: UseKind.CALLS_PARAM, target_a: comp_body as i32, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             if comp_push_ty != 0:
                 record_body_use(comp_body, BodyUse { kind: UseKind.CALLS_VALUE, target_a: comp_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
                 record_body_use(comp_body, BodyUse { kind: UseKind.DROPS, target_a: comp_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+            if comp_yield_ty != 0:
+                record_body_use(comp_body, BodyUse { kind: UseKind.CALLS_VALUE, target_a: comp_yield_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+                record_body_use(comp_body, BodyUse { kind: UseKind.DROPS, target_a: comp_yield_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             current_body = comp_saved_body
             record_synthetic_body_call(comp_saved_body, comp_body, node)
             if comp_saved_body != BodyId(0):
@@ -12796,10 +12820,14 @@ impl Sema:
             let pair_elems = [stored_key_ty, stored_val_ty]
             let pair_ty = ensure_tuple_type(pair_elems, 2) as i32
             let map_push_ty = comp_push_fn_type(pair_ty)
+            let map_yield_ty = generator_body_fn_type(pair_ty)
             record_body_use(comp_body2, BodyUse { kind: UseKind.CALLS_PARAM, target_a: comp_body2 as i32, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             if map_push_ty != 0:
                 record_body_use(comp_body2, BodyUse { kind: UseKind.CALLS_VALUE, target_a: map_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
                 record_body_use(comp_body2, BodyUse { kind: UseKind.DROPS, target_a: map_push_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+            if map_yield_ty != 0:
+                record_body_use(comp_body2, BodyUse { kind: UseKind.CALLS_VALUE, target_a: map_yield_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
+                record_body_use(comp_body2, BodyUse { kind: UseKind.DROPS, target_a: map_yield_ty, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
             current_body = comp_saved_body2
             record_synthetic_body_call(comp_saved_body2, comp_body2, node)
             if comp_saved_body2 != BodyId(0):
@@ -16548,6 +16576,8 @@ impl Sema:
             result = if blk_break_ty != 0: blk_break_ty as TypeId else: ty_void
         if block_label != 0:
             pop_label_frame()
+        if tail != 0 and node != body_tail_block:
+            note_statement_temporary_drops(tail, result != ty_void and not tail_value_discarded(tail), true)
         let tail_views: List[i32] = []
         if tail != 0 and not tail_value_discarded(tail) and expr_views_global(tail):
             tail_views.push(tail)
@@ -17578,6 +17608,11 @@ impl Sema:
             emit_error("`let _ = ...` is not the detach spelling for Task values; use statement position to detach, or bind and cancel(task)", node)
 
         let had_binding = scope_has(name)
+        if had_binding != 0 and session_frame_binding(node):
+            let prev_ty = scope_lookup(name)
+            if prev_ty > 0: note_audit_drop_type(prev_ty, node)
+        if session.frame_node == 0 and ast.script_binding_node(name) == node and current_body != BodyId(0):
+            record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: name, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
         let copy_consumed = note_copy_consuming_rebind(name, value)
         if scope_put_consuming_rebind_at(name, bind_type as i32, is_mut, node) == 0:
             if copy_consumed >= 0: bind_states[copy_consumed] = VarState.LIVE
@@ -29989,7 +30024,10 @@ impl Sema:
             if local_tid >= 0:
                 callable_value_tid = callable_any_fn_type(local_tid as TypeId)
                 if callable_value_tid != 0:
-                    note_binding_read(fn_sym, direct_callee_ident, local_tid, scope_binding_is_local(fn_sym))
+                    let fn_is_local = scope_binding_is_local(fn_sym)
+                    note_binding_read(fn_sym, direct_callee_ident, local_tid, fn_is_local)
+                    if not fn_is_local and global_value_decl_kind(fn_sym) != 0:
+                        push_global_read_record(fn_sym, direct_callee_ident)
                 if callable_value_tid != 0 and scope_lookup_state(fn_sym) == VarState.MOVED:
                     let moved_name = with_str_clone_ref(pool_resolve(fn_sym))
                     emit_error("use of moved value `" ++ moved_name ++ "`: a callable is not Copy (§12.4), so binding or passing it moved it; keep a copy with `" ++ moved_name ++ ".clone()` (free for a function or a non-move closure) or call through the original binding", callee)
@@ -39790,6 +39828,7 @@ impl Sema:
                     if mc_resolved_arg_count != 0:
                         emit_error("Option.unwrap() expects no arguments", node)
                         return 0
+                    note_audit_drop_type(recv_type as i32, node)
                     let option_unwrapped = get_generic_inst_arg(recv_type, 0)
                     record_transparent_view_origins(node, expr)
                     return exact_eliminated_payload_type(obj_type as i32, option_unwrapped)
@@ -39800,6 +39839,7 @@ impl Sema:
                     let msg_ty = arg_types[0]
                     if check_builtin_method_call_arg("Option.expect", 0, ty_str as i32, msg_ty, ast.get_extra(extra_start)) == false:
                         return 0
+                    note_audit_drop_type(recv_type as i32, node)
                     let option_expected = get_generic_inst_arg(recv_type, 0)
                     record_transparent_view_origins(node, expr)
                     return exact_eliminated_payload_type(obj_type as i32, option_expected)
@@ -39816,6 +39856,7 @@ impl Sema:
                     if mc_resolved_arg_count != 1:
                         emit_error("Option.unwrap_or() expects exactly one argument", node)
                         return 0
+                    note_audit_drop_type(recv_type as i32, node)
                     let option_payload = get_generic_inst_arg(recv_type, 0)
                     let option_default_ty = arg_types[0]
                     let option_join_expected = default_join_demand(if has_expected_type != 0: expected_expr_type as i32 else: 0, option_payload)
@@ -39827,6 +39868,7 @@ impl Sema:
                     if mc_resolved_arg_count != 0:
                         emit_error("Result.unwrap() expects no arguments", node)
                         return 0
+                    note_audit_drop_type(recv_type as i32, node)
                     let result_unwrapped = get_generic_inst_arg(recv_type, 0)
                     register_unwrap_err_formatter(get_generic_inst_arg(recv_type, 1), node)
                     record_transparent_view_origins(node, expr)
@@ -39838,6 +39880,7 @@ impl Sema:
                     let res_msg_ty = arg_types[0]
                     if check_builtin_method_call_arg("Result.expect", 0, ty_str as i32, res_msg_ty, ast.get_extra(extra_start)) == false:
                         return 0
+                    note_audit_drop_type(recv_type as i32, node)
                     let result_expected = get_generic_inst_arg(recv_type, 0)
                     register_unwrap_err_formatter(get_generic_inst_arg(recv_type, 1), node)
                     record_transparent_view_origins(node, expr)
@@ -39855,6 +39898,7 @@ impl Sema:
                     if mc_resolved_arg_count != 1:
                         emit_error("Result.unwrap_or() expects exactly one argument", node)
                         return 0
+                    note_audit_drop_type(recv_type as i32, node)
                     let result_payload = get_generic_inst_arg(recv_type, 0)
                     let result_default_ty = arg_types[0]
                     let result_join_expected = default_join_demand(if has_expected_type != 0: expected_expr_type as i32 else: 0, result_payload)
@@ -44908,7 +44952,9 @@ impl Sema:
 
     mut fn note_hands_out(tid: i32, foreign: bool, site: i32):
         if current_body == BodyId(0) or tid <= 0: return
-        let res = resolve_alias(tid as TypeId) as i32
+        var res = resolve_alias(tid as TypeId) as i32
+        while get_type_kind(res as TypeId) == TypeKind.TY_REF:
+            res = resolve_alias(get_type_d0(res as TypeId) as TypeId) as i32
         if not type_code_class(res).names_code: return
         record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: res, target_b: foreign as i32, site: NodeId(site), file: local_file_id, flags: 0 })
 
@@ -45070,13 +45116,17 @@ impl Sema:
                 return
             RuntimeFnClass.UNKNOWN_OPAQUE =>
                 if recv_node > 0 and first_param == 1:
-                    let rty = recorded_expr_type_or_zero(recv_node)
+                    var rty = recorded_expr_type_or_zero(recv_node)
+                    if rty <= 0 and sig_get_param_count(sig_idx) > 0:
+                        rty = sig_param_type(sig_idx, 0)
                     if rty > 0 and not extern_param_proved_non_retaining(fn_sym, 0):
                         note_hands_out(rty, true, call_node)
                 for (ai, arg_node) in args.enumerate():
-                    if arg_node <= 0: continue
-                    let arg_ty = recorded_expr_type_or_zero(arg_node)
-                    if arg_ty > 0 and not extern_param_proved_non_retaining(fn_sym, first_param + ai as i32):
+                    let pi = first_param + ai as i32
+                    var arg_ty = if arg_node > 0: recorded_expr_type_or_zero(arg_node) else: 0
+                    if arg_ty <= 0 and pi >= 0 and pi < sig_get_param_count(sig_idx):
+                        arg_ty = sig_param_type(sig_idx, pi)
+                    if arg_ty > 0 and not extern_param_proved_non_retaining(fn_sym, pi):
                         note_hands_out(arg_ty, true, call_node)
                 return
             RuntimeFnClass.NOT_RUNTIME =>
@@ -45093,13 +45143,17 @@ impl Sema:
                 let target_body = body_for_sig(sig_idx)
                 if is_extern or is_bodiless or target_body == BodyId(0):
                     if recv_node > 0 and first_param == 1:
-                        let rty = recorded_expr_type_or_zero(recv_node)
+                        var rty = recorded_expr_type_or_zero(recv_node)
+                        if rty <= 0 and sig_get_param_count(sig_idx) > 0:
+                            rty = sig_param_type(sig_idx, 0)
                         if rty > 0 and not extern_param_proved_non_retaining(fn_sym, 0):
                             note_hands_out(rty, true, call_node)
                     for (ai, arg_node) in args.enumerate():
-                        if arg_node <= 0: continue
-                        let arg_ty = recorded_expr_type_or_zero(arg_node)
-                        if arg_ty > 0 and not extern_param_proved_non_retaining(fn_sym, first_param + ai as i32):
+                        let pi = first_param + ai as i32
+                        var arg_ty = if arg_node > 0: recorded_expr_type_or_zero(arg_node) else: 0
+                        if arg_ty <= 0 and pi >= 0 and pi < sig_get_param_count(sig_idx):
+                            arg_ty = sig_param_type(sig_idx, pi)
+                        if arg_ty > 0 and not extern_param_proved_non_retaining(fn_sym, pi):
                             note_hands_out(arg_ty, true, call_node)
 
 fn ceremony_element_name(list_name: &str) -> str:
