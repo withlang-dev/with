@@ -1580,6 +1580,16 @@ Where the code is not §5.5:
 - Names are listed in the order they were bound. Before, a binding read
   by a function of its own cell came before the cell's other bindings.
 
+What a session answers differently after the switch, beside that order:
+
+- A binding a cell made, which a later statement of that cell was to
+  move and stopped before it did, keeps its value
+  (`run_session_move_not_reached`). `session_settle_run` left it moved,
+  and the shadow reported the disagreement.
+- A binding declared without a value, then bound and moved by a later
+  cell, is reported as moved, with the place of the move, and no longer
+  as having no value.
+
 Found on the way and fixed, each in its own commit with a scenario in
 `cases/session_frame_slots.with`:
 
