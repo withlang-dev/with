@@ -30705,6 +30705,7 @@ impl Sema:
                 else if expected_ty != 0: check_expr_with_expected(arg_node, expected_ty as TypeId)
                 else: check_expr_value_context(arg_node)
             if note_closure_param_demands(arg_node, expected_ty): return expected_ty as TypeId
+            note_audit_drop_type(arg_ty as i32, arg_node)
             return arg_ty
         let saved_file_id = local_file_id
         let saved_module_has_ci = current_module_has_ci
