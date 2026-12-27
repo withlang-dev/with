@@ -44964,6 +44964,8 @@ impl Sema:
 
     mut fn note_callable_owned_capture(owner_body: BodyId, cap_ty: i32, site: i32):
         if cap_ty <= 0: return
+        if session.frame_node > 0 and with_getenv_str("WITH_MIR_AUDIT_OMIT_USE") == "OWNED_BY_CALLABLE":
+            return
         let res = resolve_alias(cap_ty as TypeId) as i32
         if not type_has_user_drop_glue(res) and not type_owns_kind(res, TypeKind.TY_TRAIT_OBJ) and not type_owns_kind(res, TypeKind.TY_FN):
             return

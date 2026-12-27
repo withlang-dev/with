@@ -1,0 +1,64 @@
+//! expect-stdout: MIR use audit refused all 12 omitted recorder kinds
+
+use compiler.SessionCompiler
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn run_omit_case(idx: i32, omit_kind: &str, expected_body: &str, setup_cell: &str, test_cell: &str):
+    let dir_ok = runtime_temp_dir() ++ f"/with-session-audit-ok-{runtime_getpid()}-{idx}"
+    assert(runtime_mkdir_p(dir_ok) == 0)
+    runtime_setenv("WITH_MIR_AUDIT_OMIT_USE", "")
+    var (s_ok, p_ok) = session_open(dir_ok ++ "/notebook.with", dir_ok, 1)
+    assert(p_ok.len() == 0, p_ok)
+    s_ok.exe = env("WITH_TEST_COMPILER")
+    if setup_cell.len() > 0:
+        let su = s_ok.submit(setup_cell)
+        assert(su.ok, f"{omit_kind} baseline setup failed: {su.phase}: {su.message}")
+    let r_ok = s_ok.submit(test_cell)
+    assert(r_ok.ok, f"{omit_kind} baseline failed: {r_ok.phase}: {r_ok.message}")
+    assert(s_ok.close().ok)
+    let _ = s_ok.code.dispose()
+    assert(runtime_remove_tree(dir_ok) == 0)
+
+    let dir_bad = runtime_temp_dir() ++ f"/with-session-audit-bad-{runtime_getpid()}-{idx}"
+    assert(runtime_mkdir_p(dir_bad) == 0)
+    var (s_bad, p_bad) = session_open(dir_bad ++ "/notebook.with", dir_bad, 1)
+    assert(p_bad.len() == 0, p_bad)
+    s_bad.exe = env("WITH_TEST_COMPILER")
+    if setup_cell.len() > 0:
+        runtime_setenv("WITH_MIR_AUDIT_OMIT_USE", "")
+        let su = s_bad.submit(setup_cell)
+        assert(su.ok, f"{omit_kind} omit-run setup failed: {su.phase}: {su.message}")
+    runtime_setenv("WITH_MIR_AUDIT_OMIT_USE", omit_kind)
+    let r_bad = s_bad.submit(test_cell)
+    runtime_setenv("WITH_MIR_AUDIT_OMIT_USE", "")
+    assert(not r_bad.ok, f"{omit_kind} should have been refused when recorder is omitted")
+    assert(r_bad.phase == "compile", f"{omit_kind} expected compile refusal, got {r_bad.phase}: {r_bad.message}")
+    var saw_bug = false
+    for diag in &s_bad.comp.zcu.diagnostics.items:
+        if diag.message.contains("BUG:") and diag.message.contains(expected_body) and diag.message.contains(omit_kind):
+            saw_bug = true
+            break
+    assert(saw_bug, f"{omit_kind} missing BUG diagnostic naming `{expected_body}` and `{omit_kind}` (diags={s_bad.comp.zcu.diagnostics.items.len()})")
+    let r_after = s_bad.submit("1 + 1\n")
+    assert(r_after.ok and r_after.shown.value == "2", f"{omit_kind} session corrupted after refusal: {r_after.phase}: {r_after.message}")
+    assert(s_bad.close().ok)
+    let _ = s_bad.code.dispose()
+    assert(runtime_remove_tree(dir_bad) == 0)
+
+fn main:
+    comptime_workspace_native_register()
+    run_omit_case(1, "CALLS_BODY", "caller", "", "fn helper() -> i64: 1\nfn caller() -> i64: helper()\ncaller()\n")
+    run_omit_case(2, "CALLS_DYN", "ring", "", "trait Ping:\n    fn ping(self: &Self) -> i64\ntype Bell { v: i64 }\nimpl Ping for Bell:\n    fn ping() -> i64: v\nfn ring(p: &dyn Ping) -> i64: p.ping()\nlet b = Bell { v: 7 }\nring(&b)\n")
+    run_omit_case(3, "CALLS_VALUE", "run_val", "", "fn id(n: i64) -> i64: n\nfn run_val() -> i64:\n    let fs: List[fn(i64) -> i64] = [id]\n    fs[0](5)\nrun_val()\n")
+    run_omit_case(4, "CALLS_PARAM", "apply", "", "fn apply(f: fn(i64) -> i64, x: i64) -> i64: f(x)\nfn inc(n: i64) -> i64: n + 1\napply(inc, 4)\n")
+    run_omit_case(5, "DROPS", "make_and_drop", "", "type Bomb { n: i64 }\nimpl Drop for Bomb:\n    move fn drop(): ()\nfn make_and_drop():\n    let b = Bomb { n: 1 }\nmake_and_drop()\n")
+    run_omit_case(6, "READS", "read_x", "let x = 42\n", "fn read_x() -> i64: x\nread_x()\n")
+    run_omit_case(7, "WRITES", "bump_y", "var y = 1\n", "fn bump_y(): y = y + 1\nbump_y()\n")
+    run_omit_case(8, "TAKES_BODY", "take_it", "", "fn unit_fn() -> i64: 9\nfn take_it() -> fn() -> i64: unit_fn\nlet _ = take_it()\n")
+    run_omit_case(9, "MAKES_OBJECT", "box_it", "", "trait Ping:\n    fn ping(self: &Self) -> i64\ntype Bell { v: i64 }\nimpl Ping for Bell:\n    fn ping() -> i64: v\nfn box_it() -> Box[dyn Ping]: Box.new(Bell { v: 1 })\nlet _ = box_it()\n")
+    run_omit_case(10, "STARTS", "start_gen", "", "gen fn one() -> i64:\n    yield 1\nfn start_gen() -> i64:\n    var s = 0\n    for v in one(): s += v\n    s\nstart_gen()\n")
+    run_omit_case(11, "HANDS_OUT", "erase_fn", "", "fn unit_fn() -> i64: 9\nfn erase_fn() -> *const u8:\n    let f: fn() -> i64 = unit_fn\n    (&raw const f) as *const u8\nlet _ = erase_fn()\n")
+    run_omit_case(12, "OWNED_BY_CALLABLE", "hold_tag", "", "type Tag { n: i64 }\nimpl Drop for Tag:\n    move fn drop(): ()\nfn hold_tag() -> fn() -> i64:\n    let t = Tag { n: 3 }\n    move () => t.n\nlet _ = hold_tag()\n")
+    print("MIR use audit refused all 12 omitted recorder kinds")
