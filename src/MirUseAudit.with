@@ -226,11 +226,11 @@ fn audit_has_drops_containing(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bo
         if u.kind != UseKind.DROPS or u.target_a <= 0: continue
         let outer = sema.resolve_alias(u.target_a as TypeId) as i32
         for fi in 0..sema.type_reflection_field_count(outer):
-            let fty = sema.resolve_alias(sema.type_reflection_field_type_frozen(outer, fi) as TypeId) as i32
+            let fty = sema.resolve_alias(sema.type_reflection_field_type_frozen_or_template(outer, fi) as TypeId) as i32
             if fty == res or (fty > 0 and sema.types_identical(fty, res)): return true
         for vi in 0..sema.type_reflection_variant_count(outer):
             for pi in 0..sema.type_reflection_variant_payload_count(outer, vi):
-                let pty = sema.resolve_alias(sema.type_reflection_variant_payload_type_frozen(outer, vi, pi) as TypeId) as i32
+                let pty = sema.resolve_alias(sema.type_reflection_variant_payload_type_frozen_or_template(outer, vi, pi) as TypeId) as i32
                 if pty == res or (pty > 0 and sema.types_identical(pty, res)): return true
     false
 
@@ -441,7 +441,7 @@ fn audit_place_access(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_
                     if sema.type_decl_is_foreign(res):
                         info.into_c_record = true
                     if pd >= 0 and pd < sema.type_reflection_field_count(res):
-                        cur_ty = sema.type_reflection_field_type_frozen(res, pd)
+                        cur_ty = sema.type_reflection_field_type_frozen_or_template(res, pd)
             ProjKind.PK_TUPLE_INDEX =>
                 if info.through_raw_ptr: info.raw_ptr_has_subproj = true
                 if cur_ty > 0:
@@ -672,7 +672,7 @@ fn audit_rvalue(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &
                             ctx.report(sema, body, "HANDS_OUT", "agg:c_record_hands_out", sema.type_name(fop_ty), span)
                     if dst_res > 0 and d0 == 0:
                         if fi < sema.type_reflection_field_count(dst_res):
-                            let fty = sema.type_reflection_field_type_frozen(dst_res, fi)
+                            let fty = sema.type_reflection_field_type_frozen_or_template(dst_res, fi)
                             audit_check_dyn_coercion(ctx, sema, body, fop_ty, fty, "agg:field_dyn", span)
         RvalueKind.RK_DISCRIMINANT =>
             audit_place_access(ctx, sema, body, d0, false, span)

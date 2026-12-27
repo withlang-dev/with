@@ -44668,6 +44668,52 @@ impl Sema:
             TypeKind.TY_MASK => false
             TypeKind.TY_CONST_INT => false
 
+    fn type_reflection_field_type_frozen_or_template(tid: i32, field_index: i32) -> i32:
+        let resolved = resolve_alias(tid as TypeId)
+        let tk = get_type_kind(resolved)
+        if tk == TypeKind.TY_STRUCT:
+            return struct_field_type_by_index(resolved, field_index)
+        if tk == TypeKind.TY_GENERIC_INST:
+            let field_count = type_reflection_field_count(resolved as i32)
+            if field_index < 0 or field_index >= field_count:
+                return 0
+            let key = sema_pair_key(resolved as i32, field_index)
+            if generic_struct_field_index_type_cache.contains(key):
+                return generic_struct_field_index_type_cache.get(key).unwrap()
+            let twin = frozen_generic_inst_twin(resolved as TypeId)
+            if twin >= 0:
+                let twin_key = sema_pair_key(twin, field_index)
+                if generic_struct_field_index_type_cache.contains(twin_key):
+                    return generic_struct_field_index_type_cache.get(twin_key).unwrap()
+            let base_tid = generic_inst_template_tid(resolved as i32)
+            if base_tid != 0:
+                let base_r = resolve_alias(base_tid as TypeId)
+                if get_type_kind(base_r) == TypeKind.TY_STRUCT:
+                    return struct_field_type_by_index(base_r, field_index)
+        0
+
+    fn type_reflection_variant_payload_type_frozen_or_template(tid: i32, variant_index: i32, payload_index: i32) -> i32:
+        let base_tid = type_reflection_variant_base(tid)
+        if base_tid == 0:
+            return 0
+        let pos = type_reflection_variant_position(base_tid, variant_index)
+        if pos < 0:
+            return 0
+        let payload_count = type_extra[(pos + 1)]
+        if payload_index < 0 or payload_index >= payload_count:
+            return 0
+        let resolved = resolve_alias(tid as TypeId)
+        if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
+            let name_sym = type_extra[pos]
+            let bare_name = unqualified_enum_variant_sym(name_sym)
+            if let Some(cached) = cached_generic_enum_payload(resolved as i32, bare_name):
+                if payload_index < cached.len32(): return cached[payload_index]
+            if name_sym != bare_name:
+                if let Some(direct) = cached_generic_enum_payload(resolved as i32, name_sym):
+                    if payload_index < direct.len32(): return direct[payload_index]
+            return type_extra[(pos + 2 + payload_index)]
+        type_extra[(pos + 2 + payload_index)]
+
     fn type_code_class_walk(tid: i32, mut visited: HashMap[i32, i32, Minted]) -> TypeCodeClass:
         if tid <= 0: return TypeCodeClass { names_code: false, has_unnamed_storage: false }
         let resolved = resolve_alias(tid as TypeId)
@@ -44717,7 +44763,7 @@ impl Sema:
                 var names = generator_state_yield_types.contains(rid)
                 var unnamed = is_opaque_value_type(rid)
                 for fi in 0..type_reflection_field_count(rid):
-                    let c = type_code_class_walk(type_reflection_field_type_frozen(rid, fi), visited)
+                    let c = type_code_class_walk(type_reflection_field_type_frozen_or_template(rid, fi), visited)
                     if c.names_code: names = true
                     if c.has_unnamed_storage: unnamed = true
                 TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
@@ -44728,7 +44774,7 @@ impl Sema:
                 var unnamed = false
                 for vi in 0..type_reflection_variant_count(rid):
                     for pi in 0..type_reflection_variant_payload_count(rid, vi):
-                        let c = type_code_class_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), visited)
+                        let c = type_code_class_walk(type_reflection_variant_payload_type_frozen_or_template(rid, vi, pi), visited)
                         if c.names_code: names = true
                         if c.has_unnamed_storage: unnamed = true
                 TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
@@ -44741,12 +44787,12 @@ impl Sema:
                     if c.names_code: names = true
                     if c.has_unnamed_storage: unnamed = true
                 for fi in 0..type_reflection_field_count(rid):
-                    let c = type_code_class_walk(type_reflection_field_type_frozen(rid, fi), visited)
+                    let c = type_code_class_walk(type_reflection_field_type_frozen_or_template(rid, fi), visited)
                     if c.names_code: names = true
                     if c.has_unnamed_storage: unnamed = true
                 for vi in 0..type_reflection_variant_count(rid):
                     for pi in 0..type_reflection_variant_payload_count(rid, vi):
-                        let c = type_code_class_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), visited)
+                        let c = type_code_class_walk(type_reflection_variant_payload_type_frozen_or_template(rid, vi, pi), visited)
                         if c.names_code: names = true
                         if c.has_unnamed_storage: unnamed = true
                 TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
@@ -44796,23 +44842,23 @@ impl Sema:
             TypeKind.TY_STRUCT =>
                 if type_decl_is_foreign(rid): return false
                 for fi in 0..type_reflection_field_count(rid):
-                    if type_owns_kind_walk(type_reflection_field_type_frozen(rid, fi), wanted, visited): return true
+                    if type_owns_kind_walk(type_reflection_field_type_frozen_or_template(rid, fi), wanted, visited): return true
                 false
             TypeKind.TY_ENUM =>
                 if type_decl_is_foreign(rid): return false
                 for vi in 0..type_reflection_variant_count(rid):
                     for pi in 0..type_reflection_variant_payload_count(rid, vi):
-                        if type_owns_kind_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), wanted, visited): return true
+                        if type_owns_kind_walk(type_reflection_variant_payload_type_frozen_or_template(rid, vi, pi), wanted, visited): return true
                 false
             TypeKind.TY_GENERIC_INST =>
                 let arg_start = get_type_d1(resolved)
                 for ai in 0..get_type_d2(resolved):
                     if type_owns_kind_walk(type_extra[arg_start + ai], wanted, visited): return true
                 for fi in 0..type_reflection_field_count(rid):
-                    if type_owns_kind_walk(type_reflection_field_type_frozen(rid, fi), wanted, visited): return true
+                    if type_owns_kind_walk(type_reflection_field_type_frozen_or_template(rid, fi), wanted, visited): return true
                 for vi in 0..type_reflection_variant_count(rid):
                     for pi in 0..type_reflection_variant_payload_count(rid, vi):
-                        if type_owns_kind_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), wanted, visited): return true
+                        if type_owns_kind_walk(type_reflection_variant_payload_type_frozen_or_template(rid, vi, pi), wanted, visited): return true
                 false
 
     fn type_owns_kind(tid: i32, wanted: TypeKind) -> bool:
