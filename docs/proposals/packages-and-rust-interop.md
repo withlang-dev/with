@@ -14,7 +14,7 @@ installed, With alone compiles a new caller, even when it needs a Rust
 generic instantiation for a type defined in that With program.
 
 **The goal is 100% Cargo package compatibility.** A programmer should
-be able to pick any package, run `with get r.<package>` and use what
+be able to pick any package, run `with get rs.<package>` and use what
 it provides. With-defined types participate in Rust generics from
 the [first specialization test](#c-compile-a-new-instance-from-rust-mir).
 The [coverage criteria](#cargo-package-coverage) describe what still
@@ -22,13 +22,13 @@ has to work before we can claim that goal.
 
 ```sh
 with get geometry
-with get r.regex
+with get rs.regex
 with get c.sqlite3
 ```
 
 ```with
 use geometry
-use r.regex
+use rs.regex
 use c.sqlite3
 
 fn main:
@@ -49,20 +49,20 @@ Rust's [`regex`](https://docs.rs/regex/latest/regex/struct.Regex.html)
 checks the label. On leaving scope the program drops the Rust regex,
 finalizes the statement and closes the database, in that order.
 
-All three imports are ordinary `use` declarations. There is no
-`r_import`, build file edit, application binding, link flag or `unsafe`
-block. The application knows which package it chose. It need not know
-whether that package ships a header, how a Rust enum is laid out or which
-function frees a compiled pattern.
+All three imports are ordinary `use` declarations. No special import
+syntax, build file edit, application binding, link flag or `unsafe`
+block is required. The programmer chooses the package. With handles
+header discovery, Rust enum layout and the call that frees a compiled
+pattern.
 
 ## The same caller
 
-Change just the import below from `use r.regex` to `use patterns`,
+Change just the import below from `use rs.regex` to `use patterns`,
 where `patterns` is a With library offering the same operations.
 The rest of the file should stay byte for byte the same.
 
 ```with
-use r.regex
+use rs.regex
 
 fn accepts(pattern: &str, text: &str) -> Result[bool, Error]:
     let re = Regex.new(pattern)?
@@ -79,7 +79,7 @@ It passed a match, a miss and an invalid pattern, including when a
 generic With function took and returned each result unchanged. The
 [native Rust experiments](#direct-calls-to-rust) exercised the other
 side with hand-matched declarations. Running this exact caller against
-the crate through `use r.regex` is an acceptance test for the importer.
+the crate through `use rs.regex` is an acceptance test for the importer.
 The two libraries can have different pattern languages and distinct
 error types. Only the calling idioms are shared.
 
@@ -181,7 +181,7 @@ The following are observations from With 0.16.1 on macOS arm64.
   `c_import` with hand-supplied package metadata and a small With contract.
   A match, a miss and a named capture returned the expected answers.
   LLDB stopped once in `rure_free`, called by With's generated drop.
-  A With module exposing the constructor made `use r.rure` work. One
+  A With module exposed the constructor through an ordinary `use`. One
   executable called both this library and the compiled shapes package.
 * **An ordinary crate.** Building `regex` 1.12.3 as a `cdylib` produced
   zero exported symbols. That measured the library's foreign exports.
@@ -189,7 +189,7 @@ The following are observations from With 0.16.1 on macOS arm64.
   compilation supplied the inline method and cleanup. With called all
   three directly on builds from three versions of rustc.
 
-Today `with get r.rure@0.2.5` rejects the package name. The With registry
+With 0.16.1 has no Rust package provider. The With registry
 is still unavailable. The C provider already installs a package and
 exposes its modeled API through `use contracts.sqlite3`.
 
@@ -198,26 +198,30 @@ exposes its modeled API through `use contracts.sqlite3`.
 | Request and import | Source | What the compiler consumes |
 | --- | --- | --- |
 | `geometry` | With package registry | Verified With interface, manifest and object |
-| `r.regex` | crates.io | The crate's `.rlib`, embedded or separate metadata, dependencies and target runtime artifacts |
+| `rs.regex` | crates.io | The crate's `.rlib`, embedded or separate metadata, dependencies and target runtime artifacts |
 | `c.sqlite3` | Conan Center | Installed headers, checked contract and native link inputs |
 
-The prefix selects the provider. The version belongs in the dependency
-declaration and the lock. `with get r.regex@1.12.3` still gives
-`use r.regex`. An import reads the project's resolved dependencies.
+The prefix selects the provider and names its
+[contract library](foreign-ecosystems.md#one-contract-library-per-ecosystem).
+Rust uses `rs`, matching the `.rs` source extension and leaving `r`
+available for the R language. Native With packages remain unprefixed.
+The version belongs in the dependency declaration and the lock.
+`with get rs.regex@1.12.3` still gives `use rs.regex`.
+An import reads the project's resolved dependencies.
 It never searches a registry or runs a package build script.
 
 Keep the exact registry name in the lock. Where a published name needs
 an identifier spelling, apply [§18.1](../spec/018_modules.md) to its
-package segment. For example, `with get r.unicode-width` prints the import
-`use r.unicode_width`. Reject two direct dependencies that would claim
+package segment. For example, `with get rs.unicode-width` prints the import
+`use rs.unicode_width`. Reject two direct dependencies that would claim
 the same import path before changing the project. A transitive dependency
 does not acquire a public name in the application.
 
 Resolve a declared package root once for the whole project. A local
 module and an installed package claiming the same path are two possible
 meanings. Diagnose the conflict with both locations before either can
-silently replace the other. Existing local paths such as `r.tools` keep
-working in projects without that package. Neither `r` nor `c` becomes a
+silently replace the other. Existing local paths such as `rs.tools` keep
+working in projects without that package. Neither `rs` nor `c` becomes a
 keyword.
 
 Once a module is found, [§18.2](../spec/018_modules.md) applies unchanged.
@@ -225,7 +229,7 @@ Every import supplies a namespace. The last explicit import wins for a
 bare name, and a local declaration wins over both. In the opening
 program, the explicit import supplies `Regex` ahead of the standard
 library fallback. A program using both engines can distinguish them with
-`use r.regex as rust_regex`. If the importer cannot present the Rust
+`use rs.regex as rust_regex`. If the importer cannot present the Rust
 type, a use of that type must report why. Keep the unavailable name in
 the module so lookup cannot fall through to `std.regex.Regex`.
 
@@ -288,7 +292,7 @@ a library without source would require revisiting D235.
 
 ## Direct calls to Rust
 
-`with get r.regex` means the requested `regex` crate. It must exercise
+`with get rs.regex` means the requested `regex` crate. It must exercise
 `Regex::new` and `Regex::is_match` from that crate. Silently fetching
 `rure` would change the API. For example, `rure_compile_must` aborts on
 an invalid pattern where `Regex::new` returns an error.
@@ -480,7 +484,7 @@ on the concrete type. Pass that size through an inline function
 calling a private helper.
 
 ```with
-use r.operations
+use rs.operations
 
 type Point { x: i32, y: i32 }
 type Ticket { number: i32 }
@@ -851,12 +855,12 @@ become `Err`, `None` or a failed match. Interactive recovery also
 requires the existing
 [bundle admission checks](../toolchain/bundles-and-interfaces.md#session-admission).
 
-Report unsupported items individually in `with contract report r.regex`
+Report unsupported items individually in `with contract report rs.regex`
 and at a call that needs one. If an importer cannot prove where a
 match borrows from, the following diagnostic leaves `is_match` usable.
 
 ```text
-error: r.regex.Regex.find returns a borrowed match
+error: rs.regex.Regex.find returns a borrowed match
        the importer could not verify which argument owns the matched text
 ```
 
@@ -866,12 +870,12 @@ the project. Never emit a stub or ask the application to add `unsafe`.
 
 ## Crates that publish a C API
 
-`with get r.rure` selects a different package. Take its header, exports
+`with get rs.rure` selects a different package. Take its header, exports
 and [`staticlib` or `cdylib`](https://doc.rust-lang.org/reference/linkage.html)
 from the same version, target and feature selection. Use the existing
 C ABI machinery for those declared C entries.
 
-For `r.rure@0.2.5`, supply a reviewed registry contract scoped to that
+For `rs.rure@0.2.5`, supply a reviewed registry contract scoped to that
 package, build and C surface. Cite the published
 [`src/rure.rs`](https://docs.rs/crate/rure/0.2.5/source/src/rure.rs)
 for the owner returned by a successful `rure_compile`, the borrow in
@@ -892,7 +896,7 @@ of the opening example is shown below. The versions are illustrative.
 ```toml
 [deps]
 geometry = "1.0.0"
-"r.regex" = "1.12.3"
+"rs.regex" = "1.12.3"
 "c.sqlite3" = "3.51.0"
 ```
 
@@ -1039,7 +1043,7 @@ native compatibility checks. Rust objects remain foreign code.
    text and an embedded zero. Reject a stale descriptor and an item
    enabled only for docs.
 6. **Rust with an existing C API.** From an empty project, run
-   `with get r.rure@0.2.5` and `use r.rure`. Reproduce the match, miss,
+   `with get rs.rure@0.2.5` and `use rs.rure`. Reproduce the match, miss,
    capture and single drop using the cited registry contract with no
    application bindings. Check early return and a failed constructor.
    Remove the ownership claim and require a diagnostic at the affected
