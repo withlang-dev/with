@@ -6597,9 +6597,10 @@ impl MirBuilder:
                     body.note_let_binding(node, alias_place)
                     return
         body.note_let_binding(node, -1)
-        let slot_sym = if session_frame_owner: sema.session.binding_slots.get(node) ?? name_sym else: name_sym
+        let stored = if session_frame_owner: sema.session.binding_slots.get(node) ?? name_sym else: name_sym
+        let slot_sym = if stored != 0: stored else: name_sym
         let local_id = body.new_local(bind_ty, mutable, slot_sym, 1)
-        let top_level = sema.slot_known(slot_sym) and ast.state.script_binding_nodes.contains(node)
+        let top_level = stored != 0 and sema.slot_known(slot_sym) and ast.state.script_binding_nodes.contains(node)
         if top_level: body.mark_global_local(local_id)
 
         let unassigned = rhs_expr == 0 and sema.unassigned_lets.contains(node)
