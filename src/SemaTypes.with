@@ -239,3 +239,52 @@ enum StdGeneric: i32:
     AdaptedIter
 
 impl Copy for StdGeneric
+
+pub type TypeCodeClass {
+    names_code: bool,
+    has_unnamed_storage: bool,
+}
+
+impl Copy for TypeCodeClass
+
+pub enum RuntimeFnClass: i32:
+    NOT_RUNTIME = 0
+    SYNTHETIC_HOOK = 1
+    CONTAINER_STORE = 2
+    STARTS_COMPUTATION = 3
+    SAFE_NO_RETAIN = 4
+    UNKNOWN_OPAQUE = 5
+
+impl Copy for RuntimeFnClass
+
+pub fn classify_runtime_fn_name(name: &str, is_extern_or_rt: bool, is_synthetic: bool) -> RuntimeFnClass:
+    if is_synthetic:
+        if name == "__with_sess_at" or name == "with_panic" or name == "with_panic_ref" or name == "with_main_error_exit":
+            return RuntimeFnClass.SYNTHETIC_HOOK
+    if not is_extern_or_rt:
+        return RuntimeFnClass.NOT_RUNTIME
+    if name == "__with_sess_at" or name == "with_panic" or name == "with_panic_ref" or name == "with_main_error_exit":
+        return RuntimeFnClass.SYNTHETIC_HOOK
+    if name == "with_fiber_spawn" or name == "with_fiber_coro_new" or name == "with_thread_spawn" or name == "rt_thread_spawn" or name == "rt_libc_pthread_create":
+        return RuntimeFnClass.STARTS_COMPUTATION
+    if name.starts_with("with_vec_") or name.starts_with("with_map_") or name.starts_with("with_hashmap_") or name.starts_with("with_chan_") or name.starts_with("with_channel_") or name.starts_with("with_slotmap_"):
+        return RuntimeFnClass.CONTAINER_STORE
+    if name == "with_alloc" or name == "with_alloc_origin" or name == "with_alloc_zeroed" or name == "with_alloc_aligned" or name == "with_realloc" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or name == "with_memset" or name == "with_memcmp" or name.starts_with("with_arena_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name == "with_eprint" or name == "with_ewrite" or name == "with_print" or name == "with_print_str" or name.starts_with("with_println") or name == "with_flush_stdout" or name == "with_write" or name.starts_with("with_write_") or name.starts_with("with_read_") or name == "with_assert" or name == "with_exit" or name == "with_notebook_display":
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_str_") or name.starts_with("with_i64_") or name.starts_with("with_u64_") or name.starts_with("with_f64_") or name.starts_with("with_i32_") or name.starts_with("with_bool_") or name.starts_with("with_fmt_") or name.starts_with("with_parse_") or name.starts_with("with_lines_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_fiber_") or name.starts_with("with_scope_") or name.starts_with("with_thread_") or name.starts_with("with_runtime_") or name.starts_with("with_session_") or name == "with_install_interrupt_handlers":
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_fs_") or name.starts_with("with_clock_") or name.starts_with("with_wall_clock_") or name.starts_with("with_time_") or name.starts_with("with_usleep") or name == "with_nanosleep" or name.starts_with("with_getenv") or name.starts_with("with_setenv") or name.starts_with("with_getpid") or name.starts_with("with_arg") or name.starts_with("with_exec_") or name.starts_with("with_os_") or name.starts_with("with_debug_alloc") or name.starts_with("with_sysinfo_") or name == "with_system_info" or name.starts_with("with_self_") or name == "with_user_cache_dir" or name.starts_with("with_net_") or name.starts_with("with_libc_") or name.starts_with("with_pipe_") or name.starts_with("with_process_") or name == "with_current_dir" or name == "with_fill_random":
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name == "with_clz" or name == "with_ctz" or name == "with_popcount" or name == "with_abs" or name.starts_with("with_bswap"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_cimport_") or name.starts_with("with_ci_") or name.starts_with("with_dsymutil_") or name.starts_with("with_lld_") or name.starts_with("with_clang_") or name.starts_with("with_llvm_") or name.starts_with("with_orc_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("rt_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_"):
+        return RuntimeFnClass.UNKNOWN_OPAQUE
+    RuntimeFnClass.NOT_RUNTIME

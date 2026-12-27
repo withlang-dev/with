@@ -402,6 +402,8 @@ fn sema_fork(s: &Sema, tree: AstPool) -> Sema:
         body_uses: s.body_uses,
         body_use_head: s.body_use_head,
         body_use_next: s.body_use_next,
+        owned_by_callables: s.owned_by_callables,
+        suppressed_erasing_cast_node: 0,
         body_by_sig: s.body_by_sig,
         body_by_node: s.body_by_node,
         body_by_closure: s.body_by_closure,

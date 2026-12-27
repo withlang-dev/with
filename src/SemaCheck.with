@@ -910,6 +910,8 @@ impl Sema:
         let index = callable_adaptations.len()
         callable_adaptations.push(record)
         callable_adaptation_indices.insert(context_key, index)
+        if escaping != 0:
+            note_callable_owned_capture(current_body, act_r, leaf)
         true
 
     mut fn adapt_callable_at_demand(node: i32, expected: TypeId, actual: TypeId) -> TypeId:
@@ -1445,6 +1447,7 @@ impl Sema:
             contextual_join_arm_types.push(arm_ty)
             contextual_join_arm_kinds.push(arm_kind)
             contextual_join_arm_roles.push(arm_role)
+            note_makes_object(arm_ty, final_type, if arm_node > 0: arm_node else: report_node)
 
         let origin_start = contextual_join_origin_deps.len()
         let seen_origins: HashMap[i32, i32, Minted] = [:]
@@ -1699,6 +1702,7 @@ impl Sema:
         if retyped != 0: retyped as i32 else: actual
 
     mut fn note_call_arg_coercion(expected: i32, actual: i32, arg_node: i32, err_node: i32):
+        note_makes_object(actual, expected, if arg_node > 0: arg_node else: err_node)
         if can_auto_ref_arg(expected, actual):
             if arg_node <= 0:
                 return
@@ -4874,6 +4878,10 @@ impl Sema:
             target_count = target_count + 1
             if current_body != BodyId(0):
                 record_body_use(current_body, BodyUse { kind: callee.kind, target_a: callee.a, target_b: callee.b, site: NodeId(call_node), file: local_file_id, flags: 0 })
+            if callee.kind == UseKind.CALLS_BODY and callee.a > 0:
+                let callee_sig = body_sig(BodyId(callee.a))
+                if callee_sig >= 0:
+                    note_direct_call_hands_out_and_starts(call_node, callee_sig, first_param, recv_node, args)
         for ai in 0..args.len():
             let bound = arg_callable_target(args[ai])
             if bound.valid:
@@ -5872,6 +5880,8 @@ impl Sema:
         self.body_tail_discards = saved_body_tail_discards
         self.body_tail_is_statement = saved_body_tail_is_statement
         let body_ty = if body_discarded: ty_void else: checked_body_ty
+        if body_expected_ret != 0 and body_ty != 0:
+            note_makes_object(body_ty as i32, body_expected_ret as i32, if body_value != 0: body_value else: body)
         infer_tail_node = saved_infer_tail
         infer_tail_is_closure = saved_infer_closure
         stamp_move_site_liveness(body_site_start)
@@ -12101,6 +12111,7 @@ impl Sema:
                     emit_error_with_help(f"cannot cast `{type_name(src_tid as i32)}` to `{type_name(cast_tid as i32)}`: `as` has no conversion between them", node, "`as` converts between numbers, text to a type that implements `Parse`, a value into or out of its distinct type, an enum or a `bool` to an integer, and raw pointers (§4.2.6)")
                     return 0 as TypeId
                 let cast_result = classify_cast_ownership(node, src_node, src_tid as i32, cast_tid as i32)
+                note_cast_effects(node, src_tid as i32, cast_result)
                 if cast_result != cast_tid as i32:
                     typed_expr_types.insert(node, cast_result)
                     return cast_result as TypeId
@@ -12165,7 +12176,8 @@ impl Sema:
                 let asm_in_base = asm_extra_start + 1 + asm_out_count
                 let asm_in_count = ast.get_extra(asm_in_base)
                 for asm_ii in 0..asm_in_count:
-                    check_expr(ast.get_extra(asm_in_base + 1 + asm_ii))
+                    let asm_in_ty = check_expr(ast.get_extra(asm_in_base + 1 + asm_ii)) as i32
+                    note_hands_out(asm_in_ty, true, node)
                 if asm_out_count == 1:
                     let asm_out_node = ast.get_extra(asm_extra_start + 1)
                     if asm_out_node != 0:
@@ -12325,7 +12337,13 @@ impl Sema:
             let ab_body_ty = check_expr(ast.get_data0(node as NodeId))
             current_body = ab_saved_body
             record_synthetic_body_call(ab_saved_body, ab_body, node)
+            note_starts(ab_body, node)
             record_async_block_captures(node, ast.get_data0(node as NodeId), ab_outer_count, ab_states_before)
+            for aci in 0..closure_capture_summary_count(node):
+                if closure_capture_consumes(node, aci):
+                    let cap_ty = scope_lookup(closure_capture_summary_sym(node, aci))
+                    if cap_ty > 0:
+                        note_callable_owned_capture(ab_body, cap_ty, node)
             pop_label_frame()
             emit_unused_label_warnings()
             restore_label_registry(ab_saved_label_registry)
@@ -16951,6 +16969,8 @@ impl Sema:
         "write `.into_iter()` to consume the temporary and produce owned elements, or " ++ fallback
 
     mut fn check_binding_annotation(node: i32, value: i32, ann_type: TypeId, val_type: TypeId):
+        if val_type != 0 and ann_type != 0:
+            note_makes_object(val_type as i32, ann_type as i32, node)
         if val_type == 0 or int_narrowing_requires_cast(ann_type, val_type):
             return
         let ann_r = resolve_alias(ann_type)
@@ -19658,6 +19678,7 @@ impl Sema:
                 check_returned_ephemeral_value_origins(value, node)
             check_returned_closure_env(value, node)
             if current_return_type != 0 and val_type != 0:
+                note_makes_object(val_type as i32, current_return_type as i32, node)
                 let repr_differs = value_aggregate_repr_differs(current_return_type as i32, val_type as i32)
                 let compat = if repr_differs: false else: if has_contextual_copy_adjustment(contextual_copy_value_leaf(value)) != 0: true else: types_compatible(current_return_type as TypeId, val_type as TypeId)
                 let arith = if compat == 0: arithmetic_result_type(current_return_type, val_type) else: 1 as TypeId
@@ -19926,6 +19947,8 @@ impl Sema:
             check_store_against_views(target, node)
 
         if target_type != 0 and value_type != 0:
+            note_makes_object(value_type as i32, target_type as i32, node)
+            note_assign_hands_out(target, value_type as i32, node)
             let assign_target_resolved = resolve_alias(target_type)
             if get_type_kind(assign_target_resolved) == TypeKind.TY_REF:
                 let assign_value_resolved = resolve_alias(value_type as TypeId)
@@ -23095,6 +23118,7 @@ impl Sema:
             let et1 = if expected_elem != 0 and et0 != 0: value_to_option_at_demand(elem, expected_elem as TypeId, et0) else: et0
             let et = if expected_elem != 0 and et1 != 0: adapt_callable_at_demand(elem, expected_elem as TypeId, et1) else: et1
             if expected_elem != 0 and et != 0:
+                note_makes_object(et as i32, expected_elem, elem)
                 reject_implicit_numeric_narrowing(elem, expected_elem, et as i32)
             check_ephemeral_task_storage(elem, "array")
             if expected_elem != 0 and value_aggregate_repr_differs(expected_elem, et as i32):
@@ -23221,6 +23245,10 @@ impl Sema:
                 val_ty = vt as i32
             else if vt != 0 and types_compatible(val_ty as TypeId, vt) == false and has_contextual_copy_adjustment(val_node) == 0:
                 emit_error("map literal value types must match", val_node)
+            if key_expected != 0 and kt != 0:
+                note_makes_object(kt as i32, key_expected, key_node)
+            if val_expected != 0 and vt != 0:
+                note_makes_object(vt as i32, val_expected, val_node)
         if target_ty == 0:
             let args: List[i32] = []
             args.push(key_ty)
@@ -23544,6 +23572,11 @@ impl Sema:
                         else:
                             field_expected = struct_field_type(expected_struct_ty as i32, f_name)
                     let val_ty = if field_expected != 0: check_expr_with_owned_demand(f_value, field_expected as TypeId) else: check_expr(f_value)
+                    if field_expected != 0 and val_ty != 0:
+                        note_makes_object(val_ty as i32, field_expected, f_value)
+                    if val_ty != 0:
+                        let lit_owner_ty = if expected_struct_ty != 0: expected_struct_ty as i32 else: resolved as i32
+                        note_struct_lit_c_record_hands_out(lit_owner_ty, val_ty as i32, f_value)
                     reject_owned_demand_from_view_projection(f_value, field_expected, "struct literal field")
                     if field_expected != 0 and val_ty != 0 and type_is_union(field_expected) and types_compatible(field_expected as TypeId, val_ty as TypeId) == false and has_contextual_copy_adjustment(f_value) == 0:
                         let u_resolved = resolve_alias(field_expected as TypeId)
@@ -26545,6 +26578,9 @@ impl Sema:
             current_fn_param_origins.push(saved_capture_origins[i])
             current_fn_param_storage_origins.push(saved_capture_storage_origins[i])
             current_fn_param_view_nodes.push(saved_capture_view_nodes[i])
+        let closure_ret_hint = if declared_ret_ty != 0: declared_ret_ty else: expected_ret_ty
+        if closure_ret_hint != 0 and body_ty != 0:
+            note_makes_object(body_ty as i32, closure_ret_hint, body)
         current_fn_sig_idx = saved_capture_sig_idx
         current_fn_variadic = saved_capture_fn_variadic
         current_body = saved_body
@@ -26631,6 +26667,11 @@ impl Sema:
         if closure_mut_mask != 0 and closure_kind == TypeKind.TY_FN: mut_param_fn_type_masks.insert(closure_ty, closure_mut_mask)
         typed_expr_types.insert(node, closure_ty)
         note_callable_value(closure_body, closure_ty)
+        if closure_env_owned(node):
+            for csym in &closure_capture_syms:
+                let cty = scope_lookup(csym)
+                if cty > 0:
+                    note_callable_owned_capture(closure_body, cty, node)
         closure_ty
 
     fn arg_waits_for_fn_demand(node: i32) -> bool:
@@ -29025,6 +29066,7 @@ impl Sema:
         if source_size != target_size:
             emit_error(f"transmute source and target sizes differ: {type_name(source_ty)} is {source_size} byte(s), {type_name(target_ty)} is {target_size} byte(s)", node)
             return 0
+        note_transmute_hands_out(source_ty, target_ty, node)
         target_ty
 
     fn type_is_unit(tid: i32) -> bool:
@@ -30067,8 +30109,17 @@ impl Sema:
             let saved_display_join_node = display_join_node
             if expected_ty == 0 and sig_idx < 0 and generic_param_bounded_by_display(fn_sym, ai + param_offset):
                 display_join_node = arg_node
+            let rt_suppress_cast = sig_idx >= 0 and callable_value_tid == 0 and (classify_runtime_fn(fn_sym, sig_idx) == RuntimeFnClass.SAFE_NO_RETAIN or classify_runtime_fn(fn_sym, sig_idx) == RuntimeFnClass.CONTAINER_STORE)
+            let saved_suppressed_cast = suppressed_erasing_cast_node
+            if rt_suppress_cast:
+                var peeled_cast = arg_node
+                while peeled_cast > 0 and ast.kind(peeled_cast as NodeId) == NodeKind.NK_GROUPED:
+                    peeled_cast = ast.get_data0(peeled_cast as NodeId)
+                if peeled_cast > 0 and ast.kind(peeled_cast as NodeId) == NodeKind.NK_CAST:
+                    suppressed_erasing_cast_node = peeled_cast
             let arg_ty = if facade_context.userdata_node != 0 and arg_node == facade_context.userdata_node: facade_context.userdata_type as TypeId
                 else: check_call_argument_expr(node, ai, fn_sym, arg_node, expected_ty)
+            suppressed_erasing_cast_node = saved_suppressed_cast
             display_join_node = saved_display_join_node
             if is_closure_arg:
                 closure_direct_arg_depth = closure_direct_arg_depth - 1
@@ -30376,6 +30427,7 @@ impl Sema:
                 let payload_arg_node = if has_resolved: get_resolved_call_arg(node, ai) else: ast.get_extra(resolved_extra_start + ai)
                 check_ephemeral_task_storage(if payload_arg_node > 0: payload_arg_node else: node, "enum payload")
                 if expected_ty != 0 and arg_ty != 0:
+                    note_makes_object(arg_ty, expected_ty, if payload_arg_node > 0: payload_arg_node else: node)
                     if payload_arg_node > 0:
                         reject_implicit_numeric_narrowing(payload_arg_node, expected_ty, arg_ty)
                     let payload_materializes_copy = record_contextual_copy_adjustment(payload_arg_node, expected_ty, arg_ty)
@@ -31739,6 +31791,8 @@ impl Sema:
             obligation_trait_syms.push(trait_sym)
             obligation_type_syms.push(concrete_sym)
             obligation_nodes.push(ast.get_extra(call_extra_start + ai))
+            if current_body != BodyId(0):
+                record_body_use(current_body, BodyUse { kind: UseKind.MAKES_OBJECT, target_a: concrete_tid, target_b: trait_sym, site: NodeId(ast.get_extra(call_extra_start + ai)), file: local_file_id, flags: 0 })
 
     fn generic_type_pattern_specificity(type_node: i32, tp_start: i32, tp_count: i32) -> i32:
         if type_node == 0:
@@ -38664,6 +38718,9 @@ impl Sema:
             let builtin = method_call_builtin(expr, field, ret)
             if builtin != CallBuiltin.None:
                 call_builtins.insert(node, builtin as i32)
+                if builtin == CallBuiltin.BoxNew and arg_count >= 1:
+                    let box_arg_ty = recorded_expr_type_or_zero(ast.get_extra(extra_start))
+                    note_makes_object(box_arg_ty, ret, node)
         if ret != 0 and static_receiver_type_is_known(expr) == false and expr_view_dep_count(node) == 0 and expr_view_origin_mask(node) == 0:
             let intrinsic_recv: i32 = typed_expr_types.get(expr) ?? known_recv_ty
             if intrinsic_recv != 0 and builtin_method_intrinsic(intrinsic_recv, pool_resolve(field)) != MirIntrinsic.NONE:
@@ -39251,6 +39308,7 @@ impl Sema:
                     emit_error("spawn() requires a fn() -> i32 worker", node)
             if named_types.contains(syms.scoped_join_handle):
                 call_builtins.insert(node, CallBuiltin.ScopeSpawn as i32)
+                note_starts(BodyId(0), node)
                 return named_types.get(syms.scoped_join_handle).unwrap()
             emit_error("ScopedJoinHandle is missing from the prelude", node)
             return 0
@@ -39396,6 +39454,7 @@ impl Sema:
                 static_payload_nodes.push(static_payload_arg_node)
                 check_ephemeral_task_storage(if static_payload_arg_node > 0: static_payload_arg_node else: node, "enum payload")
                 if expected_ty != 0 and arg_ty != 0:
+                    note_makes_object(arg_ty, expected_ty, if static_payload_arg_node > 0: static_payload_arg_node else: node)
                     if static_payload_arg_node > 0:
                         reject_implicit_numeric_narrowing(static_payload_arg_node, expected_ty, arg_ty)
                     let static_payload_materializes_copy = record_contextual_copy_adjustment(static_payload_arg_node, expected_ty, arg_ty)
@@ -44450,6 +44509,397 @@ impl Sema:
             if bound == 0 or resolve_alias(want as TypeId) != resolve_alias(bound as TypeId):
                 return true
         false
+
+    fn type_decl_is_foreign(tid: i32) -> bool:
+        let decl = type_decl_nodes_by_tid.get(tid) ?? 0
+        if decl <= 0: return false
+        let di = find_decl_index(decl)
+        di >= 0 and di < decl_is_c_import.len() and decl_is_c_import[di] != 0
+
+    fn sig_is_embedded_rt_interface(sig_idx: i32) -> bool:
+        if sig_idx < 0 or not sig_is_bodiless(sig_idx): return false
+        let decl = sig_decl_node(sig_idx)
+        decl > 0 and decl_source_path_for_node(decl).starts_with("<embedded-rt>/")
+
+    fn classify_runtime_fn(fn_sym: i32, sig_idx: i32) -> RuntimeFnClass:
+        if fn_sym == 0: return RuntimeFnClass.NOT_RUNTIME
+        let is_extern = extern_fn_names.contains(fn_sym)
+        let is_rt_iface = sig_idx >= 0 and sig_is_embedded_rt_interface(sig_idx)
+        let is_synthetic = sig_idx < 0
+        classify_runtime_fn_name(pool_resolve(fn_sym), is_extern or is_rt_iface, is_synthetic)
+
+    fn extern_param_proved_non_retaining(fn_sym: i32, param_i: i32) -> bool:
+        if fn_sym == 0 or param_i < 0 or param_i >= 31: return false
+        if not foreign_contract_index.contains(fn_sym): return false
+        let ci = foreign_contract_index.get(fn_sym).unwrap()
+        if ci < 0 or ci >= foreign_contracts.len(): return false
+        let contract = &foreign_contracts[ci]
+        if contract.callbacks_none == 0: return false
+        if contract.retains.contains(param_i) or contract.consumes.contains(param_i) or contract.bare_callbacks.contains(param_i) or contract.callback_userdata_cb.contains(param_i) or contract.callback_consumes.contains(param_i):
+            return false
+        not param_is_retained(fn_sym, param_i)
+
+    fn pointee_is_unnamed(pointee_tid: i32) -> bool:
+        if pointee_tid <= 0: return true
+        let resolved = resolve_alias(pointee_tid as TypeId)
+        let tk_opt = TypeKind.from_int(get_type_kind(resolved))
+        if tk_opt.is_none(): return true
+        match tk_opt.unwrap():
+            TypeKind.TY_ERR => true
+            TypeKind.TY_VOID => true
+            TypeKind.TY_INT => get_type_d0(resolved) == 8
+            TypeKind.TY_STRUCT => is_opaque_value_type(resolved as i32) or type_decl_is_foreign(resolved as i32)
+            TypeKind.TY_ENUM => type_decl_is_foreign(resolved as i32)
+            TypeKind.TY_VA_LIST => true
+            TypeKind.TY_JMP_BUF => true
+            TypeKind.TY_FLOAT => false
+            TypeKind.TY_BOOL => false
+            TypeKind.TY_STR => false
+            TypeKind.TY_ARRAY => false
+            TypeKind.TY_SLICE => false
+            TypeKind.TY_TUPLE => false
+            TypeKind.TY_RANGE => false
+            TypeKind.TY_FN => false
+            TypeKind.TY_PTR => false
+            TypeKind.TY_REF => false
+            TypeKind.TY_ALIAS => false
+            TypeKind.TY_GENERIC_FN => false
+            TypeKind.TY_TRAIT_OBJ => false
+            TypeKind.TY_NEVER => false
+            TypeKind.TY_GENERIC_INST => false
+            TypeKind.TY_EXTERN_FN => false
+            TypeKind.TY_VECTOR => false
+            TypeKind.TY_MASK => false
+            TypeKind.TY_CONST_INT => false
+
+    fn type_code_class_walk(tid: i32, mut visited: HashMap[i32, i32, Minted]) -> TypeCodeClass:
+        if tid <= 0: return TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        let resolved = resolve_alias(tid as TypeId)
+        let rid = resolved as i32
+        if visited.contains(rid): return TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        visited.insert(rid, 1)
+        let tk_opt = TypeKind.from_int(get_type_kind(resolved))
+        if tk_opt.is_none(): return TypeCodeClass { names_code: true, has_unnamed_storage: true }
+        match tk_opt.unwrap():
+            TypeKind.TY_INT => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_FLOAT => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_BOOL => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_VOID => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_STR => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_NEVER => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_CONST_INT => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_VECTOR => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_MASK => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+            TypeKind.TY_FN => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+            TypeKind.TY_EXTERN_FN => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+            TypeKind.TY_GENERIC_FN => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+            TypeKind.TY_TRAIT_OBJ => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+            TypeKind.TY_VA_LIST => TypeCodeClass { names_code: false, has_unnamed_storage: true }
+            TypeKind.TY_JMP_BUF => TypeCodeClass { names_code: false, has_unnamed_storage: true }
+            TypeKind.TY_ERR => TypeCodeClass { names_code: true, has_unnamed_storage: true }
+            TypeKind.TY_ALIAS => type_code_class_walk(get_type_d0(resolved), visited)
+            TypeKind.TY_ARRAY => type_code_class_walk(get_type_d0(resolved), visited)
+            TypeKind.TY_SLICE => type_code_class_walk(get_type_d0(resolved), visited)
+            TypeKind.TY_RANGE => type_code_class_walk(get_type_d0(resolved), visited)
+            TypeKind.TY_REF => type_code_class_walk(get_type_d0(resolved), visited)
+            TypeKind.TY_PTR =>
+                let inner_tid = get_type_d0(resolved)
+                let inner = type_code_class_walk(inner_tid, visited)
+                TypeCodeClass { names_code: inner.names_code, has_unnamed_storage: inner.has_unnamed_storage or pointee_is_unnamed(inner_tid) }
+            TypeKind.TY_TUPLE =>
+                var names = false
+                var unnamed = false
+                let start = get_type_d0(resolved)
+                for ei in 0..get_type_d1(resolved):
+                    let c = type_code_class_walk(type_extra[start + ei], visited)
+                    if c.names_code: names = true
+                    if c.has_unnamed_storage: unnamed = true
+                TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+            TypeKind.TY_STRUCT =>
+                if type_decl_is_foreign(rid):
+                    return TypeCodeClass { names_code: false, has_unnamed_storage: true }
+                var names = generator_state_yield_types.contains(rid)
+                var unnamed = is_opaque_value_type(rid)
+                for fi in 0..type_reflection_field_count(rid):
+                    let c = type_code_class_walk(type_reflection_field_type_frozen(rid, fi), visited)
+                    if c.names_code: names = true
+                    if c.has_unnamed_storage: unnamed = true
+                TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+            TypeKind.TY_ENUM =>
+                if type_decl_is_foreign(rid):
+                    return TypeCodeClass { names_code: false, has_unnamed_storage: true }
+                var names = false
+                var unnamed = false
+                for vi in 0..type_reflection_variant_count(rid):
+                    for pi in 0..type_reflection_variant_payload_count(rid, vi):
+                        let c = type_code_class_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), visited)
+                        if c.names_code: names = true
+                        if c.has_unnamed_storage: unnamed = true
+                TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+            TypeKind.TY_GENERIC_INST =>
+                var names = type_is_task(rid) or type_is_generic_inst_of(rid, syms.scoped_task)
+                var unnamed = false
+                let arg_start = get_type_d1(resolved)
+                for ai in 0..get_type_d2(resolved):
+                    let c = type_code_class_walk(type_extra[arg_start + ai], visited)
+                    if c.names_code: names = true
+                    if c.has_unnamed_storage: unnamed = true
+                for fi in 0..type_reflection_field_count(rid):
+                    let c = type_code_class_walk(type_reflection_field_type_frozen(rid, fi), visited)
+                    if c.names_code: names = true
+                    if c.has_unnamed_storage: unnamed = true
+                for vi in 0..type_reflection_variant_count(rid):
+                    for pi in 0..type_reflection_variant_payload_count(rid, vi):
+                        let c = type_code_class_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), visited)
+                        if c.names_code: names = true
+                        if c.has_unnamed_storage: unnamed = true
+                TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+
+    fn type_code_class(tid: i32) -> TypeCodeClass:
+        var visited: HashMap[i32, i32, Minted] = [:]
+        type_code_class_walk(tid, visited)
+
+    fn type_owns_kind_walk(tid: i32, wanted: TypeKind, mut visited: HashMap[i32, i32, Minted]) -> bool:
+        if tid <= 0: return false
+        let resolved = resolve_alias(tid as TypeId)
+        let rid = resolved as i32
+        if visited.contains(rid): return false
+        visited.insert(rid, 1)
+        let tk_opt = TypeKind.from_int(get_type_kind(resolved))
+        if tk_opt.is_none(): return false
+        let tk = tk_opt.unwrap()
+        if tk == wanted: return true
+        match tk:
+            TypeKind.TY_INT => false
+            TypeKind.TY_FLOAT => false
+            TypeKind.TY_BOOL => false
+            TypeKind.TY_VOID => false
+            TypeKind.TY_STR => false
+            TypeKind.TY_NEVER => false
+            TypeKind.TY_CONST_INT => false
+            TypeKind.TY_VECTOR => false
+            TypeKind.TY_MASK => false
+            TypeKind.TY_VA_LIST => false
+            TypeKind.TY_JMP_BUF => false
+            TypeKind.TY_ERR => false
+            TypeKind.TY_FN => false
+            TypeKind.TY_EXTERN_FN => false
+            TypeKind.TY_GENERIC_FN => false
+            TypeKind.TY_TRAIT_OBJ => false
+            TypeKind.TY_ALIAS => type_owns_kind_walk(get_type_d0(resolved), wanted, visited)
+            TypeKind.TY_ARRAY => type_owns_kind_walk(get_type_d0(resolved), wanted, visited)
+            TypeKind.TY_SLICE => type_owns_kind_walk(get_type_d0(resolved), wanted, visited)
+            TypeKind.TY_RANGE => type_owns_kind_walk(get_type_d0(resolved), wanted, visited)
+            TypeKind.TY_REF => false
+            TypeKind.TY_PTR => false
+            TypeKind.TY_TUPLE =>
+                let start = get_type_d0(resolved)
+                for ei in 0..get_type_d1(resolved):
+                    if type_owns_kind_walk(type_extra[start + ei], wanted, visited): return true
+                false
+            TypeKind.TY_STRUCT =>
+                if type_decl_is_foreign(rid): return false
+                for fi in 0..type_reflection_field_count(rid):
+                    if type_owns_kind_walk(type_reflection_field_type_frozen(rid, fi), wanted, visited): return true
+                false
+            TypeKind.TY_ENUM =>
+                if type_decl_is_foreign(rid): return false
+                for vi in 0..type_reflection_variant_count(rid):
+                    for pi in 0..type_reflection_variant_payload_count(rid, vi):
+                        if type_owns_kind_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), wanted, visited): return true
+                false
+            TypeKind.TY_GENERIC_INST =>
+                let arg_start = get_type_d1(resolved)
+                for ai in 0..get_type_d2(resolved):
+                    if type_owns_kind_walk(type_extra[arg_start + ai], wanted, visited): return true
+                for fi in 0..type_reflection_field_count(rid):
+                    if type_owns_kind_walk(type_reflection_field_type_frozen(rid, fi), wanted, visited): return true
+                for vi in 0..type_reflection_variant_count(rid):
+                    for pi in 0..type_reflection_variant_payload_count(rid, vi):
+                        if type_owns_kind_walk(type_reflection_variant_payload_type_frozen(rid, vi, pi), wanted, visited): return true
+                false
+
+    fn type_owns_kind(tid: i32, wanted: TypeKind) -> bool:
+        var visited: HashMap[i32, i32, Minted] = [:]
+        type_owns_kind_walk(tid, wanted, visited)
+
+    fn unwrap_trait_obj_trait(tid: i32) -> i32:
+        if tid <= 0: return 0
+        var cur = resolve_alias(tid as TypeId)
+        let tk = get_type_kind(cur)
+        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
+            cur = resolve_alias(get_type_d0(cur) as TypeId)
+        else if tk == TypeKind.TY_GENERIC_INST and type_is_generic_inst_of(cur as i32, syms.box) and get_generic_inst_arg_count(cur as i32) > 0:
+            cur = resolve_alias(get_generic_inst_arg(cur as i32, 0) as TypeId)
+        if get_type_kind(cur) == TypeKind.TY_TRAIT_OBJ: get_type_d0(cur) else: 0
+
+    fn unwrap_concrete_for_trait_obj(tid: i32) -> i32:
+        if tid <= 0: return 0
+        var cur = resolve_alias(tid as TypeId)
+        let tk = get_type_kind(cur)
+        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
+            cur = resolve_alias(get_type_d0(cur) as TypeId)
+        else if tk == TypeKind.TY_GENERIC_INST and type_is_generic_inst_of(cur as i32, syms.box) and get_generic_inst_arg_count(cur as i32) > 0:
+            cur = resolve_alias(get_generic_inst_arg(cur as i32, 0) as TypeId)
+        cur as i32
+
+    mut fn note_makes_object(src_ty: i32, dst_ty: i32, site: i32):
+        if current_body == BodyId(0) or src_ty <= 0 or dst_ty <= 0: return
+        let trait_sym = unwrap_trait_obj_trait(dst_ty)
+        if trait_sym == 0 or unwrap_trait_obj_trait(src_ty) != 0: return
+        let concrete = unwrap_concrete_for_trait_obj(src_ty)
+        if concrete <= 0: return
+        record_body_use(current_body, BodyUse { kind: UseKind.MAKES_OBJECT, target_a: concrete, target_b: trait_sym, site: NodeId(site), file: local_file_id, flags: 0 })
+
+    mut fn note_starts(target_body: BodyId, site: i32):
+        if current_body == BodyId(0): return
+        record_body_use(current_body, BodyUse { kind: UseKind.STARTS, target_a: target_body as i32, target_b: 0, site: NodeId(site), file: local_file_id, flags: 0 })
+
+    mut fn note_hands_out(tid: i32, foreign: bool, site: i32):
+        if current_body == BodyId(0) or tid <= 0: return
+        let res = resolve_alias(tid as TypeId) as i32
+        if not type_code_class(res).names_code: return
+        record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: res, target_b: foreign as i32, site: NodeId(site), file: local_file_id, flags: 0 })
+
+    mut fn note_callable_owned_capture(owner_body: BodyId, cap_ty: i32, site: i32):
+        if cap_ty <= 0: return
+        let res = resolve_alias(cap_ty as TypeId) as i32
+        if not type_has_user_drop_glue(res) and not type_owns_kind(res, TypeKind.TY_TRAIT_OBJ) and not type_owns_kind(res, TypeKind.TY_FN):
+            return
+        if not owned_by_callables.contains(res):
+            owned_by_callables.push(res)
+        if current_body != BodyId(0):
+            record_body_use(current_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: owner_body as i32, target_b: res, site: NodeId(site), file: local_file_id, flags: 1 })
+
+    mut fn note_cast_effects(cast_node: i32, src_ty: i32, dst_ty: i32):
+        if current_body == BodyId(0) or src_ty <= 0 or dst_ty <= 0: return
+        note_makes_object(src_ty, dst_ty, cast_node)
+        let dst_res = resolve_alias(dst_ty as TypeId)
+        let src_res = resolve_alias(src_ty as TypeId)
+        let dst_tk = get_type_kind(dst_res)
+        let src_tk = get_type_kind(src_res)
+        if (dst_tk == TypeKind.TY_FN or dst_tk == TypeKind.TY_EXTERN_FN) and (src_tk == TypeKind.TY_INT or src_tk == TypeKind.TY_PTR):
+            record_body_use(current_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: 0, target_b: dst_res as i32, site: NodeId(cast_node), file: local_file_id, flags: 0 })
+            return
+        if cast_node == suppressed_erasing_cast_node:
+            return
+        if dst_tk == TypeKind.TY_PTR:
+            let dst_pointee = get_type_d0(dst_res)
+            if pointee_is_unnamed(dst_pointee):
+                if src_tk == TypeKind.TY_SLICE:
+                    if type_code_class(get_type_d0(src_res)).names_code:
+                        record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: src_res as i32, target_b: 0, site: NodeId(cast_node), file: local_file_id, flags: 0 })
+                else if type_code_class(src_res as i32).names_code:
+                    record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: src_res as i32, target_b: 0, site: NodeId(cast_node), file: local_file_id, flags: 0 })
+        else if dst_tk == TypeKind.TY_INT:
+            if type_code_class(src_res as i32).names_code:
+                record_body_use(current_body, BodyUse { kind: UseKind.HANDS_OUT, target_a: src_res as i32, target_b: 0, site: NodeId(cast_node), file: local_file_id, flags: 0 })
+
+    mut fn note_transmute_hands_out(source_ty: i32, target_ty: i32, site: i32):
+        if current_body == BodyId(0) or source_ty <= 0 or target_ty <= 0: return
+        let dst_class = type_code_class(target_ty)
+        if type_code_class(source_ty).names_code and (not dst_class.names_code or dst_class.has_unnamed_storage):
+            note_hands_out(source_ty, false, site)
+
+    mut fn note_struct_lit_c_record_hands_out(struct_ty: i32, field_val_ty: i32, site: i32):
+        if current_body == BodyId(0) or struct_ty <= 0 or field_val_ty <= 0: return
+        let sres = resolve_alias(struct_ty as TypeId) as i32
+        if type_decl_is_foreign(sres):
+            note_hands_out(field_val_ty, true, site)
+
+    mut fn note_assign_hands_out(target: i32, stored_ty: i32, site: i32):
+        if current_body == BodyId(0) or target <= 0 or stored_ty <= 0: return
+        let stored_res = resolve_alias(stored_ty as TypeId) as i32
+        if not type_code_class(stored_res).names_code: return
+        var cur = target
+        var sub_proj = false
+        for _ in 0..32:
+            if cur <= 0: break
+            let k = ast.kind(cur as NodeId)
+            if k == NodeKind.NK_GROUPED or k == NodeKind.NK_UNSAFE_BLOCK or k == NodeKind.NK_NO_SUSPEND:
+                cur = ast.get_data0(cur as NodeId)
+                continue
+            if k == NodeKind.NK_FIELD_ACCESS:
+                let base_node = ast.get_data0(cur as NodeId)
+                var base_ty = recorded_expr_type_or_zero(base_node)
+                if base_ty > 0:
+                    var bres = resolve_alias(base_ty as TypeId)
+                    while get_type_kind(bres) == TypeKind.TY_REF or get_type_kind(bres) == TypeKind.TY_PTR:
+                        bres = resolve_alias(get_type_d0(bres) as TypeId)
+                    if type_decl_is_foreign(bres as i32):
+                        note_hands_out(stored_res, true, site)
+                        return
+                sub_proj = true
+                cur = base_node
+                continue
+            if k == NodeKind.NK_INDEX:
+                let base_node = ast.get_data0(cur as NodeId)
+                let base_ty = recorded_expr_type_or_zero(base_node)
+                if base_ty > 0:
+                    let bres = resolve_alias(base_ty as TypeId)
+                    if get_type_kind(bres) == TypeKind.TY_PTR:
+                        let pty = resolve_alias(get_type_d0(bres) as TypeId) as i32
+                        if pointee_is_unnamed(pty) or (not sub_proj and not types_identical(pty, stored_res)):
+                            note_hands_out(stored_res, type_decl_is_foreign(pty), site)
+                            return
+                sub_proj = true
+                cur = base_node
+                continue
+            if k == NodeKind.NK_UNARY and ast.get_data0(cur as NodeId) == UnaryOp.UOP_DEREF:
+                let ptr_node = ast.get_data1(cur as NodeId)
+                let ptr_ty = recorded_expr_type_or_zero(ptr_node)
+                if ptr_ty > 0:
+                    let pres = resolve_alias(ptr_ty as TypeId)
+                    if get_type_kind(pres) == TypeKind.TY_PTR:
+                        let pty = resolve_alias(get_type_d0(pres) as TypeId) as i32
+                        if pointee_is_unnamed(pty) or (not sub_proj and not types_identical(pty, stored_res)):
+                            note_hands_out(stored_res, type_decl_is_foreign(pty), site)
+                            return
+                sub_proj = true
+                cur = ptr_node
+                continue
+            break
+
+    mut fn note_direct_call_hands_out_and_starts(call_node: i32, sig_idx: i32, first_param: i32, recv_node: i32, args: &List[i32]):
+        if current_body == BodyId(0) or sig_idx < 0 or sig_idx >= sig_names.len32(): return
+        let fn_sym = sig_names[sig_idx]
+        let rt_class = classify_runtime_fn(fn_sym, sig_idx)
+        match rt_class:
+            RuntimeFnClass.SYNTHETIC_HOOK => return
+            RuntimeFnClass.CONTAINER_STORE => return
+            RuntimeFnClass.SAFE_NO_RETAIN => return
+            RuntimeFnClass.STARTS_COMPUTATION =>
+                note_starts(BodyId(0), call_node)
+                return
+            RuntimeFnClass.UNKNOWN_OPAQUE =>
+                if recv_node > 0 and first_param == 1:
+                    let rty = recorded_expr_type_or_zero(recv_node)
+                    if rty > 0 and not extern_param_proved_non_retaining(fn_sym, 0):
+                        note_hands_out(rty, true, call_node)
+                for (ai, arg_node) in args.enumerate():
+                    if arg_node <= 0: continue
+                    let arg_ty = recorded_expr_type_or_zero(arg_node)
+                    if arg_ty > 0 and not extern_param_proved_non_retaining(fn_sym, first_param + ai as i32):
+                        note_hands_out(arg_ty, true, call_node)
+                return
+            RuntimeFnClass.NOT_RUNTIME =>
+                if generator_fn_state_types.contains(fn_sym):
+                    note_starts(ensure_sig_body(sig_idx), call_node)
+                if task_fns.contains(fn_sym):
+                    note_starts(ensure_sig_body(sig_idx), call_node)
+                let is_extern = extern_fn_names.contains(fn_sym)
+                let is_bodiless = sig_is_bodiless(sig_idx)
+                let target_body = body_for_sig(sig_idx)
+                if is_extern or is_bodiless or target_body == BodyId(0):
+                    if recv_node > 0 and first_param == 1:
+                        let rty = recorded_expr_type_or_zero(recv_node)
+                        if rty > 0 and not extern_param_proved_non_retaining(fn_sym, 0):
+                            note_hands_out(rty, true, call_node)
+                    for (ai, arg_node) in args.enumerate():
+                        if arg_node <= 0: continue
+                        let arg_ty = recorded_expr_type_or_zero(arg_node)
+                        if arg_ty > 0 and not extern_param_proved_non_retaining(fn_sym, first_param + ai as i32):
+                            note_hands_out(arg_ty, true, call_node)
 
 fn ceremony_element_name(list_name: &str) -> str:
     let singular = if list_name.len() > 1 and list_name.ends_with("s") and not list_name.ends_with("ss"): list_name.slice(0, list_name.len() - 1) ++ "" else: list_name ++ "_item"
