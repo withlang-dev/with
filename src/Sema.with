@@ -11262,19 +11262,6 @@ impl Sema:
                 if inst_body != BodyId(0): found.push(inst_body)
         found
 
-    mut fn session_drop_bodies() -> List[BodyId]:
-        let out = []
-        let drop_method = pool_lookup_symbol("drop")
-        for di in 1..ast.decl_count():
-            if di >= decl_source_file_ids.len() or (decl_source_file_ids[di] as i32) < SESSION_CELL_FILES: continue
-            let decl = ast.get_decl(di)
-            if ast.kind(decl) != NodeKind.NK_IMPL_DECL or ast.get_data2(decl) == 0 or pool_resolve(ast.get_data2(decl)) != "Drop": continue
-            let sig = lookup_method_sig(impl_owner_key_symbol(decl as i32), drop_method)
-            if sig >= 0:
-                let bid = ensure_sig_body(sig)
-                if bid != BodyId(0): out.push(bid)
-        out
-
     mut fn session_plan_release(closing: bool):
         session.release_sequence = []
         let live = session_live_bindings()
@@ -11292,7 +11279,10 @@ impl Sema:
             var reach = session_reached_from_many(start_bodies, index)
             if type_may_call(tid, 0, true):
                 if not any_destructor_known:
-                    for reached in session_reached_from_many(session_drop_bodies(), index): any_destructor.push(reached)
+                    let owned = []
+                    for carried in &owned_by_callables:
+                        for body in expand_use_targets(UseKind.DROPS, carried, 0): owned.push(body)
+                    for reached in session_reached_from_many(owned, index): any_destructor.push(reached)
                     any_destructor_known = true
                 for reached in &any_destructor:
                     if not reach.contains(reached): reach.push(reached)
