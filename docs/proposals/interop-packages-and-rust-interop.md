@@ -202,7 +202,7 @@ exposes its modeled API through `use contracts.sqlite3`.
 | `c.sqlite3` | Conan Center | Installed headers, checked contract and native link inputs |
 
 The prefix selects the provider and names its
-[contract library](foreign-ecosystems.md#one-contract-library-per-ecosystem).
+[contract library](interop-foreign-ecosystems.md#one-contract-library-per-ecosystem).
 Rust uses `rs`, matching the `.rs` source extension and leaving `r`
 available for the R language. Native With packages remain unprefixed.
 The version belongs in the dependency declaration and the lock.
