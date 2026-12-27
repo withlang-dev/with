@@ -1,0 +1,26 @@
+//! expect-stdout: closure reading ephemeral view in a cell does not crash sema
+
+use compiler.SessionCompiler
+use compiler.Runtime
+use ComptimeWorkspaceNative
+use std.process.env
+
+fn main:
+    comptime_workspace_native_register()
+    let dir = runtime_temp_dir() ++ f"/with-session-ephemeral-closure-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    session.exe = env("WITH_TEST_COMPILER")
+
+    let c1 = session.submit("let xs = [10, 20, 30]\nfn apply(g: fn() -> i64) -> i64: g()\n")
+    assert(c1.ok, c1.message)
+    let c2 = session.submit("let v = &xs[1]\napply(() => *v)\n")
+    assert(c2.ok and c2.shown.value == "20", f"c2: ok={c2.ok} val={c2.shown.value} msg={c2.message}")
+    let c3 = session.submit("let v2 = &xs[2]\nfn f() -> i64:\n    apply(() => *v2)\nf()\n")
+    assert(not c3.ok and c3.phase == "check" and c3.message.contains("view that ends with this cell"), f"c3 should refuse helper capturing view via closure, got ok={c3.ok} phase={c3.phase} msg={c3.message}")
+
+    assert(session.close().ok)
+    let _ = session.code.dispose()
+    assert(runtime_remove_tree(dir) == 0)
+    print("closure reading ephemeral view in a cell does not crash sema")
