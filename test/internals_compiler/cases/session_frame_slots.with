@@ -79,3 +79,19 @@ pub fn run_session_function_of_a_stopped_rebind():
     let again = accepted(eng, "fn g() -> isize: x.len()\ng()")
     print(f"a function of a cell that stopped before the binding it reads: refused {refused(direct) + refused(through) + refused(as_value) + refused(still)} of 4 calls, the name still held {earlier.exec_result}, and {again.exec_result} once declared again")
     session_engine_dispose(eng)
+
+fn moved_after(later: &str) -> str:
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\nfn stop(really: bool):\n    if really: panic(\"stop\")\nvar held = Guard { id: 1 }")
+    let stopped = ran(eng, "eat(move held)\nstop(true)\n" ++ later)
+    assert(not stopped.ok, "the cell that panics after its move ran to its end")
+    let read = ran(eng, "held.id")
+    session_engine_dispose(eng)
+    if read.ok: read.exec_result ++ "" else if read.error_message.contains("use of moved value"): "moved" else: read.error_message ++ ""
+
+pub fn run_session_move_site_of_another_binding():
+    let block = moved_after("if true:\n    let held = Guard { id: 2 }\n    eat(move held)")
+    let closure = moved_after("let take = (held: Guard) => eat(move held)")
+    let function = moved_after("fn later(held: Guard): eat(move held)")
+    print(f"a moved binding, and a later binding of its name the cell never reached: {block}, {closure}, {function}")
