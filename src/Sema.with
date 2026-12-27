@@ -11585,8 +11585,10 @@ impl Sema:
         let held = if last != 0: last else: before.session_declared(sym)
         let parked = pool_lookup_symbol(f"{pool_resolve(sym)}$earlier{held}")
         if parked != 0:
+            let parked_flag = session_flag_of(parked)
             slot_forget(parked)
             session_set_storage(parked, 0)
+            if parked_flag != 0: slot_forget(parked_flag)
         if last == 0 and before.session_is_live(sym):
             session_restore_binding(sym, before)
         else if last == 0 and session_capture_blocker(sym, false, false) != 0:
@@ -11606,6 +11608,7 @@ impl Sema:
             session_set_declared(sym, last)
             session_set_moved(sym, 0)
             session_set_unset(sym, 0)
+            session_note_flag(sym, storage)
         if not slot_order.contains(sym): slot_order.push(sym)
         let site = session.move_sites.get(sym) ?? 0
         if site >= session.frame_node and site > last and session_statement_ordinal(site) <= completed:

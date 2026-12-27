@@ -1,0 +1,23 @@
+use compiler.SessionEngine.*
+use compiler.Runtime
+
+fn ran(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let (next, result) = session_engine_submit(eng, cell, true)
+    eng = next
+    result
+
+fn accepted(mut eng: SessionEngine, cell: &str) -> SessionSubmitResult:
+    let result = ran(eng, cell)
+    assert(result.ok, cell ++ " -> " ++ result.error_message)
+    result
+
+pub fn run_session_stopped_between_rebinds():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "fn stop(really: bool):\n    if really: panic(\"stop\")\nlet kept = 1")
+    let stopped = ran(eng, "let kept = \"first\"\nstop(true)\nlet kept = [kept]")
+    assert(not stopped.ok, "the cell that panics between two rebindings ran to its end")
+    accepted(eng, "fn shown() -> str: kept")
+    let read = ran(eng, "shown()")
+    print(f"a function reads the binding a cell left when it stopped between two rebindings: {if read.ok: read.exec_result else: read.error_message}")
+    session_engine_dispose(eng)
