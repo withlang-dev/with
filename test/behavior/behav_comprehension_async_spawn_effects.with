@@ -1,0 +1,18 @@
+//! expect-stdout: 23 6 15 11
+
+gen fn two_ones() -> i32:
+    yield 1
+    yield 2
+
+fn main:
+    let base: i32 = 10
+    let from_gen = [x + base for x in two_ones()]
+    let from_list = [x * 2 for x in [1, 2]]
+    var gsum: i32 = 0
+    for v in &from_gen: gsum += v
+    let m: HashMap[i32, i32] = [k: k + 1 for k in [1, 2]]
+    let msum = (m.get(1) ?? 0) + (m.get(2) ?? 0) + from_list[0] - 1
+    let t = async { base + 5 }
+    let asum = await t
+    let ssum = scope s => s.spawn(() => base + 1).join()
+    print(f"{gsum} {msum} {asum} {ssum}")
