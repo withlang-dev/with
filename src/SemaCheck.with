@@ -3663,12 +3663,19 @@ impl Sema:
         if record_local_uses and local_file_id as i32 == 0:
             let binding = binding_decl_node(root)
             if binding > 0: local_write_sites.push((binding, root, report_node))
+        var recorded_capture = false
         if script_capture_indices.len() > 0:
             let idx = scope_name_map.get(root) ?? -1
             if idx >= 0 and script_capture_indices.contains(idx):
+                recorded_capture = true
                 if current_body != BodyId(0):
                     script_capture_writes.push((current_body as i32, root))
-                    record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: root, target_b: 0, site: NodeId(report_node), file: local_file_id, flags: 0 })
+                    let target = if session.frame_node > 0 and session_cell_main(current_fn_decl_node): session_slot_carrier(session_storage_of(root)) else: 0
+                    record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: if target != 0: target else: root, target_b: 0, site: NodeId(report_node), file: local_file_id, flags: 0 })
+        if not recorded_capture and session.frame_node > 0 and current_body != BodyId(0) and session_cell_main(current_fn_decl_node):
+            let decl = binding_decl_node(root)
+            if session_frame_binding(decl):
+                record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: root, target_b: 0, site: NodeId(decl), file: local_file_id, flags: 0 })
         record_global_data_race_access(root, report_node, GLOBAL_RACE_ACCESS_WRITE)
 
     mut fn record_body_global_write(sym: i32, node: i32):
@@ -6317,9 +6324,6 @@ impl Sema:
         current_body = if body_sig_idx == sig_idx: own_body else: ensure_fn_body(body_sig_idx, fn_body_kind, node, BodyId(0), fn_body_suspends)
         if body_sig_idx != sig_idx and sig_get_param_count(body_sig_idx) > 0:
             note_audit_drop_type(sig_param_type(body_sig_idx, sig_get_param_count(body_sig_idx) - 1), node)
-        if fn_body_kind == BodyKind.CELL and session.release:
-            for rel_slot in &session.release_sequence:
-                note_audit_drop_type(slot_type(rel_slot), node)
         if fn_clause_body_dispatch.contains(fn_name):
             let d_sym = fn_clause_body_dispatch.get(fn_name).unwrap()
             let d_sig = get_sig(d_sym)
@@ -13045,9 +13049,11 @@ impl Sema:
     mut fn note_binding_read(sym: i32, node: i32, tid: i32, is_local: bool):
         if tid < 0: return
         if is_local:
-            if record_local_uses:
-                let decl = binding_decl_node(sym)
-                if decl != 0: local_use_decl.insert(node, decl)
+            let decl = binding_decl_node(sym)
+            if record_local_uses and decl != 0:
+                local_use_decl.insert(node, decl)
+            if session.frame_node > 0 and current_body != BodyId(0) and session_cell_main(current_fn_decl_node) and session_frame_binding(decl):
+                record_body_use(current_body, BodyUse { kind: UseKind.READS, target_a: sym, target_b: 0, site: NodeId(decl), file: local_file_id, flags: 0 })
             return
         if session.frame_node == 0 and ast.script_binding_node(sym) > 0 and current_body != BodyId(0):
             record_body_use(current_body, BodyUse { kind: UseKind.READS, target_a: sym, target_b: 0, site: NodeId(node), file: local_file_id, flags: 0 })
@@ -17696,6 +17702,7 @@ impl Sema:
         if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
             scope_set_is_view_bound(name)
             view_bound_let_nodes.insert(node, if bind_kind == TypeKind.TY_REF: 1 else: 2)
+            if session_frame_binding(node): session.view_bindings.insert(node, 1)
         else:
             view_bound_let_nodes.remove(node)
         if scope_is_view_bound(name) != 0 or type_has_drop_impl(bind_type as i32) or type_is_ephemeral_value(bind_type as i32) or closure_expr_has_by_place_captures(value) or is_ephemeral_value:
@@ -20422,6 +20429,8 @@ impl Sema:
         else:
             demand_generic_iter_next(stepped_type as TypeId, iterable, node)
             note_iter_next_global_effects(stepped_type, iterable, node)
+            if not for_iter_sigs.contains(node) and iter_type != 0 and is_copy(iter_type) == 0:
+                record_global_place_write(iterable, node)
 
         let yields_views = if for_iter_fn_syms.contains(node): implicit_iter_yields_views(node) else: for_iterable_yields_views(iterable)
 
@@ -20926,6 +20935,8 @@ impl Sema:
         let elem = if raw_elem != 0 and not is_explicit_iter_ref and not already_unwrapped: for_element_binding_type(raw_elem) else: raw_elem
         note_iter_next_global_effects(stepped_type, iterable, iterable)
         demand_generic_iter_next(stepped_type as TypeId, iterable, iterable)
+        if not for_iter_sigs.contains(comp_iter_key) and iter_ty != 0 and is_copy(iter_ty) == 0:
+            record_global_place_write(iterable, iterable)
         if elem == 0:
             report_not_iterable(iterable, iter_ty as i32, comp_iter_key)
         else:
@@ -38921,7 +38932,10 @@ impl Sema:
         if intrinsic == MirIntrinsic.ATOMIC_STORE or intrinsic == MirIntrinsic.ATOMIC_SWAP or intrinsic == MirIntrinsic.ATOMIC_FETCH_ADD or intrinsic == MirIntrinsic.ATOMIC_FETCH_SUB or intrinsic == MirIntrinsic.ATOMIC_FETCH_AND or intrinsic == MirIntrinsic.ATOMIC_FETCH_OR or intrinsic == MirIntrinsic.ATOMIC_FETCH_XOR or intrinsic == MirIntrinsic.ATOMIC_FETCH_MIN or intrinsic == MirIntrinsic.ATOMIC_FETCH_MAX or intrinsic == MirIntrinsic.ATOMIC_CAS or intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK:
             let atomic_root = place_root_sym(expr)
             if atomic_root != 0 and current_body != BodyId(0):
-                record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: atomic_root, target_b: 0, site: NodeId(node), file: local_file_id, flags: 1 })
+                let atomic_decl = binding_decl_node(atomic_root)
+                let atomic_target = if session.frame_node > 0 and session_cell_main(current_fn_decl_node) and script_capture_indices.contains(scope_name_map.get(atomic_root) ?? -1): session_slot_carrier(session_storage_of(atomic_root)) else: 0
+                let atomic_site = if atomic_target == 0 and session.frame_node > 0 and session_cell_main(current_fn_decl_node) and session_frame_binding(atomic_decl): atomic_decl else: node
+                record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: if atomic_target != 0: atomic_target else: atomic_root, target_b: 0, site: NodeId(atomic_site), file: local_file_id, flags: 1 })
         if lowering == MethodLowering.IsEmptyViaLen:
             intrinsic = builtin_method_intrinsic(recv, "len")
         var constructed: i32 = 0
@@ -45015,11 +45029,14 @@ impl Sema:
         let res = resolve_alias(tid as TypeId) as i32
         type_owns_kind(res, TypeKind.TY_TRAIT_OBJ) or type_owns_kind(res, TypeKind.TY_FN) or type_code_class(res).has_unnamed_storage
 
-    mut fn note_audit_drop_type(tid: i32, site: i32):
-        if current_body == BodyId(0) or tid <= 0: return
+    mut fn note_audit_drop_type_on(target_body: BodyId, tid: i32, site: i32):
+        if target_body == BodyId(0) or tid <= 0: return
         let res = resolve_alias(tid as TypeId) as i32
-        if type_has_user_drop_glue(res) or type_needs_audit_drop(res):
-            record_body_use(current_body, BodyUse { kind: UseKind.DROPS, target_a: res, target_b: 0, site: NodeId(site), file: local_file_id, flags: 0 })
+        if type_carries_user_drop(res) != 0 or type_needs_audit_drop(res):
+            record_body_use(target_body, BodyUse { kind: UseKind.DROPS, target_a: res, target_b: 0, site: NodeId(site), file: local_file_id, flags: 0 })
+
+    mut fn note_audit_drop_type(tid: i32, site: i32):
+        note_audit_drop_type_on(current_body, tid, site)
 
     mut fn record_body_call_edge(caller: BodyId, target: BodyId, site: i32):
         if caller == BodyId(0) or target == BodyId(0): return

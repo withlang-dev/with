@@ -8328,6 +8328,15 @@ impl Sema:
                 emit_error("a helper does not own the script binding `" ++ pool_resolve(sym) ++ "`: it observes or mutates it, never consumes it; clone it, or move it inside main (§29.15, D184)", site)
                 return
             if state == VarState.MOVED and move_site_node > 0 and session_cell_main(current_fn_decl_node) and (script_capture_indices.contains(opt.unwrap()) or session_frame_binding(binding_decl_node(sym))): session.move_sites.insert(sym, move_site_node)
+            if state == VarState.MOVED and session.frame_node > 0 and current_body != BodyId(0) and session_cell_main(current_fn_decl_node):
+                if script_capture_indices.contains(opt.unwrap()):
+                    let moved_carrier = session_slot_carrier(session_storage_of(sym))
+                    if moved_carrier != 0:
+                        record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: moved_carrier, target_b: 0, site: NodeId(if move_site_node > 0: move_site_node else: session.frame_node), file: local_file_id, flags: 0 })
+                else:
+                    let moved_decl = binding_decl_node(sym)
+                    if session_frame_binding(moved_decl):
+                        record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: sym, target_b: 0, site: NodeId(moved_decl), file: local_file_id, flags: 0 })
             if state == VarState.MOVED:
                 if record_local_uses and move_site_node > 0:
                     let site = move_site_node as NodeId
@@ -9448,11 +9457,24 @@ impl Sema:
             return
         let start = closure_capture_summary_data.len()
         let count = if capture_syms.len() < capture_effs.len(): capture_syms.len() else: capture_effs.len()
+        let capture_owner = if body_kind(current_body) == BodyKind.CLOSURE and body_decl(current_body) == NodeId(closure_node): body_parent(current_body) else: current_body
+        let owner_is_cell = session.frame_node > 0 and capture_owner != BodyId(0) and body_kind(capture_owner) == BodyKind.CELL
         for i in 0..count:
-            closure_capture_summary_data.push(capture_syms[i])
+            let cap_sym = capture_syms[i]
+            closure_capture_summary_data.push(cap_sym)
             closure_capture_summary_data.push(capture_effs[i])
-            closure_capture_summary_data.push(scope_lookup(capture_syms[i]))
-            if session.frame_node > 0 and script_capture_indices.contains(scope_name_map.get(capture_syms[i]) ?? -1): session_note_slot_use(sema_pair_key(closure_node, i + 1), capture_syms[i])
+            closure_capture_summary_data.push(scope_lookup(cap_sym))
+            let is_script_cap = script_capture_indices.contains(scope_name_map.get(cap_sym) ?? -1)
+            if session.frame_node > 0 and is_script_cap: session_note_slot_use(sema_pair_key(closure_node, i + 1), cap_sym)
+            if owner_is_cell:
+                if is_script_cap:
+                    let cap_carrier = session_slot_carrier(session_storage_of(cap_sym))
+                    if cap_carrier != 0:
+                        record_body_use(capture_owner, BodyUse { kind: UseKind.READS, target_a: cap_carrier, target_b: 0, site: NodeId(closure_node), file: local_file_id, flags: 0 })
+                else:
+                    let cap_decl = binding_decl_node(cap_sym)
+                    if session_frame_binding(cap_decl):
+                        record_body_use(capture_owner, BodyUse { kind: UseKind.READS, target_a: cap_sym, target_b: 0, site: NodeId(cap_decl), file: local_file_id, flags: 0 })
         closure_capture_summary_starts.insert(closure_node, start)
         closure_capture_summary_counts.insert(closure_node, count)
 
@@ -11412,7 +11434,47 @@ impl Sema:
         session_settle_moves()
         session.frame.forget_promised()
         session_settle_uses()
+        session_record_frame_uses()
         session_assert_replay()
+
+    fn session_cell_main_body() -> BodyId:
+        let main_sym = pool_lookup_symbol("main")
+        var decl_node = 0
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if decl as i32 >= session.frame_node and ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == main_sym:
+                decl_node = decl as i32
+        body_for_node(decl_node)
+
+    mut fn session_record_frame_uses():
+        let cell_body = session_cell_main_body()
+        if cell_body == BodyId(0): return
+        for op in &session.ops:
+            if op.kind == FrameOpKind.DEFINE as i32 or op.kind == FrameOpKind.REBIND_SAME as i32 or op.kind == FrameOpKind.REBIND_NEW as i32:
+                if op.slot != 0:
+                    let carrier = session_slot_carrier(op.slot)
+                    if carrier != 0:
+                        record_body_use(cell_body, BodyUse { kind: UseKind.WRITES, target_a: carrier, target_b: 0, site: NodeId(op.at), file: local_file_id, flags: 0 })
+                        if (op.kind == FrameOpKind.REBIND_SAME as i32 and op.tid > 0 and type_needs_drop(op.tid) != 0) or (op.tid > 0 and (type_is_task(op.tid) != 0 or type_is_scoped_task(op.tid) != 0)):
+                            record_body_use(cell_body, BodyUse { kind: UseKind.READS, target_a: carrier, target_b: 0, site: NodeId(op.at), file: local_file_id, flags: 0 })
+                if op.tid > 0:
+                    note_audit_drop_type_on(cell_body, op.tid, op.at)
+            if (op.kind == FrameOpKind.REBIND_NEW as i32 or op.kind == FrameOpKind.REBIND_VIEW as i32) and op.earlier != 0:
+                var prev_tid = session_slot_type(op.earlier)
+                if prev_tid == 0:
+                    let before_at = session.before.slot_at(op.earlier)
+                    if before_at >= 0: prev_tid = session.before.slots[before_at].tid
+                if prev_tid > 0:
+                    note_audit_drop_type_on(cell_body, prev_tid, op.at)
+        for stale in session_stale_slots():
+            let carrier = session_slot_carrier(stale)
+            if carrier != 0:
+                record_body_use(cell_body, BodyUse { kind: UseKind.WRITES, target_a: carrier, target_b: 0, site: NodeId(session.frame_node), file: local_file_id, flags: 0 })
+        if session.release:
+            for rel_slot in session_release_slots():
+                let rel_tid = session_slot_type(rel_slot)
+                if rel_tid > 0:
+                    note_audit_drop_type_on(cell_body, rel_tid, session.frame_node)
 
     fn slot_known(sym: i32) -> bool: session.frame.named(sym) >= 0
 

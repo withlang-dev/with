@@ -2429,7 +2429,6 @@ impl Compilation:
             let audit_findings = audit_mir_module_uses(mir_mod, active_pool, sema)
             write_mir_use_audit_report(audit_findings, sema)
             for af in &audit_findings:
-                if mir_audit_is_deferred_step7(af): continue
                 let diag_span = compilation_mir_error_span(zcu, active_pool, af.body_sym, af.span)
                 sema.diags.emit(Diagnostic.err(f"BUG: MIR use audit: body `{af.body_name}` (#{af.body_id}) has unrecorded {af.use_kind} ({af.construct}: {af.target}) at {af.loc}", diag_span))
             if sema.diags.has_errors():

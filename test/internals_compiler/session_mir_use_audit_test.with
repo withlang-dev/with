@@ -1,4 +1,4 @@
-//! expect-stdout: MIR use audit refused all 12 omitted recorder kinds
+//! expect-stdout: MIR use audit refused all 16 omitted recorder cases
 
 use compiler.SessionCompiler
 use compiler.Runtime
@@ -62,4 +62,8 @@ fn main:
     run_omit_case(10, "STARTS", "start_gen", "", "gen fn one() -> i64:\n    yield 1\nfn start_gen() -> i64:\n    var s = 0\n    for v in one(): s += v\n    s\nstart_gen()\n")
     run_omit_case(11, "HANDS_OUT", "erase_fn", "", "fn unit_fn() -> i64: 9\nfn erase_fn() -> *const u8:\n    let f: fn() -> i64 = unit_fn\n    (&raw const f) as *const u8\nlet _ = erase_fn()\n")
     run_omit_case(12, "OWNED_BY_CALLABLE", "hold_tag", "", "type Tag { n: i64 }\nimpl Drop for Tag:\n    move fn drop(): ()\nfn hold_tag() -> fn() -> i64:\n    let t = Tag { n: 3 }\n    move () => t.n\nlet _ = hold_tag()\n")
-    print("MIR use audit refused all 12 omitted recorder kinds")
+    run_omit_case(13, "WRITES", "main", "", "let x = 42\n")
+    run_omit_case(14, "READS", "main", "", "let x = 42\nx + 1\n")
+    run_omit_case(15, "DROPS", "main", "type BoxD { n: i64 }\nimpl Drop for BoxD:\n    move fn drop(): ()\nlet d = BoxD { n: 1 }\n", "let d = \"gone\"\n")
+    run_omit_case(16, "WRITES", "main", "var v = 1\n", "v = 2\n")
+    print("MIR use audit refused all 16 omitted recorder cases")

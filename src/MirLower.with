@@ -5623,7 +5623,9 @@ impl MirBuilder:
             var base_place = lower_binding_alias_place(base_expr)
             if base_place < 0 and ast.kind(base_expr as NodeId) == NodeKind.NK_IDENT:
                 let base_sym = ast.get_data0(base_expr as NodeId)
-                let base_local = lookup_local(base_sym)
+                var base_local = lookup_local(base_sym)
+                if base_local < 0 and sema.session.frame_node > 0 and sema.session_slot_at(base_expr) != 0:
+                    base_local = ident_global_local(base_sym, base_expr)
                 if base_local >= 0:
                     base_place = place_for_local(base_local)
                 else:

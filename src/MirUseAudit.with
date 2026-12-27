@@ -637,22 +637,7 @@ fn audit_drop_type(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, tid: i32,
 
 fn audit_drop_place(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_id: i32, prefix: &str, span: i32):
     if place_id < 0 or place_id >= body.place_locals.len(): return
-    let base_local = body.place_locals[place_id]
     let tid = audit_place_type(sema, body, place_id)
-    if body.session_frame_owner and base_local >= 0 and base_local < body.local_is_global.len() and body.local_is_global[base_local] != 0 and body.place_proj_counts[place_id] == 0:
-        let gtag = audit_global_kind_tag(sema, body, body.local_names[base_local])
-        if gtag == "session_slot_in_owner":
-            if tid <= 0: return
-            let res = sema.resolve_alias(tid as TypeId) as i32
-            let user_drop = (sema.carries_user_drop_cache.get(res) ?? 0) != 0
-            let has_trait = sema.type_owns_kind(res, TypeKind.TY_TRAIT_OBJ)
-            let has_fn = sema.type_owns_kind(res, TypeKind.TY_FN)
-            let tc = sema.type_code_class(res)
-            if not user_drop and not has_trait and not has_fn and not tc.has_unnamed_storage: return
-            if audit_has_drops(sema, ctx.uses, res): return
-            if audit_has_drops_containing(sema, ctx.uses, res): return
-            ctx.report(sema, body, "DROPS", f"{prefix}:{gtag}", sema.type_name(res), span)
-            return
     audit_drop_type(ctx, sema, body, tid, prefix, span)
 
 fn audit_rvalue(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, dst_place: i32, rval_id: i32, span: i32) -> Unit:
@@ -1254,9 +1239,6 @@ pub fn audit_mir_module_uses(mir_mod: &MirModule, _ast_pool: &AstPool, sema: &Se
     for b in &mir_mod.bodies:
         audit_body_uses(mir_mod, sema, b, findings)
     findings
-
-pub fn mir_audit_is_deferred_step7(finding: &MirAuditFinding) -> bool:
-    finding.construct.ends_with(":session_slot_in_owner")
 
 pub fn mir_use_audit_report_enabled(sema: &Sema) -> bool:
     let mode = with_getenv_str("WITH_MIR_USE_AUDIT")
