@@ -1813,19 +1813,19 @@ Reads of freed or unset memory from safe code:
 - [ ] P1. A cell redefines `f` to read a new binding and panics before
   the binding's statement. `f`'s earlier callers already call the new
   body; the next cell's call ends in a segmentation fault. The same
-  through `let g = f; g()`. (Surgery step 5a.)
+  through `let g = f; g()`. (Surgery step 6a.)
 - [ ] P2. A generic redefined with the same header and another inferred
   return type, or a return type alias that changed: the earlier instance
   keeps its callers, nothing records that it is still called, a binding
-  it reads is moved, and the call reads freed memory. (Step 4.)
+  it reads is moved, and the call reads freed memory. (Step 5.)
 - [ ] P3. A function value assigned, in a later cell, to a variable an
   earlier function calls; or an impl written in a later cell and called
   through an earlier function that takes the trait object: the later
   body is called before a binding it reads has a value. No panic and no
-  redefinition is needed. Segmentation fault. (Step 5a.)
+  redefinition is needed. Segmentation fault. (Step 6a.)
 - [ ] P4. A view into a list is held across a call to an earlier function
   whose callee was redefined to push to that list; the view reads the
-  freed buffer. (Step 5e.)
+  freed buffer. (Step 6e.)
 - [ ] P10. A generator is pulled and left suspended; its function is
   redefined with the same shape and without the read; the binding the
   old body reads is moved; the resumed generator reads freed memory.
@@ -1835,17 +1835,17 @@ Wrong behaviour:
 
 - [ ] P5. `let g = keep(&Bomb { z: 0 })`, where the temporary's destructor
   panics after `g` is stored: the stored value's destructor never runs.
-  (Step 6.)
+  (Step 7.)
 - [ ] P6. Two closures and one value whose destructor calls both are
-  refused as a cycle of destruction that does not exist. (Step 5c.)
+  refused as a cycle of destruction that does not exist. (Step 6c.)
 
 Read, not run:
 
 - [ ] P7. A cell that fails to load leaves its native libraries and
-  absolute symbols behind (`SessionCode.abandon`).
+  absolute symbols behind (`SessionCode.abandon`). (Step 2.)
 - [ ] P8. The list of global initializers grows by the whole session on
   every cell; generator functions are declared from the oldest signature
-  of a name. (Steps 1 and 2.)
+  of a name. (Steps 1 and 3.)
 - [ ] P9. About ten fields of the first engine, and their readers, are
   still in Sema, MirLower and Zcu. (Step 1.)
 
