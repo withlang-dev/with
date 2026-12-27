@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 140 items, 7 open (A3, P6, P10, P11, P12, P14, P15); steps 4, 5, 7, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 140 items, 6 open (A3, P6, P10, P11, P12, P14); steps 4, 5, 7, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1877,7 +1877,7 @@ P1 to P5, P7 and P10):
   check tripped inside P10's generator; it happens with no redefinition
   (`gen fn` that yields once and then panics).
 
-- [ ] P15. Found by the reviewer reading the presence check. A field or a
+- [x] P15. Found by the reviewer reading the presence check. A field or a
   variant's payload moved out of a session binding leaves the binding's
   flag set, since the flag is also its drop flag and the rest must still
   be destroyed. A body in a later cell that reads the moved part reads
@@ -1919,6 +1919,7 @@ right after:
 | P5 | `d4b065298` | 169 |
 | P7 | `9846bf4c1` | 170; `cases/session_gate_native` (a load refused for size) |
 | P13 | `480c5e0e2` | 39, 40, 105 to 108, 135, 152 |
+| P15 | `b0f28ddf8` | `cases/session_partial_move` (2 scenarios); before it, the call after the move ended in a segmentation fault |
 | P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
 | P9 | `2caf0cc95` | (read) the fields and every path gated on them are deleted |
 
@@ -1945,6 +1946,11 @@ Still open, and what each waits for:
 - P12 is not body identity: with a redefined `gen fn` given fresh run and
   each functions and a fresh state type, code generation still gives the
   new state type no body in the redefining cell. It goes with step 10.
+- P15's rule is a choice not ruled: a field or a payload cannot be moved
+  out of a top-level binding of a session; the binding is taken apart
+  with a pattern or moved whole. D283 asks the same of a caller who
+  wants one part of a record. The alternative, a flag for each part kept
+  across cells, was not built.
 - P14 needs a catch at the coroutine's entry and a re-raise after the
   resume, as the two other stack switches (a task's fiber, a function
   run on the foreign stack) already have.
