@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 142 items, 5 open (A3, P6, P10, P11, P12); steps 4, 5, 7, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 144 items, 7 open (A3, P6, P10, P11, P12, P18, P19); steps 4, 5, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1894,6 +1894,17 @@ P1 to P5, P7 and P10):
   panics (a `defer` or a destructor in its body), the `Pulled`'s own
   destructor left before it freed the coroutine's stack and its header.
 
+- [ ] P18. Found by step 7's switch. A function of a stopped cell reads a
+  binding the cell was to rebind to another type: `let x = 1`, then
+  `stop(true); let x = [x]; fn g() -> isize: x.len()`, then `g()`. `g`
+  is compiled against storage that was never made, while the question
+  "are its bindings set" is asked by name and finds the earlier `x`.
+  The presence check stops it with a `BUG:` line; the check before the
+  cell runs must ask by slot (D294 ruling 2).
+- [ ] P19. Read by step 7's switch, not reproduced: the record of where a
+  session binding was moved takes a move of any binding of that name,
+  a function's own local included (`scope_set_state`).
+
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
 37). That is the frames root of the surgery's §5.4 and stays refused.
@@ -1952,8 +1963,19 @@ right, 29 wrong).
 
 In hand on 2026-12-27, each on a branch of its own cut from
 `session/surgery`: step 4 (the audit and the four new recorders) on
-`session/surgery-audit`; step 7's switch (the frame as the stored
-state) on `session/surgery-frame-switch`. P14 came back from
+`session/surgery-audit`. Step 7's switch came back from
+`session/surgery-frame-switch` and is merged: the frame is the
+session's stored state, as slots named by the binding that made their
+storage and names that map to them; `SessionBinding`, `slot_order`, the
+`$set` and `$earlier` symbols, `session_settle_run` and
+`session_settle_stopped_binding` are gone; a cell whose fold differs
+from the checker's working copy is refused before it runs. It fixed
+four defects on the way, each with a scenario in
+`cases/session_frame_slots`, and three answers of a session change (the
+order of the catalog; a binding a stopped statement never reached to
+move keeps its value; a binding declared without a value, later bound
+and moved, is reported as moved). `017-jupyter-surgery.md` §7 step 7
+says where the code is not §5.5. P14 came back from
 `session/surgery-coro` and is merged: a coroutine's entry now has the
 catch the two other stack switches have, and the panic is raised again
 in the cell that resumed it.
@@ -1973,10 +1995,6 @@ Still open, and what each waits for:
   with a pattern or moved whole. D283 asks the same of a caller who
   wants one part of a record. The alternative, a flag for each part kept
   across cells, was not built.
-- Step 7's switch: the frame as slots and names with ordered effects and
-  a forward fold runs beside today's commit on `session/surgery-frame`
-  and agrees with it on every cell of the eight suites. Making it the
-  stored state, and deleting the records keyed by name, is next.
 
 Not reproduced: the fifth review's third defect, an inherited default
 method that reads a session binding. Such a method is refused at check
