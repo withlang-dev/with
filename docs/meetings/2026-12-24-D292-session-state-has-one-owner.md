@@ -2,6 +2,10 @@
 
 Delegated under D237, 2026-12-24. Eric vetoes by revert.
 
+**Status note, 2026-12-26 (D294).** Rule 2's "replaces the per-binding
+flags" is read so: the byte beside a binding's storage is its drop flag
+and stays; it is read for nothing else.
+
 ## The question
 
 The Jupyter engine on the session compiler merged on 2026-12-24 (#4038).
