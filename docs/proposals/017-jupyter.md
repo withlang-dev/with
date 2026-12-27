@@ -750,38 +750,12 @@ Each with a test that failed first; merged in #4039.
 
 ### 6A.5 Defects still open
 
-Found by review. "Reproduced" means run here; the rest were read in the
-code by a reviewer and are to be reproduced before they are fixed.
-
-**Safety and ownership**
-- Reproduced by a second review (2026-12-25), and wrongly listed here as
-  not reproduced: a callable inside a `Box[dyn Trait]` is not seen as a
-  holder of an old function body, so the binding that body reads can be
-  moved and the call then reads cleared memory (L1). The function matrix
-  ran its 30 scenarios in one session, where one mutable callable bound
-  early made every later move refuse (L2), and so proved nothing about
-  the scenarios after it (L16). The matrix did find one defect, since
-  fixed: after a function with a generic caller changed signature, no
-  later cell compiled.
-- Covered by `session_panic_holes`: a binding set before a panic stays
-  and is dropped once; one the panic skipped can be declared after a
-  functions-only cell; a view rebinding the panic skipped leaves the
-  earlier binding. Wrongly listed here as unable to occur: a
-  same-storage rebinding followed in the same cell by a change of type
-  (`let g = take(g)` then `let g = [move g]`) passes checking and stops
-  the compiler with "invalid MIR before codegen" (L3), after which no
-  cell of the session compiles (L4).
-
-A redeclared type is covered by the type matrix (21 scenarios, none
-wrong): an earlier value keeps its own type through a list, a function, a
-generic instance and a method, and a function over the new type refuses
-it.
-
-
-**Tests and documents**
-- Linux-only scenarios still expect the old engine's messages or the
-  removed debugger (#4037).
-- Dead code from the old engine and old REPL remains in four places.
+One, on macOS: archive extraction does not restore a member's
+modification time until a seed carries the runtime call (A3 below).
+Every other defect this section listed is closed in §6A.6, where its
+line names the commit and the test. The scenarios that run only on
+Linux and still expect the old engine's messages are #4037, outside
+this list.
 
 ### 6A.6 Work items
 
@@ -810,8 +784,9 @@ so.
 **Counts.** 122 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
-reopened as an item of L; 7 open: A3, which waits for the darwin seed
-being cut from main, and 6 of O1 to O22, found by a fourth review. M13 and N1 to N4 are on the branch `session/m13`,
+reopened as an item of L; 1 open: A3, which waits for the darwin seed
+being cut from main. O1 to O22, found by a fourth review, are fixed on
+the branch `session/m13`. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
@@ -1627,7 +1602,7 @@ is true.
   `check_trait_default_method_bodies` did not change it; the re-check
   is somewhere else. It was there after all (the first attempt tested
   a field that is set only when code is generated), and in the
-  lowering too. Fixed in `bd6f7663c`. Test: the seventh scenario of
+  lowering too. Fixed in `e32672f05`. Test: the seventh scenario of
   `cases/session_reach_escapes`.
 
 #### N. Found by the release checks when the seed was cut
@@ -1641,15 +1616,15 @@ seed or release had been cut since v0.16.1.
   Root cause, from the lldb stack: `CCodegen.collect_struct_types_from_tid`
   (`src/CCodegen.with`, the payload-enum branch) walked the payloads of
   an enum it had already collected, so it never returned. Fixed in
-  `d08cfe3c4`; test `test/emit_c/enum_holds_list_of_itself.with`, shown
+  `94735c571`; test `test/emit_c/enum_holds_list_of_itself.with`, shown
   crashing before the fix.
 - [x] N2. `test/d_acceptance/errdefer_ordering.with` expected errdefers
   before defers. The spec says they run in LIFO order relative to each
   other; #3941 made the compiler do so and updated the copy in
   `test/behavior`, not this one. The expectation now matches the spec
-  (`0a729a6af`). No compiler change.
+  (`0eabe83ed`). No compiler change.
 - [x] N3. `emit-c` refused `Enum.from_int`, which the compiler's own
-  sources use. Emitted as a switch (`37aaeb655`); test
+  sources use. Emitted as a switch (`0a1c295b9`); test
   `test/emit_c/enum_from_int.with`. The switch is wrong for values wider
   than the argument: O8.
 - [x] N4. The emitted compiler had 102 C errors from code added since
@@ -1657,7 +1632,7 @@ seed or release had been cut since v0.16.1.
   functions never declared, six slotmap, fiber and channel functions
   declared twice, a function-pointer type written before the closure
   type its parameter points at, and a tuple assigned to a tuple of
-  another integer width. Fixed in `19f2852b1`; tests
+  another integer width. Fixed in `edac0c0d0`; tests
   `test/emit_c/fn_pointer_type_takes_closure_pointer.with` and
   `test/emit_c/tuple_integer_widens.with`, shown failing before, and the
   lane `emit-c-test` for the runtime-function cases, which no user
@@ -1671,20 +1646,25 @@ only; each line names the item it reopens. A test here is the review's
 probe, run as a scenario of the named case.
 
 Closed so far, each shown failing by the review's run of its probe on
-`37aaeb655` and passing after:
+`0a1c295b9` and passing after:
 
 | Item | Commit | Test |
 |---|---|---|
-| O1, O2, O16, O17 | `d22f094a4` | `cases/session_reach_escapes` (17 scenarios) |
-| O7 | `74e379e8d` | `behav_defer_match_arm_and_nested`, `behav_defer_match_arm_reads_pattern`, `behav_defer_untaken_match_arm` |
-| O8 | `a429ceb27` | `test/emit_c/enum_from_int_negatives`, `enum_from_int_past_i32`, `enum_from_int_u64` |
-| O14 | `4ff1638b0` | `jupyter_gate_d1_test` |
-| O15 | `23fb24d27` | `behav_closure_return_and_try_are_its_own` |
-| O3 | `3a7da2c7f` | `cases/session_destructor_reaches_later` (five orders, one refused cycle) |
-| O9 | `d9401055e` | `cases/session_reach_escapes` (19 scenarios) |
-| O11 | `e77483e27` | `cases/session_generic_bounds` |
-| O18 | `00977651b` | `cases/session_error_related` |
-| O5, O6, O12, O13 | `0f8510639` | `cases/session_stopped_cell` (8 cases) |
+| O1, O2, O16, O17 | `41d9babb1` | `cases/session_reach_escapes` (17 scenarios) |
+| O7 | `63e5c87bf` | `behav_defer_match_arm_and_nested`, `behav_defer_match_arm_reads_pattern`, `behav_defer_untaken_match_arm` |
+| O8 | `24cf73602` | `test/emit_c/enum_from_int_negatives`, `enum_from_int_past_i32`, `enum_from_int_u64` |
+| O14 | `d267568d0` | `jupyter_gate_d1_test` |
+| O15 | `dd9482e50` | `behav_closure_return_and_try_are_its_own` |
+| O3 | `910c46acf` | `cases/session_destructor_reaches_later` (five orders, one refused cycle) |
+| O9 | `2ac87d0b9` | `cases/session_reach_escapes` (19 scenarios) |
+| O11 | `f80107646` | `cases/session_generic_bounds` |
+| O18 | `fb8b13bae` | `cases/session_error_related` |
+| O5, O6, O12, O13 | `30e3aa395` | `cases/session_stopped_cell` (8 cases) |
+| O21 | `a20e49adf` | `behav_recursive_enum_through_collections` |
+| O19, O20 | `88af3a290` | `behav_enum_from_int_through_alias`, `behav_distinct_fn_from_function`, `behav_variant_payload_boxed_trait_object` |
+| O4 | `29267c825` | `behav_closure_in_fn_reads_script_binding` |
+| O10 | `5c603bb77` | `cases/session_reach_escapes` (20 scenarios: a clause group replaced by a clause group of another signature) |
+| O22 | `d4614de8c` | `cases/session_module_globals` asserts the counts of noted flags and slots; shown failing with M11's two lines removed |
 
 O15 also fixed what lay behind the refusal: a closure's `return` and
 `?` were typed against the enclosing function's return type. A `return`
@@ -1697,6 +1677,12 @@ second agent which rule fits D292: the binding is removed when nothing
 committed reads it, and stays declared without a value when a function
 of the stopped cell reads it. Three lines of `session_cell_panic`
 changed from "has no value" to "undefined variable" with it.
+
+O4's test met a defect of its own: a top-level binding named like a
+prelude function (`count`) was lowered as that function when another
+function read it. Fixed in `c20bc909a`, test
+`behav_script_binding_named_as_prelude_function`, shown failing with
+the installed compiler.
 
 O3 removed the refusal L6 added (a redefinition whose destructor reads a
 later binding): the plan now destroys such a pair in the order that
@@ -1719,7 +1705,7 @@ Reads of destroyed memory, or a leak, from safe code:
   falls back to reverse order silently, where the cell that closes the
   cycle must be refused (probes 06, 04f). The older refusal for a plain
   `fn` and the newer reordering are two mechanisms for one rule.
-- [ ] O4. A closure that captures a local, inside a redefined generic,
+- [x] O4. A closure that captures a local, inside a redefined generic,
   reads a session `Box[Point]` as its raw address while the box is live
   (probe 06b).
 - [x] O5. M9 again. `eat(move kept); boom(true); let kept = &xs[0]`: the
@@ -1742,7 +1728,7 @@ Wrong behaviour:
 - [x] O9. M13 again. A default trait method that was never called is
   lowered again in the cell that changes the signature of a function it
   calls, and the cell fails LLVM verification (probe 13).
-- [ ] O10. A clause group replaced by a clause group of another
+- [x] O10. A clause group replaced by a clause group of another
   signature fails LLVM verification (probe 02, case 7).
 - [x] O11. M8 again. A `where` clause on a compound type
   (`where List[T]: Tr`), with a generic trait (`where T: Conv[str]`) or
@@ -1775,16 +1761,16 @@ Wrong behaviour:
 
 Compiler defects outside sessions, met by the probes:
 
-- [ ] O19. `from_int` through a type alias crashes native code
+- [x] O19. `from_int` through a type alias crashes native code
   generation (probe 17).
-- [ ] O20. A `distinct fn` value made with `as`, and an enum holding
+- [x] O20. A `distinct fn` value made with `as`, and an enum holding
   `Box[dyn Tr]`, abort in `Codegen.coerce_value_to_type` (probe 04).
-- [ ] O21. An enum that holds a list of a struct that holds the enum
+- [x] O21. An enum that holds a list of a struct that holds the enum
   fails native code generation (probe 18).
 
 Tests that do not test their line:
 
-- [ ] O22. M11's test of `SessionCode.abandon` passes with the fix
+- [x] O22. M11's test of `SessionCode.abandon` passes with the fix
   removed. It needs an assertion on the flag and slot counts.
 
 ## 7. Decisions needed
