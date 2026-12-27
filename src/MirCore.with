@@ -34,6 +34,8 @@ enum StmtKind: i32:
     Drop = 3
     Nop = 4
 
+impl Copy for StmtKind
+
 enum TermKind: i32:
     TK_GOTO = 0
     TK_RETURN = 1
@@ -57,10 +59,14 @@ enum RvalueKind: i32:
     RK_STR_CONCAT_N = 10
     RK_SLICE = 11
 
+impl Copy for RvalueKind
+
 enum OperandKind: i32:
     OK_COPY = 0
     OK_MOVE = 1
     OK_CONSTANT = 2
+
+impl Copy for OperandKind
 
 enum ConstKind: i32:
     CK_INT = 0
@@ -76,6 +82,8 @@ enum ConstKind: i32:
     CK_REGEX_LIT = 10
     CK_C_STR = 11
     CK_ZEROED = 12
+
+impl Copy for ConstKind
 
 
 fn mir_intrinsic_is_len32(intrinsic: MirIntrinsic):
@@ -93,6 +101,8 @@ enum ProjKind: i32:
     PK_DEREF = 2
     PK_DOWNCAST = 3
     PK_TUPLE_INDEX = 4
+
+impl Copy for ProjKind
 
 enum DropKind: i32:
     DK_VALUE = 0

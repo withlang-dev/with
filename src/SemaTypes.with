@@ -27,6 +27,8 @@ enum TypeKind: i32:
     TY_CONST_INT = 24
     TY_JMP_BUF = 25
 
+impl Copy for TypeKind
+
 enum VectorOp: i32:
     CONSTRUCT = 1
     SPLAT = 2
@@ -51,10 +53,14 @@ enum BorrowKind: i32:
     SHARED = 0
     EXCLUSIVE = 1
 
+impl Copy for BorrowKind
+
 enum CastMode: i32:
     MOVE = 1
     BORROW = 2
     REF_RELABEL = 3
+
+impl Copy for CastMode
 
 enum DebugFmtKind: i32:
     SYNTH = 1

@@ -117,7 +117,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "mir",
         "src",
-        "AnalysisResolution.with,AsyncLower.with,Mir.with,MirForeignPairs.with,MirLower.with,MirSuspendCheck.with,MirVector.with,compiler/CodegenUnits.with",
+        "AnalysisResolution.with,AsyncLower.with,Mir.with,MirForeignPairs.with,MirLower.with,MirSuspendCheck.with,MirUseAudit.with,MirVector.with,compiler/CodegenUnits.with",
         "gen-embedded,base-core,ast-parse,embedded-std,base-bridges,resolve-build,sema",
     ))
     layers.push(cl_layer(
