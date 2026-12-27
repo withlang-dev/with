@@ -32,6 +32,7 @@ fn run_omit_case(idx: i32, omit_kind: &str, expected_body: &str, setup_cell: &st
         assert(su.ok, f"{omit_kind} omit-run setup failed: {su.phase}: {su.message}")
     runtime_setenv("WITH_MIR_AUDIT_OMIT_USE", omit_kind)
     let r_bad = s_bad.submit(test_cell)
+    assert(r_bad.message.starts_with("BUG: MIR use audit:"), f"{omit_kind}: the refusal does not say why: {r_bad.message}")
     runtime_setenv("WITH_MIR_AUDIT_OMIT_USE", "")
     assert(not r_bad.ok, f"{omit_kind} should have been refused when recorder is omitted")
     assert(r_bad.phase == "compile", f"{omit_kind} expected compile refusal, got {r_bad.phase}: {r_bad.message}")

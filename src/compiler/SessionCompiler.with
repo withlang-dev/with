@@ -821,7 +821,10 @@ impl Session:
         let object = compiler.emit(checked, report.first_decl, comp)
         let compiled = with_clock_nanos()
         checked_ns = compiled - began
-        if object == 0: return session_run_stopped("compile", "the cell did not compile to an object", [])
+        if object == 0:
+            for found in &comp.zcu.diagnostics.items:
+                if found.severity == DiagSeverity.Error as i32: return session_run_stopped("compile", found.message, [])
+            return session_run_stopped("compile", "the cell did not compile to an object", [])
         if session_meter_refused():
             wl_mem_buf_dispose(object)
             return session_run_stopped("limit", session_meter_issue(), [])
