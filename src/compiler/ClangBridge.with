@@ -483,6 +483,16 @@ unsafe fn str_to_cstr(s: &str) -> *mut u8:
     *((out as i64 + bridge_len(s)) as *mut u8) = 0
     out
 
+unsafe fn cstr_is(text: *const u8, wanted: &str) -> bool:
+    let length = c_strlen(text)
+    bridge_len(wanted) as i64 == length and c_strncmp(text, *(wanted as *const str as *const *const u8), length) == 0
+
+unsafe fn session_strdup_str(s: *mut CImportSession, text: &str) -> *mut u8:
+    let copied = str_to_cstr(text)
+    let kept = session_strdup(s, copied as *const u8)
+    with_free(copied)
+    kept
+
 unsafe fn make_str(p: *const u8) -> str:
     if p as i64 == 0 or *p == 0:
         return ""
@@ -1027,10 +1037,7 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
             let decl = clang_getTypeDeclaration(canonical)
             if clang_Cursor_isAnonymous(decl) == 0:
                 let name = with_ci_cursor_spelling(s as i64, store_cursor(s, decl))
-                let text = str_to_cstr(name)
-                let result = session_strdup(s, text as *const u8)
-                with_free(text)
-                return result
+                return session_strdup_str(s, name)
         let spelling = clang_getTypeSpelling(canonical)
         let name_str = clang_getCString(spelling)
         var bare = name_str
@@ -1053,12 +1060,12 @@ unsafe fn translate_type_recursive_mode(s: *mut CImportSession, ty: CXType, dept
         if bridge_builtin_type_name(bare):
             let renamed = session_make_str(s, bare) ++ "_"
             clang_disposeString(spelling)
-            return session_strdup(s, str_to_cstr(renamed) as *const u8)
+            return session_strdup_str(s, renamed)
         let tag = session_make_str(s, bare)
         let escaped = clang_bridge_escape_reserved(tag)
         if escaped != tag:
             clang_disposeString(spelling)
-            return session_strdup(s, str_to_cstr(escaped) as *const u8)
+            return session_strdup_str(s, escaped)
         let result = session_strdup(s, bare)
         clang_disposeString(spelling)
         return result
@@ -1112,10 +1119,7 @@ unsafe fn translate_atomic_type(s: *mut CImportSession, inner_ty: CXType, depth:
     if not c_atomic_payload_supported(inner_str):
         return session_strdup(s, "__UNSUPPORTED:atomic_non_scalar\0" as *const u8)
     let wrapped = "Atomic[" ++ inner_str ++ "]"
-    let cwrapped = str_to_cstr(wrapped)
-    let out = session_strdup(s, cwrapped)
-    with_free(cwrapped)
-    out
+    session_strdup_str(s, wrapped)
 fn c_vector_lane_name(kind: i32, bytes: i64) -> str:
     if kind == CXType_Float: return "f32"
     if kind == CXType_Double: return "f64"
@@ -4246,7 +4250,7 @@ fn with_ci_type_declaration(session: i64, type_idx: i32) -> i32:
 unsafe fn bridge_builtin_type_name(bare: *const u8) -> bool:
     let names = ["isize", "usize", "bool", "str", "char", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64", "Unit", "Never", "CStr", "BuilderError"]
     for name in names:
-        if c_strcmp(bare, str_to_cstr(name) as *const u8) == 0: return true
+        if cstr_is(bare, name): return true
     false
 
 fn with_ci_type_translated(session: i64, type_idx: i32) -> str:
