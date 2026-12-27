@@ -24,10 +24,19 @@ fn probe():
     var (eng, problem) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
     assert(problem.len() == 0, problem)
     for round in 0..2:
-        for (cell, passes) in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("fn twice(n: i64) -> i64: n * 2", true), ("twice(21)", true), ("panic(\"cell\")", false), ("fn refuse(): panic(\"the generator would not stop\")", true), ("gen fn counted() -> i64:\n    defer: refuse()\n    yield 1\n    yield 2", true), ("var held = counted().pull()", true), ("held.next() ?? -1", true), ("drop(held)", false), ("use c_import(\"stdio.h\")\nlet imported = 1", true), ("imported + 1", true)]:
+        for (cell, passes) in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("fn twice(n: i64) -> i64: n * 2", true), ("twice(21)", true), ("panic(\"cell\")", false), ("fn refuse(): panic(\"the generator would not stop\")", true), ("gen fn counted() -> i64:\n    defer: refuse()\n    yield 1\n    yield 2", true), ("var held = counted().pull()", true), ("held.next() ?? -1", true), ("drop(held)", false)]:
             let (next, result) = session_engine_submit(eng, cell, true)
             eng = next
             assert(result.ok == passes, f"round {round} {cell}: {result.error_message}")
+    let headers = runtime_temp_dir() ++ f"/with-session-gate-allocations-header-{runtime_getpid()}"
+    assert(runtime_mkdir_p(headers) == 0)
+    let header = headers ++ "/gate.h"
+    write_file(header, "static const int gate_table[3] = {1, 2, 3};\nstatic inline int gate_twice(int v) { int w = v; return w + w; }\n").unwrap()
+    for cell in [f"use c_import(\"{header}\")\nlet imported = gate_twice(gate_table[1])", "imported + 1"]:
+        let (next, result) = session_engine_submit(eng, cell, true)
+        eng = next
+        assert(result.ok, f"{cell}: {result.error_message}")
+    assert(runtime_remove_tree(headers) == 0)
     let issue = session_engine_dispose(eng)
     assert(issue.len() == 0, issue)
 
