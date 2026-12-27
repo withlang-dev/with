@@ -781,7 +781,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 122 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 123 items: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L; 1 open: A3, which waits for the darwin seed
@@ -1767,6 +1767,14 @@ Compiler defects outside sessions, met by the probes:
   `Box[dyn Tr]`, abort in `Codegen.coerce_value_to_type` (probe 04).
 - [x] O21. An enum that holds a list of a struct that holds the enum
   fails native code generation (probe 18).
+
+- [x] O23. Found by the evaluator-agreement lane on O15's test. A
+  function or block whose last expression is a variable returned the
+  value its `defer` left, where `return t` and the evaluator return the
+  value read before the `defer` ran. O15's test expected the wrong
+  numbers and is corrected. Fixed in `c57c73e3c`; test
+  `behav_defer_runs_after_tail_value_is_read`, which the installed
+  compiler fails.
 
 Tests that do not test their line:
 
