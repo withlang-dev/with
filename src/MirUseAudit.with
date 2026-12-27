@@ -782,7 +782,11 @@ fn audit_direct_call_target(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, 
             audit_check_call_args_dyn_coercion(ctx, sema, body, call_id, sig, span)
             audit_check_call_mut_args(ctx, sema, body, call_id, sig, span)
             if resolved_sym != 0 and sema.generator_fn_state_types.contains(resolved_sym):
-                let gen_body = sema.body_for_sig(sig)
+                var gen_sig = sig
+                if sema.generator_fn_run_syms.contains(resolved_sym):
+                    let rs = sema.get_sig(sema.generator_fn_run_syms.get(resolved_sym).unwrap())
+                    if rs >= 0: gen_sig = rs
+                let gen_body = sema.body_for_sig(gen_sig)
                 if not audit_has_starts(ctx.uses, gen_body as i32):
                     ctx.report(sema, body, "STARTS", "call:starts_gen", f"{gen_body as i32}:{resolved_name}", span)
             if resolved_sym != 0 and sema.task_fns.contains(resolved_sym):
