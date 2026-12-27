@@ -12484,7 +12484,7 @@ impl MirBuilder:
                     return generic_method_fn
 
         if ast.kind(self_expr as NodeId) == NodeKind.NK_IDENT:
-            let type_sym = ast.get_data0(self_expr as NodeId)
+            let type_sym = static_owner_symbol(ast.get_data0(self_expr as NodeId))
             if type_sym != sema.syms.fixed_string:
                 let method_fn = sema.lookup_method_fn(type_sym, method_sym)
                 if method_fn != 0 and sema.lookup_method_sig(type_sym, method_sym) >= 0:
@@ -12493,13 +12493,18 @@ impl MirBuilder:
         if ast.kind(self_expr as NodeId) == NodeKind.NK_INDEX:
             let base = ast.get_data0(self_expr as NodeId)
             if ast.kind(base as NodeId) == NodeKind.NK_IDENT:
-                let type_sym = ast.get_data0(base as NodeId)
+                let type_sym = static_owner_symbol(ast.get_data0(base as NodeId))
                 if type_sym != sema.syms.fixed_string:
                     let method_fn = sema.lookup_method_fn(type_sym, method_sym)
                     if method_fn != 0 and sema.lookup_method_sig(type_sym, method_sym) >= 0:
                         return method_fn
 
         method_sym
+
+    fn static_owner_symbol(written: i32) -> i32:
+        let named = mir_lookup_named_type(written)
+        let owner = if named != 0: sema.method_owner_symbol_for_type(named) else: 0
+        if owner != 0: owner else: written
 
     fn receiver_is_static_type_expr(expr: i32) -> i32:
         if expr == 0:

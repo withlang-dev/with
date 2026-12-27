@@ -27,3 +27,71 @@ pub fn run_session_facts_follow_declarations():
     assert(session.close().ok)
     assert(runtime_remove_tree(dir) == 0)
     print("what a later cell declared for an earlier type was seen by every fact about it")
+
+fn destroyed(output: &str, wanted: &str) -> isize: output.split(wanted).len() - 1
+
+pub fn run_session_type_declared_again():
+    let dir = runtime_temp_dir() ++ f"/with-session-type-declared-again-{runtime_getpid()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    session.capture = dir ++ "/cap-"
+    gave(session, "the earlier type's method", "type Held { id: i64 }\nimpl Held:\n    fn shown() -> i64: id + 100\nfn via_old(h: &Held) -> i64: h.shown()\ntrait Named:\n    fn name(self: &Self) -> str\nimpl Named for Held:\n    fn name() -> str: f\"earlier {id}\"\nlet first = Held { id: 1 }\nlet boxed: Box[dyn Named] = Box.new(Held { id: 3 })\nfirst.shown()\n", "101")
+    gave(session, "the type declared again with another layout, a static method and a destructor", "type Held { id: i64, tag: str }\nimpl Held:\n    fn shown() -> i64: id + tag.len()\nfn Held.make() -> Held: Held { id: 2, tag: \"new\" }\nimpl Named for Held:\n    fn name() -> str: f\"later {id} {tag}\"\nimpl Drop for Held:\n    move fn drop(): print(f\"later {id} destroyed\")\nlet second = Held.make()\nsecond.shown()\n", "5")
+    gave(session, "the earlier value still calls the earlier method", "first.shown()\n", "101")
+    gave(session, "and so does an earlier function given the earlier value", "via_old(first)\n", "101")
+    gave(session, "the later value calls the later method", "second.shown()\n", "5")
+    gave(session, "a trait object made from the earlier type keeps the earlier impl", "boxed.name()\n", "earlier 3")
+    gave(session, "a trait object made from the later type has the later impl", "let other: Box[dyn Named] = Box.new(Held { id: 9, tag: \"boxed\" })\nother.name()\n", "later 9 boxed")
+    gave(session, "a method added later belongs to the later type", "impl Held:\n    fn tagged() -> str: tag\nsecond.tagged()\n", "new")
+    let stale = session.submit("first.tagged()\n")
+    assert(not stale.ok, "the earlier value was given a method of the later type")
+    let closed = session.close()
+    assert(closed.ok, closed.message)
+    assert(destroyed(closed.output, "later 2 destroyed") == 1 and destroyed(closed.output, "later 9 destroyed") == 1 and destroyed(closed.output, "destroyed") == 2, f"closing destroyed: {closed.output}")
+    assert(runtime_remove_tree(dir) == 0)
+
+    let again = runtime_temp_dir() ++ f"/with-session-type-declared-again-reversed-{runtime_getpid()}"
+    assert(runtime_mkdir_p(again) == 0)
+    var (reversed, issue) = session_open(again ++ "/notebook.with", again, 1)
+    assert(issue.len() == 0, issue)
+    reversed.capture = again ++ "/cap-"
+    gave(reversed, "an earlier type with a destructor", "type Kept { id: i64 }\nimpl Drop for Kept:\n    move fn drop(): print(f\"earlier {id} destroyed\")\nlet old = Kept { id: 1 }\nold.id\n", "1")
+    gave(reversed, "the type declared again without one", "type Kept { id: i64, tag: str }\nlet young = Kept { id: 2, tag: \"new\" }\nyoung.id\n", "2")
+    let ended = reversed.close()
+    assert(ended.ok, ended.message)
+    assert(destroyed(ended.output, "earlier 1 destroyed") == 1 and destroyed(ended.output, "destroyed") == 1, f"closing destroyed: {ended.output}")
+    assert(runtime_remove_tree(again) == 0)
+
+    let derived = runtime_temp_dir() ++ f"/with-session-type-declared-again-derived-{runtime_getpid()}"
+    assert(runtime_mkdir_p(derived) == 0)
+    var (cloned, trouble) = session_open(derived ++ "/notebook.with", derived, 1)
+    assert(trouble.len() == 0, trouble)
+    gave(cloned, "an earlier type with a derived clone", "@[derive(Clone)]\ntype Pt { x: i64 }\nlet a = Pt { x: 1 }\na.clone().x\n", "1")
+    gave(cloned, "the type declared again derives its own", "@[derive(Clone)]\ntype Pt { x: i64, y: i64 }\nlet b = Pt { x: 2, y: 3 }\nb.clone().y\n", "3")
+    gave(cloned, "and the earlier value still clones as the earlier type", "a.clone().x\n", "1")
+    assert(cloned.close().ok)
+    assert(runtime_remove_tree(derived) == 0)
+
+    let aliases = runtime_temp_dir() ++ f"/with-session-type-declared-again-alias-{runtime_getpid()}"
+    assert(runtime_mkdir_p(aliases) == 0)
+    var (renamed, snag) = session_open(aliases ++ "/notebook.with", aliases, 1)
+    assert(snag.len() == 0, snag)
+    gave(renamed, "a name that is first an alias", "type Other { v: i64 }\nimpl Other:\n    fn kind() -> str: \"other\"\ntype Tag = Other\nlet t: Tag = Other { v: 1 }\nt.kind()\n", "other")
+    gave(renamed, "the name declared again as a type of its own, its static function written above it", "fn Tag.make() -> Tag: Tag { v: 2, w: 3 }\ntype Tag { v: i64, w: i64 }\nimpl Tag:\n    fn kind() -> str: \"tag\"\nTag.make().kind()\n", "tag")
+    gave(renamed, "the value made through the alias keeps the aliased type's method", "t.kind()\n", "other")
+    gave(renamed, "a later cell calls the static function of the later type", "Tag.make().w\n", "3")
+    assert(renamed.close().ok)
+    assert(runtime_remove_tree(aliases) == 0)
+
+    let turned = runtime_temp_dir() ++ f"/with-session-type-declared-again-turned-{runtime_getpid()}"
+    assert(runtime_mkdir_p(turned) == 0)
+    var (later, hitch) = session_open(turned ++ "/notebook.with", turned, 1)
+    assert(hitch.len() == 0, hitch)
+    gave(later, "a name that is first a type of its own, with a static function", "type Tag { v: i64 }\nfn Tag.make() -> Tag: Tag { v: 4 }\nimpl Tag:\n    fn kind() -> str: \"tag\"\nlet made = Tag.make()\nmade.kind()\n", "tag")
+    gave(later, "the name declared again as an alias, and a method given through it", "type Other { w: i64 }\nimpl Other:\n    fn kind() -> str: \"other\"\ntype Tag = Other\nimpl Tag:\n    fn extra() -> i64: self.w + 1\nlet o: Tag = Other { w: 6 }\no.extra()\n", "7")
+    gave(later, "the earlier value keeps its own type's method", "made.kind()\n", "tag")
+    gave(later, "the value made through the alias has the aliased type's method", "o.kind()\n", "other")
+    assert(later.close().ok)
+    assert(runtime_remove_tree(turned) == 0)
+    print("a type declared again is another type: each value keeps its own methods and its own destructor")

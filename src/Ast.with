@@ -1845,7 +1845,7 @@ impl AstPool:
                     st.fn_param_pattern_meta[(pattern_meta + 1)] = new_pattern_start
                     st.fn_param_pattern_meta[(pattern_meta + 2)] = old_pattern_count + 1
 
-    mut fn resolve_receiver_field_names(intern: &InternPool, decl_is_c_import: &List[i32], generated_files: &List[FileId], file_packages: &HashMap[i32, i32, Minted]):
+    mut fn resolve_receiver_field_names(intern: &InternPool, decl_is_c_import: &List[i32], generated_files: &List[FileId], file_packages: &HashMap[i32, i32, Minted], cell_files_from: i32):
         let st = state
         if st.frozen != 0:
             ast_pool_phase_bug("BUG: receiver field-name resolution ran after AstPool.freeze")
@@ -1855,6 +1855,7 @@ impl AstPool:
             generated.insert(generated_file as i32, 1)
         let struct_decls: HashMap[i64, i32, Minted] = [:]
         let named: HashMap[i32, i32, Minted] = [:]
+        let declared_before: HashMap[i32, i32, Minted] = [:]
         let decl_nodes: HashMap[i32, i32, Minted] = [:]
         for di in 0..decl_count():
             let decl = get_decl(di)
@@ -1862,12 +1863,15 @@ impl AstPool:
             let from_c = (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(file(decl) as i32)
             if kind(decl) == NodeKind.NK_TYPE_DECL and not from_c:
                 struct_decls.insert(ast_pair_key(file(decl) as i32, get_data0(decl)), decl as i32)
-                named.insert(get_data0(decl), if named.contains(get_data0(decl)): -1 else: decl as i32)
+                let known: i32 = named.get(get_data0(decl)) ?? 0
+                let both_cells = cell_files_from > 0 and known > 0 and (file(known as NodeId) as i32) >= cell_files_from and (file(decl) as i32) >= cell_files_from
+                if both_cells: declared_before.insert(decl as i32, known)
+                named.insert(get_data0(decl), if known != 0 and not both_cells: -1 else: decl as i32)
         for di in 0..decl_count():
             let fn_node = get_decl(di)
             if (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(file(fn_node) as i32):
                 continue
-            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages, false)
+            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, declared_before, file_packages, false)
             if owner != 0:
                 let name = intern.resolve(get_data0(fn_node) as Symbol)
                 let method_sym = intern.lookup_symbol(name.slice(name.find(".") + 1, name.len()))
@@ -1878,11 +1882,11 @@ impl AstPool:
             let fn_node = get_decl(di)
             if (di < decl_is_c_import.len() and decl_is_c_import[di] != 0) or generated.contains(file(fn_node) as i32):
                 continue
-            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, file_packages, true)
+            let owner = own_package_receiver_type(fn_node, self_sym, intern, struct_decls, named, declared_before, file_packages, true)
             if owner != 0:
                 resolve_method_receiver_field_names(fn_node, owner, self_sym, intern.lookup_symbol("offsetof"), decl_nodes)
 
-    fn own_package_receiver_type(fn_node: NodeId, self_sym: i32, intern: &InternPool, struct_decls: &HashMap[i64, i32, Minted], named: &HashMap[i32, i32, Minted], file_packages: &HashMap[i32, i32, Minted], require_body: bool) -> i32:
+    fn own_package_receiver_type(fn_node: NodeId, self_sym: i32, intern: &InternPool, struct_decls: &HashMap[i64, i32, Minted], named: &HashMap[i32, i32, Minted], declared_before: &HashMap[i32, i32, Minted], file_packages: &HashMap[i32, i32, Minted], require_body: bool) -> i32:
         if kind(fn_node) != NodeKind.NK_FN_DECL:
             return 0
         if require_body and fn_decl_evaluation_body(fn_node) == 0:
@@ -1907,7 +1911,8 @@ impl AstPool:
             if get_start(fn_node) >= get_start(own as NodeId) and get_end(fn_node) <= get_end(own as NodeId):
                 return 0
             return own
-        let only = named.get(owner_sym) ?? 0
+        var only: i32 = named.get(owner_sym) ?? 0
+        while only > fn_node as i32 and declared_before.contains(only): only = declared_before.get(only).unwrap()
         if only <= 0:
             return 0
         let package = file_packages.get(file) ?? 0

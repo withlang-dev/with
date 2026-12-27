@@ -34023,7 +34023,7 @@ impl Sema:
             eff_owner = bare_name
         if impl_identity_traits.contains(sema_pair_key(eff_owner, trait_key)):
             return 1
-        let is_colliding = colliding_type_names.contains(bare_name) or colliding_trait_names.contains(trait_sym)
+        let is_colliding = type_name_has_identities(bare_name) or colliding_trait_names.contains(trait_sym)
         if not is_colliding:
             if impl_lookup.contains(bare_name):
                 let idx = impl_lookup.get(bare_name).unwrap()

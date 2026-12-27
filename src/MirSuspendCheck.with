@@ -133,7 +133,7 @@ fn suspend_gen_rvalue(mut bits: List[i32], body: &MirBody, rval_id: i32):
 fn suspend_type_owner_sym(sema: &Sema, tid: i32) -> i32:
     if tid <= 0:
         return 0
-    sema.get_type_name(tid as TypeId)
+    sema.method_owner_symbol_for_type(tid)
 
 fn suspend_type_has_semantic_drop(sema: &Sema, tid: i32) -> i32:
     let owner = suspend_type_owner_sym(sema, tid)

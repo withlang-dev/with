@@ -233,6 +233,10 @@ type SessionState {
     before: SessionFrame,
     ops: List[FrameOp],
     generations: HashMap[i32, i32, Minted],
+    type_identities: HashMap[i32, i32, Minted],
+    names_declared_again: HashMap[i32, i32, Minted],
+    pending_type_identities: HashMap[i64, i32, Minted],
+    pending_type_decls: HashMap[i32, i32, Minted],
     started: HashMap[i32, i32, Minted],
     generator_decls: HashMap[i32, i32, Minted],
     generator_runs: HashMap[i32, i32, Minted],
@@ -275,6 +279,10 @@ fn session_state_new() -> SessionState:
         before: session_frame_new(),
         ops: [],
         generations: sema_new_map_i32_i32(),
+        type_identities: sema_new_map_i32_i32(),
+        names_declared_again: sema_new_map_i32_i32(),
+        pending_type_identities: sema_new_map_i64_i32(),
+        pending_type_decls: sema_new_map_i32_i32(),
         started: sema_new_map_i32_i32(),
         generator_decls: sema_new_map_i32_i32(),
         generator_runs: sema_new_map_i32_i32(),
@@ -318,6 +326,10 @@ impl SessionState:
             before,
             ops,
             generations,
+            type_identities,
+            names_declared_again,
+            pending_type_identities: sema_new_map_i64_i32(),
+            pending_type_decls: sema_new_map_i32_i32(),
             started,
             generator_decls,
             generator_runs,
@@ -4538,7 +4550,13 @@ impl Sema:
         let new_is_generic = decl_node == 0 or type_decl_tp_count(decl_node) > 0
         if new_is_generic or not named_type_entry_is_generic(sym):
             named_types.insert(sym, tid)
-        if decl_node != 0 and colliding_type_names.contains(sym):
+        if session.pending_type_decls.contains(decl_node):
+            let declared_again: i32 = session.pending_type_decls.get(decl_node).unwrap()
+            session.type_identities.insert(tid, declared_again)
+            session.names_declared_again.insert(sym, 1)
+            type_identity_tids.insert(declared_again, tid)
+            type_identity_names.insert(declared_again, sym)
+        else if decl_node != 0 and colliding_type_names.contains(sym):
             let identity = type_identity_symbol(sym, current_module_path)
             if identity != sym:
                 type_identity_tids.insert(identity, tid)
@@ -8996,6 +9014,8 @@ impl Sema:
             return true
         impl_extra_is_std[record_idx] == want_std
 
+    fn type_name_has_identities(sym: i32) -> bool: colliding_type_names.contains(sym) or session.names_declared_again.contains(sym)
+
     fn impl_lookup_has_trait(sym: i32, trait_sym: i32) -> bool:
         if sym == 0 or not impl_lookup.contains(sym):
             return false
@@ -9020,7 +9040,7 @@ impl Sema:
             let tpl = generic_inst_template_tid(resolved as i32)
             let tpl_r = if tpl != 0: resolve_alias(tpl as TypeId) as i32 else: 0
             let base = get_generic_inst_base(resolved as i32)
-            if colliding_type_names.contains(base) and tpl_r != 0:
+            if type_name_has_identities(base) and tpl_r != 0:
                 let id_sym = type_identity_symbol_for_tid(base, tpl_r)
                 if impl_identity_traits.contains(sema_pair_key(id_sym, syms.drop)):
                     return true
@@ -9036,7 +9056,7 @@ impl Sema:
         let owner_sym = get_type_name(resolved)
         if owner_sym == 0:
             return false
-        if colliding_type_names.contains(owner_sym) or type_sym_is_shadowed(owner_sym):
+        if type_name_has_identities(owner_sym) or type_sym_is_shadowed(owner_sym):
             return select_trait_impl_for_type(resolved as i32, syms.drop) != 0
         if has_drop_method(owner_sym) != 0:
             return true

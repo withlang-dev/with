@@ -269,7 +269,7 @@ impl SessionCompiler:
         let reported = sema.diags.items.len()
         sema = comp.zcu.session_load_imports(sema, path, text, file, opened.ast.decl_count(), first, frame_node)
         sema.ast.inherit_trait_impl_receivers(sema.pool)
-        sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
+        sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids), SESSION_FIRST_FILE)
         sema.ast.clone_default_method_bodies(sema.pool)
         sema.extend_decl_index()
         sema.session_begin_cell(first, frame_node, file, release)
@@ -277,7 +277,7 @@ impl SessionCompiler:
         if not sema.diags.has_errors():
             sema.session_transform_appended(first, committed.pool)
             sema.ast.inherit_trait_impl_receivers(sema.pool)
-            sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids))
+            sema.ast.resolve_receiver_field_names(sema.pool, sema.decl_is_c_import, [], package_ids_by_file(sema.decl_source_paths, sema.decl_source_file_ids), SESSION_FIRST_FILE)
         if not sema.diags.has_errors(): sema.check_collected()
         if not sema.diags.has_errors(): sema = session_follow_generics(sema, first)
         if not sema.diags.has_errors(): sema.session_settle_cell(first)

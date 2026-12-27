@@ -135,6 +135,25 @@ impl Sema:
             if type_identity_syms.contains(key): continue
             let identity = package_identity.get(sema_pair_key(name, pool_intern(package_of(path))))
             if identity.is_some(): type_identity_syms.insert(key, identity.unwrap())
+        if session.frame_node > 0: mint_identities_of_types_declared_again(start_di, end_di)
+
+    mut fn mint_identities_of_types_declared_again(start_di: i32, end_di: i32):
+        for di in start_di..end_di:
+            let decl = ast.get_decl(di)
+            let name = ast.get_data0(decl)
+            if ast.kind(decl) != NodeKind.NK_TYPE_DECL or (decl as i32) < session.frame_node or type_decl_sub_kind(ast.get_data2(decl)) == TypeDeclKind.Alias: continue
+            let path = decl_source_path_for_index(di)
+            let home = sema_pair_key(pool_intern(path), name)
+            if session.pending_type_identities.contains(home): continue
+            var declared_before = false
+            var at = named_type_candidate_head(name)
+            while at >= 0 and not declared_before:
+                declared_before = named_type_candidate_paths[at] == path
+                at = named_type_candidate_next[at]
+            if not declared_before: continue
+            let identity = pool_intern(pool_resolve(name) ++ f"$c${decl as i32}")
+            session.pending_type_identities.insert(home, identity)
+            session.pending_type_decls.insert(decl as i32, identity)
 
     mut fn compute_colliding_type_names():
         compute_colliding_type_names_range(0, ast.decl_count())
@@ -255,8 +274,23 @@ impl Sema:
         owner_key_symbol_from(ast.get_data0(impl_node as NodeId), impl_node)
 
     fn owner_key_symbol_from(written: i32, decl: i32) -> i32:
+        if session.frame_node > 0:
+            let block = if ast.kind(decl as NodeId) == NodeKind.NK_IMPL_DECL: decl else: impl_node_for_method_decl(decl)
+            let recorded: i32 = if block != 0: impl_decl_target_types.get(block) ?? 0 else: 0
+            var target = if recorded != 0: resolve_alias(recorded as TypeId) as i32 else: 0
+            while target != 0 and (get_type_kind(target as TypeId) == TypeKind.TY_REF or get_type_kind(target as TypeId) == TypeKind.TY_PTR): target = resolve_alias(get_type_d0(target as TypeId) as TypeId) as i32
+            let target_name = if target != 0: get_type_name(target as TypeId) else: 0
+            if target_name != 0: return type_identity_symbol_for_tid(target_name, target)
+            let home = pool_lookup_symbol(decl_source_path_for_node(decl))
+            if decl >= session.frame_node and home != 0 and session.pending_type_identities.contains(sema_pair_key(home, written)): return session.pending_type_identities.get(sema_pair_key(home, written)).unwrap()
+            let prior = if decl < session.frame_node: nominal_type_named_before(written, decl) else: 0
+            if prior != 0: return type_identity_symbol_for_tid(written, prior)
         let owner = owner_through_alias(written)
-        if owner == 0 or not colliding_type_names.contains(owner):
+        if owner == 0: return owner
+        if session.frame_node > 0:
+            let declared_again: i32 = session.type_identities.get(nominal_type_named_before(owner, decl)) ?? 0
+            if declared_again != 0: return declared_again
+        if not colliding_type_names.contains(owner):
             return owner
         let own_path = decl_source_path_for_node(decl)
         let own_path_sym = pool_lookup_symbol(own_path)
@@ -267,6 +301,24 @@ impl Sema:
             return owner
         type_identity_symbol_for_tid(owner, tid)
 
+    fn nominal_type_named_before(name: i32, decl: i32) -> i32:
+        if decl >= session.frame_node:
+            let seen = lookup_named_type_visible(name)
+            return if seen == 0: 0 else: resolve_alias(seen as TypeId) as i32
+        var newest = 0
+        var declared_at = 0
+        var beside = 0
+        var at = named_type_candidate_head(name)
+        while at >= 0:
+            let tid = named_type_candidate_tids[at]
+            let node: i32 = if get_type_kind(tid as TypeId) == TypeKind.TY_ALIAS: 0 else: type_decl_nodes_by_tid.get(tid) ?? 0
+            if node != 0 and ast.file(node as NodeId) == ast.file(decl as NodeId): beside = tid
+            if node != 0 and node < decl and node >= declared_at:
+                newest = tid
+                declared_at = node
+            at = named_type_candidate_next[at]
+        if beside != 0: beside else: newest
+
     fn owner_through_alias(owner: i32) -> i32:
         if owner == 0: return owner
         let tid = lookup_named_type_visible(owner)
@@ -275,6 +327,7 @@ impl Sema:
         if target != 0: target else: owner
 
     fn type_identity_symbol_for_tid(name_sym: i32, tid: i32) -> i32:
+        if session.type_identities.contains(tid): return session.type_identities.get(tid).unwrap()
         if name_sym == 0 or not colliding_type_names.contains(name_sym):
             return name_sym
         var i = named_type_candidate_head(name_sym)
@@ -3124,7 +3177,7 @@ impl Sema:
                 continue
             if target_base != 0 and type_decl_type_param_count(t_sym) == 0:
                 continue
-            if target_tpl != 0 and colliding_type_names.contains(t_sym):
+            if target_tpl != 0 and type_name_has_identities(t_sym):
                 let id_sym = type_identity_symbol_for_tid(t_sym, resolve_alias(target_tpl as TypeId) as i32)
                 if not impl_identity_traits.contains(sema_pair_key(id_sym, trait_key)):
                     continue
@@ -3501,7 +3554,7 @@ impl Sema:
         impl_identity_traits.insert(identity_key, node)
         if replaces_cell_impl: superseded_decls.insert(find_decl_index(earlier_impl), 1)
 
-        var name_record_has_trait = replaces_cell_impl
+        var name_record_has_trait = replaces_cell_impl or (impl_key != type_name and session.names_declared_again.contains(type_name))
         if impl_key != type_name or trait_key != trait_sym:
             let this_tier = sema_tier_path_is_std_implementation(current_module_path)
             if impl_lookup.contains(type_name):
@@ -4010,7 +4063,7 @@ impl Sema:
                 continue
 
             let type_name = ast.get_data0(decl)
-            if has_drop_method(type_name) != 0:
+            if has_drop_method(type_identity_symbol_for_tid(type_name, type_decl_tids.get(decl as i32) ?? 0)) != 0:
                 emit_error("type cannot be both Copy and Drop", decl)
                 continue
 

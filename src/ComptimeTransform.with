@@ -1474,10 +1474,19 @@ impl Sema:
         args.push(elem_type)
         ct_build_generic_type(pool, node, intern.intern("List"), args)
 
+    fn derive_owner_symbol(type_name_sym: i32) -> i32:
+        let named = lookup_named_type_visible(type_name_sym)
+        let owner = if named != 0: method_owner_symbol_for_type(named) else: 0
+        if owner != 0: owner else: type_name_sym
+
+    fn derive_selects_trait(type_name_sym: i32, trait_sym: i32) -> i32:
+        let named = lookup_named_type_visible(type_name_sym)
+        if named != 0: select_trait_impl_for_type(resolve_alias(named as TypeId) as i32, trait_sym) else: select_trait_impl(type_name_sym, trait_sym)
+
     fn ct_resolve_derive_target(type_name_sym: i32, trait_sym: i32, method_sym: i32, expected_kind: i32) -> TypeId:
-        if method_sym != 0 and lookup_method_sig(type_name_sym, method_sym) >= 0:
+        if method_sym != 0 and lookup_method_sig(derive_owner_symbol(type_name_sym), method_sym) >= 0:
             return 0 as TypeId
-        if trait_sym != 0 and select_trait_impl(type_name_sym, trait_sym) != 0:
+        if trait_sym != 0 and derive_selects_trait(type_name_sym, trait_sym) != 0:
             return 0 as TypeId
         let tid = lookup_named_type_visible(type_name_sym)
         if tid == 0:
@@ -1955,7 +1964,7 @@ impl Sema:
         if type_decl_has_derive(decl, copy_trait_sym) == false:
             return generated
         let type_name_sym = out.get_data0(decl as NodeId)
-        if select_trait_impl(type_name_sym, copy_trait_sym) != 0:
+        if derive_selects_trait(type_name_sym, copy_trait_sym) != 0:
             return generated
         generated.push(ct_build_impl_decl(out, decl, type_name_sym, copy_trait_sym, 0, ct_type_decl_tp_start(out, decl), ct_type_decl_tp_count(out, decl), copy_trait_sym))
         generated
@@ -2133,9 +2142,9 @@ impl Sema:
     mut fn ct_generate_error_format_impl(mut out: AstPool, intern: &InternPool, decl: i32, trait_sym: i32, method_sym: i32, debug_mode: i32, receiver_flags: i32) -> List[i32]:
         let generated: List[i32] = []
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, method_sym) >= 0:
+        if lookup_method_sig(derive_owner_symbol(type_name_sym), method_sym) >= 0:
             return generated
-        if select_trait_impl(type_name_sym, trait_sym) != 0:
+        if derive_selects_trait(type_name_sym, trait_sym) != 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
@@ -2365,7 +2374,7 @@ impl Sema:
             ct_emit_error(out, decl, "derive Builder target type '" ++ builder_name ++ "' already exists")
             return generated
         let builder_method_sym = intern.intern("builder")
-        if lookup_method_sig(type_name_sym, builder_method_sym) >= 0:
+        if lookup_method_sig(derive_owner_symbol(type_name_sym), builder_method_sym) >= 0:
             ct_emit_error(out, decl, "derive Builder target method '" ++ type_name ++ ".builder' already exists")
             return generated
 
@@ -2579,9 +2588,9 @@ impl Sema:
         let serialize_trait_sym = intern.intern("Serialize")
         let serialize_method_sym = intern.intern("serialize")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, serialize_method_sym) >= 0:
+        if lookup_method_sig(derive_owner_symbol(type_name_sym), serialize_method_sym) >= 0:
             return generated
-        if select_trait_impl(type_name_sym, serialize_trait_sym) != 0:
+        if derive_selects_trait(type_name_sym, serialize_trait_sym) != 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)
@@ -2719,9 +2728,9 @@ impl Sema:
         let component_trait_sym = intern.intern("ComponentId")
         let component_method_sym = intern.intern("component_id")
         let type_name_sym = out.get_data0(decl as NodeId)
-        if lookup_method_sig(type_name_sym, component_method_sym) >= 0:
+        if lookup_method_sig(derive_owner_symbol(type_name_sym), component_method_sym) >= 0:
             return generated
-        if select_trait_impl(type_name_sym, component_trait_sym) != 0:
+        if derive_selects_trait(type_name_sym, component_trait_sym) != 0:
             return generated
 
         let type_name = intern.resolve(type_name_sym as Symbol)

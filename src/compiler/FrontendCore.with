@@ -775,7 +775,7 @@ impl Zcu:
         displace_colliding_c_import_fns(out)
 
         out.inherit_trait_impl_receivers(self.pool)
-        out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
+        out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids(), 0)
         let is_no_std = prelude_mode != PRELUDE_FULL()
         let is_alloc = prelude_mode == PRELUDE_ALLOC()
         let has_rt = prelude_mode == PRELUDE_FULL()
@@ -806,7 +806,7 @@ impl Zcu:
             source_texts = sema_clone_str_list(pre_sema.source_texts)
             if not diagnostics.has_errors():
                 out.inherit_trait_impl_receivers(self.pool)
-                out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
+                out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids(), 0)
                 out.clone_default_method_bodies(self.pool)
 
         let sema_decls = out.decl_count()
@@ -1116,7 +1116,7 @@ impl Zcu:
                 if pre_text_name.starts_with("<c_import ") or pre_text_name.starts_with("<facade ") or pre_text_name.starts_with("<toolchain facade "):
                     pre_generated_files.push(source_text_file_ids[pre_si])
                 pre_si = pre_si + 1
-            pool.resolve_receiver_field_names(self.pool, decl_is_c_import, pre_generated_files, file_package_ids())
+            pool.resolve_receiver_field_names(self.pool, decl_is_c_import, pre_generated_files, file_package_ids(), 0)
             pool.clone_default_method_bodies(self.pool)
             pool.prepare_enum_iterables(self.pool)
             var pre_sema = configure_tracked_input_sema(Sema.init(self.pool, move self.diagnostics, pool))
@@ -1188,7 +1188,7 @@ impl Zcu:
             if text_name.starts_with("<c_import ") or text_name.starts_with("<facade ") or text_name.starts_with("<toolchain facade "):
                 generated_files.push(source_text_file_ids[si])
             si = si + 1
-        pool.resolve_receiver_field_names(self.pool, decl_is_c_import, generated_files, file_package_ids())
+        pool.resolve_receiver_field_names(self.pool, decl_is_c_import, generated_files, file_package_ids(), 0)
         pool.clone_default_method_bodies(self.pool)
         pool.prepare_enum_iterables(self.pool)
 
