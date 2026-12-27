@@ -6,13 +6,19 @@ checks the calls and links the binary.
 
 **After the import, a Rust library feels like a With library.** With
 reads the crate's `.rlib`, presents its public API as With declarations
-and implements the producer's native Rust ABI. Cargo and rustc can
-produce the library. With compiles the consumer independently.
+and implements the producer's native Rust ABI.
 
-The [experiments](#direct-calls-to-rust) demonstrated native calls
-with handwritten declarations. The [first Rust milestone](#first-rust-milestone)
-is to recover the meaning of those declarations automatically, before
-using them to generate calls.
+**[With is the downstream compiler](../meetings/2026-12-27-D294-independent-rust-consumers.md).**
+Cargo and rustc can produce the libraries. Once a compatible graph is
+installed, With alone compiles a new caller, even when it needs a Rust
+generic instantiation for a type defined in that With program.
+
+**The goal is 100% Cargo package compatibility.** A programmer should
+be able to pick any package, run `with get r.<package>` and use what
+it provides. With-defined types participate in Rust generics from
+the [first specialization test](#c-compile-a-new-instance-from-rust-mir).
+The [coverage criteria](#cargo-package-coverage) describe what still
+has to work before we can claim that goal.
 
 ```sh
 with get geometry
@@ -124,6 +130,42 @@ point to the move and the later use. Returning a match into local text
 should identify that text. Rust symbol names, layout and compiler
 revision belong in the package report. A failure to import an item
 should name the public item and the missing guarantee.
+
+## Cargo package coverage
+
+Measure two things separately. Can With obtain and install the selected
+package? Can a With program use every operation that a corresponding
+Rust consumer can use on that build? Downloading an archive while
+omitting a trait, macro or generic method fails the second test.
+
+Resolve the [Cargo targets](https://doc.rust-lang.org/cargo/reference/cargo-targets.html)
+of each requested package. Preserve all applicable roles when a package
+provides several.
+
+| What the package supplies | What counts as use |
+| --- | --- |
+| A library | Import its public interface. Exercise functions, types, trait implementations, generic code, constants and public re-exports in With. |
+| A command | Install the named executable and let a With build or program run it with ordinary process semantics. A command-only package needs no invented function API. |
+| Exported macros, derives or attributes | Make them usable at With compile time. Test the expansion and resulting declarations in a With caller. Loading the macro binary alone does not count. |
+| Build dependencies, scripts or native libraries | Build the correct host and target components under the user's trust policy. Carry generated inputs and ordered native link requirements into the installed graph. |
+
+Macros expanded while producing a library are already reflected in
+that build. Invoking a macro exported to a new caller is additional
+work. With must supply the expected token, expansion and name-resolution
+semantics, including the producer-specific host interface for
+[procedural macros](https://doc.rust-lang.org/reference/procedural-macros.html).
+Only an authorized expansion may run host code. Merely importing the
+module never does. This capability still needs its own demonstration.
+
+Track coverage by package, version, features, host, target and producer.
+Use a matching Cargo build and Rust consumer as the reference. For
+each registry snapshot, publish the total package count, installation
+results and verified uses for each target. Keep untested cases in
+the totals. A package passes only when all its applicable roles pass.
+Report failures of the upstream build separately from With failures.
+Never count a skip, an unsupported producer or an omitted unsafe
+precondition as a success. A passing sample demonstrates that sample.
+Only complete coverage warrants a 100% claim.
 
 ## What works today
 
@@ -354,7 +396,15 @@ rustc's return attributes as well as the register assignments.
    reading debug layouts were laboratory techniques. Neither establishes
    a public API or provides a production compatibility guarantee.
 
-## First Rust milestone
+## Rust feasibility tests
+
+The [experiments](#direct-calls-to-rust) reached native entry points
+with handwritten declarations. Rustc generated the downstream code.
+Three tests separate what those runs demonstrated from what With
+must do independently. Run them before taking on the full `regex`
+implementation.
+
+### A. Recover the interface
 
 **Can With derive the interface without being told the answers?**
 Build a With prototype that reads the locked archives, metadata and
@@ -386,10 +436,10 @@ obligation never grants permission.
 
 A valid bit pattern does not establish a private type's invariants.
 Keep construction and mutation behind checked operations. A symbol,
-debug record or LLVM
-attribute cannot establish ownership, retention, thread safety or the
-origin of a view. If the signature permits two origins, retain both
-when With can express them. Otherwise reject the affected operation.
+debug record or LLVM attribute cannot establish ownership, retention,
+thread safety or the origin of a view. If the signature permits two
+origins, retain both when With can express them. Otherwise reject
+the affected operation.
 
 | Input | Required result |
 | --- | --- |
@@ -403,20 +453,95 @@ compiler accepts and rejects. For example, a caller may drop the regex
 before reading the match, but it cannot return a match borrowed from
 a local haystack. Record the lifetime in `find` that accounts for both
 answers. Include a shared receiver that mutates internal state,
-a non-transferable type, a pinned value and a type
-that needs only field drops. Remove one required fact and check that
+a non-transferable type, a pinned value and a type that needs only
+field drops. Remove one required fact and check that
 the diagnostic names it while unrelated items remain usable. Matching
 physical calls alone cannot establish a safe interface.
 
+### B. Call code already in the archive
+
+Generate calls to `unicode-ident` and `memchr` from A's declarations.
+No handwritten externs, layout hints or link names are inputs. Run
+the [same checks](#what-the-binaries-showed) on macOS, Linux and
+Windows. Compare the call descriptors with a separately compiled Rust
+caller. On Windows x86-64 verify the register pair return and reject
+a descriptor with a C-style hidden return pointer before execution.
+
+### C. Compile a new instance from Rust MIR
+
+**The first test requires a type that exists only in With.** Build
+a Rust fixture called `operations`. It exports a non-generic function
+with an object definition, `identity<T>`, a trait `Measure` with an
+associated type `Output` and a shared method `reading`, and a generic
+`measure<T>` bounded by that trait. The generic owns its argument
+in a private `Guard<T>`, calls `reading` and returns the output and
+the size of `T`. Compute the size in an inline constant that depends
+on the concrete type. Pass that size through an inline function
+calling a private helper.
+
+```with
+use r.operations
+
+type Point { x: i32, y: i32 }
+type Ticket { number: i32 }
+
+impl Measure for Ticket:
+    type Output = i32
+    fn reading(): self.number
+
+impl Drop for Ticket:
+    move fn drop(): print("released")
+
+fn main:
+    let p = identity(Point { x: 3, y: 4 })
+    let ticket = identity(Ticket { number: p.x + p.y })
+    let (value, width) = measure(ticket)
+    assert(value == 7)
+    assert(width == Ticket.size())
+```
+
+Here `Point`, `Ticket`, the implementation of the imported trait and
+the destructor all belong to the With program. The library could not
+have compiled those specializations in advance. The caller has passed
+against a With implementation of `operations` with only the import
+changed, printing `released` once. The Rust run must do the same.
+
+For a control, build a second Rust fixture, `tokens`, against the
+same `operations` archive. It defines `Token`, implements the trait
+for it, and provides a constructor and
+an observable drop counter. It never calls `measure`. No producer
+builds `measure<Token>` or the cleanup for `Guard<Token>`.
+
+1. Inspect the producer instance lists and archive objects. Require the
+   non-generic definition and the serialized bodies that the test uses.
+   Reject a fixture if a requested specialization already exists or if
+   optimization removed the private call or folded away the dependent
+   constant. Absence of a public symbol alone proves too little.
+2. Give a clean consumer only With, its SDK and the verified target
+   graph, including metadata, dependencies and runtime objects. Exclude
+   producer tools, source trees, downstream objects and specialization
+   caches. Compile the caller above, the Rust `Token` control and a
+   call to the non-generic function.
+3. Trace the non-generic call to the archive. For `measure<Ticket>`,
+   show that With resolved `Output` to `i32`, called the With method,
+   instantiated the inline body, reached the private helper, evaluated
+   the constant for the target and generated the missing cleanup for
+   `Guard<Ticket>`. The helper stays private to application code.
+4. Compare the `Token` result, size and drop count with an isolated
+   rustc-built caller. Compare `Ticket` with the native With caller.
+   Repeat with a differently sized With type and a nontrivial field
+   drop. Neither reference build contributes objects to the With run.
+5. Withhold a required body or constant from the test reader. Require
+   a diagnostic tracing the missing fact to the caller and no compiler
+   fallback. A second use of the same instance must share its code.
+
+Milestone C remains open. The existing `regex` experiment used a
+rustc-built consumer object to supply precisely this missing code.
+
 ## How With imports a Rust crate
 
-**With is the downstream compiler.** Port the relevant parts of rustc
-to With and maintain them against explicitly supported producer
-revisions. Once the library and its dependencies are present, With
-must be able to compile a new caller, including a previously unseen
-generic instantiation, with no Rust source tree, Cargo, rustc or
-Rust compiler libraries installed. The package supplies the target
-runtime objects it needs. The compiler and its bootstrap stay self-hosted.
+Port the relevant parts of rustc to With for supported producer
+revisions. Keep the compiler and its bootstrap self-hosted.
 
 | Phase | Owner and result |
 | --- | --- |
@@ -443,6 +568,19 @@ number alone is insufficient. The reference revisions `8bab26f4f`
 and `5a8cd237d` both write version 10, yet the latter adds
 `canonical_symbols` to `CrateRoot` and changes the metadata tables.
 Reject an unknown producer before decoding revision-specific records.
+
+Select one compatibility module for the exact supported producer.
+It decodes metadata and serialized MIR into a common Rust model of
+definitions, types, predicates and bodies. It also supplies the
+revision's rules for layout, trait selection, constant evaluation,
+symbol names and call classification. Keep version checks inside
+that module. Sema, MIR and `FnAbi` consume the resulting facts through
+one interface. If a producer fact cannot be represented, reject the
+affected use instead of discarding it during normalization.
+
+Admit a new revision only after the [three feasibility tests](#rust-feasibility-tests)
+and the [differential suite](#5-link-and-verify-the-graph) pass for
+each claimed target. Include the module revision in the cache key.
 
 Read the [`.rlib` archive](https://doc.rust-lang.org/reference/linkage.html#link.rlib).
 Extract the metadata from `lib.rmeta` and distinguish Rust object
@@ -487,6 +625,50 @@ subsequent method calls. Sema checks the same origin it would read
 from a With interface. A Rust `unsafe` precondition needs a proof or
 contract before the operation can be offered as safe.
 
+#### Which types can instantiate a Rust generic?
+
+Rust generics accept With-defined types whenever they meet the
+generic's requirements. For `identity<T>` a sized With record can move in and
+out unchanged without a Rust counterpart. A bound such as
+`T: Measure` additionally requires an implementation of that exact
+trait. Apply the same rules to inferred and explicit arguments.
+
+| With argument | How With specializes the Rust body |
+| --- | --- |
+| Imported Rust type | Use its original resolved identity and substitutions. Check all bounds. |
+| Directly compatible primitive | Use its defined Rust counterpart after checking width, signedness and valid values. |
+| With record or enum | Preserve its With definition and substitutions. Supply its verified layout, validity, initialization, move and field-drop rules to the Rust instantiation. |
+| With resource | Keep its identity. Moves transfer cleanup. Rust drop glue invokes the With destructor exactly once on the paths that drop the value. |
+| Tuple | Specialize each component. Preserve the tuple's representation when carried as an opaque `T`. Map individual fields when the signature requires a Rust tuple. |
+| With `str` | Preserve With string semantics for `T`. A demanded Rust `&str` borrows UTF-8 storage. Neither use implicitly transfers a Rust `String` allocation. |
+| A borrowed value | Keep the original place, exclusivity and lifetime. Prove every outlives bound, including `'static` when required. |
+
+Give a With-defined argument its own identity in the common type
+model. Include that identity, its interface and layout fingerprints,
+and the selected implementations in the specialization key. Equal
+layouts do not make two types interchangeable. Generate the Rust
+layout of enclosing types such as `Guard<Ticket>` using those facts.
+Only expose niches and validity guarantees With can prove. Where a
+Rust entry must call a With method or destructor, generate a typed
+entry with the required ABI and the same ownership and panic checks.
+
+Resolve trait obligations across the installed Rust graph and the
+With program. Import the actual trait so ordinary With `impl` syntax
+can implement it for a local type. Check associated types, method
+modes, supertraits, blanket implementations, negative implementations
+and the coherence rules of [With](../spec/011_traits.md#114-coherence-orphan-rules)
+and [Rust](https://doc.rust-lang.org/reference/items/implementations.html#trait-implementation-coherence).
+Use an existing implementation when it applies. Preserve sealing and
+any additional contract required by an unsafe trait. A same-named
+With trait supplies no Rust implementation by itself.
+
+Prove `Copy`, `Send`, `Sync` and `Unpin` under the Rust rules for the
+concrete type. In particular, a With value copy that increments a
+reference count cannot authorize Rust to duplicate the bits freely.
+Reject an unsatisfied obligation at the call and name the missing
+guarantee. If Rust permits the use and With still lacks the machinery
+to implement it, count that as a compatibility gap.
+
 ### 3. Compute the native call
 
 The crate supplies typed signatures and representation inputs. With
@@ -503,7 +685,7 @@ porting points under `compiler/` at [the first producer revision](https://github
 | Instance signature and pass modes | `rustc_ty_utils/src/abi.rs`, `rustc_target/src/callconv/mod.rs` and its target modules |
 | Physical LLVM types and attributes | `rustc_codegen_llvm/src/{abi,type_of}.rs` |
 | Instance resolution, symbol names and reachability | `rustc_ty_utils/src/instance.rs`, `rustc_symbol_mangling/src/lib.rs`, `rustc_monomorphize/src/collector.rs` |
-| Available bodies and generated cleanup | `rustc_metadata/src/rmeta/encoder.rs` (`should_encode_mir`), `rustc_mir_transform/src/shim.rs` (`build_drop_shim`) |
+| Available bodies, constant evaluation and cleanup | `rustc_metadata/src/rmeta/encoder.rs` (`should_encode_mir`), `rustc_const_eval/src/const_eval/eval_queries.rs`, `rustc_mir_transform/src/shim.rs` (`build_drop_shim`) |
 
 Record the following facts once for each build, item, call and value.
 
@@ -531,8 +713,12 @@ Resolve the concrete item, type arguments and required trait
 implementations. Reuse a matching definition in the locked graph.
 When the producer expects downstream code generation, With reads
 the serialized Rust MIR for that definition, substitutes the concrete
-arguments and follows the calls and constants the body needs. Lower
-the supported operations into With's compiler, preserving Rust place
+arguments and follows the calls and constants the body needs.
+The first producer stores executable bodies in `optimized_mir`
+and bodies for compile-time evaluation in `mir_for_ctfe`. Evaluate
+dependent constants with the concrete substitutions and target
+layout. Record both kinds of dependencies. Lower the supported
+operations into With's compiler, preserving Rust place
 projections, moves, initialization and cleanup edges. Cache each
 instance under its definition, arguments and build identity.
 
@@ -586,8 +772,29 @@ each place separately from the type used for With method lookup.
 | Value | Representation at the boundary |
 | --- | --- |
 | A compatible scalar or borrowed view | Pass directly when layout, validity, alignment and the loan agree. Validate narrower domains such as Rust `char` before entry. |
-| A mapped `Option`, `Result` or tuple | Project directly for local use. At a boundary requiring With storage, build the native container from its live fields. Apply the reverse conversion for a Rust argument. |
+| An owned `Option`, `Result` or tuple | Transfer the live fields into the destination representation when ownership permits. Apply the reverse conversion for an owned Rust argument. |
+| A shared or exclusive borrow of one of those values | Retain the original storage, encoding and loan. Read or update through a checked projection of that place. |
 | A foreign resource such as `Regex` | Preserve the Rust payload, allocator and drop operation inside the With owner. Move it only when permitted. A stable handle can move while pinned storage stays in place. |
+
+### Borrowing a result
+
+The difference between `Result<T, E>` and `&mut Result<T, E>` is
+observable. The first transfers a value. The second lends the caller's
+place. With may inspect a shared `&Result<T, E>` in place and lend the
+active payload for at most the original loan. It may not move the
+payload out of that borrow.
+
+An exclusive loan permits a checked update in the original encoding.
+For example, replacing `Ok` with `Err` must respect outstanding
+payload loans, release or transfer the old payload exactly once and
+leave the new payload owned by the original place. No implicit
+copy-in/copy-out is allowed, in either direction. If a callee needs
+a native place of a different layout and cannot operate directly on
+the borrowed storage, reject that call.
+
+For owned values the compiler may elide a conversion by projecting
+in place when it preserves the same identity, moves, loans and drop
+order. This optimization introduces no additional ownership rules.
 
 ### A regex from construction to drop
 
@@ -653,8 +860,8 @@ error: r.regex.Regex.find returns a borrowed match
        the importer could not verify which argument owns the matched text
 ```
 
-If a package provides only an executable, the ABI is incompatible
-or no library surface can be used, fail installation before updating
+Install an executable-only package as a command. If the requested
+target is incompatible or unusable, fail installation before updating
 the project. Never emit a stub or ask the application to add `unsafe`.
 
 ## Crates that publish a C API
@@ -745,6 +952,26 @@ manual tables such as `[deps.c.custom_lib]`. The import stays
   exact pins. `with update` changes the requested resolution.
   `with remove` retains anything still needed by another dependency.
 
+### Binary and source pins
+
+The lock states what has to match for each dependency.
+
+* **A binary pin** identifies the exact artifact set by digest.
+  Verify the bytes of the objects, metadata and runtime companions
+  together. A different build of the same version cannot replace them.
+* **A source pin** identifies the source digests, resolved graph,
+  toolchain, target, features, profile and build inputs. Restore those
+  inputs exactly. Record the resulting artifact digests for integrity
+  and cache identity. Require identical output bytes only where a
+  reproducible build has been established and the lock requires it.
+
+For example, a changed archive timestamp can change a digest without
+changing the source pin. Verify the new output as a unit, recheck the
+ABI and dependency identities, and invalidate affected caches. A
+different crate hash can still make a rebuilt dependency incompatible
+with a binary-pinned parent. Report both pins and preserve the prior
+installation. Never relax a binary pin to a source pin on restore.
+
 ### Offline restore
 
 Start from the manifest and lock. Check the target, digests, importer
@@ -757,11 +984,8 @@ and contract versions before changing the installed graph.
 
 If `build.with` reads a With dependency's source, its verified source
 must also be available under D235. For each missing artifact, report
-its dependency path and the exact input needed. A source build must
-reproduce the required locked
-artifacts. Never substitute a fresh resolution or rebuild a pinned
-binary under a different identity. Failure leaves the previous
-installation intact.
+its dependency path and the exact input needed. Restore each entry
+under its original pin. Failure leaves the previous installation intact.
 
 ### Integration points
 
@@ -789,7 +1013,7 @@ native compatibility checks. Rust objects remain foreign code.
    in each artifact in turn, then change the target and an imported ABI.
    Refuse every mismatch. Separately exercise D235 from `build.with`.
    A public registry still needs a publication and trust policy.
-3. **Extract Rust semantics.** Pass the [automatic extraction prototype](#first-rust-milestone)
+3. **Extract Rust semantics.** Pass [milestone A](#a-recover-the-interface)
    before generating native calls. Import both embedded
    metadata and a stub with its separate `.rmeta`. Reject a swapped
    companion, missing dependency, incompatible target and unknown
@@ -797,12 +1021,13 @@ native compatibility checks. Rust objects remain foreign code.
    re-exports of the same definition. Repeat with incompatible versions
    and require a diagnostic showing both paths. Check a library whose
    package and crate names differ.
-4. **Native Rust calls.** Link `unicode-ident` directly. Check a digit,
-   a combining mark and an invalid Unicode scalar. Refuse the invalid
-   scalar before entering Rust. Run `memchr` on all three hosts. Assert
-   that the Windows call returns its pair in registers. Use a deliberate
-   C-style hidden return pointer as a negative descriptor test and
-   reject it before execution.
+4. **Native Rust calls and specialization.** Pass
+   [milestone B](#b-call-code-already-in-the-archive) and
+   [milestone C](#c-compile-a-new-instance-from-rust-mir). Round-trip
+   a With record, resource, string and tuple through Rust generics.
+   Reject a lookalike trait, overlapping implementations and a `Copy`
+   bound on a resource. Confirm that two equally sized With types use
+   their own trait methods and cleanup.
 5. **The same caller.** Run [`accepts`](#the-same-caller) against the
    With fixture and the actual `regex` crate, changing only the import.
    Pass the result through a With generic. Move a successful payload
@@ -821,8 +1046,10 @@ native compatibility checks. Rust objects remain foreign code.
    operation even when the header remains installed.
 7. **Restore and portability.** Round-trip quoted keys, legacy keys and
    manual tables. Restore a mixed lock offline with binaries alone.
-   Repeat with a locked source build. Withhold a transitive build
-   script's permission and verify it never runs. Remove a required
+   Repeat with a locked source build. Change only the archive timestamp
+   and check the different outcomes under source and binary pins.
+   Change one locked input and require a mismatch. Withhold permission
+   for a transitive build script and verify it never runs. Remove a required
    input and verify no network access or changes to the installation.
    Exercise an update, a failed update and removal.
    Change a Cargo feature and verify the affected interface and link
@@ -834,11 +1061,11 @@ native compatibility checks. Rust objects remain foreign code.
 8. **Check ownership in both languages.** Repeat the caller comparison
    with a borrowed match. Drop the pattern and read the match, then
    try to let the match escape its haystack. Require the same accepted
-   program and the same origin error. Test exclusive and consuming
-   methods and iteration with an early exit. Demand a new Rust generic
-   instance whose body needs a second instance and a destructor.
-   Verify that With prepares each once before codegen. Withhold a
-   required body and check the reported chain of uses. Require
+   program and the same origin error. Change a borrowed `Result` from
+   `Ok` to `Err` under an exclusive loan. Check the original address,
+   immediate visibility and drop counts. Reject moving from a shared
+   loan, replacing a still-borrowed payload and lending a converted
+   temporary. Test iteration with an early exit. Require
    positive and negative tests for trait objects, retained callbacks
    and async cancellation before exposing each as safe.
 9. **Check panic behavior.** Run an aborting target library in a child
@@ -846,6 +1073,11 @@ native compatibility checks. Rust objects remain foreign code.
    Reject a conflicting source profile and an unverified prebuilt
    unwind through a callback or drop. Confirm that a typed error still
    returns normally and releases its resources.
+10. **Account for every Cargo package role.** Exercise a command-only
+    package, a package with several targets, a macro used by the caller
+    and a transitive host dependency. Run the [coverage checks](#cargo-package-coverage)
+    for each. Report every unresolved case, including a package that
+    installs successfully but cannot perform a requested operation.
 
 The first complete demonstration is the opening program built in a
 fresh project and rebuilt from its lock in a second one. Inspect the
