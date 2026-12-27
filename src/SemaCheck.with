@@ -4983,6 +4983,15 @@ impl Sema:
             push_global_view_check(call, kept[ki + 1], 0, kept[ki], 0, 0)
             ki = ki + 2
 
+    mut fn note_unwind_result_drop(result_ty: i32, bind_start: isize, site: i32):
+        if result_ty <= 0 or result_ty == ty_void as i32: return
+        for dbi in bind_start..bind_names.len():
+            let dsym = bind_names[dbi]
+            let dtid = bind_types[dbi]
+            if not binding_index_is_global(dbi, dsym) and type_needs_drop(dtid) != 0:
+                note_audit_drop_type(result_ty, site)
+                return
+
     mut fn note_scope_exit_drops(site_node: i32, kind: i32, bind_start: isize, views: &List[i32], scan_rows: bool):
         var bi = bind_names.len() - 1
         while bi >= bind_start:
@@ -5887,16 +5896,7 @@ impl Sema:
         if body_value != 0 and body_expected_ret != ty_void as i32 and not body_discarded and not tail_value_discarded(body_value) and expr_views_global(body_value):
             body_views.push(body_value)
         note_scope_exit_drops(source_body, GLOBAL_SITE_SCOPE_DROP, current_fn_bind_start, body_views, false)
-        if body_expected_ret != 0 and body_expected_ret != ty_void as i32:
-            var has_exit_drop = false
-            for dbi in current_fn_bind_start..bind_names.len():
-                let dsym = bind_names[dbi]
-                let dtid = bind_types[dbi]
-                if not binding_index_is_global(dbi, dsym) and is_copy(dtid as TypeId) == 0:
-                    has_exit_drop = true
-                    break
-            if has_exit_drop:
-                note_audit_drop_type(body_expected_ret, source_body)
+        note_unwind_result_drop(body_expected_ret, current_fn_bind_start, source_body)
         current_fn_bind_start = outer_bind_start
         body_tail_block = saved_body_tail_block
         body_tail_holder = saved_body_tail_holder
@@ -16573,6 +16573,9 @@ impl Sema:
         if tail != 0 and not tail_value_discarded(tail) and expr_views_global(tail):
             tail_views.push(tail)
         note_scope_exit_drops(node, GLOBAL_SITE_SCOPE_DROP, block_scope_start, tail_views, node != body_tail_block)
+        note_unwind_result_drop(result as i32, block_scope_start, node)
+        if node == body_tail_block:
+            note_unwind_result_drop(current_return_type as i32, block_scope_start, node)
         check_unused_task_bindings_since(block_scope_start)
         pop_scope()
         if result != 0 and result != ty_void:
@@ -19752,6 +19755,7 @@ impl Sema:
                 let returned: List[i32] = []
                 returned.push(value)
                 note_scope_exit_drops(node, GLOBAL_SITE_RETURN_DROP, current_fn_bind_start, returned, false)
+            note_unwind_result_drop(val_type as i32, current_fn_bind_start, node)
             if val_type != 0:
                 if value_to_option_nodes.contains(value):
                     if recorded_expr_type_or_zero(value) == 0:
