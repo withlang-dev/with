@@ -11520,12 +11520,16 @@ impl Sema:
         else if op.kind == FrameOpKind.REVIVE as i32:
             session.frame.fill(op.name)
 
-    fn session_statement_ordinal(node: i32) -> i32:
+    fn session_cell_block() -> i32:
         let main_sym = pool_lookup_symbol("main")
         var block = 0
         for di in 0..ast.decl_count():
             let decl = ast.get_decl(di)
             if decl as i32 >= session.frame_node and ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == main_sym: block = ast.get_data1(decl)
+        block
+
+    fn session_statement_ordinal(node: i32) -> i32:
+        let block = session_cell_block()
         if block == 0: return 0
         let first = ast.get_data0(block as NodeId)
         let count = ast.get_data1(block as NodeId)
@@ -11584,7 +11588,7 @@ impl Sema:
 
     mut fn session_commit_run(set: &List[i32], completed: i32):
         let skipped = session_replay(completed)
-        session.frame.freshen()
+        if session_cell_block() != 0: session.frame.freshen()
         for name in &skipped:
             if session.frame.named(name) >= 0 or session_capture_blocker(name, false, false) == 0: continue
             for op in session_ordered_ops():

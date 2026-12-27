@@ -39,3 +39,15 @@ pub fn run_session_moved_then_assigned_and_rebound():
     let again = accepted(eng, "held = Guard { id: 8 }\nlet held = [move held]\nheld.len()")
     print(f"a moved binding assigned and then bound to another type in one cell: {again.exec_result} with [{again.output.trim()}]")
     session_engine_dispose(eng)
+
+pub fn run_session_empty_storage_past_declarations():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        print(f\"drop \{id}\")\ntype Fuse { n: i64 }\nimpl Drop for Fuse:\n    move fn drop():\n        panic(\"fuse\")\nfn made(f: &Fuse) -> Guard: Guard { id: f.n }")
+    let stopped = ran(eng, "let guard = made(Fuse { n: 5 })\nfn read() -> i64: guard.id")
+    assert(not stopped.ok, "the cell whose temporary panics in its destructor ran to its end")
+    accepted(eng, "fn other() -> i64: 1")
+    let bound = accepted(eng, "let guard = Guard { id: 9 }")
+    let after = accepted(eng, "read()")
+    print(f"a storage a stopped cell left empty, bound after a cell of declarations: {after.exec_result} with [{bound.output.trim()}]")
+    session_engine_dispose(eng)
