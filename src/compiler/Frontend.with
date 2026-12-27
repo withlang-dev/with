@@ -401,6 +401,7 @@ impl Zcu:
         decl_source_paths = kept_paths
         decl_source_file_ids = kept_file_ids
         decl_is_c_import = kept_ci
+        with_cimport_reset_names()
         frontend_cimport_unlock()
         if complex_importers.len() > 0:
             out = import_std_complex_for_c_imports_frontend(out, complex_importers)
