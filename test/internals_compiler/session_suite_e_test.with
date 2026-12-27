@@ -43,7 +43,9 @@
 //! expect-stdout: single precision sine and cosine in a function: true
 //! expect-stdout: double precision sine and cosine in a function: true
 //! expect-stdout: powers, roots and logarithms: true
+//! expect-stdout: a function reads the binding a cell left when it stopped between two rebindings: first
 
+use cases.session_frame_slots.run_session_stopped_between_rebinds
 use cases.session_math.run_session_math
 use cases.session_no_files.run_session_no_files
 use cases.session_patterns.run_session_patterns
@@ -66,3 +68,4 @@ fn main:
     run_session_tasks_between_cells()
     run_session_two_c_imports()
     run_session_math()
+    run_session_stopped_between_rebinds()
