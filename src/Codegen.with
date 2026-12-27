@@ -430,6 +430,10 @@ type Codegen ephemeral {
     unit_rename_index: HashMap[i32, i32, Minted],
     c_export_owner_syms: HashMap[str, i32],
     mir_local_ptrs: HashMap[i32, i64, Minted],
+    presence_flags: HashMap[i64, i64],
+    presence_names: HashMap[i64, i32],
+    presence_checked: List[(i64, i64)],
+    presence_exempt: i64,
     mir_local_values: HashMap[i32, i64, Minted],
     mir_memory_locals: HashMap[i32, i32, Minted],
     mir_local_types: HashMap[i32, i64, Minted],
@@ -1132,6 +1136,10 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         unit_rename_index: [:],
         c_export_owner_syms: [:],
         mir_local_ptrs: [:],
+        presence_flags: [:],
+        presence_names: [:],
+        presence_checked: [],
+        presence_exempt: 0,
         mir_local_values: [:],
         mir_memory_locals: [:],
         mir_local_types: [:],
@@ -6917,6 +6925,13 @@ impl Codegen:
             if storage != 0: wl_set_value_name(slot, f"__with_frame$binding{storage}")
             let flagged = sema.session_binding(slot_sym).guards
             if flagged != 0: wl_set_value_name(slot, f"__with_frame_set$binding{flagged}")
+        for slot_sym in &sema.slot_order:
+            let flag_sym = sema.session_flag_of(slot_sym)
+            let held = module_constants.get(slot_sym) ?? 0
+            let flag = if flag_sym != 0: module_constants.get(flag_sym) ?? 0 else: 0
+            if held == 0 or flag == 0: continue
+            presence_flags.insert(held, flag)
+            presence_names.insert(held, slot_sym)
 
 
         for i in 0..pool.decl_count():

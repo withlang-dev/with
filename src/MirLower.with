@@ -17791,6 +17791,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
                         builder.lower_pattern(ppat, param_place)
 
     builder.session_frame_owner = shape.pattern_node != 0 and builder.sema.session_cell_main(shape.pattern_node)
+    builder.body.session_frame_owner = builder.session_frame_owner
     if builder.session_frame_owner:
         builder.session_main_block = builder.ast.get_data1(shape.pattern_node as NodeId)
         builder.reset_stale_session_slots()
@@ -18664,6 +18665,7 @@ fn mir_clone_body(src: &MirBody, new_fn_sym: i32) -> MirBody:
         anonymous_capture_kinds: src.anonymous_capture_kinds,
         is_callable_adapter: src.is_callable_adapter,
         callable_adapter_owned: src.callable_adapter_owned,
+        session_frame_owner: src.session_frame_owner,
         local_type_ids: src.local_type_ids,
         local_mutables: src.local_mutables,
         local_names: src.local_names,

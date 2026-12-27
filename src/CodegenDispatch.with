@@ -958,6 +958,7 @@ impl Codegen:
     mut fn mir_get_or_create_local_ptr(local_id: i32, ty: i64) -> i64:
         let existing = mir_local_ptrs.get(local_id)
         if existing.is_some():
+            require_present(existing.unwrap() as i64)
             return existing.unwrap() as i64
         if not mir_local_is_memory(local_id):
             with_eprint(f"error: MIR value local {local_id} escaped to memory place in {intern.resolve(current_function_name_sym as Symbol)}\n")
@@ -1325,6 +1326,7 @@ impl Codegen:
         var cur_ptr: i64 = 0
         if base_opt.is_some():
             cur_ptr = base_opt.unwrap() as i64
+            require_present(cur_ptr)
         if cur_ptr == 0:
             if base_local >= 0 and base_local < body.local_is_global.len() and body.local_is_global[base_local] != 0:
                 return 0
@@ -6861,7 +6863,24 @@ impl Codegen:
         mir_default_unreachable_bbs.push(bb)
         bb
 
+    mut fn require_present(storage: i64):
+        let flag = presence_flags.get(storage) ?? 0
+        if flag == 0: return
+        let within = wl_get_insert_function(builder)
+        if within == 0 or within == presence_exempt or presence_checked.contains((within, storage)): return
+        presence_checked.push((within, storage))
+        let byte = wl_i8_type(context)
+        let absent = wl_build_icmp(builder, wl_int_eq(), wl_build_load(builder, byte, flag), wl_const_int(byte, 0, 0))
+        let absent_bb = wl_append_bb(context, within, "presence.absent")
+        let present_bb = wl_append_bb(context, within, "presence.present")
+        wl_build_cond_br(builder, absent, absent_bb, present_bb)
+        wl_position_at_end(builder, absent_bb)
+        let named = sema.pool_resolve(presence_names.get(storage) ?? 0)
+        emit_runtime_panic(f"BUG: `{named}` has no value where `{intern.resolve(current_function_name_sym as Symbol)}` uses it; the session's checks should have refused this before the cell ran (§29.15, D294)")
+        wl_position_at_end(builder, present_bb)
+
     mut fn mir_bind_global_locals(body: &MirBody):
+        if body.session_frame_owner: presence_exempt = current_function
         for gli in 0..body.local_names.len():
             let gl_name = body.local_names[gli]
             if gl_name != 0 and body.local_is_global[gli] != 0:
@@ -12534,6 +12553,7 @@ impl Codegen:
             wl_build_unreachable(builder)
 
     mut fn mir_emit_block_or_report(body: &MirBody, bb: i32, fn_name: &str, loc_node: i32) -> bool:
+        presence_checked = []
         let eh_saved = mir_eh_enter_block(body, bb)
         let stmt_start = body.bb_stmt_starts[bb]
         for si in 0..body.bb_stmt_counts[bb]:

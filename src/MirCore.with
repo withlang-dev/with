@@ -123,6 +123,7 @@ type MirBody {
     anonymous_capture_kinds: List[i32],
     is_callable_adapter: bool,
     callable_adapter_owned: bool,
+    session_frame_owner: bool,
 
     local_type_ids: List[i32],
     local_mutables: List[i32],
@@ -378,6 +379,7 @@ fn MirBody.init_for_fn(fn_sym: i32) -> MirBody:
         anonymous_capture_kinds: [],
         is_callable_adapter: false,
         callable_adapter_owned: false,
+        session_frame_owner: false,
         local_type_ids: [],
         local_mutables: [],
         local_names: [],

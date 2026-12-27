@@ -1,0 +1,39 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const PRESENCE_PRE = "type Point { x: i64, label: str }\ntype Guard { id: i64, label: str }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\nfn boom(really: bool):\n    if really: panic(\"stop\")\n"
+
+fn stops_with_a_named_panic(named: &str, cells: &List[str], last: &str) -> str:
+    let dir = runtime_temp_dir() ++ f"/with-session-presence-{runtime_getpid()}-{named.len()}-{cells.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    for cell in cells:
+        let _ = session.submit(cell)
+    let reached = session.submit(last)
+    var verdict = ""
+    if reached.ok: verdict = f"WRONG {named}: the body that reads a binding with no value ran and showed {reached.shown.value}"
+    else if reached.phase != "execute" and reached.phase != "check": verdict = f"WRONG {named}: stopped in {reached.phase}: {reached.message}"
+    let after = session.submit("20 + 22\n")
+    if verdict.len() == 0 and (not after.ok or after.shown.value != "42"): verdict = f"WRONG {named}: the session did not go on: {after.message}"
+    assert(session.close().ok)
+    assert(runtime_remove_tree(dir) == 0)
+    verdict
+
+pub fn run_session_presence_check():
+    var wrong = 0
+    let scenarios = [
+        ("a redefined function reads a binding its cell never made", [PRESENCE_PRE ++ "fn f() -> i64: 1\nfn caller() -> i64: f()\ncaller()\n", "boom(true)\nlet x = Box.new(Point { x: 42, label: \"heap\" })\nfn f() -> i64: x.x + x.label.len()\n"], "caller()\n"),
+        ("the same through a function value", [PRESENCE_PRE ++ "fn f() -> i64: 1\nfn caller() -> i64:\n    let g = f\n    g()\ncaller()\n", "boom(true)\nlet x = Box.new(Point { x: 42, label: \"heap\" })\nfn f() -> i64: x.x + x.label.len()\n"], "caller()\n"),
+        ("a generic's earlier instance after its binding is moved", [PRESENCE_PRE ++ "let b = Guard { id: 42, label: \"heap\" }\nfn f[T](x: &T): b.id + b.label.len()\nfn caller() -> i64: f(1)\ncaller()\n", "fn f[T](x: &T): \"hello\"\n", "eat(move b)\n"], "caller()\n"),
+        ("the same through a return type's alias", [PRESENCE_PRE ++ "type Out = i64\nlet b = Guard { id: 42, label: \"heap\" }\nfn f[T](x: &T) -> Out: b.id + b.label.len()\nfn caller() -> i64: f(1)\ncaller()\n", "type Out = str\nfn f[T](x: &T) -> Out: \"hello\"\n", "eat(move b)\n"], "caller()\n"),
+        ("a function value assigned before the binding it reads is made", [PRESENCE_PRE ++ "fn one() -> i64: 1\nvar cb: fn() -> i64 = one\nfn call_cb() -> i64: cb()\ncall_cb()\n"], "fn reads_y() -> i64: y.x + y.label.len()\ncb = reads_y\ncall_cb()\nlet y = Box.new(Point { x: 1, label: \"heap\" })\n"),
+        ("an impl written before the binding its method reads is made", [PRESENCE_PRE ++ "trait Tr:\n    fn get(self: &Self) -> i64\ntype A { z: i64 }\nimpl Tr for A:\n    fn get() -> i64: 1\nfn call_it(t: &dyn Tr) -> i64: t.get()\ncall_it(&A { z: 0 })\n"], "type B { z: i64 }\nimpl Tr for B:\n    fn get() -> i64: y.x + y.label.len()\ncall_it(&B { z: 0 })\nlet y = Box.new(Point { x: 1, label: \"heap\" })\n"),
+    ]
+    for (named, cells, last) in &scenarios:
+        let verdict = stops_with_a_named_panic(named, cells, last)
+        if verdict.len() > 0:
+            wrong += 1
+            print(verdict)
+    print(f"a body that would read a binding with no value stops with a panic: {scenarios.len()} scenarios, {wrong} wrong")

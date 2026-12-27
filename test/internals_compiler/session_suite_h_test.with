@@ -47,6 +47,7 @@
 //! expect-stdout: a panic in a superseded helper named the cell and line it was written at
 //! expect-stdout: what a reset and a close destroyed was heard on both streams, a stopped task's value included
 //! expect-stdout: reach escapes: 20 scenarios, 0 wrong
+//! expect-stdout: a body that would read a binding with no value stops with a panic: 6 scenarios, 0 wrong
 //! expect-stdout: drop point 42
 //! expect-stdout: closing: the later binding rebound after the destructor's owner
 //! expect-stdout: d_drop 106
@@ -80,6 +81,7 @@ use cases.session_generic_destructor.run_session_generic_destructor
 use cases.session_package_visibility.run_session_package_visibility
 use cases.session_queries_and_display.run_session_queries_and_display
 use cases.session_reach_escapes.run_session_reach_escapes
+use cases.session_presence_check.run_session_presence_check
 use cases.session_rebound_twice.*
 use cases.session_redefined_kinds.run_session_redefined_kinds
 use cases.session_skipped_view.run_session_skipped_view
@@ -109,6 +111,7 @@ fn main:
     run_session_error_related_superseded()
     run_session_ended_output()
     run_session_reach_escapes()
+    run_session_presence_check()
     run_session_destruction_order()
     run_session_rebound_three_times()
     run_session_skipped_view()

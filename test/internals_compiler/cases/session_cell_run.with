@@ -7,6 +7,7 @@
 // them fails and leaves nothing behind.
 
 use compiler.SessionCompiler
+use compiler.SessionUnwind
 use compiler.Compilation
 use compiler.Runtime
 
@@ -25,8 +26,17 @@ fn cell(mut session: SessionCompiler, mut comp: Compilation, mut code: SessionCo
     // A later cell defines its own function and what it newly instantiates,
     // never the standard library again.
     let export = comp.zcu.session_cell_export(entry)
-    let (unit, problem) = code.load(object, [export ++ ""], [])
+    let statements = comp.zcu.session_entry_symbol ++ ""
+    let exported = code.exports(statements, checked)
+    exported.push(export ++ "")
+    let (unit, problem) = code.load(object, exported, [])
     assert(unit != 0, problem)
+    code.note_flags(unit, checked)
+    if statements.len() > 0:
+        var shown = session_presentation(4096)
+        var held = session_exec_context_new(runtime_getpid() as i64, 1, 1)
+        let (stopped, unable) = code.run_under(statements, shown, held)
+        assert(stopped == 0 and unable.len() == 0, f"the cell's own statements did not run: {unable}")
     print(f"cell {number} loaded, later cells' bodies={number > 1 and comp.zcu.session_new_bodies.len() < 8}")
     session.commit(checked, comp)
     let address = code.address(unit, export)
