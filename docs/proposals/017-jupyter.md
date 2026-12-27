@@ -1955,21 +1955,28 @@ P1 to P5, P7 and P10):
   ambiguous after the fact. Four errors in the first version of the
   fix, three in the second and three in the third were found by that
   review before any of it was committed.
-- [ ] P23. Read by the reviewer, not run. A trait declared again while a
-  `Box[dyn Trait]` of the earlier trait is alive: the earlier trait and
-  its impls are marked superseded and the later one takes the same
-  identity.
+- [ ] P23. Read by the reviewer, then reproduced: the process ends with a
+  segmentation fault. A trait declared again while a `Box[dyn Trait]` of
+  the earlier trait is alive: `trait Named` with `name`, a boxed value,
+  then `trait Named` with `title` and `name`, then `held.name()` on the
+  earlier box. The earlier trait and its impls are marked superseded
+  and the later one takes the same identity, so the call goes through
+  the later trait's slot into the earlier value's table.
 - [ ] P24. Read, not run. A cell declares a type name that a module the
   notebook imported already declares, or imports such a module in the
   cell that declares the name. The range scan can make the earlier
   cell's name ambiguous after the fact; the two registrations in
   `record_named_type_with_pub` are now exclusive, and the fix for P22
   is limited to a name declared again in the notebook itself.
-- [ ] P25. Read, not run. A generic type template declared again:
+- [ ] P25. Read; one shape probed and right (each `Pair` value picks its
+  own field after the template is declared again with another layout);
+  no test yet. A generic type template declared again:
   `default_generic_template_tid` answers 0 when two templates share a
   name, and an instance made with no template matches either.
-- [ ] P26. Read, not run. An enum declared again: its variants and its
-  `.values()` are found by the enum's bare name.
+- [ ] P26. Read; one shape probed and right (each value runs its own
+  enum's method after the enum is declared again with other variants);
+  no test yet. An enum declared again: its variants and its `.values()`
+  are found by the enum's bare name.
 - [ ] P27. Read, not run. The catalog lists both declarations of a type
   declared again, as version 1 and version 2.
 - [ ] P28. Known wrong, left by P22's fix. A function written `fn Tag.f()`
