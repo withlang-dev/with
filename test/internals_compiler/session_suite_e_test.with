@@ -48,8 +48,9 @@
 //! expect-stdout: a moved binding assigned and then bound to another type in one cell: 1 with []
 //! expect-stdout: a storage a stopped cell left empty, bound after a cell of declarations: 9 with []
 //! expect-stdout: a binding a cell made, and a later statement that stopped before it moved it: 5
+//! expect-stdout: a function of a cell that stopped before the binding it reads: refused 4 of 4 calls, the name still held 1, and 2 once declared again
 
-use cases.session_frame_slots.{run_session_stopped_between_rebinds, run_session_view_then_value, run_session_moved_then_assigned_and_rebound, run_session_empty_storage_past_declarations, run_session_move_not_reached}
+use cases.session_frame_slots.{run_session_stopped_between_rebinds, run_session_view_then_value, run_session_moved_then_assigned_and_rebound, run_session_empty_storage_past_declarations, run_session_move_not_reached, run_session_function_of_a_stopped_rebind}
 use cases.session_math.run_session_math
 use cases.session_no_files.run_session_no_files
 use cases.session_patterns.run_session_patterns
@@ -77,3 +78,4 @@ fn main:
     run_session_moved_then_assigned_and_rebound()
     run_session_empty_storage_past_declarations()
     run_session_move_not_reached()
+    run_session_function_of_a_stopped_rebind()

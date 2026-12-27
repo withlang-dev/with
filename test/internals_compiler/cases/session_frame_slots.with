@@ -61,3 +61,21 @@ pub fn run_session_move_not_reached():
     let read = ran(eng, "kept.id")
     print(f"a binding a cell made, and a later statement that stopped before it moved it: {if read.ok: read.exec_result else: read.error_message}")
     session_engine_dispose(eng)
+
+fn refused(result: &SessionSubmitResult) -> i64: if not result.ok and result.error_message.contains("has no value for this function"): 1 else: 0
+
+pub fn run_session_function_of_a_stopped_rebind():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "fn stop(really: bool):\n    if really: panic(\"stop\")\nlet x = 1")
+    let stopped = ran(eng, "stop(true)\nlet x = [x]\nfn g() -> isize: x.len()\nfn h() -> isize: g() + 1")
+    assert(not stopped.ok, "the cell that panics before its rebinding ran to its end")
+    let direct = ran(eng, "g()")
+    let through = ran(eng, "h()")
+    let as_value = ran(eng, "let f = g\nf()")
+    let earlier = accepted(eng, "x")
+    accepted(eng, "let x = [7, 8]")
+    let still = ran(eng, "g()")
+    let again = accepted(eng, "fn g() -> isize: x.len()\ng()")
+    print(f"a function of a cell that stopped before the binding it reads: refused {refused(direct) + refused(through) + refused(as_value) + refused(still)} of 4 calls, the name still held {earlier.exec_result}, and {again.exec_result} once declared again")
+    session_engine_dispose(eng)

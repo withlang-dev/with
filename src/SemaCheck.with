@@ -4121,7 +4121,10 @@ impl Sema:
             if ast.kind(s as NodeId) != NodeKind.NK_ASSIGN or ast.kind(ast.get_data0(s as NodeId) as NodeId) != NodeKind.NK_IDENT: continue
             let assigned = ast.get_data0(ast.get_data0(s as NodeId) as NodeId)
             if (unset.get(assigned) ?? -1) == stmts.len32(): unset.insert(assigned, si as i32)
-        if init_index.len() == 0 and unset.len() == 0: return
+        var never_filled = false
+        for ri in 0..script_capture_records.len() / 4:
+            if session_reads_storage_never_filled(script_capture_records[ri * 4 + 1], script_capture_records[ri * 4 + 2]): never_filled = true
+        if init_index.len() == 0 and unset.len() == 0 and not never_filled: return
         let main_sig = get_sig(fn_decl_semantic_symbol_at(main_decl, main_sym, main_di))
         let main_body = body_for_sig(main_sig)
         if main_body == BodyId(0): return
@@ -4168,6 +4171,11 @@ impl Sema:
                 let rbody: i32 = script_capture_records[ri * 4]
                 let rsym: i32 = script_capture_records[ri * 4 + 1]
                 let rnode: i32 = script_capture_records[ri * 4 + 2]
+                if never_filled and seen.contains(rbody) and session_reads_storage_never_filled(rsym, rnode) and session_capture_holder(ri, false) != 0:
+                    let stale = Diagnostic.err(f"`{pool_resolve(rsym)}` has no value for this function: the cell that declared the function stopped before its own `let {pool_resolve(rsym)}` ran (§29.15, D294)", Span { file: FileId(script_capture_records[ri * 4 + 3]), start: ast.get_start(rnode as NodeId), end: ast.get_end(rnode as NodeId) })
+                    stale.add_help(f"declare the function again, so that it reads the `{pool_resolve(rsym)}` the session holds now")
+                    diags.emit(stale)
+                    return
                 let k: i32 = init_index.get(rsym) ?? unset.get(rsym) ?? -1
                 if k < 0 or k < si as i32 or (k == si as i32 and not valueless.contains(rsym)) or not seen.contains(rbody): continue
                 let gname = with_str_clone_ref(pool_resolve(rsym))

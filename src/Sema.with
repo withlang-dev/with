@@ -229,6 +229,7 @@ type SessionState {
     before: SessionFrame,
     ops: List[FrameOp],
     generations: HashMap[i32, i32, Minted],
+    never_filled: HashMap[i32, i32, Minted],
     slot_uses: HashMap[i64, i32, Minted],
     slot_reads: List[(i64, i32)],
     edges: List[SessionEdge],
@@ -265,6 +266,7 @@ fn session_state_new() -> SessionState:
         before: session_frame_new(),
         ops: [],
         generations: sema_new_map_i32_i32(),
+        never_filled: sema_new_map_i32_i32(),
         slot_uses: sema_new_map_i64_i32(),
         slot_reads: [],
         edges: [],
@@ -302,6 +304,7 @@ impl SessionState:
             before,
             ops,
             generations,
+            never_filled,
             slot_uses,
             slot_reads,
             edges,
@@ -11426,6 +11429,15 @@ impl Sema:
 
     fn session_slot_at(node: i32) -> i32: session.slot_uses.get(sema_pair_key(node, 0)) ?? 0
 
+    fn session_reads_other_storage(sym: i32, node: i32) -> bool:
+        let used = session_slot_at(node)
+        let held = session_storage_of(sym)
+        used != 0 and held != 0 and used != held
+
+    fn session_reads_storage_never_filled(sym: i32, node: i32) -> bool:
+        let used = session_slot_at(node)
+        used != 0 and used != session_storage_of(sym) and session.never_filled.contains(used)
+
     fn session_capture_slot(closure: i32, index: isize) -> i32: session.slot_uses.get(sema_pair_key(closure, index + 1)) ?? 0
 
     fn session_slot_carrier(slot: i32) -> i32:
@@ -11588,6 +11600,8 @@ impl Sema:
 
     mut fn session_commit_run(set: &List[i32], completed: i32):
         let skipped = session_replay(completed)
+        for op in session_ordered_ops():
+            if op.statement > completed and op.slot == op.at and op.kind >= FrameOpKind.DEFINE as i32 and op.kind <= FrameOpKind.REBIND_NEW as i32: session.never_filled.insert(op.at, 1)
         if session_cell_block() != 0: session.frame.freshen()
         for name in &skipped:
             if session.frame.named(name) >= 0 or session_capture_blocker(name, false, false) == 0: continue
@@ -11649,38 +11663,43 @@ impl Sema:
             diags.emit(diag)
 
     mut fn session_capture_blocker(sym: i32, earlier_only: bool, writers_only: bool) -> i32:
-        let main_sym = pool_lookup_symbol("main")
         for ri in 0..script_capture_records.len() / 4:
-            if script_capture_records[ri * 4 + 1] != sym: continue
-            let rbody = BodyId(script_capture_records[ri * 4])
-            let owner = enclosing_non_closure_body(rbody)
-            let rec = body_record(owner)
-            if rec.kind == BodyKind.OPAQUE or rec.kind == BodyKind.CELL: continue
-            if rec.sig < 0 or rec.sig >= sig_names.len32() or sig_names[rec.sig] == main_sym: continue
-            if writers_only and not script_helper_writes(owner, sym): continue
-            var holder_node = rec.decl as i32
-            var holder = if holder_node > 0: find_decl_index(holder_node) else: -1
-            if holder < 0:
-                let use_node = script_capture_records[ri * 4 + 2]
-                for di in 0..ast.decl_count():
-                    let decl = ast.get_decl(di) as i32
-                    if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL or decl <= use_node: continue
-                    if fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di) != sig_names[rec.sig]: continue
-                    if holder < 0 or decl < holder_node:
-                        holder = di
-                        holder_node = decl
-            if holder < 0:
-                let instance = concrete_specialization_by_sym.get(sig_names[rec.sig]) ?? -1
-                if instance >= 0:
-                    holder_node = concrete_specialization_nodes[instance]
-                    holder = find_decl_index(holder_node)
-            if holder < 0 or (superseded_decls.contains(holder) and not session_still_called(holder)): continue
-            if earlier_only and holder_node >= session.frame_node: continue
+            if script_capture_records[ri * 4 + 1] != sym or session_reads_other_storage(sym, script_capture_records[ri * 4 + 2]): continue
+            let holder_node = session_capture_holder(ri, writers_only)
+            if holder_node == 0 or (earlier_only and holder_node >= session.frame_node): continue
             return holder_node
         0
 
+    mut fn session_capture_holder(ri: isize, writers_only: bool) -> i32:
+        let sym = script_capture_records[ri * 4 + 1]
+        let rbody = BodyId(script_capture_records[ri * 4])
+        let owner = enclosing_non_closure_body(rbody)
+        let rec = body_record(owner)
+        if rec.kind == BodyKind.OPAQUE or rec.kind == BodyKind.CELL: return 0
+        if rec.sig < 0 or rec.sig >= sig_names.len32() or sig_names[rec.sig] == pool_lookup_symbol("main"): return 0
+        if writers_only and not script_helper_writes(owner, sym): return 0
+        var holder_node = rec.decl as i32
+        var holder = if holder_node > 0: find_decl_index(holder_node) else: -1
+        if holder < 0:
+            let use_node = script_capture_records[ri * 4 + 2]
+            for di in 0..ast.decl_count():
+                let decl = ast.get_decl(di) as i32
+                if ast.kind(decl as NodeId) != NodeKind.NK_FN_DECL or decl <= use_node: continue
+                if fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di) != sig_names[rec.sig]: continue
+                if holder < 0 or decl < holder_node:
+                    holder = di
+                    holder_node = decl
+        if holder < 0:
+            let instance = concrete_specialization_by_sym.get(sig_names[rec.sig]) ?? -1
+            if instance >= 0:
+                holder_node = concrete_specialization_nodes[instance]
+                holder = find_decl_index(holder_node)
+        if holder < 0 or (superseded_decls.contains(holder) and not session_still_called(holder)): return 0
+        holder_node
+
     mut fn session_note_released():
         session.frame = session_frame_new()
+        session.never_filled = sema_new_map_i32_i32()
         session.release = false
 
     fn session_live_bindings() -> List[i32]:
