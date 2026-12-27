@@ -3617,8 +3617,12 @@ impl Sema:
         if bound.is_some() and not binding_index_is_global(bound.unwrap(), sym):
             return
         if global_symbol_is_synchronized(sym):
+            if kind == GLOBAL_RACE_ACCESS_WRITE and current_body != BodyId(0):
+                record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: sym, target_b: 0, site: NodeId(node), file: local_file_id, flags: 1 })
             return
         if (extern_var_texts.get(pool_resolve(sym)).copied() ?? 0) == 2:
+            if kind == GLOBAL_RACE_ACCESS_WRITE and current_body != BodyId(0):
+                record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: sym, target_b: 0, site: NodeId(node), file: local_file_id, flags: 1 })
             return
         if kind == GLOBAL_RACE_ACCESS_WRITE:
             record_body_global_write(sym, node)
@@ -4957,7 +4961,11 @@ impl Sema:
         has != 0
 
     mut fn note_drop_global_effects(site_node: i32, display: i32, kind: i32, subject: i32, tid: i32, views: &List[i32], scan_rows: bool):
-        if site_node <= 0 or not type_has_user_drop_glue(tid):
+        if site_node <= 0:
+            return
+        if not type_has_user_drop_glue(tid):
+            if type_needs_audit_drop(tid) and current_body != BodyId(0):
+                record_body_use(current_body, BodyUse { kind: UseKind.DROPS, target_a: resolve_alias(tid as TypeId) as i32, target_b: 0, site: NodeId(display), file: local_file_id, flags: kind })
             return
         let resolved = resolve_alias(tid as TypeId) as i32
         let drop_target = global_target_drop(resolved)
@@ -4988,7 +4996,7 @@ impl Sema:
         while bi >= bind_start:
             let sym: i32 = bind_names[bi]
             let tid: i32 = bind_types[bi]
-            if not binding_index_is_global(bi, sym) and type_has_user_drop_glue(tid):
+            if not binding_index_is_global(bi, sym) and (type_has_user_drop_glue(tid) or type_needs_audit_drop(tid)):
                 let decl = binding_decl_node(sym)
                 note_drop_global_effects(site_node, if kind == GLOBAL_SITE_SCOPE_DROP and decl != 0: decl else: site_node, kind, sym, tid, views, scan_rows)
             bi = bi - 1
@@ -5061,7 +5069,7 @@ impl Sema:
             producer = true
         if producer and not owned:
             let tid: i32 = typed_expr_types.get(node) ?? 0
-            if type_has_user_drop_glue(tid):
+            if type_has_user_drop_glue(tid) or type_needs_audit_drop(tid):
                 out.push(node)
         out
 
@@ -11829,6 +11837,7 @@ impl Sema:
             let regex_ty = lookup_std_named_type(syms.regex)
             if regex_ty != 0 and rhs_ty != 0 and types_compatible(regex_ty as TypeId, rhs_ty as TypeId) == false:
                 emit_error("right side of regex match must be Regex", rhs)
+            note_regex_op_uses(node, kind == NodeKind.NK_NEG_MATCH_OP, rhs)
             typed_expr_types.insert(node, ty_bool as i32)
             return ty_bool
 
@@ -13652,6 +13661,9 @@ impl Sema:
             let owner = method_owner_symbol_for_type(resolved)
             if owner != 0 and not ast.is_generated_debug_type(owner):
                 if display_fmt_fns.contains(resolved):
+                    let existing_sig = display_fmt_sigs.get(resolved) ?? -1
+                    if existing_sig >= 0:
+                        record_body_call_edge(current_body, ensure_sig_body(existing_sig), node)
                     return
                 let method_fn = debug_fmt_method_fn(resolved, "to_str")
                 let sig = debug_fmt_method_sig(resolved, method_fn, "to_str", node)
@@ -13659,6 +13671,7 @@ impl Sema:
                     display_fmt_fns.insert(resolved, method_fn)
                     display_fmt_sigs.insert(resolved, sig)
                     display_fmt_monos.insert(resolved, sig_names[sig])
+                    record_body_call_edge(current_body, ensure_sig_body(sig), node)
                 return
         if debug_fmt_enum_base(resolved) != 0:
             register_display_payload_formatters(resolved, node, 0)
@@ -13779,7 +13792,11 @@ impl Sema:
         if kind == TypeKind.TY_ERR or debug_fmt_is_inline(kind):
             return -1
         if debug_fmt_index.contains(resolved):
-            return debug_fmt_index.get(resolved).unwrap()
+            let cached_entry = debug_fmt_index.get(resolved).unwrap()
+            let cached_sig = if cached_entry >= 0 and cached_entry < debug_fmt_sigs.len(): debug_fmt_sigs[cached_entry] else: -1
+            if cached_sig >= 0:
+                record_body_call_edge(current_body, ensure_sig_body(cached_sig), node)
+            return cached_entry
         let structural = kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM or kind == TypeKind.TY_TUPLE or
             kind == TypeKind.TY_ARRAY or kind == TypeKind.TY_SLICE or kind == TypeKind.TY_GENERIC_INST
         if not structural:
@@ -13788,7 +13805,8 @@ impl Sema:
         let base = if kind == TypeKind.TY_GENERIC_INST: get_generic_inst_base(resolved) else: 0
         if (kind == TypeKind.TY_STRUCT or kind == TypeKind.TY_ENUM or kind == TypeKind.TY_GENERIC_INST) and debug_fmt_explicit_impl(resolved):
             let entry = debug_fmt_push(resolved, DebugFmtKind.IMPL, 0)
-            debug_fmt_bind_method(entry, resolved, "debug_str", node)
+            if debug_fmt_bind_method(entry, resolved, "debug_str", node):
+                record_body_call_edge(current_body, ensure_sig_body(debug_fmt_sigs[entry]), node)
             return entry
         if base != 0 and (base == syms.hashmap or base == syms.btreemap):
             let key_ty = get_generic_inst_arg(resolved, 0)
@@ -13798,7 +13816,8 @@ impl Sema:
                 ensure_debug_formatter(if key_has_form: value_ty else: key_ty, node)
                 return -1
             let entry = debug_fmt_push(resolved, DebugFmtKind.HELPER, 0)
-            debug_fmt_bind_method(entry, resolved, "debug_form", node)
+            if debug_fmt_bind_method(entry, resolved, "debug_form", node):
+                record_body_call_edge(current_body, ensure_sig_body(debug_fmt_sigs[entry]), node)
             return entry
         if kind == TypeKind.TY_GENERIC_INST and base != syms.list and not debug_fmt_transparent_owner(resolved) and
             debug_fmt_enum_base(resolved) == 0 and not debug_fmt_generic_struct(resolved):
@@ -13819,7 +13838,9 @@ impl Sema:
         debug_fmt_sigs[entry] = sig
         debug_fmt_monos[entry] = fn_sym
         debug_fmt_synth_syms.insert(fn_sym, entry)
-        ensure_fn_body(sig, BodyKind.FUNCTION, 0, BodyId(0), false)
+        let synth_body = ensure_fn_body(sig, BodyKind.FUNCTION, 0, BodyId(0), false)
+        let saved_fmt_body = current_body
+        current_body = synth_body
         if debug_fmt_transparent_owner(resolved):
             debug_fmt_bind_aux(entry, resolved, "as_ref", node)
         else if base == syms.hashset:
@@ -13832,6 +13853,8 @@ impl Sema:
         let components = debug_fmt_components(resolved)
         for component in components:
             ensure_debug_formatter(component, node)
+        current_body = saved_fmt_body
+        record_body_call_edge(saved_fmt_body, synth_body, node)
         entry
 
     mut fn debug_fmt_bind_aux(entry: isize, resolved: i32, method: &str, node: i32):
@@ -13841,6 +13864,7 @@ impl Sema:
             debug_fmt_aux_fns[entry] = method_fn
             debug_fmt_aux_sigs[entry] = sig
             debug_fmt_aux_monos[entry] = sig_names[sig]
+            record_body_call_edge(current_body, ensure_sig_body(sig), node)
 
     fn debug_fmt_transparent_owner(resolved: i32) -> bool:
         if get_type_kind(resolved as TypeId) != TypeKind.TY_GENERIC_INST:
@@ -19874,6 +19898,7 @@ impl Sema:
                     if mis_sig >= 0:
                         if validate_multi_index_method_sig(base_name, mis_sig, mis_sym, 1, target):
                             record_multi_index_spec_types(target, mis_sig)
+                            record_body_call_edge(current_body, ensure_sig_body(mis_sig), node)
                             expected_value_type = sig_param_type(mis_sig, 3)
                     else:
                         emit_error("type does not support multi-dimensional indexed assignment (missing multi_index_set method required by MultiIndexMut)", target)
@@ -21989,9 +22014,13 @@ impl Sema:
         if step_fns.len() == 0:
             return
         let start = autoderef_step_fns.len()
-        for i in 0..step_fns.len():
-            autoderef_step_fns.push(step_fns[i])
+        for (i, step_fn) in step_fns.enumerate():
+            autoderef_step_fns.push(step_fn)
             autoderef_step_tys.push(step_tys[i])
+            if step_fn != 0:
+                let dsig = get_sig(step_fn)
+                if dsig >= 0:
+                    record_body_call_edge(current_body, ensure_sig_body(dsig), expr)
         autoderef_step_starts.insert(expr, start)
         autoderef_step_counts.insert(expr, step_fns.len())
 
@@ -22863,6 +22892,7 @@ impl Sema:
             if mi_sig >= 0:
                 if validate_multi_index_method_sig(base_name, mi_sig, mi_sym, 0, node):
                     record_multi_index_spec_types(node, mi_sig)
+                    record_body_call_edge(current_body, ensure_sig_body(mi_sig), node)
                     let mi_ret = sig_return_type(mi_sig)
                     if mi_ret != 0:
                         typed_expr_types.insert(node, mi_ret)
@@ -23304,6 +23334,9 @@ impl Sema:
                 note_makes_object(kt as i32, key_expected, key_node)
             if val_expected != 0 and vt != 0:
                 note_makes_object(vt as i32, val_expected, val_node)
+        if pair_count > 0:
+            note_audit_drop_type(key_ty, node)
+            note_audit_drop_type(val_ty, node)
         if target_ty == 0:
             let args: List[i32] = []
             args.push(key_ty)
@@ -25691,6 +25724,7 @@ impl Sema:
             if regex_ty != 0:
                 ensure_exact_type(TypeKind.TY_REF, regex_ty, 0, 0)
             validate_regex_literal(node)
+            note_regex_op_uses(node, false, node)
             return
 
         if kind == NodeKind.NK_PAT_TYPED_BIND:
@@ -30295,6 +30329,8 @@ impl Sema:
                 let drop_arg_nd = if has_resolved: get_resolved_call_arg(node, 0) else: ast.get_extra(resolved_extra_start)
                 if drop_arg_nd > 0:
                     mark_moved_if_consumed(drop_arg_nd)
+                if arg_types.len() >= 1:
+                    note_drop_global_effects(node, node, GLOBAL_SITE_TEMP_DROP, 0, arg_types[0], [], false)
             note_call_resolution(node, fn_sym)
             note_call_callee(node, CallCalleeKind.StdDrop)
             typed_expr_types.insert(node, ty_void as i32)
@@ -30330,6 +30366,7 @@ impl Sema:
                 if conv_sig < 0 or resolve_alias(sig_return_type(conv_sig) as TypeId) != resolve_alias(ret as TypeId):
                     sema_phase_bug(f"BUG: a presented text-view call has no prelude cstr_option_from_ptr returning Option[CStr] to convert C's pointer through: node={node}")
                 call_value_conversions.insert(node, conv_sym)
+                record_body_call_edge(current_body, ensure_sig_body(conv_sig), node)
             if node != discarded_stmt_node and not body_typed_sigs.contains(sig_idx) and fn_sym != current_fn_symbol and fn_decl_nodes.contains(fn_sym):
                 let callee_decl: i32 = fn_decl_nodes.get(fn_sym).unwrap()
                 let callee_meta = ast.find_fn_meta(callee_decl as NodeId)
@@ -38800,6 +38837,13 @@ impl Sema:
                 if base == syms.hashmap or base == syms.hashset:
                     check_map_key(get_generic_inst_arg(map_ty, 0), node)
                     note_structural_equality(get_generic_inst_arg(map_ty, 0), node)
+                if intrinsic == MirIntrinsic.MAP_INSERT and get_generic_inst_arg_count(map_ty) >= 2:
+                    note_audit_drop_type(get_generic_inst_arg(map_ty, 0), node)
+                    note_audit_drop_type(get_generic_inst_arg(map_ty, 1), node)
+        if intrinsic == MirIntrinsic.ATOMIC_STORE or intrinsic == MirIntrinsic.ATOMIC_SWAP or intrinsic == MirIntrinsic.ATOMIC_FETCH_ADD or intrinsic == MirIntrinsic.ATOMIC_FETCH_SUB or intrinsic == MirIntrinsic.ATOMIC_FETCH_AND or intrinsic == MirIntrinsic.ATOMIC_FETCH_OR or intrinsic == MirIntrinsic.ATOMIC_FETCH_XOR or intrinsic == MirIntrinsic.ATOMIC_FETCH_MIN or intrinsic == MirIntrinsic.ATOMIC_FETCH_MAX or intrinsic == MirIntrinsic.ATOMIC_CAS or intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK:
+            let atomic_root = place_root_sym(expr)
+            if atomic_root != 0 and current_body != BodyId(0):
+                record_body_use(current_body, BodyUse { kind: UseKind.WRITES, target_a: atomic_root, target_b: 0, site: NodeId(node), file: local_file_id, flags: 1 })
         if lowering == MethodLowering.IsEmptyViaLen:
             intrinsic = builtin_method_intrinsic(recv, "len")
         var constructed: i32 = 0
@@ -44831,6 +44875,52 @@ impl Sema:
             owned_by_callables.push(res)
         if current_body != BodyId(0):
             record_body_use(current_body, BodyUse { kind: UseKind.TAKES_BODY, target_a: owner_body as i32, target_b: res, site: NodeId(site), file: local_file_id, flags: 1 })
+
+    fn type_needs_audit_drop(tid: i32) -> bool:
+        if tid <= 0: return false
+        let res = resolve_alias(tid as TypeId) as i32
+        type_owns_kind(res, TypeKind.TY_TRAIT_OBJ) or type_owns_kind(res, TypeKind.TY_FN) or type_code_class(res).has_unnamed_storage
+
+    mut fn note_audit_drop_type(tid: i32, site: i32):
+        if current_body == BodyId(0) or tid <= 0: return
+        let res = resolve_alias(tid as TypeId) as i32
+        if type_has_user_drop_glue(res) or type_needs_audit_drop(res):
+            record_body_use(current_body, BodyUse { kind: UseKind.DROPS, target_a: res, target_b: 0, site: NodeId(site), file: local_file_id, flags: 0 })
+
+    mut fn record_body_call_edge(caller: BodyId, target: BodyId, site: i32):
+        if caller == BodyId(0) or target == BodyId(0): return
+        if site > 0:
+            record_synthetic_body_call(caller, target, site)
+        else:
+            record_body_use(caller, BodyUse { kind: UseKind.CALLS_BODY, target_a: target as i32, target_b: 0, site: NodeId(0), file: local_file_id, flags: 0 })
+
+    mut fn note_regex_op_uses(node: i32, is_neg: bool, regex_node: i32):
+        if current_body == BodyId(0): return
+        let method_sym = pool_lookup_symbol(if is_neg: "is_match" else: "captures_match_op")
+        if method_sym != 0:
+            let m_sig = lookup_method_sig(syms.regex, method_sym)
+            if m_sig >= 0:
+                record_body_call_edge(current_body, ensure_sig_body(m_sig), node)
+        let regex_ty = lookup_std_named_type(syms.regex)
+        if regex_ty != 0:
+            note_audit_drop_type(regex_ty, node)
+        if not is_neg:
+            let cap_sym = pool_lookup_symbol("Captures")
+            if cap_sym != 0:
+                let cap_ty = lookup_std_named_type(cap_sym)
+                if cap_ty != 0:
+                    note_audit_drop_type(ensure_option_type_for(cap_ty), node)
+                    note_audit_drop_type(cap_ty, node)
+                let text_sym = pool_lookup_symbol("text")
+                if text_sym != 0:
+                    let text_sig = lookup_method_sig(cap_sym, text_sym)
+                    if text_sig >= 0:
+                        record_body_call_edge(current_body, ensure_sig_body(text_sig), node)
+                let name_text_sym = pool_lookup_symbol("name_text")
+                if name_text_sym != 0 and regex_node > 0 and regex_capture_name_counts.contains(regex_node):
+                    let ntext_sig = lookup_method_sig(cap_sym, name_text_sym)
+                    if ntext_sig >= 0:
+                        record_body_call_edge(current_body, ensure_sig_body(ntext_sig), node)
 
     mut fn note_cast_effects(cast_node: i32, src_ty: i32, dst_ty: i32):
         if current_body == BodyId(0) or src_ty <= 0 or dst_ty <= 0: return

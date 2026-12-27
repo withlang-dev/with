@@ -1,0 +1,34 @@
+//! expect-stdout: Pt(3, 4) Pt { x: 3, y: 4 } 42 1 9 7
+
+use std.sync.Atomic
+
+type Pt { x: i32, y: i32 }
+
+impl Display for Pt:
+    fn to_str() -> str:
+        f"Pt({self.x}, {self.y})"
+
+type Wrap { inner: Pt }
+
+impl Deref[Pt] for Wrap:
+    fn deref() -> &Pt:
+        &self.inner
+
+global COUNTER: Atomic[i32] = Atomic.new(0)
+
+fn main:
+    let p = Pt { x: 3, y: 4 }
+    let w = Wrap { inner: Pt { x: 3, y: 4 } }
+    let shown = f"{p}"
+    let dbg = f"{p:?}"
+    var cap = ""
+    if "num=42" =~ /num=([0-9]+)/:
+        cap = $1
+    let nomatch = if "abc" !~ /[0-9]+/: 1 else: 0
+    COUNTER.store(9)
+    let cval = COUNTER.load()
+    var m: HashMap[i32, i32] = [1: 2]
+    m.insert(1, w.x + w.y)
+    let cb: fn() -> i32 = () => 5
+    drop(cb)
+    print(f"{shown} {dbg} {cap} {nomatch} {cval} {m.get(1).unwrap()}")
