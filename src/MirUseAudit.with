@@ -66,7 +66,8 @@ fn audit_place_type(sema: &Sema, body: &MirBody, place_id: i32) -> i32:
 
 fn audit_operand_type(sema: &Sema, body: &MirBody, op_id: i32) -> i32:
     if op_id < 0 or op_id >= body.operand_kinds.len(): return 0
-    let ok = OperandKind.from_int(body.operand_kinds[op_id])
+    let ok_raw = body.operand_kinds[op_id]
+    let ok = OperandKind.from_int(ok_raw)
     if ok.is_none(): return 0
     match ok.unwrap():
         OperandKind.OK_COPY => audit_place_type(sema, body, body.operand_d0[op_id])
@@ -242,10 +243,9 @@ fn audit_has_drops_containing(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bo
                 if pty == res or (pty > 0 and sema.types_identical(pty, res)): return true
     false
 
-fn audit_has_read_or_write(uses: &List[BodyUse], kind: UseKind, sym: i32) -> bool:
+fn audit_has_read_or_write(sema: &Sema, uses: &List[BodyUse], kind: UseKind, global: i32) -> bool:
     for u in uses:
-        if u.kind == kind and u.target_a == sym:
-            return true
+        if u.kind == kind and sema.session_use_names_global(u.target_a, u.site as i32, global): return true
     false
 
 fn audit_has_makes_object(sema: &Sema, uses: &List[BodyUse], concrete_ty: i32, trait_sym: i32) -> bool:
@@ -290,7 +290,8 @@ fn audit_collect_rt_arg_cast_locals(sema: &Sema, body: &MirBody) -> HashMap[i32,
         let stmt_start = body.bb_stmt_starts[bb]
         for si in 0..body.bb_stmt_counts[bb]:
             let sid = stmt_start + si
-            let sk_opt = StmtKind.from_int(body.stmt_kinds[sid])
+            let sk_raw = body.stmt_kinds[sid]
+            let sk_opt = StmtKind.from_int(sk_raw)
             if sk_opt.is_none(): continue
             let d0 = body.stmt_d0[sid]
             let d1 = body.stmt_d1[sid]
@@ -303,7 +304,8 @@ fn audit_collect_rt_arg_cast_locals(sema: &Sema, body: &MirBody) -> HashMap[i32,
                         else:
                             other_assign_locals.insert(lid, 1)
                     if d1 >= 0 and d1 < body.rval_kinds.len():
-                        let rk_opt = RvalueKind.from_int(body.rval_kinds[d1])
+                        let rk_raw = body.rval_kinds[d1]
+                        let rk_opt = RvalueKind.from_int(rk_raw)
                         if rk_opt.is_some():
                             let rd0 = body.rval_d0[d1]
                             let rd1 = body.rval_d1[d1]
@@ -498,7 +500,7 @@ fn audit_place_access(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_
                 if pd >= 0 and pd < body.local_is_global.len() and body.local_is_global[pd] != 0:
                     let idx_sym = body.local_names[pd]
                     let idx_tag = audit_global_kind_tag(sema, body, idx_sym)
-                    if idx_tag.len() > 0 and not audit_has_read_or_write(ctx.uses, UseKind.READS, idx_sym):
+                    if idx_tag.len() > 0 and not audit_has_read_or_write(sema, ctx.uses, UseKind.READS, idx_sym):
                         ctx.report(sema, body, "READS", f"read_index:{idx_tag}", sema.pool_resolve(idx_sym), span)
 
     if body.local_is_global[base_local] != 0:
@@ -506,10 +508,10 @@ fn audit_place_access(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_
         let tag = audit_global_kind_tag(sema, body, name_sym)
         if tag.len() > 0:
             if is_write and not info.through_raw_ptr and not through_ref:
-                if not audit_has_read_or_write(ctx.uses, UseKind.WRITES, name_sym):
+                if not audit_has_read_or_write(sema, ctx.uses, UseKind.WRITES, name_sym):
                     ctx.report(sema, body, "WRITES", f"write:{tag}", sema.pool_resolve(name_sym), span)
             else:
-                if not audit_has_read_or_write(ctx.uses, UseKind.READS, name_sym):
+                if not audit_has_read_or_write(sema, ctx.uses, UseKind.READS, name_sym):
                     ctx.report(sema, body, "READS", f"read:{tag}", sema.pool_resolve(name_sym), span)
     info
 
@@ -524,7 +526,8 @@ fn audit_check_dyn_coercion(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, 
 
 fn audit_constant(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, cid: i32, as_callee: bool, span: i32):
     if cid < 0 or cid >= body.const_kinds.len(): return
-    let ck_opt = ConstKind.from_int(body.const_kinds[cid])
+    let ck_raw = body.const_kinds[cid]
+    let ck_opt = ConstKind.from_int(ck_raw)
     if ck_opt.is_none():
         ctx.report(sema, body, "INVALID_MIR", "const:unknown", f"ck={body.const_kinds[cid]}", span)
         return
@@ -600,7 +603,8 @@ fn audit_constant(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body:
 
 fn audit_operand(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, op_id: i32, as_callee: bool, span: i32) -> Unit:
     if op_id < 0 or op_id >= body.operand_kinds.len(): return
-    let ok_opt = OperandKind.from_int(body.operand_kinds[op_id])
+    let ok_raw = body.operand_kinds[op_id]
+    let ok_opt = OperandKind.from_int(ok_raw)
     if ok_opt.is_none():
         ctx.report(sema, body, "INVALID_MIR", "operand:unknown", f"ok={body.operand_kinds[op_id]}", span)
         return
@@ -653,7 +657,8 @@ fn audit_drop_place(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_id
 
 fn audit_rvalue(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, dst_place: i32, rval_id: i32, span: i32) -> Unit:
     if rval_id < 0 or rval_id >= body.rval_kinds.len(): return
-    let rk_opt = RvalueKind.from_int(body.rval_kinds[rval_id])
+    let rk_raw = body.rval_kinds[rval_id]
+    let rk_opt = RvalueKind.from_int(rk_raw)
     if rk_opt.is_none():
         ctx.report(sema, body, "INVALID_MIR", "rvalue:unknown", f"rk={body.rval_kinds[rval_id]}", span)
         return
@@ -871,7 +876,8 @@ fn audit_call_terminator(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema
     match intrinsic:
         MirIntrinsic.NONE =>
             if callee_op < 0 or callee_op >= body.operand_kinds.len(): return
-            let cok_opt = OperandKind.from_int(body.operand_kinds[callee_op])
+            let cok_raw = body.operand_kinds[callee_op]
+            let cok_opt = OperandKind.from_int(cok_raw)
             if cok_opt.is_none(): return
             match cok_opt.unwrap():
                 OperandKind.OK_CONSTANT =>
@@ -1200,7 +1206,8 @@ fn audit_body_uses(mir_mod: &MirModule, sema: &Sema, body: &MirBody, mut out: Li
         for si in 0..stmt_count:
             let sid = stmt_start + si
             let span = if sid < body.stmt_spans.len(): body.stmt_spans[sid] else: 0
-            let sk_opt = StmtKind.from_int(body.stmt_kinds[sid])
+            let sk_raw = body.stmt_kinds[sid]
+            let sk_opt = StmtKind.from_int(sk_raw)
             if sk_opt.is_none():
                 ctx.report(sema, body, "INVALID_MIR", "stmt:unknown", f"sk={body.stmt_kinds[sid]}", span)
                 continue

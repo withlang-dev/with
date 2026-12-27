@@ -11471,6 +11471,12 @@ impl Sema:
         let used = session_slot_at(node)
         used != 0 and used != session_storage_of(sym) and session.never_filled.contains(used)
 
+    fn session_use_names_global(target: i32, site: i32, global: i32) -> bool:
+        if target == global: return true
+        let used = session_slot_at(site)
+        let storage = if used != 0: used else: session_storage_of(target)
+        storage != 0 and pool_resolve(global) == session_slot_global(storage)
+
     fn session_capture_slot(closure: i32, index: isize) -> i32: session.slot_uses.get(sema_pair_key(closure, index + 1)) ?? 0
 
     fn session_slot_carrier(slot: i32) -> i32:
