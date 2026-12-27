@@ -11077,6 +11077,21 @@ impl Sema:
             ri -= 1
         out
 
+    fn session_body_shape(body: BodyId) -> str:
+        let sig = body_sig(body)
+        if sig < 0 or sig >= sig_names.len32(): return ""
+        if concrete_specialization_by_sym.contains(sig_names[sig]): return session_instance_abi(sig_names[sig])
+        session_sig_shape(sig, body_record(body).decl as i32)
+
+    fn session_followed_bodies(body: BodyId) -> List[BodyId]:
+        let found = []
+        if session.frame_node <= 0: return found
+        let shape = session_body_shape(body)
+        if shape.len() == 0: return found
+        for current in session_current_bodies(body):
+            if session_body_shape(current) == shape: found.push(current)
+        found
+
     fn session_current_bodies(body: BodyId) -> List[BodyId]:
         let found = []
         let sig = body_sig(body)

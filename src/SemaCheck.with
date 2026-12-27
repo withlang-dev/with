@@ -4663,7 +4663,20 @@ impl Sema:
                     if bid != BodyId(0): out.push(bid)
         out
 
-    fn expand_use_targets_frozen(kind: UseKind, a: i32, b: i32) -> List[BodyId]:
+    fn with_followed_bodies(reached: List[BodyId]) -> List[BodyId]:
+        if session.frame_node <= 0: return reached
+        var out = []
+        for body in &reached:
+            if not out.contains(body): out.push(body)
+            for followed in session_followed_bodies(body):
+                if not out.contains(followed): out.push(followed)
+        out
+
+    fn expand_use_targets_frozen(kind: UseKind, a: i32, b: i32) -> List[BodyId]: with_followed_bodies(expand_use_bodies_frozen(kind, a, b))
+
+    mut fn expand_use_targets(kind: UseKind, a: i32, b: i32) -> List[BodyId]: with_followed_bodies(expand_use_bodies(kind, a, b))
+
+    fn expand_use_bodies_frozen(kind: UseKind, a: i32, b: i32) -> List[BodyId]:
         var out = []
         if kind == UseKind.CALLS_BODY:
             if a > 0: out.push(BodyId(a))
@@ -4705,7 +4718,7 @@ impl Sema:
                     if bid != BodyId(0): out.push(bid)
         out
 
-    mut fn expand_use_targets(kind: UseKind, a: i32, b: i32) -> List[BodyId]:
+    mut fn expand_use_bodies(kind: UseKind, a: i32, b: i32) -> List[BodyId]:
         var out = []
         if kind == UseKind.CALLS_BODY:
             if a > 0: out.push(BodyId(a))
