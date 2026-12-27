@@ -1004,6 +1004,17 @@ fn orc_bind_native_libraries(mut session: OrcSession, mut cand: OrcCandidate, in
     let error = orc_define_absolute_symbols(session.lljit, jd, names, addresses)
     (session, error)
 
+fn orc_close_native_libraries_past(mut session: OrcSession, kept: isize) -> (OrcSession, str):
+    if session.native_libraries.len() <= kept: return (session, "")
+    let close_addr = wl_search_symbol("dlclose")
+    if close_addr == 0: return (session, "ORC: lost native library closer")
+    let close: extern "C" fn(i64) -> i32 = unsafe { *(&close_addr as *const u64 as *const extern "C" fn(i64) -> i32) }
+    var problem = ""
+    while session.native_libraries.len() > kept:
+        let opened = session.native_libraries.pop().unwrap()
+        if close(opened.handle) != 0 and problem.len() == 0: problem = "ORC: cannot unload " ++ opened.path
+    (session, problem)
+
 fn orc_close_native_libraries(mut session: OrcSession, jd: i64) -> (OrcSession, str):
     if session.native_libraries.len() == 0: return (session, "")
     let close_addr = wl_search_symbol("dlclose")

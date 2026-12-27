@@ -160,6 +160,19 @@ fn failed_load_leaves_no_native(dir: &str, shared: &str):
     let named = session.submit(f"use c_import(\"{header}\", link: \"{shared}\")\nc_lib_add(12, 30)\n")
     assert(named.ok and named.shown.value == "142", named.message)
     assert(session.close().ok)
+    var (sized, unsized) = session_open(root ++ "/notebook.with", root, 1)
+    assert(unsized.len() == 0, unsized)
+    let allowed = sized.code.orc.jit_bytes_limit
+    sized.code.orc.jit_bytes_limit = 1
+    let oversize = sized.submit(f"use c_import(\"{header}\", link: \"{shared}\")\nc_lib_add(1, 2)\n")
+    sized.code.orc.jit_bytes_limit = allowed
+    assert(not oversize.ok and oversize.phase == "limit", f"the load was not refused for size: {oversize.phase} {oversize.message}")
+    let later = sized.submit(unnamed)
+    assert(not later.ok, "after a load refused for size, a function its library provides ran with no library named")
+    assert(later.phase == alone.phase and later.message == alone.message, f"after a load refused for size: {later.message}; a new session says: {alone.message}")
+    let bound = sized.submit(f"use c_import(\"{header}\", link: \"{shared}\")\nc_lib_add(12, 30)\n")
+    assert(bound.ok and bound.shown.value == "142", bound.message)
+    assert(sized.close().ok)
     print("a cell that failed to load left no native name behind")
 
 pub fn run_session_gate_native():

@@ -325,6 +325,9 @@ type SessionCellCode {
     followed: bool,
     noted_flags: isize,
     noted_slots: isize,
+    noted_natives: isize,
+    noted_defined: isize,
+    opened: isize,
 }
 
 type SessionCode {
@@ -334,6 +337,8 @@ type SessionCode {
     opt_level: i32,
     roots: i64,
     natives: List[str],
+    jit_names: List[str],
+    jit_addresses: List[u64],
     loaded: List[str],
     drive_root: u64,
     rooted: i64,
@@ -345,12 +350,12 @@ type SessionCode {
 fn session_code_open(opt_level: i32) -> (SessionCode, str):
     var (orc, problem) = orc_session_create(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT)
     let context = session_exec_context_new(runtime_getpid() as i64, 1, 1)
-    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, problem)
+    if problem.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], jit_names: [], jit_addresses: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, problem)
     let unable = session_unwind_capability()
-    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, unable)
+    if unable.len() > 0: return (SessionCode { orc, library: session_code_no_library(), context, opt_level, roots: 0, flags: [], slots: [], natives: [], jit_names: [], jit_addresses: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, unable)
     orc = session_register_approved_rt_symbols(orc)
     let (opened, library, refused) = orc_candidate_begin(orc, 0)
-    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, refused)
+    (SessionCode { orc: opened, library, context, opt_level, roots: 0, flags: [], slots: [], natives: [], jit_names: [], jit_addresses: [], loaded: [], drive_root: 0, rooted: 0, families: [] }, refused)
 
 fn session_code_no_library() -> OrcCandidate:
     OrcCandidate { submission_id: 0, base_revision: 0, dylib_handle: 0, dylib_name: "", unit_indices: [], native_imports: [], deferred_imports: [], small_code_model: false, reserved_bytes: 0, committed: false, aborted: false }
@@ -389,9 +394,12 @@ impl SessionCode:
         let fresh = []
         for owner in &providers:
             if not loaded.contains(embedded_bundle_name(owner) ++ ".wo"): fresh.push(owner)
-        let (defined, unbound_import) = session_install_engine_imports_past(orc, library, fresh, natives)
+        let (bound, unbound_import) = session_install_engine_imports_past(orc, library, fresh, jit_names)
         if unbound_import.len() > 0: return ([], unbound_import)
-        for name in defined: natives.push(name)
+        for name in bound:
+            jit_names.push(name ++ "")
+            jit_addresses.push(0)
+            natives.push(name)
         let buffers = List[i64].new()
         for owner in &fresh:
             let stored = embedded_bundle_name(owner) ++ ".wo"
@@ -474,8 +482,22 @@ impl SessionCode:
                 return ([], f"the cell needs `{name}`, which {places} does not define; a C library is named with `link:` on its `c_import`")
             names.push(name ++ "")
             addresses.push(address)
-        let undefined_still = orc_define_absolute_symbols(orc.lljit, library.dylib_handle, names, addresses)
+        let fresh_names = []
+        let fresh_addresses = List[u64].new()
+        for (at, name) in names.enumerate():
+            var known = -1
+            for (index, earlier) in jit_names.enumerate():
+                if earlier == name: known = index
+            if known < 0:
+                fresh_names.push(name ++ "")
+                fresh_addresses.push(addresses[at])
+            else if jit_addresses[known] != 0 and jit_addresses[known] != addresses[at]:
+                return ([], f"`{name}` is already bound in this session to another library's function; a session binds a C name once, so reset the session to bind it again")
+        let undefined_still = orc_define_absolute_symbols(orc.lljit, library.dylib_handle, fresh_names, fresh_addresses)
         if undefined_still.len() > 0: return ([], undefined_still)
+        for (at, name) in fresh_names.enumerate():
+            jit_names.push(name ++ "")
+            jit_addresses.push(fresh_addresses[at])
         for name in names: natives.push(name)
         let buffers = List[i64].new()
         for member in &members:
@@ -539,12 +561,17 @@ impl SessionCode:
         if unremoved.len() > 0: with_eprint("the cell's root stayed loaded: " ++ unremoved)
         (caught, "")
 
-    fn begin(object: i64) -> SessionCellCode: SessionCellCode { object, engines: [], unit: 0, bound: loaded.len(), repointed: [], families: [], followed: false, noted_flags: flags.len(), noted_slots: slots.len() }
+    fn begin(object: i64) -> SessionCellCode: SessionCellCode { object, engines: [], unit: 0, bound: loaded.len(), repointed: [], families: [], followed: false, noted_flags: flags.len(), noted_slots: slots.len(), noted_natives: natives.len(), noted_defined: jit_names.len(), opened: orc.native_libraries.len() }
 
     mut fn abandon(cell: SessionCellCode):
         if cell.followed: unfollow(cell.repointed, cell.families)
         while flags.len() > cell.noted_flags: flags.pop()
         while slots.len() > cell.noted_slots: slots.pop()
+        while natives.len() > cell.noted_natives: natives.pop()
+        if jit_names.len() == cell.noted_defined:
+            let (closed, unclosed) = orc_close_native_libraries_past(orc, cell.opened)
+            orc = closed
+            if unclosed.len() > 0: with_eprint(unclosed)
         if cell.unit != 0: unload(cell.unit)
         if cell.object != 0: wl_mem_buf_dispose(cell.object)
         for engine in &cell.engines: wl_mem_buf_dispose(engine)
@@ -629,6 +656,8 @@ impl SessionCode:
         flags = []
         slots = []
         natives = []
+        jit_names = []
+        jit_addresses = []
         loaded = []
         drive_root = 0
         families = []
@@ -684,7 +713,7 @@ fn session_unopened(opt_level: i32) -> Session:
     let names = InternPool.init()
     let committed = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
     let opened = Sema.placeholder(names, DiagnosticList.init(), AstPool.new())
-    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], loaded: [], drive_root: 0, rooted: 0, families: [] }
+    let code = SessionCode { orc: orc_session_empty(opt_level, ORC_DEFAULT_JIT_BYTES_LIMIT), library: session_code_no_library(), context: session_exec_context_new(0, 1, 1), opt_level, roots: 0, flags: [], slots: [], natives: [], jit_names: [], jit_addresses: [], loaded: [], drive_root: 0, rooted: 0, families: [] }
     Session { compiler: SessionCompiler { committed, opened, path: "", cells: 0, label: "" }, comp: Compilation.init(), code, dir: "", submitted: 0, shown_limit: 8388608, capture: "", files: [], drove: 0, exe: "", pinned: [], finalizers: [], ended_output: "", ended_errors: "", refused_in: "", checked_ns: 0, loaded_ns: 0, ran_ns: 0 }
 
 fn session_open(path: &str, dir: &str, opt_level: i32) -> (Session, str):
