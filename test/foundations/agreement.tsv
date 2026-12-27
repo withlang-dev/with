@@ -78,9 +78,9 @@ test/behavior/behav_1508_closure_result_annotation.with	*	evaluator
 test/behavior/behav_1517_slice_len_field.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_1531_copy_field_view_and_copy.with	*	evaluator
 test/behavior/behav_1533_slice_match_exhaustive.with	*	evaluator
-test/behavior/behav_1535_option_box_drop.with	test_option_box_drops_payload_at_scope_exit	evaluator
-test/behavior/behav_1535_option_box_drop.with	test_none_drops_nothing	evaluator
 test/behavior/behav_1535_option_box_drop.with	test_moved_out_payload_drops_once	evaluator
+test/behavior/behav_1535_option_box_drop.with	test_none_drops_nothing	evaluator
+test/behavior/behav_1535_option_box_drop.with	test_option_box_drops_payload_at_scope_exit	evaluator
 test/behavior/behav_1535_option_box_drop.with	test_tree_releases_every_node	evaluator
 test/behavior/behav_1557_vec_recursive_type_drop.with	*	evaluator
 test/behavior/behav_1564_debug_owner_set_pointer_rows.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -1416,6 +1416,7 @@ test/behavior/behav_default_method_per_impl.with	*	excluded: ffi-runtime: calls 
 test/behavior/behav_defer.with	*	evaluator
 test/behavior/behav_defer_block.with	*	evaluator
 test/behavior/behav_defer_keyword.with	*	evaluator
+test/behavior/behav_defer_match_arm_and_nested.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_defer_stmt.with	*	evaluator
 test/behavior/behav_deque.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_deque_borrowed_field.with	*	excluded: bundle-abi: Deque.new calls the native stc_slot_deque_init entry
@@ -1442,6 +1443,7 @@ test/behavior/behav_disc_enum_u8_match_forms.with	*	evaluator
 test/behavior/behav_disc_enum_unsigned_cast.with	*	evaluator
 test/behavior/behav_disc_enum_wide_values.with	*	evaluator
 test/behavior/behav_distinct_compat.with	*	evaluator
+test/behavior/behav_distinct_fn_from_function.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_distinct_value_in_fstring.with	*	evaluator
 test/behavior/behav_do_while.with	*	evaluator
 test/behavior/behav_dowhile_defer_continue.with	*	evaluator
@@ -1511,6 +1513,7 @@ test/behavior/behav_emit_c_fmt_nested_ref.with	*	excluded: subprocess: spawns co
 test/behavior/behav_empty_drop_liveness.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_enum.with	*	evaluator
 test/behavior/behav_enum_as_integer_and_from_int.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
+test/behavior/behav_enum_from_int_through_alias.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_enum_generic_payload_layout.with	*	evaluator
 test/behavior/behav_enum_iteration.with	*	evaluator
 test/behavior/behav_enum_iteration_no_variants.with	*	evaluator
@@ -1559,8 +1562,8 @@ test/behavior/behav_extern_no_ret_unit.with	*	evaluator
 test/behavior/behav_extern_ref_param_rvalue.with	*	evaluator
 test/behavior/behav_f32_cmp_literal.with	*	evaluator
 test/behavior/behav_ffi_box_roundtrip.with	test_ffi_box_unbox_roundtrip	evaluator
-test/behavior/behav_ffi_box_roundtrip.with	test_ffi_drop_ctx_runs_drop_once	evaluator
 test/behavior/behav_ffi_box_roundtrip.with	test_ffi_ctx_write_through_box	evaluator
+test/behavior/behav_ffi_box_roundtrip.with	test_ffi_drop_ctx_runs_drop_once	evaluator
 test/behavior/behav_field_join_view.with	*	evaluator
 test/behavior/behav_field_read_keeps_drop.with	*	evaluator
 test/behavior/behav_field_view_of_borrowed_collection_returns.with	*	evaluator
@@ -1913,14 +1916,14 @@ test/behavior/behav_mut_compound_assign.with	test_compound_assign_variable_index
 test/behavior/behav_mut_get_disjoint.with	test_basic_swap	evaluator
 test/behavior/behav_mut_get_disjoint.with	test_independent_mutation	evaluator
 test/behavior/behav_mut_get_disjoint.with	test_read_only	evaluator
-test/behavior/behav_mut_index_disjoint.with	test_disjoint_constant_indices	evaluator
 test/behavior/behav_mut_index_disjoint.with	test_borrow_and_assign_disjoint	evaluator
-test/behavior/behav_mut_iter_place.with	test_iter_place_set_all	evaluator
-test/behavior/behav_mut_iter_place.with	test_iter_place_increment	evaluator
+test/behavior/behav_mut_index_disjoint.with	test_disjoint_constant_indices	evaluator
 test/behavior/behav_mut_iter_place.with	test_iter_place_empty	evaluator
-test/behavior/behav_mut_iter_ref.with	test_iter_ref_read	evaluator
-test/behavior/behav_mut_iter_ref.with	test_iter_ref_no_copy	evaluator
+test/behavior/behav_mut_iter_place.with	test_iter_place_increment	evaluator
+test/behavior/behav_mut_iter_place.with	test_iter_place_set_all	evaluator
 test/behavior/behav_mut_iter_ref.with	test_iter_ref_empty	evaluator
+test/behavior/behav_mut_iter_ref.with	test_iter_ref_no_copy	evaluator
+test/behavior/behav_mut_iter_ref.with	test_iter_ref_read	evaluator
 test/behavior/behav_mut_md_copy_move.with	*	evaluator
 test/behavior/behav_mut_md_p1_syntax.with	*	evaluator
 test/behavior/behav_mut_move_closure.with	test_move_mutates_copy	evaluator
@@ -1941,20 +1944,20 @@ test/behavior/behav_mut_self_vec_return.with	*	evaluator
 test/behavior/behav_mut_slice_array_arg.with	*	evaluator
 test/behavior/behav_mut_slice_passthrough.with	*	evaluator
 test/behavior/behav_mut_slice_vec_arg.with	*	evaluator
+test/behavior/behav_mut_vec_range.with	test_range_len	evaluator
 test/behavior/behav_mut_vec_range.with	test_range_read	evaluator
 test/behavior/behav_mut_vec_range.with	test_range_write	evaluator
-test/behavior/behav_mut_vec_range.with	test_range_len	evaluator
-test/behavior/behav_mut_with_entry.with	test_entry_or_insert_new	excluded: raw-memory: requires native memory layout or pointer arithmetic
-test/behavior/behav_mut_with_entry.with	test_entry_or_insert_existing	excluded: raw-memory: requires native memory layout or pointer arithmetic
-test/behavior/behav_mut_with_entry.with	test_entry_set	excluded: raw-memory: requires native memory layout or pointer arithmetic
 test/behavior/behav_mut_with_entry.with	test_entry_get	excluded: raw-memory: requires native memory layout or pointer arithmetic
+test/behavior/behav_mut_with_entry.with	test_entry_or_insert_existing	excluded: raw-memory: requires native memory layout or pointer arithmetic
+test/behavior/behav_mut_with_entry.with	test_entry_or_insert_new	excluded: raw-memory: requires native memory layout or pointer arithmetic
+test/behavior/behav_mut_with_entry.with	test_entry_set	excluded: raw-memory: requires native memory layout or pointer arithmetic
 test/behavior/behav_mut_with_slot.with	test_list_slot_get	evaluator
-test/behavior/behav_mut_with_slot.with	test_list_slot_set	evaluator
 test/behavior/behav_mut_with_slot.with	test_list_slot_read_modify_write	evaluator
+test/behavior/behav_mut_with_slot.with	test_list_slot_set	evaluator
 test/behavior/behav_mut_with_tuple.with	test_immutable_read	evaluator
 test/behavior/behav_mut_with_tuple.with	test_mutable_form2	evaluator
-test/behavior/behav_mut_with_tuple.with	test_wildcard	evaluator
 test/behavior/behav_mut_with_tuple.with	test_mutable_non_unit	evaluator
+test/behavior/behav_mut_with_tuple.with	test_wildcard	evaluator
 test/behavior/behav_mutex_set_view_scoped.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_mutual_tailrec.with	*	excluded: eval-budget: exceeds pure evaluator step or recursion budget
 test/behavior/behav_named_arg_default_eval_each_call.with	*	evaluator
@@ -2064,9 +2067,9 @@ test/behavior/behav_range_membership.with	*	evaluator
 test/behavior/behav_range_value.with	*	evaluator
 test/behavior/behav_raw_ptr_arithmetic.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_raw_ptr_ref_return.with	*	evaluator
-test/behavior/behav_rc_arc_basic.with	test_rc_clone_count_and_last_drop	evaluator
 test/behavior/behav_rc_arc_basic.with	test_arc_clone_count_and_last_drop	evaluator
 test/behavior/behav_rc_arc_basic.with	test_rc_arc_auto_deref	evaluator
+test/behavior/behav_rc_arc_basic.with	test_rc_clone_count_and_last_drop	evaluator
 test/behavior/behav_rc_arc_shadowing.with	*	evaluator
 test/behavior/behav_rc_as_ref.with	*	evaluator
 test/behavior/behav_rebind_local_to_view.with	*	evaluator
@@ -2174,8 +2177,8 @@ test/behavior/behav_slice_pattern_rest_binding.with	*	evaluator
 test/behavior/behav_slice_range_bounds_panics.with	*	evaluator
 test/behavior/behav_slice_vec_imm_arg.with	*	evaluator
 test/behavior/behav_slot_get_copy_glue.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
-test/behavior/behav_slotmap_fifo.with	test_fifo_reuses_every_free_slot_before_returning_to_one	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_slotmap_fifo.with	test_fifo_growth_and_removal_order	excluded: ffi-runtime: calls native C FFI or runtime primitive
+test/behavior/behav_slotmap_fifo.with	test_fifo_reuses_every_free_slot_before_returning_to_one	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_slotmap_fifo.with	test_generation_exhaustion_retires_slot	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_slotmap_get_disjoint_equal_panics.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_some_place_borrows_for_option_ref.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -2219,9 +2222,9 @@ test/behavior/behav_str_rfind_bytes_trim.with	*	evaluator
 test/behavior/behav_str_self_append_growth.with	*	excluded: eval-budget: exceeds pure evaluator step or recursion budget
 test/behavior/behav_str_to_byte_slice_coercion.with	*	evaluator
 test/behavior/behav_str_to_cstr_interior_nul_panics.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
-test/behavior/behav_str_to_cstring_interior_nul_err.with	test_to_cstring_rejects_interior_nul	evaluator
-test/behavior/behav_str_to_cstring_interior_nul_err.with	test_to_cstring_ok_without_nul	evaluator
 test/behavior/behav_str_to_cstring_interior_nul_err.with	test_to_cstring_err_then_alloc_is_safe	evaluator
+test/behavior/behav_str_to_cstring_interior_nul_err.with	test_to_cstring_ok_without_nul	evaluator
+test/behavior/behav_str_to_cstring_interior_nul_err.with	test_to_cstring_rejects_interior_nul	evaluator
 test/behavior/behav_string.with	*	evaluator
 test/behavior/behav_string_braces.with	*	evaluator
 test/behavior/behav_string_builder.with	*	evaluator
@@ -2558,8 +2561,8 @@ test/behavior/math_builtins.with	*	evaluator
 test/behavior/move_closure_basic.with	*	evaluator
 test/behavior/must_use_match.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/option_shadow_enum.with	*	evaluator
-test/behavior/optional_chain_non_option_field.with	test_optional_chain_wraps_non_option_field	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/optional_chain_non_option_field.with	test_optional_chain_flattens_option_field	excluded: eval-unsupported: operation outside pure evaluator subset
+test/behavior/optional_chain_non_option_field.with	test_optional_chain_wraps_non_option_field	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/orphan_rule_ok.with	*	evaluator
 test/behavior/partial_match_stmt.with	*	evaluator
 test/behavior/pipeline_stage_default_args.with	*	evaluator
