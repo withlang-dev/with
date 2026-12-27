@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 144 items, 7 open (A3, P6, P10, P11, P12, P18, P19); steps 4, 5, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 144 items, 5 open (A3, P6, P10, P11, P12); steps 4, 5, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1894,16 +1894,20 @@ P1 to P5, P7 and P10):
   panics (a `defer` or a destructor in its body), the `Pulled`'s own
   destructor left before it freed the coroutine's stack and its header.
 
-- [ ] P18. Found by step 7's switch. A function of a stopped cell reads a
+- [x] P18. Found by step 7's switch. A function of a stopped cell reads a
   binding the cell was to rebind to another type: `let x = 1`, then
   `stop(true); let x = [x]; fn g() -> isize: x.len()`, then `g()`. `g`
   is compiled against storage that was never made, while the question
-  "are its bindings set" is asked by name and finds the earlier `x`.
-  The presence check stops it with a `BUG:` line; the check before the
-  cell runs must ask by slot (D294 ruling 2).
-- [ ] P19. Read by step 7's switch, not reproduced: the record of where a
-  session binding was moved takes a move of any binding of that name,
-  a function's own local included (`scope_set_state`).
+  "are its bindings set" was asked by name and found the earlier `x`.
+  The session now keeps the storage a stopped cell planned and never
+  made, and a cell that reaches a function reading it is refused before
+  it runs; the same function no longer holds the earlier `x` to its
+  type, since it does not read that storage.
+- [x] P19. Read by step 7's switch: the record of where a session binding
+  was moved took a move of any binding of that name. Reproduced as a
+  wrong answer: after `eat(move held)` and a stop, a block's own `let
+  held` or a closure's parameter `held` later in the cell left `held`
+  reported as "has no value" in place of "use of moved value".
 
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
@@ -1944,6 +1948,8 @@ right after:
 | P14 | `8d0c1f6e1` | `cases/session_pulled_generator_panics` (nine scenarios at two levels); matrix 73, 137 and 154 no longer end the process |
 | P16 | `2c7401f48` | `cases/session_destructor_panics` (4 scenarios) |
 | P17 | `d72113eb9` | `session_gate_allocations_test`: a generator that panics while it is stopped leaves nothing on the heap (a probe showed three blocks before) |
+| P18 | `a77892a5a` | `cases/session_frame_slots`: a function of a cell that stopped before the binding it reads (4 calls refused, the name keeps its value, the function works once declared again) |
+| P19 | `c61e4f887` | `cases/session_frame_slots`: a moved binding, and a later binding of its name the cell never reached (block, closure, function) |
 | P15 | `b0f28ddf8` | `cases/session_partial_move` (2 scenarios); before it, the call after the move ended in a segmentation fault |
 | P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
 | P9 | `2caf0cc95` | (read) the fields and every path gated on them are deleted |
