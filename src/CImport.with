@@ -5801,18 +5801,10 @@ fn CiScope.new(return_type: &str) -> CiScope:
         }
     CiScope { ptr }
 
-fn CiScopeState.empty() -> CiScopeState:
-    CiScopeState {
-        names: [:],
-        types: [:],
-        name_log_keys: [],
-        name_log_values: [],
-        name_log_had: [],
-        type_log_keys: [],
-        type_log_values: [],
-        type_log_had: [],
-        return_type: "",
-    }
+fn ci_scope_release(scope: CiScope):
+    unsafe:
+        drop(*scope.ptr)
+        with_free(scope.ptr as *mut c_void)
 
 type CiDeclLoweringIR {
     updated_scope: CiScope,
@@ -12844,7 +12836,9 @@ fn ci_eval_var_init_at(session: i64, var_cursor: i32, target_type: &str) -> str:
                     let from_decl_source = ci_var_init_expr_from_decl_source_for_type(session, var_cursor, init_type)
                     if from_decl_source.len() > 0:
                         return ci_option_fn_init_fixup(from_decl_source, init_type)
-                let from_ast = ci_var_init_expr_for_type(session, var_cursor, CiScope.new(""), init_type)
+                let list_scope = CiScope.new("")
+                let from_ast = ci_var_init_expr_for_type(session, var_cursor, list_scope, init_type)
+                ci_scope_release(list_scope)
                 if from_ast.len() > 0:
                     return ci_option_fn_init_fixup(from_ast, init_type)
                 let from_decl_source = ci_var_init_expr_from_decl_source_for_type(session, var_cursor, init_type)
@@ -12852,7 +12846,9 @@ fn ci_eval_var_init_at(session: i64, var_cursor: i32, target_type: &str) -> str:
                     return ci_option_fn_init_fixup(from_decl_source, init_type)
             if ci_fold_int_ok(session, init_cursor):
                 return ci_option_fn_init_fixup(ci_eval_int_text(session, init_cursor), init_type)
-        let expr = ci_var_init_expr_for_type(session, var_cursor, CiScope.new(""), init_type)
+        let value_scope = CiScope.new("")
+        let expr = ci_var_init_expr_for_type(session, var_cursor, value_scope, init_type)
+        ci_scope_release(value_scope)
         if expr.len() > 0:
             return ci_option_fn_init_fixup(ci_offsetof_init_for_type(expr, init_type), init_type)
     ""
@@ -13701,6 +13697,7 @@ fn ci_try_translate_fn_body_at(session: i64, decl_idx: i32, found_cursor: i32) -
         cpi = cpi + 1
 
     let body = ci_trans_stmt_ir(session, body_cursor, with_ci_cursor_kind(session, body_cursor), 1, init_scope)
+    ci_scope_release(init_scope)
     if not body.lowered:
         return ""
     let alloca_prologue = if g_ci_body_alloca_used: "    let __ci_alloca = arena_new(4096)\n" else: ""
