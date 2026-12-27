@@ -1,0 +1,14 @@
+//! expect-stdout: 65521
+//! expect-stdout: own text second
+use std.engines.zlib.defs
+
+const BASE = "own text"
+
+fn joined(parts: &List[str]) -> str:
+    var told = ""
+    for part in parts: told ++= part
+    told
+
+fn main:
+    print(defs.BASE)
+    print(joined([BASE, " second"]))

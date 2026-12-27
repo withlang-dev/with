@@ -1546,20 +1546,19 @@ impl Zcu:
                 let kind = pool.kind(decl as NodeId)
                 if kind != NodeKind.NK_LET_DECL and kind != NodeKind.NK_EXTERN_VAR:
                     continue
-                if kind == NodeKind.NK_LET_DECL and pool.let_decl_is_interface_provided(decl as NodeId):
-                    continue
+                let provided = kind == NodeKind.NK_LET_DECL and pool.let_decl_is_interface_provided(decl as NodeId)
                 let from_c_import = di < decl_is_c_import.len() and decl_is_c_import[di] != 0
                 let path = decl_source_path_frontend(di)
                 if kind == NodeKind.NK_EXTERN_VAR and not from_c_import:
                     continue
-                let wanted_pass = if kind == NodeKind.NK_EXTERN_VAR: 0 else if not from_c_import and path == current_source_path: 1 else: 2
+                let wanted_pass = if kind == NodeKind.NK_EXTERN_VAR or provided: 0 else if not from_c_import and path == current_source_path: 1 else: 2
                 if pass != wanted_pass:
                     continue
                 let owner = if from_c_import: path ++ f"/c_import{decl_is_c_import[di]}" else: path
                 let name = pool.get_data0(decl as NodeId)
                 if not taken.contains(name):
                     taken.insert(name, frontend_owned_text(owner))
-                else if kind != NodeKind.NK_EXTERN_VAR and taken.get(name).unwrap() != owner:
+                else if kind != NodeKind.NK_EXTERN_VAR and not provided and taken.get(name).unwrap() != owner:
                     frontend_displace_fn_decl(pool, self.pool, decl, owner)
                     if di < prelude_sema_decls:
                         prelude_sema_intact = false
