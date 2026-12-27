@@ -12,7 +12,7 @@ pub fn run_session_unread_interfaces():
     assert(runtime_mkdir_p(dir) == 0)
     var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
     assert(problem.len() == 0, problem)
-    assert(session.compiler.committed.session_interface_rest_paths.len() > 0, "the session opened with every interface section read: this test shows nothing")
+    assert(session.compiler.committed.session.interface_rest_paths.len() > 0, "the session opened with every interface section read: this test shows nothing")
     gave(session, "an engine-backed map in a cell that imports nothing", "use std.collections.BTreeMap\nvar ages = BTreeMap[str, i64].new()\nages.insert(\"b\", 2)\nages.insert(\"a\", 1)\nages.len()\n", "2")
     gave(session, "a second cell that imports nothing and instantiates the map anew", "var seen = BTreeMap[i64, str].new()\nseen.insert(3, \"c\")\nseen.contains(3)\n", "true")
     gave(session, "a cell that imports the regex module", "use std.regex\nlet word = Regex.compile(\"[a-z]+\").unwrap()\nword.is_match(\"abc\")\n", "true")

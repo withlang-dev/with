@@ -1046,9 +1046,6 @@ impl MirBuilder:
         if base_local < 0 or base_local >= body.local_type_ids.len():
             return false
         let base_ty = body.local_type_ids[base_local] as i32
-        if sema.bind_session_places:
-            for (index, binding) in body.let_binding_places.enumerate():
-                if binding == place and sema.session_place_bindings.contains(body.let_binding_nodes[index]): return false
         base_ty > 0 and sema.get_type_kind(sema.resolve_alias(base_ty as TypeId)) == TypeKind.TY_PTR
 
     mut fn retain_consumed_copy(operand_id: i32):
@@ -3011,7 +3008,7 @@ impl MirBuilder:
         lower_str_lit(pool.intern("\x01raw\x01" ++ text))
 
     fn source_shown_path() -> str:
-        let label = sema.session_file_labels.get(sema.local_file_id as i32) ?? ""
+        let label = sema.session.file_labels.get(sema.local_file_id as i32) ?? ""
         if label.len() > 0: label ++ "" else: sema.source_path_text()
 
     mut fn source_location_operand(node: i32) -> i32:
@@ -3905,7 +3902,7 @@ impl MirBuilder:
         body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(flag), stored, 0)
 
     mut fn reset_stale_session_slots():
-        for sym in &sema.session_frame_stale:
+        for sym in &sema.session.frame_stale:
             let slot = ensure_global_local(sym)
             if slot < 0: continue
             let tid = body.local_type_ids[slot]
@@ -3915,9 +3912,9 @@ impl MirBuilder:
 
     mut fn schedule_session_release():
         var order = sema.session_live_bindings()
-        if sema.session_release_sequence.len() > 0:
+        if sema.session.release_sequence.len() > 0:
             order = []
-            for planned in &sema.session_release_sequence: order.push(planned)
+            for planned in &sema.session.release_sequence: order.push(planned)
         for sym in order:
             let tid = sema.slot_type(sym)
             if tid == 0 or copy_is_bits(tid): continue
@@ -3986,7 +3983,7 @@ impl MirBuilder:
             let slot_mut = sema.slot_mutable(slot_sym)
             let slot_local = body.new_local(slot_ty, slot_mut, slot_sym, 1)
             body.mark_global_local(slot_local)
-            if sema.session_frame_node > 0:
+            if sema.session.frame_node > 0:
                 body.mark_local_ever_moved(slot_local)
                 session_frame_locals.push(slot_local)
             bind_global_proxy(sym, slot_local)
@@ -6247,7 +6244,7 @@ impl MirBuilder:
                         let made_place = place_for_local(made_tmp)
                         assign_operand_to_place(made_place, rhs, ast.get_start(place_expr as NodeId))
                         stored = body.new_operand(OperandKind.OK_MOVE, made_place)
-                if sema.session_frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned) and not sema.session_is_moved(body.local_names[assigned]) and not sema.session_revived.contains(body.local_names[assigned]):
+                if sema.session.frame_node > 0 and assigned >= 0 and body.local_is_global[assigned] != 0 and not local_has_moved_fields(assigned) and not local_value_moved(assigned) and not sema.session_is_moved(body.local_names[assigned]) and not sema.session.revived.contains(body.local_names[assigned]):
                     let displaced = body.new_local(dest_ty, 0, 0, 1)
                     body.push_stmt(cur_bb, StmtKind.StorageLive, displaced, 0, ast.get_start(place_expr as NodeId))
                     body.push_stmt(cur_bb, StmtKind.Assign, place_for_local(displaced), body.new_rvalue(RvalueKind.RK_USE, body.new_operand(OperandKind.OK_COPY, place), 0, 0), ast.get_start(place_expr as NodeId))
@@ -6521,13 +6518,13 @@ impl MirBuilder:
         p
 
     mut fn lower_let_binding(node: i32):
-        let rebind = if session_frame_owner: sema.session_rebinds.get(node) ?? 0 else: 0
+        let rebind = if session_frame_owner: sema.session.rebinds.get(node) ?? 0 else: 0
         if rebind == 0:
             lower_plain_let_binding(node)
             return
         let name_sym = ast.get_data0(node as NodeId)
         let rhs_expr = ast.get_data1(node as NodeId)
-        let own_slot = if rebind == SessionRebind.KEEPS_STORAGE as i32: sema.session_binding_slots.get(node) ?? 0 else: 0
+        let own_slot = if rebind == SessionRebind.KEEPS_STORAGE as i32: sema.session.binding_slots.get(node) ?? 0 else: 0
         let earlier = ensure_global_local(if own_slot != 0: own_slot else: name_sym)
         if earlier < 0: sema_phase_bug(f"BUG: a session rebinding has no earlier storage: node={node}")
         if own_slot != 0: bind_local(name_sym, earlier)
@@ -6557,12 +6554,6 @@ impl MirBuilder:
         let mutable = flags % 2
         let is_discard_binding = name_sym != 0 and sema.sym_is_discard(sema_symbol_for_ast_symbol(name_sym))
         let bind_ty = binding_type(node)
-        let frame_projection = sema.session_place_bindings.get(node) ?? 0
-        if frame_projection != 0:
-            let frame_place = lower_expr_place(frame_projection)
-            bind_alias_place(name_sym, frame_place, bind_ty)
-            body.note_let_binding(node, frame_place)
-            return
         if mutable == 0:
             var rhs_core = rhs_expr
             while rhs_core != 0 and ast.kind(rhs_core as NodeId) == NodeKind.NK_GROUPED:
@@ -6575,7 +6566,7 @@ impl MirBuilder:
                     body.note_let_binding(node, alias_place)
                     return
         body.note_let_binding(node, -1)
-        let slot_sym = if session_frame_owner: sema.session_binding_slots.get(node) ?? name_sym else: name_sym
+        let slot_sym = if session_frame_owner: sema.session.binding_slots.get(node) ?? name_sym else: name_sym
         let local_id = body.new_local(bind_ty, mutable, slot_sym, 1)
         let top_level = sema.slot_known(slot_sym) and ast.state.script_binding_nodes.contains(node)
         if top_level: body.mark_global_local(local_id)
@@ -6621,7 +6612,7 @@ impl MirBuilder:
             else:
                 body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, ast.get_start(node as NodeId))
             return
-        if sema.session_frame_node > 0 and top_level and (sema.session_is_live(name_sym) or slot_sym != name_sym):
+        if sema.session.frame_node > 0 and top_level and (sema.session_is_live(name_sym) or slot_sym != name_sym):
             body.mark_local_ever_moved(local_id)
             session_frame_locals.push(local_id)
             session_note_set(local_id, (not unassigned) as i64)
@@ -14900,7 +14891,7 @@ impl MirBuilder:
 
     mut fn closure_capture_source(sym: i32, node: i32, index: isize) -> ClosureCaptureSource:
         let known = lookup_local(sym)
-        let local = if known < 0 and lookup_alias_place(sym) < 0 and sema.session_frame_node > 0: ensure_global_local(sym) else: known
+        let local = if known < 0 and lookup_alias_place(sym) < 0 and sema.session.frame_node > 0: ensure_global_local(sym) else: known
         if local >= 0:
             let ty = local_type(local)
             if sema.type_needs_drop_frozen(ty) == 0 or sema.is_copy_frozen(ty as TypeId) == 0 or sema.closure_capture_by_place(node, index):
@@ -14911,15 +14902,6 @@ impl MirBuilder:
             sema_phase_bug(f"BUG: closure capture names no local or place: node={node} symbol={sym}")
         if not sema.closure_capture_by_place(node, index):
             if sema.is_copy_frozen(alias_ty as TypeId) == 0:
-                for (bi, place) in body.let_binding_places.enumerate():
-                    if place != alias_place: continue
-                    let sig = sema.session_place_takes.get(body.let_binding_nodes[bi]) ?? -1
-                    if sig < 0: continue
-                    let take = pool.intern(sema.pool_resolve(sema.sig_names[sig])) as i32
-                    let result = lower_resolved_call_with_operand_args_contract(take, [], alias_ty, node, sig, 0)
-                    let holder = mir_place_plain_local(body, body.operand_d0[result])
-                    body.mark_local_ever_moved(holder)
-                    return ClosureCaptureSource { local: holder, capture_ty: alias_ty, value_ty: 0, name: sym, kind: MIR_CAPTURE_LOCAL }
                 sema_phase_bug(f"BUG: a move closure captures a non-Copy view binding by value: node={node} symbol={sym}")
             let copy_local = new_temp(alias_ty)
             let copy_place = place_for_local(copy_local)
@@ -17812,7 +17794,7 @@ fn lower_fn_shape(builder: MirBuilder, sig_idx: i32, shape: FnLowerShape) -> Low
     if builder.session_frame_owner:
         builder.session_main_block = builder.ast.get_data1(shape.pattern_node as NodeId)
         builder.reset_stale_session_slots()
-    if builder.sema.session_release and builder.session_frame_owner: builder.schedule_session_release()
+    if builder.sema.session.release and builder.session_frame_owner: builder.schedule_session_release()
 
     let ret_ty: i32 = builder.body.local_type_ids[0]
     builder.expected_type = ret_ty
@@ -18198,7 +18180,7 @@ impl MirModule:
                     sema_phase_bug(f"BUG: generic call signature/symbol mismatch: body={body.fn_sym} call={ci} sig={sig_idx} mono={mono_sym}")
                 if not sema.concrete_specialization_by_sym.contains(mono_sym):
                     sema_phase_bug(f"BUG: generic call contract has no registered specialization: body={body.fn_sym} call={ci} mono={mono_sym}")
-                if find_body(mono_sym) < 0 and not (sema.session_frame_node > 0 and sema.session_emitted.contains(sema.pool_resolve(mono_sym))):
+                if find_body(mono_sym) < 0 and not (sema.session.frame_node > 0 and sema.session.emitted.contains(sema.pool_resolve(mono_sym))):
                     sema_phase_bug(f"BUG: generic call contract has no prelowered MIR body: body={body.fn_sym} call={ci} mono={mono_sym}")
                 let arg_count = body.call_arg_counts[ci]
                 if sema.sig_get_param_count(sig_idx) != arg_count:
@@ -18217,7 +18199,7 @@ impl MirModule:
                 sema_phase_bug(f"BUG: concrete generic Drop contract is not exactly one move receiver: type={tid} sig={sig_idx}")
             if sema.sig_return_type(sig_idx) != sema.ty_void as i32:
                 sema_phase_bug(f"BUG: concrete generic Drop contract does not return Unit: type={tid} sig={sig_idx}")
-            if find_body(mono_sym) < 0 and not (sema.session_frame_node > 0 and sema.session_emitted.contains(sema.pool_resolve(mono_sym))):
+            if find_body(mono_sym) < 0 and not (sema.session.frame_node > 0 and sema.session.emitted.contains(sema.pool_resolve(mono_sym))):
                 sema_phase_bug(f"BUG: concrete generic Drop contract has no prelowered MIR body: type={tid} mono={mono_sym}")
 
 type MirLowerResult {
@@ -18572,7 +18554,7 @@ fn mir_fn_is_always_reached(sema: &Sema, ast_pool: &AstPool, decl: i32, fn_sym: 
 fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule, export_roots: &List[i32]) -> HashMap[i32, i32, Minted]:
     let unreached = sema_new_map_i32_i32()
     let impl_spans = mir_trait_impl_spans(ast_pool)
-    let cell_first = if sema.session_frame_node > 0: sema.session_first_decl else: 0
+    let cell_first = if sema.session.frame_node > 0: sema.session.first_decl else: 0
     var has_main = false
     for di in 0..ast_pool.decl_count():
         let decl = ast_pool.get_decl(di)
@@ -18631,7 +18613,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
             if sig_idx < 0 or param_start < 0 or sema.sig_get_param_count(sig_idx) != param_count: continue
             let fn_sym = pool.intern(sema.impl_method_symbol_text(impl_node, method_sym)) as i32
             if mir_mod.find_body(fn_sym) >= 0 or seen.contains(fn_sym): continue
-            if sema.session_skips_body(di as i32, 0) and sema.session_emitted.contains(sema.pool_resolve(fn_sym)): continue
+            if sema.session_skips_body(di as i32, 0) and sema.session.emitted.contains(sema.pool_resolve(fn_sym)): continue
             seen.insert(fn_sym, 1)
             let body_node = ast_pool.impl_default_body(impl_node, trait_body)
             let builder = MirBuilder.init(sema, ast_pool, pool, fn_sym)
@@ -20071,7 +20053,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
     sema.prepare_source_line_offsets()
     sema.settle_may_suspend_facts()
     var mir_mod = MirModule.init()
-    let on_demand = sema.session_frame_node > 0 and sema.session_first_decl > 0
+    let on_demand = sema.session.frame_node > 0 and sema.session.first_decl > 0
     let awaited = sema_new_map_i32_i32()
     let trait_impls = if on_demand: mir_trait_impl_spans(ast_pool) else: []
 
@@ -20086,7 +20068,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
         let mir_fn_sym = mir_symbol_for_pool(sema, pool, fn_sym)
         if mir_fn_is_generic_template_at(sema, ast_pool, pool, decl as i32, di) or sema.session_skips_body(di, fn_sym):
             continue
-        if on_demand and di < sema.session_first_decl and not export_roots.contains(fn_sym) and not mir_fn_is_always_reached(sema, ast_pool, decl as i32, fn_sym, trait_impls):
+        if on_demand and di < sema.session.first_decl and not export_roots.contains(fn_sym) and not mir_fn_is_always_reached(sema, ast_pool, decl as i32, fn_sym, trait_impls):
             awaited.insert(mir_fn_sym, di)
             continue
 
@@ -20130,7 +20112,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
     while not specializations_stable:
         while specialization < sema.concrete_specialization_nodes.len():
             let mono_sym: i32 = sema.concrete_specialization_syms[specialization]
-            let loaded = on_demand and sema.session_emitted.contains(sema.pool_resolve(mono_sym)) and not export_roots.contains(mono_sym)
+            let loaded = on_demand and sema.session.emitted.contains(sema.pool_resolve(mono_sym)) and not export_roots.contains(mono_sym)
             if mir_mod.find_body(mono_sym) < 0 and not loaded:
                 var lowered = lower_concrete_specialization(sema, ast_pool, pool, specialization)
                 sema = move lowered.sema
@@ -20151,7 +20133,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
     let initialized = []
     if on_demand:
         for di in sema.global_init_order:
-            if di < sema.session_first_decl: continue
+            if di < sema.session.first_decl: continue
             let decl = ast_pool.get_decl(di)
             let value = ast_pool.get_data1(decl)
             let tid = sema.typed_binding_types.get(decl as i32) ?? 0

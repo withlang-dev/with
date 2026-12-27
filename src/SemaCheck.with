@@ -1296,7 +1296,7 @@ impl Sema:
                 if owned_candidate == 0:
                     if none_written:
                         emit_error("cannot infer return type: `None` beside an `Option` arm could mean `Option[Option[T]]`; write the return type (D141)", report_node)
-                    else if session_result_typing and infer_tail_join != 0: return 0
+                    else if session.result_typing and infer_tail_join != 0: return 0
                     else if infer_tail_join != 0:
                         let lhs_name = type_name(prior_candidate)
                         let rhs_name = type_name(arm_ty)
@@ -2943,7 +2943,7 @@ impl Sema:
                 if calls.contains(sym) or bounds.contains(key) or (idx >= 0 and dynamic.contains(trait_identity_symbol(idx))):
                     unused_json_decls.remove(di)
                     unused_json_decls.remove(find_decl_index(impl_node))
-                    if session_frame_node > 0: session_revived_decls.insert(di, 1)
+                    if session.frame_node > 0: session.revived_decls.insert(di, 1)
                     check_decl_body_in_order(di)
                     progressed = true
             if not progressed: break
@@ -4219,15 +4219,15 @@ impl Sema:
                 direct.insert(rbody, rsym)
         if direct.len() == 0:
             return
-        if session_frame_node > 0:
+        if session.frame_node > 0:
             let main_sym = pool_lookup_symbol("main")
             for ri in 0..script_capture_records.len() / 4:
                 let holder = script_capture_records[ri * 4]
                 let viewed = direct.get(holder) ?? 0
                 if viewed == 0 or script_capture_records[ri * 4 + 1] != viewed or sig_names[holder] == main_sym: continue
                 let declared = receiver_decl_node_for_sig(holder)
-                if declared < session_frame_node: continue
-                session_ownership_refusals += 1
+                if declared < session.frame_node: continue
+                session.ownership_refusals += 1
                 let diag = Diagnostic.err(f"`{pool_resolve(decl_call_name(sig_names[holder]))}` uses `{pool_resolve(viewed)}`, a view that ends with this cell, and a function stays for later cells (§29.15, D286)", diagnostic_node_span(declared))
                 diag.add_help(f"bind the value itself to `{pool_resolve(viewed)}`, or take the view inside the function")
                 diags.emit(diag)
@@ -4312,6 +4312,7 @@ impl Sema:
                             emit_script_nonescaping_helper_error(sig_names[target], ab_view, call_node, call_file)
 
     mut fn order_global_initializers():
+        global_init_order = []
         let inits: List[i32] = []
         let sym_head: HashMap[i32, isize, Minted] = [:]
         let sym_next: List[isize] = []
@@ -5713,9 +5714,9 @@ impl Sema:
         for bi in 0..ast.script_binding_count():
             let sym = ast.state.script_binding_syms[bi]
             let latest = ast.script_binding_node(sym)
-            let binding = if cell_main or (session_frame_node > 0 and latest < session_frame_node): session_declared(sym) else: latest
-            if binding == 0 or (cell_main and binding >= session_frame_node): continue
-            if session_frame_node > 0 and binding < session_frame_node and not session_is_live(sym): continue
+            let binding = if cell_main or (session.frame_node > 0 and latest < session.frame_node): session_declared(sym) else: latest
+            if binding == 0 or (cell_main and binding >= session.frame_node): continue
+            if session.frame_node > 0 and binding < session.frame_node and not session_is_live(sym): continue
             if scope_name_map.contains(sym): continue
             var tid: i32 = typed_binding_types.get(binding) ?? 0
             var literal = ast.get_data1(binding as NodeId)
@@ -5739,10 +5740,10 @@ impl Sema:
         count
 
     fn session_frame_binding(binding: i32) -> bool:
-        session_frame_node > 0 and binding >= session_frame_node and ast.state.script_binding_nodes.contains(binding)
+        session.frame_node > 0 and binding >= session.frame_node and ast.state.script_binding_nodes.contains(binding)
 
     fn session_cell_main(decl: i32) -> bool:
-        session_frame_node > 0 and decl >= session_frame_node and fn_decl_is_main(decl)
+        session.frame_node > 0 and decl >= session.frame_node and fn_decl_is_main(decl)
 
     fn script_binding_is_int_literal(binding: i32) -> bool:
         var literal = ast.get_data1(binding as NodeId)
@@ -5752,9 +5753,9 @@ impl Sema:
     mut fn remove_script_captures(count: i32, frame_owner: bool):
         for _ in 0..count:
             let removed_sym = bind_names[bind_names.len() - 1]
-            if frame_owner and ast.script_binding_node(removed_sym) < session_frame_node:
-                if bind_states[bind_states.len() - 1] != VarState.MOVED: session_cell_revives.push(removed_sym)
-                else if not session_is_moved(removed_sym): session_cell_moves.push(removed_sym)
+            if frame_owner and ast.script_binding_node(removed_sym) < session.frame_node:
+                if bind_states[bind_states.len() - 1] != VarState.MOVED: session.cell_revives.push(removed_sym)
+                else if not session_is_moved(removed_sym): session.cell_moves.push(removed_sym)
             script_capture_indices.remove(scope_name_map.get(removed_sym) ?? -1)
             scope_name_map.remove(removed_sym)
             bind_names.pop()
@@ -6463,7 +6464,7 @@ impl Sema:
 
     mut fn check_trait_default_method_bodies():
         for di in 0..ast.decl_count():
-            if session_frame_node > 0 and ast.get_decl(di) as i32 < session_frame_node and di < decl_source_file_ids.len32() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: continue
+            if session.frame_node > 0 and ast.get_decl(di) as i32 < session.frame_node and di < decl_source_file_ids.len32() and decl_source_file_ids[di] as i32 >= SESSION_CELL_FILES: continue
             if decl_is_lazy_skipped(di):
                 continue
             update_decl_source_context(di)
@@ -12730,10 +12731,10 @@ impl Sema:
                         f"[moved-use] sym={name} tid={tid} node_kind={ast.kind(node as NodeId)}"
                     )
                 if session_is_unset(sym):
-                    session_ownership_refusals += 1
+                    session.ownership_refusals += 1
                     emit_error_with_help(f"`{pool_resolve(sym)}` has no value", node, f"an earlier cell declared `{pool_resolve(sym)}` without a value, or stopped before it had one, or gave it away; bind it again with `let`, or assign to it")
                 else if session_is_moved(sym):
-                    session_ownership_refusals += 1
+                    session.ownership_refusals += 1
                     let moved = Diagnostic.err("use of moved value", diagnostic_node_span(node))
                     let mover = session_moved_in(sym)
                     if mover > 0: moved.add_label(diagnostic_node_span(mover), f"`{pool_resolve(sym)}` was moved in this cell")
@@ -12931,14 +12932,14 @@ impl Sema:
 
     mut fn session_ended_view(sym: i32) -> i32:
         let binding = ast.script_binding_node(sym)
-        if session_frame_node <= 0 or binding <= 0 or binding >= session_frame_node or session_is_live(sym): return 0
+        if session.frame_node <= 0 or binding <= 0 or binding >= session.frame_node or session_is_live(sym): return 0
         let tid = typed_binding_types.get(binding) ?? 0
-        if tid == 0 or type_is_ephemeral_value(tid) or session_view_bindings.contains(binding): binding else: 0
+        if tid == 0 or type_is_ephemeral_value(tid) or session.view_bindings.contains(binding): binding else: 0
 
     mut fn emit_session_view_ended(sym: i32, use_node: i32, decl: i32):
         if suppress_errors != 0: return
         let name = pool_resolve(sym)
-        session_ownership_refusals += 1
+        session.ownership_refusals += 1
         let diag = Diagnostic.err(f"`{name}` is a view, and a view ends with the cell that made it (§29.15, D286)", diagnostic_node_span(use_node))
         diag.add_label(diagnostic_node_span(decl), f"`{name}` is bound here, in an earlier cell")
         diag.add_help("bind the value itself in that cell, or take the view again in this one")
@@ -16034,7 +16035,7 @@ impl Sema:
         while i < bind_names.len():
             let sym = bind_names[i]
             let decl = binding_decl_node(sym)
-            if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_BINDING and bind_is_task[i] != 0 and bind_is_scoped_task[i] == 0 and bind_task_used[i] == 0 and not (session_frame_binding(decl) and not session_view_bindings.contains(decl)):
+            if decl != 0 and ast.kind(decl as NodeId) == NodeKind.NK_LET_BINDING and bind_is_task[i] != 0 and bind_is_scoped_task[i] == 0 and bind_task_used[i] == 0 and not (session_frame_binding(decl) and not session.view_bindings.contains(decl)):
                 let name = pool_resolve(sym)
                 let diag = Diagnostic.err("unused Task handle `" ++ name ++ "`", Span { file: local_file_id, start: ast.get_start(decl as NodeId), end: ast.get_end(decl as NodeId) })
                 diag.add_label(Span { file: local_file_id, start: ast.get_start(decl as NodeId), end: ast.get_end(decl as NodeId) }, "binding a task declares intent to observe it")
@@ -17126,10 +17127,7 @@ impl Sema:
                 emit_error("var without initializer requires type annotation", node)
                 return ty_void as i32
             reject_opaque_value_type(ann_type as i32, ann_type_node, "create")
-            if session_replaces_local(name, node):
-                if scope_put_consuming_rebind_at(name, ann_type as i32, is_mut, node) == 0: return ty_void as i32
-            else:
-                scope_put_at(name, ann_type as i32, is_mut, node)
+            scope_put_at(name, ann_type as i32, is_mut, node)
             binding_decl_nodes.insert(name, node)
             binding_value_nodes.remove(name)
             typed_binding_types.insert(node, ann_type as i32)
@@ -17243,22 +17241,6 @@ impl Sema:
         typed_binding_types.insert(node, bind_type as i32)
         typed_binding_names.insert(node, name)
         typed_binding_muts.insert(node, is_mut)
-        if bind_session_places and session_storage_binding(node):
-            var place = value as NodeId
-            if ast.kind(place) == NodeKind.NK_UNSAFE_BLOCK: place = ast.get_data0(place) as NodeId
-            if ast.kind(place) == NodeKind.NK_BLOCK and ast.get_data1(place) == 0: place = ast.get_data2(place) as NodeId
-            if ast.kind(place) != NodeKind.NK_UNARY or ast.get_data0(place) != UnaryOp.UOP_DEREF:
-                emit_error("invalid session storage projection", node)
-            else:
-                session_place_bindings.insert(node, place as i32)
-                for take in &session_take_sites:
-                    if take.0 != ast.get_start(node as NodeId): continue
-                    let sig = get_sig(pool_lookup_symbol(take.1))
-                    if sig < 0 or sig_param_counts[sig] != 0 or sig_return_type(sig) != bind_type as i32:
-                        emit_error("invalid session transfer for " ++ pool_resolve(name), node)
-                    else:
-                        session_place_takes.insert(node, sig)
-                    break
         if ann_type == 0 and had_binding == 0:
             register_pending_generic_binding(name, node, value, bind_type as i32)
         var is_task_val = expr_is_task_value(value)
@@ -17271,18 +17253,11 @@ impl Sema:
         scope_set_is_scoped_task(name, is_scoped_task_val)
         let is_ephemeral_task = expr_is_ephemeral_task(value)
         scope_set_is_ephemeral_task(name, is_ephemeral_task)
-        if is_task_val and session_storage_binding(node):
-            if is_scoped_task_val or is_ephemeral_task:
-                emit_error("a task bound to this scope cannot enter the session frame", node)
-            else:
-                scope_mark_task_used(name)
         let is_non_send_task = (is_task_val != 0 and (type_is_send(bind_type as i32) == false or expr_creates_non_send_task(value))) as i32
         scope_set_is_non_send_task(name, is_non_send_task)
         let is_ephemeral_value = (not has_detaching_contextual_copy(value) and expr_is_ephemeral_value(value)) or type_is_ephemeral_value(bind_type as i32)
         scope_set_is_ephemeral_value(name, is_ephemeral_value)
-        if is_ephemeral_value and not is_task_val and session_storage_binding(node):
-            session_lexical_bindings.push(node)
-        if session_frame_binding(node) and (is_ephemeral_value or is_ephemeral_task or is_scoped_task_val != 0): session_view_bindings.insert(node, 1)
+        if session_frame_binding(node) and (is_ephemeral_value or is_ephemeral_task or is_scoped_task_val != 0): session.view_bindings.insert(node, 1)
         scope_set_effect_dep_sym(name, expr_transmute_source_param_sym(value))
         if is_task_val != 0 and is_ephemeral_task != 0:
             ephemeral_task_binding_nodes.insert(node, 1)
@@ -17293,9 +17268,7 @@ impl Sema:
         else:
             binding_closure_nodes.remove(name)
         let bind_kind = get_type_kind(resolve_alias(bind_type))
-        if session_place_bindings.contains(node):
-            view_bound_let_nodes.insert(node, 2)
-        else if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
+        if bind_kind == TypeKind.TY_REF or view_projection_exprs.contains(value) or view_projection_exprs.contains(value_core) or field_view_let != 0:
             scope_set_is_view_bound(name)
             view_bound_let_nodes.insert(node, if bind_kind == TypeKind.TY_REF: 1 else: 2)
         else:
@@ -26370,10 +26343,6 @@ impl Sema:
                     if not binding_index_is_global(ci, cap_sym) and expr_uses_symbol(body, cap_sym) != 0:
                         let cap_ty: i32 = bind_types[ci]
                         if is_copy(cap_ty as TypeId) == 0:
-                            if record_local_uses and local_file_id as i32 == 0:
-                                let decl = binding_decl_node(cap_sym)
-                                if session_storage_binding(decl):
-                                    session_capture_moves.push((node, decl, cap_sym))
                             scope_set_state(cap_sym, VarState.MOVED)
                             effect_note_origin_node = node
                             note_param_effect(cap_sym, EFF_CONSUME | EFF_ESCAPE_VALUE)
@@ -27491,18 +27460,18 @@ impl Sema:
         let before = diags.count_by_severity(DiagSeverity.Error)
         let saved_tail = infer_tail_node
         infer_tail_node = value
-        session_result_typing = true
+        session.result_typing = true
         let tid = check_call_argument_expr(node, 0, 0, value, 0) as i32
-        session_result_typing = false
+        session.result_typing = false
         infer_tail_node = saved_tail
         if diags.count_by_severity(DiagSeverity.Error) != before: return 0
         let plan = session_shown(tid, value)
         if plan.refusal.len() > 0:
             emit_error(plan.refusal, value)
             return 0
-        if (plan.kind == SessionShow.Present or plan.kind == SessionShow.Table) and not session_notebook_bound(): session_needs_notebook = true
-        if plan.kind == SessionShow.Nothing or session_needs_notebook:
-            ast.set_data2(session_result_body as NodeId, value)
+        if (plan.kind == SessionShow.Present or plan.kind == SessionShow.Table) and not session_notebook_bound(): session.needs_notebook = true
+        if plan.kind == SessionShow.Nothing or session.needs_notebook:
+            ast.set_data2(session.result_body as NodeId, value)
             typed_expr_types.insert(node, tid)
             if tid != 0 and type_is_awaitable_task(tid): check_task_statement_disposition(value)
             return tid
@@ -28368,11 +28337,7 @@ impl Sema:
             pattern_subject_owned = true
         let saved_bind_mut = pattern_bind_mut
         pattern_bind_mut = ast.let_pattern_is_mut(node)
-        let outer_pattern = session_pattern_site
-        let publication = session_storage_binding(node)
-        session_pattern_site = if publication: node else: 0
         check_pattern(pattern, val_type as i32)
-        session_pattern_site = outer_pattern
         if val_type != 0:
             typed_binding_types.insert(node, val_type as i32)
         pattern_bind_mut = saved_bind_mut
@@ -28386,13 +28351,6 @@ impl Sema:
                 d179_detached_bindings.remove(psym)
                 d179_detached_decl_nodes.remove(psym)
         record_pattern_view_bindings(pattern, value)
-        if publication:
-            let recorded = List[i32].new()
-            for sym in pattern_binding_syms(pattern):
-                if sym == 0 or is_discard_binding_symbol(sym) or recorded.contains(sym): continue
-                recorded.push(sym)
-                binding_decl_nodes.insert(sym, node)
-                session_pattern_bindings.push((node, sym, scope_lookup(sym), scope_is_view_bound(sym) != 0 or scope_lookup_is_ephemeral_value(sym)))
         mark_pattern_subject_consumed(node, pattern, value, val_type as i32)
         ty_void as i32
 
@@ -29394,7 +29352,7 @@ impl Sema:
         ret
 
     mut fn check_call(node: i32) -> i32:
-        if node == session_result_call and session_frame_node > 0: return check_session_result(node)
+        if node == session.result_call and session.frame_node > 0: return check_session_result(node)
         let callee = ast.get_data0(node as NodeId)
         let extra_start = ast.get_data1(node as NodeId)
         let arg_count = ast.get_data2(node as NodeId)

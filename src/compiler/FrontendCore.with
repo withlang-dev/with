@@ -395,9 +395,9 @@ impl Sema:
 
     mut fn session_take_decl_sources() -> (List[str], List[FileId], List[i32]): (move self.decl_source_paths, move self.decl_source_file_ids, move self.decl_is_c_import)
 
-    mut fn session_take_interface_rest() -> (List[str], List[str]): (move self.session_interface_rest_paths, move self.session_interface_rest_texts)
+    mut fn session_take_interface_rest() -> (List[str], List[str]): (move self.session.interface_rest_paths, move self.session.interface_rest_texts)
 
-    mut fn session_take_c_import_keys() -> List[str]: move self.session_c_import_keys
+    mut fn session_take_c_import_keys() -> List[str]: move self.session.c_import_keys
 
 impl Zcu:
     mut fn take_interface_rest() -> (List[str], List[str]): (move self.interface_rest_paths, move self.interface_rest_texts)
@@ -449,11 +449,11 @@ impl Zcu:
             missing = true
         var loads = root.import_count > 0
         for mod in &artifacts.result.modules:
-            if mod.module_id != 0 and not has_imported_path(mod.path) and not sema.session_imported_paths.contains(mod.path): loads = true
+            if mod.module_id != 0 and not has_imported_path(mod.path) and not sema.session.imported_paths.contains(mod.path): loads = true
         if missing or not loads: return sema
         for library in &artifacts.result.link_libs:
             let named = pool.resolve(library as Symbol)
-            if named.len() > 0 and not sema.session_link_libs.contains(named): sema.session_link_libs.push(named ++ "")
+            if named.len() > 0 and not sema.session.link_libs.contains(named): sema.session.link_libs.push(named ++ "")
         sema.session_note_imports(artifacts.result)
         for mod in &artifacts.result.modules:
             if mod.module_id != 0 and mod.file_id as i32 >= next_file_id: next_file_id = mod.file_id as i32 + 1
@@ -463,7 +463,7 @@ impl Zcu:
         let open_imported = imported_paths.len()
         let open_identities = imported_std_identities.len()
         let open_conflicts = import_conflicts.len()
-        for path in &sema.session_imported_paths: add_imported_path(path)
+        for path in &sema.session.imported_paths: add_imported_path(path)
         let open_decl_paths = move self.decl_source_paths
         let open_decl_files = move self.decl_source_file_ids
         let open_decl_c_import = move self.decl_is_c_import
@@ -479,16 +479,16 @@ impl Zcu:
         for mod in &artifacts.result.modules:
             if mod.module_id == 0 or has_imported_path(mod.path): continue
             add_imported_path(mod.path)
-            sema.session_imported_paths.push(frontend_owned_text(mod.path))
+            sema.session.imported_paths.push(frontend_owned_text(mod.path))
             tree = parse_imported_file_frontend(mod.path, tree)
         interface_read_whole = false
         tree = strip_use_decls_frontend(tree)
-        if sema.session_interface_rest_paths.len() > 0:
+        if sema.session.interface_rest_paths.len() > 0:
             let (rest_paths, rest_texts) = sema.session_take_interface_rest()
             tree = merge_interface_sections_on_demand_from(tree, rest_paths, rest_texts, 0, frame_node)
             let (unread_paths, unread_texts) = take_interface_rest()
-            sema.session_interface_rest_paths = unread_paths
-            sema.session_interface_rest_texts = unread_texts
+            sema.session.interface_rest_paths = unread_paths
+            sema.session.interface_rest_texts = unread_texts
         let held_keys = move self.c_import_cache_keys
         let held_values = move self.c_import_cache_values
         c_import_cache_keys = sema.session_take_c_import_keys()
@@ -501,7 +501,7 @@ impl Zcu:
         tree = inject_toolchain_facades_frontend(tree, first)
         tree = apply_convention_profiles_frontend(tree, first)
         tree = render_c_facades_frontend(tree, first)
-        sema.session_c_import_keys = move self.c_import_cache_keys
+        sema.session.c_import_keys = move self.c_import_cache_keys
         c_import_cache_keys = held_keys
         c_import_cache_values = held_values
         displace_session_imports(tree, root_path, first)

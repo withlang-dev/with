@@ -6543,7 +6543,7 @@ impl Codegen:
             return ConcreteMirFunction { sym: mono_sym, value: cached_value.unwrap() as i64, fn_type: cached_type.unwrap() as i64, sig: sig_idx }
 
         let body_idx = mir_find_body_idx(sema_sym)
-        let loaded = body_idx < 0 and session_cell and sema.session_emitted.contains(sema.pool_resolve(sema_sym))
+        let loaded = body_idx < 0 and session_cell and sema.session.emitted.contains(sema.pool_resolve(sema_sym))
         if body_idx < 0 and not loaded:
             with_eprint(f"error: concrete specialization MIR was not lowered before freeze for {label}")
             had_error = 1

@@ -122,8 +122,8 @@ fn session_compiler_open(mut comp: Compilation, path: &str) -> (SessionCompiler,
     let opened = pool.decl_count() > 0 and comp.zcu.frontend_sema_completed != 0
     var committed = comp.zcu.take_last_sema()
     let (unread_paths, unread_texts) = comp.zcu.take_interface_rest()
-    committed.session_interface_rest_paths = unread_paths
-    committed.session_interface_rest_texts = unread_texts
+    committed.session.interface_rest_paths = unread_paths
+    committed.session.interface_rest_texts = unread_texts
     let pristine = sema_fork(committed, committed.ast.fork())
     (SessionCompiler { committed, opened: pristine, path: path ++ "", cells: 0, label: "" }, opened)
 
@@ -142,8 +142,8 @@ fn session_follow_generics(checked: Sema, first: i32) -> Sema:
 
 fn session_trial(checked: &Sema) -> Sema:
     var trial = sema_fork(checked, checked.ast.fork())
-    trial.session_tasks_live = checked.session_tasks_live
-    trial.session_needs_notebook = checked.session_needs_notebook
+    trial.session.tasks_live = checked.session.tasks_live
+    trial.session.needs_notebook = checked.session.needs_notebook
     trial
 
 fn session_parse_cell(text: &str, file: FileId, names: &InternPool, tree: AstPool) -> (AstPool, DiagnosticList):
@@ -212,7 +212,7 @@ impl SessionCompiler:
     mut fn check_unit(text: &str, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
         let shows = not release and not session_cell_silenced(text)
         let (sema, report) = check_cell(text, shows, false, comp, release)
-        if not sema.session_needs_notebook: return (sema, report)
+        if not sema.session.needs_notebook: return (sema, report)
         check_cell(text, shows, true, comp, release)
 
     mut fn check_cell(text: &str, shows: bool, notebook: bool, mut comp: Compilation, release: bool) -> (Sema, SessionCellReport):
@@ -249,12 +249,12 @@ impl SessionCompiler:
             let unparsed = parser.take_diags()
             if unparsed.has_errors(): return (sema_fork(committed, grown), SessionCellReport { first_decl: first, ok: false, phase: "parse", diagnostics: unparsed.items })
         var sema = sema_fork(committed, grown)
-        sema.session_result_call = result_call
-        sema.session_result_body = if result_call != 0: body else: 0
-        sema.session_tasks_live = session_tasks_pending()
+        sema.session.result_call = result_call
+        sema.session.result_body = if result_call != 0: body else: 0
+        sema.session.tasks_live = session_tasks_pending()
         if label.len() > 0:
-            sema.session_file_labels.insert(file as i32, label ++ "")
-            sema.session_file_labels.insert(helper_file as i32, label ++ "")
+            sema.session.file_labels.insert(file as i32, label ++ "")
+            sema.session.file_labels.insert(helper_file as i32, label ++ "")
         for di in first..sema.ast.decl_count():
             sema.decl_source_paths.push(path ++ "")
             sema.decl_source_file_ids.push(if di < written: file else: helper_file)
@@ -285,7 +285,7 @@ impl SessionCompiler:
         let diagnostics = []
         for i in reported..sema.diags.items.len(): diagnostics.push(sema.diags.items[i])
         let ok = not sema.diags.has_errors()
-        let phase = if sema.session_ownership_refusals > 0: "ownership" else: "sema"
+        let phase = if sema.session.ownership_refusals > 0: "ownership" else: "sema"
         (sema, SessionCellReport { first_decl: first, ok, phase, diagnostics })
 
     fn emit(checked: &Sema, first_decl: i32, mut comp: Compilation) -> i64:
@@ -302,7 +302,7 @@ impl SessionCompiler:
     mut fn commit(checked: Sema, mut comp: Compilation):
         committed = checked
         committed.session_note_uses(comp.zcu.session_fn_uses)
-        if committed.session_release: committed.session_note_released()
+        if committed.session.release: committed.session_note_released()
         if comp.zcu.session_cell >= 0: comp.zcu.session_commit_cell()
 
 type SessionFnFamily {
@@ -423,7 +423,7 @@ impl SessionCode:
         var shared = OrcNativePaths { paths: [], packages: [] }
         var archives = OrcNativePaths { paths: [], packages: [] }
         let named = []
-        for library in &checked.session_link_libs:
+        for library in &checked.session.link_libs:
             if packaged.contains(library): continue
             if library.ends_with(".a"): orc_native_path(archives, library, false)
             else if session_is_library_path(library): orc_native_path(shared, library, false)
@@ -470,7 +470,7 @@ impl SessionCode:
             if conflict.len() > 0: return ([], f"`{name}`: " ++ conflict)
             let address = if found != 0: found else: orc_system_address(target, name)
             if address == 0:
-                let places = if checked.session_link_libs.len() > 0: checked.session_link_libs.join(", ") ++ " or the system C library" else: "the system C library"
+                let places = if checked.session.link_libs.len() > 0: checked.session.link_libs.join(", ") ++ " or the system C library" else: "the system C library"
                 return ([], f"the cell needs `{name}`, which {places} does not define; a C library is named with `link:` on its `c_import`")
             names.push(name ++ "")
             addresses.push(address)
@@ -600,7 +600,7 @@ impl SessionCode:
             if slot == 0: continue
             let instance = checked.session_instance_family(sym)
             let family = if instance.len() > 0: instance else: checked.pool_resolve(sym) ++ ""
-            let abi = if instance.len() > 0: checked.session_instance_abi(sym) else: checked.session_fn_abis.get(sym) ?? ""
+            let abi = if instance.len() > 0: checked.session_instance_abi(sym) else: checked.session.fn_abis.get(sym) ?? ""
             let at = family_of(family)
             if at < 0:
                 families.push(SessionFnFamily { name: family, abi: abi ++ "", slots: [slot] })

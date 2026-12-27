@@ -1452,8 +1452,8 @@ impl Compilation:
         let tree = checked.ast.clone()
         zcu.set_typed_snapshot("", tree)
         var lowered = checked
-        lowered.session_first_decl = first_decl
-        for (name, index) in &zcu.session_bodies: lowered.session_emitted.insert(name ++ "", index)
+        lowered.session.first_decl = first_decl
+        for (name, index) in &zcu.session_bodies: lowered.session.emitted.insert(name ++ "", index)
         zcu.sync_from_sema(lowered)
         zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
         run_mir_lower(tree)

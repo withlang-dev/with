@@ -1052,7 +1052,7 @@ impl Codegen:
             return declare_module_binding_global(name_sym, global_ty, is_mut)
         define_module_binding_global(name_sym, global_ty, init, is_mut)
 
-    fn loaded_by_earlier_cell() -> bool: session_cell and current_decl_index < sema.session_first_decl
+    fn loaded_by_earlier_cell() -> bool: session_cell and current_decl_index < sema.session.first_decl
 
     mut fn register_module_global_drop(name_sym: i32, tid: i32):
         if tid == 0 or sema.type_needs_drop_frozen(tid) == 0 or loaded_by_earlier_cell(): return
