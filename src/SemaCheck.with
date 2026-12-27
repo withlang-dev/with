@@ -4528,6 +4528,11 @@ impl Sema:
             ni = ni - 1
         chain ++ ", which writes it"
 
+    fn names_script_place(sym: i32) -> bool:
+        if sym == 0 or ast.script_binding_count() == 0 or ast.script_binding_node(sym) == 0: return false
+        let bound = scope_name_map.get(sym) ?? -1
+        bound >= 0 and (script_capture_indices.contains(bound) or (current_fn_decl_node > 0 and fn_decl_is_main(current_fn_decl_node)))
+
     fn names_global_place(sym: i32) -> bool:
         if sym == 0 or global_value_decl_kind(sym) == 0 or const_global_syms.contains(sym):
             return false
@@ -4915,7 +4920,7 @@ impl Sema:
         for bi in 0..borrow_kinds.len():
             let ref_sym: i32 = borrow_refs[bi]
             let kind: i32 = borrow_kinds[bi]
-            if ref_sym == 0 or (kind != BorrowKind.SHARED and kind != BorrowKind.EXCLUSIVE) or (not names_global_place(borrow_places[bi]) and not is_ret_origin_placeholder(borrow_places[bi])):
+            if ref_sym == 0 or (kind != BorrowKind.SHARED and kind != BorrowKind.EXCLUSIVE) or (not names_global_place(borrow_places[bi]) and not names_script_place(borrow_places[bi]) and not is_ret_origin_placeholder(borrow_places[bi])):
                 continue
             let live = borrow_liveness_at(bi as i32, site_node)
             if live.state != BORROW_LIVE or (at_end and live.last_use == 0 and not live.loop_view):
@@ -5180,6 +5185,11 @@ impl Sema:
                     via_edge.insert(writer, (-1 - wi) as i32)
                     via_body.insert(writer, 0)
                     work.push(writer)
+            for (si, write) in script_capture_writes.enumerate():
+                if write.0 <= 0 or write.1 != sym or via_edge.contains(write.0): continue
+                via_edge.insert(write.0, (-1 - write_count - si) as i32)
+                via_body.insert(write.0, 0)
+                work.push(write.0)
             var k = 0
             while k < work.len():
                 var e: i32 = runs_head.get(work[k]) ?? -1

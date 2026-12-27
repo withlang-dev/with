@@ -1,0 +1,14 @@
+//! expect-stdout: 1
+//! expect-stdout: 4099
+
+var v = [1, 2, 3]
+
+fn touch():
+    for i in 0..4096: v.push(i)
+
+fn outer(): touch()
+
+let r = &v[0]
+print(*r)
+outer()
+print(v.len())

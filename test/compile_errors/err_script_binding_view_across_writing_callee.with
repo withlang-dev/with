@@ -1,0 +1,12 @@
+//! expect-error: live view
+
+var v = [1, 2, 3]
+
+fn touch():
+    for i in 0..4096: v.push(i)
+
+fn outer(): touch()
+
+let r = &v[0]
+outer()
+print(*r)
