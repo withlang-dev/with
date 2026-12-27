@@ -30,3 +30,12 @@ pub fn run_session_view_then_value():
     let later = accepted(eng, "part")
     print(f"a view and then a value under one name in one cell: {both.exec_result}, then {later.exec_result}")
     session_engine_dispose(eng)
+
+pub fn run_session_moved_then_assigned_and_rebound():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        print(f\"drop \{id}\")\nfn eat(g: Guard): return\nvar held = Guard { id: 7 }")
+    accepted(eng, "eat(move held)")
+    let again = accepted(eng, "held = Guard { id: 8 }\nlet held = [move held]\nheld.len()")
+    print(f"a moved binding assigned and then bound to another type in one cell: {again.exec_result} with [{again.output.trim()}]")
+    session_engine_dispose(eng)

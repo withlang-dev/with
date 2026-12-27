@@ -11450,9 +11450,8 @@ impl Sema:
 
     fn session_slot_valued(slot: i32) -> bool:
         let name = session.frame.owner(slot)
-        if name == 0: return true
-        let was = session.before.held(name)
-        not session_is_moved(name) and (was < 0 or session.before.slots[was].has_value)
+        let was = if name == 0: session.before.slot_at(slot) else: session.before.held(name)
+        (name == 0 or not session_is_moved(name)) and (was < 0 or session.before.slots[was].has_value)
 
     fn session_flagged_slots() -> List[i32]:
         let nodes = []
