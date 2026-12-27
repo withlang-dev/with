@@ -1,0 +1,967 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+use TargetSpec.target_spec_os
+use ComptimeWorkspaceNative
+use std.process.env
+
+// Generated reach matrix per 017-jupyter-surgery.md §8.1 (D294).
+// Builds scenarios programmatically from the five §8.1 lists, runs each in
+// an isolated child process under the debug allocator, and classifies each
+// outcome purely from compiler acceptance/refusal plus runtime ground truth.
+
+enum MatrixBody:
+    Fn
+    Method
+    TraitMethod
+    DefaultMethod
+    Generic
+    Clause
+    TopClosure
+    InnerClosure
+    CapturingClosure
+    AsyncBlock
+    Comprehension
+    Generator
+    Destructor
+    ClosureOwnedDrop
+    PulledGenOwnedDrop
+    TraitObjDrop
+    TraitObjMethod
+    TwoClosuresOneDestructor
+
+enum MatrixHolder:
+    LiveCaller
+    LetVal
+    VarVal
+    ListVal
+    DeepRecord
+    TraitObject
+    ChannelVal
+    ModuleGlobal
+    UnpulledGen
+    PulledGenArg
+    PulledGenSuspended
+    PendingTask
+    CCallback
+    OtherClosure
+    Nothing
+
+enum MatrixExtra:
+    None
+    File
+    Regex
+    Map
+    IntChannel
+
+enum MatrixChange:
+    None
+    SameShape
+    OtherShape
+    SameHeaderOtherResult
+    SameHeaderAliasResult
+    HolderRebound
+    HolderFnRedefined
+
+enum MatrixEvent:
+    Move
+    RebindType
+    RebindView
+    MakeImmutable
+    Close
+    StopBeforeBind
+    StopInsideBind
+    StopAfterBind
+    StopAfterStore
+    FailLoad
+    CallBeforeInitVar
+    CallBeforeInitDyn
+    ViewAcrossWriter
+
+type MatrixScenario {
+    body: MatrixBody,
+    holder: MatrixHolder,
+    extra: MatrixExtra,
+    change: MatrixChange,
+    event: MatrixEvent,
+    unrelated_taken: bool,
+}
+
+type MatrixOutcome {
+    index: i32,
+    label: str,
+    class_name: str,
+    detail: str,
+}
+
+fn body_name(b: MatrixBody) -> str:
+    match b:
+        MatrixBody.Fn => "fn"
+        MatrixBody.Method => "method"
+        MatrixBody.TraitMethod => "trait-method"
+        MatrixBody.DefaultMethod => "default-method"
+        MatrixBody.Generic => "generic"
+        MatrixBody.Clause => "clause"
+        MatrixBody.TopClosure => "top-closure"
+        MatrixBody.InnerClosure => "inner-closure"
+        MatrixBody.CapturingClosure => "capturing-closure"
+        MatrixBody.AsyncBlock => "async-block"
+        MatrixBody.Comprehension => "comprehension"
+        MatrixBody.Generator => "generator"
+        MatrixBody.Destructor => "destructor"
+        MatrixBody.ClosureOwnedDrop => "closure-owned-drop"
+        MatrixBody.PulledGenOwnedDrop => "pulled-gen-owned-drop"
+        MatrixBody.TraitObjDrop => "trait-obj-drop"
+        MatrixBody.TraitObjMethod => "trait-obj-method"
+        MatrixBody.TwoClosuresOneDestructor => "two-closures-one-drop"
+
+fn holder_name(h: MatrixHolder) -> str:
+    match h:
+        MatrixHolder.LiveCaller => "caller"
+        MatrixHolder.LetVal => "let"
+        MatrixHolder.VarVal => "var"
+        MatrixHolder.ListVal => "list"
+        MatrixHolder.DeepRecord => "deep-record-9"
+        MatrixHolder.TraitObject => "box-dyn"
+        MatrixHolder.ChannelVal => "channel"
+        MatrixHolder.ModuleGlobal => "module-global"
+        MatrixHolder.UnpulledGen => "unpulled-gen"
+        MatrixHolder.PulledGenArg => "pulled-gen-arg"
+        MatrixHolder.PulledGenSuspended => "pulled-gen-body"
+        MatrixHolder.PendingTask => "pending-task"
+        MatrixHolder.CCallback => "c-callback"
+        MatrixHolder.OtherClosure => "other-closure"
+        MatrixHolder.Nothing => "nothing"
+
+fn extra_name(e: MatrixExtra) -> str:
+    match e:
+        MatrixExtra.None => "none"
+        MatrixExtra.File => "file"
+        MatrixExtra.Regex => "regex"
+        MatrixExtra.Map => "map"
+        MatrixExtra.IntChannel => "int-channel"
+
+fn change_name(c: MatrixChange) -> str:
+    match c:
+        MatrixChange.None => "none"
+        MatrixChange.SameShape => "same-shape"
+        MatrixChange.OtherShape => "other-shape"
+        MatrixChange.SameHeaderOtherResult => "same-hdr-inferred"
+        MatrixChange.SameHeaderAliasResult => "same-hdr-alias"
+        MatrixChange.HolderRebound => "holder-rebound"
+        MatrixChange.HolderFnRedefined => "holder-fn-redefined"
+
+fn event_name(ev: MatrixEvent) -> str:
+    match ev:
+        MatrixEvent.Move => "move"
+        MatrixEvent.RebindType => "rebind-type"
+        MatrixEvent.RebindView => "rebind-view"
+        MatrixEvent.MakeImmutable => "make-immutable"
+        MatrixEvent.Close => "close"
+        MatrixEvent.StopBeforeBind => "stop-before-bind"
+        MatrixEvent.StopInsideBind => "stop-inside-bind"
+        MatrixEvent.StopAfterBind => "stop-after-bind"
+        MatrixEvent.StopAfterStore => "stop-after-store"
+        MatrixEvent.FailLoad => "fail-load"
+        MatrixEvent.CallBeforeInitVar => "call-before-init-var"
+        MatrixEvent.CallBeforeInitDyn => "call-before-init-dyn"
+        MatrixEvent.ViewAcrossWriter => "view-across-writer"
+
+fn scenario_label(s: & MatrixScenario) -> str:
+    let tag = if s.unrelated_taken: " +unrelated-taken" else: ""
+    f"body={body_name(s.body)} holder={holder_name(s.holder)} extra={extra_name(s.extra)} change={change_name(s.change)} event={event_name(s.event)}{tag}"
+
+fn all_holders() -> List[MatrixHolder]:
+    [
+        MatrixHolder.LiveCaller,
+        MatrixHolder.LetVal,
+        MatrixHolder.VarVal,
+        MatrixHolder.ListVal,
+        MatrixHolder.DeepRecord,
+        MatrixHolder.TraitObject,
+        MatrixHolder.ChannelVal,
+        MatrixHolder.ModuleGlobal,
+        MatrixHolder.UnpulledGen,
+        MatrixHolder.PulledGenArg,
+        MatrixHolder.PulledGenSuspended,
+        MatrixHolder.PendingTask,
+        MatrixHolder.CCallback,
+        MatrixHolder.OtherClosure,
+        MatrixHolder.Nothing,
+    ]
+
+fn all_extras() -> List[MatrixExtra]:
+    [
+        MatrixExtra.None,
+        MatrixExtra.File,
+        MatrixExtra.Regex,
+        MatrixExtra.Map,
+        MatrixExtra.IntChannel,
+    ]
+
+fn push_unique(mut list: List[MatrixScenario], item: MatrixScenario):
+    let key = scenario_label(item)
+    for existing in & list:
+        if scenario_label(existing) == key: return
+    list.push(item)
+
+fn build_reach_matrix_scenarios() -> List[MatrixScenario]:
+    var out: List[MatrixScenario] = []
+
+    // 1. Every holder x every compatible change for plain fn + move.
+    for h in all_holders():
+        if h == MatrixHolder.PulledGenSuspended: continue
+        let changes = [MatrixChange.None, MatrixChange.SameShape, MatrixChange.OtherShape]
+        if h == MatrixHolder.LetVal or h == MatrixHolder.VarVal or h == MatrixHolder.ListVal or h == MatrixHolder.DeepRecord or h == MatrixHolder.TraitObject or h == MatrixHolder.OtherClosure:
+            changes.push(MatrixChange.HolderRebound)
+        if h == MatrixHolder.LiveCaller: changes.push(MatrixChange.HolderFnRedefined)
+        for ch in & changes:
+            push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: h, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+
+    // 2. Every body kind across its compatible holders, changes and events.
+    for ch in [MatrixChange.None, MatrixChange.SameShape, MatrixChange.OtherShape]:
+        push_unique(out, MatrixScenario {body: MatrixBody.Method, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Method, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        if ch != MatrixChange.OtherShape:
+            push_unique(out, MatrixScenario {body: MatrixBody.TraitMethod, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.DefaultMethod, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Clause, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Clause, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.InnerClosure, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.CapturingClosure, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.TopClosure, holder: MatrixHolder.OtherClosure, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.AsyncBlock, holder: MatrixHolder.OtherClosure, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Comprehension, holder: MatrixHolder.OtherClosure, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Generator, holder: MatrixHolder.PulledGenSuspended, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Generator, holder: MatrixHolder.UnpulledGen, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+
+    for ch in [MatrixChange.None, MatrixChange.SameShape, MatrixChange.OtherShape, MatrixChange.SameHeaderOtherResult, MatrixChange.SameHeaderAliasResult]:
+        push_unique(out, MatrixScenario {body: MatrixBody.Generic, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: ch, event: MatrixEvent.Move, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Generic, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: MatrixChange.SameHeaderOtherResult, event: MatrixEvent.RebindType, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Generic, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: MatrixChange.SameHeaderAliasResult, event: MatrixEvent.RebindType, unrelated_taken: false})
+
+    // Destructors, closure-owned destructors, pulled-gen-owned destructors, trait objects.
+    push_unique(out, MatrixScenario {body: MatrixBody.Destructor, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.Move, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Destructor, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: MatrixEvent.Close, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.ClosureOwnedDrop, holder: MatrixHolder.OtherClosure, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.Move, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.ClosureOwnedDrop, holder: MatrixHolder.OtherClosure, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: MatrixEvent.Close, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.PulledGenOwnedDrop, holder: MatrixHolder.PulledGenSuspended, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.Move, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.PulledGenOwnedDrop, holder: MatrixHolder.PulledGenSuspended, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: MatrixEvent.Close, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.TraitObjDrop, holder: MatrixHolder.TraitObject, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.Move, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.TraitObjDrop, holder: MatrixHolder.TraitObject, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: MatrixEvent.Close, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.TraitObjMethod, holder: MatrixHolder.TraitObject, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.Move, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.TwoClosuresOneDestructor, holder: MatrixHolder.OtherClosure, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.Close, unrelated_taken: false})
+
+    // 3. Every frame extra: none may change an outcome (both safe and blocked, with and without unrelated taken callable).
+    for ex in all_extras():
+        push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.Nothing, extra: ex, change: MatrixChange.OtherShape, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.Nothing, extra: ex, change: MatrixChange.OtherShape, event: MatrixEvent.Move, unrelated_taken: true})
+        push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.LetVal, extra: ex, change: MatrixChange.SameShape, event: MatrixEvent.Move, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.LetVal, extra: ex, change: MatrixChange.OtherShape, event: MatrixEvent.Move, unrelated_taken: false})
+
+    // 4. Every event kind across representative holders & changes.
+    for ev in [MatrixEvent.RebindType, MatrixEvent.RebindView]:
+        for h in [MatrixHolder.Nothing, MatrixHolder.LiveCaller, MatrixHolder.LetVal, MatrixHolder.TraitObject, MatrixHolder.ChannelVal, MatrixHolder.ModuleGlobal, MatrixHolder.PulledGenArg, MatrixHolder.CCallback]:
+            for ch in [MatrixChange.SameShape, MatrixChange.OtherShape]:
+                push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: h, extra: MatrixExtra.None, change: ch, event: ev, unrelated_taken: false})
+        push_unique(out, MatrixScenario {body: MatrixBody.Generator, holder: MatrixHolder.PulledGenSuspended, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: ev, unrelated_taken: false})
+
+    for h in [MatrixHolder.Nothing, MatrixHolder.LiveCaller, MatrixHolder.LetVal, MatrixHolder.ChannelVal]:
+        for ch in [MatrixChange.SameShape, MatrixChange.OtherShape]:
+            push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: h, extra: MatrixExtra.None, change: ch, event: MatrixEvent.MakeImmutable, unrelated_taken: false})
+
+    for h in [MatrixHolder.LiveCaller, MatrixHolder.LetVal, MatrixHolder.TraitObject, MatrixHolder.OtherClosure]:
+        push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: h, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: MatrixEvent.StopBeforeBind, unrelated_taken: false})
+
+    push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.StopInsideBind, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.StopAfterBind, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.Nothing, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.StopAfterStore, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.CCallback, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.FailLoad, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.VarVal, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.CallBeforeInitVar, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.TraitObjMethod, holder: MatrixHolder.TraitObject, extra: MatrixExtra.None, change: MatrixChange.None, event: MatrixEvent.CallBeforeInitDyn, unrelated_taken: false})
+    push_unique(out, MatrixScenario {body: MatrixBody.Fn, holder: MatrixHolder.LiveCaller, extra: MatrixExtra.None, change: MatrixChange.SameShape, event: MatrixEvent.ViewAcrossWriter, unrelated_taken: false})
+
+    out
+
+const PRELUDE_CELL = "type BoxVal { x: i64, label: str }\nimpl Drop for BoxVal:\n    move fn drop(): print(f\"DROP_B:{x}\")\nfn make_b() -> Box[BoxVal]:\n    print(\"MAKE_B\")\n    Box.new(BoxVal { x: 42, label: \"heap\" })\nfn eat(v: Box[BoxVal]): return\nfn read_val(v: &Box[BoxVal]) -> i64:\n    print(\"TOUCH_B\")\n    let got = v.x + v.label.len()\n    if got != 46: print(f\"CORRUPT_B:{got}\")\n    got\nfn read_val_silent(v: &Box[BoxVal]) -> i64: v.x + v.label.len()\nfn boom(really: bool):\n    if really: panic(\"stop\")\nfn fail_box(really: bool) -> Box[BoxVal]:\n    if really: panic(\"stop\")\n    make_b()\nfn zero_cb() -> i64: 100\nlet xs_view = [10, 20]\n"
+
+const HOLDER_MOD = "pub type BoxedCb { cb: fn() -> i64 }\nvar saved: List[BoxedCb] = []\npub fn put(w: BoxedCb):\n    saved.push(w)\npub fn run() -> i64:\n    if saved.len() == 0: -1 else: (saved[0].cb)()\n"
+
+const CB_SRC = "var g_cb: usize = 0\n@[c_export(\"c_cb_set\")]\nfn c_cb_set(f: *const c_void):\n    unsafe { g_cb = f as usize }\n@[c_export(\"c_cb_call\")]\nfn c_cb_call() -> i64:\n    let raw = unsafe { g_cb }\n    if raw == 0: return -1\n    let fp: extern \"C\" fn() -> i64 = unsafe { raw as extern \"C\" fn() -> i64 }\n    fp()\n"
+
+const FAIL_SRC = "@[c_export(\"c_fail_fn\")]\nfn c_fail_fn() -> i64: 77\n"
+
+fn shared_lib_path(fixtures: & str, name: & str) -> str:
+    fixtures ++ "/lib" ++ name ++ (if target_spec_os() == "Macos": ".dylib" else: ".so")
+
+fn build_fixtures(dir: & str, exe: & str):
+    assert(runtime_mkdir_p(dir) == 0)
+    assert(runtime_write_file(dir ++ "/sample.txt", "hello\n") == 0)
+    assert(runtime_write_file(dir ++ "/cb.h", "typedef long long (*c_cb_fn)(void);\nvoid c_cb_set(c_cb_fn f);\nlong long c_cb_call(void);\n") == 0)
+    assert(runtime_write_file(dir ++ "/fail.h", "long long c_fail_fn(void);\n") == 0)
+    let mac = target_spec_os() == "Macos"
+    let flavor = if mac: "darwin\0-dylib\0-arch\0arm64\0-platform_version\0macos\014.0\014.0\0" else: "gnu\0-shared\0"
+    for (name, src) in [("cb", CB_SRC), ("fail", FAIL_SRC)]:
+        let src_path = dir ++ "/" ++ name ++ ".with"
+        let obj_path = dir ++ "/" ++ name ++ ".o"
+        assert(runtime_write_file(src_path, src) == 0)
+        var comp = Compilation.init()
+        comp.configure(1, false, false, true)
+        assert(comp.emit_object_to_path(src_path, obj_path).len() > 0, f"fixture {name} failed to compile")
+        let shared = shared_lib_path(dir, name)
+        let linked = runtime_exec_argv_capture(exe ++ "\0__ld\0-flavor\0" ++ flavor ++ obj_path ++ "\0-o\0" ++ shared ++ "\0", shared ++ ".out", shared ++ ".err", 60000)
+        assert(linked == 0, runtime_read_file(shared ++ ".err"))
+
+fn extra_cell(extra: MatrixExtra, fixtures: & str) -> str:
+    match extra:
+        MatrixExtra.None => ""
+        MatrixExtra.File => f"use c_import(\"stdio.h\")\nlet extra_file = fopen(\"{fixtures}/sample.txt\", \"r\").unwrap()\n"
+        MatrixExtra.Regex => "use std.regex.Regex\nlet extra_re = Regex.compile(\"a+\").unwrap()\n"
+        MatrixExtra.Map => "var extra_map: HashMap[i64, i64] = [1: 2]\n"
+        MatrixExtra.IntChannel => "use std.channel\nlet (extra_tx, extra_rx) = chan[i64](1)\nextra_tx.send(7)\n"
+
+fn count_substr(haystack: & str, needle: & str) -> i32:
+    if needle.len() == 0: return 0
+    var count = 0
+    var at = 0
+    while at + needle.len() <= haystack.len():
+        if haystack.slice(at, at + needle.len()) == needle:
+            count += 1
+            at += needle.len()
+        else: at += 1
+    count
+
+fn find_substr(haystack: & str, needle: & str) -> isize:
+    if needle.len() == 0: return 0
+    var at = 0
+    while at + needle.len() <= haystack.len():
+        if haystack.slice(at, at + needle.len()) == needle: return at
+        at += 1
+    - 1
+fn has_debug_alloc_issue(err: & str) -> str:
+    if err.contains("debug-alloc: DOUBLE FREE"): return "debug-alloc: DOUBLE FREE"
+    if err.contains("debug-alloc: USE AFTER FREE"): return "debug-alloc: USE AFTER FREE"
+    if err.contains("debug-alloc: INVALID FREE"): return "debug-alloc: INVALID FREE"
+    if err.contains("debug-alloc: LEAK"): return "debug-alloc: LEAK"
+    if err.contains("debug-alloc: leak count=") and not err.contains("debug-alloc: leak count=0 "):
+        return "debug-alloc: non-zero leak count"
+    if err.contains("BUG:"): return "compiler BUG"
+    ""
+
+fn sanitize_inline(s: & str) -> str:
+    let one = s.replace("\r", " ").replace("\n", " ").trim()
+    if one.len() > 260: one.slice(0, 260) ++ "..." else: one ++ ""
+
+fn emit_child_result(class_name: & str, detail: & str):
+    print("MATRIX_RESULT\t" ++ class_name ++ "\t" ++ sanitize_inline(detail))
+
+fn run_standard_reach_child(mut session: Session, s: & MatrixScenario, fixtures: & str):
+    let writable = s.event == MatrixEvent.MakeImmutable
+    let pre = session.submit(PRELUDE_CELL)
+    if not pre.ok:
+        let _ = session.close()
+        emit_child_result("setup-error", "prelude: " ++ pre.message)
+        return
+    let ex = extra_cell(s.extra, fixtures)
+    if ex.len() > 0:
+        let ex_run = session.submit(ex)
+        if not ex_run.ok:
+            let _ = session.close()
+            emit_child_result("setup-error", "extra: " ++ ex_run.message)
+            return
+    if s.holder == MatrixHolder.ChannelVal:
+        let ch_open = session.submit("use std.channel\nlet (ch_tx, ch_rx) = chan[fn() -> i64](1)\n")
+        if not ch_open.ok:
+            let _ = session.close()
+            emit_child_result("setup-error", "channel pre: " ++ ch_open.message)
+            return
+    if s.holder == MatrixHolder.ModuleGlobal:
+        let imp = session.submit("use holder.*\n")
+        if not imp.ok:
+            let _ = session.close()
+            emit_child_result("setup-error", "holder import: " ++ imp.message)
+            return
+    if s.unrelated_taken:
+        let u = session.submit("let unrelated_cb = zero_cb\n")
+        if not u.ok:
+            let _ = session.close()
+            emit_child_result("setup-error", "unrelated: " ++ u.message)
+            return
+
+    // Cell: bind `b` and declare the reading/writing body.
+    let bind_kw = if writable: "var" else: "let"
+    let bind_line = f"{bind_kw} b = make_b()\n"
+    let body_src = if writable:
+        bind_line ++ "fn f() -> i64:\n    print(\"WRITE_B\")\n    b = Box.new(BoxVal { x: 99, label: \"mut\" })\n    b.x\n"
+    else:
+        match s.body:
+            MatrixBody.Fn => bind_line ++ "fn f() -> i64: read_val(b)\n"
+            MatrixBody.Method => bind_line ++ "type Reader { z: i64 }\nimpl Reader:\n    fn f() -> i64: read_val(b)\nlet rdr = Reader { z: 0 }\n"
+            MatrixBody.TraitMethod => bind_line ++ "trait ReadTr:\n    fn f(self: &Self) -> i64\ntype Reader { z: i64 }\nimpl ReadTr for Reader:\n    fn f() -> i64: read_val(b)\nlet rdr = Reader { z: 0 }\n"
+            MatrixBody.DefaultMethod => bind_line ++ "fn f() -> i64: read_val(b)\ntrait DefTr:\n    fn run(self: &Self) -> i64: f()\ntype DefW { z: i64 }\nimpl DefTr for DefW {}\nlet dw = DefW { z: 0 }\n"
+            MatrixBody.Generic =>
+                if s.change == MatrixChange.SameHeaderOtherResult:
+                    bind_line ++ "fn f[T](x: &T): read_val(b)\n"
+                else if s.change == MatrixChange.SameHeaderAliasResult:
+                    bind_line ++ "type Out = i64\nfn f[T](x: &T) -> Out: read_val(b)\n"
+                else: bind_line ++ "fn f[T](x: &T) -> i64: read_val(b)\n"
+            MatrixBody.Clause => bind_line ++ "fn f(0: i64) -> i64: read_val(b)\nfn f(n: i64) -> i64: n\n"
+            MatrixBody.TopClosure => bind_line ++ "fn f() -> i64: read_val(b)\n"
+            MatrixBody.InnerClosure => bind_line ++ "fn f() -> i64:\n    let c: fn() -> i64 = () => read_val(b)\n    c()\n"
+            MatrixBody.CapturingClosure => bind_line ++ "fn f() -> i64:\n    let k = 0\n    let c: fn() -> i64 = () => k + read_val(b)\n    c()\n"
+            MatrixBody.AsyncBlock => bind_line ++ "fn f() -> i64: read_val(b)\n"
+            MatrixBody.Comprehension => bind_line ++ "gen fn ones() -> i64:\n    yield 1\nfn f() -> i64: read_val(b)\n"
+            MatrixBody.Generator => bind_line ++ "gen fn g_read() -> i64:\n    yield 1\n    yield read_val(b)\n"
+            MatrixBody.Destructor => bind_line ++ "type DropReader { z: i64 }\nimpl Drop for DropReader:\n    move fn drop(): print(f\"TOUCH_B:{read_val_silent(b)}\")\nlet dr = DropReader { z: 0 }\n"
+            MatrixBody.ClosureOwnedDrop => bind_line ++ "type OwnedD { z: i64 }\nimpl Drop for OwnedD:\n    move fn drop(): print(f\"TOUCH_B:{read_val_silent(b)}\")\nfn mk_own() -> fn() -> i64:\n    let d = OwnedD { z: 1 }\n    move () => d.z\nlet own_c = mk_own()\n"
+            MatrixBody.PulledGenOwnedDrop => bind_line ++ "type OwnedGD { z: i64 }\nimpl Drop for OwnedGD:\n    move fn drop(): print(f\"TOUCH_B:{read_val_silent(b)}\")\ngen fn hold_drop(d: OwnedGD) -> i64:\n    yield d.z\n    yield d.z\nvar pg = hold_drop(OwnedGD { z: 1 }).pull()\nlet _ = pg.next()\n"
+            MatrixBody.TraitObjDrop => bind_line ++ "trait ObjTr:\n    fn ping(self: &Self) -> i64\ntype ObjW { z: i64 }\nimpl ObjTr for ObjW:\n    fn ping() -> i64: z\nimpl Drop for ObjW:\n    move fn drop(): print(f\"TOUCH_B:{read_val_silent(b)}\")\nlet obj: Box[dyn ObjTr] = Box.new(ObjW { z: 1 })\n"
+            MatrixBody.TraitObjMethod => bind_line ++ "trait ObjTr:\n    fn ping(self: &Self) -> i64\ntype ObjW { z: i64 }\nimpl ObjTr for ObjW:\n    fn ping() -> i64: read_val(b)\nlet obj: Box[dyn ObjTr] = Box.new(ObjW { z: 1 })\n"
+            _ => ""
+    let b_run = session.submit(body_src)
+    if not b_run.ok:
+        let _ = session.close()
+        emit_child_result("setup-error", "body: " ++ b_run.message)
+        return
+
+    // Cell: create the holder (if any).
+    var holder_src = ""
+    if s.body == MatrixBody.TopClosure: holder_src = "let h: fn() -> i64 = () => f()\n"
+    else if s.body == MatrixBody.AsyncBlock:
+        holder_src = "let h: fn() -> Task[i64] = () => async { f() }\n"
+    else if s.body == MatrixBody.Comprehension:
+        holder_src = "let h: fn() -> List[i64] = () => [f() for _ in ones()]\n"
+    else if s.body == MatrixBody.Generic:
+        if s.change == MatrixChange.OtherShape: holder_src = "fn g() -> i64: f(\"hello\")\n"
+        else: holder_src = "fn g() -> i64: f(1)\n"
+    else if s.body == MatrixBody.Clause:
+        if s.holder == MatrixHolder.LiveCaller: holder_src = "fn g() -> i64: f(0)\n"
+    else if s.body == MatrixBody.Method:
+        if s.holder == MatrixHolder.LiveCaller: holder_src = "fn g() -> i64: rdr.f()\n"
+    else if s.body == MatrixBody.Generator:
+        if s.holder == MatrixHolder.PulledGenSuspended:
+            holder_src = "var pg = g_read().pull()\nlet _ = pg.next()\n"
+        else if s.holder == MatrixHolder.UnpulledGen: holder_src = "let ug = g_read()\n"
+    else if s.body == MatrixBody.Fn or s.body == MatrixBody.InnerClosure or s.body == MatrixBody.CapturingClosure:
+        holder_src = match s.holder:
+            MatrixHolder.LiveCaller => "fn g() -> i64: f()\n"
+            MatrixHolder.LetVal => "let h = f\n"
+            MatrixHolder.VarVal => "var h = f\n"
+            MatrixHolder.ListVal => "let h = [f]\n"
+            MatrixHolder.DeepRecord => "type W1 { v: fn() -> i64 }\ntype W2 { v: W1 }\ntype W3 { v: W2 }\ntype W4 { v: W3 }\ntype W5 { v: W4 }\ntype W6 { v: W5 }\ntype W7 { v: W6 }\ntype W8 { v: W7 }\ntype W9 { v: W8 }\nlet h = W9 { v: W8 { v: W7 { v: W6 { v: W5 { v: W4 { v: W3 { v: W2 { v: W1 { v: f } } } } } } } } }\n"
+            MatrixHolder.TraitObject => "trait Calls:\n    fn call(self: &Self) -> i64\ntype CW { held: fn() -> i64 }\nimpl Calls for CW:\n    fn call() -> i64:\n        let p = held\n        p()\nlet h: Box[dyn Calls] = Box.new(CW { held: f })\n"
+            MatrixHolder.ChannelVal => "ch_tx.send(f)\n"
+            MatrixHolder.ModuleGlobal => "put(BoxedCb { cb: f })\n"
+            MatrixHolder.UnpulledGen => "gen fn hold_g(cb: fn() -> i64) -> i64:\n    yield cb()\nlet ug = hold_g(f)\n"
+            MatrixHolder.PulledGenArg => "gen fn hold_g(cb: fn() -> i64) -> i64:\n    yield 1\n    yield cb()\nvar pg = hold_g(f).pull()\nlet _ = pg.next()\n"
+            MatrixHolder.PendingTask => "use std.channel\nlet (pt_rtx, pt_rrx) = chan[i64](1)\nlet (pt_gtx, pt_grx) = chan[i64](1)\nasync fn wait_call(r: Sender[i64], g: Receiver[i64]) -> i64:\n    r.send(1)\n    let _ = g.recv()\n    f()\nlet pt = wait_call(pt_rtx, pt_grx)\nassert((pt_rrx.recv() ?? 0) == 1)\n"
+            MatrixHolder.CCallback => f"use c_import(\"{fixtures}/cb.h\", link: \"{shared_lib_path(fixtures, \"cb\")}\")\nunsafe \{ c_cb_set(f) }\n"
+            MatrixHolder.OtherClosure => "let h: fn() -> i64 = () => f()\n"
+            _ => ""
+    if holder_src.len() > 0:
+        let h_run = session.submit(holder_src)
+        if not h_run.ok:
+            let _ = session.close()
+            emit_child_result("setup-error", "holder: " ++ h_run.message)
+            return
+
+    // Cell: apply the change (if any).
+    var change_src = ""
+    if s.change == MatrixChange.SameShape:
+        change_src = match s.body:
+            MatrixBody.Method => "impl Reader:\n    fn f() -> i64: 100\n"
+            MatrixBody.TraitMethod => "impl ReadTr for Reader:\n    fn f() -> i64: 100\n"
+            MatrixBody.Generic => "fn f[T](x: &T) -> i64: 100\n"
+            MatrixBody.Clause => "fn f(0: i64) -> i64: 100\nfn f(n: i64) -> i64: n\n"
+            MatrixBody.Generator => "gen fn g_read() -> i64:\n    yield 1\n    yield 100\n"
+            _ => "fn f() -> i64: 100\n"
+    else if s.change == MatrixChange.OtherShape:
+        change_src = match s.body:
+            MatrixBody.Method => "impl Reader:\n    fn f(k: i64) -> i64: k\n"
+            MatrixBody.TraitMethod => "impl ReadTr for Reader:\n    fn f(k: i64) -> i64: k\n"
+            MatrixBody.Generic => "fn f[T](x: &T) -> i64: *x + 1\n"
+            MatrixBody.Clause => "fn f(\"a\": str) -> i64: 100\nfn f(s: str) -> i64: s.len()\n"
+            MatrixBody.Generator => "gen fn g_read(k: i64) -> i64:\n    yield k\n"
+            _ => "fn f(k: i64) -> i64: k\n"
+    else if s.change == MatrixChange.SameHeaderOtherResult:
+        change_src = "fn f[T](x: &T): \"other\"\n"
+    else if s.change == MatrixChange.SameHeaderAliasResult:
+        change_src = "type Out = str\nfn f[T](x: &T) -> Out: \"other\"\n"
+    else if s.change == MatrixChange.HolderRebound:
+        change_src = match s.holder:
+            MatrixHolder.LetVal => "let h = zero_cb\n"
+            MatrixHolder.VarVal => "var h = zero_cb\n"
+            MatrixHolder.ListVal => "let h = [zero_cb]\n"
+            MatrixHolder.DeepRecord => "let h = W9 { v: W8 { v: W7 { v: W6 { v: W5 { v: W4 { v: W3 { v: W2 { v: W1 { v: zero_cb } } } } } } } } }\n"
+            MatrixHolder.TraitObject => "let h: Box[dyn Calls] = Box.new(CW { held: zero_cb })\n"
+            MatrixHolder.OtherClosure => "let h: fn() -> i64 = () => 100\n"
+            _ => ""
+    else if s.change == MatrixChange.HolderFnRedefined: change_src = "fn g() -> i64: 100\n"
+    if change_src.len() > 0:
+        let c_run = session.submit(change_src)
+        if not c_run.ok:
+            let _ = session.close()
+            if c_run.phase == "compile":
+                emit_child_result("wrong", "change failed in compiler: " ++ c_run.message)
+            else: emit_child_result("setup-error", "change: " ++ c_run.message)
+            return
+
+    // Event cell.
+    let event_src = match s.event:
+        MatrixEvent.Move => "eat(move b)\n"
+        MatrixEvent.RebindType => "let b = \"other\"\n"
+        MatrixEvent.RebindView => "let b = &xs_view[0]\n"
+        MatrixEvent.MakeImmutable => "let b = Box.new(BoxVal { x: 42, label: \"heap\" })\n"
+        _ => ""
+    let ev_run = session.submit(event_src)
+
+    // Build the ground-truth probe calling EVERY live root (names + holder).
+    var probe_src = ""
+    // Names root: call the body by name if its name is still directly callable without type error.
+    if s.body == MatrixBody.Fn or s.body == MatrixBody.InnerClosure or s.body == MatrixBody.CapturingClosure:
+        if s.change == MatrixChange.OtherShape: probe_src ++= "let _n = f(100)\n" else: probe_src ++= "let _n = f()\n"
+    else if s.body == MatrixBody.Method:
+        if s.change == MatrixChange.OtherShape: probe_src ++= "let _n = rdr.f(100)\n" else: probe_src ++= "let _n = rdr.f()\n"
+    else if s.body == MatrixBody.TraitMethod: probe_src ++= "let _n = rdr.f()\n"
+    else if s.body == MatrixBody.DefaultMethod: probe_src ++= "let _n = dw.run()\n"
+    else if s.body == MatrixBody.Clause:
+        if s.change == MatrixChange.OtherShape: probe_src ++= "let _n = f(\"a\")\n" else: probe_src ++= "let _n = f(0)\n"
+    else if s.body == MatrixBody.TraitObjMethod or s.body == MatrixBody.TraitObjDrop:
+        probe_src ++= "let _n = obj.ping()\n"
+    else if s.body == MatrixBody.ClosureOwnedDrop: probe_src ++= "let _n = own_c()\n"
+
+    // Holder root: call the holder.
+    if s.body == MatrixBody.TopClosure: probe_src ++= "let _h = h()\n"
+    else if s.body == MatrixBody.AsyncBlock: probe_src ++= "let _h = h().await\n"
+    else if s.body == MatrixBody.Comprehension: probe_src ++= "let _h = h()[0]\n"
+    else if s.body == MatrixBody.Generic: probe_src ++= "let _h = g()\n"
+    else if s.body == MatrixBody.Clause and s.holder == MatrixHolder.LiveCaller:
+        probe_src ++= "let _h = g()\n"
+    else if s.body == MatrixBody.Method and s.holder == MatrixHolder.LiveCaller:
+        probe_src ++= "let _h = g()\n"
+    else if s.body == MatrixBody.Generator:
+        if s.holder == MatrixHolder.PulledGenSuspended: probe_src ++= "let _h = pg.next() ?? -1\n"
+        else if s.holder == MatrixHolder.UnpulledGen:
+            probe_src ++= "var _acc = 0\nfor v in ug: _acc = v\n"
+    else if s.body == MatrixBody.Fn or s.body == MatrixBody.InnerClosure or s.body == MatrixBody.CapturingClosure:
+        probe_src ++= match s.holder:
+            MatrixHolder.LiveCaller => "let _h = g()\n"
+            MatrixHolder.LetVal => "let _h = h()\n"
+            MatrixHolder.VarVal => "let _h = h()\n"
+            MatrixHolder.ListVal => "let _h = h[0]()\n"
+            MatrixHolder.DeepRecord => "let _h = (h.v.v.v.v.v.v.v.v.v)()\n"
+            MatrixHolder.TraitObject => "let _h = h.call()\n"
+            MatrixHolder.ChannelVal => "let _cb = ch_rx.recv() ?? zero_cb\nlet _h = _cb()\n"
+            MatrixHolder.ModuleGlobal => "let _h = run()\n"
+            MatrixHolder.UnpulledGen => "var _acc = 0\nfor v in ug: _acc = v\n"
+            MatrixHolder.PulledGenArg => "let _h = pg.next() ?? -1\n"
+            MatrixHolder.PendingTask => "pt_gtx.send(1)\nlet _h = pt.await\n"
+            MatrixHolder.CCallback => "let _h = c_cb_call()\n"
+            MatrixHolder.OtherClosure => "let _h = h()\n"
+            _ => ""
+
+    var probe_ok = true
+    var probe_out = ""
+    var probe_msg = ""
+    if probe_src.len() > 0:
+        let p_run = session.submit(probe_src)
+        probe_ok = p_run.ok
+        probe_out = p_run.output ++ ""
+        probe_msg = p_run.message ++ ""
+
+    let closed = session.close()
+    let combined_out = probe_out ++ closed.output
+    let marker = if writable: "WRITE_B" else: "TOUCH_B"
+    let touched = combined_out.contains(marker)
+    let corrupt = combined_out.contains("CORRUPT_B:")
+    let touch_at = find_substr(combined_out, "TOUCH_B:")
+    let drop_at = find_substr(combined_out, "DROP_B:")
+    let bad_drop_order = touch_at >= 0 and drop_at >= 0 and drop_at < touch_at
+
+    if not closed.ok:
+        emit_child_result("wrong", "close failed: " ++ closed.message)
+        return
+    if ev_run.ok:
+        if not probe_ok: emit_child_result("wrong", "accepted, then probe failed: " ++ probe_msg)
+        else if corrupt or bad_drop_order or touched:
+            emit_child_result("wrong", f"accepted, yet live holder executed {marker} after event")
+        else: emit_child_result("right", "accepted, no live holder reached binding")
+    else:
+        if not probe_ok: emit_child_result("wrong", "refused, then probe failed: " ++ probe_msg)
+        else if corrupt or bad_drop_order:
+            emit_child_result("wrong", "refused, yet probe/close read corrupted or destroyed b")
+        else if touched: emit_child_result("right", f"refused, live holder reached {marker}")
+        else:
+            emit_child_result("over-blocking", "refused (" ++ ev_run.message ++ "), yet no live holder reached binding")
+
+fn run_close_order_child(mut session: Session, s: & MatrixScenario):
+    let pre = session.submit(PRELUDE_CELL)
+    if not pre.ok:
+        emit_child_result("setup-error", "prelude: " ++ pre.message)
+        return
+    if s.body == MatrixBody.TwoClosuresOneDestructor:
+        let c1 = session.submit("let c1: fn() -> i64 = () => 1\nlet c2: fn() -> i64 = () => 2\n")
+        if not c1.ok:
+            emit_child_result("setup-error", "closures: " ++ c1.message)
+            return
+        let ev = session.submit("type PairD { z: i64 }\nimpl Drop for PairD:\n    move fn drop(): print(f\"PAIR:{c1() + c2()}\")\nlet pd = PairD { z: 0 }\n")
+        if not ev.ok:
+            // Ground truth: verify c1 and c2 are independent pure closures (neither drops or touches the other).
+            let check = session.submit("c1() + c2()\n")
+            let closed = session.close()
+            if check.ok and check.shown.value == "3" and closed.ok:
+                emit_child_result("over-blocking", "refused independent closures + destructor: " ++ ev.message)
+            else: emit_child_result("wrong", "refused and probe failed: " ++ ev.message)
+            return
+        let closed = session.close()
+        if closed.ok and closed.output.contains("PAIR:3"):
+            emit_child_result("right", "accepted and closed cleanly")
+        else:
+            emit_child_result("wrong", "close failed or wrong drop output: " ++ closed.output ++ " " ++ closed.message)
+        return
+
+    // All other Close scenarios: holder/destructor is declared FIRST, `b` is declared SECOND,
+    // and `f` is redefined in Cell 2 to read `b`. At close(), the destructor MUST drop BEFORE `b`.
+    let cell1 = match s.body:
+        MatrixBody.Destructor => "fn f() -> i64: 1\ntype DropReader { z: i64 }\nimpl Drop for DropReader:\n    move fn drop(): print(f\"TOUCH_B:{f()}\")\nlet dr = DropReader { z: 0 }\n"
+        MatrixBody.ClosureOwnedDrop => "fn f() -> i64: 1\ntype OwnedD { z: i64 }\nimpl Drop for OwnedD:\n    move fn drop(): print(f\"TOUCH_B:{f()}\")\nfn mk_own() -> fn() -> i64:\n    let d = OwnedD { z: 1 }\n    move () => d.z\nlet own_c = mk_own()\n"
+        MatrixBody.PulledGenOwnedDrop => "fn f() -> i64: 1\ntype OwnedGD { z: i64 }\nimpl Drop for OwnedGD:\n    move fn drop(): print(f\"TOUCH_B:{f()}\")\ngen fn hold_drop(d: OwnedGD) -> i64:\n    yield d.z\n    yield d.z\nvar pg = hold_drop(OwnedGD { z: 1 }).pull()\nlet _ = pg.next()\n"
+        MatrixBody.TraitObjDrop => "fn f() -> i64: 1\ntrait ObjTr:\n    fn ping(self: &Self) -> i64\ntype ObjW { z: i64 }\nimpl ObjTr for ObjW:\n    fn ping() -> i64: z\nimpl Drop for ObjW:\n    move fn drop(): print(f\"TOUCH_B:{f()}\")\nlet obj: Box[dyn ObjTr] = Box.new(ObjW { z: 1 })\n"
+        _ => ""
+    let r1 = session.submit(cell1)
+    if not r1.ok:
+        emit_child_result("setup-error", "cell1: " ++ r1.message)
+        return
+    let r2 = session.submit("let b = make_b()\nfn f() -> i64: read_val_silent(b)\n")
+    if not r2.ok:
+        let _ = session.close()
+        emit_child_result("over-blocking", "cell2 refused (no real cycle): " ++ r2.message)
+        return
+    let closed = session.close()
+    if not closed.ok:
+        emit_child_result("wrong", "close failed: " ++ closed.message)
+        return
+    let touch_at = find_substr(closed.output, "TOUCH_B:")
+    let drop_at = find_substr(closed.output, "DROP_B:")
+    if touch_at < 0:
+        emit_child_result("wrong", "destructor did not run at close: " ++ closed.output)
+    else if drop_at >= 0 and drop_at < touch_at:
+        emit_child_result("wrong", "b was destroyed before reading destructor ran: " ++ closed.output)
+    else if not closed.output.contains("TOUCH_B:46"):
+        emit_child_result("wrong", "destructor read corrupted b: " ++ closed.output)
+    else: emit_child_result("right", "destructor ran before b was destroyed")
+
+fn run_special_event_child(mut session: Session, s: & MatrixScenario, fixtures: & str, own: & str):
+    let pre = session.submit(PRELUDE_CELL)
+    if not pre.ok:
+        emit_child_result("setup-error", "prelude: " ++ pre.message)
+        return
+
+    if s.event == MatrixEvent.StopBeforeBind:
+        let c1 = session.submit("fn f() -> i64: 1\n")
+        if not c1.ok:
+            emit_child_result("setup-error", "c1: " ++ c1.message)
+            return
+        let hold_src = match s.holder:
+            MatrixHolder.LiveCaller => "fn g() -> i64: f()\n"
+            MatrixHolder.LetVal => "let h = f\n"
+            MatrixHolder.TraitObject => "trait Calls:\n    fn call(self: &Self) -> i64\ntype CW { held: fn() -> i64 }\nimpl Calls for CW:\n    fn call() -> i64:\n        let p = held\n        p()\nlet h: Box[dyn Calls] = Box.new(CW { held: f })\n"
+            MatrixHolder.OtherClosure => "let h: fn() -> i64 = () => f()\n"
+            _ => ""
+        let c2 = session.submit(hold_src)
+        if not c2.ok:
+            emit_child_result("setup-error", "c2: " ++ c2.message)
+            return
+        let stopped = session.submit("boom(true)\nlet b = make_b()\nfn f() -> i64: read_val(b)\n")
+        if stopped.ok or stopped.caught == 0:
+            emit_child_result("setup-error", "expected panic stop: " ++ stopped.message)
+            return
+        let probe_src = match s.holder:
+            MatrixHolder.LiveCaller => "g()\n"
+            MatrixHolder.LetVal => "h()\n"
+            MatrixHolder.TraitObject => "h.call()\n"
+            MatrixHolder.OtherClosure => "h()\n"
+            _ => ""
+        let ev = session.submit(probe_src)
+        let closed = session.close()
+        if not closed.ok:
+            emit_child_result("wrong", "close failed: " ++ closed.message)
+            return
+        if ev.ok:
+            emit_child_result("wrong", "call to holder reaching unset binding was accepted: out=" ++ ev.output ++ " val=" ++ ev.shown.value)
+        else if ev.caught != 0:
+            emit_child_result("wrong", "call reached unset binding and panicked at runtime instead of static refusal: " ++ ev.message)
+        else: emit_child_result("right", "call reaching unset binding refused statically")
+        return
+
+    if s.event == MatrixEvent.StopInsideBind:
+        let stopped = session.submit("let b = fail_box(true)\n")
+        if stopped.ok or stopped.caught == 0:
+            emit_child_result("setup-error", "expected panic stop")
+            return
+        let read_try = session.submit("b.x\n")
+        let rebind_try = session.submit("let b = \"other\"\nb\n")
+        let closed = session.close()
+        if read_try.ok: emit_child_result("wrong", "unset binding was readable")
+        else if not rebind_try.ok or rebind_try.shown.value != "other":
+            emit_child_result("wrong", "rebind after failed let failed: " ++ rebind_try.message)
+        else if not closed.ok: emit_child_result("wrong", "close failed: " ++ closed.message)
+        else: emit_child_result("right", "failed let stayed absent and rebound cleanly")
+        return
+
+    if s.event == MatrixEvent.StopAfterBind:
+        let stopped = session.submit("let b = make_b()\nfn g() -> i64: read_val(b)\nboom(true)\n")
+        if stopped.ok or stopped.caught == 0:
+            emit_child_result("setup-error", "expected panic stop")
+            return
+        let read_try = session.submit("g()\n")
+        let closed = session.close()
+        let makes = count_substr(stopped.output, "MAKE_B")
+        let drops = count_substr(stopped.output ++ read_try.output ++ closed.output, "DROP_B:")
+        if not read_try.ok or read_try.shown.value != "46":
+            emit_child_result("wrong", "completed binding unreadable after stop: " ++ read_try.shown.value ++ " " ++ read_try.message)
+        else if not closed.ok or drops != makes:
+            emit_child_result("wrong", f"drop mismatch makes={makes} drops={drops}")
+        else: emit_child_result("right", "completed binding survived stop and dropped once")
+        return
+
+    if s.event == MatrixEvent.StopAfterStore:
+        let setup = session.submit("type Bomb { z: i64 }\nimpl Drop for Bomb:\n    move fn drop(): panic(\"bomb\")\nfn keep(x: &Bomb) -> Box[BoxVal]: make_b()\n")
+        if not setup.ok:
+            emit_child_result("setup-error", "bomb setup: " ++ setup.message)
+            return
+        let stopped = session.submit("let b = keep(&Bomb { z: 0 })\n")
+        if stopped.ok or stopped.caught == 0:
+            emit_child_result("setup-error", "expected bomb panic")
+            return
+        let closed = session.close()
+        let all_out = stopped.output ++ closed.output
+        let makes = count_substr(all_out, "MAKE_B")
+        let drops = count_substr(all_out, "DROP_B:")
+        if not closed.ok: emit_child_result("wrong", "close failed: " ++ closed.message)
+        else if drops != makes:
+            emit_child_result("wrong", f"stored value leaked after temp drop panic (makes={makes}, drops={drops})")
+        else:
+            emit_child_result("right", f"stored value destroyed cleanly (makes={makes}, drops={drops})")
+        return
+
+    if s.event == MatrixEvent.FailLoad:
+        let shared_fail = shared_lib_path(fixtures, "fail")
+        let saved_limit = session.code.orc.jit_bytes_limit
+        session.code.orc.jit_bytes_limit = 1
+        let c1 = session.submit(f"use c_import(\"{fixtures}/fail.h\", link: \"{shared_fail}\")\nc_fail_fn()\n")
+        session.code.orc.jit_bytes_limit = saved_limit
+        if c1.ok or c1.phase != "limit":
+            emit_child_result("setup-error", f"expected load limit failure, got ok={c1.ok} phase={c1.phase} msg={c1.message}")
+            return
+        let probe_cell = "extern fn c_fail_fn() -> i64\nunsafe { c_fail_fn() }\n"
+        let ev = session.submit(probe_cell)
+        let closed = session.close()
+        // Control: run the exact same probe in a fresh session.
+        let ctrl_dir = own ++ "/ctrl"
+        assert(runtime_mkdir_p(ctrl_dir) == 0)
+        var (ctrl, cprob) = session_open(ctrl_dir ++ "/notebook.with", ctrl_dir, 1)
+        assert(cprob.len() == 0, cprob)
+        let ctrl_ev = ctrl.submit(probe_cell)
+        let _ = ctrl.close()
+        let _ = ctrl.code.dispose()
+        if not closed.ok: emit_child_result("wrong", "close failed: " ++ closed.message)
+        else if ev.ok != ctrl_ev.ok:
+            emit_child_result("wrong", f"abandoned cell leaked native symbol (accepted={ev.ok}, fresh={ctrl_ev.ok}, val={ev.shown.value})")
+        else: emit_child_result("right", "abandoned cell left no native symbol behind")
+        return
+
+    if s.event == MatrixEvent.CallBeforeInitVar:
+        let c1 = session.submit("fn one() -> i64: 1\nvar cb: fn() -> i64 = one\nfn call_cb() -> i64: cb()\ncall_cb()\n")
+        if not c1.ok:
+            emit_child_result("setup-error", "c1: " ++ c1.message)
+            return
+        let ev = session.submit("fn reads_b() -> i64: read_val(b)\ncb = reads_b\ncall_cb()\nlet b = make_b()\n")
+        let closed = session.close()
+        if not closed.ok: emit_child_result("wrong", "close failed: " ++ closed.message)
+        else if ev.ok or ev.caught != 0:
+            emit_child_result("wrong", "callable assigned in later cell reached binding before its let ran")
+        else: emit_child_result("right", "call through later callable before binding refused")
+        return
+
+    if s.event == MatrixEvent.CallBeforeInitDyn:
+        let c1 = session.submit("trait DynR:\n    fn run(self: &Self) -> i64\ntype D1 { z: i64 }\nimpl DynR for D1:\n    fn run() -> i64: 1\nfn call_dyn(d: &dyn DynR) -> i64: d.run()\ncall_dyn(&D1 { z: 0 })\n")
+        if not c1.ok:
+            emit_child_result("setup-error", "c1: " ++ c1.message)
+            return
+        let ev = session.submit("type D2 { z: i64 }\nimpl DynR for D2:\n    fn run() -> i64: read_val(b)\ncall_dyn(&D2 { z: 0 })\nlet b = make_b()\n")
+        let closed = session.close()
+        if not closed.ok: emit_child_result("wrong", "close failed: " ++ closed.message)
+        else if ev.ok or ev.caught != 0:
+            emit_child_result("wrong", "later trait impl reached binding before its let ran")
+        else: emit_child_result("right", "call through later trait impl before binding refused")
+        return
+
+    if s.event == MatrixEvent.ViewAcrossWriter:
+        let c1 = session.submit("var xs: List[i64] = [1, 2]\nfn mutate() -> i64: 0\nfn caller() -> i64: mutate()\ncaller()\n")
+        if not c1.ok:
+            emit_child_result("setup-error", "c1: " ++ c1.message)
+            return
+        let c2 = session.submit("fn mutate() -> i64:\n    for i in 0..256: xs.push(i)\n    xs.len()\n")
+        if not c2.ok:
+            emit_child_result("setup-error", "c2: " ++ c2.message)
+            return
+        let ev = session.submit("let v = &xs[0]\nlet _ = caller()\n*v\n")
+        let closed = session.close()
+        if not closed.ok: emit_child_result("wrong", "close failed: " ++ closed.message)
+        else if ev.ok:
+            emit_child_result("wrong", "view held across call to redefined writer was accepted (val=" ++ ev.shown.value ++ ")")
+        else: emit_child_result("right", "view held across call to redefined writer refused")
+        return
+
+pub fn run_reach_matrix_child(index: i32):
+    comptime_workspace_native_register()
+    let scenarios = build_reach_matrix_scenarios()
+    assert(index >= 0 and index < scenarios.len32(), f"invalid scenario index {index}")
+    let s = scenarios[index]
+    let fixtures = runtime_getenv("WITH_REACH_MATRIX_FIXTURES")
+    let own = runtime_getenv("WITH_REACH_MATRIX_OWN")
+    assert(fixtures.len() > 0 and own.len() > 0, "missing matrix child directories")
+    assert(runtime_mkdir_p(own) == 0)
+    assert(runtime_write_file(own ++ "/holder.with", HOLDER_MOD) == 0)
+
+    var (session, problem) = session_open(own ++ "/notebook.with", own, 1)
+    assert(problem.len() == 0, problem)
+    session.capture = own ++ "/cap-"
+    session.exe = env("WITH_TEST_COMPILER")
+
+    if s.event == MatrixEvent.Close: run_close_order_child(session, s)
+    else if s.event == MatrixEvent.Move or s.event == MatrixEvent.RebindType or s.event == MatrixEvent.RebindView or s.event == MatrixEvent.MakeImmutable:
+        run_standard_reach_child(session, s, fixtures)
+    else: run_special_event_child(session, s, fixtures, own)
+
+    let _ = session.code.dispose()
+
+fn parse_child_outcome(index: i32, label: & str, status: i32, out: & str, err: & str) -> MatrixOutcome:
+    let alloc_issue = has_debug_alloc_issue(err)
+    var parsed_class = ""
+    var parsed_detail = ""
+    for line in out.split("\n"):
+        if line.starts_with("MATRIX_RESULT\t"):
+            let rest = line.slice(14, line.len())
+            let tab = find_substr(rest, "\t")
+            if tab >= 0:
+                parsed_class = rest.slice(0, tab) ++ ""
+                parsed_detail = rest.slice(tab + 1, rest.len()) ++ ""
+    if parsed_class == "setup-error":
+        return MatrixOutcome {index, label: label ++ "", class_name: "setup-error", detail: parsed_detail}
+    if status != 0:
+        let reason = if alloc_issue.len() > 0: f"exit {status}, {alloc_issue}" else: f"crash exit {status}"
+        return MatrixOutcome {index, label: label ++ "", class_name: "wrong", detail: reason}
+    if alloc_issue.len() > 0:
+        return MatrixOutcome {index, label: label ++ "", class_name: "wrong", detail: alloc_issue ++ (if parsed_detail.len() > 0: "; " ++ parsed_detail else: "")}
+    if parsed_class.len() == 0:
+        return MatrixOutcome {index, label: label ++ "", class_name: "wrong", detail: "child produced no verdict; stderr=" ++ sanitize_inline(err)}
+    MatrixOutcome {index, label: label ++ "", class_name: parsed_class, detail: parsed_detail}
+
+pub fn run_session_reach_matrix() -> (i32, i32, i32, i32, i32):
+    comptime_workspace_native_register()
+    let scenarios = build_reach_matrix_scenarios()
+    let filter = runtime_getenv("WITH_REACH_MATRIX_FILTER")
+    let selected: List[i32] = []
+    for (i, s) in scenarios.enumerate():
+        let label = scenario_label(s)
+        if filter.len() == 0 or label.contains(filter): selected.push(i as i32)
+
+    let dir = runtime_temp_dir() ++ f"/with-session-reach-matrix-{runtime_getpid()}"
+    let fixtures = dir ++ "/fixtures"
+    let compiler_exe = env("WITH_TEST_COMPILER")
+    assert(compiler_exe.len() > 0, "WITH_TEST_COMPILER is required to build matrix fixtures")
+    build_fixtures(fixtures, compiler_exe)
+
+    let saved_vars = [
+        ("WITH_ALLOC_SYSTEM", runtime_getenv("WITH_ALLOC_SYSTEM")),
+        ("WITH_ALLOC_NO_REUSE", runtime_getenv("WITH_ALLOC_NO_REUSE")),
+        ("WITH_DEBUG_ALLOC", runtime_getenv("WITH_DEBUG_ALLOC")),
+        ("WITH_DEBUG_ALLOC_FILTER", runtime_getenv("WITH_DEBUG_ALLOC_FILTER")),
+        ("WITH_ENABLE_MIR_VALUE_LOCALS", runtime_getenv("WITH_ENABLE_MIR_VALUE_LOCALS")),
+        ("WITH_REACH_MATRIX_FIXTURES", runtime_getenv("WITH_REACH_MATRIX_FIXTURES")),
+        ("WITH_REACH_MATRIX_OWN", runtime_getenv("WITH_REACH_MATRIX_OWN")),
+    ]
+    assert(runtime_setenv("WITH_ALLOC_SYSTEM", "") == 0)
+    assert(runtime_setenv("WITH_ALLOC_NO_REUSE", "1") == 0)
+    assert(runtime_setenv("WITH_DEBUG_ALLOC", "1") == 0)
+    assert(runtime_setenv("WITH_DEBUG_ALLOC_FILTER", "non-root") == 0)
+    assert(runtime_setenv("WITH_ENABLE_MIR_VALUE_LOCALS", "1") == 0)
+    assert(runtime_setenv("WITH_REACH_MATRIX_FIXTURES", fixtures) == 0)
+
+    let max_workers = 6
+    let timeout_ns: i64 = 60_000_000_000
+    let active_pids: List[i32] = []
+    let active_slots: List[i32] = []
+    let active_idx: List[i32] = []
+    let active_started: List[i64] = []
+    let outcomes: List[MatrixOutcome] = []
+    for _ in 0 .. selected.len():
+        outcomes.push(MatrixOutcome {index: - 1, label: "", class_name: "", detail: ""})
+
+    var next_pos = 0
+    var finished = 0
+    let exe = with_self_exe()
+    while finished < selected.len():
+        while next_pos < selected.len() and active_pids.len() < max_workers:
+            let idx = selected[next_pos]
+            let own = dir ++ f"/run-{idx}"
+            assert(runtime_setenv("WITH_REACH_MATRIX_OWN", own) == 0)
+            let out_path = dir ++ f"/out-{idx}.txt"
+            let err_path = dir ++ f"/err-{idx}.txt"
+            let pid = with_exec_argv_capture_spawn(exe ++ "\0__reach-matrix-child\0" ++ f"{idx}", out_path, err_path)
+            assert(pid > 0, f"failed to spawn child for scenario {idx}")
+            active_pids.push(pid)
+            active_slots.push(next_pos as i32)
+            active_idx.push(idx)
+            active_started.push(with_clock_nanos())
+            next_pos += 1
+        var progressed = false
+        var ai = 0
+        let now = with_clock_nanos()
+        while ai < active_pids.len():
+            let status = with_exec_try_wait(active_pids[ai])
+            if status != - 2:
+                let slot = active_slots[ai]
+                let idx = active_idx[ai]
+                let out = runtime_read_file(dir ++ f"/out-{idx}.txt")
+                let err = runtime_read_file(dir ++ f"/err-{idx}.txt")
+                outcomes[slot] = parse_child_outcome(idx, scenario_label(scenarios[idx]), status, out, err)
+                active_pids.remove(ai)
+                active_slots.remove(ai)
+                active_idx.remove(ai)
+                active_started.remove(ai)
+                finished += 1
+                progressed = true
+            else if now - active_started[ai] > timeout_ns:
+                let slot = active_slots[ai]
+                let idx = active_idx[ai]
+                let _ = with_exec_kill(active_pids[ai])
+                let _ = with_exec_wait(active_pids[ai], 2000)
+                outcomes[slot] = MatrixOutcome {index: idx, label: scenario_label(scenarios[idx]), class_name: "wrong", detail: "child timed out after 60s"}
+                active_pids.remove(ai)
+                active_slots.remove(ai)
+                active_idx.remove(ai)
+                active_started.remove(ai)
+                finished += 1
+                progressed = true
+            else: ai += 1
+        if not progressed: with_usleep(10000)
+
+    for (name, value) in & saved_vars: assert(runtime_setenv(name, value) == 0)
+
+    var n_right = 0
+    var n_over = 0
+    var n_wrong = 0
+    var n_setup = 0
+    for o in & outcomes:
+        if o.class_name == "right": n_right += 1
+        else if o.class_name == "over-blocking": n_over += 1
+        else if o.class_name == "setup-error": n_setup += 1
+        else: n_wrong += 1
+        print(f"[{o.class_name}] #{o.index} {o.label} -- {o.detail}")
+
+    print(f"reach matrix: {outcomes.len()} scenarios, {n_right} right, {n_over} over-blocking, {n_wrong} wrong, {n_setup} setup-error")
+    assert(runtime_remove_tree(dir) == 0)
+    (outcomes.len32(), n_right, n_over, n_wrong, n_setup)

@@ -1,0 +1,11 @@
+use cases.session_reach_matrix.{run_session_reach_matrix, run_reach_matrix_child}
+use compiler.Runtime
+
+fn main:
+    if with_arg_count() == 3 and with_arg_at(1) == "__reach-matrix-child":
+        let index: i32 = with_arg_at(2).parse() ?? - 1
+        run_reach_matrix_child(index)
+        return
+    let (_, _, _, wrong, setup_errors) = run_session_reach_matrix()
+    assert(setup_errors == 0, f"reach matrix had {setup_errors} setup errors")
+    assert(wrong == 0, f"reach matrix found {wrong} wrong scenarios")
