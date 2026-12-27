@@ -51,3 +51,13 @@ pub fn run_session_empty_storage_past_declarations():
     let after = accepted(eng, "read()")
     print(f"a storage a stopped cell left empty, bound after a cell of declarations: {after.exec_result} with [{bound.output.trim()}]")
     session_engine_dispose(eng)
+
+pub fn run_session_move_not_reached():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop():\n        print(f\"drop \{id}\")\nfn pick(really: bool) -> i64:\n    if really: panic(\"stop\")\n    1\nfn eat(n: i64, g: Guard): return")
+    let stopped = ran(eng, "let kept = Guard { id: 5 }\neat(pick(true), move kept)")
+    assert(not stopped.ok, "the cell whose statement panics before its move ran to its end")
+    let read = ran(eng, "kept.id")
+    print(f"a binding a cell made, and a later statement that stopped before it moved it: {if read.ok: read.exec_result else: read.error_message}")
+    session_engine_dispose(eng)
