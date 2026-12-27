@@ -3655,8 +3655,9 @@ impl Sema:
             if idx >= 0 and script_capture_indices.contains(idx):
                 let body = global_effect_body()
                 script_capture_writes.push((body, root))
-                if current_fn_sig_idx >= 0 and body != current_fn_sig_idx:
-                    script_capture_writes.push((current_fn_sig_idx, root))
+                let writer_sig = if closure_owner_sig_idx >= 0: closure_owner_sig_idx else: current_fn_sig_idx
+                if writer_sig >= 0 and body != writer_sig:
+                    script_capture_writes.push((writer_sig, root))
         record_global_data_race_access(root, report_node, GLOBAL_RACE_ACCESS_WRITE)
 
     fn global_effect_body() -> i32:
