@@ -13,6 +13,6 @@ fn main:
     let m: HashMap[i32, i32] = [k: k + 1 for k in [1, 2]]
     let msum = (m.get(1) ?? 0) + (m.get(2) ?? 0) + from_list[0] - 1
     let t = async { base + 5 }
-    let asum = await t
+    let asum = t.await
     let ssum = scope s => s.spawn(() => base + 1).join()
     print(f"{gsum} {msum} {asum} {ssum}")

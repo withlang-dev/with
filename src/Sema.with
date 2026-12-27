@@ -7728,8 +7728,12 @@ impl Sema:
         expire_borrows_in_scope(start)
         let reported_pending_calls: List[i32] = []
         while bind_names.len() > start:
-            let removed_sym: i32 = bind_names[bind_names.len() - 1]
+            let removed_idx = bind_names.len() - 1
+            let removed_sym: i32 = bind_names[removed_idx]
+            let removed_ty: i32 = bind_types[removed_idx]
             let removed_node = binding_decl_node(removed_sym)
+            if current_body != BodyId(0) and len > 1 and not binding_index_is_global(removed_idx, removed_sym):
+                note_audit_drop_type(removed_ty, removed_node)
             if removed_node > 0: ended_bindings.insert(removed_sym, removed_node)
             if session.frame_node > 0 and removed_node >= session.frame_node and ast.script_binding_node(removed_sym) == removed_node and session_cell_main(current_fn_decl_node):
                 if bind_states[bind_states.len() - 1] == VarState.MOVED: session.cell_moves.push(removed_sym) else: session.cell_revives.push(removed_sym)
@@ -11072,12 +11076,13 @@ impl Sema:
         let decl = receiver_decl_node_for_sig(sig)
         let bid = alloc_body(kind, decl, BodyId(0), sig, false)
         body_by_sig.insert(sig, bid as i32)
-        if decl > 0 and kind != BodyKind.INSTANCE and not body_by_node.contains(decl):
+        if decl > 0 and kind != BodyKind.INSTANCE and kind != BodyKind.DISPATCH and not generator_mir_only_fns.contains(sig_names[sig]) and not body_by_node.contains(decl):
             body_by_node.insert(decl, bid as i32)
         bid
 
     mut fn ensure_fn_body(sig: i32, kind: BodyKind, decl: i32, parent: BodyId, may_suspend: bool) -> BodyId:
         if sig < 0 or sig >= sig_names.len32(): return BodyId(0)
+        let is_gen_helper = generator_mir_only_fns.contains(sig_names[sig])
         let existing = body_by_sig.get(sig) ?? 0
         if existing > 0:
             var rec = bodies[existing]
@@ -11087,12 +11092,12 @@ impl Sema:
             if may_suspend: rec.may_suspend = true
             if rec.cell == CellId(0) and current_cell != CellId(0): rec.cell = current_cell
             bodies[existing] = rec
-            if decl > 0 and kind != BodyKind.INSTANCE:
+            if decl > 0 and kind != BodyKind.INSTANCE and kind != BodyKind.DISPATCH and not is_gen_helper:
                 body_by_node.insert(decl, existing)
             return BodyId(existing)
         let bid = alloc_body(kind, decl, parent, sig, may_suspend)
         body_by_sig.insert(sig, bid as i32)
-        if decl > 0 and kind != BodyKind.INSTANCE:
+        if decl > 0 and kind != BodyKind.INSTANCE and kind != BodyKind.DISPATCH and not is_gen_helper:
             body_by_node.insert(decl, bid as i32)
         bid
 
