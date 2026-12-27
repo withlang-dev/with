@@ -629,6 +629,8 @@ publish everything their callers need through a C interface.
 
 | Candidate | Reason to reach for it | Experiment that would justify a provider |
 | --- | --- | --- |
+| R | Statistics and visualization in With notebooks with [ggplot2](https://ggplot2.tidyverse.org/reference/geom_point.html) | Import `r.ggplot2` and plot a With table. Compare the category order, plotted points and warning for a missing measurement with the same plot in R. |
+| Julia | Scientific computing and simulation with [DifferentialEquations.jl](https://docs.sciml.ai/DiffEqDocs/stable/getting_started/) | Import `jl.DifferentialEquations` and pass a With closure for `y′ = −y` with `y(0) = 1`. Check `y(1)` against `1/e` within the test tolerance and verify the closure stays alive through the last callback. |
 | Objective-C and Swift | Apple frameworks and Swift packages | Call a framework, retain an object and deliver a completion on the required executor. Separate platform SDK lookup from Swift Package Manager resolution. |
 | Java and Kotlin | Maven libraries and Android APIs | Use one JVM library from both languages, propagate an exception and release a retained callback. Check Android separately. |
 | C# and other .NET languages | NuGet and existing business libraries | Consume a generic collection and an asynchronous operation, then dispose a resource deterministically. |
@@ -636,7 +638,8 @@ publish everything their callers need through a C interface.
 | Zig | Native libraries and compile-time specialization | Compare a published C interface with a call that needs a new compile-time argument. |
 | Fortran | Scientific solvers and numerical libraries | Pass a strided array to a solver and verify mutation, storage order and the required numerical runtime. |
 
-Don't reserve prefixes for these yet. Bring one real package, its
+The `r` and `jl` spellings illustrate possible imports. No candidate
+prefix is reserved yet. Bring one real package, its
 ordinary upstream caller, the desired With caller and a case that breaks
 a naive binding. Run both callers on the same inputs. Compare the
 answers, errors, effects and resource lifetimes. Record the targets and
