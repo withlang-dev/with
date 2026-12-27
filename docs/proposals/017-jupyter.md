@@ -750,9 +750,9 @@ Each with a test that failed first; merged in #4039.
 
 ### 6A.5 Defects still open
 
-Eleven, on macOS. Archive extraction does not restore a member's
-modification time until a seed carries the runtime call (A3 below). Ten
-are group P: five reads of freed or unset memory from safe code, two
+Fifteen, on macOS. Archive extraction does not restore a member's
+modification time until a seed carries the runtime call (A3 below). Fourteen
+are group P: six reads of freed or unset memory from safe code, two
 wrong behaviours and three defects read in the code, found by the fifth
 review and by `docs/proposals/017-jupyter-surgery.md`, which proposes
 the change that closes them.
@@ -785,12 +785,12 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 135 items, 11 open (A3 and P1 to P10): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 139 items, 15 open (A3 and P1 to P14): 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
 main. O1 to O25, found by a fourth review and by the release checks, are
-fixed on the branch `session/m13`. P1 to P10, found by a fifth review, are
+fixed on the branch `session/m13`. P1 to P14, found by a fifth review and a generated matrix, are
 open and wait for the surgery of `017-jupyter-surgery.md`, ruled to go
 ahead (D294) as a stack on main after this branch lands. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
@@ -1856,6 +1856,43 @@ Read, not run:
   of a name. (Steps 1 and 3.)
 - [ ] P9. About ten fields of the first engine, and their readers, are
   still in Sema, MirLower and Zcu. (Step 1.)
+
+Found by the generated matrix (`cases/session_reach_matrix`, 174
+scenarios, each in a process of its own; written by the reviewer, run
+on `63a03fe24`: 143 right, 2 over-blocking, 29 wrong, of which 16 are
+P1 to P5, P7 and P10):
+
+- [ ] P11. A function's address is handed to a C library as a callback;
+  the function is redefined with another signature; the binding the old
+  body reads is moved or rebound, and the callback then reads freed
+  memory (matrix 41, 136, 153). (Step 6: handed to foreign code.)
+- [ ] P12. A `gen fn` redefined with another signature stops the
+  compiler with invalid MIR: its synthesized run function takes the
+  earlier signature (matrix 85, 86). (Step 3.)
+- [ ] P13. Every cell with a `c_import` leaks compiler memory: the table
+  of emitted names is cleared when an import begins and never freed
+  when it ends (matrix 39, 40, 105 to 108, 135, 152).
+- [ ] P14. A panic inside a pulled generator's body, resumed in a later
+  cell, ends the whole process (exit 134). Found when the presence
+  check tripped inside P10's generator; it happens with no redefinition
+  (`gen fn` that yields once and then panics).
+
+Over-blocking the matrix found beside P6: a move is refused while a
+suspended task that has not yet called the function is alive (matrix
+37). That is the frames root of the surgery's §5.4 and stays refused.
+
+In place since `2ba4a5bf6` (surgery step 8, taken first): a body other
+than the cell's own checks that a binding has a value before it touches
+the binding's storage. P1, P2 and P3 now stop with a `BUG:` line naming
+the binding and the function, and the session goes on
+(`cases/session_presence_check`, 6 scenarios). They stay open: the rule
+is that the check before the cell runs refuses them. P4 is not covered
+by it (a view into what a binding owns), and P10 trips it and then meets
+P14.
+
+Done of the surgery: step 1 (`2caf0cc95`), step 8 (`2ba4a5bf6`). Step 2
+waits for matrix scenario 170 as its test. Step 3 is with the reviewer
+on `session/surgery-bodies`.
 
 Not reproduced: the fifth review's third defect, an inherited default
 method that reads a session binding. Such a method is refused at check
