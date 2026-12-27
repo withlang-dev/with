@@ -57,6 +57,14 @@
 //! expect-stdout: bomb 4 destroyed
 //! expect-stdout: quiet 20 destroyed
 //! expect-stdout: a destructor that panics runs once: 4 scenarios, 0 wrong
+//! expect-stdout: declared again, never called: moved
+//! expect-stdout: declared again, a value not yet pulled: moved 100
+//! expect-stdout: declared again, suspended: 1 refused 1
+//! expect-stdout: declared again, run to its end: 1 moved
+//! expect-stdout: declared again, suspended and dropped: 1 moved
+//! expect-stdout: another signature, never called: moved 7
+//! expect-stdout: another signature, a value not yet pulled: refused 1
+//! expect-stdout: another signature, suspended: 1 refused 1
 //! expect-stdout: drop point 42
 //! expect-stdout: closing: the later binding rebound after the destructor's owner
 //! expect-stdout: d_drop 106
@@ -102,6 +110,7 @@ use cases.session_presence_check.run_session_presence_check
 use cases.session_pulled_generator_panics.run_session_pulled_generator_panics
 use cases.session_partial_move.run_session_partial_move
 use cases.session_destructor_panics.run_session_destructor_panics
+use cases.session_generator_versions.run_session_generator_versions
 use cases.session_rebound_twice.*
 use cases.session_redefined_kinds.run_session_redefined_kinds
 use cases.session_skipped_view.run_session_skipped_view
@@ -134,6 +143,7 @@ fn main:
     run_session_presence_check()
     run_session_partial_move()
     run_session_destructor_panics()
+    run_session_generator_versions()
     run_session_destruction_order()
     run_session_rebound_three_times()
     run_session_skipped_view()

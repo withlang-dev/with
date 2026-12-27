@@ -8189,7 +8189,7 @@ impl Sema:
 
         let declared_ret_tid = if ret_type_node != 0: resolve_type_expr(ret_type_node) else: ty_void
         let is_gen = (ast.fn_meta_flags(meta) / FnFlags.GEN) % 2 == 1
-        let sig_value_ty = if is_gen: register_generator(mono_sym, declared_ret_tid as i32, param_start, ps, param_count) as TypeId else: declared_ret_tid
+        let sig_value_ty = if is_gen: register_generator(mono_sym, declared_ret_tid as i32, param_start, ps, param_count, fn_node) as TypeId else: declared_ret_tid
         let ret_tid = fn_signature_return_type(ast.fn_meta_flags(meta), sig_value_ty)
 
         var sig_idx = get_sig(mono_sym)
@@ -10486,6 +10486,27 @@ impl Sema:
         false
 
     mut fn type_holds_callable(tid: i32, depth: i32) -> bool: type_may_call(tid, depth, false)
+
+    mut fn type_holds_type(tid: i32, wanted: i32, depth: i32) -> bool:
+        if tid <= 0 or depth > 8: return false
+        let resolved = resolve_alias(tid as TypeId)
+        if resolved == resolve_alias(wanted as TypeId): return true
+        let tk = get_type_kind(resolved)
+        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR: return false
+        if tk == TypeKind.TY_TUPLE:
+            for ei in 0..get_type_d1(resolved):
+                if type_holds_type(type_extra[(get_type_d0(resolved) + ei)], wanted, depth + 1): return true
+            return false
+        if tk == TypeKind.TY_ARRAY: return type_holds_type(get_type_d0(resolved), wanted, depth + 1)
+        if tk == TypeKind.TY_GENERIC_INST:
+            for ai in 0..get_type_d2(resolved):
+                if type_holds_type(type_extra[(get_type_d1(resolved) + ai)], wanted, depth + 1): return true
+        for fi in 0..type_reflection_field_count(resolved as i32):
+            if type_holds_type(type_reflection_field_type(resolved as i32, fi), wanted, depth + 1): return true
+        for vi in 0..type_reflection_variant_count(resolved as i32):
+            for pi in 0..type_reflection_variant_payload_count(resolved as i32, vi):
+                if type_holds_type(type_reflection_variant_payload_type(resolved as i32, vi, pi), wanted, depth + 1): return true
+        false
 
     mut fn type_may_call(tid: i32, depth: i32, through_trait_objects: bool) -> bool:
         var visited: HashMap[i32, i32, Minted] = [:]
@@ -19019,6 +19040,7 @@ impl Sema:
         typed_expr_types.insert(node, ret)
         gen_pull_nodes.push(node)
         gen_pull_fns.push(generator_state_fns.get(gen_ty).unwrap())
+        note_pulled(gen_ty, node)
         if type_is_ephemeral_value(gen_ty as TypeId):
             var deps: List[i32] = []
             deps = collect_expr_view_deps(recv, deps)
@@ -44989,6 +45011,13 @@ impl Sema:
     mut fn note_starts(target_body: BodyId, site: i32):
         if current_body == BodyId(0): return
         record_body_use(current_body, BodyUse { kind: UseKind.STARTS, target_a: target_body as i32, target_b: 0, site: NodeId(site), file: local_file_id, flags: 0 })
+
+    mut fn note_pulled(state_tid: i32, site: i32):
+        let state = pool_resolve(get_type_d0(resolve_alias(state_tid as TypeId)))
+        let named = "__with_generator_state_"
+        if current_body == BodyId(0) or not state.starts_with(named): return
+        let run = body_for_sig(get_sig(pool_lookup_symbol(f"__with_generator_run_{state[named.len()..state.len()]}")))
+        if run != BodyId(0): record_body_use(current_body, BodyUse { kind: UseKind.STARTS, target_a: run as i32, target_b: 0, site: NodeId(site), file: local_file_id, flags: 1 })
 
     mut fn note_hands_out(tid: i32, foreign: bool, site: i32):
         if current_body == BodyId(0) or tid <= 0: return

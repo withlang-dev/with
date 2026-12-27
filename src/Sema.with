@@ -233,6 +233,10 @@ type SessionState {
     before: SessionFrame,
     ops: List[FrameOp],
     generations: HashMap[i32, i32, Minted],
+    started: HashMap[i32, i32, Minted],
+    generator_decls: HashMap[i32, i32, Minted],
+    generator_runs: HashMap[i32, i32, Minted],
+    generator_states: HashMap[i32, i32, Minted],
     never_filled: HashMap[i32, i32, Minted],
     slot_uses: HashMap[i64, i32, Minted],
     slot_reads: List[(i64, i32)],
@@ -271,6 +275,10 @@ fn session_state_new() -> SessionState:
         before: session_frame_new(),
         ops: [],
         generations: sema_new_map_i32_i32(),
+        started: sema_new_map_i32_i32(),
+        generator_decls: sema_new_map_i32_i32(),
+        generator_runs: sema_new_map_i32_i32(),
+        generator_states: sema_new_map_i32_i32(),
         never_filled: sema_new_map_i32_i32(),
         slot_uses: sema_new_map_i64_i32(),
         slot_reads: [],
@@ -310,6 +318,10 @@ impl SessionState:
             before,
             ops,
             generations,
+            started,
+            generator_decls,
+            generator_runs,
+            generator_states,
             never_filled,
             slot_uses,
             slot_reads,
@@ -11012,6 +11024,9 @@ impl Sema:
             if replaced_by != holder or ast.kind(later) != NodeKind.NK_FN_DECL or decl_source_file_ids[di] == decl_source_file_ids[holder]: continue
             if session_same_function(fn_decl_semantic_symbol_at(later as i32, ast.get_data0(later), di), sym, group): replaced_by = di
         if replaced_by == holder: return false
+        if session_started(held as i32) and session_holder_lives(true): return true
+        let made = session.generator_states.get(held as i32) ?? 0
+        if made != 0 and made != (generator_fn_state_types.get(sym) ?? 0) and session_binding_holds(made): return true
         let shape = session.decl_abis.get(holder) ?? ""
         if shape == (session.decl_abis.get(replaced_by) ?? "") and not session.pinned_templates.contains(held as i32): return false
         var family_first = holder
@@ -11037,15 +11052,7 @@ impl Sema:
             let di = find_decl_index(node)
             if di >= 0 and (not superseded_decls.contains(di) or session_called_past(di, walked)): return true
         if not taken: return false
-        if session.code_handed_out: return true
-        for slot in session_slot_names():
-            if session_declared(slot) != 0 and type_may_call(slot_type(slot), 0, true): return true
-        let module_globals = []
-        for di in &global_init_order:
-            if di >= 0 and di < decl_source_file_ids.len() and (decl_source_file_ids[di] as i32) < SESSION_CELL_FILES: module_globals.push(ast.get_decl(di) as i32)
-        for global_decl in &module_globals:
-            if type_may_call(typed_binding_types.get(global_decl) ?? 0, 0, true): return true
-        false
+        session.code_handed_out or session_holder_lives(false)
 
     fn session_stale_callers(first: i32) -> List[(str, str, i32)]:
         let stale = []
@@ -11417,10 +11424,9 @@ impl Sema:
         session.frame.forget_promised()
         session_settle_uses()
         session_assert_replay()
-        session_note_hand_outs()
+        session_note_roots()
 
-    mut fn session_note_hand_outs():
-        if session.code_handed_out: return
+    mut fn session_note_roots():
         let main_sym = pool_lookup_symbol("main")
         let cells = []
         for di in 0..ast.decl_count():
@@ -11430,6 +11436,28 @@ impl Sema:
         for reached in session_reached_from_many(cells, index):
             for used in uses_of(reached):
                 if used.kind == UseKind.HANDS_OUT: session.code_handed_out = true
+                if used.kind != UseKind.STARTS or used.target_a <= 0: continue
+                let begun = body_sig(BodyId(used.target_a))
+                if used.flags == 0 and begun >= 0 and begun < sig_names.len32() and generator_mir_only_fns.contains(sig_names[begun]): continue
+                session.started.insert(used.target_a, 1)
+                for current in session_current_bodies(BodyId(used.target_a)): session.started.insert(current as i32, 1)
+
+    mut fn session_binding_holds(wanted: i32) -> bool:
+        for slot in session_slot_names():
+            if session_declared(slot) != 0 and not session_is_moved(slot) and type_holds_type(slot_type(slot), wanted, 0): return true
+        false
+
+    fn session_started(decl: i32) -> bool: session.started.contains(body_for_node(decl) as i32) or session.started.contains(body_for_sig(session.generator_runs.get(decl) ?? -1) as i32)
+
+    mut fn session_holder_lives(of_frames: bool) -> bool:
+        let held = []
+        for slot in session_slot_names():
+            if session_declared(slot) != 0 and not session_is_moved(slot): held.push(slot_type(slot))
+        for di in &global_init_order:
+            if di >= 0 and di < decl_source_file_ids.len() and (decl_source_file_ids[di] as i32) < SESSION_CELL_FILES: held.push(typed_binding_types.get(ast.get_decl(di) as i32) ?? 0)
+        for tid in &held:
+            if type_may_call(tid, 0, true) or (of_frames and tid > 0 and type_code_class(tid).has_unnamed_storage): return true
+        false
 
     fn slot_known(sym: i32) -> bool: session.frame.named(sym) >= 0
 

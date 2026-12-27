@@ -1726,16 +1726,22 @@ impl Sema:
             return true
         false
 
-    mut fn ensure_generator_state_type(fn_sym: i32, yield_ty: i32, param_start: i32, sig_param_start: isize, param_count: i32) -> i32:
-        if generator_fn_state_types.contains(fn_sym):
+    mut fn ensure_generator_state_type(fn_sym: i32, yield_ty: i32, param_start: i32, sig_param_start: isize, param_count: i32, redeclared_at: i32) -> i32:
+        if generator_fn_state_types.contains(fn_sym) and redeclared_at == 0:
             return generator_fn_state_types.get(fn_sym).unwrap()
 
-        let state_name = f"__with_generator_state_{fn_sym}"
-        let state_sym = pool_intern(state_name)
         let field_types: List[i32] = []
+        var views = 0
         for pi in 0..param_count:
             let param_ty = sig_params[(sig_param_start + pi)]
-            field_types.push(if generator_param_is_view(param_start, param_count, sig_param_start, pi): ensure_exact_type(TypeKind.TY_REF, param_ty as TypeId, 0, 0) as i32 else: param_ty)
+            let view = generator_param_is_view(param_start, param_count, sig_param_start, pi)
+            if view: views = views | sema_param_origin_bit(pi)
+            field_types.push(if view: ensure_exact_type(TypeKind.TY_REF, param_ty as TypeId, 0, 0) as i32 else: param_ty)
+        if redeclared_at != 0:
+            let known: i32 = generator_fn_state_types.get(fn_sym).unwrap()
+            if generator_state_has_shape(fn_sym, known, yield_ty, field_types, views): return known
+        let state_name = if redeclared_at != 0: f"__with_generator_state_{fn_sym}_{redeclared_at}" else: f"__with_generator_state_{fn_sym}"
+        let state_sym = pool_intern(state_name)
         let field_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(ast.fn_param_name(param_start, pi))
@@ -1752,14 +1758,20 @@ impl Sema:
         generator_state_yield_types.insert(state_tid as i32, yield_ty)
         generator_state_fns.insert(state_tid as i32, fn_sym)
         register_generator_gen_impl(state_sym)
-        var views = 0
-        for pi in 0..param_count:
-            if generator_param_is_view(param_start, param_count, sig_param_start, pi): views = views | sema_param_origin_bit(pi)
         if views != 0: generator_fn_view_params.insert(fn_sym, views)
+        else if redeclared_at != 0: generator_fn_view_params.remove(fn_sym)
         for pi in 0..param_count:
             if type_is_ephemeral_value(field_types[pi]):
                 mark_generator_state_ephemeral(state_tid as i32)
         state_tid as i32
+
+    fn generator_state_has_shape(fn_sym: i32, known: i32, yield_ty: i32, field_types: &List[i32], views: i32) -> bool:
+        let state = resolve_alias(known as TypeId)
+        if get_type_d2(state) != field_types.len32() or views != (generator_fn_view_params.get(fn_sym) ?? 0): return false
+        if resolve_alias((generator_state_yield_types.get(known) ?? 0) as TypeId) != resolve_alias(yield_ty as TypeId): return false
+        for (pi, wanted) in field_types.enumerate():
+            if resolve_alias(type_extra[get_type_d1(state) + pi * 3 + 1] as TypeId) != resolve_alias(wanted as TypeId): return false
+        true
 
     fn generator_param_is_view(param_start: i32, param_count: i32, sig_param_start: isize, pi: i32) -> bool:
         if pi == 0 and generator_borrows_receiver(param_start, param_count, sig_param_start): return true
@@ -1774,10 +1786,15 @@ impl Sema:
         let tk = get_type_kind(resolve_alias(sig_params[sig_param_start] as TypeId))
         tk != TypeKind.TY_REF and tk != TypeKind.TY_PTR
 
-    mut fn register_generator(fn_sym: i32, yield_ty: i32, param_start: i32, sig_param_start: isize, param_count: i32) -> i32:
-        let state_tid = ensure_generator_state_type(fn_sym, yield_ty, param_start, sig_param_start, param_count)
+    mut fn register_generator(fn_sym: i32, yield_ty: i32, param_start: i32, sig_param_start: isize, param_count: i32, decl: i32) -> i32:
+        let redeclared_at = if session.frame_node > 0 and decl >= session.frame_node and generator_fn_state_types.contains(fn_sym) and (session.generator_decls.get(fn_sym) ?? 0) != decl: decl else: 0
+        if session.frame_node > 0 and decl > 0: session.generator_decls.insert(fn_sym, decl)
+        let state_tid = ensure_generator_state_type(fn_sym, yield_ty, param_start, sig_param_start, param_count, redeclared_at)
         let state_sym: i32 = generator_fn_state_syms.get(fn_sym).unwrap()
-        register_generator_functions(fn_sym, state_sym, state_tid, yield_ty, sig_param_start, param_count)
+        register_generator_functions(fn_sym, state_sym, state_tid, yield_ty, sig_param_start, param_count, redeclared_at)
+        if session.frame_node > 0 and decl > 0:
+            session.generator_runs.insert(decl, get_sig(generator_fn_run_syms.get(fn_sym).unwrap()))
+            session.generator_states.insert(decl, state_tid)
         state_tid
 
     mut fn register_generator_gen_impl(state_sym: i32):
@@ -1807,12 +1824,14 @@ impl Sema:
         if state_sym != 0:
             ephemeral_types.insert(state_sym, 1)
 
-    mut fn register_generator_functions(fn_sym: i32, state_sym: i32, state_tid: i32, yield_ty: i32, sig_param_start: isize, param_count: i32):
-        if generator_fn_run_syms.contains(fn_sym):
+    mut fn register_generator_functions(fn_sym: i32, state_sym: i32, state_tid: i32, yield_ty: i32, sig_param_start: isize, param_count: i32, redeclared_at: i32):
+        if generator_fn_run_syms.contains(fn_sym) and redeclared_at == 0:
             return
         let body_ty = generator_body_fn_type(yield_ty)
+        let state_name = pool_resolve(state_sym)
+        let version = state_name["__with_generator_state_".len()..state_name.len()]
 
-        let run_sym = pool_intern(f"__with_generator_run_{fn_sym}")
+        let run_sym = pool_intern(f"__with_generator_run_{version}")
         let run_param_start = sig_params.len()
         for pi in 0..param_count:
             sig_params.push(sig_params[(sig_param_start + pi)])
@@ -1824,14 +1843,14 @@ impl Sema:
         add_sig(run_sym, run_fn_tid as i32, ty_void as i32, run_param_start, param_count + 1, 0)
         generator_mir_only_fns.insert(run_sym, fn_sym)
         let run_sig_idx = get_sig(run_sym)
-        let gen_decl = receiver_decl_node_for_sig(get_sig(fn_sym))
+        let gen_decl = if redeclared_at != 0: redeclared_at else: receiver_decl_node_for_sig(get_sig(fn_sym))
         let run_body = ensure_fn_body(run_sig_idx, BodyKind.FUNCTION, gen_decl, BodyId(0), true)
         set_sig_param_invoke_many(run_sig_idx, param_count, 1)
         let views = generator_fn_view_params.get(fn_sym) ?? 0
         for pi in 0..param_count:
             if (views & sema_param_origin_bit(pi)) != 0: set_sig_param_value_ref_abi(run_sig_idx, pi, 1)
 
-        let each_sym = pool_intern(f"__with_generator_each_{fn_sym}")
+        let each_sym = pool_intern(f"__with_generator_each_{version}")
         let each_param_start = sig_params.len()
         sig_params.push(state_tid)
         sig_params.push(body_ty)
@@ -2179,7 +2198,7 @@ impl Sema:
                 emit_error("gen fn cannot also be async", node)
             if ret_node == 0:
                 emit_error("generator function requires a yield type", node)
-            sig_ret_type = register_generator(fn_name, ret_type as i32, param_start, sig_param_start, param_count) as TypeId
+            sig_ret_type = register_generator(fn_name, ret_type as i32, param_start, sig_param_start, param_count, node) as TypeId
 
         sig_ret_type = fn_signature_return_type(flags, sig_ret_type)
 

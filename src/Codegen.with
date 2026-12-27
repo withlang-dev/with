@@ -4074,7 +4074,7 @@ impl Codegen:
             let state_sym = codegen_get_type_d0(resolved)
             let cg_state_sym = codegen_sym_for_sema_sym(state_sym)
             predeclare_struct_type(cg_state_sym)
-        for (_, state_tid) in &sema.generator_fn_state_types:
+        for (state_tid, _) in &sema.generator_state_fns:
             let resolved = codegen_resolve_sema_type(state_tid)
             if resolved <= 0 or codegen_get_type_kind(resolved) != TypeKind.TY_STRUCT:
                 continue
@@ -4142,7 +4142,7 @@ impl Codegen:
             let fn_sym: i32 = sema.sig_names[sig]
             if sema.generator_fn_state_types.contains(fn_sym):
                 declare_synthetic_record(sema.generator_fn_state_types.get(fn_sym).unwrap())
-        for (_, state_tid) in &sema.generator_fn_state_types:
+        for (state_tid, _) in &sema.generator_state_fns:
             declare_synthetic_record(state_tid)
 
     mut fn predeclare_enum_type(name_sym: i32):

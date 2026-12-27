@@ -1,0 +1,38 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const BASE = "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): return\nfn eat(g: Guard): return\nvar b = Guard { id: 1 }\ngen fn g_read() -> i64:\n    yield 1\n    yield b.id\n"
+const SAME = "gen fn g_read() -> i64:\n    yield 1\n    yield 100\n"
+const OTHER = "gen fn g_read(k: i64) -> i64:\n    yield k\n"
+const MOVE = "eat(move b)\n"
+
+fn answers(named: &str, cells: &List[str]) -> str:
+    let dir = runtime_temp_dir() ++ f"/with-session-generator-versions-{runtime_getpid()}-{named.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, 1)
+    assert(problem.len() == 0, problem)
+    var told = ""
+    for cell in cells:
+        let ran = session.submit(cell)
+        if cell == MOVE: told ++= if ran.ok: " moved" else if ran.message.contains("can still be called"): " refused" else: " " ++ ran.message
+        else if not ran.ok: told ++= f" [{cell.trim()}: {ran.message}]"
+        else if ran.shown.value.len() > 0: told ++= f" {ran.shown.value}"
+    let closed = session.close()
+    if not closed.ok: told ++= f" [close: {closed.message}]"
+    assert(runtime_remove_tree(dir) == 0)
+    f"{named}: {told.trim()}"
+
+pub fn run_session_generator_versions():
+    let unpulled = "let ug = g_read()\n"
+    let drained = "var acc = 0\nfor v in ug: acc = v\nacc\n"
+    let pulled = "var p = g_read().pull()\np.next() ?? -1\n"
+    let resumed = "p.next() ?? -1\n"
+    print(answers("declared again, never called", [BASE, SAME, MOVE]))
+    print(answers("declared again, a value not yet pulled", [BASE, unpulled, SAME, MOVE, drained]))
+    print(answers("declared again, suspended", [BASE, pulled, SAME, MOVE, resumed]))
+    print(answers("declared again, run to its end", [BASE, "var acc = 0\nfor v in g_read(): acc = v\nacc\n", SAME, MOVE]))
+    print(answers("declared again, suspended and dropped", [BASE, pulled, SAME, "drop(p)\n", MOVE]))
+    print(answers("another signature, never called", [BASE, OTHER, MOVE, "var acc = 0\nfor v in g_read(7): acc = v\nacc\n"]))
+    print(answers("another signature, a value not yet pulled", [BASE, unpulled, OTHER, MOVE, drained]))
+    print(answers("another signature, suspended", [BASE, pulled, OTHER, MOVE, resumed]))
