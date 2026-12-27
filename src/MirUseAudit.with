@@ -1,0 +1,1334 @@
+use compiler.foundation.Ids.BodyId
+use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.TypeId
+use Ast
+use MirCore
+use Sema
+use SemaTypes
+use rt.rt_core
+use std.collections.HashMap
+use std.collections.Minted
+use std.string.StringBuilder
+
+pub type MirAuditFinding {
+    use_kind: str,
+    construct: str,
+    body_id: i32,
+    body_kind: str,
+    body_scope: str,
+    body_name: str,
+    target: str,
+    loc: str,
+}
+
+pub type TypeCodeClass {
+    names_code: bool,
+    has_unnamed_storage: bool,
+}
+
+impl Copy for TypeCodeClass
+
+enum MirCastClass: i32:
+    ERASE_TO_UNNAMED_PTR = 0
+    SLICE_TO_UNNAMED_PTR = 1
+    ERASE_TO_INT = 2
+    MAKE_TRAIT_OBJ = 3
+    FN_TO_FAT_PTR = 4
+    FORGE_FN_PTR = 5
+    PLAIN = 6
+
+impl Copy for MirCastClass
+
+enum RuntimeFnClass: i32:
+    NOT_RUNTIME = 0
+    SYNTHETIC_HOOK = 1
+    CONTAINER_STORE = 2
+    STARTS_COMPUTATION = 3
+    SAFE_NO_RETAIN = 4
+    UNKNOWN_OPAQUE = 5
+
+impl Copy for RuntimeFnClass
+
+fn audit_body_kind_name(kind: BodyKind) -> str:
+    match kind:
+        BodyKind.OPAQUE => "OPAQUE"
+        BodyKind.FUNCTION => "FUNCTION"
+        BodyKind.INSTANCE => "INSTANCE"
+        BodyKind.INHERITED => "INHERITED"
+        BodyKind.DISPATCH => "DISPATCH"
+        BodyKind.CLOSURE => "CLOSURE"
+        BodyKind.CELL => "CELL"
+        BodyKind.INITIALIZER => "INITIALIZER"
+
+fn audit_use_kind_name(kind: UseKind) -> str:
+    match kind:
+        UseKind.CALLS_BODY => "CALLS_BODY"
+        UseKind.CALLS_FAMILY => "CALLS_FAMILY"
+        UseKind.CALLS_PARAM => "CALLS_PARAM"
+        UseKind.CALLS_DYN => "CALLS_DYN"
+        UseKind.CALLS_VALUE => "CALLS_VALUE"
+        UseKind.DROPS => "DROPS"
+        UseKind.READS => "READS"
+        UseKind.WRITES => "WRITES"
+        UseKind.TAKES_BODY => "TAKES_BODY"
+        UseKind.TAKES_FAMILY => "TAKES_FAMILY"
+        UseKind.MAKES_OBJECT => "MAKES_OBJECT"
+        UseKind.STARTS => "STARTS"
+        UseKind.HANDS_OUT => "HANDS_OUT"
+
+fn audit_classify_runtime_fn(name: &str) -> RuntimeFnClass:
+    if name == "__with_sess_at" or name == "with_panic" or name == "with_panic_ref" or name == "with_main_error_exit":
+        return RuntimeFnClass.SYNTHETIC_HOOK
+    if name.starts_with("__with_debug_fmt_") or name.starts_with("__with_show_") or name.starts_with("__with_sess_result") or name.starts_with("__with_init_body_"):
+        return RuntimeFnClass.NOT_RUNTIME
+    if name == "with_fiber_spawn" or name == "with_thread_spawn" or name == "rt_thread_spawn":
+        return RuntimeFnClass.STARTS_COMPUTATION
+    if name.starts_with("with_vec_") or name.starts_with("with_map_") or name.starts_with("with_hashmap_") or name.starts_with("with_chan_") or name.starts_with("with_slotmap_"):
+        return RuntimeFnClass.CONTAINER_STORE
+    if name == "with_alloc" or name == "with_alloc_origin" or name == "with_alloc_zeroed" or name == "with_alloc_aligned" or name == "with_realloc" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or name == "with_memset" or name == "with_memcmp":
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name == "with_eprint" or name == "with_ewrite" or name == "with_print" or name.starts_with("with_println") or name == "with_write" or name.starts_with("with_write_") or name.starts_with("with_read_") or name == "with_assert":
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_str_") or name.starts_with("with_i64_") or name.starts_with("with_u64_") or name.starts_with("with_f64_") or name.starts_with("with_i32_") or name.starts_with("with_bool_") or name.starts_with("with_fmt_") or name.starts_with("with_parse_") or name.starts_with("with_lines_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_fiber_") or name.starts_with("with_scope_") or name.starts_with("with_thread_") or name.starts_with("with_runtime_") or name.starts_with("with_session_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_fs_") or name.starts_with("with_clock_") or name.starts_with("with_wall_clock_") or name.starts_with("with_time_") or name.starts_with("with_usleep") or name.starts_with("with_getenv") or name.starts_with("with_setenv") or name.starts_with("with_getpid") or name.starts_with("with_arg") or name.starts_with("with_exec_") or name.starts_with("with_os_") or name.starts_with("with_debug_alloc") or name.starts_with("with_sysinfo_") or name.starts_with("with_libc_") or name.starts_with("with_pipe_") or name.starts_with("with_process_") or name == "with_current_dir" or name == "with_fill_random":
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name == "with_clz" or name == "with_ctz" or name == "with_popcount" or name == "with_abs" or name.starts_with("with_bswap"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_cimport_") or name.starts_with("with_ci_") or name.starts_with("with_dsymutil_") or name.starts_with("with_lld_") or name.starts_with("with_clang_") or name.starts_with("with_llvm_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("rt_"):
+        return RuntimeFnClass.SAFE_NO_RETAIN
+    if name.starts_with("with_") or name.starts_with("__with_"):
+        return RuntimeFnClass.UNKNOWN_OPAQUE
+    RuntimeFnClass.NOT_RUNTIME
+
+fn audit_type_decl_is_foreign(sema: &Sema, tid: i32) -> bool:
+    let decl = sema.type_decl_nodes_by_tid.get(tid) ?? 0
+    if decl <= 0: return false
+    let di = sema.find_decl_index(decl)
+    di >= 0 and di < sema.decl_is_c_import.len() and sema.decl_is_c_import[di] != 0
+
+fn audit_pointee_is_unnamed(sema: &Sema, pointee_tid: i32) -> bool:
+    if pointee_tid <= 0: return true
+    let resolved = sema.resolve_alias(pointee_tid as TypeId)
+    let tk_opt = TypeKind.from_int(sema.get_type_kind(resolved))
+    if tk_opt.is_none(): return true
+    match tk_opt.unwrap():
+        TypeKind.TY_ERR => true
+        TypeKind.TY_VOID => true
+        TypeKind.TY_INT => sema.get_type_d0(resolved) == 8
+        TypeKind.TY_STRUCT => sema.is_opaque_value_type(resolved as i32) or audit_type_decl_is_foreign(sema, resolved as i32)
+        TypeKind.TY_ENUM => audit_type_decl_is_foreign(sema, resolved as i32)
+        TypeKind.TY_VA_LIST => true
+        TypeKind.TY_JMP_BUF => true
+        TypeKind.TY_FLOAT => false
+        TypeKind.TY_BOOL => false
+        TypeKind.TY_STR => false
+        TypeKind.TY_ARRAY => false
+        TypeKind.TY_SLICE => false
+        TypeKind.TY_TUPLE => false
+        TypeKind.TY_RANGE => false
+        TypeKind.TY_FN => false
+        TypeKind.TY_PTR => false
+        TypeKind.TY_REF => false
+        TypeKind.TY_ALIAS => false
+        TypeKind.TY_GENERIC_FN => false
+        TypeKind.TY_TRAIT_OBJ => false
+        TypeKind.TY_NEVER => false
+        TypeKind.TY_GENERIC_INST => false
+        TypeKind.TY_EXTERN_FN => false
+        TypeKind.TY_VECTOR => false
+        TypeKind.TY_MASK => false
+        TypeKind.TY_CONST_INT => false
+
+fn audit_type_class_walk(sema: &Sema, tid: i32, mut visited: HashMap[i32, i32, Minted]) -> TypeCodeClass:
+    if tid <= 0: return TypeCodeClass { names_code: false, has_unnamed_storage: false }
+    let resolved = sema.resolve_alias(tid as TypeId)
+    let rid = resolved as i32
+    if visited.contains(rid): return TypeCodeClass { names_code: false, has_unnamed_storage: false }
+    visited.insert(rid, 1)
+    let tk_opt = TypeKind.from_int(sema.get_type_kind(resolved))
+    if tk_opt.is_none(): return TypeCodeClass { names_code: true, has_unnamed_storage: true }
+    match tk_opt.unwrap():
+        TypeKind.TY_INT => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_FLOAT => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_BOOL => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_VOID => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_STR => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_NEVER => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_CONST_INT => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_VECTOR => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_MASK => TypeCodeClass { names_code: false, has_unnamed_storage: false }
+        TypeKind.TY_FN => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+        TypeKind.TY_EXTERN_FN => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+        TypeKind.TY_GENERIC_FN => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+        TypeKind.TY_TRAIT_OBJ => TypeCodeClass { names_code: true, has_unnamed_storage: false }
+        TypeKind.TY_VA_LIST => TypeCodeClass { names_code: false, has_unnamed_storage: true }
+        TypeKind.TY_JMP_BUF => TypeCodeClass { names_code: false, has_unnamed_storage: true }
+        TypeKind.TY_ERR => TypeCodeClass { names_code: true, has_unnamed_storage: true }
+        TypeKind.TY_ALIAS => audit_type_class_walk(sema, sema.get_type_d0(resolved), visited)
+        TypeKind.TY_ARRAY => audit_type_class_walk(sema, sema.get_type_d0(resolved), visited)
+        TypeKind.TY_SLICE => audit_type_class_walk(sema, sema.get_type_d0(resolved), visited)
+        TypeKind.TY_RANGE => audit_type_class_walk(sema, sema.get_type_d0(resolved), visited)
+        TypeKind.TY_REF => audit_type_class_walk(sema, sema.get_type_d0(resolved), visited)
+        TypeKind.TY_PTR =>
+            let inner_tid = sema.get_type_d0(resolved)
+            let inner = audit_type_class_walk(sema, inner_tid, visited)
+            TypeCodeClass { names_code: inner.names_code, has_unnamed_storage: inner.has_unnamed_storage or audit_pointee_is_unnamed(sema, inner_tid) }
+        TypeKind.TY_TUPLE =>
+            var names = false
+            var unnamed = false
+            let start = sema.get_type_d0(resolved)
+            for ei in 0..sema.get_type_d1(resolved):
+                let c = audit_type_class_walk(sema, sema.type_extra[start + ei], visited)
+                if c.names_code: names = true
+                if c.has_unnamed_storage: unnamed = true
+            TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+        TypeKind.TY_STRUCT =>
+            var names = sema.generator_state_yield_types.contains(rid)
+            var unnamed = sema.is_opaque_value_type(rid) or audit_type_decl_is_foreign(sema, rid)
+            for fi in 0..sema.type_reflection_field_count(rid):
+                let c = audit_type_class_walk(sema, sema.type_reflection_field_type_frozen(rid, fi), visited)
+                if c.names_code: names = true
+                if c.has_unnamed_storage: unnamed = true
+            TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+        TypeKind.TY_ENUM =>
+            var names = false
+            var unnamed = audit_type_decl_is_foreign(sema, rid)
+            for vi in 0..sema.type_reflection_variant_count(rid):
+                for pi in 0..sema.type_reflection_variant_payload_count(rid, vi):
+                    let c = audit_type_class_walk(sema, sema.type_reflection_variant_payload_type_frozen(rid, vi, pi), visited)
+                    if c.names_code: names = true
+                    if c.has_unnamed_storage: unnamed = true
+            TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+        TypeKind.TY_GENERIC_INST =>
+            var names = sema.type_is_task(rid) or sema.type_is_generic_inst_of(rid, sema.syms.scoped_task)
+            var unnamed = false
+            let arg_start = sema.get_type_d1(resolved)
+            for ai in 0..sema.get_type_d2(resolved):
+                let c = audit_type_class_walk(sema, sema.type_extra[arg_start + ai], visited)
+                if c.names_code: names = true
+                if c.has_unnamed_storage: unnamed = true
+            for fi in 0..sema.type_reflection_field_count(rid):
+                let c = audit_type_class_walk(sema, sema.type_reflection_field_type_frozen(rid, fi), visited)
+                if c.names_code: names = true
+                if c.has_unnamed_storage: unnamed = true
+            for vi in 0..sema.type_reflection_variant_count(rid):
+                for pi in 0..sema.type_reflection_variant_payload_count(rid, vi):
+                    let c = audit_type_class_walk(sema, sema.type_reflection_variant_payload_type_frozen(rid, vi, pi), visited)
+                    if c.names_code: names = true
+                    if c.has_unnamed_storage: unnamed = true
+            TypeCodeClass { names_code: names, has_unnamed_storage: unnamed }
+
+pub fn audit_type_class(sema: &Sema, tid: i32) -> TypeCodeClass:
+    var visited: HashMap[i32, i32, Minted] = [:]
+    audit_type_class_walk(sema, tid, visited)
+
+fn audit_type_has_kind_walk(sema: &Sema, tid: i32, wanted: TypeKind, mut visited: HashMap[i32, i32, Minted]) -> bool:
+    if tid <= 0: return false
+    let resolved = sema.resolve_alias(tid as TypeId)
+    let rid = resolved as i32
+    if visited.contains(rid): return false
+    visited.insert(rid, 1)
+    let tk_opt = TypeKind.from_int(sema.get_type_kind(resolved))
+    if tk_opt.is_none(): return false
+    let tk = tk_opt.unwrap()
+    if tk == wanted: return true
+    match tk:
+        TypeKind.TY_INT => false
+        TypeKind.TY_FLOAT => false
+        TypeKind.TY_BOOL => false
+        TypeKind.TY_VOID => false
+        TypeKind.TY_STR => false
+        TypeKind.TY_NEVER => false
+        TypeKind.TY_CONST_INT => false
+        TypeKind.TY_VECTOR => false
+        TypeKind.TY_MASK => false
+        TypeKind.TY_VA_LIST => false
+        TypeKind.TY_JMP_BUF => false
+        TypeKind.TY_ERR => false
+        TypeKind.TY_FN => false
+        TypeKind.TY_EXTERN_FN => false
+        TypeKind.TY_GENERIC_FN => false
+        TypeKind.TY_TRAIT_OBJ => false
+        TypeKind.TY_ALIAS => audit_type_has_kind_walk(sema, sema.get_type_d0(resolved), wanted, visited)
+        TypeKind.TY_ARRAY => audit_type_has_kind_walk(sema, sema.get_type_d0(resolved), wanted, visited)
+        TypeKind.TY_SLICE => audit_type_has_kind_walk(sema, sema.get_type_d0(resolved), wanted, visited)
+        TypeKind.TY_RANGE => audit_type_has_kind_walk(sema, sema.get_type_d0(resolved), wanted, visited)
+        TypeKind.TY_REF => false
+        TypeKind.TY_PTR => false
+        TypeKind.TY_TUPLE =>
+            let start = sema.get_type_d0(resolved)
+            for ei in 0..sema.get_type_d1(resolved):
+                if audit_type_has_kind_walk(sema, sema.type_extra[start + ei], wanted, visited): return true
+            false
+        TypeKind.TY_STRUCT =>
+            for fi in 0..sema.type_reflection_field_count(rid):
+                if audit_type_has_kind_walk(sema, sema.type_reflection_field_type_frozen(rid, fi), wanted, visited): return true
+            false
+        TypeKind.TY_ENUM =>
+            for vi in 0..sema.type_reflection_variant_count(rid):
+                for pi in 0..sema.type_reflection_variant_payload_count(rid, vi):
+                    if audit_type_has_kind_walk(sema, sema.type_reflection_variant_payload_type_frozen(rid, vi, pi), wanted, visited): return true
+            false
+        TypeKind.TY_GENERIC_INST =>
+            let arg_start = sema.get_type_d1(resolved)
+            for ai in 0..sema.get_type_d2(resolved):
+                if audit_type_has_kind_walk(sema, sema.type_extra[arg_start + ai], wanted, visited): return true
+            for fi in 0..sema.type_reflection_field_count(rid):
+                if audit_type_has_kind_walk(sema, sema.type_reflection_field_type_frozen(rid, fi), wanted, visited): return true
+            for vi in 0..sema.type_reflection_variant_count(rid):
+                for pi in 0..sema.type_reflection_variant_payload_count(rid, vi):
+                    if audit_type_has_kind_walk(sema, sema.type_reflection_variant_payload_type_frozen(rid, vi, pi), wanted, visited): return true
+            false
+
+fn audit_type_owns_kind(sema: &Sema, tid: i32, wanted: TypeKind) -> bool:
+    var visited: HashMap[i32, i32, Minted] = [:]
+    audit_type_has_kind_walk(sema, tid, wanted, visited)
+
+fn audit_unwrap_trait_obj_trait(sema: &Sema, tid: i32) -> i32:
+    if tid <= 0: return 0
+    var cur = sema.resolve_alias(tid as TypeId)
+    let tk = sema.get_type_kind(cur)
+    if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
+        cur = sema.resolve_alias(sema.get_type_d0(cur) as TypeId)
+    else if tk == TypeKind.TY_GENERIC_INST and sema.type_is_generic_inst_of(cur as i32, sema.syms.box) and sema.get_generic_inst_arg_count(cur as i32) > 0:
+        cur = sema.resolve_alias(sema.get_generic_inst_arg(cur as i32, 0) as TypeId)
+    if sema.get_type_kind(cur) == TypeKind.TY_TRAIT_OBJ: sema.get_type_d0(cur) else: 0
+
+fn audit_unwrap_concrete_for_trait_obj(sema: &Sema, tid: i32) -> i32:
+    if tid <= 0: return 0
+    var cur = sema.resolve_alias(tid as TypeId)
+    let tk = sema.get_type_kind(cur)
+    if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR:
+        cur = sema.resolve_alias(sema.get_type_d0(cur) as TypeId)
+    else if tk == TypeKind.TY_GENERIC_INST and sema.type_is_generic_inst_of(cur as i32, sema.syms.box) and sema.get_generic_inst_arg_count(cur as i32) > 0:
+        cur = sema.resolve_alias(sema.get_generic_inst_arg(cur as i32, 0) as TypeId)
+    cur as i32
+
+fn audit_place_type(sema: &Sema, body: &MirBody, place_id: i32) -> i32:
+    if place_id < 0 or place_id >= body.place_locals.len(): return 0
+    if place_id < body.place_sema_types.len() and body.place_sema_types[place_id] > 0:
+        return body.place_sema_types[place_id]
+    let local_id = body.place_locals[place_id]
+    if local_id < 0 or local_id >= body.local_type_ids.len(): return 0
+    body.local_type_ids[local_id]
+
+fn audit_operand_type(sema: &Sema, body: &MirBody, op_id: i32) -> i32:
+    if op_id < 0 or op_id >= body.operand_kinds.len(): return 0
+    let ok = OperandKind.from_int(body.operand_kinds[op_id])
+    if ok.is_none(): return 0
+    match ok.unwrap():
+        OperandKind.OK_COPY => audit_place_type(sema, body, body.operand_d0[op_id])
+        OperandKind.OK_MOVE => audit_place_type(sema, body, body.operand_d0[op_id])
+        OperandKind.OK_CONSTANT =>
+            let cid = body.operand_d0[op_id]
+            if cid >= 0 and cid < body.const_types.len(): body.const_types[cid] else: 0
+
+fn audit_classify_cast(sema: &Sema, body: &MirBody, op_id: i32, dst_ty: i32, src_ty_raw: i32) -> MirCastClass:
+    let src_ty = if src_ty_raw > 0: src_ty_raw else: audit_operand_type(sema, body, op_id)
+    if dst_ty <= 0 or src_ty <= 0: return MirCastClass.PLAIN
+    let dst_res = sema.resolve_alias(dst_ty as TypeId)
+    let src_res = sema.resolve_alias(src_ty as TypeId)
+    let dst_tk = sema.get_type_kind(dst_res)
+    let src_tk = sema.get_type_kind(src_res)
+    if audit_unwrap_trait_obj_trait(sema, dst_ty) != 0 and audit_unwrap_trait_obj_trait(sema, src_ty) == 0:
+        return MirCastClass.MAKE_TRAIT_OBJ
+    if op_id >= 0 and op_id < body.operand_kinds.len() and body.operand_kinds[op_id] == OperandKind.OK_CONSTANT as i32:
+        let cid = body.operand_d0[op_id]
+        if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_FN as i32 and dst_tk == TypeKind.TY_FN:
+            return MirCastClass.FN_TO_FAT_PTR
+    if dst_tk == TypeKind.TY_PTR:
+        let dst_pointee = sema.get_type_d0(dst_res)
+        if audit_pointee_is_unnamed(sema, dst_pointee):
+            if src_tk == TypeKind.TY_SLICE:
+                if audit_type_class(sema, sema.get_type_d0(src_res)).names_code:
+                    return MirCastClass.SLICE_TO_UNNAMED_PTR
+            else if audit_type_class(sema, src_ty).names_code:
+                return MirCastClass.ERASE_TO_UNNAMED_PTR
+    if dst_tk == TypeKind.TY_INT:
+        if audit_type_class(sema, src_ty).names_code:
+            return MirCastClass.ERASE_TO_INT
+    if (dst_tk == TypeKind.TY_FN or dst_tk == TypeKind.TY_EXTERN_FN) and (src_tk == TypeKind.TY_INT or src_tk == TypeKind.TY_PTR):
+        return MirCastClass.FORGE_FN_PTR
+    MirCastClass.PLAIN
+
+fn audit_format_loc(sema: &Sema, body: &MirBody, byte_offset: i32) -> str:
+    var fid = FileId(body.source_file)
+    if body.body != BodyId(0):
+        let decl = sema.body_decl(body.body) as i32
+        if decl > 0:
+            let di = sema.find_decl_index(decl)
+            if di >= 0 and di < sema.decl_source_file_ids.len():
+                fid = sema.decl_source_file_ids[di]
+    let fname = sema.source_name_for_file_id(fid)
+    let label = if fname.len() > 0: fname else: f"file#{fid as i32}"
+    if byte_offset <= 0: return label
+    let text = sema.source_text_for_file_id(fid)
+    if text.len() == 0: return f"{label}@{byte_offset}"
+    var line = 1
+    var col = 1
+    let limit = if (byte_offset as isize) < text.len(): byte_offset as isize else: text.len()
+    for i in 0..limit:
+        if text[i] == 10u8:
+            line += 1
+            col = 1
+        else:
+            col += 1
+    f"{label}:{line}:{col}"
+
+fn audit_body_scope(sema: &Sema, body: &MirBody) -> str:
+    if body.body == BodyId(0): return "opaque"
+    if sema.generator_mir_only_fns.contains(body.fn_sym) or sema.debug_fmt_synth_syms.contains(body.fn_sym) or body.is_callable_adapter:
+        return "synth"
+    var fid = FileId(body.source_file)
+    let decl = sema.body_decl(body.body) as i32
+    if decl > 0:
+        let di = sema.find_decl_index(decl)
+        if di >= 0 and di < sema.decl_source_file_ids.len():
+            fid = sema.decl_source_file_ids[di]
+    if (fid as i32) >= SESSION_CELL_FILES: return "cell"
+    let fname = sema.source_name_for_file_id(fid)
+    if fname.starts_with("<embedded-std>/") or fname.starts_with("<facade ") or fname.contains("/lib/std/") or fname.contains("/rt/") or fname.starts_with("lib/std/") or fname.starts_with("rt/"):
+        return "std"
+    "user"
+
+fn audit_has_use(uses: &List[BodyUse], kind: UseKind, target_a: i32, target_b: i32, check_b: bool) -> bool:
+    for u in uses:
+        if u.kind == kind and u.target_a == target_a and (not check_b or u.target_b == target_b):
+            return true
+    false
+
+fn audit_has_calls_body_any_flags(uses: &List[BodyUse], target_body: BodyId) -> bool:
+    let tb = target_body as i32
+    for u in uses:
+        if (u.kind == UseKind.CALLS_BODY or u.kind == UseKind.CALLS_FAMILY) and u.target_a == tb:
+            return true
+    false
+
+fn audit_has_calls_body_for_same_name(sema: &Sema, uses: &List[BodyUse], target_sym: i32) -> bool:
+    for u in uses:
+        if u.kind == UseKind.CALLS_BODY and u.target_a > 0:
+            let sig = sema.body_sig(BodyId(u.target_a))
+            if sig >= 0 and sig < sema.sig_names.len32() and sema.sig_names[sig] == target_sym:
+                return true
+    false
+
+fn audit_has_takes_body(uses: &List[BodyUse], target_body: BodyId) -> bool:
+    let tb = target_body as i32
+    for u in uses:
+        if (u.kind == UseKind.TAKES_BODY or u.kind == UseKind.TAKES_FAMILY) and u.target_a == tb:
+            return true
+    false
+
+fn audit_has_call_arg_callable(uses: &List[BodyUse], target_body: BodyId) -> bool:
+    let tb = target_body as i32
+    for u in uses:
+        if u.kind == UseKind.CALLS_BODY and u.target_a == tb and u.flags >= 1:
+            return true
+    false
+
+fn audit_has_calls_value(sema: &Sema, uses: &List[BodyUse], fn_ty: i32) -> bool:
+    let resolved = sema.callable_any_fn_type(fn_ty as TypeId)
+    for u in uses:
+        if u.kind == UseKind.CALLS_VALUE:
+            if u.target_a == fn_ty or (resolved != 0 and u.target_a == resolved): return true
+            if u.target_a > 0 and fn_ty > 0 and sema.types_identical(u.target_a, fn_ty): return true
+            if u.target_a > 0 and resolved > 0 and sema.types_identical(u.target_a, resolved): return true
+    false
+
+fn audit_has_calls_param(uses: &List[BodyUse], owner: BodyId, param_idx: i32) -> bool:
+    for u in uses:
+        if u.kind == UseKind.CALLS_PARAM and u.target_a == owner as i32 and u.target_b == param_idx:
+            return true
+    false
+
+fn audit_has_calls_dyn(uses: &List[BodyUse], trait_sym: i32, method_sym: i32) -> bool:
+    for u in uses:
+        if u.kind == UseKind.CALLS_DYN and u.target_a == trait_sym and u.target_b == method_sym:
+            return true
+    false
+
+fn audit_has_drops(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bool:
+    let res = sema.resolve_alias(tid as TypeId) as i32
+    for u in uses:
+        if u.kind == UseKind.DROPS:
+            if u.target_a == res or u.target_a == tid: return true
+            if u.target_a > 0 and res > 0 and sema.types_identical(u.target_a, res): return true
+    false
+
+fn audit_has_drops_containing(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bool:
+    let res = sema.resolve_alias(tid as TypeId) as i32
+    for u in uses:
+        if u.kind != UseKind.DROPS or u.target_a <= 0: continue
+        let outer = sema.resolve_alias(u.target_a as TypeId) as i32
+        for fi in 0..sema.type_reflection_field_count(outer):
+            let fty = sema.resolve_alias(sema.type_reflection_field_type_frozen(outer, fi) as TypeId) as i32
+            if fty == res or (fty > 0 and sema.types_identical(fty, res)): return true
+        for vi in 0..sema.type_reflection_variant_count(outer):
+            for pi in 0..sema.type_reflection_variant_payload_count(outer, vi):
+                let pty = sema.resolve_alias(sema.type_reflection_variant_payload_type_frozen(outer, vi, pi) as TypeId) as i32
+                if pty == res or (pty > 0 and sema.types_identical(pty, res)): return true
+    false
+
+fn audit_has_read_or_write(uses: &List[BodyUse], kind: UseKind, sym: i32) -> bool:
+    for u in uses:
+        if u.kind == kind and u.target_a == sym:
+            return true
+    false
+
+fn audit_has_makes_object(sema: &Sema, uses: &List[BodyUse], concrete_ty: i32, trait_sym: i32) -> bool:
+    let res = sema.resolve_alias(concrete_ty as TypeId) as i32
+    for u in uses:
+        if u.kind == UseKind.MAKES_OBJECT and u.target_b == trait_sym:
+            if u.target_a == res or (u.target_a > 0 and res > 0 and sema.types_identical(u.target_a, res)):
+                return true
+    false
+
+fn audit_has_starts(uses: &List[BodyUse], target: i32) -> bool:
+    for u in uses:
+        if u.kind == UseKind.STARTS and (target == 0 or u.target_a == target):
+            return true
+    false
+
+fn audit_has_hands_out(sema: &Sema, uses: &List[BodyUse], tid: i32) -> bool:
+    let res = sema.resolve_alias(tid as TypeId) as i32
+    for u in uses:
+        if u.kind == UseKind.HANDS_OUT:
+            if u.target_a == res or (u.target_a > 0 and res > 0 and sema.types_identical(u.target_a, res)):
+                return true
+    false
+
+type BodyAuditCtx {
+    body_id: i32,
+    body_kind: str,
+    body_scope: str,
+    body_name: str,
+    uses: List[BodyUse],
+    non_callee_consts: HashMap[i32, i32, Minted],
+    emitted_keys: HashMap[str, i32],
+    findings: List[MirAuditFinding],
+}
+
+impl BodyAuditCtx:
+    mut fn report(sema: &Sema, body: &MirBody, use_kind: &str, construct: &str, target: &str, span: i32):
+        let key = f"{use_kind}|{construct}|{target}"
+        if emitted_keys.contains(key): return
+        emitted_keys.insert(key, 1)
+        findings.push(MirAuditFinding {
+            use_kind: use_kind ++ "",
+            construct: construct ++ "",
+            body_id,
+            body_kind: body_kind ++ "",
+            body_scope: body_scope ++ "",
+            body_name: body_name ++ "",
+            target: target ++ "",
+            loc: audit_format_loc(sema, body, span),
+        })
+
+fn audit_global_kind_tag(sema: &Sema, body: &MirBody, name_sym: i32) -> str:
+    if sema.session_binding(name_sym).flagged: return ""
+    let name_text = sema.pool_resolve(name_sym)
+    if name_text.contains("$earlier"): return "rebound_earlier"
+    if sema.slot_known(name_sym):
+        return if body.session_frame_owner: "session_slot_in_owner" else: "session_slot"
+    if sema.extern_var_texts.contains(name_text): return "extern_var"
+    if sema.const_global_syms.contains(name_sym): return "const_global"
+    "module_global"
+
+fn audit_place_access(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_id: i32, is_write: bool, span: i32) -> bool:
+    if place_id < 0 or place_id >= body.place_locals.len(): return false
+    let base_local = body.place_locals[place_id]
+    if base_local < 0 or base_local >= body.local_type_ids.len(): return false
+    var cur_ty = body.local_type_ids[base_local]
+    var through_raw_ptr = false
+    var through_ref = false
+    let p_start = body.place_proj_starts[place_id]
+    let p_count = body.place_proj_counts[place_id]
+    for pi in 0..p_count:
+        let raw_pk = body.proj_kinds[p_start + pi]
+        let pd = body.proj_d0[p_start + pi]
+        let pk_opt = ProjKind.from_int(raw_pk)
+        if pk_opt.is_none():
+            ctx.report(sema, body, "INVALID_MIR", "proj:unknown", f"pk={raw_pk}", span)
+            continue
+        match pk_opt.unwrap():
+            ProjKind.PK_FIELD =>
+                if cur_ty > 0:
+                    let res = sema.resolve_alias(cur_ty as TypeId) as i32
+                    if pd >= 0 and pd < sema.type_reflection_field_count(res):
+                        cur_ty = sema.type_reflection_field_type_frozen(res, pd)
+            ProjKind.PK_TUPLE_INDEX =>
+                if cur_ty > 0:
+                    let res = sema.resolve_alias(cur_ty as TypeId)
+                    if sema.get_type_kind(res) == TypeKind.TY_TUPLE and pd >= 0 and pd < sema.get_type_d1(res):
+                        cur_ty = sema.type_extra[sema.get_type_d0(res) + pd]
+            ProjKind.PK_DOWNCAST =>
+                cur_ty = cur_ty
+            ProjKind.PK_DEREF =>
+                if cur_ty > 0:
+                    let res = sema.resolve_alias(cur_ty as TypeId)
+                    let tk = sema.get_type_kind(res)
+                    if tk == TypeKind.TY_PTR:
+                        through_raw_ptr = true
+                        cur_ty = sema.get_type_d0(res)
+                    else if tk == TypeKind.TY_REF:
+                        through_ref = true
+                        cur_ty = sema.get_type_d0(res)
+                    else if tk == TypeKind.TY_GENERIC_INST and sema.type_is_generic_inst_of(res as i32, sema.syms.box) and sema.get_generic_inst_arg_count(res as i32) > 0:
+                        cur_ty = sema.get_generic_inst_arg(res as i32, 0)
+            ProjKind.PK_INDEX =>
+                if cur_ty > 0:
+                    let res = sema.resolve_alias(cur_ty as TypeId)
+                    let tk = sema.get_type_kind(res)
+                    if tk == TypeKind.TY_PTR:
+                        through_raw_ptr = true
+                        cur_ty = sema.get_type_d0(res)
+                    else if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_SLICE:
+                        cur_ty = sema.get_type_d0(res)
+                    else if tk == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(res as i32) > 0:
+                        cur_ty = sema.get_generic_inst_arg(res as i32, 0)
+                if pd >= 0 and pd < body.local_is_global.len() and body.local_is_global[pd] != 0:
+                    let idx_sym = body.local_names[pd]
+                    let idx_tag = audit_global_kind_tag(sema, body, idx_sym)
+                    if idx_tag.len() > 0 and not audit_has_read_or_write(ctx.uses, UseKind.READS, idx_sym):
+                        ctx.report(sema, body, "READS", f"read_index:{idx_tag}", sema.pool_resolve(idx_sym), span)
+
+    if body.local_is_global[base_local] != 0:
+        let name_sym = body.local_names[base_local]
+        let tag = audit_global_kind_tag(sema, body, name_sym)
+        if tag.len() > 0:
+            if is_write and not through_raw_ptr and not through_ref:
+                if not audit_has_read_or_write(ctx.uses, UseKind.WRITES, name_sym):
+                    ctx.report(sema, body, "WRITES", f"write:{tag}", sema.pool_resolve(name_sym), span)
+            else:
+                if not audit_has_read_or_write(ctx.uses, UseKind.READS, name_sym):
+                    ctx.report(sema, body, "READS", f"read:{tag}", sema.pool_resolve(name_sym), span)
+    through_raw_ptr
+
+fn audit_check_dyn_coercion(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, src_ty: i32, dst_ty: i32, construct: &str, span: i32):
+    let trait_sym = audit_unwrap_trait_obj_trait(sema, dst_ty)
+    if trait_sym == 0: return
+    if audit_unwrap_trait_obj_trait(sema, src_ty) != 0: return
+    let concrete = audit_unwrap_concrete_for_trait_obj(sema, src_ty)
+    if concrete <= 0: return
+    if not audit_has_makes_object(sema, ctx.uses, concrete, trait_sym):
+        ctx.report(sema, body, "MAKES_OBJECT", construct, f"{sema.type_name(concrete)} as dyn {sema.pool_resolve(trait_sym)}", span)
+
+fn audit_constant(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, cid: i32, as_callee: bool, span: i32):
+    if cid < 0 or cid >= body.const_kinds.len(): return
+    let ck_opt = ConstKind.from_int(body.const_kinds[cid])
+    if ck_opt.is_none():
+        ctx.report(sema, body, "INVALID_MIR", "const:unknown", f"ck={body.const_kinds[cid]}", span)
+        return
+    match ck_opt.unwrap():
+        ConstKind.CK_INT => return
+        ConstKind.CK_BOOL => return
+        ConstKind.CK_STR => return
+        ConstKind.CK_UNIT => return
+        ConstKind.CK_FLOAT => return
+        ConstKind.CK_ZERO_SIZED => return
+        ConstKind.CK_INT_EXACT => return
+        ConstKind.CK_REGEX_LIT => return
+        ConstKind.CK_C_STR => return
+        ConstKind.CK_ZEROED => return
+        ConstKind.CK_FN =>
+            if as_callee and body.const_d1[cid] == 0: return
+            let fn_sym = body.const_d0[cid]
+            if fn_sym == 0: return
+            let name = sema.pool_resolve(fn_sym)
+            if audit_classify_runtime_fn(name) != RuntimeFnClass.NOT_RUNTIME: return
+            let sig = sema.get_sig(fn_sym)
+            let target_body = sema.body_for_sig(sig)
+            if target_body != BodyId(0):
+                if not audit_has_takes_body(ctx.uses, target_body):
+                    let tag = if audit_has_call_arg_callable(ctx.uses, target_body): "takes:fn_value_only_call_arg" else: "takes:fn_value"
+                    ctx.report(sema, body, "TAKES_BODY", tag, f"{target_body as i32}:{name}", span)
+            else:
+                ctx.report(sema, body, "TAKES_BODY", "takes:fn_value_no_body", name, span)
+        ConstKind.CK_CLOSURE =>
+            let cl_node = body.const_d0[cid]
+            let cl_sym = body.const_d1[cid]
+            let child_idx = mir_mod.find_body(cl_sym)
+            if child_idx < 0: return
+            let child = &mir_mod.bodies[child_idx]
+            if not child.is_callable_adapter:
+                if child.body == BodyId(0):
+                    ctx.report(sema, body, "TAKES_BODY", "takes:closure_body_zero", sema.pool_resolve(cl_sym), span)
+                else if not audit_has_takes_body(ctx.uses, child.body):
+                    let tag = if audit_has_call_arg_callable(ctx.uses, child.body): "takes:closure_only_call_arg" else: "takes:closure"
+                    ctx.report(sema, body, "TAKES_BODY", tag, f"{child.body as i32}:{sema.pool_resolve(cl_sym)}", span)
+            if child.anonymous_capture_count > 0:
+                let env_owned = if child.is_callable_adapter: child.callable_adapter_owned else: (cl_node > 0 and sema.closure_env_owned(cl_node))
+                if env_owned:
+                    for ci in 0..child.anonymous_capture_count:
+                        let cap_kind = if ci < child.anonymous_capture_kinds.len(): child.anonymous_capture_kinds[ci] else: MIR_CAPTURE_LOCAL
+                        if cap_kind == MIR_CAPTURE_PLACE_REF or cap_kind == MIR_CAPTURE_PROTOCOL: continue
+                        if ci + 1 < child.local_type_ids.len():
+                            let cap_ty = sema.resolve_alias(child.local_type_ids[ci + 1] as TypeId) as i32
+                            if cap_ty > 0 and ((sema.carries_user_drop_cache.get(cap_ty) ?? 0) != 0 or audit_type_owns_kind(sema, cap_ty, TypeKind.TY_TRAIT_OBJ) or audit_type_owns_kind(sema, cap_ty, TypeKind.TY_FN)):
+                                ctx.report(sema, body, "OWNED_BY_CALLABLE", "owned_by_callable:closure_capture", sema.type_name(cap_ty), span)
+        ConstKind.CK_ASYNC_BLOCK =>
+            let ab_node = body.const_d0[cid]
+            let ab_sym = body.const_d1[cid]
+            let child_idx = mir_mod.find_body(ab_sym)
+            if child_idx < 0: return
+            let child = &mir_mod.bodies[child_idx]
+            if child.body == BodyId(0):
+                ctx.report(sema, body, "TAKES_BODY", "takes:async_block_body_zero", sema.pool_resolve(ab_sym), span)
+            else if not audit_has_takes_body(ctx.uses, child.body):
+                ctx.report(sema, body, "TAKES_BODY", "takes:async_block", f"{child.body as i32}:{sema.pool_resolve(ab_sym)}", span)
+            if not audit_has_starts(ctx.uses, child.body as i32):
+                ctx.report(sema, body, "STARTS", "starts:async_block", f"{child.body as i32}:{sema.pool_resolve(ab_sym)}", span)
+            for ci in 0..child.anonymous_capture_count:
+                if ab_node > 0 and sema.closure_capture_consumes(ab_node, ci) and ci + 1 < child.local_type_ids.len():
+                    let cap_ty = sema.resolve_alias(child.local_type_ids[ci + 1] as TypeId) as i32
+                    if cap_ty > 0 and ((sema.carries_user_drop_cache.get(cap_ty) ?? 0) != 0 or audit_type_owns_kind(sema, cap_ty, TypeKind.TY_TRAIT_OBJ) or audit_type_owns_kind(sema, cap_ty, TypeKind.TY_FN)):
+                        ctx.report(sema, body, "OWNED_BY_CALLABLE", "owned_by_callable:async_capture", sema.type_name(cap_ty), span)
+
+fn audit_operand(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, op_id: i32, as_callee: bool, span: i32) -> Unit:
+    if op_id < 0 or op_id >= body.operand_kinds.len(): return
+    let ok_opt = OperandKind.from_int(body.operand_kinds[op_id])
+    if ok_opt.is_none():
+        ctx.report(sema, body, "INVALID_MIR", "operand:unknown", f"ok={body.operand_kinds[op_id]}", span)
+        return
+    match ok_opt.unwrap():
+        OperandKind.OK_COPY =>
+            audit_place_access(ctx, sema, body, body.operand_d0[op_id], false, span)
+            return
+        OperandKind.OK_MOVE =>
+            audit_place_access(ctx, sema, body, body.operand_d0[op_id], false, span)
+            return
+        OperandKind.OK_CONSTANT =>
+            audit_constant(ctx, mir_mod, sema, body, body.operand_d0[op_id], as_callee, span)
+            return
+
+fn audit_drop_type(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, tid: i32, prefix: &str, span: i32):
+    if tid <= 0: return
+    let res = sema.resolve_alias(tid as TypeId) as i32
+    let user_drop = (sema.carries_user_drop_cache.get(res) ?? 0) != 0
+    let has_trait = audit_type_owns_kind(sema, res, TypeKind.TY_TRAIT_OBJ)
+    let has_fn = audit_type_owns_kind(sema, res, TypeKind.TY_FN)
+    let tc = audit_type_class(sema, res)
+    if not user_drop and not has_trait and not has_fn and not tc.has_unnamed_storage: return
+    if audit_has_drops(sema, ctx.uses, res): return
+    if user_drop and audit_has_drops_containing(sema, ctx.uses, res): return
+    let kind_tag = if user_drop: "user_drop"
+        else if has_trait: "trait_obj"
+        else if has_fn: "callable"
+        else: "unnamed_storage"
+    ctx.report(sema, body, "DROPS", f"{prefix}:{kind_tag}", sema.type_name(res), span)
+
+fn audit_drop_place(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, place_id: i32, prefix: &str, span: i32):
+    if place_id < 0 or place_id >= body.place_locals.len(): return
+    let tid = audit_place_type(sema, body, place_id)
+    audit_drop_type(ctx, sema, body, tid, prefix, span)
+
+fn audit_rvalue(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, dst_place: i32, rval_id: i32, span: i32) -> Unit:
+    if rval_id < 0 or rval_id >= body.rval_kinds.len(): return
+    let rk_opt = RvalueKind.from_int(body.rval_kinds[rval_id])
+    if rk_opt.is_none():
+        ctx.report(sema, body, "INVALID_MIR", "rvalue:unknown", f"rk={body.rval_kinds[rval_id]}", span)
+        return
+    let d0 = body.rval_d0[rval_id]
+    let d1 = body.rval_d1[rval_id]
+    let d2 = body.rval_d2[rval_id]
+    let dst_ty = audit_place_type(sema, body, dst_place)
+    match rk_opt.unwrap():
+        RvalueKind.RK_USE =>
+            audit_operand(ctx, mir_mod, sema, body, d0, false, span)
+            audit_check_dyn_coercion(ctx, sema, body, audit_operand_type(sema, body, d0), dst_ty, "use:coerce_dyn", span)
+        RvalueKind.RK_BIN_OP =>
+            audit_operand(ctx, mir_mod, sema, body, d1, false, span)
+            audit_operand(ctx, mir_mod, sema, body, d2, false, span)
+        RvalueKind.RK_UN_OP =>
+            audit_operand(ctx, mir_mod, sema, body, d1, false, span)
+        RvalueKind.RK_REF =>
+            audit_check_dyn_coercion(ctx, sema, body, audit_place_type(sema, body, d1), dst_ty, "ref:coerce_dyn", span)
+            let bk_opt = BorrowKind.from_int(d0)
+            if bk_opt.is_none():
+                ctx.report(sema, body, "INVALID_MIR", "borrow:unknown", f"bk={d0}", span)
+            else:
+                match bk_opt.unwrap():
+                    BorrowKind.SHARED =>
+                        audit_place_access(ctx, sema, body, d1, false, span)
+                        return
+                    BorrowKind.EXCLUSIVE =>
+                        audit_place_access(ctx, sema, body, d1, true, span)
+                        return
+        RvalueKind.RK_ADDR_OF =>
+            audit_place_access(ctx, sema, body, d1, d0 != 0, span)
+            return
+        RvalueKind.RK_AGGREGATE =>
+            if d1 >= 0 and d1 < body.agg_field_starts.len():
+                let start = body.agg_field_starts[d1]
+                let count = body.agg_field_counts[d1]
+                for fi in 0..count:
+                    let fop = body.agg_field_operands[start + fi]
+                    audit_operand(ctx, mir_mod, sema, body, fop, false, span)
+                    if dst_ty > 0 and d0 == 0:
+                        let dst_res = sema.resolve_alias(dst_ty as TypeId) as i32
+                        if fi < sema.type_reflection_field_count(dst_res):
+                            let fty = sema.type_reflection_field_type_frozen(dst_res, fi)
+                            audit_check_dyn_coercion(ctx, sema, body, audit_operand_type(sema, body, fop), fty, "agg:field_dyn", span)
+        RvalueKind.RK_DISCRIMINANT =>
+            audit_place_access(ctx, sema, body, d0, false, span)
+            return
+        RvalueKind.RK_CAST =>
+            audit_operand(ctx, mir_mod, sema, body, d0, false, span)
+            let cast_class = audit_classify_cast(sema, body, d0, d1, d2)
+            let src_ty = if d2 > 0: d2 else: audit_operand_type(sema, body, d0)
+            match cast_class:
+                MirCastClass.ERASE_TO_UNNAMED_PTR =>
+                    if not audit_has_hands_out(sema, ctx.uses, src_ty):
+                        ctx.report(sema, body, "HANDS_OUT", "cast:ptr_to_unnamed", f"{sema.type_name(src_ty)} -> {sema.type_name(d1)}", span)
+                MirCastClass.SLICE_TO_UNNAMED_PTR =>
+                    if not audit_has_hands_out(sema, ctx.uses, src_ty):
+                        ctx.report(sema, body, "HANDS_OUT", "cast:slice_to_unnamed", f"{sema.type_name(src_ty)} -> {sema.type_name(d1)}", span)
+                MirCastClass.ERASE_TO_INT =>
+                    if not audit_has_hands_out(sema, ctx.uses, src_ty):
+                        ctx.report(sema, body, "HANDS_OUT", "cast:code_to_int", f"{sema.type_name(src_ty)} -> {sema.type_name(d1)}", span)
+                MirCastClass.MAKE_TRAIT_OBJ =>
+                    audit_check_dyn_coercion(ctx, sema, body, src_ty, d1, "cast:make_trait_obj", span)
+                MirCastClass.FN_TO_FAT_PTR =>
+                    if d0 >= 0 and d0 < body.operand_d0.len():
+                        let cid = body.operand_d0[d0]
+                        if cid >= 0 and cid < body.const_d0.len():
+                            let fn_sym = body.const_d0[cid]
+                            let target_body = sema.body_for_sig(sema.get_sig(fn_sym))
+                            if target_body != BodyId(0) and not audit_has_takes_body(ctx.uses, target_body):
+                                ctx.report(sema, body, "TAKES_BODY", "cast:fn_to_fat_ptr", f"{target_body as i32}:{sema.pool_resolve(fn_sym)}", span)
+                MirCastClass.FORGE_FN_PTR =>
+                    ctx.report(sema, body, "TAKES_BODY", "cast:forge_fn_ptr", f"{sema.type_name(src_ty)} -> {sema.type_name(d1)}", span)
+                MirCastClass.PLAIN => return
+        RvalueKind.RK_LEN =>
+            audit_place_access(ctx, sema, body, d0, false, span)
+            return
+        RvalueKind.RK_ARRAY_FILL =>
+            audit_operand(ctx, mir_mod, sema, body, d0, false, span)
+        RvalueKind.RK_STR_CONCAT_N =>
+            if d0 >= 0 and d0 < body.call_arg_starts.len():
+                let start = body.call_arg_starts[d0]
+                let count = body.call_arg_counts[d0]
+                for ai in 0..count:
+                    audit_operand(ctx, mir_mod, sema, body, body.call_arg_operands[start + ai], false, span)
+        RvalueKind.RK_SLICE =>
+            let is_mut_slice = dst_ty > 0 and sema.get_type_kind(sema.resolve_alias(dst_ty as TypeId)) == TypeKind.TY_SLICE and sema.get_type_d1(sema.resolve_alias(dst_ty as TypeId)) != 0
+            audit_place_access(ctx, sema, body, d0, is_mut_slice, span)
+            audit_operand(ctx, mir_mod, sema, body, d1, false, span)
+            audit_operand(ctx, mir_mod, sema, body, d2, false, span)
+
+fn audit_extern_param_proved_non_retaining(sema: &Sema, fn_sym: i32, param_i: i32) -> bool:
+    if param_i < 0 or param_i >= 31: return false
+    if not sema.foreign_contract_index.contains(fn_sym): return false
+    let ci = sema.foreign_contract_index.get(fn_sym).unwrap()
+    if ci < 0 or ci >= sema.foreign_contracts.len(): return false
+    let contract = &sema.foreign_contracts[ci]
+    if contract.callbacks_none != 0: return true
+    if sema.retained_extern_params.contains(fn_sym):
+        let mask = sema.retained_extern_params.get(fn_sym).unwrap()
+        if (mask & (1 << param_i)) != 0: return false
+    false
+
+fn audit_check_call_args_hands_out(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, fn_sym: i32, fn_name: &str, construct: &str, span: i32):
+    if call_id < 0 or call_id >= body.call_arg_starts.len(): return
+    let start = body.call_arg_starts[call_id]
+    let count = body.call_arg_counts[call_id]
+    for ai in 0..count:
+        let arg_op = body.call_arg_operands[start + ai]
+        let arg_ty = audit_operand_type(sema, body, arg_op)
+        if arg_ty <= 0 or not audit_type_class(sema, arg_ty).names_code: continue
+        if fn_sym != 0 and audit_extern_param_proved_non_retaining(sema, fn_sym, ai): continue
+        if not audit_has_hands_out(sema, ctx.uses, arg_ty):
+            ctx.report(sema, body, "HANDS_OUT", construct, f"{fn_name}(arg {ai}: {sema.type_name(arg_ty)})", span)
+
+fn audit_check_call_args_dyn_coercion(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, sig: i32, span: i32):
+    if sig < 0 or call_id < 0 or call_id >= body.call_arg_starts.len(): return
+    let start = body.call_arg_starts[call_id]
+    let count = body.call_arg_counts[call_id]
+    let pcount = sema.sig_get_param_count(sig)
+    for ai in 0..count:
+        if ai >= pcount: break
+        let arg_ty = audit_operand_type(sema, body, body.call_arg_operands[start + ai])
+        let param_ty = sema.sig_param_type(sig, ai)
+        audit_check_dyn_coercion(ctx, sema, body, arg_ty, param_ty, "call:arg_coerce_dyn", span)
+
+fn audit_check_call_mut_args(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, sig: i32, span: i32):
+    if sig < 0 or call_id < 0 or call_id >= body.call_arg_starts.len(): return
+    let start = body.call_arg_starts[call_id]
+    let count = body.call_arg_counts[call_id]
+    let pcount = sema.sig_get_param_count(sig)
+    for ai in 0..count:
+        if ai >= pcount: break
+        let is_mut = sema.sig_param_is_mut(sig, ai) or (ai == 0 and sema.sig_receiver_mode(sig) == ReceiverMode.Mut)
+        if not is_mut: continue
+        let arg_op = body.call_arg_operands[start + ai]
+        if arg_op >= 0 and arg_op < body.operand_kinds.len() and (body.operand_kinds[arg_op] == OperandKind.OK_COPY as i32 or body.operand_kinds[arg_op] == OperandKind.OK_MOVE as i32):
+            audit_place_access(ctx, sema, body, body.operand_d0[arg_op], true, span)
+
+fn audit_direct_call_target(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, fn_sym: i32, construct_tag: &str, span: i32):
+    let name = if fn_sym != 0: sema.pool_resolve(fn_sym) else: ""
+    let rt_class = audit_classify_runtime_fn(name)
+    match rt_class:
+        RuntimeFnClass.SYNTHETIC_HOOK => return
+        RuntimeFnClass.CONTAINER_STORE => return
+        RuntimeFnClass.SAFE_NO_RETAIN => return
+        RuntimeFnClass.STARTS_COMPUTATION =>
+            if not audit_has_starts(ctx.uses, 0):
+                ctx.report(sema, body, "STARTS", f"call:rt_starts", name, span)
+            return
+        RuntimeFnClass.UNKNOWN_OPAQUE =>
+            audit_check_call_args_hands_out(ctx, sema, body, call_id, fn_sym, name, "call:unknown_runtime_hands_out", span)
+            ctx.report(sema, body, "RUNTIME_UNCLASSIFIED", "call:unknown_runtime", name, span)
+            return
+        RuntimeFnClass.NOT_RUNTIME =>
+            let mono_sym = body.call_mono_sym(call_id)
+            let call_sig = body.call_sig_index(call_id)
+            let resolved_sym = if mono_sym != 0: mono_sym else: fn_sym
+            let sig = if call_sig >= 0: call_sig else if resolved_sym != 0: sema.get_sig(resolved_sym) else: -1
+            let resolved_name = if resolved_sym != 0: sema.pool_resolve(resolved_sym) else: name
+            audit_check_call_args_dyn_coercion(ctx, sema, body, call_id, sig, span)
+            audit_check_call_mut_args(ctx, sema, body, call_id, sig, span)
+            if resolved_sym != 0 and sema.generator_fn_state_types.contains(resolved_sym):
+                let gen_body = sema.body_for_sig(sig)
+                if not audit_has_starts(ctx.uses, gen_body as i32):
+                    ctx.report(sema, body, "STARTS", "call:starts_gen", f"{gen_body as i32}:{resolved_name}", span)
+            if resolved_sym != 0 and sema.task_fns.contains(resolved_sym):
+                let task_body = sema.body_for_sig(sig)
+                if not audit_has_starts(ctx.uses, task_body as i32):
+                    ctx.report(sema, body, "STARTS", "call:starts_async", f"{task_body as i32}:{resolved_name}", span)
+            let is_extern = resolved_sym != 0 and sema.extern_fn_names.contains(resolved_sym)
+            let is_bodiless = sig >= 0 and sema.sig_is_bodiless(sig)
+            let target_body = sema.body_for_sig(sig)
+            if is_extern or is_bodiless or target_body == BodyId(0):
+                let ho_tag = if is_extern: "call:extern_hands_out" else if is_bodiless: "call:bundle_hands_out" else: "call:opaque_hands_out"
+                audit_check_call_args_hands_out(ctx, sema, body, call_id, resolved_sym, resolved_name, ho_tag, span)
+            if target_body == BodyId(0):
+                if not is_extern:
+                    ctx.report(sema, body, "CALLS_BODY", f"{construct_tag}:no_target_body", resolved_name, span)
+                return
+            if not audit_has_calls_body_any_flags(ctx.uses, target_body):
+                let tag = if audit_has_calls_body_for_same_name(sema, ctx.uses, resolved_sym): f"{construct_tag}:sig_version_mismatch"
+                    else if is_extern: f"{construct_tag}:extern_fn"
+                    else if is_bodiless: f"{construct_tag}:bundle_interface"
+                    else: construct_tag ++ ""
+                ctx.report(sema, body, "CALLS_BODY", tag, f"{target_body as i32}:{resolved_name}", span)
+
+fn audit_indirect_call(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, callee_op: i32, span: i32):
+    let callee_place = body.operand_d0[callee_op]
+    let callee_ty = audit_place_type(sema, body, callee_place)
+    let is_plain_local = callee_place >= 0 and callee_place < body.place_proj_counts.len() and body.place_proj_counts[callee_place] == 0
+    if is_plain_local:
+        let local_id = body.place_locals[callee_place]
+        let param_offset = body.anonymous_capture_count as i32
+        if local_id >= 1 + param_offset and local_id <= body.n_params:
+            let param_idx = local_id - 1 - param_offset
+            if audit_has_calls_param(ctx.uses, body.body, param_idx) or audit_has_calls_value(sema, ctx.uses, callee_ty):
+                return
+            ctx.report(sema, body, "CALLS_PARAM", "call:indirect_param", f"param#{param_idx}:{sema.type_name(callee_ty)}", span)
+            return
+    if not audit_has_calls_value(sema, ctx.uses, callee_ty):
+        ctx.report(sema, body, "CALLS_VALUE", "call:indirect_value", sema.type_name(callee_ty), span)
+
+fn audit_call_terminator(mut ctx: BodyAuditCtx, mir_mod: &MirModule, sema: &Sema, body: &MirBody, bb: i32, span: i32):
+    let callee_op = body.term_data0(bb)
+    let call_id = body.term_data1(bb)
+    let dest_place = body.term_data2(bb)
+    audit_place_access(ctx, sema, body, dest_place, true, span)
+    if call_id >= 0 and call_id < body.call_arg_starts.len():
+        let start = body.call_arg_starts[call_id]
+        let count = body.call_arg_counts[call_id]
+        for ai in 0..count:
+            audit_operand(ctx, mir_mod, sema, body, body.call_arg_operands[start + ai], false, span)
+    let intrinsic = body.call_intrinsic(call_id)
+    let call_node = body.call_ast_node(call_id)
+    match intrinsic:
+        MirIntrinsic.NONE =>
+            if callee_op < 0 or callee_op >= body.operand_kinds.len(): return
+            let cok_opt = OperandKind.from_int(body.operand_kinds[callee_op])
+            if cok_opt.is_none(): return
+            match cok_opt.unwrap():
+                OperandKind.OK_CONSTANT =>
+                    let cid = body.operand_d0[callee_op]
+                    if cid >= 0 and cid < body.const_kinds.len() and body.const_kinds[cid] == ConstKind.CK_FN as i32:
+                        audit_direct_call_target(ctx, sema, body, call_id, body.const_d0[cid], "call:direct", span)
+                OperandKind.OK_COPY =>
+                    audit_place_access(ctx, sema, body, body.operand_d0[callee_op], false, span)
+                    audit_indirect_call(ctx, sema, body, callee_op, span)
+                OperandKind.OK_MOVE =>
+                    audit_place_access(ctx, sema, body, body.operand_d0[callee_op], false, span)
+                    audit_indirect_call(ctx, sema, body, callee_op, span)
+        MirIntrinsic.GENERIC_CALL =>
+            let builtin = if call_node > 0: sema.call_builtin(call_node) else: CallBuiltin.None
+            match builtin:
+                CallBuiltin.None =>
+                    var fn_sym = 0
+                    if callee_op >= 0 and callee_op < body.operand_kinds.len() and body.operand_kinds[callee_op] == OperandKind.OK_CONSTANT as i32:
+                        let cid = body.operand_d0[callee_op]
+                        if cid >= 0 and cid < body.const_d0.len(): fn_sym = body.const_d0[cid]
+                    audit_direct_call_target(ctx, sema, body, call_id, fn_sym, "call:generic_mono", span)
+                CallBuiltin.BoxNew =>
+                    if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] > 0:
+                        let arg_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+                        let dst_ty = audit_place_type(sema, body, dest_place)
+                        audit_check_dyn_coercion(ctx, sema, body, arg_ty, dst_ty, "builtin:box_new_dyn", span)
+                CallBuiltin.Transmute =>
+                    if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] > 0:
+                        let arg_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+                        let dst_ty = audit_place_type(sema, body, dest_place)
+                        let dst_class = audit_type_class(sema, dst_ty)
+                        if audit_type_class(sema, arg_ty).names_code and (not dst_class.names_code or dst_class.has_unnamed_storage):
+                            if not audit_has_hands_out(sema, ctx.uses, arg_ty):
+                                ctx.report(sema, body, "HANDS_OUT", "builtin:transmute", f"{sema.type_name(arg_ty)} -> {sema.type_name(dst_ty)}", span)
+                CallBuiltin.ScopeSpawn =>
+                    if not audit_has_starts(ctx.uses, 0):
+                        ctx.report(sema, body, "STARTS", "builtin:scope_spawn", "scope.spawn", span)
+                    if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] >= 2:
+                        let worker_op = body.call_arg_operands[body.call_arg_starts[call_id] + 1]
+                        let worker_ty = audit_operand_type(sema, body, worker_op)
+                        if not audit_has_calls_value(sema, ctx.uses, worker_ty):
+                            ctx.report(sema, body, "CALLS_VALUE", "builtin:scope_spawn_worker", sema.type_name(worker_ty), span)
+                CallBuiltin.KeyHash =>
+                    if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] > 0:
+                        let key_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+                        let owner = sema.method_owner_symbol_for_type(key_ty)
+                        let key_sym = sema.pool_lookup_symbol("key")
+                        if owner != 0 and key_sym != 0:
+                            let key_sig = sema.lookup_method_sig(owner, key_sym)
+                            if key_sig >= 0:
+                                let key_body = sema.body_for_sig(key_sig)
+                                if key_body != BodyId(0) and not audit_has_calls_body_any_flags(ctx.uses, key_body):
+                                    ctx.report(sema, body, "CALLS_BODY", "builtin:key_hash", f"{key_body as i32}:{sema.pool_resolve(sema.sig_names[key_sig])}", span)
+                CallBuiltin.Src => return
+                CallBuiltin.SizeOf => return
+                CallBuiltin.AlignOf => return
+                CallBuiltin.NameOf => return
+                CallBuiltin.EmbedFile => return
+                CallBuiltin.Chan => return
+                CallBuiltin.Channel => return
+                CallBuiltin.Send => return
+                CallBuiltin.Recv => return
+                CallBuiltin.Close => return
+                CallBuiltin.BoxIntoInner => return
+                CallBuiltin.AtomicNew => return
+                CallBuiltin.EndpointSend => return
+                CallBuiltin.EndpointRecv => return
+                CallBuiltin.ScopeTrack => return
+                CallBuiltin.ScopedJoin => return
+                CallBuiltin.EnumFromInt => return
+                CallBuiltin.OffsetOf => return
+                CallBuiltin.TypeValues => return
+        MirIntrinsic.DYN_CALL =>
+            var method_sym = 0
+            if callee_op >= 0 and callee_op < body.operand_kinds.len() and body.operand_kinds[callee_op] == OperandKind.OK_CONSTANT as i32:
+                let cid = body.operand_d0[callee_op]
+                if cid >= 0 and cid < body.const_d0.len(): method_sym = body.const_d0[cid]
+            var trait_sym = 0
+            if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] > 0:
+                let recv_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+                trait_sym = audit_unwrap_trait_obj_trait(sema, recv_ty)
+            if trait_sym != 0 and method_sym != 0 and not audit_has_calls_dyn(ctx.uses, trait_sym, method_sym):
+                ctx.report(sema, body, "CALLS_DYN", "call:dyn_call", f"dyn {sema.pool_resolve(trait_sym)}.{sema.pool_resolve(method_sym)}", span)
+        MirIntrinsic.LIST_PUSH =>
+            if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] >= 2:
+                let list_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+                let elem_arg_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id] + 1])
+                var list_res = sema.resolve_alias(list_ty as TypeId)
+                if sema.get_type_kind(list_res) == TypeKind.TY_REF:
+                    list_res = sema.resolve_alias(sema.get_type_d0(list_res) as TypeId)
+                if sema.get_type_kind(list_res) == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(list_res as i32) > 0:
+                    let elem_ty = sema.get_generic_inst_arg(list_res as i32, 0)
+                    audit_check_dyn_coercion(ctx, sema, body, elem_arg_ty, elem_ty, "intrinsic:list_push_dyn", span)
+        MirIntrinsic.COLLECTION_LITERAL =>
+            let dst_ty = audit_place_type(sema, body, dest_place)
+            let dst_res = sema.resolve_alias(dst_ty as TypeId)
+            if sema.get_type_kind(dst_res) == TypeKind.TY_GENERIC_INST and sema.get_generic_inst_arg_count(dst_res as i32) > 0 and call_id >= 0 and call_id < body.call_arg_starts.len():
+                let elem_ty = sema.get_generic_inst_arg(dst_res as i32, 0)
+                let start = body.call_arg_starts[call_id]
+                for ai in 0..body.call_arg_counts[call_id]:
+                    audit_check_dyn_coercion(ctx, sema, body, audit_operand_type(sema, body, body.call_arg_operands[start + ai]), elem_ty, "intrinsic:collection_lit_dyn", span)
+        MirIntrinsic.MAP_INSERT =>
+            if call_id >= 0 and call_id < body.call_arg_counts.len() and body.call_arg_counts[call_id] >= 3:
+                let key_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id] + 1])
+                let val_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id] + 2])
+                audit_drop_type(ctx, sema, body, key_ty, "map_overwrite_key", span)
+                audit_drop_type(ctx, sema, body, val_ty, "map_overwrite_val", span)
+        MirIntrinsic.MAP_LITERAL =>
+            if call_id >= 0 and call_id < body.call_arg_counts.len():
+                let start = body.call_arg_starts[call_id]
+                let count = body.call_arg_counts[call_id]
+                var ai = 0
+                while ai + 1 < count:
+                    audit_drop_type(ctx, sema, body, audit_operand_type(sema, body, body.call_arg_operands[start + ai]), "map_lit_overwrite_key", span)
+                    audit_drop_type(ctx, sema, body, audit_operand_type(sema, body, body.call_arg_operands[start + ai + 1]), "map_lit_overwrite_val", span)
+                    ai += 2
+        MirIntrinsic.FMT_TO_STR =>
+            audit_check_debug_fmt_intrinsic(ctx, sema, body, call_id, "intrinsic:fmt_to_str", span)
+        MirIntrinsic.FMT_DEBUG =>
+            audit_check_debug_fmt_intrinsic(ctx, sema, body, call_id, "intrinsic:fmt_debug", span)
+        MirIntrinsic.OPT_UNWRAP =>
+            audit_check_unwrap_err_debug(ctx, sema, body, call_id, "intrinsic:opt_unwrap_debug", span)
+        MirIntrinsic.OPT_EXPECT =>
+            audit_check_unwrap_err_debug(ctx, sema, body, call_id, "intrinsic:opt_expect_debug", span)
+        MirIntrinsic.MULTI_INDEX =>
+            audit_check_multi_index_call(ctx, sema, body, callee_op, call_id, "intrinsic:multi_index", span)
+        MirIntrinsic.MULTI_INDEX_SET =>
+            audit_check_multi_index_call(ctx, sema, body, callee_op, call_id, "intrinsic:multi_index_set", span)
+        MirIntrinsic.ASM =>
+            audit_check_call_args_hands_out(ctx, sema, body, call_id, 0, "asm", "intrinsic:asm_hands_out", span)
+        MirIntrinsic.C_SETJMP => return
+        MirIntrinsic.C_LONGJMP => return
+        MirIntrinsic.FIBER_SPAWN =>
+            if not audit_has_starts(ctx.uses, 0):
+                ctx.report(sema, body, "STARTS", "intrinsic:fiber_spawn", "fiber_spawn", span)
+        MirIntrinsic.ASYNC_BLOCK_SPAWN =>
+            if not audit_has_starts(ctx.uses, 0):
+                ctx.report(sema, body, "STARTS", "intrinsic:async_block_spawn", "async_block_spawn", span)
+        MirIntrinsic.ATOMIC_LOAD => return
+        MirIntrinsic.ATOMIC_STORE => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_SWAP => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_ADD => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_SUB => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_AND => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_OR => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_XOR => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_MIN => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FETCH_MAX => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_CAS => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_CAS_WEAK => audit_atomic_write_receiver(ctx, sema, body, call_id, span)
+        MirIntrinsic.ATOMIC_FENCE => return
+        MirIntrinsic.LIST_NEW => return
+        MirIntrinsic.FIXED_STRING_NEW => return
+        MirIntrinsic.LIST_GET => return
+        MirIntrinsic.LIST_LEN => return
+        MirIntrinsic.LIST_SET => return
+        MirIntrinsic.LIST_REMOVE => return
+        MirIntrinsic.LIST_CONCAT => return
+        MirIntrinsic.LIST_EXTEND => return
+        MirIntrinsic.LIST_TAKE_FRONT => return
+        MirIntrinsic.LIST_RESTORE_FRONT => return
+        MirIntrinsic.MAP_NEW => return
+        MirIntrinsic.STR_LEN => return
+        MirIntrinsic.STR_CONTAINS_CHAR => return
+        MirIntrinsic.ARR_LEN => return
+        MirIntrinsic.DYN_VTABLE_CMP => return
+        MirIntrinsic.DYN_DOWNCAST => return
+        MirIntrinsic.LIST_WITH_CAPACITY => return
+        MirIntrinsic.LIST_NEW_IN => return
+        MirIntrinsic.FMT_DEBUG_STR => return
+        MirIntrinsic.FMT_SPEC => return
+        MirIntrinsic.INT_SWAP_BYTES => return
+        MirIntrinsic.POPCOUNT => return
+        MirIntrinsic.CLZ => return
+        MirIntrinsic.CTZ => return
+        MirIntrinsic.BITREVERSE => return
+        MirIntrinsic.FIBER_AWAIT => return
+        MirIntrinsic.FIBER_SELECT => return
+        MirIntrinsic.FIBER_CANCEL => return
+        MirIntrinsic.CHAN_CREATE => return
+        MirIntrinsic.CHAN_SEND => return
+        MirIntrinsic.CHAN_RECV => return
+        MirIntrinsic.FIBER_IS_CANCELLED => return
+        MirIntrinsic.FIBER_WAS_CANCELLED_RETURN => return
+        MirIntrinsic.FIBER_SET_CANCELLED_RETURN => return
+        MirIntrinsic.FIBER_WAIT_CANCELLED => return
+        MirIntrinsic.FIBER_CLEANUP_AWAIT => return
+        MirIntrinsic.SCOPE_CREATE => return
+        MirIntrinsic.SCOPE_AWAIT_ALL => return
+        MirIntrinsic.SCOPE_DESTROY => return
+        MirIntrinsic.THREAD_SCOPE_CREATE => return
+        MirIntrinsic.THREAD_SCOPE_JOIN_ALL => return
+        MirIntrinsic.THREAD_SCOPE_DESTROY => return
+        MirIntrinsic.FMT_BUF_NEW => return
+        MirIntrinsic.FMT_BUF_WRITE_STR => return
+        MirIntrinsic.FMT_BUF_WRITE_FMT => return
+        MirIntrinsic.FMT_BUF_FINISH => return
+        MirIntrinsic.SPLIT_AT => return
+        MirIntrinsic.SPLIT_AT_MUT => return
+        MirIntrinsic.LIST_GET_REF => return
+        MirIntrinsic.SLOTMAP_NEW => return
+        MirIntrinsic.FIBER_SELECT_BIASED => return
+        MirIntrinsic.FIBER_DETACH => return
+        MirIntrinsic.FIBER_DETACH_CANCEL => return
+        MirIntrinsic.ARR_LEN32 => return
+        MirIntrinsic.ARR_LEN64 => return
+        MirIntrinsic.ARR_ULEN32 => return
+        MirIntrinsic.FMT_BUF_WRITE_STR_REF => return
+        MirIntrinsic.STR_CLONE_REF => return
+        MirIntrinsic.MATH_FN => return
+        MirIntrinsic.MAP_CAPACITY => return
+        MirIntrinsic.MAP_SLOT_OCCUPIED => return
+        MirIntrinsic.MAP_KEY_AT => return
+        MirIntrinsic.MAP_VALUE_AT => return
+        MirIntrinsic.CLOSURE_CLONE => return
+        MirIntrinsic.VA_START => return
+        MirIntrinsic.VA_ARG => return
+        MirIntrinsic.VA_END => return
+        MirIntrinsic.SIMD_BITCAST => return
+        MirIntrinsic.SIMD_SELECT => return
+        MirIntrinsic.SIMD_ALL => return
+        MirIntrinsic.SIMD_ANY => return
+        MirIntrinsic.SIMD_REDUCE_ADD => return
+        MirIntrinsic.SIMD_REDUCE_MUL => return
+        MirIntrinsic.SIMD_REDUCE_MIN => return
+        MirIntrinsic.SIMD_REDUCE_MAX => return
+        MirIntrinsic.SIMD_REDUCE_AND => return
+        MirIntrinsic.SIMD_REDUCE_OR => return
+        MirIntrinsic.SIMD_REDUCE_XOR => return
+        MirIntrinsic.SIMD_MASK_LANE => return
+        MirIntrinsic.SIMD_MASK_LANE_SET => return
+        MirIntrinsic.LIST_MAKE_UNIQUE => return
+        MirIntrinsic.MAP_MAKE_UNIQUE => return
+        MirIntrinsic.LIST_CAN_STEAL => return
+        MirIntrinsic.LIST_STEAL => return
+
+fn audit_check_debug_fmt_for_tid(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, tid: i32, construct: &str, span: i32):
+    if tid <= 0: return
+    var res = sema.resolve_alias(tid as TypeId) as i32
+    if sema.get_type_kind(res as TypeId) == TypeKind.TY_REF:
+        res = sema.resolve_alias(sema.get_type_d0(res as TypeId) as TypeId) as i32
+    let entry_opt = sema.debug_fmt_index.get(res)
+    if entry_opt.is_none(): return
+    let entry = entry_opt.unwrap()
+    if entry < 0 or entry >= sema.debug_fmt_sigs.len(): return
+    let sig = sema.debug_fmt_sigs[entry]
+    let target_body = sema.body_for_sig(sig)
+    if target_body != BodyId(0) and not audit_has_calls_body_any_flags(ctx.uses, target_body):
+        let fname = if sig >= 0 and sig < sema.sig_names.len32(): sema.pool_resolve(sema.sig_names[sig]) else: sema.type_name(res)
+        ctx.report(sema, body, "CALLS_BODY", construct, f"{target_body as i32}:{fname}", span)
+
+fn audit_check_debug_fmt_intrinsic(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, construct: &str, span: i32):
+    if call_id < 0 or call_id >= body.call_arg_counts.len() or body.call_arg_counts[call_id] == 0: return
+    let arg_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+    audit_check_debug_fmt_for_tid(ctx, sema, body, arg_ty, construct, span)
+
+fn audit_check_unwrap_err_debug(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, construct: &str, span: i32):
+    if call_id < 0 or call_id >= body.call_arg_counts.len() or body.call_arg_counts[call_id] == 0: return
+    let arg_ty = audit_operand_type(sema, body, body.call_arg_operands[body.call_arg_starts[call_id]])
+    if sema.type_is_generic_inst_of(arg_ty, sema.syms.result) and sema.get_generic_inst_arg_count(arg_ty) >= 2:
+        audit_check_debug_fmt_for_tid(ctx, sema, body, sema.get_generic_inst_arg(arg_ty, 1), construct, span)
+
+fn audit_check_multi_index_call(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, callee_op: i32, call_id: i32, construct: &str, span: i32):
+    var fn_sym = 0
+    if callee_op >= 0 and callee_op < body.operand_kinds.len() and body.operand_kinds[callee_op] == OperandKind.OK_CONSTANT as i32:
+        let cid = body.operand_d0[callee_op]
+        if cid >= 0 and cid < body.const_d0.len(): fn_sym = body.const_d0[cid]
+    let sig = if body.call_sig_index(call_id) >= 0: body.call_sig_index(call_id) else if fn_sym != 0: sema.get_sig(fn_sym) else: -1
+    if sig >= 0:
+        let target_body = sema.body_for_sig(sig)
+        if target_body != BodyId(0) and not audit_has_calls_body_any_flags(ctx.uses, target_body):
+            ctx.report(sema, body, "CALLS_BODY", construct, f"{target_body as i32}:{sema.pool_resolve(sema.sig_names[sig])}", span)
+
+fn audit_atomic_write_receiver(mut ctx: BodyAuditCtx, sema: &Sema, body: &MirBody, call_id: i32, span: i32):
+    if call_id < 0 or call_id >= body.call_arg_counts.len() or body.call_arg_counts[call_id] == 0: return
+    let op = body.call_arg_operands[body.call_arg_starts[call_id]]
+    if op >= 0 and op < body.operand_kinds.len() and (body.operand_kinds[op] == OperandKind.OK_COPY as i32 or body.operand_kinds[op] == OperandKind.OK_MOVE as i32):
+        audit_place_access(ctx, sema, body, body.operand_d0[op], true, span)
+
+fn audit_body_uses(mir_mod: &MirModule, sema: &Sema, body: &MirBody, mut out: List[MirAuditFinding]):
+    let body_id = body.body as i32
+    let body_kind = audit_body_kind_name(sema.body_kind(body.body))
+    let body_scope = audit_body_scope(sema, body)
+    let body_name = sema.pool_resolve(body.fn_sym) ++ ""
+    var ctx = BodyAuditCtx {
+        body_id,
+        body_kind,
+        body_scope,
+        body_name,
+        uses: sema.uses_of(body.body),
+        non_callee_consts: [:],
+        emitted_keys: [:],
+        findings: [],
+    }
+    if body.body == BodyId(0):
+        ctx.report(sema, body, "BODY_ID_ZERO", "body:zero_id", body_name, 0)
+    for bb in 0..body.block_count():
+        let stmt_start = body.bb_stmt_starts[bb]
+        let stmt_count = body.bb_stmt_counts[bb]
+        for si in 0..stmt_count:
+            let sid = stmt_start + si
+            let span = if sid < body.stmt_spans.len(): body.stmt_spans[sid] else: 0
+            let sk_opt = StmtKind.from_int(body.stmt_kinds[sid])
+            if sk_opt.is_none():
+                ctx.report(sema, body, "INVALID_MIR", "stmt:unknown", f"sk={body.stmt_kinds[sid]}", span)
+                continue
+            let d0 = body.stmt_d0[sid]
+            let d1 = body.stmt_d1[sid]
+            match sk_opt.unwrap():
+                StmtKind.Assign =>
+                    let raw_ptr_write = audit_place_access(ctx, sema, body, d0, true, span)
+                    audit_rvalue(ctx, mir_mod, sema, body, d0, d1, span)
+                    if raw_ptr_write:
+                        let stored_ty = audit_place_type(sema, body, d0)
+                        if audit_type_class(sema, stored_ty).names_code and not audit_has_hands_out(sema, ctx.uses, stored_ty):
+                            ctx.report(sema, body, "HANDS_OUT", "assign:raw_ptr_store", sema.type_name(stored_ty), span)
+                StmtKind.StorageLive => continue
+                StmtKind.StorageDead => continue
+                StmtKind.Drop =>
+                    audit_drop_place(ctx, sema, body, d0, "drop", span)
+                StmtKind.Nop => continue
+        let tspan = if bb < body.bb_term_spans.len(): body.bb_term_spans[bb] else: 0
+        let tk_opt = TermKind.from_int(body.term_kind(bb))
+        if tk_opt.is_none():
+            ctx.report(sema, body, "INVALID_MIR", "term:unknown", f"tk={body.term_kind(bb)}", tspan)
+            continue
+        match tk_opt.unwrap():
+            TermKind.TK_GOTO => continue
+            TermKind.TK_RETURN => continue
+            TermKind.TK_UNREACHABLE => continue
+            TermKind.TK_RESUME => continue
+            TermKind.TK_SWITCH_INT =>
+                audit_operand(ctx, mir_mod, sema, body, body.term_data0(bb), false, tspan)
+            TermKind.TK_DROP_AND_GOTO =>
+                audit_drop_place(ctx, sema, body, body.term_data0(bb), "drop_term", tspan)
+            TermKind.TK_CALL =>
+                audit_call_terminator(ctx, mir_mod, sema, body, bb, tspan)
+    for f in ctx.findings:
+        out.push(f)
+
+pub fn audit_mir_module_uses(mir_mod: &MirModule, _ast_pool: &AstPool, sema: &Sema) -> List[MirAuditFinding]:
+    var findings = []
+    for b in &mir_mod.bodies:
+        audit_body_uses(mir_mod, sema, b, findings)
+    findings
+
+pub fn run_mir_use_audit_report(mir_mod: &MirModule, ast_pool: &AstPool, sema: &Sema):
+    let mode = with_getenv_str("WITH_MIR_USE_AUDIT")
+    let out_dir = with_getenv_str("WITH_MIR_USE_AUDIT_DIR")
+    if mode.len() == 0 and out_dir.len() == 0: return
+    let scope_filter = with_getenv_str("WITH_MIR_USE_AUDIT_SCOPE")
+    if (mode == "session" or scope_filter == "session") and sema.session.frame_node <= 0: return
+    let findings = audit_mir_module_uses(mir_mod, ast_pool, sema)
+    if findings.len() == 0: return
+    var sb = StringBuilder.new()
+    for f in &findings:
+        sb.push_str("[mir-audit]\t")
+        sb.push_str(f.use_kind)
+        sb.push_str("\t")
+        sb.push_str(f.construct)
+        sb.push_str("\t")
+        sb.push_str(f.body_scope)
+        sb.push_str("\t")
+        sb.push_str(f.body_kind)
+        sb.push_str("\t")
+        sb.push_str(f"{f.body_id}:{f.body_name}")
+        sb.push_str("\t")
+        sb.push_str(f.target)
+        sb.push_str("\t")
+        sb.push_str(f.loc)
+        sb.push_str("\n")
+    let text = sb.to_str()
+    if mode.len() > 0:
+        with_eprint(text)
+    if out_dir.len() > 0:
+        let pid = with_getpid()
+        var seq: i32 = 0
+        var path = f"{out_dir}/audit_{pid}_{seq}.tsv"
+        while with_fs_file_exists(path) != 0:
+            seq += 1
+            path = f"{out_dir}/audit_{pid}_{seq}.tsv"
+        let _rc = with_fs_write_file(path, text)

@@ -12,6 +12,7 @@ use Mir
 use MirLower
 use MirSuspendCheck
 use MirForeignPairs
+use MirUseAudit
 use AsyncMir
 use AsyncLower
 use CCodegen
@@ -2424,6 +2425,7 @@ impl Compilation:
             zcu.render_all_diagnostics_frontend()
             zcu.set_codegen_snapshot(mir_mod, "", AsyncMirModule.init(), "")
             return
+        run_mir_use_audit_report(mir_mod, active_pool, sema)
         let t_async = profile_now()
         let _async_diags = move sema.diags
         sema.diags = DiagnosticList.init()

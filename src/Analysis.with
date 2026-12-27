@@ -1274,7 +1274,8 @@ fn analysis_audit_method_registrations(mut report: AnalysisReport, sema: &Sema):
 fn analysis_is_frozen_consumer(path: &str):
     path.contains("/Codegen.with") or path.contains("/CodegenDispatch.with") or
         path.contains("/CodegenTraits.with") or path.contains("/CCodegen.with") or
-        path.contains("/AsyncMir.with") or path.contains("/MirSuspendCheck.with")
+        path.contains("/AsyncMir.with") or path.contains("/MirSuspendCheck.with") or
+        path.contains("/MirUseAudit.with")
 
 fn analysis_audit_frozen_calls(mut report: AnalysisReport, sema: &Sema, mir_mod: &MirModule):
     for bi in 0..mir_mod.bodies.len():
