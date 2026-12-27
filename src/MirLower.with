@@ -1397,6 +1397,7 @@ impl MirBuilder:
         emit_handle_call(consume, destroy, 0)
 
     mut fn emit_drop_entry(local_id: i32, drop_kind: i32):
+        if drop_kind_owns_value(drop_kind): session_note_set(local_id, 0)
         if drop_kind_owns_value(drop_kind) and local_value_moved(local_id):
             body.push_stmt(cur_bb, StmtKind.StorageDead, local_id, 0, 0)
             return
@@ -6544,7 +6545,9 @@ impl MirBuilder:
             lower_plain_let_binding(node)
             return
         lower_plain_let_binding(node)
-        if copy_is_bits(earlier_ty): return
+        if copy_is_bits(earlier_ty):
+            if rebind != SessionRebind.VIEW as i32: session_note_set(earlier, 0)
+            return
         if rebind == SessionRebind.VIEW as i32: schedule_drop(earlier, DropKind.DK_VALUE) else: emit_drop_entry(earlier, DropKind.DK_VALUE)
 
     mut fn lower_plain_let_binding(node: i32):
