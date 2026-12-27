@@ -15,10 +15,12 @@ pub type MirAuditFinding {
     use_kind: str,
     construct: str,
     body_id: i32,
+    body_sym: i32,
     body_kind: str,
     body_scope: str,
     body_name: str,
     target: str,
+    span: i32,
     loc: str,
 }
 
@@ -408,10 +410,12 @@ impl BodyAuditCtx:
             use_kind: use_kind ++ "",
             construct: construct ++ "",
             body_id,
+            body_sym: body.fn_sym,
             body_kind: body_kind ++ "",
             body_scope: body_scope ++ "",
             body_name: body_name ++ "",
             target: target ++ "",
+            span,
             loc: audit_format_loc(sema, body, span),
         })
 
@@ -1242,16 +1246,24 @@ pub fn audit_mir_module_uses(mir_mod: &MirModule, _ast_pool: &AstPool, sema: &Se
         audit_body_uses(mir_mod, sema, b, findings)
     findings
 
-pub fn run_mir_use_audit_report(mir_mod: &MirModule, ast_pool: &AstPool, sema: &Sema):
+pub fn mir_audit_is_deferred_step7(finding: &MirAuditFinding) -> bool:
+    finding.construct.ends_with(":session_slot_in_owner") or finding.construct.ends_with(":rebound_earlier")
+
+pub fn mir_use_audit_report_enabled(sema: &Sema) -> bool:
     let mode = with_getenv_str("WITH_MIR_USE_AUDIT")
     let out_dir = with_getenv_str("WITH_MIR_USE_AUDIT_DIR")
-    if mode.len() == 0 and out_dir.len() == 0: return
+    if mode.len() == 0 and out_dir.len() == 0: return false
     let scope_filter = with_getenv_str("WITH_MIR_USE_AUDIT_SCOPE")
-    if (mode == "session" or scope_filter == "session") and sema.session.frame_node <= 0: return
-    let findings = audit_mir_module_uses(mir_mod, ast_pool, sema)
+    if (mode == "session" or scope_filter == "session") and sema.session.frame_node <= 0: return false
+    true
+
+pub fn write_mir_use_audit_report(findings: &List[MirAuditFinding], sema: &Sema):
+    if not mir_use_audit_report_enabled(sema): return
     if findings.len() == 0: return
+    let mode = with_getenv_str("WITH_MIR_USE_AUDIT")
+    let out_dir = with_getenv_str("WITH_MIR_USE_AUDIT_DIR")
     var sb = StringBuilder.new()
-    for f in &findings:
+    for f in findings:
         sb.push_str("[mir-audit]\t")
         sb.push_str(f.use_kind)
         sb.push_str("\t")
@@ -1278,3 +1290,8 @@ pub fn run_mir_use_audit_report(mir_mod: &MirModule, ast_pool: &AstPool, sema: &
             seq += 1
             path = f"{out_dir}/audit_{pid}_{seq}.tsv"
         let _rc = with_fs_write_file(path, text)
+
+pub fn run_mir_use_audit_report(mir_mod: &MirModule, ast_pool: &AstPool, sema: &Sema):
+    if not mir_use_audit_report_enabled(sema): return
+    let findings = audit_mir_module_uses(mir_mod, ast_pool, sema)
+    write_mir_use_audit_report(findings, sema)
