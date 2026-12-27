@@ -8915,6 +8915,8 @@ impl CCodegen:
             return true
         if name == "strtol" or name == "strtoul":
             return true
+        if name == "abs" or name == "labs" or name == "llabs" or name == "atoi" or name == "atol" or name == "atoll":
+            return true
         if name == "isalpha" or name == "isdigit" or name == "isalnum" or name == "isspace":
             return true
         if name == "isupper" or name == "islower" or name == "isxdigit" or name == "isprint":
