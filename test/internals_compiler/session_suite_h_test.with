@@ -70,6 +70,14 @@
 //! expect-stdout: drop 1
 //! expect-stdout: a rebinding a panic skipped left the earlier value, and it was dropped at close
 //! expect-stdout: a stopped cell left what its completed statements made: 8 cases, 0 wrong
+//! expect-stdout: drop guard 7
+//! expect-stdout: drop guard 9
+//! expect-stdout: drop guard 11
+//! expect-stdout: -O1 a panic in a pulled generator stopped the cell that resumed it and nothing else: 9 scenarios, 0 wrong
+//! expect-stdout: drop guard 7
+//! expect-stdout: drop guard 9
+//! expect-stdout: drop guard 11
+//! expect-stdout: -O2 a panic in a pulled generator stopped the cell that resumed it and nothing else: 9 scenarios, 0 wrong
 
 use cases.session_destruction_order.run_session_destruction_order
 use cases.session_destructor_reaches_later.run_session_destructor_reaches_later
@@ -83,6 +91,7 @@ use cases.session_package_visibility.run_session_package_visibility
 use cases.session_queries_and_display.run_session_queries_and_display
 use cases.session_reach_escapes.run_session_reach_escapes
 use cases.session_presence_check.run_session_presence_check
+use cases.session_pulled_generator_panics.run_session_pulled_generator_panics
 use cases.session_partial_move.run_session_partial_move
 use cases.session_rebound_twice.*
 use cases.session_redefined_kinds.run_session_redefined_kinds
@@ -119,3 +128,4 @@ fn main:
     run_session_rebound_three_times()
     run_session_skipped_view()
     run_session_stopped_cell()
+    run_session_pulled_generator_panics()

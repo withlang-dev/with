@@ -213,6 +213,17 @@ type SessionEngineBoundary {
     token: i64,
 }
 
+type SessionCoroutine {
+    thread: i64,
+    co: i64,
+    panicked: bool,
+}
+
+type SessionCoroutineEntry {
+    co: i64,
+    entry: *const u8,
+}
+
 type SessionExecContext {
     fault_where: str,
     fault_caller: i32,
@@ -223,6 +234,7 @@ type SessionExecContext {
     fiber_outcome: List[u8],
     failure_sequence: i64,
     ffi_pending: bool,
+    coroutines: List[SessionCoroutine],
     root_cookie: u64,
     session_id: i64,
     submission_id: i64,
@@ -245,6 +257,7 @@ type SessionExecContext {
 }
 
 var g_active_session_ctx: i64 = 0
+var g_session_coroutine_entries = List[SessionCoroutineEntry].new()
 
 fn session_record_event(ctx_addr: i64, kind: i32, code: i32):
     if ctx_addr == 0: return
@@ -265,6 +278,7 @@ fn session_exec_context_new(session_id: i64, submission_id: i64, epoch: i64) -> 
         fiber_outcome: [],
         failure_sequence: 0,
         ffi_pending: false,
+        coroutines: [],
         root_cookie: 0x5749544800000001 ^ (session_id as u64),
         session_id: session_id,
         submission_id: submission_id,
@@ -1181,6 +1195,84 @@ fn session_ffi_return():
         if not (*ctx).ffi_pending: return
         (*ctx).ffi_pending = false
     session_raise_claimed_panic(g_active_session_ctx)
+
+fn session_coroutine_running(ctx: &SessionExecContext, thread: i64) -> i64:
+    var i = ctx.coroutines.len()
+    while i > 0:
+        i -= 1
+        if ctx.coroutines[i].thread == thread: return i
+    -1
+
+fn session_coroutine_entry_take(co: i64) -> *const u8:
+    var i = g_session_coroutine_entries.len()
+    while i > 0:
+        i -= 1
+        if g_session_coroutine_entries[i].co == co: return g_session_coroutine_entries.remove(i).entry
+    null
+
+fn session_coro_made(co: i64, entry: *const u8):
+    if co == 0: return
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    let _never_started = session_coroutine_entry_take(co)
+    g_session_coroutine_entries.push(SessionCoroutineEntry { co, entry })
+
+fn session_coro_enter(co: i64):
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    session_engine_lock()
+    defer: g_engine_lock.store(0, .Release)
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        (*ctx).coroutines.push(SessionCoroutine { thread: rt_thread_id(), co, panicked: false })
+
+fn session_coro_entry() -> *const u8:
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    var entry = 0 as *const u8
+    session_engine_lock()
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        let running = session_coroutine_running(*ctx, rt_thread_id())
+        if running >= 0: entry = session_coroutine_entry_take((*ctx).coroutines[running].co)
+        if entry == null: (*ctx).poisoned = 1
+    g_engine_lock.store(0, .Release)
+    if entry == null: session_os_exit(134)
+    entry
+
+fn session_coro_caught(exn: i64):
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    if exn != 0: session_delete_itanium_exn(exn)
+    var co: i64 = 0
+    session_engine_lock()
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        (*ctx).native_eh_depth = 0
+        let running = session_coroutine_running(*ctx, rt_thread_id())
+        if running >= 0:
+            (*ctx).coroutines[running].panicked = true
+            co = (*ctx).coroutines[running].co
+        else:
+            (*ctx).poisoned = 1
+    g_engine_lock.store(0, .Release)
+    if co != 0: with_fiber_coro_finish(co)
+    session_os_exit(134)
+
+fn session_coro_leave():
+    let addr = g_active_session_ctx
+    if addr == 0: session_os_exit(134)
+    var panicked = false
+    session_engine_lock()
+    unsafe:
+        let ctx = addr as *mut SessionExecContext
+        let running = session_coroutine_running(*ctx, rt_thread_id())
+        if running < 0:
+            (*ctx).poisoned = 1
+            session_os_exit(134)
+        panicked = (*ctx).coroutines.remove(running).panicked
+    g_engine_lock.store(0, .Release)
+    if panicked: session_raise_claimed_panic(addr)
 
 let SESSION_ALLOC_COMPILER: i64 = 1
 let SESSION_ALLOC_RUNTIME: i64 = 2
@@ -2348,6 +2440,11 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
     let child_catch: extern "C" fn(i64) -> Unit = session_fiber_caught
     let ffi_catch: extern "C" fn(i64) -> Unit = session_ffi_caught
     let ffi_return: extern "C" fn() -> Unit = session_ffi_return
+    let coro_made: extern "C" fn(i64, *const u8) -> Unit = session_coro_made
+    let coro_enter: extern "C" fn(i64) -> Unit = session_coro_enter
+    let coro_entry: extern "C" fn() -> *const u8 = session_coro_entry
+    let coro_caught: extern "C" fn(i64) -> Unit = session_coro_caught
+    let coro_leave: extern "C" fn() -> Unit = session_coro_leave
     let engine_enter: extern "C" fn() -> i64 = session_engine_boundary_enter
     let engine_exit: extern "C" fn(i64) -> Unit = session_engine_boundary_exit
     let import_with_fmt_buf_write_f64_spec: extern "C" fn(*mut u8, f64, i64, i32, i32, i32) -> Unit = with_fmt_buf_write_f64_spec
@@ -2617,6 +2714,11 @@ fn session_runtime_bindings(p: i64, i: i64, n: i64, v: i64, d: i64 = 0, f: i64 =
         SessionRuntimeBinding { name: "__with_session_fiber_caught", addr: child_catch as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "__with_session_ffi_caught", addr: ffi_catch as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "__with_session_ffi_return", addr: ffi_return as i64, ret: v, params: [] },
+        SessionRuntimeBinding { name: "__with_session_coro_made", addr: coro_made as i64, ret: v, params: [n, p] },
+        SessionRuntimeBinding { name: "__with_session_coro_enter", addr: coro_enter as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "__with_session_coro_entry", addr: coro_entry as i64, ret: p, params: [] },
+        SessionRuntimeBinding { name: "__with_session_coro_caught", addr: coro_caught as i64, ret: v, params: [n] },
+        SessionRuntimeBinding { name: "__with_session_coro_leave", addr: coro_leave as i64, ret: v, params: [] },
         SessionRuntimeBinding { name: "__with_engine_enter", addr: engine_enter as i64, ret: n, params: [] },
         SessionRuntimeBinding { name: "__with_engine_exit", addr: engine_exit as i64, ret: v, params: [n] },
         SessionRuntimeBinding { name: "with_fmt_buf_write_f64_spec", addr: import_with_fmt_buf_write_f64_spec as i64, ret: v, params: [p, d, n, i, i, i] },

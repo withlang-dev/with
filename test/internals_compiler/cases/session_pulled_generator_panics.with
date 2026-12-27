@@ -1,0 +1,43 @@
+use compiler.SessionCompiler
+use compiler.Compilation
+use compiler.Runtime
+
+const PULLED = "type Guard { id: i64 }\nimpl Drop for Guard:\n    move fn drop(): print(f\"drop guard {self.id}\")\ngen fn nums() -> i64:\n    yield 1\n    panic(\"inside the generator\")\ngen fn at_once(really: bool) -> i64:\n    if really: panic(\"before the first yield\")\n    yield 1\ngen fn owns(g: Guard) -> i64:\n    yield g.id\n    panic(\"while owning a guard\")\ngen fn three() -> i64:\n    yield 1\n    yield 2\n    yield 3\nfn boom(really: bool):\n    if really: panic(\"in a defer\")\ngen fn deferred() -> i64:\n    defer: boom(true)\n    yield 1\n    yield 2\n"
+
+const STOPS = "the cell stopped before its end"
+
+fn goes_as_told(named: &str, opt: i32, steps: &List[(str, str)]) -> i32:
+    let dir = runtime_temp_dir() ++ f"/with-session-pulled-{runtime_getpid()}-{opt}-{named.len()}-{steps.len()}"
+    assert(runtime_mkdir_p(dir) == 0)
+    var (session, problem) = session_open(dir ++ "/notebook.with", dir, opt)
+    assert(problem.len() == 0, problem)
+    let declared = session.submit(PULLED)
+    assert(declared.ok, declared.message)
+    var wrong = ""
+    for (cell, wanted) in steps:
+        let ran = session.submit(cell)
+        let right = if wanted == STOPS: not ran.ok and ran.caught != 0 and ran.message == STOPS else: ran.ok and ran.shown.value == wanted
+        if not right and wrong.len() == 0: wrong = f"WRONG -O{opt} {named}: `{cell.trim()}` gave ok={ran.ok} shown=[{ran.shown.value}] message=[{ran.message}], wanted [{wanted}]"
+    let closed = session.close()
+    if wrong.len() == 0 and not closed.ok: wrong = f"WRONG -O{opt} {named}: the session did not close: {closed.message}"
+    assert(runtime_remove_tree(dir) == 0)
+    if wrong.len() == 0: return 0
+    print(wrong)
+    1
+
+pub fn run_session_pulled_generator_panics():
+    let scenarios = [
+        ("the generator panics when a later cell resumes it", [("var p = nums().pull()\np.next() ?? -1\n", "1"), ("p.next() ?? -1\n", STOPS), ("1 + 1\n", "2"), ("p.next() ?? -1\n", "-1")]),
+        ("the generator panics at its first next", [("var p = at_once(true).pull()\np.next() ?? -1\n", STOPS), ("p.next() ?? -1\n", "-1"), ("1 + 1\n", "2")]),
+        ("a for loop in a later cell meets the panic", [("var p = nums().pull()\nvar seen = 0\n", ""), ("for x in p:\n    seen += x\n", STOPS), ("seen\n", "1")]),
+        ("a pulled generator that panicked is dropped and its name bound again", [("var p = nums().pull()\np.next() ?? -1\n", "1"), ("p.next() ?? -1\n", STOPS), ("drop(p)\n3\n", "3"), ("var p = three().pull()\n(p.next() ?? -1) + (p.next() ?? -1)\n", "3")]),
+        ("the generator owns a value with a destructor", [("var p = owns(Guard { id: 7 }).pull()\np.next() ?? -1\n", "7"), ("p.next() ?? -1\n", STOPS), ("p.next() ?? -1\n", "-1")]),
+        ("the function that called next owns a value with a destructor", [("fn consumer() -> i64:\n    let mine = Guard { id: 9 }\n    var q = nums().pull()\n    (q.next() ?? 0) + (q.next() ?? 0) + mine.id\nconsumer()\n", STOPS), ("1 + 1\n", "2")]),
+        ("a pulled generator pulls the one that panics", [("gen fn outer() -> i64:\n    var inner = nums().pull()\n    let keeps = Guard { id: 11 }\n    yield inner.next() ?? -1\n    yield inner.next() ?? -1\nvar p = outer().pull()\np.next() ?? -1\n", "1"), ("p.next() ?? -1\n", STOPS), ("p.next() ?? -1\n", "-1")]),
+        ("a generator stopped by dropping it panics as it leaves", [("var p = deferred().pull()\np.next() ?? -1\n", "1"), ("drop(p)\n3\n", STOPS), ("1 + 1\n", "2"), ("var p = deferred().pull()\n(p.next() ?? -1) + (p.next() ?? -1)\n", "3"), ("p.next() ?? -1\n", STOPS), ("p.next() ?? -1\n", "-1")]),
+        ("a cell's own panic leaves a suspended generator to go on", [("var p = three().pull()\np.next() ?? -1\n", "1"), ("panic(\"a plain panic\")\n", STOPS), ("(p.next() ?? -1) + (p.next() ?? -1) + (p.next() ?? -1)\n", "4")]),
+    ]
+    for opt in [1, 2]:
+        var wrong = 0
+        for (named, steps) in &scenarios: wrong += goes_as_told(named, opt, steps)
+        print(f"-O{opt} a panic in a pulled generator stopped the cell that resumed it and nothing else: {scenarios.len()} scenarios, {wrong} wrong")
