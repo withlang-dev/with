@@ -2425,7 +2425,22 @@ impl Compilation:
             zcu.render_all_diagnostics_frontend()
             zcu.set_codegen_snapshot(mir_mod, "", AsyncMirModule.init(), "")
             return
-        run_mir_use_audit_report(mir_mod, active_pool, sema)
+        if sema.session.frame_node > 0:
+            let audit_findings = audit_mir_module_uses(mir_mod, active_pool, sema)
+            write_mir_use_audit_report(audit_findings, sema)
+            for af in &audit_findings:
+                if mir_audit_is_deferred_step7(af): continue
+                let diag_span = compilation_mir_error_span(zcu, active_pool, af.body_sym, af.span)
+                sema.diags.emit(Diagnostic.err(f"BUG: MIR use audit: body `{af.body_name}` (#{af.body_id}) has unrecorded {af.use_kind} ({af.construct}: {af.target}) at {af.loc}", diag_span))
+            if sema.diags.has_errors():
+                zcu.diagnostics = sema.diags
+                zcu.sync_from_sema(sema)
+                compilation_debug_pool_flow("run_mir_lower:after_sync", zcu.pool, active_pool, zcu.last_sema)
+                zcu.render_all_diagnostics_frontend()
+                zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
+                return
+        else:
+            run_mir_use_audit_report(mir_mod, active_pool, sema)
         let t_async = profile_now()
         let _async_diags = move sema.diags
         sema.diags = DiagnosticList.init()
