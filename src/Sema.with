@@ -11330,7 +11330,9 @@ impl Sema:
             let view = tid == 0 or type_is_ephemeral_value(tid) or session.view_bindings.contains(binding)
             let held = session_declared(sym)
             if held != 0 and session_settle_rebind(sym, binding, tid, view): continue
-            if view: continue
+            if view:
+                session.binding_slots.insert(binding, 0)
+                continue
             if held == 0: session.ops.push(FrameOp { kind: FrameOpKind.DEFINE as i32, at: binding, name: sym, tid, mutable: ast.get_data2(binding as NodeId) % 2, empty: unassigned_lets.contains(binding) })
             session_set_declared(sym, binding)
             slot_set(sym, tid, ast.get_data2(binding as NodeId) % 2)

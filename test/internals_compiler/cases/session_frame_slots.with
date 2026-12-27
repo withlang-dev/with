@@ -21,3 +21,12 @@ pub fn run_session_stopped_between_rebinds():
     let read = ran(eng, "shown()")
     print(f"a function reads the binding a cell left when it stopped between two rebindings: {if read.ok: read.exec_result else: read.error_message}")
     session_engine_dispose(eng)
+
+pub fn run_session_view_then_value():
+    var (eng, issue) = session_engine_create(with_self_exe(), "", 1)
+    assert(issue.len() == 0, issue)
+    accepted(eng, "let numbers = [1, 2, 3]")
+    let both = accepted(eng, "let part = numbers[0..3]\nlet part = part.len()\npart")
+    let later = accepted(eng, "part")
+    print(f"a view and then a value under one name in one cell: {both.exec_result}, then {later.exec_result}")
+    session_engine_dispose(eng)
