@@ -11254,6 +11254,8 @@ impl Sema:
         session_retire(earlier)
         session.rebinds.insert(binding, if view: SessionRebind.VIEW as i32 else: SessionRebind.NEW_STORAGE as i32)
         if view:
+            let flag = session_flag_of(sym)
+            if flag != 0: slot_forget(flag)
             session_set_declared(sym, 0)
             slot_forget(sym)
             session_set_storage(sym, 0)
