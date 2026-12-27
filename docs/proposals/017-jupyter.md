@@ -1936,6 +1936,11 @@ still to do.
 The generated matrix on the branch: 163 right, 2 over-blocking, 9 wrong (it began at 143
 right, 29 wrong).
 
+In hand on 2026-12-27, each on a branch of its own cut from
+`session/surgery`: step 4 (the audit and the four new recorders) on
+`session/surgery-audit`; step 7's switch (the frame as the stored
+state) on `session/surgery-frame-switch`; P14 on `session/surgery-coro`.
+
 Still open, and what each waits for:
 
 - P6, P10, P11 wait for the recorders of step 4 (what a callable owns, a
