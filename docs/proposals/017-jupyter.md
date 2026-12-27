@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 144 items, 5 open (A3, P6, P10, P11, P12); steps 4, 5, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 146 items, 1 open (A3); steps 5, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1827,7 +1827,7 @@ Reads of freed or unset memory from safe code:
 - [x] P4. A view into a list is held across a call to an earlier function
   whose callee was redefined to push to that list; the view reads the
   freed buffer. (Step 6e.)
-- [ ] P10. A generator is pulled and left suspended; its function is
+- [x] P10. A generator is pulled and left suspended; its function is
   redefined with the same shape and without the read; the binding the
   old body reads is moved; the resumed generator reads freed memory.
   (Step 6.)
@@ -1837,7 +1837,7 @@ Wrong behaviour:
 - [x] P5. `let g = keep(&Bomb { z: 0 })`, where the temporary's destructor
   panics after `g` is stored: the stored value's destructor never runs.
   (Step 7.)
-- [ ] P6. Two closures and one value whose destructor calls both are
+- [x] P6. Two closures and one value whose destructor calls both are
   refused as a cycle of destruction that does not exist. (Step 6c.)
 
 Read, not run:
@@ -1862,11 +1862,11 @@ scenarios, each in a process of its own; written by the reviewer, run
 on `63a03fe24`: 143 right, 2 over-blocking, 29 wrong, of which 16 are
 P1 to P5, P7 and P10):
 
-- [ ] P11. A function's address is handed to a C library as a callback;
+- [x] P11. A function's address is handed to a C library as a callback;
   the function is redefined with another signature; the binding the old
   body reads is moved or rebound, and the callback then reads freed
   memory (matrix 41, 136, 153). (Step 6: handed to foreign code.)
-- [ ] P12. A `gen fn` redefined with another signature stops the
+- [x] P12. A `gen fn` redefined with another signature stops the
   compiler with invalid MIR: its synthesized run function takes the
   earlier signature (matrix 85, 86). (Step 3.)
 - [x] P13. Every cell with a `c_import` leaks compiler memory: the table
@@ -1909,6 +1909,25 @@ P1 to P5, P7 and P10):
   held` or a closure's parameter `held` later in the cell left `held`
   reported as "has no value" in place of "use of moved value".
 
+- [x] P20. Found when a new suite case died with an impossible allocation
+  request. A module's `const` with the name of another module's enum
+  member was lowered as that member's integer: `const MOVE = "..."`
+  beside `enum Kind: i32` with `MOVE = 5` gave the text the value 5,
+  with no error. It is on main as well, and in a plain program.
+  `lower_var` took the enum-member path for any bare name some enum
+  declares, unless the checker had marked a global read, and the
+  checker does not mark constants. The same case then showed a second
+  collision: a global with the name of one a bundled std module
+  provides (`BASE` in `std.engines.zlib.defs`) shared that module's
+  storage, because the pass that gives colliding globals their own
+  symbols skipped globals a bundle provides.
+- [x] P21. The compiler leaked in its C-import path, which a session runs
+  in its own process (matrix 105 to 108). Three places: a C string per
+  type-name comparison (4,306 blocks for one `stdio.h`), the scope a C
+  initializer or function body is translated in, and the strings of
+  the translator's three pools. An import served from the cache skips
+  all three, which is why the matrix saw them in some runs only.
+
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
 37). That is the frames root of the surgery's §5.4 and stays refused.
@@ -1950,6 +1969,11 @@ right after:
 | P17 | `d72113eb9` | `session_gate_allocations_test`: a generator that panics while it is stopped leaves nothing on the heap (a probe showed three blocks before) |
 | P18 | `a77892a5a` | `cases/session_frame_slots`: a function of a cell that stopped before the binding it reads (4 calls refused, the name keeps its value, the function works once declared again) |
 | P19 | `c61e4f887` | `cases/session_frame_slots`: a moved binding, and a later binding of its name the cell never reached (block, closure, function) |
+| P11 | `cb6e326a1` | matrix 41, 136 and 153: a function handed to C stays callable after it is declared again |
+| P10, P12 | `5fe2d37e6` | `cases/session_generator_versions` (8 scenarios); matrix 73, 74, 85, 86, 137 and 154. One root: a generator's helper functions were registered once per name, so a later declaration reused the first one's body and signature |
+| P6 | `04dca7262` | matrix 103: two closures and one value whose destructor calls both close without a refusal |
+| P20 | `836cfd618`, `d01d4ac81` | `test/behavior/behav_const_named_as_enum_member`, `test/behavior/behav_global_named_as_bundle_global` |
+| P21 | `62e0b50c0`, `d4cf718e0`, `41bed2f20` | `session_gate_allocations_test` imports a header it writes itself and requires no leak (55 blocks before); matrix 105 to 108 |
 | P15 | `b0f28ddf8` | `cases/session_partial_move` (2 scenarios); before it, the call after the move ended in a segmentation fault |
 | P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
 | P9 | `2caf0cc95` | (read) the fields and every path gated on them are deleted |
@@ -1967,9 +1991,18 @@ still to do.
 The generated matrix on the branch: 163 right, 2 over-blocking, 9 wrong (it began at 143
 right, 29 wrong).
 
-In hand on 2026-12-27, each on a branch of its own cut from
-`session/surgery`: step 4 (the audit and the four new recorders) on
-`session/surgery-audit`. Step 7's switch came back from
+Step 4 came back from `session/surgery-audit` and is merged: every use
+MIR makes is checked against what the checker recorded, and a cell
+with an unrecorded use is refused with a `BUG:` line that names it
+(`session_mir_use_audit_test`, 12 omitted recorders). Two changes were
+needed on top of step 7: a read of session storage is matched to its
+record by storage, and a value built as a call argument records the
+drop its statement owes when it unwinds. The audit's rows for a cell's
+own storage are still report-only; closing them is in hand on
+`session/surgery-audit-owner`, with more matrix scenarios on
+`session/surgery-matrix-2` and a sweep of the C-import path for leaks
+on `session/cimport-leaks`. The matrix is 173 right, 1 over-blocking
+(37, the frames root) and 0 wrong. Step 7's switch came back from
 `session/surgery-frame-switch` and is merged: the frame is the
 session's stored state, as slots named by the binding that made their
 storage and names that map to them; `SessionBinding`, `slot_order`, the
