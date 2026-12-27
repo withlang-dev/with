@@ -791,7 +791,8 @@ J5); 62 fixed on the branch `session/all`, under one battery
 reopened as an item of L. A3 waits for the darwin seed being cut from
 main. O1 to O25, found by a fourth review and by the release checks, are
 fixed on the branch `session/m13`. P1 to P10, found by a fifth review, are
-open and wait for the surgery of `017-jupyter-surgery.md`. M13 and N1 to N4 are on the branch `session/m13`,
+open and wait for the surgery of `017-jupyter-surgery.md`, ruled to go
+ahead (D294) as a stack on main after this branch lands. M13 and N1 to N4 are on the branch `session/m13`,
 under one battery; N1 and N2 were found by that seed cut's release
 checks.
 M1
