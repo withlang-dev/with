@@ -27,7 +27,7 @@ declarations gives the programmer the With interface. An ordinary `use`
 reads the installed result.
 
 Adopt that architecture with the Rust work in
-[Packages and Rust interoperability](packages-and-rust-interop.md).
+[Packages and Rust interoperability](interop-packages-and-rust-interop.md).
 Python, C++ and JavaScript can follow in a later release. The
 [`tiles` release test](#the-tiles-release-test) puts OpenCV and NumPy
 behind a single With import.
@@ -35,7 +35,7 @@ behind a single With import.
 **Status.** The table is the target. Today the C installer works and
 `use contracts.sqlite3` exposes the modeled API. Reading a header
 [as C++](../spec/016_ffi.md) reaches declarations with C linkage. The
-[Rust experiments](packages-and-rust-interop.md#what-works-today) used
+[Rust experiments](interop-packages-and-rust-interop.md#what-works-today) used
 hand-matched declarations. The additional providers and their spellings
 below are proposals. None of the acceptance programs below has passed
 through those providers yet.
@@ -48,7 +48,7 @@ the generated `regex` module to the Rust contract library. With installs
 only the requested packages and their dependencies. Native With packages
 such as `geometry` keep their unprefixed names.
 
-For fetched C packages, [`c` replaces `contracts`](packages-and-rust-interop.md#c-packages).
+For fetched C packages, [`c` replaces `contracts`](interop-packages-and-rust-interop.md#c-packages).
 Rust uses `rs`, matching the `.rs` source extension. That leaves `r`
 available for a future R provider. C++, Python and JavaScript use `cpp`,
 `py` and `js` respectively. Each provider brings its own generator and
@@ -162,7 +162,7 @@ call. The provider supplies the producer-specific facts and code needed
 for that instance. This doesn't regenerate the package contract.
 
 Keep Rust trait solving, layout and MIR compilation in the
-[Rust importer](packages-and-rust-interop.md#how-with-imports-a-rust-crate).
+[Rust importer](interop-packages-and-rust-interop.md#how-with-imports-a-rust-crate).
 WCL can refer to the resolved declaration and its guarantees. Copying
 the Rust trait system into WCL would leave two owners for each answer.
 With MIR schedules transfers, borrows and cleanup. `FnAbi` remains the
@@ -171,7 +171,7 @@ authority for native calls, including calls into a hosted runtime.
 ## What should feel the same?
 
 When a With library and a foreign library have the same contract, apply
-[the same caller test](packages-and-rust-interop.md#the-same-caller).
+[the same caller test](interop-packages-and-rust-interop.md#the-same-caller).
 Change the import. Leave the rest of the file alone.
 
 When two libraries give an operation the same name, try an input
@@ -262,7 +262,7 @@ table in the same kernel. Then bring in C++ through Conan and the SDK
 to test shared storage across OpenCV and NumPy. Start JavaScript in the
 browser, where the target already supplies the execution engine.
 
-Keep the [100% Cargo compatibility goal](packages-and-rust-interop.md#cargo-package-coverage).
+Keep the [100% Cargo compatibility goal](interop-packages-and-rust-interop.md#cargo-package-coverage).
 Measure coverage independently for each ecosystem. For example, a
 browser chart exercises npm library consumption. It tells us nothing
 about npm command-line tools, native add-ons or Node services.
@@ -288,7 +288,7 @@ implementation is already linked.
 
 ### Names and identity
 
-Follow the [package naming rules](packages-and-rust-interop.md#one-package-name).
+Follow the [package naming rules](interop-packages-and-rust-interop.md#one-package-name).
 `with get` prints the exact import. Versions stay in the manifest and
 lock. A local alias such as `np` changes only how this file spells a name.
 
@@ -366,7 +366,7 @@ compiler tests. A package user never writes them.
 ### C. A statement keeps its database alive
 
 Install SQLite, write `use c.sqlite3` and run the
-[combined program](packages-and-rust-interop.md#packages-and-rust-interoperability)
+[combined program](interop-packages-and-rust-interop.md#packages-and-rust-interoperability)
 with `geometry` and `rs.regex`. Observe finalization before close, including
 on an error path. Reject a statement that would outlive its database.
 Require [contract evidence](../spec/031_contract-language.md) for those
@@ -376,7 +376,7 @@ It cannot tell us how long the library keeps it.
 ### Rust. The consumer invents a type
 
 Generate the contract for `rs.regex` and compare it with the
-[borrowed match experiment](packages-and-rust-interop.md#what-the-binaries-showed).
+[borrowed match experiment](interop-packages-and-rust-interop.md#what-the-binaries-showed).
 Reading a match after dropping the regex must work. Returning a match
 into local text must fail. Both results should follow from the same
 origin in the contract.
@@ -387,7 +387,7 @@ Cargo, rustc, Rust compiler libraries and the crate sources. Define a
 new resource in With, implement an imported Rust trait for it and pass
 it to a previously uninstantiated
 generic. Check the result, the associated type and destruction on every
-exit. The [three Rust feasibility tests](packages-and-rust-interop.md#rust-feasibility-tests)
+exit. The [three Rust feasibility tests](interop-packages-and-rust-interop.md#rust-feasibility-tests)
 remain the measure of success. Generating a downstream Rust crate to
 answer the new call would fail this test.
 
@@ -587,7 +587,7 @@ server as an implicit way to run the call.
 
 ## When code runs
 
-Extend the [installation and restore rules](packages-and-rust-interop.md#installation-and-restore)
+Extend the [installation and restore rules](interop-packages-and-rust-interop.md#installation-and-restore)
 to hosted packages. The project has one lock. It retains each provider's
 resolution, the selected entry points, target requirements, contracts,
 runtime companions and build inputs.
@@ -607,7 +607,7 @@ For a [notebook](017-notebook.md), the kernel target determines which
 packages can run. Opening the notebook in a browser gives its native
 kernel no access to the page's JavaScript objects.
 
-Honor [binary and source pins](packages-and-rust-interop.md#binary-and-source-pins).
+Honor [binary and source pins](interop-packages-and-rust-interop.md#binary-and-source-pins).
 Restore a binary installation offline from verified artifacts, including
 the interpreter, extensions or browser assets it needs. Source restoration
 also requires the locked sources, target and build tools, inputs and

@@ -28,7 +28,7 @@ cleanup would free the same image twice.
 second must change what the compiler permits or how it cleans up.**
 Comparing names alone gets both decisions wrong.
 
-This is the generation part of [Foreign ecosystems](foreign-ecosystems.md).
+This is the generation part of [Foreign ecosystems](interop-foreign-ecosystems.md).
 It builds on [WCL](../spec/031_contract-language.md), the
 [C presentation rules](../spec/016_ffi.md#162a-auto-method-generation)
 and [D121](../meetings/2026-10-09-D121-with-get-builds-the-facade-from-evidence.md).
@@ -67,7 +67,7 @@ Take the resolved package graph, selected public entry points, exact
 artifacts, target, producer configuration and language versions. Include
 the WCL rules, generator and provider versions, evidence, explicitly
 adopted profiles and applicable project clauses. A build that executes
-package code is a separate, [authorized installation step](foreign-ecosystems.md#when-code-runs).
+package code is a separate, [authorized installation step](interop-foreign-ecosystems.md#when-code-runs).
 Discovering the interface must never require evaluating an arbitrary
 module initializer.
 
@@ -391,11 +391,11 @@ future arguments. Retain the defining declaration, parameter constraints
 and conditions under which each guarantee applies. Sema checks the
 instantiated obligations before accepting a concrete call.
 
-For [`rs.operations`](packages-and-rust-interop.md#c-compile-a-new-instance-from-rust-mir),
+For [`rs.operations`](interop-packages-and-rust-interop.md#c-compile-a-new-instance-from-rust-mir),
 install the library first. Then introduce a With resource implementing
 the imported `Measure` trait. Verify the associated output, borrowing
 and destruction for that type. Refuse a second type with matching
-method names and no qualifying implementation. The [Rust importer](packages-and-rust-interop.md#how-with-imports-a-rust-crate)
+method names and no qualifying implementation. The [Rust importer](interop-packages-and-rust-interop.md#how-with-imports-a-rust-crate)
 resolves the Rust facts and prepares the code. Neither call regenerates
 the package contract or runs rustc.
 
@@ -432,7 +432,7 @@ methods, JavaScript property lookup and C++ virtual calls.
 
 ### Published With packages
 
-Extend the [With bundle manifest](packages-and-rust-interop.md#calling-a-with-binary)
+Extend the [With bundle manifest](interop-packages-and-rust-interop.md#calling-a-with-binary)
 to carry the foreign assumptions used by compiled code. Include private
 callees and the obligations of exported generic bodies. Record the
 defining foreign instance and artifact, operation, relied-upon fact,
@@ -448,7 +448,7 @@ contradicted or inadmissible, reject that binary and identify the
 dependency path. Changing the consumer's local WCL cannot repair
 already compiled code.
 
-Extend the [`tiles` release test](foreign-ecosystems.md#the-tiles-release-test).
+Extend the [`tiles` release test](interop-foreign-ecosystems.md#the-tiles-release-test).
 Build a fixture in which the publisher's only basis for lending the
 pixels is a private statement about retention. Repeat with an explicit
 override answering a contrary proof. Both packages expose the same

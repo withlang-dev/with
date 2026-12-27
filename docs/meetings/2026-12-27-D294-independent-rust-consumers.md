@@ -1,7 +1,7 @@
 # D294 — With is the downstream compiler for Rust libraries
 
 **2026-12-27.** Eric's architectural direction for the
-[package proposal](../proposals/packages-and-rust-interop.md).
+[package proposal](../proposals/interop-packages-and-rust-interop.md).
 This records the architecture. The language rules remain proposals
 and the independent compilation tests are still to be demonstrated.
 
@@ -21,7 +21,7 @@ program depend on having the matching Rust compiler. Eric chose to
 maintain the producer-specific ABI and metadata support in With.
 Use rustc as the reference in compatibility tests.
 
-The [feasibility tests](../proposals/packages-and-rust-interop.md#rust-feasibility-tests)
+The [feasibility tests](../proposals/interop-packages-and-rust-interop.md#rust-feasibility-tests)
 distinguish reading declarations, calling existing code and generating
 missing code. Revisit this choice if a required operation cannot be
 recovered from a supported installed graph. A missing requirement
