@@ -837,8 +837,16 @@ pub fn run_reach_matrix_child(index: i32):
 
     let _ = session.code.dispose()
 
+fn debug_alloc_report(err: &str) -> str:
+    let named = has_debug_alloc_issue(err)
+    if named.len() == 0: return ""
+    let shown = []
+    for line in err.split("\n"):
+        if shown.len() < 4 and (line.contains("debug-alloc: LEAK") or line.contains("debug-alloc: DOUBLE") or line.contains("debug-alloc: USE") or line.contains("debug-alloc: INVALID") or line.contains("BUG:")): shown.push(sanitize_inline(line))
+    if shown.len() == 0: named else: shown.join(" | ")
+
 fn parse_child_outcome(index: i32, label: & str, status: i32, out: & str, err: & str) -> MatrixOutcome:
-    let alloc_issue = has_debug_alloc_issue(err)
+    let alloc_issue = debug_alloc_report(err)
     var parsed_class = ""
     var parsed_detail = ""
     for line in out.split("\n"):
@@ -928,6 +936,7 @@ pub fn run_session_reach_matrix() -> (i32, i32, i32, i32, i32):
                 let out = runtime_read_file(dir ++ f"/out-{idx}.txt")
                 let err = runtime_read_file(dir ++ f"/err-{idx}.txt")
                 outcomes[slot] = parse_child_outcome(idx, scenario_label(scenarios[idx]), status, out, err)
+                if runtime_getenv("WITH_REACH_MATRIX_STDERR").len() > 0 and outcomes[slot].class_name != "right": print(f"stderr of #{idx + 1}:\n{err}")
                 active_pids.remove(ai)
                 active_slots.remove(ai)
                 active_idx.remove(ai)
