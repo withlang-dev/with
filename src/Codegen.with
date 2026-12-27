@@ -6,6 +6,7 @@ use InternPool
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use Mir
 use MirLower
 use Sema
@@ -103,6 +104,7 @@ type Codegen ephemeral {
     async_trampolines: HashMap[i32, i64, Minted],
     current_function: i64,
     current_function_name_sym: i32,
+    current_body_id: BodyId,
     current_function_node: i32,
     current_function_tier_node: i32,
     current_body_owner_sym: i32,
@@ -581,9 +583,15 @@ impl Codegen:
     mut fn audit_declared_share_place_contracts():
         if analysis_enabled == 0:
             return
-        for si in 0..sema.sig_names.len():
-            let si_i32 = si as i32
-            let sema_sym: i32 = sema.sig_names[si]
+        let seen_sigs: HashMap[i32, i32, Minted] = [:]
+        for bi in 1..sema.bodies.len():
+            let si_i32 = sema.bodies[bi].sig
+            if si_i32 < 0 or si_i32 >= sema.sig_names.len32() or seen_sigs.contains(si_i32):
+                continue
+            seen_sigs.insert(si_i32, 1)
+            let sema_sym: i32 = sema.sig_names[si_i32]
+            if (sema.sig_lookup.get(sema_sym) ?? -1) != si_i32:
+                continue
             if sema.extern_fn_names.contains(sema_sym):
                 continue
             let cg_sym = codegen_sym_for_sema_sym(sema_sym)
@@ -592,23 +600,23 @@ impl Codegen:
             let function = if fn_raw.is_some(): fn_raw.unwrap() as i64 else if fn_cg.is_some(): fn_cg.unwrap() as i64 else: 0
             let descriptor = fn_abi_symbols.get(sema_sym) ?? (fn_abi_symbols.get(cg_sym) ?? -1)
             if function != 0 and descriptor < 0:
-                analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si}: missing FnAbi")
+                analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si_i32}: missing FnAbi")
             for pi in 0..sema.sig_get_param_count(si_i32):
                 if function != 0 and descriptor >= 0:
                     let abi: FnAbi = fn_abis[descriptor]
                     if pi >= abi.arg_count:
-                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: absent from FnAbi")
+                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si_i32} param={pi}: absent from FnAbi")
                         continue
                     let arg = fn_abi_arg(descriptor, pi)
                     let source_ty = abi_param_source_type(si_i32, pi)
                     let incoming = wl_get_param(function, pi + ((abi.ret.pass == PM_INDIRECT) as i32))
                     if arg.source_ty != source_ty or incoming == 0 or wl_type_of(incoming) != arg.llvm_ty:
-                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: finalized source type or LLVM parameter disagrees with FnAbi")
+                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si_i32} param={pi}: finalized source type or LLVM parameter disagrees with FnAbi")
                     let expected_byval = if arg.pass == PM_INDIRECT and not arg.owned_place and fn_abi_byval(descriptor): arg.source_ty else: 0
                     if wl_get_byval_type(function, pi + (if abi.ret.pass == PM_INDIRECT: 1 else: 0), false) != expected_byval:
-                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: byval attribute disagrees with FnAbi")
+                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si_i32} param={pi}: byval attribute disagrees with FnAbi")
                     if (arg.pass == PM_INDIRECT_PLACE) != (sema.sig_param_uses_value_ref_abi(si_i32, pi) != 0):
-                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: caller-place mode disagrees with finalized signature")
+                        analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si_i32} param={pi}: caller-place mode disagrees with finalized signature")
                 if sema.sig_param_uses_value_ref_abi(si_i32, pi) == 0:
                     continue
                 let ref_table = is_ref_param(sema_sym, pi) or is_ref_param(cg_sym, pi)
@@ -632,13 +640,20 @@ impl Codegen:
                 let selected = analysis_fact_selected(fact)
                 analysis_add(fact)
                 if selected and function != 0 and (not ref_table or not llvm_pointer):
-                    analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si} param={pi}: share-place contract ref-table={ref_table} llvm-pointer={llvm_pointer}")
+                    analysis_fail(f"declaration {sema.pool_resolve(sema_sym)} sig={si_i32} param={pi}: share-place contract ref-table={ref_table} llvm-pointer={llvm_pointer}")
 
     mut fn audit_return_shape_contracts():
         if analysis_enabled == 0:
             return
-        for si in 0..sema.sig_names.len():
+        let seen_sigs: HashMap[i32, i32, Minted] = [:]
+        for bi in 1..sema.bodies.len():
+            let si = sema.bodies[bi].sig
+            if si < 0 or si >= sema.sig_names.len32() or seen_sigs.contains(si):
+                continue
+            seen_sigs.insert(si, 1)
             let sema_sym = sema.sig_names[si]
+            if (sema.sig_lookup.get(sema_sym) ?? -1) != si:
+                continue
             if sema.extern_fn_names.contains(sema_sym):
                 continue
             if sema.task_fns.contains(sema_sym) or sema.generator_fn_state_syms.contains(sema_sym):
@@ -652,14 +667,14 @@ impl Codegen:
             let sret_raw = fn_abi_has_sret(sema_sym)
             let sret_cg = fn_abi_has_sret(cg_sym)
             let has_sret = (if sret_raw.is_some(): sret_raw.unwrap() else if sret_cg.is_some(): sret_cg.unwrap() else: 0) != 0
-            let sema_ret = sema.sig_return_type(si as i32)
+            let sema_ret = sema.sig_return_type(si)
             if sema_ret <= 0:
                 continue
             let ret_kind = sema.get_type_kind(sema.resolve_alias(sema_ret as TypeId))
             let sema_returns_value = ret_kind != TypeKind.TY_VOID and ret_kind != TypeKind.TY_NEVER
             let llvm_is_void = wl_get_type_kind(wl_get_return_type(fn_ty)) == wl_void_type_kind()
             let fact = AnalysisFact.new(AnalysisStage.Codegen, AnalysisFactKind.Invariant)
-            fact.id = si as i32
+            fact.id = si
             fact.symbol = sema_sym
             fact.type_id = sema_ret
             fact.flags = 16 | (if sema_returns_value: 32 else: 0) | (if llvm_is_void: 64 else: 0) | (if has_sret: 128 else: 0)
@@ -834,7 +849,8 @@ impl Codegen:
     mut fn record_codegen_param_binding(body: &MirBody, fn_sym: i32, param_index: i32, strategy: AnalysisMarshalStrategy, incoming: i64, storage: i64):
         if analysis_enabled == 0:
             return
-        let sig = sema.get_sig(fn_sym)
+        let rec_sig = sema.body_sig(body.body)
+        let sig = if rec_sig >= 0: rec_sig else: sema.get_sig(fn_sym)
         let share = sig >= 0 and param_index < sema.sig_get_param_count(sig) and sema.sig_param_uses_value_ref_abi(sig, param_index) != 0
         let ref_table = is_ref_param(fn_sym, param_index)
         let incoming_ptr = incoming != 0 and wl_get_type_kind(wl_type_of(incoming)) == wl_pointer_type_kind()
@@ -900,6 +916,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         async_trampolines: [:],
         current_function: 0,
         current_function_name_sym: 0,
+        current_body_id: BodyId(0),
         current_function_node: 0,
         current_function_tier_node: 0,
         current_body_owner_sym: 0,
@@ -1535,6 +1552,7 @@ impl Codegen:
         unsafe { with_vec_get_ptr_es(&raw const (*mir).bodies as *mut u8, i, sizeof[MirBody]()) as &MirBody }
     fn mir_fn_syms_len() -> i64: unsafe { (*(mir_ptr as *const MirModule)).body_fn_syms.len() }
     fn mir_fn_sym_at(i: i64) -> i32: unsafe { (*(mir_ptr as *const MirModule)).body_fn_syms[i] }
+    fn mir_body_id_at(i: i64) -> BodyId: mir_body_at(i).body
     fn mir_find_body_idx(sym: i32) -> i32: unsafe { (*(mir_ptr as *const MirModule)).find_body(sym) }
     fn mir_fn_unreached(sym: i32) -> bool: analysis_enabled == 0 and unsafe { (*(mir_ptr as *const MirModule)).unreached_fns.contains(sym) }
     fn mir_has_unreached_fns() -> bool: analysis_enabled == 0 and unsafe { (*(mir_ptr as *const MirModule)).unreached_fns.len() > 0 }
@@ -2862,7 +2880,8 @@ impl Codegen:
                     base_tid = type_binding_sema[tbi]
                     break
             if base_tid == 0 and base_sym == sym_Self and current_function_name_sym != 0:
-                let cur_sig = sema.get_sig(current_function_name_sym)
+                let body_sig = sema.body_sig(current_body_id)
+                let cur_sig = if body_sig >= 0: body_sig else: sema.get_sig(current_function_name_sym)
                 if cur_sig >= 0 and sema.sig_get_param_count(cur_sig) > 0:
                     let p0 = sema.resolve_alias(sema.sig_param_type(cur_sig, 0) as TypeId)
                     base_tid = if sema.get_type_kind(p0) == TypeKind.TY_REF: sema.get_type_d0(p0) else: p0 as i32
@@ -4033,11 +4052,21 @@ impl Codegen:
         0
 
     mut fn predeclare_generator_state_types():
-        for si in 0..sema.sig_names.len():
-            let fn_sym = sema.sig_names[si]
+        for bi in 1..sema.bodies.len():
+            let sig = sema.bodies[bi].sig
+            if sig < 0 or sig >= sema.sig_names.len32():
+                continue
+            let fn_sym = sema.sig_names[sig]
             if not sema.generator_fn_state_types.contains(fn_sym):
                 continue
             let state_tid = sema.generator_fn_state_types.get(fn_sym).unwrap()
+            let resolved = codegen_resolve_sema_type(state_tid)
+            if resolved <= 0 or codegen_get_type_kind(resolved) != TypeKind.TY_STRUCT:
+                continue
+            let state_sym = codegen_get_type_d0(resolved)
+            let cg_state_sym = codegen_sym_for_sema_sym(state_sym)
+            predeclare_struct_type(cg_state_sym)
+        for (_, state_tid) in &sema.generator_fn_state_types:
             let resolved = codegen_resolve_sema_type(state_tid)
             if resolved <= 0 or codegen_get_type_kind(resolved) != TypeKind.TY_STRUCT:
                 continue
@@ -4098,10 +4127,15 @@ impl Codegen:
         wl_struct_set_body(st_type, list_data_i64(field_types), field_count, 0)
 
     mut fn declare_generator_state_types():
-        for si in 0..sema.sig_names.len():
-            let fn_sym: i32 = sema.sig_names[si]
+        for bi in 1..sema.bodies.len():
+            let sig = sema.bodies[bi].sig
+            if sig < 0 or sig >= sema.sig_names.len32():
+                continue
+            let fn_sym: i32 = sema.sig_names[sig]
             if sema.generator_fn_state_types.contains(fn_sym):
                 declare_synthetic_record(sema.generator_fn_state_types.get(fn_sym).unwrap())
+        for (_, state_tid) in &sema.generator_fn_state_types:
+            declare_synthetic_record(state_tid)
 
     mut fn predeclare_enum_type(name_sym: i32):
         if enum_type_map.get(name_sym).is_some():
@@ -5009,8 +5043,9 @@ impl Codegen:
                 generic_struct_methods.insert(name_sym, fn_node)
                 return
 
+        let decl_body_sig = sema.body_sig(sema.body_for_node(fn_node))
         if (flags / FnFlags.GEN) % 2 == 1:
-            let sig_idx = sema.get_sig(name_sym)
+            let sig_idx = if decl_body_sig >= 0: decl_body_sig else: sema.get_sig(name_sym)
             if sig_idx >= 0:
                 declare_function_from_sig(name_sym, sig_idx, 0)
             return
@@ -5018,7 +5053,7 @@ impl Codegen:
         let ret_type_node = pool.fn_meta_ret(meta)
         let param_start = pool.fn_meta_param_start(meta)
         let param_count = pool.fn_meta_param_count(meta)
-        let sema_sig_idx = sema.get_sig(name_sym)
+        let sema_sig_idx = if decl_body_sig >= 0: decl_body_sig else: sema.get_sig(name_sym)
 
         let param_types: List[i64] = []
 
@@ -5466,29 +5501,43 @@ impl Codegen:
         false
 
     mut fn declare_generator_functions():
-        for si in 0..sema.sig_names.len():
-            let fn_sym: i32 = sema.sig_names[si]
+        for bi in 0..mir_fn_syms_len() as i32:
+            let body_id = mir_body_id_at(bi)
+            let sig_idx = sema.body_sig(body_id)
+            if sig_idx < 0 or sig_idx >= sema.sig_names.len32():
+                continue
+            let fn_sym: i32 = sema.sig_names[sig_idx]
             let is_gen_fn = sema.generator_mir_only_fns.contains(fn_sym)
             if not is_gen_fn and not sema.debug_fmt_synth_syms.contains(fn_sym):
                 continue
-            declare_function_from_sig(fn_sym, si as i32, 1)
-            if is_gen_fn and sig_has_fn_param(si as i32):
+            declare_function_from_sig(fn_sym, sig_idx, 1)
+            if is_gen_fn and sig_has_fn_param(sig_idx):
                 let cg_sym = codegen_sym_for_sema_sym(fn_sym)
                 let fn_val_opt = fn_values.get(cg_sym)
                 if fn_val_opt.is_some():
                     let fn_val = fn_val_opt.unwrap()
                     if fn_val != 0:
                         wl_add_fn_attr(context, fn_val, "inlinehint")
-
-    fn find_sema_sig_for_mir_body_sym(body_sym: i32) -> (i32, i32):
-        let body_name = function_symbol_name(body_sym)
-        if body_name.len() == 0:
-            return (0, -1)
-        for si in 0..sema.sig_names.len():
-            let sig_sym = sema.sig_names[si]
-            if sema_symbol_text(sig_sym) == body_name:
-                return (sig_sym, sema.sig_lookup.get(sig_sym) ?? si as i32)
-        (0, -1)
+        for (fn_sym, _) in &sema.generator_mir_only_fns:
+            let cg_sym = codegen_sym_for_sema_sym(fn_sym)
+            if fn_values.contains(cg_sym): continue
+            let sig_idx = sema.get_sig(fn_sym)
+            if sig_idx < 0: continue
+            declare_function_from_sig(fn_sym, sig_idx, 1)
+            if sig_has_fn_param(sig_idx):
+                let fn_val_opt = fn_values.get(cg_sym)
+                if fn_val_opt.is_some():
+                    let fn_val = fn_val_opt.unwrap()
+                    if fn_val != 0:
+                        wl_add_fn_attr(context, fn_val, "inlinehint")
+        for ei in 0..sema.debug_fmt_fns.len():
+            if sema.debug_fmt_kinds[ei] != DebugFmtKind.SYNTH as i32: continue
+            let fn_sym = sema.debug_fmt_fns[ei]
+            let sig_idx = sema.debug_fmt_sigs[ei]
+            if sig_idx < 0: continue
+            let cg_sym = codegen_sym_for_sema_sym(fn_sym)
+            if not fn_values.contains(cg_sym):
+                declare_function_from_sig(fn_sym, sig_idx, 1)
 
     fn mir_body_is_generated_function_clause(body_sym: i32) -> bool:
         let body_name = function_symbol_name(body_sym)
@@ -5504,15 +5553,15 @@ impl Codegen:
             let body_sym = mir_fn_sym_at(bi)
             if body_sym == 0:
                 continue
-            if not mir_body_is_generated_function_clause(body_sym):
+            let body_id = mir_body_id_at(bi)
+            let is_dispatch = sema.body_kind(body_id) == BodyKind.DISPATCH
+            if not is_dispatch and not mir_body_is_generated_function_clause(body_sym):
                 continue
             if fn_values.get(body_sym).is_some():
                 continue
-            let sig_pair = find_sema_sig_for_mir_body_sym(body_sym)
-            let sig_sym = sig_pair.0
-            let sig_idx = sig_pair.1
-            if sig_sym != 0 and sig_idx >= 0:
-                declare_function_from_sig(sig_sym, sig_idx, 1)
+            let sig_idx = sema.body_sig(body_id)
+            if sig_idx >= 0 and sig_idx < sema.sig_names.len32():
+                declare_function_from_sig(sema.sig_names[sig_idx], sig_idx, 1)
 
     fn generated_body_decl_index(body_sym: i32) -> i32:
         let dispatch = if sema.fn_is_clause_body_symbol(body_sym): sema.fn_clause_body_dispatch.get(body_sym).unwrap() else: body_sym

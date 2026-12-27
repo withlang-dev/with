@@ -11,6 +11,14 @@ impl Copy for Symbol
 type NodeId = distinct i32
 impl Copy for NodeId
 type ArenaId = i32
+type BodyId = distinct i32
+impl Copy for BodyId
+type SlotId = distinct i32
+impl Copy for SlotId
+type FamilyId = distinct i32
+impl Copy for FamilyId
+type CellId = distinct i32
+impl Copy for CellId
 
 fn file_id_invalid -> FileId: FileId(-1)
 fn module_id_invalid -> ModuleId: -1
@@ -21,6 +29,11 @@ fn value_id_invalid -> ValueId: -1
 fn symbol_invalid -> Symbol: Symbol(-1)
 fn node_id_invalid -> NodeId: NodeId(-1)
 fn arena_id_invalid -> ArenaId: -1
+fn body_id_opaque -> BodyId: BodyId(0)
+fn body_id_invalid -> BodyId: BodyId(-1)
+fn slot_id_invalid -> SlotId: SlotId(-1)
+fn family_id_invalid -> FamilyId: FamilyId(-1)
+fn cell_id_invalid -> CellId: CellId(-1)
 
 fn file_id_from_raw(raw: i32) -> FileId: FileId(raw)
 fn module_id_from_raw(raw: i32): raw
@@ -31,6 +44,10 @@ fn value_id_from_raw(raw: i32): raw
 fn symbol_from_raw(raw: i32) -> Symbol: Symbol(raw)
 fn node_id_from_raw(raw: i32) -> NodeId: NodeId(raw)
 fn arena_id_from_raw(raw: i32): raw
+fn body_id_from_raw(raw: i32) -> BodyId: BodyId(raw)
+fn slot_id_from_raw(raw: i32) -> SlotId: SlotId(raw)
+fn family_id_from_raw(raw: i32) -> FamilyId: FamilyId(raw)
+fn cell_id_from_raw(raw: i32) -> CellId: CellId(raw)
 
 fn file_id_raw(id: FileId) -> i32: id as i32
 fn module_id_raw(id: ModuleId): id
@@ -41,6 +58,10 @@ fn value_id_raw(id: ValueId): id
 fn symbol_raw(id: Symbol) -> i32: id as i32
 fn node_id_raw(id: NodeId) -> i32: id as i32
 fn arena_id_raw(id: ArenaId): id
+fn body_id_raw(id: BodyId) -> i32: id as i32
+fn slot_id_raw(id: SlotId) -> i32: id as i32
+fn family_id_raw(id: FamilyId) -> i32: id as i32
+fn cell_id_raw(id: CellId) -> i32: id as i32
 
 fn file_id_is_valid(id: FileId) -> bool: (id as i32) >= 0
 fn module_id_is_valid(id: ModuleId) -> bool: id >= 0
@@ -51,3 +72,7 @@ fn value_id_is_valid(id: ValueId) -> bool: id >= 0
 fn symbol_is_valid(id: Symbol) -> bool: (id as i32) >= 0
 fn node_id_is_valid(id: NodeId) -> bool: (id as i32) >= 0
 fn arena_id_is_valid(id: ArenaId) -> bool: id >= 0
+fn body_id_is_valid(id: BodyId) -> bool: (id as i32) > 0
+fn slot_id_is_valid(id: SlotId) -> bool: (id as i32) >= 0
+fn family_id_is_valid(id: FamilyId) -> bool: (id as i32) >= 0
+fn cell_id_is_valid(id: CellId) -> bool: (id as i32) >= 0

@@ -4,6 +4,7 @@ use Ast
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use Diagnostic
 use InternPool
 use CapabilityRegistry
@@ -1821,10 +1822,12 @@ impl Sema:
             type_extra.push(sig_params[(run_param_start + pi)])
         let run_fn_tid = add_type(TypeKind.TY_FN, run_fn_extra, param_count + 1, ty_void as i32)
         add_sig(run_sym, run_fn_tid as i32, ty_void as i32, run_param_start, param_count + 1, 0)
-        set_sig_param_invoke_many(get_sig(run_sym), param_count, 1)
+        let run_sig_idx = get_sig(run_sym)
+        ensure_fn_body(run_sig_idx, BodyKind.FUNCTION, receiver_decl_node_for_sig(get_sig(fn_sym)), BodyId(0), true)
+        set_sig_param_invoke_many(run_sig_idx, param_count, 1)
         let views = generator_fn_view_params.get(fn_sym) ?? 0
         for pi in 0..param_count:
-            if (views & sema_param_origin_bit(pi)) != 0: set_sig_param_value_ref_abi(get_sig(run_sym), pi, 1)
+            if (views & sema_param_origin_bit(pi)) != 0: set_sig_param_value_ref_abi(run_sig_idx, pi, 1)
 
         let each_sym = pool_intern(f"__with_generator_each_{fn_sym}")
         let each_param_start = sig_params.len()
@@ -1836,6 +1839,7 @@ impl Sema:
         let each_fn_tid = add_type(TypeKind.TY_FN, each_fn_extra, 2, ty_void as i32)
         add_sig(each_sym, each_fn_tid as i32, ty_void as i32, each_param_start, 2, 0)
         let each_sig_idx = get_sig(each_sym)
+        ensure_fn_body(each_sig_idx, BodyKind.FUNCTION, receiver_decl_node_for_sig(get_sig(fn_sym)), BodyId(0), false)
         set_sig_receiver_mode(each_sig_idx, ReceiverMode.Move)
         set_sig_param_effect(each_sig_idx, 0, EFF_CONSUME)
         set_sig_param_direct_effect(each_sig_idx, 0, EFF_CONSUME)
@@ -1891,6 +1895,7 @@ impl Sema:
         fn_clause_body_dispatch.insert(body_sym, dispatch_sym)
         let dispatch_sig = get_sig(dispatch_sym)
         if dispatch_sig >= 0:
+            ensure_fn_body(dispatch_sig, BodyKind.DISPATCH, node, BodyId(0), false)
             copy_sig_alias(body_sym, dispatch_sig)
         if no_alloc_fns.contains(dispatch_sym):
             no_alloc_fns.insert(body_sym, 1)
@@ -2873,6 +2878,7 @@ impl Sema:
             let fn_tid = add_type(TypeKind.TY_FN, fn_extra_start, param_count, ret_tid)
             add_sig(fn_sym, fn_tid, ret_tid, sig_param_start, param_count, 0)
             let sig_idx = get_sig(fn_sym)
+            ensure_fn_body(sig_idx, BodyKind.INHERITED, ast.impl_default_body(impl_node, default_body), BodyId(0), false)
             if sig_idx >= 0:
                 for pi in 0..param_count:
                     if fn_param_uses_value_ref_abi(param_start, pi, impl_type_sym, impl_type_tid):

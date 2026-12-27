@@ -5,6 +5,7 @@ use Ast
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use InternPool
 use Sema
 use render
@@ -1154,6 +1155,11 @@ impl CCodegen:
         false
 
     mut fn body_sig_index(fn_sym: i32) -> i32:
+        let bi = mir_mod.find_body(fn_sym)
+        if bi >= 0:
+            let rec_sig = sema.body_sig(mir_mod.bodies[bi].body)
+            if rec_sig >= 0:
+                return rec_sig
         let direct = sema.get_sig(fn_sym)
         if direct >= 0:
             return direct
@@ -5177,9 +5183,21 @@ impl CCodegen:
         var out: i32 = -1
         let canon = canonical_body_sym(fn_sym)
         if canon != 0:
-            let canon_sig = sema.get_sig(canon)
-            if canon_sig >= 0:
-                out = canon_sig
+            let cbi = mir_mod.find_body(canon)
+            if cbi >= 0:
+                let rec_sig = sema.body_sig(mir_mod.bodies[cbi].body)
+                if rec_sig >= 0:
+                    out = rec_sig
+            if out < 0:
+                let canon_sig = sema.get_sig(canon)
+                if canon_sig >= 0:
+                    out = canon_sig
+        if out < 0:
+            let bi = mir_mod.find_body(fn_sym)
+            if bi >= 0:
+                let rec_sig = sema.body_sig(mir_mod.bodies[bi].body)
+                if rec_sig >= 0:
+                    out = rec_sig
         if out < 0:
             let direct = sema.get_sig(fn_sym)
             if direct >= 0:
@@ -8639,7 +8657,7 @@ impl CCodegen:
                 if module_body_sym == 0:
                     let saved_module = with_str_clone_ref(sema.current_module_path)
                     sema.current_module_path = decl_source_path(decl)
-                    let body = lower_global_init_body(init_sym, value, tid)
+                    let body = lower_global_init_body(di, init_sym, value, tid)
                     sema.current_module_path = saved_module
                     let invalid = validate_use_after_kill(body, intern)
                     if invalid.len() > 0:
@@ -8655,8 +8673,9 @@ impl CCodegen:
                 global_init_fn_syms.push(init_sym)
                 grew = true
 
-    fn lower_global_init_body(init_sym: i32, value: i32, tid: i32) -> MirBody:
+    fn lower_global_init_body(di: i32, init_sym: i32, value: i32, tid: i32) -> MirBody:
         var b = MirBuilder.init(sema, ast, intern, init_sym)
+        b.body.body = sema.body_for_init_decl(di)
         b.lower_global_initializer(value, tid)
         move b.body
 
@@ -9710,7 +9729,9 @@ impl CCodegen:
                 fail(f"emit-c: global '{cc_intern_resolve(intern, global_init_syms[0])}' is initialized at startup, and this unit has no `main` to run it before")
             return ""
         let main_name = fn_c_name(main_sym)
-        let sig_idx = sema.get_sig(main_sym)
+        let main_bi = mir_mod.find_body(main_sym)
+        let main_rec_sig = if main_bi >= 0: sema.body_sig(mir_mod.bodies[main_bi].body) else: -1
+        let sig_idx = if main_rec_sig >= 0: main_rec_sig else: sema.get_sig(main_sym)
         let ret_tid = if sig_idx >= 0: c_sig_return_type(sig_idx) else: sema.ty_void
         var out = "int main(int argc, char** argv) " ++ cc_lbrace() ++ "\n"
         out = out ++ "    with_runtime_set_argv(argc, argv);\n"

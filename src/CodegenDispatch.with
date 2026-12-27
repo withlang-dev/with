@@ -7,6 +7,7 @@ use Ast
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use Mir
 use Sema
 use InternPool
@@ -2220,6 +2221,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -2238,6 +2240,7 @@ impl Codegen:
 
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -2521,6 +2524,7 @@ impl Codegen:
         wl_set_linkage(walk, wl_internal_linkage())
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -2539,6 +2543,7 @@ impl Codegen:
         wl_build_ret(builder, wl_build_load(builder, wl_i32_type(context), result_slot))
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -2743,6 +2748,7 @@ impl Codegen:
         wl_set_linkage(helper, wl_internal_linkage())
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -2760,6 +2766,7 @@ impl Codegen:
         wl_build_ret(builder, call_runtime_checked("with_hasher_finish", i64_ty, init_params, finish_args))
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -2778,6 +2785,7 @@ impl Codegen:
         wl_set_linkage(helper, wl_internal_linkage())
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -2790,6 +2798,7 @@ impl Codegen:
         wl_build_ret(builder, wl_build_zext(builder, equal, i32_ty))
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -2867,6 +2876,7 @@ impl Codegen:
         wl_set_linkage(walk, wl_internal_linkage())
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -2879,6 +2889,7 @@ impl Codegen:
         wl_build_ret_void(builder)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -5401,6 +5412,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -5428,6 +5440,7 @@ impl Codegen:
         wl_build_ret_void(builder)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -5449,6 +5462,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -5476,6 +5490,7 @@ impl Codegen:
         wl_build_ret_void(builder)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -5497,6 +5512,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -5510,6 +5526,7 @@ impl Codegen:
         wl_build_ret_void(builder)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -6170,6 +6187,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -6188,6 +6206,7 @@ impl Codegen:
 
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         member_drop_depth = saved_member_depth
@@ -6215,6 +6234,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -6240,6 +6260,7 @@ impl Codegen:
 
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         current_drop_needs_guard = saved_needs_guard
@@ -6275,6 +6296,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -6300,6 +6322,7 @@ impl Codegen:
 
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         current_drop_needs_guard = saved_needs_guard
@@ -10774,6 +10797,7 @@ impl Codegen:
         wl_set_linkage(clone_fn, wl_internal_linkage())
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -10799,6 +10823,7 @@ impl Codegen:
         wl_build_ret(builder, new_cell)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         if saved_bb != 0:
@@ -12813,7 +12838,8 @@ impl Codegen:
         let method_owner_sym = fn_method_owner_cg_sym(fn_sym)
         current_method_owner_sym = method_owner_sym
 
-        let body_sig = sema.get_sig(fn_sym)
+        let body_rec_sig = sema.body_sig(body.body)
+        let body_sig = if body_rec_sig >= 0: body_rec_sig else: sema.get_sig(fn_sym)
         for pi in 0..param_count:
             let p_name =
                 if meta >= 0:
@@ -13002,6 +13028,7 @@ impl Codegen:
 
         current_function = function
         current_function_name_sym = name_sym
+        current_body_id = body.body
         current_function_node = fn_node
         current_function_tier_node = fn_node
         let saved_tb_syms = move self.type_binding_syms
@@ -13058,6 +13085,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_tier_node = current_function_tier_node
         let saved_ret = current_ret_type
@@ -13109,6 +13137,7 @@ impl Codegen:
 
         current_function = function
         current_function_name_sym = mono_sym
+        current_body_id = body.body
         current_function_node = fn_node
         var tier_node = if fn_node > 0: fn_node else: debug_decl_node_for(body.fn_sym)
         if tier_node <= 0: tier_node = debug_decl_node_for(mono_sym)
@@ -13133,6 +13162,7 @@ impl Codegen:
         debug_restore_state(saved_debug)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_function_tier_node = saved_tier_node
         current_ret_type = saved_ret
@@ -13760,6 +13790,7 @@ impl Codegen:
 
         let saved_fn = current_function
         let saved_fn_name_sym = current_function_name_sym
+        let saved_body_id = current_body_id
         let saved_fn_node = current_function_node
         let saved_ret_ty = current_ret_type
         let saved_bb = wl_get_insert_block(builder)
@@ -13791,6 +13822,7 @@ impl Codegen:
 
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
+        current_body_id = saved_body_id
         current_function_node = saved_fn_node
         current_ret_type = saved_ret_ty
         current_drop_needs_guard = saved_needs_guard
@@ -14329,7 +14361,8 @@ impl Codegen:
 
         let param_start = pool.fn_meta_param_start(meta)
         let param_count = pool.fn_meta_param_count(meta)
-        let sig_idx = sema.get_sig(name_sym)
+        let decl_body_sig = sema.body_sig(sema.body_for_node(fn_node))
+        let sig_idx = if decl_body_sig >= 0: decl_body_sig else: sema.get_sig(name_sym)
         if sig_idx < 0 or sema.sig_get_param_count(sig_idx) != param_count:
             with_eprint(f"error: async declaration {intern.resolve(name_sym as Symbol)} has no finalized FnAbi signature")
             had_error = 1

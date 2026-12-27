@@ -4,6 +4,7 @@ use Ast
 use Span
 use compiler.foundation.Ids.FileId
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use InternPool
 use compiler.Runtime.runtime_session_unwind_enabled
 use Mir
@@ -7710,6 +7711,7 @@ impl MirBuilder:
 
         let body_sym = fresh_anonymous_body_sym("$adapt$", node)
         var child = MirBuilder.init(sema, ast, pool, body_sym)
+        child.body.body = body.body
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = expected_fn_ty
@@ -7906,6 +7908,8 @@ impl MirBuilder:
             capture_sources.push(source)
         let body_local = gen_body_local
         let child = MirBuilder.init(sema, ast, pool, fresh_anonymous_body_sym("$comppush$", comp_node))
+        let comp_body = sema.body_for_closure(body.body, comp_node)
+        child.body.body = if comp_body != BodyId(0): comp_body else: body.body
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = push_fn_ty
@@ -7950,6 +7954,7 @@ impl MirBuilder:
             capture_sources.push(source)
         let body_local = gen_body_local
         let child = MirBuilder.init(sema, ast, pool, fresh_anonymous_body_sym("$genloop$", key_node))
+        child.body.body = body.body
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = sema.gen_for_body_for_sig(contextual_fact_sig_idx, key_node)
@@ -14988,6 +14993,8 @@ impl MirBuilder:
             for ci in 0..captures.len():
                 capture_sources.push(closure_capture_source(captures[ci], node, ci as i32))
         var child = MirBuilder.init(sema, ast, pool, body_sym)
+        let anon_body = sema.body_for_closure(body.body, node)
+        child.body.body = if anon_body != BodyId(0): anon_body else: body.body
         child.contextual_fact_sig_idx = contextual_fact_sig_idx
         child.body.instance_sym = body.instance_sym
         child.body.anonymous_type = ty
@@ -17855,6 +17862,7 @@ fn lower_fn_clause_dispatcher(sema: &Sema, ast_pool: &AstPool, pool: &InternPool
     let sig_idx = sema.get_sig(dispatch_sym)
     let dispatch_body_sym = mir_symbol_for_pool(sema, pool, dispatch_sym)
     var builder = MirBuilder.init(sema, ast_pool, pool, dispatch_body_sym)
+    builder.body.body = sema.body_for_sig(sig_idx)
     if sig_idx < 0:
         builder.body.local_type_ids[0] = sema.ty_void as i32
         builder.terminate(TermKind.TK_UNREACHABLE, 0, 0, 0, 0)
@@ -18042,6 +18050,7 @@ impl MirBody:
 fn lower_generator_constructor(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, fn_node: i32, fn_sym: i32, body_sym: i32, sig_idx: i32) -> MirBody:
     let state_tid: i32 = sema.generator_fn_state_types.get(fn_sym).unwrap()
     var builder = MirBuilder.init(sema, ast_pool, pool, body_sym)
+    builder.body.body = sema.body_for_sig(sig_idx)
     builder.body.local_type_ids[0] = state_tid
     let span = ast_pool.get_start(fn_node as NodeId)
     let fields: List[i32] = []
@@ -18073,16 +18082,19 @@ fn lower_generator_constructor(sema: &Sema, ast_pool: &AstPool, pool: &InternPoo
     builder.terminate(TermKind.TK_RETURN, 0, 0, 0, 0)
     return move builder.body
 
-fn specialization_builder(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mono_sym: i32):
+fn specialization_builder(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mono_sym: i32, sig_idx: i32):
     let builder = MirBuilder.init(sema, ast_pool, pool, mono_sym)
+    builder.body.body = sema.body_for_sig(sig_idx)
     builder.body.instance_sym = mono_sym
     builder
 
 fn lower_generator_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, fn_node: i32, fn_sym: i32, body_sym: i32, sig_idx: i32, instance_sym: i32):
     let run_sym: i32 = sema.generator_fn_run_syms.get(fn_sym).unwrap()
+    let run_sig = sema.get_sig(run_sym)
     let producer_builder = MirBuilder.init(sema, ast_pool, pool, mir_symbol_for_pool(sema, pool, run_sym))
+    producer_builder.body.body = sema.body_for_sig(run_sig)
     producer_builder.body.instance_sym = instance_sym
-    let lowered = lower_fn_with_sig(producer_builder, fn_node, sema.get_sig(run_sym))
+    let lowered = lower_fn_with_sig(producer_builder, fn_node, run_sig)
     lowered.anonymous_bodies.push(lower_generator_constructor(sema, ast_pool, pool, fn_node, fn_sym, body_sym, sig_idx))
     lowered.anonymous_bodies.push(lower_generator_each_body(sema, ast_pool, pool, fn_sym))
     lowered
@@ -18094,6 +18106,7 @@ fn lower_generator_each_body(sema: &Sema, ast_pool: &AstPool, pool: &InternPool,
     let each_sig = sema.get_sig(each_sym)
     let run_sig = sema.get_sig(run_sym)
     var builder = MirBuilder.init(sema, ast_pool, pool, mir_symbol_for_pool(sema, pool, each_sym))
+    builder.body.body = sema.body_for_sig(each_sig)
     builder.body.local_type_ids[0] = sema.ty_void as i32
     let self_local = builder.body.new_local(state_tid, 0, pool.intern("self"), 1)
     let body_local = builder.body.new_local(sema.sig_param_type(each_sig, 1), 0, pool.intern("__with_gen_body"), 1)
@@ -18457,17 +18470,17 @@ fn lower_concrete_specialization(sema: Sema, ast_pool: &AstPool, pool: &InternPo
     let ctor_intrinsic = if atomic_intrinsic == MirIntrinsic.NONE and chan_intrinsic == MirIntrinsic.NONE: sema.static_constructor_method_intrinsic(fn_node, sig_idx) else: MirIntrinsic.NONE
     let opt_unwrap_intrinsic = if atomic_intrinsic == MirIntrinsic.NONE and chan_intrinsic == MirIntrinsic.NONE and ctor_intrinsic == MirIntrinsic.NONE: sema.option_result_unwrap_method_intrinsic(fn_node, sig_idx) else: MirIntrinsic.NONE
     let lowered = if atomic_intrinsic != MirIntrinsic.NONE:
-        lower_atomic_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), atomic_intrinsic, sig_idx, sema, pool)
+        lower_atomic_method_body(specialization_builder(sema, ast_pool, pool, mono_sym, sig_idx), atomic_intrinsic, sig_idx, sema, pool)
     else if chan_intrinsic != MirIntrinsic.NONE:
-        lower_channel_endpoint_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), chan_intrinsic, sig_idx, sema, pool)
+        lower_channel_endpoint_method_body(specialization_builder(sema, ast_pool, pool, mono_sym, sig_idx), chan_intrinsic, sig_idx, sema, pool)
     else if ctor_intrinsic != MirIntrinsic.NONE:
-        lower_static_constructor_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), ctor_intrinsic, sig_idx, sema, pool)
+        lower_static_constructor_method_body(specialization_builder(sema, ast_pool, pool, mono_sym, sig_idx), ctor_intrinsic, sig_idx, sema, pool)
     else if opt_unwrap_intrinsic != MirIntrinsic.NONE:
-        lower_opt_unwrap_expect_method_body(specialization_builder(sema, ast_pool, pool, mono_sym), opt_unwrap_intrinsic, sig_idx, fn_node, sema, pool)
+        lower_opt_unwrap_expect_method_body(specialization_builder(sema, ast_pool, pool, mono_sym, sig_idx), opt_unwrap_intrinsic, sig_idx, fn_node, sema, pool)
     else if (ast_pool.get_data2(fn_node as NodeId) / FnFlags.GEN) % 2 == 1:
         lower_generator_functions(sema, ast_pool, pool, fn_node, mono_sym, mono_sym, sig_idx, mono_sym)
     else:
-        lower_fn_with_sig(specialization_builder(sema, ast_pool, pool, mono_sym), fn_node, sig_idx)
+        lower_fn_with_sig(specialization_builder(sema, ast_pool, pool, mono_sym, sig_idx), fn_node, sig_idx)
     sema.local_file_id = saved_file_id
     sema.current_module_path = saved_module_path
     sema.current_module_has_ci = saved_module_has_ci
@@ -18480,6 +18493,7 @@ fn lower_debug_formatter(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, ent
     let sig = sema.debug_fmt_sigs[entry]
     let tid = sema.debug_fmt_tids[entry]
     var builder = MirBuilder.init(sema, ast_pool, pool, mir_symbol_for_pool(sema, pool, fn_sym))
+    builder.body.body = sema.body_for_sig(sig)
     builder.body.local_type_ids[0] = sema.ty_str as i32
     builder.push_scope()
     let param = builder.body.new_local(sema.sig_param_type(sig, 0), 0, pool.intern("value"), 1)
@@ -18579,6 +18593,7 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         let tid = sema.typed_binding_types.get(decl as i32) ?? 0
         if tid == 0 or mir_mod.global_init_body_syms.contains(value): continue
         let builder = MirBuilder.init(sema, ast_pool, pool, pool.intern(f"__with_init_body_{decl as i32}"))
+        builder.body.body = sema.body_for_init_decl(di)
         builder.lower_global_initializer(value, tid)
         for named in mir_body_fn_refs(builder.body):
             if unreached.remove(named).is_some(): pending.push(named)
@@ -18617,6 +18632,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
             seen.insert(fn_sym, 1)
             let body_node = ast_pool.impl_default_body(impl_node, trait_body)
             let builder = MirBuilder.init(sema, ast_pool, pool, fn_sym)
+            builder.body.body = sema.body_for_sig(sig_idx)
             out.push(lower_fn_shape(builder, sig_idx, FnLowerShape { flags: 0, body: body_node, has_params: true, param_start, param_count, drop_body: false, pattern_node: 0, start: ast_pool.get_start(body_node as NodeId), end: ast_pool.get_end(body_node as NodeId) }))
     out
 
@@ -18656,6 +18672,7 @@ fn mir_temp_reuse_key(fn_sym: i32, param_idx: i32) -> i64:
 fn mir_clone_body(src: &MirBody, new_fn_sym: i32) -> MirBody:
     MirBody {
         fn_sym: new_fn_sym,
+        body: src.body,
         source_file: src.source_file,
         lowering_failed: src.lowering_failed,
         anonymous_type: src.anonymous_type,
@@ -19726,6 +19743,7 @@ fn mir_materialize_steal_clone(
     c_syms.insert(key, new_mono)
     c_sigs.insert(key, new_sig)
     var cloned = mir_clone_body(mm.bodies[orig_idx], new_mono)
+    cloned.body = s.body_for_sig(new_sig)
     if plan.kind == 1 or plan.kind == 2:
         cloned = mir_prepend_list_steal_prologue(s, cloned, plan)
     else if plan.kind == 3:
@@ -20082,6 +20100,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
             continue
         let sig_idx = sema.get_sig(fn_sym)
         let builder = MirBuilder.init(sema, ast_pool, pool, mir_fn_sym)
+        builder.body.body = sema.body_for_sig(sig_idx)
         mir_mod.add_lowered_function(lower_fn_with_sig(builder, decl as i32, sig_idx))
 
     for gi in 0..sema.fn_clause_group_count():
@@ -20101,6 +20120,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
         sema.update_decl_source_context(di)
         let init_sym = pool.intern(f"__with_init_body_{decl as i32}") as i32
         var builder = MirBuilder.init(sema, ast_pool, pool, init_sym)
+        builder.body.body = sema.body_for_init_decl(di)
         builder.lower_global_initializer(value, tid)
         mir_mod.global_init_body_syms.insert(value, init_sym)
         mir_mod.add_lowered_function(mir_prove_function_cow_uniqueness(sema, move builder.body, move builder.anonymous_bodies))
@@ -20139,6 +20159,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
             let tid = sema.typed_binding_types.get(decl as i32) ?? 0
             if tid == 0 or mir_mod.global_init_body_syms.contains(value): continue
             let builder = MirBuilder.init(sema, ast_pool, pool, pool.intern(f"__with_init_body_{decl as i32}"))
+            builder.body.body = sema.body_for_init_decl(di)
             builder.lower_global_initializer(value, tid)
             for named in mir_body_fn_refs(builder.body): initialized.push(named)
     var scanned = -1
@@ -20157,6 +20178,7 @@ fn lower_module(input_sema: Sema, ast_pool: &AstPool, pool: &InternPool, export_
                 if sig_idx >= 0: mir_mod.add_lowered_function(lower_generator_functions(sema, ast_pool, pool, decl as i32, fn_sym, wanted, sig_idx, 0))
                 continue
             let builder = MirBuilder.init(sema, ast_pool, pool, wanted)
+            builder.body.body = sema.body_for_sig(sig_idx)
             mir_mod.add_lowered_function(lower_fn_with_sig(builder, decl as i32, sig_idx))
 
     let (reuse_sema, reuse_mod) = mir_optimize_temp_list_reuse(sema, pool, mir_mod)

@@ -1,6 +1,7 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.TypeId
+use compiler.foundation.Ids.BodyId
 use Ast
 use InternPool
 use Sema
@@ -1128,6 +1129,14 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.generator_mir_only_fns = generator_mir_only_fns
     sema.generator_state_yield_types = generator_state_yield_types
     sema.generator_state_fns = generator_state_fns
+    for (gfn_sym, _) in &sema.generator_mir_only_fns:
+        let gsig = sema.get_sig(gfn_sym)
+        if gsig >= 0:
+            sema.ensure_sig_body(gsig)
+    for gname in &sema.fn_clause_group_names:
+        let dsig = sema.get_sig(gname)
+        if dsig >= 0:
+            sema.ensure_fn_body(dsig, BodyKind.DISPATCH, 0, BodyId(0), false)
 
     sema.extern_fn_names = extern_fn_names
     sema.extern_decl_sigs = extern_decl_sigs
