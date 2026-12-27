@@ -1,5 +1,5 @@
-//! expect-stdout: 21
-//! expect-stdout: 6
+//! expect-stdout: 11
+//! expect-stdout: 1
 //! expect-stdout: none
 //! expect-stdout: big
 

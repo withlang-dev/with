@@ -6866,6 +6866,14 @@ impl MirBuilder:
         consume_moved_operand(result)
         body.new_operand(OperandKind.OK_COPY, moved_place)
 
+    mut fn materialize_tail_read_before_defers(result: i32) -> i32:
+        if body.operand_kinds[result] != OperandKind.OK_COPY: return result
+        let read_ty = operand_type(result)
+        if read_ty == 0 or read_ty == sema.ty_void as i32 or sema.get_type_kind(sema.resolve_alias(read_ty as TypeId)) == TypeKind.TY_REF: return result
+        let read_place = place_for_local(new_temp(read_ty))
+        assign_operand_to_place(read_place, result, 0)
+        body.new_operand(OperandKind.OK_COPY, read_place)
+
     mut fn materialize_tail_read_of_dropped_local(result: i32, tail_expr: i32) -> i32:
         if body.operand_kinds[result] != OperandKind.OK_COPY:
             return result
@@ -7078,6 +7086,7 @@ impl MirBuilder:
 
         let defer_end = defer_nodes.len()
         if defer_end > defer_start:
+            if want_result != 0: result = materialize_tail_read_before_defers(result)
             emit_defers_for_range(defer_start, defer_end)
             while defer_nodes.len() > defer_start:
                 defer_nodes.pop()

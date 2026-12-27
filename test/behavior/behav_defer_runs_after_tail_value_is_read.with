@@ -1,0 +1,44 @@
+//! expect-stdout: 1
+//! expect-stdout: 1
+//! expect-stdout: a
+//! expect-stdout: 3
+//! expect-stdout: 11
+
+type Counter { n: i64 }
+
+fn tail() -> i64:
+    var t: i64 = 0
+    defer: t += 10
+    t += 1
+    t
+
+fn returned() -> i64:
+    var t: i64 = 0
+    defer: t += 10
+    t += 1
+    return t
+
+fn text() -> str:
+    var s = "a"
+    defer: s = s ++ "z"
+    s
+
+fn field() -> i64:
+    var c = Counter { n: 3 }
+    defer: c.n += 10
+    c.n
+
+fn inner_block() -> i64:
+    var t: i64 = 0
+    let seen = {
+        defer: t += 10
+        t += 1
+        t
+    }
+    seen + t - 1
+
+print(tail())
+print(returned())
+print(text())
+print(field())
+print(inner_block())
