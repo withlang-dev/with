@@ -5487,7 +5487,7 @@ impl Codegen:
         for si in 0..sema.sig_names.len():
             let sig_sym = sema.sig_names[si]
             if sema_symbol_text(sig_sym) == body_name:
-                return (sig_sym, si as i32)
+                return (sig_sym, sema.sig_lookup.get(sig_sym) ?? si as i32)
         (0, -1)
 
     fn mir_body_is_generated_function_clause(body_sym: i32) -> bool:
