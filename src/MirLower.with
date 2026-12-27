@@ -4078,8 +4078,7 @@ impl MirBuilder:
 
         let reads_global = node_id != 0 and sema.global_value_ident_nodes.contains(node_id)
         let fn_sym = sema_symbol_for_ast_symbol(sym)
-        let reads_constant = node_id != 0 and not reads_global and type_id != 0 and (sema.const_global_syms.contains(sym) or sema.const_global_syms.contains(fn_sym)) and type_id == try_resolve_module_const_type(sym)
-        let sig_idx = if reads_global or reads_constant: -1 else: call_sig_for_sym(fn_sym)
+        let sig_idx = if reads_global: -1 else: call_sig_for_sym(fn_sym)
         if sig_idx >= 0:
             var resolved_fn_sym = fn_sym
             if sema.get_sig(resolved_fn_sym) < 0:
@@ -4126,7 +4125,7 @@ impl MirBuilder:
             let ty = if inferred_ty != 0: inferred_ty else: sema.ty_f64
             return const_operand(ConstKind.CK_FLOAT, float_str_idx, ty)
 
-        if sema.variant_lookup.contains(sym) and not reads_global and not reads_constant:
+        if sema.variant_lookup.contains(sym) and not reads_global:
             let vl_sym = if node_id != 0 and sema.comp_resolved.contains(node_id): sema.comp_resolved.get(node_id).unwrap() else: sym
             let vl_decl_ty: i32 = if sema.variant_type_ids.contains(vl_sym): sema.variant_type_ids.get(vl_sym).unwrap() else: sema.variant_type_ids.get(sym).unwrap()
             var vl_result_ty = if expected_type != 0 and sema.enum_variant_index_for_type(expected_type, vl_sym) >= 0: expected_type else: type_id
