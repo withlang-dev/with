@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 146 items, 1 open (A3); steps 5, 9 and 10 of the surgery are still to finish: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 146 items, 2 open (A3, P20); steps 5, 6, 9 and 10 of the surgery and its checks in §8.2 to §8.6 are still to do: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1909,7 +1909,7 @@ P1 to P5, P7 and P10):
   held` or a closure's parameter `held` later in the cell left `held`
   reported as "has no value" in place of "use of moved value".
 
-- [x] P20. Found when a new suite case died with an impossible allocation
+- [ ] P20. Found when a new suite case died with an impossible allocation
   request. A module's `const` with the name of another module's enum
   member was lowered as that member's integer: `const MOVE = "..."`
   beside `enum Kind: i32` with `MOVE = 5` gave the text the value 5,
@@ -1920,7 +1920,15 @@ P1 to P5, P7 and P10):
   collision: a global with the name of one a bundled std module
   provides (`BASE` in `std.engines.zlib.defs`) shared that module's
   storage, because the pass that gives colliding globals their own
-  symbols skipped globals a bundle provides.
+  symbols skipped globals a bundle provides. Both are bugs on main and
+  not the session's subject. Two fixes were written and reverted on
+  2026-12-27 after review: the first re-derived the checker's answer in
+  the lowering by name and type, and the second made valid programs
+  fail (a renamed constant as an array length, or in `comptime`). The
+  fix belongs on the branch of main fixes that lands before this one,
+  with one resolver of a module's constants and globals that the
+  checker's collection pass, `comptime` and the lowering all use. The
+  session's own test no longer depends on it.
 - [x] P21. The compiler leaked in its C-import path, which a session runs
   in its own process (matrix 105 to 108). Three places: a C string per
   type-name comparison (4,306 blocks for one `stdio.h`), the scope a C
@@ -1972,7 +1980,6 @@ right after:
 | P11 | `cb6e326a1` | matrix 41, 136 and 153: a function handed to C stays callable after it is declared again |
 | P10, P12 | `5fe2d37e6` | `cases/session_generator_versions` (8 scenarios); matrix 73, 74, 85, 86, 137 and 154. One root: a generator's helper functions were registered once per name, so a later declaration reused the first one's body and signature |
 | P6 | `04dca7262` | matrix 103: two closures and one value whose destructor calls both close without a refusal |
-| P20 | `836cfd618`, `d01d4ac81` | `test/behavior/behav_const_named_as_enum_member`, `test/behavior/behav_global_named_as_bundle_global` |
 | P21 | `62e0b50c0`, `d4cf718e0`, `41bed2f20` | `session_gate_allocations_test` imports a header it writes itself and requires no leak (55 blocks before); matrix 105 to 108 |
 | P15 | `b0f28ddf8` | `cases/session_partial_move` (2 scenarios); before it, the call after the move ended in a segmentation fault |
 | P8 | `2caf0cc95`, `c87ea14a8` | (read) the initializer list is rebuilt for each cell; generator functions are declared from the bodies handed to code generation |
@@ -2021,14 +2028,16 @@ in the cell that resumed it.
 
 Still open, and what each waits for:
 
-- P6, P10, P11 wait for the recorders of step 4 (what a callable owns, a
-  generator made, a value handed out), which the reviewer is writing on
-  `session/surgery-audit`. Its first audit report found ten localized
-  gaps in Sema's recorder over 2,700 behaviour tests, the eight suites
-  and the matrix, and none in dynamic calls; Sema stays the writer.
-- P12 is not body identity: with a redefined `gen fn` given fresh run and
-  each functions and a fresh state type, code generation still gives the
-  new state type no body in the redefining cell. It goes with step 10.
+- Step 6 of the surgery is not done. P6, P10 and P11 are closed by roots
+  added to the functions that were there (`session_called_past`,
+  `session_plan_release`, `session_capture_blocker`), which are still
+  four separate walks; the one reach, its census lane and the report of
+  what `lib/std` hands out are still to write.
+- Fixes for bugs that are on main sit on this branch and on
+  `session/m13` (the C-import leaks, the `Pulled` leak, the view across
+  a writing call, and fourteen on `session/m13`). They move to one
+  branch cut from main, which is batteried and merged first; both
+  session branches are then rebased, and stay drafts until then.
 - P15's rule is a choice not ruled: a field or a payload cannot be moved
   out of a top-level binding of a session; the binding is taken apart
   with a pattern or moved whole. D283 asks the same of a caller who
