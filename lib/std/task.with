@@ -393,14 +393,15 @@ impl[T] Iter[T] for Pulled[T]:
 
 impl[T] Drop for Pulled[T]:
     move fn drop():
-        let head = self.core as *mut PullHeader
+        let core = self.core
+        let head = core as *mut PullHeader
+        defer: with_free(core)
         let co = (unsafe *head).co
-        if co != 0:
-            if not (unsafe *head).done:
-                (unsafe *head).stop = true
-                (unsafe *head).done = true
-                with_fiber_coro_resume(co)
-            with_fiber_coro_free(co)
-        else:
-            ((unsafe *head).drop_gen)(self.core)
-        with_free(self.core)
+        if co == 0:
+            ((unsafe *head).drop_gen)(core)
+            return
+        defer: with_fiber_coro_free(co)
+        if not (unsafe *head).done:
+            (unsafe *head).stop = true
+            (unsafe *head).done = true
+            with_fiber_coro_resume(co)

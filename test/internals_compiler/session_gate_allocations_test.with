@@ -24,7 +24,7 @@ fn probe():
     var (eng, problem) = session_engine_create(env("WITH_TEST_COMPILER"), "", 1)
     assert(problem.len() == 0, problem)
     for round in 0..2:
-        for (cell, passes) in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("fn twice(n: i64) -> i64: n * 2", true), ("twice(21)", true), ("panic(\"cell\")", false)]:
+        for (cell, passes) in [("unresolved_name", false), ("let words = [\"one\", \"two\"]", true), ("words.len()", true), ("fn twice(n: i64) -> i64: n * 2", true), ("twice(21)", true), ("panic(\"cell\")", false), ("fn refuse(): panic(\"the generator would not stop\")", true), ("gen fn counted() -> i64:\n    defer: refuse()\n    yield 1\n    yield 2", true), ("var held = counted().pull()", true), ("held.next() ?? -1", true), ("drop(held)", false)]:
             let (next, result) = session_engine_submit(eng, cell, true)
             eng = next
             assert(result.ok == passes, f"round {round} {cell}: {result.error_message}")
