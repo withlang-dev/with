@@ -9,7 +9,7 @@ an interpreter and to packages that run in the browser.
 | --- | --- | --- |
 | `with get geometry` | `use geometry` | With registry |
 | `with get c.sqlite3` | `use c.sqlite3` | Conan, C interface |
-| `with get r.regex` | `use r.regex` | crates.io |
+| `with get rs.regex` | `use rs.regex` | crates.io |
 | `with get cpp.opencv` | `use cpp.opencv` | Conan, C++ interface |
 | `with get py.numpy` | `use py.numpy` | PyPI |
 | `with get js.d3` | `use js.d3` | npm |
@@ -39,6 +39,20 @@ behind a single With import.
 hand-matched declarations. The additional providers and their spellings
 below are proposals. None of the acceptance programs below has passed
 through those providers yet.
+
+## One contract library per ecosystem
+
+Each foreign ecosystem has its own contract library. The prefix names
+that library in both `with get` and `use`. Installing `rs.regex` adds
+the generated `regex` module to the Rust contract library. With installs
+only the requested packages and their dependencies. Native With packages
+such as `geometry` keep their unprefixed names.
+
+For fetched C packages, [`c` replaces `contracts`](packages-and-rust-interop.md#c-packages).
+Rust uses `rs`, matching the `.rs` source extension. That leaves `r`
+available for a future R provider. C++, Python and JavaScript use `cpp`,
+`py` and `js` respectively. Each provider brings its own generator and
+reviewed facts. All share WCL, its verifier and its provenance rules.
 
 ## How a contract becomes the interface
 
@@ -267,10 +281,10 @@ crate can publish a C API as well as a Rust library.
 | Hosted object or function | Module identity, checked operations, value conversions and rules for the host | The selected interpreter or the target's existing host |
 
 Keep these choices inside the provider. There is one `use`, one module
-lookup and one set of With ownership rules. No `r_import`, `cpp_import`
-or `py_import`. A programmer who chooses `py.numpy` authorizes a Python
-dependency for that target. A programmer who chooses `r.regex` gets the
-selected crate even if another regex implementation is already linked.
+lookup and one set of With ownership rules. A programmer who chooses
+`py.numpy` authorizes a Python dependency for that target. A programmer
+who chooses `rs.regex` gets the selected crate even if another regex
+implementation is already linked.
 
 ### Names and identity
 
@@ -353,7 +367,7 @@ compiler tests. A package user never writes them.
 
 Install SQLite, write `use c.sqlite3` and run the
 [combined program](packages-and-rust-interop.md#packages-and-rust-interoperability)
-with `geometry` and `r.regex`. Observe finalization before close, including
+with `geometry` and `rs.regex`. Observe finalization before close, including
 on an error path. Reject a statement that would outlive its database.
 Require [contract evidence](../spec/031_contract-language.md) for those
 relationships. A header can tell us which pointer a function accepts.
@@ -361,14 +375,14 @@ It cannot tell us how long the library keeps it.
 
 ### Rust. The consumer invents a type
 
-Generate the contract for `r.regex` and compare it with the
+Generate the contract for `rs.regex` and compare it with the
 [borrowed match experiment](packages-and-rust-interop.md#what-the-binaries-showed).
 Reading a match after dropping the regex must work. Returning a match
 into local text must fail. Both results should follow from the same
 origin in the contract.
 
 Apply [D294](../meetings/2026-12-27-D294-independent-rust-consumers.md)
-to the `r.operations` fixture. After installation, remove access to
+to the `rs.operations` fixture. After installation, remove access to
 Cargo, rustc, Rust compiler libraries and the crate sources. Define a
 new resource in With, implement an imported Rust trait for it and pass
 it to a previously uninstantiated
