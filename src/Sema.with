@@ -250,6 +250,7 @@ type SessionState {
     cell_retyped: List[i32],
     decl_abis: HashMap[i32, str, Minted],
     tasks_live: bool,
+    code_handed_out: bool,
     result_call: i32,
     result_body: i32,
     result_typing: bool,
@@ -287,6 +288,7 @@ fn session_state_new() -> SessionState:
         cell_retyped: [],
         decl_abis: sema_new_map_i32_str(),
         tasks_live: false,
+        code_handed_out: false,
         result_call: 0,
         result_body: 0,
         result_typing: false,
@@ -325,6 +327,7 @@ impl SessionState:
             cell_retyped,
             decl_abis,
             tasks_live: false,
+            code_handed_out,
             result_call: 0,
             result_body: 0,
             result_typing: false,
@@ -11034,6 +11037,7 @@ impl Sema:
             let di = find_decl_index(node)
             if di >= 0 and (not superseded_decls.contains(di) or session_called_past(di, walked)): return true
         if not taken: return false
+        if session.code_handed_out: return true
         for slot in session_slot_names():
             if session_declared(slot) != 0 and type_may_call(slot_type(slot), 0, true): return true
         let module_globals = []
@@ -11413,6 +11417,19 @@ impl Sema:
         session.frame.forget_promised()
         session_settle_uses()
         session_assert_replay()
+        session_note_hand_outs()
+
+    mut fn session_note_hand_outs():
+        if session.code_handed_out: return
+        let main_sym = pool_lookup_symbol("main")
+        let cells = []
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if decl as i32 >= session.frame_node and ast.kind(decl) == NodeKind.NK_FN_DECL and ast.get_data0(decl) == main_sym: cells.push(body_for_sig(get_sig(fn_decl_semantic_symbol_at(decl as i32, main_sym, di))))
+        let index = global_call_index()
+        for reached in session_reached_from_many(cells, index):
+            for used in uses_of(reached):
+                if used.kind == UseKind.HANDS_OUT: session.code_handed_out = true
 
     fn slot_known(sym: i32) -> bool: session.frame.named(sym) >= 0
 
