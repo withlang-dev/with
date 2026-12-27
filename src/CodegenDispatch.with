@@ -12281,8 +12281,17 @@ impl Codegen:
             free_call_temp_ptrs(call_temp_cleanups)
             return spawn_result
 
+        let coro_call = if session_entry and callee_raw_fn_sym != 0 and not is_indirect and not callee_is_callable_value and wl_is_declaration(callee) != 0: wl_get_value_name(callee) else: ""
+        var coro_runs: i64 = 0
+        if coro_call == "with_fiber_coro_new":
+            coro_runs = args[0]
+            args[0] = session_coro_root()
+        else if coro_call == "with_fiber_coro_resume":
+            session_hook(builder, "__with_session_coro_enter", wl_void_type(context), args)
         let call_val = wl_build_call(builder, call_ft, actual_callee, list_data_i64(args), actual_arg_count)
         apply_c_abi_call_attrs(call_val, abi_has_sret, abi_sret_ty, abi_byval_types, arg_count, (is_indirect) as i32)
+        if coro_runs != 0: session_hook(builder, "__with_session_coro_made", wl_void_type(context), [call_val, coro_runs])
+        else if coro_call == "with_fiber_coro_resume": session_hook(builder, "__with_session_coro_leave", wl_void_type(context), [])
         if mir_emit_mutual_tail_call != 0 and call_val != 0 and call_temp_cleanups.len() == 0:
             wl_set_musttail_call(call_val)
             if wl_get_return_type(call_ft) == wl_void_type(context):
@@ -15160,12 +15169,29 @@ impl Codegen:
 
     mut fn session_fiber_entry(tramp: i64, ft: i64, ffi_stack: bool = false) -> i64:
         if not session_entry: return tramp
+        session_stack_root("__with_fiber_root", tramp, ft, if ffi_stack: "__with_session_ffi_caught" else: "__with_session_fiber_caught", ffi_stack)
+
+    mut fn session_hook(b: i64, named: &str, ret_ty: i64, args: &List[i64]) -> i64:
+        let param_tys = []
+        for arg in args: param_tys.push(wl_type_of(arg))
+        let hook_ty = wl_function_type(ret_ty, list_data_i64(param_tys), args.len(), 0)
+        var hook = wl_get_named_function(llmod, named)
+        if hook == 0: hook = wl_add_function(llmod, named, hook_ty)
+        wl_build_call(b, hook_ty, hook, list_data_i64(args), args.len())
+
+    mut fn session_coro_root() -> i64:
+        let made = wl_get_named_function(llmod, "__with_coro_root")
+        if made != 0: return made
+        let params = [wl_ptr_type(context)]
+        session_stack_root("__with_coro_root", 0, wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0), "__with_session_coro_caught", false)
+
+    mut fn session_stack_root(named: &str, tramp: i64, ft: i64, caught_by: &str, returns: bool) -> i64:
         let saved = mir_eh_enter_function()
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let word = wl_i64_type(ctx)
         let b = wl_builder_create(ctx)
-        let root = wl_add_function(llmod, "__with_fiber_root", ft)
+        let root = wl_add_function(llmod, named, ft)
         wl_set_linkage(root, wl_internal_linkage())
         let pers = mir_eh_personality_fn()
         wl_set_personality_fn(root, pers)
@@ -15173,8 +15199,11 @@ impl Codegen:
         let normal = wl_append_bb(ctx, root, "normal")
         let handler = wl_append_bb(ctx, root, "handler")
         wl_position_at_end(b, entry)
-        var args: [2]i64 = [wl_get_param(root, 0), wl_get_param(root, 1)]
-        wl_build_invoke(b, ft, tramp, (&raw mut args) as i64, 2, normal, handler)
+        let runs = if tramp != 0: tramp else: session_hook(b, "__with_session_coro_entry", ptr_ty, [])
+        let passed = wl_count_params(root)
+        let args = []
+        for pi in 0..passed: args.push(wl_get_param(root, pi as isize))
+        wl_build_invoke(b, ft, runs, list_data_i64(args), passed, normal, handler)
         wl_position_at_end(b, normal)
         wl_build_ret_void(b)
         wl_position_at_end(b, handler)
@@ -15195,14 +15224,8 @@ impl Codegen:
             let lp = wl_build_landing_pad(b, lp_ty, pers, 1)
             wl_add_clause(lp, wl_const_null(ptr_ty))
             exn = wl_build_ptr_to_int(b, wl_extract_value(b, lp, 0), word)
-        var param: [1]i64 = [word]
-        let finish_ty = wl_function_type(wl_void_type(ctx), (&raw mut param) as i64, 1, 0)
-        let finish_name = if ffi_stack: "__with_session_ffi_caught" else: "__with_session_fiber_caught"
-        var finish = wl_get_named_function(llmod, finish_name)
-        if finish == 0: finish = wl_add_function(llmod, finish_name, finish_ty)
-        var caught_args: [1]i64 = [exn]
-        wl_build_call(b, finish_ty, finish, (&raw mut caught_args) as i64, 1)
-        if ffi_stack: wl_build_ret_void(b)
+        session_hook(b, caught_by, wl_void_type(ctx), [exn])
+        if returns: wl_build_ret_void(b)
         else: wl_build_unreachable(b)
         wl_builder_dispose(b)
         mir_eh_leave_function(saved)

@@ -312,7 +312,10 @@ pub fn with_concurrency[I, T](inputs: impl IntoIter[I], n: isize, f: fn(I) -> Ta
 // read; the generator itself follows it (PullCore[G]). `run` and
 // `drop_gen` are captureless closures specialized for G: they, not an
 // escaping closure holding the generator, reach it (§12.2, #1732). `slot`
-// is the Option[T] of the next() in progress.
+// is the Option[T] of the next() in progress. `done` says no resume may
+// follow: whoever resumes sets it first and only a yield clears it, so it is
+// true however the generator ended, a panic that a notebook session stopped
+// at the coroutine's entry included.
 type PullHeader {
     run: fn(*mut u8) -> Unit,
     drop_gen: fn(*mut u8) -> Unit,
@@ -348,6 +351,7 @@ unsafe fn pull_coro_main(arg: *mut u8):
 unsafe fn pull_yield[T](head: *mut PullHeader, x: T) -> bool:
     let slot = (*head).slot as *mut Option[T]
     *slot = Some(x)
+    (*head).done = false
     with_fiber_coro_suspend((*head).co)
     not (*head).stop
 
@@ -382,6 +386,7 @@ impl[T] Iter[T] for Pulled[T]:
             (unsafe *head).co = co
         var item: Option[T] = None
         (unsafe *head).slot = &raw mut item as *mut u8
+        (unsafe *head).done = true
         with_fiber_coro_resume((unsafe *head).co)
         (unsafe *head).slot = 0 as *mut u8
         item
@@ -393,6 +398,7 @@ impl[T] Drop for Pulled[T]:
         if co != 0:
             if not (unsafe *head).done:
                 (unsafe *head).stop = true
+                (unsafe *head).done = true
                 with_fiber_coro_resume(co)
             with_fiber_coro_free(co)
         else:
