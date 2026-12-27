@@ -785,7 +785,7 @@ reader has tried to break it. Three items closed that way were wrong
 (L1, L3, L5) and two were not tested (L7, L15); their lines below say
 so.
 
-**Counts.** 146 items, 2 open (A3, P20); steps 5, 6, 9 and 10 of the surgery and its checks in §8.2 to §8.6 are still to do: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
+**Counts.** 147 items, 3 open (A3, P20, P22); steps 5, 6, 9 and 10 of the surgery and its checks in §8.2 to §8.6 are still to do: 20 merged to main (A1, A2, B1 to B12, C1 to C5,
 J5); 62 fixed on the branch `session/all`, under one battery
 (D to L, all but A3), of which D2, E3 and E4 each have a part
 reopened as an item of L. A3 waits for the darwin seed being cut from
@@ -1935,6 +1935,21 @@ P1 to P5, P7 and P10):
   initializer or function body is translated in, and the strings of
   the translator's three pools. An import served from the cache skips
   all three, which is why the matrix saw them in some runs only.
+
+- [ ] P22. Found by a probe on 2026-12-27, after the reviewer reported the
+  checker giving an earlier type the destructor of a later type of the
+  same name. A type declared again with another layout: a value of the
+  earlier type calls the later type's method and reads a field it does
+  not have. `type Held { id: i64 }` with `fn shown() -> i64: id + 100`,
+  `let first = Held { id: 1 }`, then `type Held { id: i64, tag: str }`
+  with `fn shown() -> i64: id + tag.len()`: `first.shown()` gives 1,
+  not 101. §3.1 says a redefined type is a new type whose identity
+  differs; the two types are distinct, but their impls and methods are
+  found by the type's name, and two declarations are told apart by
+  their source path, which every cell shares
+  (`compute_colliding_decl_identities_range`). The destructor itself is
+  not misapplied when the session closes; the checker's record of it
+  is.
 
 Over-blocking the matrix found beside P6: a move is refused while a
 suspended task that has not yet called the function is alive (matrix
