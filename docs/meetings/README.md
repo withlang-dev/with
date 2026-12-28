@@ -12,7 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
-- [D296 — In a session a change invalidates code, never data: a rerun is not refused for what earlier code uses, and that code is stopped when it runs (ruled; amends D286 and D291, replaces D287; an exception to D285 is proposed)](2026-12-27-D296-a-change-invalidates-code-never-data.md)
+- [D296 — In a session a change invalidates code, never data: a rerun is not refused for what earlier code uses, and that code is stopped when it runs (ruled, v7.113, §10.10, §29.15; amends D285, D286 and D291, replaces D287)](2026-12-27-D296-a-change-invalidates-code-never-data.md)
 - [D295 — The mission's Laws 3 and 4: the stage that computes a fact rejects on it and no other stage predicts it; a proof covers only the code it has seen (ruled)](2026-12-27-D295-mission-laws-3-and-4.md)
 - [D294 — With is the downstream compiler for Rust libraries, including new generic instantiations (package proposal architecture, feasibility open)](2026-12-27-D294-independent-rust-consumers.md)
 - [D293 — A variable declared without a value holds zero when zero is a value of its type, and otherwise has no value until it is assigned; its first assignment destroys nothing; a global of such a type is declared with a value (delegated under D237, v7.112, §29.8a, #4040)](2026-12-25-D293-a-declaration-without-a-value.md)

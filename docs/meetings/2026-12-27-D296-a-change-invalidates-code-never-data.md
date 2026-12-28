@@ -2,9 +2,9 @@
 
 **Laws:** 3, 4, 11, 14 (`docs/mission.md`).
 
-**Date:** 2026-12-27. **Status:** ruled by Eric; the exception to D285
-below is proposed and awaits his blessing with the words of §29.15. Amends
-D286 and D291, replaces D287.
+**Date:** 2026-12-27. **Status:** ruled by Eric, who blessed the words of
+§29.15 and §10.10 the same day ("I bless it"). Amends D285, D286 and D291,
+replaces D287.
 
 ## The question
 
@@ -77,7 +77,7 @@ it is an error naming the task or generator.
 
 - D286: the clause "rejected before publication"; when a replaced value is
   destroyed; and the script guarantee, which now allows a compile-time refusal.
-- D285, §10.10 (proposed): a stop under this ruling, in a destructor or `defer` that runs
+- D285, §10.10: a stop under this ruling, in a destructor or `defer` that runs
   during unwinding, unwinds to the end of that destructor or `defer`, is
   reported, and the outer unwinding continues. Every other second panic still
   terminates the kernel.

@@ -10,7 +10,7 @@ specification defect to repair in favor of the ruling.
 normative, and the compiler conforms to them.
 
 **Changelog v7.113** — [D296](../meetings/2026-12-27-D296-a-change-invalidates-code-never-data.md),
-ruled by Eric 2026-12-27; these words are proposed and await Eric's blessing.
+ruled and blessed by Eric 2026-12-27.
 [§29.15](029_lexical-and-binding-rules.md#2915-scripts-top-level-statements):
 an interactive submission is not refused for what earlier code uses; earlier
 code that can no longer work stops at run time and names the submission to run
