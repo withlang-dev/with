@@ -5,7 +5,8 @@
 **Date:** 2026-09-25. **Status:** architecture decision (Eric, endorsing the
 boundary proposal with the amendments below; "adopt it"). Executable half:
 `with analyze audit:resolution` (#1647). Rule text also in CLAUDE.md /
-AGENTS.md ("One owner per fact").
+AGENTS.md ("One owner per fact"). **Amended by D295:** the smell test below is
+replaced by Law 3's, and the stage that computes a fact rejects on it.
 
 **Decision.** Every semantic fact has exactly one authoritative producer:
 
