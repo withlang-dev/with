@@ -1,8 +1,8 @@
 # v0.17 kernel operations
 
-Resource ceilings, metrics, endurance and the behaviour of several kernels under one manager. These harden a working kernel; the engine in [017-jupyter.md](017-jupyter.md) keeps only the inbound wire bounds and the per-submission output cap.
+Resource ceilings, metrics, endurance and the behaviour of several kernels under one manager. These harden a working kernel; the engine in [017-jupyter-engine.md](../completed/017-jupyter-engine.md) keeps only the inbound wire bounds and the per-submission output cap.
 
-The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](017-jupyter.md). They keep their original rule IDs.
+The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](../completed/017-jupyter-engine.md). They keep their original rule IDs.
 
 ## Limits
 

@@ -151,12 +151,14 @@ After deletion the next cell becomes selected, or the preceding one at the end. 
 | Ctrl+Enter or Cmd+Enter | Run or render in place. |
 | Ctrl+S or Cmd+S | Save. |
 | Ctrl+Space | Request completion in a code cell. |
+| Tab in a code cell | After a name or a dot, request completion, as in Jupyter. At the start of a line, indent. |
+| Shift+Tab in a code cell | On a name, show its signature and `///` text, or a variable's type and value, as in Jupyter. At the start of a line, unindent. |
 | Escape / Enter | Select the cell / edit the selected cell. |
 | ↑ / ↓ in selection mode | Select the previous / next cell and scroll it into view. |
 | A / B in selection mode | Insert a code cell above / below and start editing. |
 | Ctrl+Z or Cmd+Z | Undo text edits in edit mode or structural changes in selection mode. |
 
-Tab and Shift+Tab traverse the header, navigator, document tabs, cell controls and insertion points in reading order. In the tree, Up and Down move between visible rows, Right expands and Left collapses or moves to the parent. Enter opens the selected file. In the tab row, Left and Right switch documents. Escape from the code editor returns to cell navigation. Each icon has a visible tooltip and an accessible name including its target. A screen reader announces the active document, unsaved state, cell position, kind, execution state, errors and save failures. Stream output stays available for reading without announcing each fragment.
+Outside a code cell, Tab and Shift+Tab traverse the header, navigator, document tabs, cell controls and insertion points in reading order. In the tree, Up and Down move between visible rows, Right expands and Left collapses or moves to the parent. Enter opens the selected file. In the tab row, Left and Right switch documents. Escape from the code editor returns to cell navigation. Each icon has a visible tooltip and an accessible name including its target. A screen reader announces the active document, unsaved state, cell position, kind, execution state, errors and save failures. Stream output stays available for reading without announcing each fragment.
 
 Below 960 CSS pixels the navigator slides over the document. Opening a file, tapping outside the panel or pressing Escape dismisses it. The tab row stays horizontally scrollable. On touch screens it grows to 48 pixels high.
 

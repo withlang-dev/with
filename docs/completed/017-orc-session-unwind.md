@@ -6,7 +6,7 @@
 
 ## 1. Scope and invariants
 
-This is the implementation contract for the compiler, runtime, ORC bridge, bundle producer and battery. Normative language rules live in [§10.10](../spec/010_errors.md#1010-structured-session-unwinding), [§14.7 and §14.9](../spec/014_concurrency.md), and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission). Rule IDs come from [017-jupyter.md](../proposals/017-jupyter.md). The [decision briefs](017-orc-session-unwind-briefs.md) record the alternatives weighed. [TT-030](../proposals/017-time-travel.md) applies from the first submission.
+This is the implementation contract for the compiler, runtime, ORC bridge, bundle producer and battery. Normative language rules live in [§10.10](../spec/010_errors.md#1010-structured-session-unwinding), [§14.7 and §14.9](../spec/014_concurrency.md), and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission). Rule IDs come from [017-jupyter-engine.md](017-jupyter-engine.md). The [decision briefs](017-orc-session-unwind-briefs.md) record the alternatives weighed. [TT-030](../proposals/017-time-travel.md) applies from the first submission.
 
 **Acceptance example.** A cell first writes a persistent value, then moves a file into a separately compiled With helper that arms two `defer`s and fails a list bounds check inside `rt_core`. The helper and caller discharge their live cleanup obligations in reverse order: the file closes once, the unwritten result and moved source receive no drop, and the next submission sees the completed write and a ready session. If instead a required export cannot be admitted, even the first write must be absent.
 

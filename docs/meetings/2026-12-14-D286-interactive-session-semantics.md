@@ -6,7 +6,7 @@ replaced value lives until a suspended task or generator is done with it, and
 `with run` may refuse at compile time what a session allows.
 
 **Blessed by Eric, 2026-12-14.** Normative wording for the remaining interactive
-language clauses in [017-jupyter.md §2.1](../proposals/017-jupyter.md#4-language-semantics)
+language clauses in [017-jupyter.md §2.1](../completed/017-jupyter-engine.md#4-language-semantics)
 landed in specification v7.110:
 
 - **Persistent locals ([§29.15](../spec/029_lexical-and-binding-rules.md#2915-scripts-top-level-statements), [§9.1c](../spec/009_functions.md#91c-global-declarations)):**
