@@ -286,7 +286,10 @@ let task = async:
 
 **Semantics:** `async: body` allocates a fiber, begins execution
 of `body`, and returns a `Task[T]` where `T` is the type of `body`.
-The fiber runs concurrently with the caller.
+The fiber runs concurrently with the caller. An `async:` block takes
+ownership of the value its body ends in. (D298.)
+
+*Status (D298): normative (v7.115); not yet implemented: a binding the body ends in is still usable afterwards and is destroyed twice.*
 
 This is the async analog of a regular block expression and is
 essential for inline structured concurrency:

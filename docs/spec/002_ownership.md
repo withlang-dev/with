@@ -16,6 +16,13 @@ let b = a            // a is moved; b is the new owner
 // a.send(msg)       // COMPILE ERROR: use of moved value `a`
 ```
 
+When a block, `if`, `match`, `with`, `loop`, `??`, or any other expression
+hands on a value from inside it, handing it on does not move the outer
+binding that holds the value. What uses the result moves that binding if it
+takes ownership of the result, and leaves it in place if it does not. (D298.)
+
+*Status (D298): normative (v7.115); not yet implemented. Through these expressions the compiler still destroys a binding that is only looked at, or refuses its later use, and it does not see every move.*
+
 **A field never moves out implicitly — anywhere, in any context.** The
 only way to vacate a field is the explicit `move place.field`, and only
 through a mutable path (a `var` base, or the receiver of a `mut fn`).
