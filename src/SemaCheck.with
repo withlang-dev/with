@@ -11289,6 +11289,10 @@ impl Sema:
             return unsafe_prefix_has_raw_access(base)
         0
 
+    mut fn typed_as(node: i32, ty: TypeId) -> TypeId:
+        if ty != 0: typed_expr_types.insert(node, ty as i32)
+        ty
+
     mut fn check_expr(node: i32) -> TypeId:
         if node == 0:
             return 0 as TypeId
@@ -11750,7 +11754,7 @@ impl Sema:
             return cast_tid
 
         if kind == NodeKind.NK_PIPELINE:
-            return check_pipeline(node) as TypeId
+            return typed_as(node, check_pipeline(node) as TypeId)
 
         if kind == NodeKind.NK_UNSAFE_BLOCK:
             if in_comptime_fn != 0 and package_of(current_module_path) != "<std>":
@@ -11891,13 +11895,13 @@ impl Sema:
             return 0 as TypeId
 
         if kind == NodeKind.NK_WITH_EXPR:
-            return check_with_expr(node) as TypeId
+            return typed_as(node, check_with_expr(node) as TypeId)
 
         if kind == NodeKind.NK_WITH_TUPLE:
-            return check_with_tuple(node) as TypeId
+            return typed_as(node, check_with_tuple(node) as TypeId)
 
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            return check_with_implicit(node) as TypeId
+            return typed_as(node, check_with_implicit(node) as TypeId)
 
         if kind == NodeKind.NK_RECORD_UPDATE:
             return check_record_update(node) as TypeId
@@ -12108,7 +12112,7 @@ impl Sema:
                     emit_error("async scope result cannot be ephemeral; await or copy the value before it leaves the scope", body)
                 if expr_is_ephemeral_value(body):
                     emit_error("async scope result cannot be ephemeral; await or copy the value before it leaves the scope", body)
-            return result
+            return typed_as(node, result)
 
         if kind == NodeKind.NK_SCOPE:
             let body = ast.get_data1(node as NodeId)
@@ -12136,7 +12140,7 @@ impl Sema:
                     emit_error("scope result cannot be ephemeral; join or copy the value before it leaves the scope", body)
                 if expr_is_ephemeral_value(body):
                     emit_error("scope result cannot be ephemeral; join or copy the value before it leaves the scope", body)
-            return result
+            return typed_as(node, result)
 
         if kind == NodeKind.NK_SELECT_AWAIT:
             require_async_runtime(node, "select await")

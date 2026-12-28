@@ -2432,6 +2432,8 @@ impl MirBuilder:
                 return sema.variant_type_ids.get(vs_sym).unwrap() as i32
         if kind == NodeKind.NK_RANGE:
             sema_phase_bug(f"BUG: range expression node {node} reached MIR with no Sema type")
+        if kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE or kind == NodeKind.NK_WITH_IMPLICIT or kind == NodeKind.NK_SCOPE or kind == NodeKind.NK_ASYNC_SCOPE:
+            sema_phase_bug(f"BUG: expression node {node} of kind {kind} reached MIR with no Sema type")
         sema.ty_void as i32
 
     mut fn place_local_type(place_id: i32) -> i32:
