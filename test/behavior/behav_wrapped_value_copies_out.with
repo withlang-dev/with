@@ -12,12 +12,11 @@
 //! expect-stdout: 7
 //! expect-stdout: true
 //! expect-stdout: 5
-//! expect-stdout: 7
 // A block, a parenthesised expression or a nested block whose value is an
 // element read hands that value on wherever it sits: as a positional, named,
 // method or closure argument, as an index, as the left side of `in`, as the
 // receiver of a method that takes its receiver, and as a numeric method's
-// argument. Each of these stopped the compiler with "invalid MIR before
+// argument (behav_wrapped_value_as_a_numeric_argument). Each of these stopped the compiler with "invalid MIR before
 // codegen": the lowering looked for the checker's copy-out record on the
 // block, did not find it there, and dereferenced the copied value again.
 type P { x: i32 }
@@ -56,4 +55,3 @@ fn main:
     print(xs[1])
     print({ let k = 0; xs[k] } in [1, 2, 3])
     print({ let k = 1; qs[k] }.take())
-    print(7.max({ let k = 2; xs[k] }))

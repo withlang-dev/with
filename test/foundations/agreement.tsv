@@ -2129,6 +2129,7 @@ test/behavior/behav_saturating_ops.with	*	evaluator
 test/behavior/behav_scope.with	*	evaluator
 test/behavior/behav_scope_assignment_conversion.with	*	excluded: subprocess: launches run and analyze on a scoped thread join
 test/behavior/behav_scope_block_forms.with	*	excluded: fibers: requires async fiber scheduler
+test/behavior/behav_scope_expressions_have_a_type.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_scope_join_vec_join.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_scope_spawn.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_scope_spawn_mut_capture.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -2393,6 +2394,7 @@ test/behavior/behav_with_builder_moves_out.with	*	evaluator
 test/behavior/behav_with_extension_is_discovered.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_wo_store_publication.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_word_shape_param_shadowed.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_wrapped_value_as_a_numeric_argument.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_wrapping_assign.with	*	evaluator
 test/behavior/behav_writes_clause_contextual_keyword.with	*	evaluator
 test/behavior/behav_writes_clause_only_mention_of_bundle_global.with	*	evaluator

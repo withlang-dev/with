@@ -9,15 +9,12 @@
 //! expect-stdout: 5
 //! expect-stdout: 3
 //! expect-stdout: 4
-//! expect-stdout: 7
-//! expect-stdout: 9
-//! expect-stdout: 10
 // Every expression has a type, so every expression can be handed straight
 // to a parameter that takes a view: `print`, a generic function, an
 // f-string. The checker recorded no type for a pipeline whose stage is a
 // call with arguments, for the three `with` expressions and for a scope
-// expression, and the lowering then passed the value where the callee
-// expected a borrow: "call argument 0 is a value where the callee parameter
+// expression (behav_scope_expressions_have_a_type), and the lowering then
+// passed the value where the callee expected a borrow: "call argument 0 is a value where the callee parameter
 // is a reference to it (a missing borrow)". The generic function is
 // instantiated with two types so that each instance must see its own.
 fn two(a: i32, b: i32) -> i32: a + b
@@ -27,10 +24,7 @@ fn shown[T: Display](v: &T) -> str: f"<{v}>"
 fn held[T: Display](x: T) -> str: shown(with x as k: k)
 fn added(x: i32, base: implicit &i32) -> i32: x + *base
 
-async fn twice(x: i32) -> i32:
-    x * 2
-
-async fn main:
+fn main:
     let n: i32 = 3
     print(n |> two(5))
     print(n |> two(b: 5))
@@ -43,9 +37,3 @@ async fn main:
     print(with n as k: k + 2)
     print(with (1, 2) as (a, b): a + b)
     print(with base(n): added(1))
-    print(scope s => s.spawn(() => 7).join())
-    print(scope s {
-        let handle = s.spawn(() => 9)
-        handle.join()
-    })
-    print(async scope s => s.track(twice(5)).await)
