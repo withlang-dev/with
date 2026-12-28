@@ -1,0 +1,59 @@
+//! expect-stdout: 2
+//! expect-stdout: 12
+//! expect-stdout: 9
+//! expect-stdout: 3
+//! expect-stdout: 10
+//! expect-stdout: 2
+//! expect-stdout: 3
+//! expect-stdout: 1
+//! expect-stdout: 2
+//! expect-stdout: 3
+//! expect-stdout: 1
+//! expect-stdout: 7
+//! expect-stdout: true
+//! expect-stdout: 5
+//! expect-stdout: 7
+// A block, a parenthesised expression or a nested block whose value is an
+// element read hands that value on wherever it sits: as a positional, named,
+// method or closure argument, as an index, as the left side of `in`, as the
+// receiver of a method that takes its receiver, and as a numeric method's
+// argument. Each of these stopped the compiler with "invalid MIR before
+// codegen": the lowering looked for the checker's copy-out record on the
+// block, did not find it there, and dereferenced the copied value again.
+type P { x: i32 }
+
+impl P:
+    fn add(n: i32) -> i32: x + n
+
+type Q { n: i32 }
+
+impl Q:
+    move fn take() -> i32: n
+
+fn id(a: i32) -> i32: a
+fn two(a: i32, b: i32) -> i32: a * 10 + b
+fn show(s: str) -> isize: s.len()
+
+fn main:
+    var xs = [1, 2, 3]
+    let idxs = [2, 0, 1]
+    let names = ["first-name", "b"]
+    let qs = [Q { n: 4 }, Q { n: 5 }]
+    let p = P { x: 7 }
+    let inc = (a: i32) => a + 1
+    print(id({ let k = 1; xs[k] }))
+    print(two(b: { let k = 1; xs[k] }, a: 1))
+    print(p.add({ let k = 1; xs[k] }))
+    print(inc({ let k = 1; xs[k] }))
+    print(show({ let k = 0; names[k] }))
+    print(id(({ let k = 1; xs[k] })))
+    print(id({ let k = 1; { let j = k + 1; xs[j] } }))
+    print(id({ let k = 0; (xs[k]) }))
+    print(id({ let k = 1; match k { 1 => xs[1], _ => xs[0] } }))
+    print(xs[{ let k = 0; idxs[k] }])
+    print(xs[({ let k = 1; idxs[k] })])
+    xs[{ let k = 2; idxs[k] }] = 7
+    print(xs[1])
+    print({ let k = 0; xs[k] } in [1, 2, 3])
+    print({ let k = 1; qs[k] }.take())
+    print(7.max({ let k = 2; xs[k] }))

@@ -352,10 +352,13 @@ type ResetMark { locals: isize, fields: isize, temps: isize }
 impl MirBuilder:
 
     fn has_contextual_copy_adjustment(node: i32) -> bool:
-        sema.has_contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, node)
+        carries_copy_adjustment(sema.contextual_copy_value_leaf(node))
 
     fn contextual_copy_adjustment(node: i32) -> ContextualCopyAdjustment:
-        sema.contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, node)
+        sema.contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, sema.contextual_copy_value_leaf(node))
+
+    fn carries_copy_adjustment(node: i32) -> bool:
+        sema.has_contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, node)
 
     fn has_callable_adaptation(node: i32) -> bool:
         sema.has_callable_adaptation_for_sig(contextual_fact_sig_idx, node)
@@ -6461,9 +6464,8 @@ impl MirBuilder:
         let pat = ast.let_pattern(node)
         let rhs = ast.get_data1(node as NodeId)
         let else_body = ast.get_data2(node as NodeId)
-        let rhs_leaf = sema.contextual_copy_value_leaf(rhs)
-        let rhs_has_copy_adj = has_contextual_copy_adjustment(rhs_leaf)
-        let rhs_ty = if rhs_has_copy_adj: contextual_copy_adjustment(rhs_leaf).target_type else: expr_type(rhs)
+        let rhs_has_copy_adj = has_contextual_copy_adjustment(rhs)
+        let rhs_ty = if rhs_has_copy_adj: contextual_copy_adjustment(rhs).target_type else: expr_type(rhs)
         let observed_place = if rhs_has_copy_adj: -1 else: observed_pattern_subject_place(node, rhs)
         if observed_place >= 0:
             let saved_observed = pattern_subject_observed
@@ -11699,6 +11701,7 @@ impl MirBuilder:
     mut fn lower_contextual_copy_adjustment(node: i32) -> i32:
         if node == 0 or has_contextual_copy_adjustment(node) == 0:
             return -1
+        if not carries_copy_adjustment(node): return lower_expr(node)
         let adjustment = contextual_copy_adjustment(node)
         let saved_raw_node = contextual_copy_raw_node
         let saved_expected = expected_type
@@ -15098,7 +15101,7 @@ impl MirBuilder:
         if vector_operand >= 0:
             return vector_operand
 
-        if node != contextual_copy_raw_node and has_contextual_copy_adjustment(node) != 0:
+        if node != contextual_copy_raw_node and carries_copy_adjustment(node):
             return lower_contextual_copy_adjustment(node)
 
         if sema.join_field_view_arms.contains(node):

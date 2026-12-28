@@ -652,17 +652,13 @@ impl Sema:
             n = ast.get_data0(n as NodeId)
         n
 
-    mut fn record_contextual_copy_adjustment(source_node: i32, expected: i32, actual: i32) -> i32:
+    mut fn record_contextual_copy_adjustment(wrapped_node: i32, expected: i32, actual: i32) -> i32:
+        let source_node = contextual_copy_value_leaf(wrapped_node)
         if source_node <= 0:
             return 0
         let sk = ast.kind(source_node as NodeId)
-        if sk == NodeKind.NK_GROUPED or sk == NodeKind.NK_NO_SUSPEND:
-            return record_contextual_copy_adjustment(ast.get_data0(source_node as NodeId), expected, actual)
         if sk == NodeKind.NK_BLOCK:
-            let tail = ast.get_data2(source_node as NodeId)
-            if tail == 0:
-                return 0
-            return record_contextual_copy_adjustment(tail, expected, actual)
+            return 0
         let pointee = contextual_copy_value_type(expected, actual)
         if pointee == 0:
             return 0
@@ -30831,17 +30827,12 @@ impl Sema:
             return false
         false
 
-    mut fn record_contextual_str_clone_adjustment(node: i32, expected: i32, actual: i32) -> i32:
+    mut fn record_contextual_str_clone_adjustment(wrapped_node: i32, expected: i32, actual: i32) -> i32:
+        let node = contextual_copy_value_leaf(wrapped_node)
         if node <= 0 or expected == 0 or actual == 0:
             return 0
-        let sk = ast.kind(node as NodeId)
-        if sk == NodeKind.NK_GROUPED or sk == NodeKind.NK_NO_SUSPEND:
-            return record_contextual_str_clone_adjustment(ast.get_data0(node as NodeId), expected, actual)
-        if sk == NodeKind.NK_BLOCK:
-            let tail = ast.get_data2(node as NodeId)
-            if tail == 0:
-                return 0
-            return record_contextual_str_clone_adjustment(tail, expected, actual)
+        if ast.kind(node as NodeId) == NodeKind.NK_BLOCK:
+            return 0
         let expected_resolved = resolve_alias(expected as TypeId)
         if get_type_kind(expected_resolved) != TypeKind.TY_STR:
             return 0
