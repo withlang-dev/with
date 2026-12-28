@@ -1,6 +1,8 @@
 # D291 — A task started in a cell keeps running between cells; the session is its scope
 
-Ruled by Eric, 2026-12-23.
+Ruled by Eric, 2026-12-23. The last sentence of ruling 7 is amended by D296: a
+suspended task no longer blocks a rebinding of what it uses. Moving that value
+or changing it in place is a run-time error while the task uses it.
 
 ## The question
 

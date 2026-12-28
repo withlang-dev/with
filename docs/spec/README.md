@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.112
+# The With Programming Language — Specification v7.113
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,16 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.113** — [D296](../meetings/2026-12-27-D296-a-change-invalidates-code-never-data.md),
+ruled and blessed by Eric 2026-12-27.
+[§29.15](029_lexical-and-binding-rules.md#2915-scripts-top-level-statements):
+an interactive submission is not refused for what earlier code uses; earlier
+code that can no longer work stops at run time and names the submission to run
+again; a replaced value lives until a suspended task or generator is done with
+it; `with run` may refuse at compile time what a session allows; that stop, in
+a destructor during unwinding, does not terminate the kernel (an exception to
+§10.10). Not yet implemented.
 
 **Changelog v7.112** — [D293](../meetings/2026-12-25-D293-a-declaration-without-a-value.md),
 delegated under D237, 2026-12-25 (#4040). [§29.8a](029_lexical-and-binding-rules.md#298a-a-declaration-without-a-value):

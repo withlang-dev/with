@@ -4,6 +4,8 @@
 - **Status:** Delegated under D237 (mission-settled). Eric asked what the
   mission says and said "make it so" to the answer the same day. He vetoes
   by revert.
+- **Replaced by D296** (2026-12-27): no search for a blocking function
+  decides a move.
 - **Follows from:** D286 (a session's top-level bindings are frame locals
   with ordinary move rules; a move that invalidates a live dependent is
   rejected before publication). No normative words change: this is how

@@ -395,10 +395,15 @@ A panic raised during normal scope exit, including from a destructor or
 entered are not repeated. Remaining live ownership obligations are
 discharged according to the ordinary cleanup rules.
 
-A panic raised while structured unwinding is already in progress, including
+Except as below, a panic raised while structured unwinding is already in progress, including
 unwinding caused by cancellation or interruption and cleanup that has
 suspended to join child tasks, immediately poisons and terminates the
-kernel. No nested unwind begins.
+kernel. No nested unwind begins, with one exception (D296): a panic that
+§29.15 specifies for a session binding, raised in a destructor or `defer`
+during unwinding, unwinds only to the end of that destructor or `defer`,
+discharging its locals and the value's remaining fields. It is reported, and
+the outer unwinding continues. Any other panic during that inner unwind
+terminates the kernel.
 
 Loss of trustworthy ownership state or violation of a non-propagating
 boundary remains immediately terminal.
