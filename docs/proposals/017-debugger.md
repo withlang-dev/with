@@ -6,7 +6,7 @@ The engine supplies what the debugger needs: an immutable ID and source text for
 
 **Status.** Not built. The earlier implementation (`src/compiler/JupyterDebugger.with` and its gate) was removed with the old session engine (D290); on macOS arm64 its gate had failed for want of a usable native location for loop locals at a checkpoint.
 
-The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](017-jupyter.md). They keep their original rule IDs.
+The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](../completed/017-jupyter-engine.md). They keep their original rule IDs.
 
 ## Debugger integration and source-level stepping
 

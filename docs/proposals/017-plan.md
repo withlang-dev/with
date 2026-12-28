@@ -10,7 +10,7 @@ The language track is complete. Product loops and enum iteration landed under D2
 
 Test foundations are complete (#3941): object-pair determinism and ratcheted compile-time vs. native evaluator agreement are in place.
 
-**The session engine is built on macOS arm64; Linux and Windows are next.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners. Its architecture and what is built are in [017-jupyter.md](017-jupyter.md). The debugger, time-travel debugging and kernel operations follow it as separate initiatives.
+**The session engine is built on macOS arm64; Linux and Windows are next.** The engine keeps code and bindings alive between inputs and serves the Jupyter kernel, REPL, notebook application and fast one-liners. What is built is recorded in [017-jupyter-engine.md](../completed/017-jupyter-engine.md); what ipykernel answers that it doesn't yet, and the order of that work, is in [017-jupyter.md](017-jupyter.md). The debugger, time-travel debugging and kernel operations follow it as separate initiatives.
 
 ## Implementation order
 
@@ -19,7 +19,7 @@ Use this priority order when choosing the next piece of work. Independent work c
 | Priority | Initiative | What ships |
 |---|---|---|
 | 1 | Test foundations (**Complete**, #3941) | Compare compile-time and native results. Verify reproducible builds of a sample of user programs. |
-| 2 | Jupyter engine | Run With cells in one persistent native session through a Jupyter kernel, on a compiler kept alive for the session. |
+| 2 | Jupyter kernel | Answer what ipykernel answers, checked by ipykernel's own tests with With code in the cells ([017-jupyter.md](017-jupyter.md)). |
 | 2a | Debugger | Breakpoints, stepping and variables in a running session ([017-debugger.md](017-debugger.md)). |
 | 2b | Time-travel debugging | Step backward, inspect earlier values and resume from an earlier stop ([017-time-travel.md](017-time-travel.md)). |
 | 2c | Kernel operations | Resource ceilings, metrics, endurance and several kernels under one manager ([017-kernel-operations.md](017-kernel-operations.md)). |

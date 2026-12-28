@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.115
+# The With Programming Language — Specification v7.116
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,12 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.116** — [D299](../meetings/2026-12-28-D299-a-cell-is-always-an-implicit-main.md),
+ruled by Eric 2026-12-28.
+[§29.15](029_lexical-and-binding-rules.md#2915-scripts-top-level-statements):
+an interactive submission is always the body of an implicit main, and
+declaring `fn main` in one is an error. Not yet implemented.
 
 **Changelog v7.115** — [D298](../meetings/2026-12-28-D298-handing-a-value-on-is-not-a-move.md),
 ruled and blessed by Eric 2026-12-28.

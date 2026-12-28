@@ -12,7 +12,7 @@
 
 ## Kernel commands
 
-The engine dispatches `%get`, `%reset`, `%who` and `%help`. The remaining commands are specified here. The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](017-jupyter.md). They keep their original rule IDs.
+The engine dispatches `%get`, `%reset`, `%who` and `%help`. The remaining commands are specified here. The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](../completed/017-jupyter-engine.md). They keep their original rule IDs.
 
 **SEM-002 — Command grammar.** After leading whitespace, a submission beginning with `%` is one command. Names are case-sensitive. A command consumes its whole submission. Here `ws` is one or more spaces or tabs. The source operand is the remaining With source, including newlines.
 
