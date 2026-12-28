@@ -76,20 +76,21 @@ doc for the flag that already exists — the address trap sat unmentioned in
 `rt_core.with` for a month.
 
 **One owner per fact (D65).** Sema decides *what* (declaration, type,
-place/value/view category, origin, effect, capture semantics, call target,
-acceptance); MIR decides *where and when* (CFG, storage, path-sensitive move
+place/value/view category, origin, effect, capture semantics, call target);
+MIR decides *where and when* (CFG, storage, path-sensitive move
 state, drop points, cleanup edges); codegen decides *how* (layout, `PassMode`,
-LLVM representation). A downstream stage may propagate, materialize and verify
-a fact; it never reconstructs or overrides it from syntax or representation: no
+LLVM representation). The stage that computes a fact rejects on it (D295); no
+other stage reconstructs it, predicts it or overrides it, and others may verify
+it. Nothing is worked out again from syntax or representation: no
 LLVM-type → passing-mode inference, no MIR-local-lookup → name-meaning
 inference, no AST-spelling → callee inference after Sema. MIR that finds Sema's
 constraints unrealizable reports the contradiction; it never picks a different
 meaning. Post-Sema invalid MIR is a compiler bug: its ICE names the body, and
 `--dump-mir` / `--explain-mir-origin` read the refused statement. When you fix
 a bug, move its answer to the owner — never add a second derivation. `with
-analyze … audit:resolution` (#1647) is the mechanical check; the smell test: if
-deleting a downstream heuristic could change which programs are accepted, the
-boundary is wrong.
+analyze … audit:resolution` (#1647) is the mechanical check; the smell test is
+Law 3's: do two stages work this out, or does a stage decide something it
+doesn't own?
 
 **Deep compiler bugs.** If the repro isn't minimal, run `with reduce` with the
 failing command as the predicate. For MIR lowering, ownership and codegen bugs,

@@ -119,7 +119,7 @@ without cited Law numbers and *Test* answers is incomplete.
 - **Access observes; `remove` transfers; nothing makes a second owner**
   (D22, D27, D44).
 - **One owner per fact (D65).** Sema decides what, MIR where and when,
-  codegen how. A later stage never re-derives an earlier stage's answer.
+  codegen how. No other stage reconstructs, predicts or overrides the answer.
   `FnAbi` is the one source of call ABI.
 - **C interop infers only what can at worst reject a valid program.**
   Ownership, destruction, retention and lifetime come from a contract
