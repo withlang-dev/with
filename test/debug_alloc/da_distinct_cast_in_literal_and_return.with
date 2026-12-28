@@ -1,0 +1,27 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap 42x-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 43y-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 44z-a-string-long-enough-to-live-on-the-heap 44
+//! expect-stdout: 45w-a-string-long-enough-to-live-on-the-heap
+
+// A cast keeps one owner where its result goes straight into a struct
+// literal's field or out of a function: the field and the caller each own
+// the string once, whether the operand was a binding still in use or a
+// temporary.
+type Name = distinct str
+type Holder { name: Name, n: i32 }
+
+fn made(k: i32) -> Name: f"{k}y-a-string-long-enough-to-live-on-the-heap" as Name
+fn renamed(s: str) -> Name: s as Name
+fn held(k: i32) -> Holder: Holder { name: f"{k}w-a-string-long-enough-to-live-on-the-heap" as Name, n: k }
+
+fn main:
+    let k = 40 + 2
+    let s = f"{k}x-a-string-long-enough-to-live-on-the-heap"
+    let h = Holder { name: s as Name, n: k }
+    print(f"{h.name as str} {s}")
+    print(made(k + 1) as str)
+    let z = f"{k + 2}z-a-string-long-enough-to-live-on-the-heap"
+    let r = renamed(z)
+    print(f"{r as str} {z.len()}")
+    print(held(k + 3).name as str)
