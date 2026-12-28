@@ -1,5 +1,10 @@
 # D286 — Interactive session semantics (persistent locals, rebinding, versioned calls)
 
+**Amended by D296 (2026-12-27):** a change that invalidates earlier code is no
+longer rejected before publication; that code is stopped when it runs. A
+replaced value lives until a suspended task or generator is done with it, and
+`with run` may refuse at compile time what a session allows.
+
 **Blessed by Eric, 2026-12-14.** Normative wording for the remaining interactive
 language clauses in [017-jupyter.md §2.1](../proposals/017-jupyter.md#4-language-semantics)
 landed in specification v7.110:
