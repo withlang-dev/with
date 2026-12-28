@@ -1,0 +1,27 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 44 44 true
+//! expect-stdout: true
+//! expect-stdout: 1 1
+
+// A cast whose result owns nothing only observes its operand: a byte slice, a
+// raw pointer and an enum's integer neither retain a heap string nor take a
+// temporary over. The temporary is still destroyed by its own statement.
+enum Shape:
+    Dot
+    Named(str)
+
+fn peek(p: *const u8) -> bool: p != null
+fn make(k: i32) -> Shape: Shape.Named(f"{k}x-a-string-long-enough-to-live-on-the-heap")
+
+fn main:
+    let k = 40 + 2
+    let s = f"{k}x-a-string-long-enough-to-live-on-the-heap"
+    let bytes = s as []u8
+    let p = s as *const u8
+    print(f"{bytes.len()} {s.len()} {p != null}")
+    let ok = peek(f"{k}x-a-string-long-enough-to-live-on-the-heap" as *const u8)
+    print(f"{ok}")
+    let e = Shape.Named(f"{k}x-a-string-long-enough-to-live-on-the-heap")
+    let n = e as i32
+    let m = make(k) as i32
+    print(f"{n} {m}")

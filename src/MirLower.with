@@ -5101,13 +5101,6 @@ impl MirBuilder:
         if mode == CastMode.MOVE as i32:
             return lower_move_cast(expr, target_type_id, node)
         var op = lower_expr(expr)
-        var moved_into_cast = false
-        if op >= 0 and sema.std_generic_of(sema.unwrap_builtin_arg_distinct(operand_type(op))) == StdGeneric.List:
-            if body.operand_kinds[op] == OperandKind.OK_COPY:
-                retain_consumed_copy(op)
-            else if body.operand_kinds[op] == OperandKind.OK_MOVE:
-                consume_moved_operand(op)
-                moved_into_cast = true
         if has_contextual_copy_adjustment(expr) != 0:
             let adjustment = contextual_copy_adjustment(expr)
             if adjustment.target_type == target_type_id:
@@ -5125,11 +5118,17 @@ impl MirBuilder:
                 let ref_place = materialize_operand(op, src_sema_ty, ast.get_start(expr as NodeId))
                 op = body.new_operand(OperandKind.OK_COPY, new_deref_place(ref_place))
                 src_sema_ty = pointee
-        if sema.type_is_std_box_inst(src_sema_ty):
-            consume_moved_operand(op)
-        else if body.operand_kinds[op] == OperandKind.OK_MOVE and not moved_into_cast:
-            op = body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
-        lower_value_cast(op, src_sema_ty, target_type_id, ast.get_start(node as NodeId))
+        let result_owns = sema.type_needs_drop_frozen(target_type_id) != 0
+        let taken_over = result_owns and body.operand_kinds[op] == OperandKind.OK_MOVE
+        if result_owns and body.operand_kinds[op] == OperandKind.OK_COPY: retain_consumed_copy(op)
+        if taken_over or sema.type_is_std_box_inst(src_sema_ty): consume_moved_operand(op)
+        else if body.operand_kinds[op] == OperandKind.OK_MOVE: op = body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
+        let cast = lower_value_cast(op, src_sema_ty, target_type_id, ast.get_start(node as NodeId))
+        if not result_owns: return cast
+        let result = body.operand_d0[cast]
+        let result_local = mir_place_plain_local(body, result)
+        if body.operand_kinds[cast] != OperandKind.OK_COPY or result_local < 0: sema_phase_bug(f"BUG: the cast at node {node} to a type that owns a value did not yield a temporary")
+        call_result_operand(result_local, result, target_type_id)
 
     mut fn lower_move_cast(expr: i32, target_type_id: i32, node: i32) -> i32:
         var op = lower_expr(expr)

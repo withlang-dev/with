@@ -1,0 +1,24 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 44 44
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: end
+
+// A `str` is a value: `s as Name` copies it, and both stay usable. A copy of a
+// heap string must be a retained copy. It used to be a plain copy of the bits,
+// so each owner freed the same buffer. The same for a temporary: the cast's
+// result takes the temporary over, whether it is then borrowed or taken.
+type Name = distinct str
+
+fn show(n: &Name): print(n as str)
+fn keep(n: Name): print(n as str)
+
+fn main:
+    let k = 40 + 2
+    let s = f"{k}x-a-string-long-enough-to-live-on-the-heap"
+    let n = s as Name
+    print(f"{s.len()} {(n as str).len()}")
+    show(f"{k}x-a-string-long-enough-to-live-on-the-heap" as Name)
+    keep(f"{k}x-a-string-long-enough-to-live-on-the-heap" as Name)
+    f"{k}x-a-string-long-enough-to-live-on-the-heap" as Name
+    print("end")
