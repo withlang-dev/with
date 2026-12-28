@@ -497,6 +497,8 @@ join:
    producing an independent value requires an explicit owning operation such
    as `clone`.
 
+Whether a join moves a binding it names is §2.2 (D298).
+
 Removing or changing the last owned expression may cause an inferred join to
 preserve `&T` instead. This is an ordinary inferred-type change, but it changes
 view-origin obligations. An explicit surrounding result type pins the join

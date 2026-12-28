@@ -561,7 +561,8 @@ and is typed by its uses in main up to its last top-level use (§4.3c). A
 `fn` in the file that names one captures it, as a closure captures a
 binding of its enclosing function: it observes or mutates the binding and
 never consumes it; a helper that captures an ephemeral binding is
-non-escaping, so it cannot be spawned, stored or returned. A helper's
+non-escaping, so it cannot be spawned, stored or returned. Main does not
+move a top-level binding that a function in the file names. A helper's
 parameters and locals shadow script bindings, the local winning for every
 use (D173). A helper is checked against the settled type; a use in a helper
 that would widen it is an error naming both sites. A read in a helper that
@@ -584,7 +585,7 @@ print(count)            // 1
 
 **One-way script guarantee.** For a With script that passes Restart and Run All, ordinary `with run` on the same program with the same project, inputs, and environment produces the same explicit output and effects, or refuses the program at compile time: a script is checked whole, so it can be refused for a use that a session would allow or would stop at run time. Automatic presentation of a final expression belongs to the interactive client and must preserve the script's observable effects, including evaluation count, writes, and resource lifetimes. The converse is false: a script may hold a view across a marker while an interactive submission ends views at the submission boundary. Both contexts support top-level `.await`.
 
-*Status (D286): normative (v7.110); implemented on macOS in the session compiler, Linux and Windows open (#3994, #3995). Status (D296): normative (v7.113); not implemented: the session compiler still refuses a submission that moves or retypes a binding earlier code uses.*
+*Status (D286): normative (v7.110); implemented on macOS in the session compiler, Linux and Windows open (#3994, #3995). Status (D296): normative (v7.113); not implemented: the session compiler still refuses a submission that moves or retypes a binding earlier code uses. Status (D297, main does not move a binding a function names): normative (v7.114); not yet implemented.*
 
 ### 29.16 Comments
 

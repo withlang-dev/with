@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.113
+# The With Programming Language — Specification v7.115
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,19 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.115** — [D298](../meetings/2026-12-28-D298-handing-a-value-on-is-not-a-move.md),
+ruled and blessed by Eric 2026-12-28.
+[§2.2](002_ownership.md#22-move-semantics): an expression that hands a value
+on does not move the binding that holds it; what uses the result does, if it
+takes ownership. [§14.6](014_concurrency.md#146-async-blocks): an `async:`
+block takes ownership of the value its body ends in. Not yet implemented.
+
+**Changelog v7.114** — [D297](../meetings/2026-12-27-D297-main-does-not-move-a-named-binding.md),
+ruled by Eric 2026-12-27.
+[§29.15](029_lexical-and-binding-rules.md#2915-scripts-top-level-statements):
+main does not move a top-level binding that a function in the file names.
+Not yet implemented.
 
 **Changelog v7.113** — [D296](../meetings/2026-12-27-D296-a-change-invalidates-code-never-data.md),
 ruled and blessed by Eric 2026-12-27.

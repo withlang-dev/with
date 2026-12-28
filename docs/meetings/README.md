@@ -12,6 +12,8 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D298 — Handing a value on is not a move: what uses the result of a block, `if`, `match`, `with`, `loop` or `??` moves the binding only if it takes ownership; an `async:` block takes its result (ruled, v7.115, §2.2, §14.6; extends D32, D52)](2026-12-28-D298-handing-a-value-on-is-not-a-move.md)
+- [D297 — Main does not move a top-level binding that a function in the file names; every safety check passes five cases (ruled, v7.114, §29.15; extends D184)](2026-12-27-D297-main-does-not-move-a-named-binding.md)
 - [D296 — In a session a change invalidates code, never data: a rerun is not refused for what earlier code uses, and that code is stopped when it runs (ruled, v7.113, §10.10, §29.15; amends D285, D286 and D291, replaces D287)](2026-12-27-D296-a-change-invalidates-code-never-data.md)
 - [D295 — The mission's Laws 3 and 4: the stage that computes a fact rejects on it and no other stage predicts it; a proof covers only the code it has seen (ruled)](2026-12-27-D295-mission-laws-3-and-4.md)
 - [D294 — With is the downstream compiler for Rust libraries, including new generic instantiations (package proposal architecture, feasibility open)](2026-12-27-D294-independent-rust-consumers.md)
