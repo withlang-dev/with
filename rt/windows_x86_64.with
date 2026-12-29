@@ -70,10 +70,8 @@ extern fn SymGetLineFromAddr64(process: i64, address: u64, displacement: *mut u3
 // walks the stack from anywhere, and dbghelp resolves each return address
 // against the PDB the link wrote. with_panic_core prints this so a Windows
 // panic names its call chain with no debugger attached.
-var bt_fd: i32 = 2
-
 fn bt_put(s: *const u8, n: i64) -> Unit:
-    rt_write(bt_fd, s, n)
+    rt_write(2, s, n)
 
 fn bt_cstr_len(p: *const u8) -> i64:
     var n: i64 = 0
@@ -113,12 +111,7 @@ fn bt_put_dec(v: i64):
 // far; here its reports name the drop tag, and a panic names its own chain.
 pub fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32: 0
 
-pub fn rt_backtrace_print_frames(buf: *const i64, n: i32, fd: i32) {}
-
-pub fn rt_backtrace_print_fd(fd: i32):
-    bt_fd = fd
-    rt_backtrace_print()
-    bt_fd = 2
+pub fn rt_backtrace_print_frames(buf: *const i64, n: i32) {}
 
 pub fn rt_backtrace_print() -> Unit:
     var frames: [64]i64 = [0 as i64; 64]
@@ -649,18 +642,7 @@ fn win_utf8_argv(argc_out: *mut i32) -> *const *const u8:
 // UTF-8 ones instead (above). Failing to read them is fatal, as the CRT's own
 // startup treats a failed argv (exe_common.inl: __scrt_fastfail); running on
 // the code-page text instead would hand the program the wrong arguments.
-// A hosted test image receives UTF-8 arguments from the test driver.
-var rt_hosted_utf8_args = false
-
-pub fn with_runtime_hosted_utf8_args():
-    rt_hosted_utf8_args = true
-
 pub fn rt_store_args(argc_val: i32, argv_val: *const *const u8):
-    if rt_hosted_utf8_args:
-        rt_hosted_utf8_args = false
-        rt_argc = argc_val
-        rt_argv_raw = argv_val as i64
-        return
     var argc: i32 = 0
     let argv = win_utf8_argv(&raw mut argc)
     if argv as i64 == 0:
@@ -2827,40 +2809,6 @@ pub fn with_net_close(sock: i32) -> i32:
 // it, so the runtime-domain-audit lane records each call's effect by its C
 // symbol instead (build/compiler.with comp_process_state_alterers; spec
 // §16.2b.14, D76).
-// ── D285 session unwind & entryless-PE loader primitives (Windows SEH) ──────
-extern fn RaiseException(code: u32, flags: u32, nargs: u32, args: *const u64)
-extern fn LoadLibraryExW(path: *const u16, reserved: i64, flags: u32) -> i64
-extern fn GetProcAddress(handle: i64, name: *const u8) -> u64
-extern fn FreeLibrary(handle: i64) -> i32
-extern fn RtlLookupFunctionEntry(pc: u64, image_base: *mut u64, history: *mut u8) -> *mut u8
-
-pub fn rt_unwind_raise(exn: *mut u8) -> i32: -1
-pub fn rt_unwind_delete(exn: *mut u8): ()
-pub fn rt_unwind_resume_addr() -> u64: 0
-pub fn rt_unwind_get_ip(ctx: *mut u8) -> u64: 0
-pub fn rt_unwind_get_region_start(ctx: *mut u8) -> u64: 0
-pub fn rt_unwind_get_lsda(ctx: *mut u8) -> *const u8: null
-pub fn rt_unwind_set_gr(ctx: *mut u8, reg: i32, val: u64): ()
-pub fn rt_unwind_set_ip(ctx: *mut u8, ip: u64): ()
-pub fn rt_win_raise_exception(code: u32, flags: u32, nargs: u32, args: *const u64):
-    RaiseException(code, flags, nargs, args)
-pub fn rt_win_load_dll_restricted(path_utf8: *const u8, path_len: i64) -> u64:
-    var wbuf: [1024]u16 = [0; 1024]
-    let wlen = win_utf8_to_utf16(path_utf8, path_len, &raw mut wbuf[0], 1024)
-    if wlen <= 0: return 0
-    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
-    LoadLibraryExW(&raw const wbuf[0], 0, 0x00000900 as u32) as u64
-pub fn rt_win_get_proc(handle: u64, sym_cstr: *const u8) -> u64:
-    if handle == 0: return 0
-    GetProcAddress(handle as i64, sym_cstr)
-pub fn rt_win_free_dll(handle: u64) -> i32:
-    if handle == 0: return 0
-    FreeLibrary(handle as i64)
-pub fn rt_win_has_unwind_entry(pc: u64) -> i32:
-    var img_base: u64 = 0
-    let entry = RtlLookupFunctionEntry(pc, &raw mut img_base, null)
-    (entry != null) as i32
-
 contract win32:
     domain errno thread
     domain environ process written by any
@@ -3032,23 +2980,3 @@ contract win32:
     fn setsockopt
     fn getaddrinfo
     fn freeaddrinfo
-    // Win32 RaiseException (errhandlingapi.h): raises a structured exception on the calling thread; preserves environ and locale.
-    fn RaiseException
-        preserves domain environ
-        preserves domain locale
-    // Win32 LoadLibraryExW (libloaderapi.h): loads an entryless PE image with restricted search flags; preserves environ and locale.
-    fn LoadLibraryExW
-        preserves domain environ
-        preserves domain locale
-    // Win32 GetProcAddress (libloaderapi.h): resolves an exported symbol from a loaded DLL; preserves environ and locale.
-    fn GetProcAddress
-        preserves domain environ
-        preserves domain locale
-    // Win32 FreeLibrary (libloaderapi.h): unloads a quiescent entryless PE image; preserves environ and locale.
-    fn FreeLibrary
-        preserves domain environ
-        preserves domain locale
-    // Win32 RtlLookupFunctionEntry (winnt.h): queries registered .pdata unwind table for a PC; preserves environ and locale.
-    fn RtlLookupFunctionEntry
-        preserves domain environ
-        preserves domain locale

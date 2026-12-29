@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D300 — The session engine, the Jupyter kernel, `with repl` and `with notebook` leave the compiler, and one-liners are ordinary programs (ruled; §10.10, §18.5c, §29.15 and the session paragraphs of §9 have no implementation)](2026-12-28-D300-the-session-engine-leaves-the-compiler.md)
 - [D299 — A notebook cell is always an implicit main, and `fn main` in a cell is an error (ruled, v7.116, §29.15; extends D184 and D286)](2026-12-28-D299-a-cell-is-always-an-implicit-main.md)
 - [D298 — Handing a value on is not a move: what uses the result of a block, `if`, `match`, `with`, `loop` or `??` moves the binding only if it takes ownership; an `async:` block takes its result (ruled, v7.115, §2.2, §14.6; extends D32, D52)](2026-12-28-D298-handing-a-value-on-is-not-a-move.md)
 - [D297 — Main does not move a top-level binding that a function in the file names; every safety check passes five cases (ruled, v7.114, §29.15; extends D184)](2026-12-27-D297-main-does-not-move-a-named-binding.md)

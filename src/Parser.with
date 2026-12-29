@@ -59,19 +59,6 @@ type LoopFrame { user_label: i32, product: i32, break_used: bool, continue_used:
 
 type ForClause { binding: i32, is_pat: bool, index: i32, iterable: i32 }
 
-type ModuleItem {
-    start: i32,
-    end: i32,
-    node: NodeId,
-    statement: bool,
-    terminated: bool,
-    awaits: bool,
-    params_start: i32,
-    params_end: i32,
-    body_start: i32,
-    statement_offsets: List[i32],
-}
-
 type Parser ephemeral {
     tokens: TokenList,
     pos: i32,
@@ -140,12 +127,8 @@ type Parser ephemeral {
     implicit_main_mode: i32,
     implicit_main_has_main_hint: bool,
     implicit_main_has_exec_stmt: bool,
-    top_level_patterns_bind: bool,
     top_level_stmts: List[i32],
     explicit_main_decl: i32,
-    last_fn_ranges: (i32, i32, i32),
-    collect_statements: bool,
-    statement_offsets: List[i32],
     module_label: str,
     interface_mode: i32,
     block_indent: i32,
@@ -232,12 +215,8 @@ fn Parser.init_with_pool(tokens: TokenList, source: &str, file_id: FileId, inter
         implicit_main_mode: 0,
         implicit_main_has_main_hint: false,
         implicit_main_has_exec_stmt: false,
-        top_level_patterns_bind: false,
         top_level_stmts: [],
         explicit_main_decl: 0,
-        last_fn_ranges: (0, 0, 0),
-        collect_statements: false,
-        statement_offsets: [],
         module_label: "",
         interface_mode: 0,
         block_indent: 0,
@@ -388,70 +367,6 @@ impl Parser:
                 return false
             return true
         false
-
-    mut fn bind_top_level_patterns(): top_level_patterns_bind = true
-
-    mut fn pattern_part(name: i32, at: i32, mut renamed: List[(i32, i32)]) -> i32:
-        for (known, part) in &renamed:
-            if known == name: return part
-        let part = intern.intern(f"__with_part_{at}_{intern.resolve(name as Symbol)}") as i32
-        renamed.push((name, part))
-        part
-
-    fn pattern_name_binds(name: i32) -> bool:
-        let first = intern.resolve(name as Symbol).byte_at(0)
-        first == '_' or (first >= 'a' and first <= 'z')
-
-    mut fn rename_pattern_bindings(pat: NodeId, at: i32, mut renamed: List[(i32, i32)]):
-        let kind = pool.kind(pat)
-        if kind == NodeKind.NK_PAT_IDENT or kind == NodeKind.NK_PAT_TYPED_BIND:
-            if pattern_name_binds(pool.get_data0(pat)): pool.set_data0(pat, pattern_part(pool.get_data0(pat), at, renamed))
-        else if kind == NodeKind.NK_PAT_REST:
-            if pool.get_data0(pat) != 0: pool.set_data0(pat, pattern_part(pool.get_data0(pat), at, renamed))
-        else if kind == NodeKind.NK_PAT_AT_BINDING:
-            pool.set_data0(pat, pattern_part(pool.get_data0(pat), at, renamed))
-            rename_pattern_bindings(pool.get_data1(pat) as NodeId, at, renamed)
-        else if kind == NodeKind.NK_PAT_VARIANT or kind == NodeKind.NK_PAT_ENUM_SHORTHAND:
-            let first = pool.get_data1(pat)
-            for part in 0..pool.get_data2(pat): rename_pattern_bindings(pool.get_extra(first + part) as NodeId, at, renamed)
-        else if kind == NodeKind.NK_PAT_OR or kind == NodeKind.NK_PAT_TUPLE:
-            let first = pool.get_data0(pat)
-            for part in 0..pool.get_data1(pat): rename_pattern_bindings(pool.get_extra(first + part) as NodeId, at, renamed)
-        else if kind == NodeKind.NK_PAT_STRUCT:
-            let fields = pool.get_data1(pat)
-            for field in 0..pool.get_data2(pat):
-                let inner = pool.get_extra(fields + 2 + field * 2)
-                if inner != 0:
-                    rename_pattern_bindings(inner as NodeId, at, renamed)
-                else:
-                    let part = pattern_part(pool.get_extra(fields + 1 + field * 2), at, renamed)
-                    pool.set_extra(fields + 2 + field * 2, pool.add_node(NodeKind.NK_PAT_IDENT, pool.get_start(pat), pool.get_end(pat), part, 0, 0) as i32)
-        else if kind == NodeKind.NK_PAT_SLICE:
-            let parts = pool.get_data0(pat)
-            let head = pool.get_data1(pat)
-            let tail = pool.get_extra(parts + 1 + head)
-            for part in 0..head + tail:
-                let slot = if part < head: parts + 1 + part else: parts + 2 + part
-                if pool.get_extra(slot) != 0: pool.set_extra(slot, pattern_part(pool.get_extra(slot), at, renamed))
-            if pool.get_extra(parts) != 0 and pool.get_data2(pat) != 0: pool.set_data2(pat, pattern_part(pool.get_data2(pat), at, renamed))
-
-    mut fn top_level_pattern_bound(stmt: NodeId) -> bool:
-        if not top_level_patterns_bind or pool.kind(stmt) != NodeKind.NK_LET_ELSE: return false
-        let head = pool.get_data0(stmt) as NodeId
-        let start = pool.get_start(stmt)
-        let end = pool.get_end(stmt)
-        let assigned = pool.get_data1(head) != 0
-        var renamed = List[(i32, i32)].new()
-        rename_pattern_bindings(pool.get_data0(head) as NodeId, start, renamed)
-        pool.set_data1(head, 0)
-        record_top_level_stmt(stmt)
-        for (name, part) in &renamed:
-            let held = pool.add_node(NodeKind.NK_IDENT, end, end, part, 0, 0)
-            let taken = pool.add_node(NodeKind.NK_MOVE_ARG, end, end, held as i32, 0, 0)
-            let binding = pool.add_node(NodeKind.NK_LET_BINDING, end, end, name, taken as i32, assigned as i32)
-            pool.mark_script_binding(name, binding)
-            record_top_level_stmt(binding)
-        true
 
     mut fn record_top_level_stmt(stmt: NodeId) -> Unit:
         if stmt != 0:
@@ -1005,11 +920,6 @@ impl Parser:
                 pool.add_extra(derive_sym)
 
     mut fn parse_module() -> AstPool:
-        var items = List[ModuleItem].new()
-        parse_module_items(items, false)
-
-    mut fn parse_module_items(mut items: List[ModuleItem], collect: bool) -> AstPool:
-        collect_statements = collect
         skip_separators()
         top_level_stmts = []
         explicit_main_decl = 0
@@ -1042,45 +952,11 @@ impl Parser:
 
         while peek() != TokenKind.TK_EOF:
             skip_separators()
-            let item_start = current_start()
             skip_attributes()
             skip_separators()
             if peek() == TokenKind.TK_EOF:
                 break
-            let before = top_level_stmts.len()
-            let first_decl = pool.decl_count()
-            let first_node = pool.node_count()
-            if collect: statement_offsets = []
             parse_top_level_item()
-            if collect:
-                var end_idx = pos
-                while end_idx > 0:
-                    let tag = tokens.get_tag(end_idx - 1)
-                    if tag != TokenKind.TK_NEWLINE and tag != TokenKind.TK_DEDENT and tag != TokenKind.TK_COMMENT and tag != TokenKind.TK_SEMICOLON: break
-                    end_idx = end_idx - 1
-                let statement = before < top_level_stmts.len()
-                var node = 0 as NodeId
-                var awaits = false
-                if statement:
-                    node = top_level_stmts[before] as NodeId
-                    for n in first_node..pool.node_count():
-                        if pool.kind(n as NodeId) == NodeKind.NK_AWAIT:
-                            awaits = true
-                            break
-                else if first_decl < pool.decl_count():
-                    node = pool.get_decl(first_decl)
-                    for d in first_decl..pool.decl_count():
-                        let decl = pool.get_decl(d)
-                        if pool.kind(decl) == NodeKind.NK_IMPL_DECL or pool.kind(decl) == NodeKind.NK_TRAIT_DECL:
-                            node = decl
-                            break
-                if node != 0 and end_idx > 0 and tokens.get_end(end_idx - 1) > item_start:
-                    items.push(ModuleItem {
-                        start: item_start, end: tokens.get_end(end_idx - 1), node, statement,
-                        terminated: peek() == TokenKind.TK_SEMICOLON, awaits,
-                        params_start: last_fn_ranges.0, params_end: last_fn_ranges.1, body_start: last_fn_ranges.2,
-                        statement_offsets,
-                    })
             skip_separators()
 
         synthesize_implicit_main()
@@ -1141,7 +1017,7 @@ impl Parser:
                         emit_error("expected a newline or semicolon between statements")
                 if pool.kind(stmt) == NodeKind.NK_LET_BINDING and pool.get_data0(stmt) != 0:
                     pool.mark_script_binding(pool.get_data0(stmt), stmt)
-                if not top_level_pattern_bound(stmt): record_top_level_stmt(stmt)
+                record_top_level_stmt(stmt)
             else:
                 recover_to_top_level()
         else if module_label.len() > 0 and top_level_starts_stmt():
@@ -1699,11 +1575,8 @@ impl Parser:
         last_param_pattern_start = pool.fn_param_patterns_len()
         last_param_pattern_count = 0
         let pending_capability_param_count = pending_comptime_with_names.len()
-        var params_from = current_start()
-        var params_to = params_from
         if peek() == TokenKind.TK_L_PAREN:
             advance()
-            params_from = prev_end()
             free_fn_params = pending_receiver_mode == 0
             param_count = parse_param_list()
             required_param_count = last_param_required_count
@@ -1713,7 +1586,6 @@ impl Parser:
             if peek() == TokenKind.TK_DOT_DOT_DOT:
                 is_variadic = 1
                 advance()
-            params_to = current_start()
             if expect(TokenKind.TK_R_PAREN) == 0:
                 return poisoned_expr()
         else if pending_capability_param_count > 0:
@@ -1740,7 +1612,6 @@ impl Parser:
 
         if interface_mode == 0 and brace_starts_record():
             emit_error("this brace opens the function's body; use a colon before the record or put the record inside the body braces")
-        let body_from = current_start()
         let body = if interface_mode != 0: parse_interface_body(tp_count, is_async, is_gen, is_comptime) else: parse_body()
         if body == 0:
             return poisoned_expr()
@@ -1785,7 +1656,6 @@ impl Parser:
         if pending_compiler_hook_phase != 0:
             pool.mark_compiler_hook_fn(fn_node, pending_compiler_hook_phase)
             pending_compiler_hook_phase = 0
-        last_fn_ranges = (params_from, params_to, body_from)
         fn_node
 
     mut fn parse_extern_decl(start: i32) -> NodeId:
@@ -8769,16 +8639,9 @@ impl Parser:
         block_indent = saved_block_indent
         body
 
-    mut fn parse_block_statement() -> NodeId:
-        if collect_statements:
-            let offset = current_start()
-            if column_of(source, offset) == line_indent_of(source, offset):
-                statement_offsets.push(offset)
-        parse_expr()
-
     mut fn parse_indented_block(block_col: i32) -> NodeId:
         let stmts: List[i32] = []
-        var last_expr = parse_block_statement()
+        var last_expr = parse_expr()
 
         while true:
             let cur = peek()
@@ -8788,7 +8651,7 @@ impl Parser:
                 let cur_col = column_of(source, current_start())
                 if cur_col >= block_col and parser_is_stmt_sync_token(cur):
                     stmts.push(last_expr as i32)
-                    last_expr = parse_block_statement()
+                    last_expr = parse_expr()
                     continue
                 if cur == TokenKind.TK_IDENT and pos > 0 and tokens.get_tag(pos - 1) == TokenKind.TK_IDENT:
                     let first = source.slice(tokens.get_start(pos - 1), tokens.get_end(pos - 1))
@@ -8815,7 +8678,7 @@ impl Parser:
                 diags.emit(diag)
 
             stmts.push(last_expr as i32)
-            last_expr = parse_block_statement()
+            last_expr = parse_expr()
 
         if stmts.len() == 0:
             return last_expr
@@ -8839,7 +8702,7 @@ impl Parser:
         let saved_block_indent = block_indent
         let stmts: List[i32] = []
         block_indent = line_indent_of(source, current_start())
-        var last_expr = parse_block_statement()
+        var last_expr = parse_expr()
 
         while true:
             let cur = peek()
@@ -8852,7 +8715,7 @@ impl Parser:
                     break
                 stmts.push(last_expr as i32)
                 block_indent = line_indent_of(source, current_start())
-                last_expr = parse_block_statement()
+                last_expr = parse_expr()
                 continue
             break
 

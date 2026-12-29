@@ -102,7 +102,7 @@ impl Zcu:
         true
 
 impl Zcu:
-    mut fn expand_c_imports_frontend(pool: AstPool, first: i32 = 0, earlier: &List[str] = []) -> AstPool:
+    mut fn expand_c_imports_frontend(pool: AstPool) -> AstPool:
         var out = pool
         let ordered: List[i32] = []
         let ordered_paths = frontend_new_list_str()
@@ -113,7 +113,7 @@ impl Zcu:
         var has_c_import = 0
         var c_import_count = 0
         var c_void_declared = false
-        for i in first..base_count:
+        for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) == NodeKind.NK_C_IMPORT:
                 has_c_import = 1
@@ -124,7 +124,6 @@ impl Zcu:
         frontend_cimport_lock()
         with_cimport_reset_names()
         ci_reset_macro_consts()
-        for translation in earlier: ci_mark_cached_names(translation)
 
         let _resource_dir = ensure_clang_resource_dir()
         record_frontend_tracked_input(ensure_clang_resource_identity_file())
@@ -141,7 +140,7 @@ impl Zcu:
 
         let ci_resolved = frontend_new_list_str()
         let ci_keys = frontend_new_list_str()
-        for i in first..base_count:
+        for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_C_IMPORT: continue
             let header_sym = out.get_data0(decl)
@@ -150,29 +149,16 @@ impl Zcu:
             let noted_config = move self.project_config
             project_config = project_config_note_c_import(noted_config, decl_dir, header_spec)
             let resolved_header_spec = project_config_resolve_c_import_header(project_config, decl_dir, header_spec)
-            if session_header.enabled:
-                if session_header.origins.len() > 0: session_header.origins ++= ", "
-                session_header.origins ++= resolved_header_spec
             record_frontend_tracked_input(c_import_absolute_quoted_path(resolved_header_spec))
             let cache_key = c_import_cache_key_frontend(out, decl, resolved_header_spec)
             ci_resolved.push(resolved_header_spec)
             ci_keys.push(cache_key)
 
-        var session_all_hit = session_header.enabled and ci_keys.len() > 0 and ci_keys.len() == session_header.entries.len()
-        if session_all_hit:
-            for (k, key) in ci_keys.enumerate():
-                let entry = &session_header.entries[k]
-                if entry.key != key or (not entry.duplicate and not c_import_deps_manifest_entries_valid(entry.dependencies)):
-                    session_all_hit = false
-                    break
-        let session_fresh = List[SessionHeaderEntry].new()
-        var session_record_ok = session_header.enabled and not session_all_hit and with_cimport_available() != 0
-        var session_translated_any = false
         var ci_pos: isize = 0
 
         for i in 0..base_count:
             let decl = out.get_decl(i)
-            if i < first or out.kind(decl) != NodeKind.NK_C_IMPORT:
+            if out.kind(decl) != NodeKind.NK_C_IMPORT:
                 ordered.push(decl as i32)
                 ordered_paths.push(frontend_owned_text(decl_source_path_frontend(i)))
                 ordered_file_ids.push(decl_source_file_id_frontend(i))
@@ -189,7 +175,6 @@ impl Zcu:
             let header_spec = with_str_clone_ref(self.pool.resolve(header_sym as Symbol))
             let resolved_header_spec = ci_resolved[ci_pos]
             let cache_key = ci_keys[ci_pos]
-            let ci_index = ci_pos
             ci_pos += 1
 
             var synthetic = ""
@@ -197,25 +182,19 @@ impl Zcu:
             if cached.len() > 0:
                 if trace_c_import_cache:
                     runtime_eprint("c_import cache hit (memory) — skipping duplicate")
-                if session_record_ok:
-                    session_fresh.push(SessionHeaderEntry { key: cache_key.to_owned(), translation: "", dependencies: "", warnings: "", duplicate: true })
                 continue
             else:
-                let standalone = c_import_count == 1
-                let reuse = session_all_hit
-                let previous = if reuse: session_header.entries[ci_index].translation.to_owned() else if standalone and not session_header.enabled: c_import_fs_cache_lookup(cache_key) else: ""
-                if reuse or previous.len() > 0:
+                let fs_cached = if c_import_count == 1: c_import_fs_cache_lookup(cache_key) else: ""
+                if fs_cached.len() > 0:
                     if trace_c_import_cache:
-                        runtime_eprint(if reuse: "c_import cache hit (session)" else: "c_import cache hit (fs)")
-                    let warnings = if reuse: session_header.entries[ci_index].warnings.to_owned() else: c_import_fs_cache_warnings(cache_key)
+                        runtime_eprint("c_import cache hit (fs)")
+                    let warnings = c_import_fs_cache_warnings(cache_key)
                     if warnings.len() > 0:
                         runtime_eprint(warnings.slice(0, warnings.len() - 1))
-                    synthetic = previous
-                    if synthetic.len() > 0:
-                        c_import_cache_store(cache_key, synthetic)
-                        ci_mark_cached_names(synthetic)
-                    let manifest = if reuse: session_header.entries[ci_index].dependencies.to_owned() else: c_import_fs_cache_deps_manifest(cache_key)
-                    let hit_dep_paths = c_import_deps_manifest_paths(manifest)
+                    synthetic = fs_cached
+                    c_import_cache_store(cache_key, synthetic)
+                    ci_mark_cached_names(synthetic)
+                    let hit_dep_paths = c_import_deps_manifest_paths(c_import_fs_cache_deps_manifest(cache_key))
                     for hit_dep_path in hit_dep_paths:
                         record_frontend_tracked_input(hit_dep_path)
                 else:
@@ -245,38 +224,19 @@ impl Zcu:
                         let gen_dep_paths = cimport_deps_sorted_unique_paths(c_import_included_files())
                         for gen_dep_path in gen_dep_paths:
                             record_frontend_tracked_input(gen_dep_path)
-                        if session_record_ok:
-                            session_translated_any = true
-                            session_fresh.push(SessionHeaderEntry {
-                                key: cache_key.to_owned(),
-                                translation: synthetic.to_owned(),
-                                dependencies: c_import_build_deps_manifest(c_import_included_files()),
-                                warnings: c_import_warnings(),
-                                duplicate: false,
-                            })
                     else:
                         let libclang_error = c_import_last_error()
                         if libclang_error.len() > 0:
-                            session_record_ok = false
                             c_import_emit_header_error_detail_frontend(decl, header_spec, libclang_error)
                             continue
                         else if with_cimport_available() != 0:
-                            if session_record_ok:
-                                session_fresh.push(SessionHeaderEntry {
-                                    key: cache_key.to_owned(),
-                                    translation: "",
-                                    dependencies: c_import_build_deps_manifest(c_import_included_files()),
-                                    warnings: c_import_warnings(),
-                                    duplicate: false,
-                                })
                             continue
                         else:
-                            session_record_ok = false
                             synthetic = c_import_expand_header_spec_frontend(header_spec, out, decl)
                             if diagnostics.has_errors():
                                 continue
                     c_import_cache_store(cache_key, synthetic)
-                    if synthetic.len() > 0 and standalone and not session_header.enabled:
+                    if synthetic.len() > 0 and c_import_count == 1:
                         c_import_fs_cache_store(cache_key, synthetic, c_import_warnings())
 
             if synthetic.len() == 0:
@@ -347,33 +307,6 @@ impl Zcu:
             if c_import_is_strict_frontend(out, decl):
                 c_import_emit_strict_omissions_frontend(out, decl, synthetic)
 
-        if session_all_hit:
-            if not session_header.probe and not session_header.loaded_this_cell:
-                session_header.hits += 1
-        else if session_record_ok and session_translated_any and not diagnostics.has_errors() and session_fresh.len() == ci_keys.len():
-            var joined_key = ""
-            var joined_translation = ""
-            var joined_deps = ""
-            var joined_warnings = ""
-            for (ei, entry) in session_fresh.enumerate():
-                if ei > 0: joined_key ++= "\n"
-                joined_key ++= entry.key
-                if entry.translation.len() > 0:
-                    if joined_translation.len() > 0: joined_translation ++= "\n"
-                    joined_translation ++= entry.translation
-                if entry.dependencies.len() > 0:
-                    if joined_deps.len() > 0: joined_deps ++= "\n"
-                    joined_deps ++= entry.dependencies
-                if entry.warnings.len() > 0:
-                    joined_warnings ++= entry.warnings
-            session_header.key = joined_key
-            session_header.translation = joined_translation
-            session_header.dependencies = joined_deps
-            session_header.warnings = joined_warnings
-            session_header.entries = session_fresh
-            session_header.loaded_this_cell = true
-            session_header.loads += 1
-
         let written_methods: List[i32] = []
         let concrete_ci_types: HashMap[i64, i32, Minted] = [:]
         for oi in 0..ordered.len():
@@ -388,9 +321,9 @@ impl Zcu:
         while out.decl_count() > 0:
             out.state.decls.pop()
         for oi in 0..ordered.len():
-            if oi >= first and ordered_ci[oi] != 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]) and frontend_list_contains_i32(written_methods, out.get_data0((*ordered[oi]) as NodeId)):
+            if ordered_ci[oi] != 0 and frontend_fn_decl_is_method(out, self.pool, ordered[oi]) and frontend_list_contains_i32(written_methods, out.get_data0((*ordered[oi]) as NodeId)):
                 continue
-            if oi >= first and ordered_ci[oi] != 0 and out.kind((*ordered[oi]) as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2((*ordered[oi]) as NodeId)) == TypeDeclKind.Opaque:
+            if ordered_ci[oi] != 0 and out.kind((*ordered[oi]) as NodeId) == NodeKind.NK_TYPE_DECL and type_decl_sub_kind(out.get_data2((*ordered[oi]) as NodeId)) == TypeDeclKind.Opaque:
                 let key = ((out.get_data0((*ordered[oi]) as NodeId) as i64) << 32) | ((self.pool.intern(ordered_paths[oi]) as i64) & 4294967295)
                 if concrete_ci_types.contains(key):
                     continue
@@ -521,8 +454,8 @@ impl Zcu:
             add_resolved_import_edge_frontend(imp_mid, complex_mid, "std.complex")
         out
 
-    mut fn inject_toolchain_facades_frontend(pool: AstPool, first: i32 = 0) -> AstPool:
-        let out = project_owned_annotations_frontend(pool, first)
+    mut fn inject_toolchain_facades_frontend(pool: AstPool) -> AstPool:
+        let out = project_owned_annotations_frontend(pool)
         var claimed = frontend_new_list_str()
         var owner: i32 = -1
         for i in 0..out.decl_count():
@@ -534,7 +467,7 @@ impl Zcu:
                 continue
             if i >= decl_is_c_import.len() or decl_is_c_import[i] == 0:
                 continue
-            if (kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_FN_DECL) and owner < 0 and i >= first:
+            if (kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_FN_DECL) and owner < 0:
                 owner = i
         if owner < 0:
             return out
@@ -557,9 +490,9 @@ impl Zcu:
         append_decl_source_paths(out.decl_count() - before, decl_source_path_frontend(owner), file_id)
         out
 
-    mut fn project_owned_annotations_frontend(pool: AstPool, first: i32) -> AstPool:
+    mut fn project_owned_annotations_frontend(pool: AstPool) -> AstPool:
         var out = pool
-        for i in first..out.decl_count():
+        for i in 0..out.decl_count():
             let decl = out.get_decl(i) as i32
             if out.kind(decl as NodeId) != NodeKind.NK_C_IMPORT:
                 continue
@@ -623,10 +556,10 @@ impl Zcu:
                         claimed.push(frontend_owned_text(self.pool.resolve((pool.get_extra(pool.get_data1(clause as NodeId))) as Symbol)))
         claimed
 
-    mut fn apply_convention_profiles_frontend(pool: AstPool, first: i32 = 0) -> AstPool:
+    mut fn apply_convention_profiles_frontend(pool: AstPool) -> AstPool:
         var out = pool
         let base_count = out.decl_count()
-        for i in first..base_count:
+        for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
@@ -648,10 +581,10 @@ impl Zcu:
                 out = facade_profile_apply(out, self.pool, decl_is_c_import, decl as i32, item, profile)
         out
 
-    fn merge_fetched_facades_frontend(pool: AstPool, first: i32) -> AstPool:
+    fn merge_fetched_facades_frontend(pool: AstPool) -> AstPool:
         let out = pool
         let count = out.decl_count()
-        for i in first..count:
+        for i in 0..count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT or not frontend_path_is_fetched_facade(decl_source_path_frontend(i)): continue
             let name = out.get_data0(decl)
@@ -693,10 +626,10 @@ impl Zcu:
             for block in project_blocks: out.set_data2(block as NodeId, 0)
         out
 
-    mut fn render_c_facades_frontend(pool: AstPool, first: i32 = 0) -> AstPool:
-        var out = merge_fetched_facades_frontend(pool, first)
+    mut fn render_c_facades_frontend(pool: AstPool) -> AstPool:
+        var out = merge_fetched_facades_frontend(pool)
         let base_count = out.decl_count()
-        for i in first..base_count:
+        for i in 0..base_count:
             let decl = out.get_decl(i)
             if out.kind(decl) != NodeKind.NK_CONTRACT:
                 continue
@@ -707,9 +640,9 @@ impl Zcu:
                 out = facade_render_alias_producer(out, self.pool, decl as i32, presented[pi], presented[pi + 1])
                 pi = pi + 2
             if aliases.len() > 0:
-                let spliced = out.decl_count()
+                let first = out.decl_count()
                 out = splice_facade_text_frontend(out, aliases, "<facade " ++ facade_name ++ " presentations>", i)
-                for k in 0..origins.len(): adopt_decl_origin((spliced + k) as i32, origins[k])
+                for k in 0..origins.len(): adopt_decl_origin((first + k) as i32, origins[k])
             let text = facade_render_block(out, self.pool, decl as i32, decl_is_c_import)
             if text.len() == 0:
                 continue
@@ -762,9 +695,6 @@ impl Zcu:
         let epoch = runtime_getenv("WITH_CIMPORT_CACHE_EPOCH")
         if epoch.len() > 0:
             key = key ++ "\n#epoch:" ++ epoch
-        if session_header.enabled:
-            for directory in &project_config.c_import_include_paths:
-                key = key ++ f"\n#include:{directory.len()}:" ++ directory
         key
 
 fn c_import_header_content_fingerprint_line(header_spec: &str) -> str:

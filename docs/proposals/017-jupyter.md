@@ -1,6 +1,6 @@
 # With's Jupyter kernel
 
-**Status.** Rewritten 2026-12-28 and held against [the mission](../mission.md) the same day ([Mission fit](#mission-fit)). No row below is built yet, and the [specification changes](#changes-to-the-specification) still need Eric's approval. This replaces the engine plan. That text is kept as the record of what was built, in [017-jupyter-engine.md](../completed/017-jupyter-engine.md). Tests and decisions that cite a section of this file (§3.2, §6A.6 and so on) mean that record.
+**Status.** Rewritten 2026-12-28 and held against [the mission](../mission.md) the same day ([Mission fit](#mission-fit)). The kernel and its engine were taken out of the compiler that day ([D300](../meetings/2026-12-28-D300-the-session-engine-leaves-the-compiler.md)), so no row below is built, and "main" below means main as it was before that. The [specification changes](#changes-to-the-specification) still need Eric's approval. This replaces the engine plan. That text is kept as the record of what was built, in [017-jupyter-engine.md](../completed/017-jupyter-engine.md). Tests and decisions that cite a section of this file (§3.2, §6A.6 and so on) mean that record.
 
 **Platform.** macOS on Apple silicon until every row below works. Linux and Windows come after.
 

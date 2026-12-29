@@ -999,7 +999,6 @@ fn bs_check_help(ctx: &ActionCtx, compiler_path: &str) -> i32:
     let checks: List[str] = List.new()
     checks |> push("Usage: with [command] [options]")
     checks |> push("  doc              Generate documentation")
-    checks |> push("  repl             Start an interactive session")
     checks |> push("  lsp              Start the language server")
     checks |> push("  -e <code>        Compile and run code as top-level statements")
     for i in 0..checks.len():
@@ -1044,7 +1043,7 @@ fn bs_check_help(ctx: &ActionCtx, compiler_path: &str) -> i32:
         return build_short_help.rc
     bs_assert_contains(ctx, build_short_help.stdout, "Usage: with build [source.with|:target] [options]", "build_help_short")
 
-fn bs_check_doc_repl_cli(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -> i32:
+fn bs_check_doc_cli(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -> i32:
     var doc_help_args: List[str] = List.new()
     doc_help_args |> push("doc")
     doc_help_args |> push("--help")
@@ -1054,17 +1053,6 @@ fn bs_check_doc_repl_cli(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -
     var rc = bs_assert_contains(ctx, doc_help.stdout, "Usage: with doc [source.with] [options]", "doc_help")
     if rc != 0: return rc
     rc = bs_assert_contains(ctx, doc_help.stdout, "--open", "doc_help")
-    if rc != 0: return rc
-
-    var repl_help_args: List[str] = List.new()
-    repl_help_args |> push("repl")
-    repl_help_args |> push("--help")
-    let repl_help = bs_run_cli_expect_success(ctx, compiler_path, "repl-help", repl_help_args)
-    if repl_help.rc != 0:
-        return repl_help.rc
-    rc = bs_assert_contains(ctx, repl_help.stdout, "Usage: with repl [options]", "repl_help")
-    if rc != 0: return rc
-    rc = bs_assert_contains(ctx, repl_help.stdout, ":quit", "repl_help")
     if rc != 0: return rc
 
     let doc_src = bs_join(case_dir, "doc_sample.with")
@@ -1123,39 +1111,7 @@ fn bs_check_doc_repl_cli(ctx: &ActionCtx, compiler_path: &str, case_dir: &str) -
     let missing_doc = bs_run_cli_capture_cwd(ctx, compiler_path, "doc-missing-source", missing_doc_args, BS_HANG_GUARD_MS, missing_dir)
     if missing_doc.rc == 0:
         return bs_fail(ctx, "with doc without source unexpectedly succeeded")
-    rc = bs_assert_contains(ctx, missing_doc.stderr, "with doc requires a source file or a project with src/main.with", "doc_missing_source")
-    if rc != 0: return rc
-
-    var repl_args: List[str] = List.new()
-    repl_args |> push("repl")
-    let repl_run = bs_run_cli_capture_input(ctx, compiler_path, "repl-smoke", repl_args, "print(\"repl-ok\")\n:quit\n", BS_HANG_GUARD_MS)
-    if repl_run.rc != 0:
-        return bs_fail(ctx, "repl smoke failed with exit code " ++ f"{repl_run.rc}" ++ ": " ++ repl_run.stderr)
-    rc = bs_assert_contains(ctx, repl_run.stdout, "repl-ok", "repl_smoke")
-    if rc != 0: return rc
-
-    // #3012 (§18.5): imports, types, functions, and bindings persist across
-    // REPL lines, and earlier prints do not replay on later turns.
-    let repl_persist = bs_run_cli_capture_input(ctx, compiler_path, "repl-persistent-decl", repl_args,
-        "use std.string.parse\n" ++
-        "type Boxed { v: i32 }\n" ++
-        "fn add_box(b: Boxed, d: i32): b.v + d\n" ++
-        "var n = parse(\"10\")\n" ++
-        "print(f\"first={n}\")\n" ++
-        "n = add_box(Boxed { v: n }, 32)\n" ++
-        "print(f\"second={n}\")\n" ++
-        ":quit\n",
-        BS_HANG_GUARD_MS)
-    if repl_persist.rc != 0:
-        return bs_fail(ctx, "repl persistent session failed with exit code " ++ f"{repl_persist.rc}" ++ ": " ++ repl_persist.stderr)
-    rc = bs_assert_contains(ctx, repl_persist.stdout, "first=10", "repl_persistent_first")
-    if rc != 0: return rc
-    rc = bs_assert_contains(ctx, repl_persist.stdout, "second=42", "repl_persistent_second")
-    if rc != 0: return rc
-    let first_idx = repl_persist.stdout.find("first=10")
-    if first_idx >= 0 and repl_persist.stdout.slice(first_idx + 8, repl_persist.stdout.len()).contains("first=10"):
-        return bs_fail(ctx, "repl persistent session replayed prior turn stdout: " ++ repl_persist.stdout)
-    0
+    bs_assert_contains(ctx, missing_doc.stderr, "with doc requires a source file or a project with src/main.with", "doc_missing_source")
 
 fn bs_test_args(source_path: &str) -> List[str]:
     let args: List[str] = List.new()
@@ -1366,9 +1322,9 @@ pub fn run_cli_selfhost_smoke_action(ctx: ActionCtx) -> i32:
     if help_rc != 0:
         return help_rc
 
-    let doc_repl_rc = bs_check_doc_repl_cli(ctx, compiler_path, bs_join(output_dir, "doc-repl"))
-    if doc_repl_rc != 0:
-        return doc_repl_rc
+    let doc_rc = bs_check_doc_cli(ctx, compiler_path, bs_join(output_dir, "doc"))
+    if doc_rc != 0:
+        return doc_rc
 
     let test_dir = bs_join(output_dir, "test-directives")
     let directives_rc = bs_check_test_directives(ctx, compiler_path, test_dir)

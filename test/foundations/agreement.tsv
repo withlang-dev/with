@@ -351,7 +351,6 @@ test/behavior/behav_2978_script_map_comprehension.with	*	excluded: eval-unsuppor
 test/behavior/behav_2998_method_inline_struct_lit.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_3001_range_binds_above_pipe_and_default.with	*	evaluator
 test/behavior/behav_3005_fstring_display_impl.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
-test/behavior/behav_3012_repl_persistent_decls.with	*	evaluator
 test/behavior/behav_3013_run_project_args.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_3013_std_png.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_3013_uat_expect_image.with	*	excluded: subprocess: spawns compiler or host process
@@ -1970,7 +1969,7 @@ test/behavior/behav_nested_error_payload_multi.with	*	evaluator
 test/behavior/behav_nested_error_payload_qualified.with	*	evaluator
 test/behavior/behav_nested_generic_record_layout.with	*	evaluator
 test/behavior/behav_nested_pattern_tuple_container.with	*	evaluator
-test/behavior/behav_net_hmac_zmtp.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
+test/behavior/behav_net_hmac.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_net_loopback.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_net_peer_closed.with	*	excluded: bundle-abi: std.net.tcp_listen_loopback requires a real peer and has no evaluator body
 test/behavior/behav_net_would_block_after_free.with	*	excluded: bundle-abi: std.net.tcp_listen_loopback has no evaluation body and requires host sockets
@@ -1980,16 +1979,13 @@ test/behavior/behav_no_alloc_str_view.with	*	evaluator
 test/behavior/behav_noalias_attr.with	*	evaluator
 test/behavior/behav_nonassoc_parenthesized.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_not_cond_typing.with	*	evaluator
-test/behavior/behav_notebook_auto_display.with	*	excluded: native-runtime: dispatches presentation through the notebook runtime display hook
-test/behavior/behav_notebook_mime_keys.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
-test/behavior/behav_notebook_present.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_notebook_project_root.with	*	excluded: env: reads ambient environment variable
-test/behavior/behav_notebook_validation.with	*	excluded: bundle-abi: MIME validation calls the compiled JsonWriter implementation
 test/behavior/behav_null_none.with	*	evaluator
 test/behavior/behav_numeric_literal_suffix.with	*	evaluator
 test/behavior/behav_numeric_literal_suffixes.with	*	evaluator
 test/behavior/behav_on_demand_body_starts_without_expectation.with	*	evaluator
 test/behavior/behav_once_param.with	*	evaluator
+test/behavior/behav_one_liner_arguments.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_one_liner_builds_again.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_op_overload.with	*	evaluator
 test/behavior/behav_opaque_pointer_surface.with	*	evaluator
 test/behavior/behav_option.with	*	evaluator
@@ -2100,7 +2096,6 @@ test/behavior/behav_regex_matches_characters.with	*	excluded: eval-unsupported: 
 test/behavior/behav_regex_statement_start.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_regex_std.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_remove_observes_key.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
-test/behavior/behav_repl_completeness_and_help.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_repr_packed_n.with	*	evaluator
 test/behavior/behav_resource_reinitialized_in_loop.with	*	evaluator
 test/behavior/behav_result.with	*	evaluator

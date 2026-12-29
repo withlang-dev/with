@@ -37,8 +37,6 @@ use compiler.Zcu
 use compiler.Runtime
 use compiler.DsymutilDriver
 use compiler.LldDriver
-use compiler.SessionAdmission
-use Archive
 use Overflow
 use Analysis
 use TargetSpec
@@ -362,13 +360,8 @@ type Compilation {
     compiler_hook_emitted_source: str,
     last_link_command_available: i32,
     last_link_command: LinkStageCommand,
-    test_pid_image: bool,
     last_link_rc: i32,
     statements_entry: bool,
-    session_entry: bool,
-    session_manifest_digest: str,
-    session_object_digest: str,
-    session_dispatch_exports: List[str],
     link_objects: List[str],
     link_search_paths: List[str],
     link_rpaths: List[str],
@@ -406,13 +399,8 @@ fn Compilation.init -> Compilation:
         compiler_hook_emitted_source: "",
         last_link_command_available: 0,
         last_link_command: link_stage_empty_command(),
-        test_pid_image: false,
         last_link_rc: 0,
         statements_entry: false,
-        session_entry: false,
-        session_manifest_digest: "",
-        session_object_digest: "",
-        session_dispatch_exports: [],
         link_objects: [],
         link_search_paths: [],
         link_rpaths: [],
@@ -655,8 +643,7 @@ impl Compilation:
         if config.no_std or config.alloc_mode or not config.runtime_available:
             return true
         package_bundles_loaded = true
-        let from_source = session_entry or config.tool_mode_entry_path.len() > 0
-        let plan = pkg_bundle_discover_and_build(entry_path, entry_text_override, config.overflow_mode, from_source, link_bundles)
+        let plan = pkg_bundle_discover_and_build(entry_path, entry_text_override, config.overflow_mode, config.tool_mode_entry_path.len() > 0, link_bundles)
         if not plan.ok:
             runtime_eprint("error: " ++ plan.error_msg)
             return false
@@ -1349,9 +1336,6 @@ impl Compilation:
         if not plan.ok:
             return ""
         let bin_path = plan.bin_path
-        if test_pid_image and not link_stage_windows_pid_image(plan.command):
-            with_eprint("error: cannot link the native test entry for PID agreement")
-            return ""
         var link_result = compilation_execute_binary_link_plan(config.debug_info, plan)
         last_link_command_available = 1
         last_link_command = move link_result.command
@@ -1432,37 +1416,6 @@ impl Compilation:
             return ""
 
         let pool = compile_entry_file(source_path)
-        finish_entry_object(pool, source_path, obj_path, false)
-
-    mut fn session_note_fn_uses():
-        zcu.session_fn_uses = []
-        for (at, sym) in zcu.last_mir_module.body_fn_syms.enumerate(): mir_body_fn_uses(zcu.last_mir_module.bodies[at], sym, zcu.session_fn_uses)
-
-    mut fn emit_session_cell(checked: Sema, first_decl: i32) -> i64:
-        zcu.diagnostics = DiagnosticList.init()
-        zcu.session_object = 0
-        if zcu.session_cell < 0: zcu.session_cell = 0
-        zcu.session_first_decl = first_decl
-        zcu.decl_source_paths = checked.decl_source_paths
-        zcu.decl_source_file_ids = checked.decl_source_file_ids
-        zcu.decl_is_c_import = checked.decl_is_c_import
-        zcu.source_text_file_ids = checked.source_text_file_ids
-        zcu.source_text_names = checked.source_text_names
-        zcu.source_texts = checked.source_texts
-        let tree = checked.ast.clone()
-        zcu.set_typed_snapshot("", tree)
-        var lowered = checked
-        lowered.session_first_decl = first_decl
-        for (name, index) in &zcu.session_bodies: lowered.session_emitted.insert(name ++ "", index)
-        zcu.sync_from_sema(lowered)
-        zcu.set_codegen_snapshot(MirModule.init(), "", AsyncMirModule.init(), "")
-        run_mir_lower(tree)
-        if zcu.diagnostics.has_errors() or zcu.last_mir_module.body_count() == 0: return 0
-        session_note_fn_uses()
-        if zcu.compile_to_object_backend(tree, config.opt_level, "", config.debug_info, config.release, false, false, false) != 0: return 0
-        zcu.session_object
-
-    mut fn finish_entry_object(pool: &AstPool, source_path: &str, obj_path: &str, orc_guest: bool) -> str:
         if pool.decl_count() == 0:
             return ""
         let prepared_pool = prepare_pool_after_typecheck_hooks(pool, source_path)
@@ -1473,23 +1426,12 @@ impl Compilation:
         require_active_pool(prepared_pool)
         let active_pool = prepared_pool
         let opt_level = config.opt_level
-        let session_eh = zcu.last_mir_module.session_unwind
-        if (session_entry or orc_guest) and not session_eh:
-            with_eprint("error: session object requested without session unwind lowering")
-            return ""
-        let proofs: HashMap[str, i32] = if session_eh and not orc_guest and bundle_manifest_path.len() > 0: session_body_proofs(active_pool) else: [:]
-        let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, not orc_guest, orc_guest, session_eh)
+        let backend_rc = zcu.compile_to_object_backend(active_pool, opt_level, obj_path, config.debug_info, config.release, true)
         if backend_rc != 0:
             compilation_remove_file_best_effort(obj_path)
             return ""
         var interface_sha = ""
         var fingerprint = ""
-
-        if session_entry:
-            if not write_session_entry_manifest(source_path, obj_path, orc_guest, session_eh, proofs):
-                compilation_remove_file_best_effort(obj_path)
-                return ""
-            return with_str_clone_ref(obj_path)
 
         if bundle_interface_path.len() > 0 or bundle_fingerprint_path.len() > 0 or bundle_manifest_path.len() > 0:
             let model = bundle_model(if bundle_interface_path.len() > 0: "--emit-bundle-interface" else if bundle_fingerprint_path.len() > 0: "--bundle-fingerprint" else: "--emit-bundle-manifest")
@@ -1506,7 +1448,7 @@ impl Compilation:
                 if fingerprint.len() == 0:
                     compilation_remove_file_best_effort(obj_path)
                     return ""
-            if bundle_manifest_path.len() > 0 and not write_bundle_manifest(obj_path, fingerprint, interface_sha, model, proofs, session_eh):
+            if bundle_manifest_path.len() > 0 and not write_bundle_manifest(obj_path, fingerprint, interface_sha, model):
                 compilation_remove_file_best_effort(obj_path)
                 return ""
         with_str_clone_ref(obj_path)
@@ -1522,7 +1464,7 @@ impl Compilation:
             return ""
         bundle_text_sha256(rendered.text)
 
-    mut fn write_bundle_manifest(obj_path: &str, fingerprint: &str, interface_sha: &str, model: &BundleInterfaceModel, proofs: &HashMap[str, i32], session_eh: bool) -> bool:
+    fn write_bundle_manifest(obj_path: &str, fingerprint: &str, interface_sha: &str, model: &BundleInterfaceModel) -> bool:
         if not compiler_abi_sha_is_stamped():
             with_eprint("error: --emit-bundle-manifest: this compiler carries no ABI stamp (unstamped binary); a bundle key needs one")
             return false
@@ -1577,176 +1519,10 @@ impl Compilation:
         if contracts == "<failed>":
             return false
         text = text ++ contracts
-        let object_bytes = if session_eh: runtime_read_file(obj_path) else: ""
-        let object_sha = if session_eh: bundle_text_sha256(object_bytes) else: ""
-        let metadata_sha = if session_eh: bundle_text_sha256(text) else: ""
-        text = text ++ bundle_session_proof_block(compiler_abi_sha(), target_spec_resolved_name(), link_stage_basename(obj_path), interface_sha, fingerprint, model, proofs, session_eh, object_bytes, object_sha, metadata_sha)
         if runtime_write_file(bundle_manifest_path, text) != 0:
             with_eprint("error: could not write bundle manifest: " ++ bundle_manifest_path)
             return false
         true
-
-    fn mir_body_is_proved_nounwind(body: &MirBody) -> bool:
-        if body.block_count() == 0: return false
-        var bb: i64 = 0
-        while bb < body.block_count():
-            let tk = body.bb_term_kinds[bb]
-            if tk != TermKind.TK_GOTO and tk != TermKind.TK_RETURN and tk != TermKind.TK_SWITCH_INT:
-                return false
-            if body.bb_unwind_target_at(bb as i32) >= 0: return false
-            if body.bb_checkpoint_safe_at(bb as i32) != 0: return false
-            let st_start = body.bb_stmt_starts[bb]
-            let st_cnt = body.bb_stmt_counts[bb]
-            var si: i64 = 0
-            while si < st_cnt:
-                let idx = st_start + si
-                let sk = body.stmt_kinds[idx]
-                if sk == StmtKind.Drop: return false
-                if sk == StmtKind.Assign:
-                    let rv = body.stmt_d1[idx]
-                    if rv >= 0 and (rv as i64) < body.rval_kinds.len():
-                        let rk = body.rval_kinds[rv]
-                        if rk != RvalueKind.RK_USE and rk != RvalueKind.RK_REF and rk != RvalueKind.RK_ADDR_OF and rk != RvalueKind.RK_AGGREGATE and rk != RvalueKind.RK_DISCRIMINANT and rk != RvalueKind.RK_LEN:
-                            return false
-                si = si + 1
-            bb = bb + 1
-        true
-
-    fn session_body_proofs(ast: &AstPool) -> HashMap[str, i32]:
-        let proofs: HashMap[str, i32] = [:]
-        let mir = &zcu.last_mir_module
-        if not mir.session_unwind: return proofs
-        for di in 0..ast.decl_count():
-            let decl = ast.get_decl(di)
-            if ast.kind(decl) != NodeKind.NK_FN_DECL or ast.get_data1(decl) == 0: continue
-            let sym = ast.get_data0(decl)
-            let index = mir.find_body(sym)
-            if index < 0 or mir.unreached_fns.contains(sym): continue
-            let path = bundle_canonical_module_path(zcu.decl_source_path_frontend(di))
-            let base = bundle_name_without_module_identity(zcu.pool.resolve(sym as Symbol))
-            let link = fn_abi_module_link_name(1, path, base)
-            let tier = if mir_body_is_proved_nounwind(mir.bodies[index]): SESSION_TIER_B else: SESSION_TIER_A
-            if proofs.contains(link): proofs.insert(link, SESSION_TIER_D)
-            else: proofs.insert(link, tier)
-        proofs
-
-    fn session_definitions(target: &str, object_bytes: &str) -> HashMap[str, i32]:
-        let emitted: HashMap[str, i32] = [:]
-        let symbols = if target.starts_with("darwin_"): extract_macho_symbols(object_bytes)
-            else if target.starts_with("windows_"): extract_coff_symbols(object_bytes)
-            else: extract_elf_symbols(object_bytes)
-        for symbol in &symbols:
-            let key = if target.starts_with("darwin_") and symbol.starts_with("_"): symbol.slice(1, symbol.len()) else: symbol
-            emitted.insert(key ++ "", 1)
-        emitted
-
-    mut fn write_session_entry_manifest(source_path: &str, obj_path: &str, guest: bool, session_eh: bool, bodies: &HashMap[str, i32]) -> bool:
-        if not session_eh or bundle_manifest_path.len() == 0:
-            with_eprint("error: missing session entry proof destination or unwind plan")
-            return false
-        let abi = compiler_abi_sha()
-        let target = target_spec_resolved_name()
-        let obj = link_stage_basename(obj_path)
-        let contracts = object_import_contract_rows(obj_path)
-        if contracts == "<failed>": return false
-        var metadata = f"abi-sha {abi}\ntarget {target}\nobject {obj}\n"
-        let canonical = bundle_canonical_module_path(source_path)
-        let prefix = if guest: "" else: fn_abi_module_link_prefix(canonical)
-        if not guest:
-            if prefix.len() == 0 or not bundle_corpus_contains(bundle_corpus, canonical):
-                with_eprint("error: unresolved module identity for " ++ source_path)
-                return false
-            metadata = metadata ++ "prefix " ++ prefix ++ " " ++ canonical ++ "\n"
-        metadata = metadata ++ contracts
-        let exports = List[str].new()
-        exports.push(if guest: "__with_orc_guest" else: "main")
-        for sym in &session_dispatch_exports:
-            exports.push(with_str_clone_ref(sym))
-        let bytes = runtime_read_file(obj_path)
-        let definitions = session_definitions(target, bytes)
-        for (index, name) in exports.enumerate():
-            let link = prefix ++ name
-            let tier = bodies.get(link) ?? SESSION_TIER_D
-            let proved = if guest: index == 0 else: tier == SESSION_TIER_A or tier == SESSION_TIER_B
-            if not proved or not definitions.contains(link):
-                with_eprint("error: unproved session entry: " ++ name ++ " in " ++ obj)
-                return false
-        let digest = bundle_text_sha256(bytes)
-        let block = session_proof_for_exports(abi, target, obj, "", "", exports, exports, [], session_eh, digest, bundle_text_sha256(metadata))
-        let text = metadata ++ block
-        if runtime_write_file(bundle_manifest_path, text) != 0:
-            with_eprint("error: could not write session manifest: " ++ bundle_manifest_path)
-            return false
-        session_object_digest = digest
-        session_manifest_digest = bundle_text_sha256(text)
-        true
-
-    fn bundle_session_proof_block(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, model: &BundleInterfaceModel, bodies: &HashMap[str, i32], session_eh: bool, object_bytes: &str, object_sha: &str, metadata_sha: &str) -> str:
-        let exports = List[str].new()
-        let emitted: HashMap[str, i32] = if session_eh: session_definitions(target, object_bytes) else: [:]
-        let tiers: HashMap[str, i32] = [:]
-        for exp in &model.exports:
-            if exp.kind != BX_FN: continue
-            let link = fn_abi_module_link_name(1, exp.mod_path, exp.name)
-            let tier = if emitted.contains(link): bodies.get(link) ?? SESSION_TIER_D else: SESSION_TIER_D
-            if tiers.contains(exp.name):
-                tiers.insert(exp.name ++ "", SESSION_TIER_D)
-                continue
-            tiers.insert(exp.name ++ "", tier)
-            exports.push(exp.name ++ "")
-        let cleanup = List[str].new()
-        let nounwind = List[str].new()
-        for name in &exports:
-            let tier = tiers.get(name) ?? SESSION_TIER_D
-            if tier == SESSION_TIER_A: cleanup.push(name ++ "")
-            if tier == SESSION_TIER_B: nounwind.push(name ++ "")
-        session_proof_for_exports(abi_sha, target, obj_name, interface_sha, fingerprint, exports, cleanup, nounwind, session_eh, object_sha, metadata_sha)
-
-    fn session_proof_for_exports(abi_sha: &str, target: &str, obj_name: &str, interface_sha: &str, fingerprint: &str, exports: &List[str], cleanup_exports: &List[str], nounwind_exports: &List[str], session_eh: bool, object_sha: &str, metadata_sha: &str) -> str:
-        let empty_dep_sha = bundle_text_sha256("")
-        let keys = List[str].new()
-        let key_names = List[str].new()
-        for name in exports:
-            let ehex = session_hex_encode_bytes(name)
-            if not keys.contains(ehex):
-                keys.push(ehex)
-                key_names.push(with_str_clone_ref(name))
-        var si: i64 = 1
-        while si < keys.len():
-            let cur = with_str_clone_ref(keys[si])
-            let cur_n = with_str_clone_ref(key_names[si])
-            var sj = si
-            while sj > 0 and keys[sj - 1] > cur:
-                keys[sj] = with_str_clone_ref(keys[sj - 1])
-                key_names[sj] = with_str_clone_ref(key_names[sj - 1])
-                sj = sj - 1
-            keys[sj] = cur
-            key_names[sj] = cur_n
-            si = si + 1
-        let eh_conv = if not session_eh: "none" else if target.starts_with("windows_"): "seh-v1" else: "itanium-v1"
-        let dep_sha = if session_eh: metadata_sha else: empty_dep_sha
-        var out = "session-proof-version 1\n"
-        var hash_in = session_len_prefix("1") ++ session_len_prefix(target) ++ session_len_prefix(abi_sha) ++ session_len_prefix(obj_name) ++ session_len_prefix(interface_sha) ++ session_len_prefix(fingerprint)
-        var ki: i64 = 0
-        while ki < keys.len():
-            let k = keys[ki]
-            let is_nw = session_eh and nounwind_exports.contains(key_names[ki])
-            let is_cleanup = session_eh and cleanup_exports.contains(key_names[ki])
-            let row_cap = if is_nw: "nounwind" else if is_cleanup: "cleanup" else: "unproved"
-            let row_conv = if is_cleanup: eh_conv else: "none"
-            let p_sha = if is_nw or is_cleanup: session_entry_digest(k, row_cap, row_conv, object_sha, dep_sha) else: "-"
-            let row = session_format_proof_row(SessionProofEntry {
-                entry_hex: with_str_clone_ref(k),
-                capability: with_str_clone_ref(row_cap),
-                convention: with_str_clone_ref(row_conv),
-                dep_digest: with_str_clone_ref(dep_sha),
-                proof_digest: with_str_clone_ref(p_sha),
-            })
-            out = out ++ row ++ "\n"
-            hash_in = hash_in ++ session_len_prefix(row)
-            ki = ki + 1
-        let block_sha = bundle_text_sha256(hash_in)
-        out ++ "session-proof-sha " ++ block_sha ++ "\n"
 
     fn bundle_contract_rows(obj_path: &str, model: &BundleInterfaceModel) -> str:
         let sema = &zcu.last_sema
@@ -1766,11 +1542,6 @@ impl Compilation:
                     return "<failed>"
                 text = text ++ "provides\t" ++ export.name ++ "\t" ++ contract ++ "\n"
             return text
-        object_import_contract_rows(obj_path)
-
-    fn object_import_contract_rows(obj_path: &str) -> str:
-        let sema = &zcu.last_sema
-        var text = ""
         let undef = link_stage_undefined_symbols_for_object(obj_path)
         if undef == "<probe-failed>":
             with_eprint("error: --emit-bundle-manifest: cannot read the undefined symbols of " ++ obj_path ++ "; a bundle records the contracts it imports")
@@ -1798,9 +1569,7 @@ impl Compilation:
                 continue
             if strips_underscore and symbol[0] == '_':
                 symbol = symbol.slice(1, symbol.len())
-            if (zcu.link_bundle_prefixes |> any(symbol.starts_with(it))) or (embedded_bundle_prefixes() |> any(symbol.starts_with(it))):
-                if session_entry: text = text ++ "import\t" ++ symbol ++ "\tbundle\t-\n"
-                continue
+            if (zcu.link_bundle_prefixes |> any(symbol.starts_with(it))) or (embedded_bundle_prefixes() |> any(symbol.starts_with(it))): continue
             if symbol.starts_with("__with_mod_"):
                 with_eprint("error: --emit-bundle-manifest: " ++ obj_path ++ " references `" ++ symbol ++ "`, a module-link-named symbol of a module the object does not carry: nothing at a consumer's link defines it (wo_bundles.md, carried copies)")
                 return "<failed>"
@@ -1810,7 +1579,7 @@ impl Compilation:
                 text = text ++ "import\t" ++ symbol ++ "\tforeign\t" ++ (if contract.len() > 0: contract else: "-") ++ "\n"
                 continue
             let compiler_emitted_rt = symbol == "with_fiber_wait_cancelled" or symbol == "with_fiber_set_cancelled_return" or symbol == "with_fiber_was_cancelled_return" or symbol == "with_fiber_is_cancelled"
-            if contract.len() == 0 and (bundle_corpus_is_tree(bundle_corpus) or compiler_emitted_rt or session_entry):
+            if contract.len() == 0 and (bundle_corpus_is_tree(bundle_corpus) or compiler_emitted_rt):
                 text = text ++ "import\t" ++ symbol ++ "\trt\t" ++ provided ++ "\n"
                 continue
             if contract.len() == 0:
@@ -1883,7 +1652,14 @@ impl Compilation:
             return ""
         compilation_remove_dsym_best_effort(bin_path)
 
-        let pool = compile_test_entry(source_path, "", include_paths, defines, link_libs)
+        let cfg = project_config_for_source(source_path)
+        for include_path in include_paths:
+            cfg.c_import_include_paths.push(with_str_clone_ref(include_path))
+        for define in defines:
+            cfg.c_import_defines.push(with_str_clone_ref(define))
+        for link_lib in link_libs:
+            cfg.link_libs.push(with_str_clone_ref(link_lib))
+        let pool = compile_entry_file_with_config(source_path, cfg)
         finish_binary_from_pool(pool, source_path, obj_path, bin_path)
 
     mut fn build_binary_to_path_with_link_libs(source_path: &str, bin_path: &str, link_libs: &List[str]) -> str:
@@ -1912,10 +1688,6 @@ impl Compilation:
             return ""
         compilation_remove_dsym_best_effort(bin_path)
 
-        let pool = compile_test_entry(source_path, source_text, include_paths, defines, link_libs)
-        finish_binary_from_pool(pool, source_path, obj_path, bin_path)
-
-    mut fn compile_test_entry(source_path: &str, source_text: &str, include_paths: &List[str], defines: &List[str], link_libs: &List[str]) -> AstPool:
         let cfg = project_config_for_source(source_path)
         for include_path in include_paths:
             cfg.c_import_include_paths.push(with_str_clone_ref(include_path))
@@ -1923,9 +1695,8 @@ impl Compilation:
             cfg.c_import_defines.push(with_str_clone_ref(define))
         for link_lib in link_libs:
             cfg.link_libs.push(with_str_clone_ref(link_lib))
-        if source_text.len() > 0:
-            return compile_source_text_with_config(source_path, source_text, cfg)
-        compile_entry_file_with_config(source_path, cfg)
+        let pool = compile_source_text_with_config(source_path, source_text, cfg)
+        finish_binary_from_pool(pool, source_path, obj_path, bin_path)
 
     mut fn build_entry_binary_from_source_to_path(source_path: &str, source_text: &str, bin_path: &str) -> str:
         let source_paths: List[str] = []
@@ -2343,21 +2114,7 @@ impl Compilation:
             return
 
         let t_mir = profile_now()
-        let roots = List[i32].new()
-        if zcu.session_cell >= 0:
-            for di in zcu.session_first_decl..active_pool.decl_count():
-                let decl = active_pool.get_decl(di)
-                if active_pool.kind(decl) == NodeKind.NK_FN_DECL and zcu.session_cell_wrote(di): roots.push(sema.fn_decl_semantic_symbol_at(decl as i32, active_pool.get_data0(decl), di))
-        if session_entry and session_dispatch_exports.len() > 0:
-            for di in 0..active_pool.decl_count():
-                let decl = active_pool.get_decl(di)
-                if active_pool.kind(decl) != NodeKind.NK_FN_DECL: continue
-                let sym = active_pool.get_data0(decl)
-                if not session_dispatch_exports.contains(zcu.pool.resolve(sym as Symbol)): continue
-                let path = bundle_canonical_module_path(zcu.decl_source_path_frontend(di))
-                if bundle_corpus_contains(bundle_corpus, path):
-                    roots.push(sema.fn_decl_semantic_symbol_at(decl as i32, sym, di))
-        var lowered = lower_module(sema, active_pool, zcu.pool, roots)
+        var lowered = lower_module(sema, active_pool, zcu.pool)
         sema = move lowered.sema
         let mir_mod = move lowered.mir_module
         sema.freeze_symbols()

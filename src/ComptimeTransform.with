@@ -2829,48 +2829,6 @@ impl Sema:
         ct_append(derived, ct_generate_user_defined_derives(out, intern, decl))
         derived
 
-    mut fn session_transform_appended(first: i32, intern: &InternPool):
-        var tree = ast.clone()
-        let written = tree.decl_count()
-        tree.prepare_enum_iterables(intern)
-        let json = lookup_trait_for_tier(intern.intern("Serialize"), true) >= 0 and lookup_trait_for_tier(intern.intern("Deserialize"), true) >= 0
-        var json_shapes = List[i32].new()
-        let saved_file_id = local_file_id
-        let saved_path = current_module_path
-        let saved_ci = current_module_has_ci
-        for di in first..written:
-            let decl = tree.get_decl(di)
-            if tree.kind(decl) != NodeKind.NK_TYPE_DECL or decl_is_lazy_skipped(di): continue
-            tree.set_current_file_id(tree.file(decl))
-            update_decl_source_context(di)
-            for made in ct_derived_decls(tree, intern, decl as i32, ct_decl_is_c_import(di), json, json_shapes):
-                tree.add_decl(made as NodeId)
-                decl_source_paths.push(ct_decl_source_path(di))
-                decl_source_file_ids.push(ct_decl_source_file_id(di))
-                decl_is_c_import.push(ct_decl_is_c_import(di))
-        local_file_id = saved_file_id
-        current_module_path = saved_path
-        current_module_has_ci = saved_ci
-        let grown = tree.decl_count()
-        if grown > written:
-            tree.inherit_trait_impl_receivers(intern)
-            tree.clone_default_method_bodies(intern)
-            extend_decl_index()
-            compute_method_origins_range(written, grown)
-            collect_declarations_range(written, grown)
-            collect_declarations_finalize(written)
-        let impl_decls = ct_impl_decl_nodes(tree)
-        for di in first..grown:
-            if decl_is_lazy_skipped(di): continue
-            update_decl_source_context(di)
-            let decl = tree.get_decl(di)
-            tree.set_current_file_id(tree.file(decl))
-            let owner = if tree.kind(decl) == NodeKind.NK_IMPL_DECL: decl as i32 else: ct_enclosing_impl(tree, impl_decls, decl as i32)
-            ct_type_param_syms = ct_type_params_in_scope(tree, owner, decl as i32)
-            ct_transform_decl(tree, intern, decl as i32)
-            ct_type_param_syms = []
-        tree.prepare_enum_iterables(intern)
-
     mut fn comptime_transform_module(source_ast: &AstPool, intern: &InternPool) -> AstPool:
         var out = astpool_clone_deep(source_ast)
         let saved_module_paths = sema_clone_str_list(module_paths)

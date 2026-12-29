@@ -585,7 +585,7 @@ print(count)            // 1
 
 **One-way script guarantee.** For a With script that passes Restart and Run All, ordinary `with run` on the same program with the same project, inputs, and environment produces the same explicit output and effects, or refuses the program at compile time: a script is checked whole, so it can be refused for a use that a session would allow or would stop at run time. Automatic presentation of a final expression belongs to the interactive client and must preserve the script's observable effects, including evaluation count, writes, and resource lifetimes. The converse is false: a script may hold a view across a marker while an interactive submission ends views at the submission boundary. Both contexts support top-level `.await`.
 
-*Status (D286): normative (v7.110); implemented on macOS in the session compiler, Linux and Windows open (#3994, #3995). Status (D296): normative (v7.113); not implemented: the session compiler still refuses a submission that moves or retypes a binding earlier code uses. Status (D297, main does not move a binding a function names): normative (v7.114); not yet implemented. Status (D299, a submission is always an implicit main): normative (v7.116); not yet implemented: a submission that holds only `fn main` runs it.*
+*Status: the rules for interactive sessions are normative (D286, v7.110; D296, v7.113; D299, v7.116) and not implemented: there is no interactive session (D300). Status (D297, main does not move a binding a function names): normative (v7.114); not yet implemented.*
 
 ### 29.16 Comments
 

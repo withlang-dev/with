@@ -33,7 +33,7 @@ impl HmacSha256:
         sha256_hex(&raw const digest[0] as *const u8)
 
 /// Sign a sequence of raw byte frames in order with HMAC-SHA256 and return
-/// the 64-character lowercase hex digest (JUP-004).
+/// the 64-character lowercase hex digest.
 pub fn hmac_sha256_frames_hex(key: []u8, frames: &List[List[u8]]) -> str:
     var h = HmacSha256.init(key)
     for frame in frames:
@@ -41,7 +41,7 @@ pub fn hmac_sha256_frames_hex(key: []u8, frames: &List[List[u8]]) -> str:
             h.update(frame[0..frame.len()])
     h.finish_hex()
 
-/// Constant-time comparison of two byte slices (JUP-005).
+/// Constant-time comparison of two byte slices.
 /// Never short-circuits on the first differing byte.
 pub fn constant_time_eq_bytes(a: []u8, b: []u8) -> bool:
     if a.len() != b.len(): return false
@@ -52,7 +52,7 @@ pub fn constant_time_eq_bytes(a: []u8, b: []u8) -> bool:
         i = i + 1
     diff == 0
 
-/// Constant-time comparison of two fixed-length 64-byte hex HMAC-SHA256 digests (JUP-005).
+/// Constant-time comparison of two fixed-length 64-byte hex HMAC-SHA256 digests.
 pub fn constant_time_eq_hex_digest(a: &str, b: &str) -> bool:
     if a.len() != 64 or b.len() != 64: return false
     var diff: u8 = 0

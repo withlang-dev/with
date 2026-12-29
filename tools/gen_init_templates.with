@@ -31,9 +31,6 @@ for (i, line) in lines.enumerate():
         body = body ++ "    \"" ++ esc(chunk) ++ "\""
         chunk = ""
 let out =
-    "// Embedded project templates for `with init`.\n" ++
-    "// Generated from docs/guide/with_for_ai.md by tools/gen_init_templates.with;\n" ++
-    "// rerun that tool whenever the guide changes.\n\n" ++
     "fn init_ai_guide_template -> str:\n" ++ body ++ "\n"
 if write_file("src/InitTemplates.with", out).is_err():
     eprint("error: could not write src/InitTemplates.with")

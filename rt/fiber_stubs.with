@@ -31,11 +31,6 @@ pub unsafe fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *m
     *cancelled_return_out = 0
     0
 
-pub unsafe fn with_runtime_fiber_panic(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32:
-    *panic_msg_out = 0 as *const u8
-    *panic_msg_len_out = 0
-    0
-
 pub unsafe fn with_runtime_take_panicked_fiber(fiber_id_out: *mut i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32:
     *fiber_id_out = 0
     *panic_msg_out = 0 as *const u8
@@ -52,19 +47,11 @@ pub fn with_fiber_cancel(fiber_id: i32) -> i32:
 pub fn with_runtime_request_cancel(fiber_id: i32) -> i32:
     0
 
-pub fn with_runtime_next_session_ctx() -> i64: 0
-
-pub fn with_runtime_session_ctx_live(ctx: i64) -> i32: 0
-
-pub fn with_runtime_request_cancel_all() -> i32: 0
-
 pub fn with_fiber_detach(fiber_id: i32, result_buf: *mut u8) -> i32:
     0
 
 pub fn with_fiber_detach_cancel(fiber_id: i32, result_buf: *mut u8) -> i32:
     0
-
-pub fn with_runtime_current_cancel_state_swap(state: i32) -> i32: 0
 
 pub fn with_runtime_current_cancel_requested() -> i32:
     0
@@ -224,12 +211,3 @@ pub fn with_channel_release_receiver(ch_handle: i64):
     if ch_handle == 0:
         return
     with_channel_unavailable()
-
-var stub_session_ctx: i64 = 0
-
-pub fn with_fiber_session_ctx_get() -> i64: stub_session_ctx
-
-pub fn with_fiber_session_ctx_set(ctx: i64) -> i64:
-    let prev = stub_session_ctx
-    stub_session_ctx = ctx
-    prev

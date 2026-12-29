@@ -1,0 +1,50 @@
+//! expect-stdout: ok
+
+// Files and `--` arguments reach a one-liner as given: empty, with spaces
+// and quotes, both at once, whatever the one-liner names its own values, and
+// as many as the command line itself holds.
+use std.fs
+use std.process
+use std.sysinfo
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn run(work: &str, base: &str, argv: &List[str]) -> (i32, str, str):
+    let r = run_to_files_in(work, argv, base ++ "/out.txt", base ++ "/err.txt")
+    (r.code, read_file(base ++ "/out.txt") ?? "", read_file(base ++ "/err.txt") ?? "")
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-one-liner-args-{pid()}"
+    let _clean = remove_tree(base)
+    let work = base ++ "/work"
+    assert(mkdir_p(work).is_ok())
+    assert(write_file(work ++ "/a b.txt", "one\n").is_ok())
+    assert(write_file(work ++ "/c.txt", "two\n").is_ok())
+
+    let (c1, o1, e1) = run(work, base, &[compiler, "-e", "for a in args: print(\"[\" ++ a ++ \"]\")", "--", "", "x y", "q\"z", "-n"])
+    assert(c1 == 0 and o1 == "[]\n[x y]\n[q\"z]\n[-n]\n", f"arguments: code {c1} out {o1} err {e1}")
+    let (c2, o2, e2) = run(work, base, &[compiler, "-n", "print(f\"{filename}:{line}:{args.join(\"+\")}\")", "a b.txt", "c.txt", "--", "c.txt", "z"])
+    assert(c2 == 0 and o2 == "a b.txt:one:c.txt+z\nc.txt:two:c.txt+z\n", f"files and arguments: code {c2} out {o2} err {e2}")
+    let (c3, o3, e3) = run(work, base, &[compiler, "-e", "print(args.len())"])
+    assert(c3 == 0 and o3 == "0\n", f"no arguments: code {c3} out {o3} err {e3}")
+
+    let (c5, o5, e5) = run(work, base, &[compiler, "-e", "let process = 4", "-e", "let env = 2", "-n", "print(f\"{line}{process}{env}\")", "c.txt"])
+    assert(c5 == 0 and o5 == "two42\n", f"names of the one-liner's own: code {c5} out {o5} err {e5}")
+
+    // A Windows command line holds 32,767 characters. Elsewhere this is more
+    // than Linux lets one environment variable hold.
+    let many = if os() == "Windows": 400 else: 4000
+    let argv = [compiler ++ "", "-e", "print(f\"{args.len()} {args[args.len() - 1].len()}\")", "--"]
+    for i in 0..many: argv.push("x".repeat(40))
+    let (c4, o4, e4) = run(work, base, argv)
+    assert(c4 == 0 and o4 == f"{many} 40\n", f"many arguments: code {c4} out {o4} err {e4}")
+
+    let _done = remove_tree(base)
+    print("ok")

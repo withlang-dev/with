@@ -31,7 +31,7 @@ Use the build store’s content fingerprints, effect records, root mapping, publ
 | Source file or project with an ordinary source entry | The entry compilation, link and required runtime companions |
 | Project with a build recipe | Each eligible node of the selected graph, including generated inputs and the final executable |
 | Portable project | The same units as its extracted project, with project-relative names |
-| One-liner | The expanded With program and its compile options. The session engine can reuse compiled code under its own artifact kind. Each invocation gets a fresh frame and new runtime input. |
+| One-liner | The expanded With program and its compile options. The finished program is kept in the user's cache and started again. Each invocation gets new runtime input. |
 
 A build that must run an action on every invocation still runs that action. Its dependents use the content of its outputs. A byte-identical generated file permits reuse downstream. Existing package and standard-library bundle identities remain authoritative. Looking up an executable never starts a corpus migration or rebuild.
 
@@ -70,7 +70,7 @@ A warm invocation reproduces applicable compiler warnings with locations mapped 
 
 ## Delivery and verification
 
-Start by measuring the existing standalone runner and project runner on the same tiny program. Add reusable source-entry builds to the existing store, then make directory, archive and editor launches use that path. Exercise a project with its own graph before migrating the examples. Apply the same input tracking to one-liners as the session engine adopts them.
+Start by measuring the existing standalone runner and project runner on the same tiny program. Add reusable source-entry builds to the existing store, then make directory, archive and editor launches use that path. Exercise a project with its own graph before migrating the examples. Apply the same input tracking to one-liners.
 
 Measure cold and warm launch latency separately, including archive validation and working directory preparation. Count compilation, linking, action execution and program launches independently. A warm speedup alone cannot demonstrate a cache hit. Run the following cases on macOS, Linux and Windows.
 

@@ -2,9 +2,11 @@
 
 `with repl` keeps one compilation session alive. Each accepted entry runs once. A long session should cost the time of compiling and running the next entry without replaying earlier side effects.
 
+**Status.** Not built. An early `with repl` was taken out of the compiler on 2026-12-28 ([D300](../meetings/2026-12-28-D300-the-session-engine-leaves-the-compiler.md)).
+
 ## Terminal behaviour
 
-- The session parser decides whether an entry is complete and whether it is a declaration or a statement. This replaces the replay loop in `run_repl_unit` and the heuristics in `repl_line_is_decl` and `repl_unclosed_delims`.
+- The session parser decides whether an entry is complete and whether it is a declaration or a statement.
 - Completion and highlighting see the current input, earlier bindings and the project’s modules. History persists in the user’s With data directory. Project discovery and dependency resolution follow the kernel.
 - Results use the plain-text representation from `Present`, with the automatic `Display` and `Debug` fallback. Diagnostics refer to entry numbers, including the earlier move when an entry uses a moved value.
 - The REPL shares `%get`, `%remove`, `%deps`, `%reset`, `%time`, `%who`, `%type` and `%help` with the kernel. `%type` inspects an expression without evaluating it.
@@ -12,7 +14,7 @@
 
 ## Kernel commands
 
-The engine dispatches `%get`, `%reset`, `%who` and `%help`. The remaining commands are specified here. The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](../completed/017-jupyter-engine.md). They keep their original rule IDs.
+The clauses below were moved here unchanged from the earlier Jupyter engine proposal, which is now the engine's [architecture and implementation document](../completed/017-jupyter-engine.md). They keep their original rule IDs.
 
 **SEM-002 — Command grammar.** After leading whitespace, a submission beginning with `%` is one command. Names are case-sensitive. A command consumes its whole submission. Here `ws` is one or more spaces or tabs. The source operand is the remaining With source, including newlines.
 

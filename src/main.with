@@ -38,14 +38,6 @@ use compiler.ClangDriver
 use compiler.LldDriver
 use compiler.LlvmBridge.wl_search_symbol
 use compiler.LlvmBridge.wl_open_process_symbols
-use compiler.OrcSession
-use compiler.SessionAdmission
-use compiler.SessionUnwind
-use compiler.SessionEngine
-use compiler.JupyterProtocol
-use compiler.JupyterSemantic
-use compiler.JupyterKernel
-use compiler.JupyterCli
 use compiler.FrameworkStubs
 use compiler.WindowsImportLibs
 use compiler.DlltoolDriver
@@ -276,7 +268,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
     ""
 
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--recursive", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--strip-comments", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--orc-agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--orc-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--recursive", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--strip-comments", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 fn cli_unknown_flag(argc: i32) -> str:
     let known = cli_known_flags()
@@ -690,24 +682,6 @@ fn cli_one_liner_scan(argc: i32) -> CliOneLiner:
         result.error_msg = "error: -i writes each input file back: it takes -p and at least one file (to drop a line under -p, `continue`)"
     result
 
-fn cli_escape_with_string(value: &str):
-    let out = StringBuilder.with_capacity(value.len())
-    for i in 0..value.len():
-        let ch = value[i]
-        if ch == 92:
-            out.push_str("\\\\")
-        else if ch == 34:
-            out.push_str("\\\"")
-        else if ch == 10:
-            out.push_str("\\n")
-        else if ch == 13:
-            out.push_str("\\r")
-        else if ch == 9:
-            out.push_str("\\t")
-        else:
-            out.push_str(value.slice(i, (i + 1)))
-    out.to_str()
-
 fn cli_rewrite_semicolons(code: &str):
     let lexer = Lexer.init(code, 0)
     let tokens = lexer.tokenize()
@@ -821,28 +795,11 @@ fn cli_one_liner_source_name(mode: i32, count: isize) -> str:
         return "<cli " ++ name ++ " #1>"
     "<cli " ++ name ++ ">"
 
-fn cli_pack_list(items: &List[str]) -> str:
-    let out = StringBuilder.new()
-    for item in items:
-        out.push_str(f"{item.len()}:")
-        out.push_str(item)
-    out.to_str()
-
-fn cli_emit_unpack_helper(mut source: StringBuilder):
-    source.push_str("fn __cli_unpack(raw: &str) -> List[str] {\n")
-    source.push_str("let out: List[str] = List.new()\n")
-    source.push_str("var pos: isize = 0\n")
-    source.push_str("while pos < raw.len() {\n")
-    source.push_str("var n: isize = 0\n")
-    source.push_str("while pos < raw.len() and raw[pos] != 58 {\n")
-    source.push_str("n = n * 10 + (raw[pos] as isize - 48)\n")
-    source.push_str("pos = pos + 1\n")
-    source.push_str("}\n")
-    source.push_str("if pos >= raw.len() { break }\n")
-    source.push_str("pos = pos + 1\n")
-    source.push_str("out.push(raw.slice(pos, pos + n))\n")
-    source.push_str("pos = pos + n\n")
-    source.push_str("}\n")
+fn cli_emit_given_helper(mut source: StringBuilder):
+    source.push_str("fn __cli_given(all: &List[str], files: &str, before: bool) -> List[str] {\n")
+    source.push_str("let count: isize = files.parse().unwrap()\n")
+    source.push_str("let out: List[str] = []\n")
+    source.push_str("for i in (if before: 1 else: count + 1)..(if before: count + 1 else: all.len()) { out.push(all[i]) }\n")
     source.push_str("out\n")
     source.push_str("}\n")
 
@@ -888,12 +845,11 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     let from_files = one.files.len() > 0
     if from_files: source.push_str("use std.fs\n")
     if wants_args or from_files or one.mode == CliOneLinerMode.Lines or one.mode == CliOneLinerMode.Print:
-        source.push_str("use std.process\n")
+        source.push_str("use std.process\nuse std.process as __cli_process\n")
     source.push_str("\n")
-    if wants_args or from_files:
-        cli_emit_unpack_helper(source)
+    if wants_args or from_files: cli_emit_given_helper(source)
     if wants_args:
-        source.push_str("let args: List[str] = __cli_unpack(env(\"WITH_ONE_LINER_ARGS\"))\n")
+        source.push_str("let args: List[str] = __cli_given(__cli_process.args(), __cli_process.env(\"WITH_ONE_LINER_FILES\"), false)\n")
     if one.mode == CliOneLinerMode.Eval:
         for i in 0..one.code_parts.len(): syn = cli_append_mapped(syn, source, cli_rewrite_semicolons(one.code_parts[i]), f"<cli -e #{i + 1}>")
         syn.source = source.to_str()
@@ -922,7 +878,7 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     let wants_filename = cli_parts_name(rewritten_parts, "filename")
     source.push_str("var nr: i64 = 0\n")
     if from_files:
-        source.push_str("let __files = __cli_unpack(env(\"WITH_ONE_LINER_FILES\"))\n")
+        source.push_str("let __files = __cli_given(__cli_process.args(), __cli_process.env(\"WITH_ONE_LINER_FILES\"), true)\n")
         source.push_str("var __file_index = 0\n")
         source.push_str("for __file in __files {\n")
         source.push_str("__file_index = __file_index + 1\n")
@@ -996,8 +952,8 @@ fn cli_one_liner_bin_path:
 fn cli_one_liner_out_dir:
     with_user_cache_dir() ++ "/with/one-liners"
 
-fn cli_one_liner_cache_prefix(source: &str, opt_level: i32, release: bool, prelude_mode: i32, alloc_mode: bool) -> str:
-    if with_getenv_str("WITH_NO_ONE_LINER_CACHE").len() > 0 or with_getenv_str("WITH_NO_BUILD_CACHE").len() > 0:
+fn cli_one_liner_kept_program(synthetic: &CliSyntheticSource, source_name: &str, opt_level: i32, release: bool, prelude_mode: i32, alloc_mode: bool, runtime_available: bool) -> str:
+    if with_getenv_str("WITH_NO_ONE_LINER_CACHE").len() > 0 or with_getenv_str("WITH_NO_BUILD_CACHE").len() > 0 or with_getenv_str("WITH_COMPILER_EMBEDDED_OBJECT").len() > 0 or build_cache_test_env_text().len() > 0:
         return ""
     let compiler_id = prelude_snapshot_compiler_identity()
     if compiler_id.len() == 0:
@@ -1005,10 +961,36 @@ fn cli_one_liner_cache_prefix(source: &str, opt_level: i32, release: bool, prelu
     let cache_dir = cli_one_liner_out_dir() ++ "/cache"
     if runtime_mkdir_p(cache_dir) != 0:
         return ""
-    let rel_i = release as i32
-    let alloc_i = alloc_mode as i32
-    let material = f"one-liner-v1\ncompiler={compiler_id}\nabi={compiler_abi_sha()}\ntarget={target_spec_resolved_name()}\nopt={opt_level}\nrel={rel_i}\nprelude={prelude_mode}\nalloc={alloc_i}\nsrc={source}"
-    cache_dir ++ "/" ++ prelude_snapshot_sha256_text(material)
+    let root = project_config_find_root(".")
+    let settings = if root.len() > 0: runtime_read_file(root ++ "/with.toml") else: ""
+    let tools = StringBuilder.new()
+    for name in ["WITH_SDKROOT", "SDKROOT", "LLVM_LD", "LLVM_PREFIX"]: tools.push_str(f"{name}={with_getenv_str(name)}\n")
+    let names = StringBuilder.new()
+    names.push_str(source_name)
+    for i in 0..synthetic.gen_starts.len(): names.push_str(f" {synthetic.gen_starts[i]}={synthetic.source_names[i]}")
+    let inputs = f"one-liner-v2\ncompiler={compiler_id}\nabi={compiler_abi_sha()}\ntarget={target_spec_resolved_name()}\nopt={opt_level}\nrel={release as i32}\nprelude={prelude_mode}\nalloc={alloc_mode as i32}\nruntime={runtime_available as i32}\nsettings={prelude_snapshot_sha256_text(settings)}\n{tools.to_str()}names={names.to_str()}\nsrc={synthetic.source}"
+    let suffix = if with_sysinfo_os() == "Windows": ".exe" else: ""
+    cache_dir ++ "/" ++ prelude_snapshot_sha256_text(inputs) ++ suffix
+
+fn cli_one_liner_may_be_kept(comp: &Compilation, source_name: &str) -> bool:
+    for path in &comp.zcu.imported_paths:
+        if path != source_name and not path.starts_with("<embedded-"): return false
+    if comp.zcu.diagnostics.items.len() > 0 or comp.tracked_input_paths().len() > 0: return false
+    let config = &comp.zcu.project_config
+    config.link_libs.len() == 0 and config.dep_link_libs.len() == 0 and config.dep_loaded.len() == 0
+
+fn cli_one_liner_exec(program: &str, one: &CliOneLiner) -> i32:
+    let argv = StringBuilder.new()
+    argv.push_str(program)
+    argv.push_str("\0")
+    for file in &one.files:
+        argv.push_str(file)
+        argv.push_str("\0")
+    for arg in &one.args:
+        argv.push_str(arg)
+        argv.push_str("\0")
+    let _count = build_graph_rt_setenv("WITH_ONE_LINER_FILES", f"{one.files.len()}")
+    build_graph_rt_exec_argv(argv.to_str())
 
 fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
     if not one.ok:
@@ -1021,39 +1003,20 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
         with_eprint("error: one-liner mode requires the standard library")
         return 1
     let synthetic = cli_build_synthetic_source(one)
-    let source = synthetic.source
     let source_name = cli_one_liner_source_name(one.mode, one.code_parts.len())
+    let release = cli_release_flag()
+    let kept = cli_one_liner_kept_program(synthetic, source_name, one.opt_level, release, prelude_mode, alloc_mode, runtime_available)
+    if kept.len() > 0 and build_graph_rt_file_exists(kept) != 0:
+        return cli_one_liner_exec(kept, one)
     let bin_path = cli_one_liner_bin_path()
-    let work = bin_path ++ ".session"
-    if runtime_mkdir_p(work) != 0:
-        with_eprint("cannot create one-liner session directory " ++ work)
-        return 1
-    defer: runtime_remove_tree(work)
+    let _out_dir = build_graph_rt_mkdir_p(cli_one_liner_out_dir())
     let saved_out_dir = build_graph_rt_getenv("WITH_OUT_DIR") ++ ""
     let saved_snap_dir = build_graph_rt_getenv("WITH_PRELUDE_SNAPSHOT_DIR") ++ ""
-    let saved_cli_args = build_graph_rt_getenv("WITH_ONE_LINER_ARGS") ++ ""
-    let saved_cli_files = build_graph_rt_getenv("WITH_ONE_LINER_FILES") ++ ""
-    defer:
-        let _r1 = build_graph_rt_setenv("WITH_OUT_DIR", saved_out_dir)
-        let _r2 = build_graph_rt_setenv("WITH_PRELUDE_SNAPSHOT_DIR", saved_snap_dir)
-        let _r3 = build_graph_rt_setenv("WITH_ONE_LINER_ARGS", saved_cli_args)
-        let _r4 = build_graph_rt_setenv("WITH_ONE_LINER_FILES", saved_cli_files)
     if saved_out_dir.len() == 0:
         let _set_out_dir = build_graph_rt_setenv("WITH_OUT_DIR", cli_one_liner_out_dir())
     if saved_snap_dir.len() == 0 and runtime_own_tree_root().len() == 0:
         let _set_snap_dir = build_graph_rt_setenv("WITH_PRELUDE_SNAPSHOT_DIR", cli_one_liner_out_dir() ++ "/prelude-snapshots")
-    let _set_args = build_graph_rt_setenv("WITH_ONE_LINER_ARGS", cli_pack_list(one.args))
-    let _set_files = build_graph_rt_setenv("WITH_ONE_LINER_FILES", cli_pack_list(one.files))
-    let release = cli_release_flag()
-    let cache_prefix = cli_one_liner_cache_prefix(source, one.opt_level, release, prelude_mode, alloc_mode)
-    if cache_prefix.len() > 0:
-        let (hit, ok, rc, err) = session_engine_run_cached_program(cache_prefix, one.opt_level, bin_path, work)
-        if hit:
-            if not ok:
-                with_ewrite(err)
-                return 1
-            return rc
-    var comp = Compilation.init()
+    let comp = Compilation.init()
     comp.configure(one.opt_level, no_std, alloc_mode, runtime_available)
     comp.set_prelude_mode(prelude_mode)
     comp.set_debug_info(false)
@@ -1066,11 +1029,19 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
             synthetic.source_names[mi],
             synthetic.source_texts[mi],
         )
-    let result = session_engine_run_program_with_cache(comp, source_name, source, one.opt_level, [], [], [], bin_path, work, true, cache_prefix)
-    if not result.0:
-        with_ewrite(result.4)
+    let built = comp.build_entry_binary_from_source_to_path(source_name, synthetic.source, bin_path)
+    let _restore_out_dir = build_graph_rt_setenv("WITH_OUT_DIR", saved_out_dir)
+    let _restore_snap_dir = build_graph_rt_setenv("WITH_PRELUDE_SNAPSHOT_DIR", saved_snap_dir)
+    if built == "":
         return 1
-    result.1
+    comp.print_warnings()
+    let _obj = build_graph_rt_remove_file(built ++ ".o")
+    let _dsym = build_graph_rt_remove_tree(built ++ ".dSYM")
+    if kept.len() > 0 and cli_one_liner_may_be_kept(comp, source_name) and build_graph_rt_rename_file(built, kept) == 0:
+        return cli_one_liner_exec(kept, one)
+    let rc = cli_one_liner_exec(built, one)
+    let _bin = build_graph_rt_remove_file(built)
+    rc
 
 fn cli_driver_argc(argc: i32) -> i32:
     if cli_is_implicit_run(argc): return 2
@@ -1102,31 +1073,6 @@ fn run_cli(full_argc: i32) -> i32:
             return 1
         print(tools_dir)
         return 0
-    if cli_command(argc) == "__orc-probe":
-        let opt = if argc > 2 and with_arg_at(2) == "-O2": 2 else: 1
-        let cap = orc_probe_platform_capabilities(opt)
-        print(f"orc-probe target={cap.target_name} triple={cap.triple} provider={cap.provider} eh={cap.eh_convention} opt=-O{cap.opt_level} ok={cap.probe_ok}")
-        if not cap.probe_ok:
-            with_eprint(f"error: orc-probe failed at {cap.failing_stage}: {cap.detail}")
-            return 1
-        return 0
-    if cli_command(argc) == "__orc-eh-probe":
-        let opt = if argc > 2 and with_arg_at(2) == "-O2": 2 else: 1
-        let res = session_eh_cross_unit_probe(opt)
-        print(f"orc-eh-probe opt=-O{res.opt_level} trace={res.trace_code} raises={res.native_raises} reclaimed={res.reclaimed_units} ok={res.ok}")
-        if not res.ok:
-            with_eprint(f"error: orc-eh-probe failed: {res.detail}")
-            return 1
-        return 0
-    if cli_command(argc) == "kernel" or cli_command(argc).starts_with("__jupyter-"):
-        jup_set_compiler_version(compiler_version_text())
-    if cli_command(argc) == "__jupyter-kernel-probe":
-        if argc != 2: return 2
-        return (not jup_cli_kernel_probe()) as i32
-    if cli_command(argc) == "kernel":
-        return jupyter_kernel_cli_main(argc)
-    if cli_command(argc) == "notebook":
-        return jupyter_notebook_cli_main(argc)
     let cli_cmd = cli_command(argc)
     if cli_cmd == "check" or cli_cmd == "ir" or cli_cmd == "run" or cli_cmd == "build" or cli_cmd == "test" or cli_cmd == "analyze":
         let unknown = cli_unknown_flag(argc)
@@ -1449,11 +1395,6 @@ fn run_cli(full_argc: i32) -> i32:
         return run_lsp()
     if cli_command(argc) == "migrate":
         return run_migrate_command(argc)
-    if cli_command(argc) == "repl":
-        if cli_has_flag(argc, "--help") or cli_has_flag(argc, "-h"):
-            print_repl_usage()
-            return 0
-        return run_repl_command(argc, no_std, alloc_mode, runtime_available, prelude_mode)
     if cli_command(argc) == "doc":
         if cli_has_flag(argc, "--help") or cli_has_flag(argc, "-h"):
             print_doc_usage()
@@ -1562,8 +1503,6 @@ fn test_child_env_prefix(test_name: &str, quiet: bool) -> str:
     prefix
 
 fn finish_test_binary(bin_path: &str, keep: bool, rerun_tests: &List[str], quiet: bool):
-    if with_sysinfo_os() == "Windows" and test_orc_requested():
-        let _native = with_fs_remove_file(bin_path ++ ".native.dll")
     if not keep:
         cleanup_binary_artifacts(bin_path)
         return
@@ -4804,7 +4743,7 @@ fn run_test_process(bin_path: &str, test_name: &str, quiet: bool) -> TestRunResu
     let _remove_old_stderr = build_graph_rt_remove_file(err_path)
     let old_filter = build_graph_rt_getenv("WITH_TEST_FILTER") ++ ""
     let old_short = build_graph_rt_getenv("WITH_TEST_SHORT") ++ ""
-    let controlled = cli_has_flag(with_arg_count(), "--agreement") or test_orc_requested()
+    let controlled = cli_has_flag(with_arg_count(), "--agreement")
     if test_name.len() > 0 or controlled:
         let _set_filter = build_graph_rt_setenv("WITH_TEST_FILTER", test_name)
     if quiet or controlled:
@@ -4938,15 +4877,12 @@ fn validate_test_run(result: &TestRunResult, directives: &TestDirectives, target
         return false
     true
 
-fn test_orc_requested() -> bool:
-    cli_has_flag(with_arg_count(), "--orc-agreement") or (with_getenv_str("WITH_ORC_AGREEMENT").len() > 0 and not cli_has_flag(with_arg_count(), "--agreement"))
-
-fn test_agreement_worker(target: &str, selected: &str, quiet: bool, bin_path: &str, orc: bool) -> TestRunResult:
-    let dir = test_capture_dir(target, if orc: "orc" else: "evaluator")
+fn test_eval_worker(target: &str, selected: &str, quiet: bool, bin_path: &str) -> TestRunResult:
+    let dir = test_capture_dir(target, "evaluator")
     let _mkdir = with_fs_mkdir_p(dir)
     var argv = build_graph_argv_append("", test_running_compiler_path())
     argv = build_graph_argv_append(argv, "test")
-    argv = build_graph_argv_append(argv, if orc: "--orc-case" else: "--eval-case")
+    argv = build_graph_argv_append(argv, "--eval-case")
     argv = build_graph_argv_append(argv, "--test-argv0=" ++ test_program_argv0(bin_path, with_sysinfo_os()))
     argv = build_graph_argv_append(argv, "--filter=" ++ selected)
     if quiet: argv = build_graph_argv_append(argv, "--quiet")
@@ -4958,16 +4894,12 @@ fn test_agreement_worker(target: &str, selected: &str, quiet: bool, bin_path: &s
         if arg == "--filter":
             skip_value = true
             continue
-        if arg == "--agreement" or arg == "--orc-agreement" or arg == "--quiet" or arg.starts_with("--filter="): continue
+        if arg == "--agreement" or arg == "--quiet" or arg.starts_with("--filter="): continue
         argv = build_graph_argv_append(argv, arg)
     argv = build_graph_argv_append(argv, target)
     if with_fs_write_file(dir ++ "/stdin", "") != 0:
         return TestRunResult { rc: -1, stdout: "", stderr: "failed to create agreement stdin" }
-    let pair = orc and (with_sysinfo_os() != "Windows" or with_fs_file_exists(bin_path ++ ".native.dll") != 0)
-    let previous = with_getenv_str("WITH_TEST_ORC_NATIVE")
-    if pair: runtime_setenv("WITH_TEST_ORC_NATIVE", test_program_argv0(bin_path, with_sysinfo_os()))
     let rc = with_exec_argv_capture_input(argv, dir ++ "/out", dir ++ "/err", TEST_HANG_GUARD_MS, dir ++ "/stdin")
-    if pair: runtime_setenv("WITH_TEST_ORC_NATIVE", previous)
     with_fs_remove_file(dir ++ "/stdin")
     let output = with_fs_read_file(dir ++ "/out")
     let errors = with_fs_read_file(dir ++ "/err")
@@ -4987,7 +4919,7 @@ fn test_agreement_failure(reason: &str, native: &TestRunResult, target: &str, se
     let panicked = test_has_panic(native)
     with_eprint(f"native status={native.rc} panic={panicked} stdout=[{native.stdout}] stderr=[{native.stderr}]")
     with_eprint(other)
-    var replay = test_running_compiler_path() ++ (if test_orc_requested(): " test --orc-agreement " else: " test --agreement ") ++ target
+    var replay = test_running_compiler_path() ++ " test --agreement " ++ target
     if selected.len() > 0: replay = replay ++ " --filter=" ++ selected
     var skip_value = false
     for arg in test_command_pass_through_args(with_arg_count()):
@@ -4997,71 +4929,49 @@ fn test_agreement_failure(reason: &str, native: &TestRunResult, target: &str, se
         if arg == "--filter":
             skip_value = true
             continue
-        if arg != "--agreement" and arg != "--orc-agreement" and not arg.starts_with("--filter="): replay = replay ++ " " ++ arg
+        if arg != "--agreement" and not arg.starts_with("--filter="): replay = replay ++ " " ++ arg
     with_eprint("reproduce: " ++ replay)
     false
 
 fn test_agreement(native: &TestRunResult, worker: &TestRunResult, target: &str, selected: &str, directives: &TestDirectives) -> bool:
     let native_ok = validate_test_run(native, directives, target, selected)
     let line = worker.stdout.find("\n")
-    let engine = if test_orc_requested(): "ORC" else: "evaluator"
-    let failure = test_worker_failure(worker, engine)
+    let failure = test_worker_failure(worker)
     if failure.len() > 0:
         return test_agreement_failure(failure, native, target, selected, directives, worker.stderr)
     let header = worker.stdout.slice(0, line).split(" ")
     if header.len() != 5 or header[0] != "WITH-CASE-1" or (header[1] != "exit" and header[1] != "panic"):
-        return test_agreement_failure("invalid " ++ engine ++ " response", native, target, selected, directives, worker.stdout)
+        return test_agreement_failure("invalid evaluator response", native, target, selected, directives, worker.stdout)
     let kind = header[1]
     let rc = test_parse_i32(header[2])
     let n = test_parse_i32(header[3])
     let m = test_parse_i32(header[4])
     let body = worker.stdout.slice(line + 1, worker.stdout.len())
     if n < 0 or m < 0 or n as i64 + m as i64 != body.len() or worker.stdout.slice(0, line) != f"WITH-CASE-1 {kind} {rc} {n} {m}":
-        return test_agreement_failure("invalid " ++ engine ++ " result lengths", native, target, selected, directives, worker.stdout)
+        return test_agreement_failure("invalid evaluator result lengths", native, target, selected, directives, worker.stdout)
     let observed = TestRunResult { rc, stdout: body.slice(0, n), stderr: body.slice(n, body.len()) }
-    let observed_ok = validate_test_run(observed, directives, target, selected)
+    let eval_ok = validate_test_run(observed, directives, target, selected)
     let panicked = test_has_panic(native)
-    let difference = test_first_difference(native, observed, kind, native_ok, observed_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0, engine)
+    let difference = test_first_difference(native, observed, kind, native_ok, eval_ok, directives.expect_stdout_contains.len() > 0, directives.expect_stderr.len() > 0)
     if difference.len() == 0:
         if native.stdout != observed.stdout or native.stderr != observed.stderr:
             with_eprint(f"agreement {target} {selected}: checked {directives.expect_stdout_contains.len()} stdout and {directives.expect_stderr.len()} stderr fragments, panic={panicked}")
         return true
-    test_agreement_failure(difference, native, target, selected, directives, f"{engine} {kind} status={rc} stdout=[{observed.stdout}] stderr=[{observed.stderr}]")
-
-fn test_paired_agreement(worker: &TestRunResult, target: &str, selected: &str, directives: &TestDirectives) -> bool:
-    let line = worker.stdout.find("\n")
-    if worker.rc == 0 and line > 0:
-        let header = worker.stdout.slice(0, line).split(" ")
-        if header.len() == 4:
-            let rc = test_parse_i32(header[1])
-            let n = test_parse_i32(header[2])
-            let m = test_parse_i32(header[3])
-            let start = line + 1
-            if n >= 0 and m >= 0 and start + n + m < worker.stdout.len() and worker.stdout.slice(0, line) == f"WITH-NATIVE-1 {rc} {n} {m}":
-                let native = TestRunResult { rc, stdout: worker.stdout.slice(start, start + n), stderr: worker.stdout.slice(start + n, start + n + m) }
-                let jit = TestRunResult { rc: 0, stdout: worker.stdout.slice(start + n + m, worker.stdout.len()), stderr: worker.stderr ++ "" }
-                return test_agreement(native, jit, target, selected, directives)
-    emit_test_stage_error("invalid paired native observation", target, "agreement", selected)
-    false
+    test_agreement_failure(difference, native, target, selected, directives, f"evaluator {kind} status={rc} stdout=[{observed.stdout}] stderr=[{observed.stderr}]")
 
 fn run_test_binary_checked(bin_path: &str, target: &str, test_name: &str, quiet: bool, directives: &TestDirectives) -> i32:
-    let orc = test_orc_requested()
-    if orc or cli_has_flag(with_arg_count(), "--agreement"):
+    let result = run_test_process(bin_path, test_name, quiet)
+    if cli_has_flag(with_arg_count(), "--agreement"):
         let header = parse_test_directives_for_target(target)
-        if not orc and header.evaluator_exclusion.len() > 0:
+        if header.evaluator_exclusion.len() > 0:
             emit_test_stage_error("exclusion requires inventory review: " ++ header.evaluator_exclusion, target, "agreement", test_name)
             return 1
-        let worker = test_agreement_worker(target, test_name, quiet, bin_path, orc)
-        let verdict = if orc and worker.stdout.starts_with("WITH-NATIVE-1 "):
-            test_paired_agreement(worker, target, test_name, directives)
-        else:
-            let native = run_test_process(bin_path, test_name, quiet)
-            test_agreement(native, worker, target, test_name, directives)
+        let worker = test_eval_worker(target, test_name, quiet, bin_path)
+        let verdict = test_agreement(result, worker, target, test_name, directives)
         if quiet:
             let selector = if test_name.len() > 0: test_name ++ "" else: "*"
             with_println_str((if verdict: "pass " else: "fail ") ++ selector)
         return (not verdict) as i32
-    let result = run_test_process(bin_path, test_name, quiet)
     if validate_test_run(result, directives, target, test_name):
         return 0
     if quiet:
@@ -5078,7 +4988,7 @@ fn run_test_file_with_build_settings(target: &str, opt_level: i32, no_std: bool,
     if directives.skip or directives.directive_error.len() > 0:
         return run_test_directive_command(target, directives, quiet)
     let known_issue = move directives.known_issue
-    if test_orc_requested() or cli_has_flag(with_arg_count(), "--orc-case") or cli_has_flag(with_arg_count(), "--agreement") or cli_has_flag(with_arg_count(), "--eval-case"):
+    if cli_has_flag(with_arg_count(), "--agreement") or cli_has_flag(with_arg_count(), "--eval-case"):
         return run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
     if known_issue.len() == 0:
         return run_test_file_with_build_settings_inner(target, opt_level, no_std, alloc_mode, runtime_available, prelude_mode, debug_info, verbose, quiet, keep_binary, filter, include_paths, defines, link_libs, link_search_paths, link_rpaths)
@@ -5171,46 +5081,6 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
     comp.set_link_bundles(driver_link_bundle_args(with_arg_count()))
     let synthetic_source = maybe_synthesize_test_source(target)
     comp.set_link_paths(link_search_paths, link_rpaths)
-    if cli_has_flag(with_arg_count(), "--orc-case"):
-        runtime_setenv("WITH_TEST_FILTER", filter)
-        runtime_setenv("WITH_TEST_SHORT", if quiet: "1" else: "")
-        runtime_setenv("WITH_TEST_COMPILER", test_running_compiler_path())
-        build_action_clear_worker_env_for_children()
-        build_test_clear_worker_env_for_children()
-        let argv0 = cli_value_or_prefix(with_arg_count(), "--test-argv0", "--test-argv0=")
-        let ticket = with_getenv_str("WITH_TEST_ORC_GUEST")
-        runtime_setenv("WITH_TEST_ORC_GUEST", "")
-        let parts = ticket.split("-")
-        let supervisor: i32 = parts[0].parse() ?? 0
-        let nonce: i64 = if parts.len() == 2: parts[1].parse() ?? 0 else: 0
-        if supervisor <= 0 or nonce <= 0 or ticket != f"{supervisor}-{nonce}":
-            with_eprint("invalid ORC guest capture ticket")
-            return 1
-        let dir = runtime_temp_dir() ++ "/with_orc_guest_" ++ ticket
-        let paired = argv0.len() > 0 and with_getenv_str("WITH_TEST_ORC_NATIVE") == argv0
-        runtime_setenv("WITH_TEST_ORC_NATIVE", "")
-        let start_dir = runtime_getcwd()
-        let start_env = if paired and with_sysinfo_os() != "Windows": test_process_environment() else: List[str].new()
-        let win_pair = paired and with_sysinfo_os() == "Windows"
-        let block = if win_pair: test_windows_save_environment() else: 0
-        if win_pair and block == 0:
-            with_eprint("cannot save the Windows test environment")
-            return 1
-        let run = session_engine_run_program(comp, target, synthetic_source, effective_opt_level, include_paths, defines, link_libs, argv0, dir, false)
-        if win_pair and not test_windows_restore_environment(block):
-            with_eprint("cannot restore the Windows test environment")
-            return 1
-        if not run.0:
-            emit_test_stage_error("ORC execution failed: " ++ run.4, target, "orc-agreement", filter)
-            return 1
-        let kind = if run.5: "panic" else: "exit"
-        let frame = f"WITH-CASE-1 {kind} {run.1} {run.2.len()} {run.3.len()}\n" ++ run.2 ++ run.3
-        if paired and with_fs_read_file(dir ++ "/orc_agree.manifest").contains("\nimport\twith_getpid\trt\t"):
-            if with_sysinfo_os() == "Windows":
-                return test_windows_native_after_guest(argv0, dir, frame, start_dir)
-            return test_exec_native_after_guest(argv0, dir, frame, start_dir, start_env)
-        with_write(frame)
-        return 0
     if cli_has_flag(with_arg_count(), "--eval-case"):
         let source = if synthetic_source.len() > 0: synthetic_source ++ "" else: with_fs_read_file(target)
         let tree = comp.compile_entry_source_text(target, source)
@@ -5228,7 +5098,6 @@ fn run_test_file_env_applied(target: &str, opt_level: i32, no_std: bool, alloc_m
         let ok = unsafe { comptime_eval_test(&raw mut sema as *mut Sema, sema.ast, sema.pool, entry, inputs, filter, quiet, argv0) }
         return (not ok) as i32
     let test_bin_path = test_unique_binary_path(target)
-    comp.test_pid_image = test_orc_requested() and with_sysinfo_os() == "Windows"
     var bin_path = ""
     if synthetic_source.len() > 0:
         bin_path = comp.build_binary_from_source_to_path_with_build_settings(target, synthetic_source, test_bin_path, include_paths, defines, link_libs)
@@ -5383,7 +5252,6 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     var compiler_only = 0
     var excluded = 0
     var runnable = 0
-    let manifest = List[str].new()
     for path in files:
         let d = parse_test_directives_for_target(path, true)
         if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
@@ -5415,8 +5283,6 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
             restricted = restricted + keys.len()
             continue
         runnable = runnable + keys.len()
-        for key in &keys:
-            manifest.push(key ++ (if file_excluded > 0: "\tnative" else: "\tshared"))
         if file_excluded == keys.len():
             excluded = excluded + file_excluded
             continue
@@ -5444,227 +5310,9 @@ fn test_agreement_suite(dir: &str, listing: bool) -> i32:
     lane.args = ["--agreement"]
     let compiler = test_running_compiler_path()
     test_pool_prewarm_caches(root, lane, compiler, eligible)
-    let rc = build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
-    if rc == 0: test_report_selector_manifest(manifest)
-    rc
-
-fn test_report_selector_manifest(manifest: &List[str]):
-    with_eprint("agreement selectors sha256=" ++ build_cache_sha256_text(manifest.join("\n")))
-
-fn test_orc_agreement_suite(dir: &str) -> i32:
-    let root = test_command_root()
-    let files = build_graph_test_target_files(root, dir ++ "/*.with")
-    if files.len() == 0:
-        with_eprint("empty orc-agreement suite: " ++ dir)
-        return 1
-    let reviewed = with_fs_read_file("test/foundations/agreement.tsv")
-    let eval_excluded: HashMap[str, str] = [:]
-    for raw_row in reviewed.split("\n"):
-        let row = if raw_row.ends_with("\r"): raw_row.slice(0, raw_row.len() - 1) else: raw_row
-        if row.len() == 0: continue
-        let tab = test_inventory_last_tab(row)
-        if tab <= 0: continue
-        let key = row.slice(0, tab)
-        let status = row.slice(tab + 1, row.len())
-        if status.starts_with("excluded: "):
-            eval_excluded.insert(key ++ "", status ++ "")
-    let eligible = []
-    let selectors = []
-    var restricted = 0
-    var compiler_only = 0
-    var native_cap = 0
-    var runnable = 0
-    let manifest = List[str].new()
-    for path in files:
-        let d = parse_test_directives_for_target(path, true)
-        if d.directive_error.len() > 0 or (d.skip and d.skip_reason.len() == 0):
-            with_eprint(path ++ ": invalid directives " ++ d.directive_error)
-            return 1
-        if test_is_compiler_contract(d):
-            compiler_only = compiler_only + 1
-            continue
-        let keys = test_inventory_keys(path, d)
-        if parse_test_directives_for_target(path).skip:
-            restricted = restricted + keys.len()
-            continue
-        runnable = runnable + keys.len()
-        for key in &keys:
-            if d.evaluator_exclusion.len() > 0 or eval_excluded.contains(key):
-                native_cap = native_cap + 1
-                manifest.push(key ++ "\tnative")
-            else:
-                manifest.push(key ++ "\tshared")
-        eligible.push(build_cache_project_relative(root, path))
-        var names = ""
-        for key in keys:
-            if names.len() > 0: names = names ++ "\n"
-            names = names ++ key.split("\t")[1]
-        selectors.push(names)
-    with_eprint(f"orc-agreement {target_spec_os()}-{target_spec_arch()}: {files.len()} files, {compiler_only} compiler-only, {restricted} restricted, {runnable} runnable ({native_cap} native-capability cases included)")
-    if eligible.len() == 0: return 1
-    let lane = empty_build_graph_target()
-    lane.name = "orc-agreement"
-    lane.args = test_command_pass_through_args(with_arg_count())
-    let compiler = test_running_compiler_path()
-    test_pool_prewarm_caches(root, lane, compiler, eligible)
-    let rc = build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
-    if rc == 0: test_report_selector_manifest(manifest)
-    rc
-
-fn test_process_environment() -> List[str]:
-    if not wl_open_process_symbols(): return []
-    let entries = List[str].new()
-    var location = wl_search_symbol("environ")
-    unsafe:
-        if location == 0:
-            let p = wl_search_symbol("_NSGetEnviron")
-            if p == 0: return []
-            let get: extern "C" fn() -> u64 = *(&p as *const u64 as *const extern "C" fn() -> u64)
-            location = get()
-        if location == 0: return []
-        var cursor = *(location as *const i64)
-        while cursor != 0:
-            let item = *(cursor as *const *const c_char)
-            if item as i64 == 0: break
-            entries.push(with_str_from_cstr(item))
-            cursor += 8
-    entries
-
-fn test_windows_save_environment() -> i64:
-    if not wl_open_process_symbols(): return 0
-    let addr = wl_search_symbol("GetEnvironmentStringsW")
-    if addr == 0 or wl_search_symbol("SetEnvironmentStringsW") == 0 or wl_search_symbol("FreeEnvironmentStringsW") == 0: return 0
-    unsafe:
-        let save: extern "C" fn() -> i64 = *(&addr as *const u64 as *const extern "C" fn() -> i64)
-        save()
-
-fn test_windows_restore_environment(block: i64) -> bool:
-    let set_addr = wl_search_symbol("SetEnvironmentStringsW")
-    let free_addr = wl_search_symbol("FreeEnvironmentStringsW")
-    if block == 0 or set_addr == 0 or free_addr == 0: return false
-    unsafe:
-        let restore: extern "C" fn(i64) -> i32 = *(&set_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        let release: extern "C" fn(i64) -> i32 = *(&free_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        let ok = restore(block)
-        release(block) != 0 and ok != 0
-
-fn test_windows_native_after_guest(path: &str, dir: &str, frame: &str, cwd: &str) -> i32:
-    let load_addr = wl_search_symbol("LoadLibraryExA")
-    let proc_addr = wl_search_symbol("GetProcAddress")
-    let free_addr = wl_search_symbol("FreeLibrary")
-    if cwd.len() == 0 or runtime_getcwd() != cwd or load_addr == 0 or proc_addr == 0 or free_addr == 0:
-        with_eprint("cannot establish native test process inputs")
-        return 1
-    unsafe:
-        let load_image: extern "C" fn(*const u8, i64, u32) -> i64 = *(&load_addr as *const u64 as *const extern "C" fn(*const u8, i64, u32) -> i64)
-        let symbol: extern "C" fn(i64, *const u8) -> u64 = *(&proc_addr as *const u64 as *const extern "C" fn(i64, *const u8) -> u64)
-        let unload: extern "C" fn(i64) -> i32 = *(&free_addr as *const u64 as *const extern "C" fn(i64) -> i32)
-        let dll = test_binary_absolute_path(path) ++ ".native.dll"
-        let file = with_str_to_cstr_ref(dll)
-        let image = load_image(file as *const u8, 0, 0x900 as u32)
-        with_free(file)
-        if image == 0:
-            with_eprint("cannot load native test image " ++ dll)
-            return 1
-        defer: let _unload = unload(image)
-        let main_name = with_str_to_cstr_ref("main")
-        let init_name = with_str_to_cstr_ref("with_runtime_hosted_utf8_args")
-        let entry = symbol(image, main_name as *const u8)
-        let init = symbol(image, init_name as *const u8)
-        with_free(main_name)
-        with_free(init_name)
-        if entry == 0 or init == 0:
-            with_eprint("missing native entry or UTF-8 startup in " ++ dll)
-            return 1
-        let start: extern "C" fn() -> Unit = *(&init as *const u64 as *const extern "C" fn() -> Unit)
-        let run_main: extern "C" fn(i32, i64) -> i32 = *(&entry as *const u64 as *const extern "C" fn(i32, i64) -> i32)
-        let binary = with_str_to_cstr_ref(path)
-        defer: with_free(binary)
-        let argv: [2]i64 = [binary as i64, 0]
-        if with_fs_write_file(dir ++ "/guest-frame", frame) != 0:
-            with_eprint("cannot record the ORC guest observation")
-            return 1
-        start()
-        run_main(1, (&raw const argv) as i64)
-
-fn test_exec_native_after_guest(path: &str, dir: &str, frame: &str, cwd: &str, environment: &List[str]) -> i32:
-    let p = wl_search_symbol("execve")
-    let cd = wl_search_symbol("chdir")
-    if p == 0 or cd == 0 or cwd.len() == 0 or environment.len() == 0:
-        with_eprint("cannot restore the native test process inputs")
-        return 1
-    unsafe:
-        let change: extern "C" fn(*const u8) -> i32 = *(&cd as *const u64 as *const extern "C" fn(*const u8) -> i32)
-        let exec: extern "C" fn(*const u8, i64, i64) -> i32 = *(&p as *const u64 as *const extern "C" fn(*const u8, i64, i64) -> i32)
-        let start = with_str_to_cstr_ref(cwd)
-        let changed = change(start)
-        with_free(start)
-        if changed != 0 or with_fs_write_file(dir ++ "/guest-frame", frame) != 0:
-            with_eprint("could not prepare the native test image")
-            return 1
-        let binary = with_str_to_cstr_ref(path)
-        let argv: [2]i64 = [binary as i64, 0]
-        let envp = with_alloc_zeroed(environment.len() + 1, 8) as i64
-        var cursor = envp
-        for value in environment:
-            *(cursor as *mut i64) = with_str_to_cstr_ref(value) as i64
-            cursor += 8
-        let _failed = exec(binary, (&raw const argv) as i64, envp)
-        with_fs_remove_file(dir ++ "/guest-frame")
-        cursor = envp
-        while cursor < envp + environment.len() * 8:
-            with_free(*(cursor as *const *mut c_void))
-            cursor += 8
-        with_free(envp as *mut c_void)
-        with_free(binary)
-    with_eprint("could not execute native test image")
-    1
-
-fn test_orc_case_supervisor(argc: i32) -> i32:
-    let ticket = f"{with_getpid()}-{with_clock_nanos()}"
-    let dir = runtime_temp_dir() ++ "/with_orc_guest_" ++ ticket
-    if with_fs_mkdir(dir) != 0:
-        with_eprint("could not reserve ORC guest capture directory")
-        return 1
-    defer: with_fs_remove_tree(dir)
-    var argv = build_graph_argv_append("", test_running_compiler_path())
-    for i in 1..argc:
-        argv = build_graph_argv_append(argv, with_arg_at(i))
-    runtime_setenv("WITH_TEST_ORC_GUEST", ticket)
-    let rc = with_exec_argv_capture(argv, dir ++ "/result", dir ++ "/errors", TEST_HANG_GUARD_MS)
-    runtime_setenv("WITH_TEST_ORC_GUEST", "")
-    let result = with_fs_read_file(dir ++ "/result")
-    let errors = with_fs_read_file(dir ++ "/errors")
-    let marker = with_fs_read_file(dir ++ "/terminal")
-    if with_fs_file_exists(dir ++ "/guest-frame") != 0:
-        let frame = with_fs_read_file(dir ++ "/guest-frame")
-        if marker.len() > 0 or not frame.starts_with("WITH-CASE-1 ") or with_getenv_str("WITH_TEST_ORC_NATIVE").len() == 0:
-            with_eprint("invalid ORC completion before native execution")
-            return 1
-        with_write(f"WITH-NATIVE-1 {rc} {result.len()} {errors.len()}\n" ++ result ++ errors ++ frame)
-        return 0
-    if errors.len() > 0: with_ewrite(errors)
-    if rc == 0:
-        if marker.len() != 0:
-            with_eprint("unexpected terminal record from completed ORC guest")
-            return 1
-        with_write(result)
-        return 0
-    let out_path = dir ++ "/orc_agree.stdout.cap"
-    let err_path = dir ++ "/orc_agree.stderr.cap"
-    if result.len() == 0 and with_fs_file_exists(out_path) != 0 and with_fs_file_exists(err_path) != 0:
-        let stderr = with_fs_read_file(err_path)
-        let kind = test_guest_terminal_kind(rc, marker, stderr)
-        if kind.len() > 0:
-            let stdout = with_fs_read_file(out_path)
-            with_write(f"WITH-CASE-1 {kind} {rc} {stdout.len()} {stderr.len()}\n" ++ stdout ++ stderr)
-            return 0
-    with_eprint(f"ORC guest process exited {rc} without a complete result")
-    if rc == 124: 124 else: 1
+    build_graph_run_test_pool_cases(root, lane, compiler, eligible, false, selectors)
 
 fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32, debug_info: bool) -> i32:
-    if cli_has_flag(argc, "--orc-case") and with_getenv_str("WITH_TEST_ORC_GUEST").len() == 0:
-        return test_orc_case_supervisor(argc)
     let verbose = cli_test_verbose(argc)
     var quiet = cli_test_quiet(argc)
     if verbose:
@@ -5674,11 +5322,10 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
     let targets = test_command_collect_targets(argc)
     let inventory = cli_has_flag(argc, "--agreement-inventory")
     let agreement = cli_has_flag(argc, "--agreement")
-    let orc = cli_has_flag(argc, "--orc-agreement")
-    let worker = cli_has_flag(argc, "--eval-case") or cli_has_flag(argc, "--orc-case")
+    let worker = cli_has_flag(argc, "--eval-case")
     let objects = cli_has_flag(argc, "--object-pairs")
-    if agreement or orc or worker or objects or inventory:
-        if targets.len() == 0 or (worker and (targets.len() != 1 or test_target_is_directory(targets[0]))) or cli_has_flag(argc, "--validate-only") or (agreement as i32 + orc as i32 + worker as i32 + objects as i32 + inventory as i32) != 1 or (cli_has_flag(argc, "--eval-case") and cli_has_flag(argc, "--orc-case")):
+    if agreement or worker or objects or inventory:
+        if targets.len() == 0 or (worker and (targets.len() != 1 or test_target_is_directory(targets[0]))) or cli_has_flag(argc, "--validate-only") or (agreement as i32 + worker as i32 + objects as i32 + inventory as i32) != 1:
             with_eprint("expected test files and one execution mode")
             return 1
     if inventory or (cli_has_flag(argc, "--agreement") and targets.len() == 1 and test_target_is_directory(targets[0])):
@@ -5686,11 +5333,6 @@ fn run_test_command(argc: i32, opt_level: i32, no_std: bool, alloc_mode: bool, r
             with_eprint("agreement inventory requires one unfiltered directory")
             return 1
         return test_agreement_suite(targets[0], inventory)
-    if cli_has_flag(argc, "--orc-agreement") and targets.len() == 1 and test_target_is_directory(targets[0]):
-        if filter.len() != 0:
-            with_eprint("orc-agreement suite requires an unfiltered directory")
-            return 1
-        return test_orc_agreement_suite(targets[0])
     if targets.len() == 0:
         let build_options = build_command_options_default()
         build_options.opt_level = opt_level
@@ -6372,132 +6014,6 @@ fn run_doc_command(argc: i32, source: &str, output: &str, no_std: bool, alloc_mo
         with_eprint("warning: --open generated documentation but browser opening is not implemented in this compiler build")
     0
 
-fn print_repl_session_commands:
-    for (name, operand, description) in jup_command_catalog():
-        var usage = name ++ (if operand.len() > 0: " " ++ operand else: "")
-        while usage.len() < 22: usage = usage ++ " "
-        with_write("  " ++ usage ++ description ++ "\n")
-
-fn print_repl_help:
-    with_write("REPL Commands:\n")
-    with_write("  :help                 Show REPL and session commands\n")
-    with_write("  :reset                Reset session state\n")
-    with_write("  :quit, :exit          Exit the REPL\n")
-    with_write("\n")
-    with_write("Session Commands:\n")
-    print_repl_session_commands()
-    with_write("\n")
-    with_write("Declarations, imports, and bindings persist across inputs in the session.\n")
-
-fn run_repl_command(argc: i32, no_std: bool, alloc_mode: bool, runtime_available: bool, prelude_mode: i32) -> i32:
-    if no_std:
-        with_eprint("error: repl requires the standard library")
-        return 1
-    let cwd = runtime_getcwd()
-    let created = session_engine_create(test_running_compiler_path(), cwd, 1)
-    var eng = created.0
-    if created.1.len() > 0:
-        with_eprint("error: repl session init failed: " ++ created.1)
-        return 1
-    with_write("With REPL\n")
-    print_repl_help()
-    var pending_line = ""
-    var exit_status = 0
-    while true:
-        var line = ""
-        if pending_line.len() > 0:
-            line = pending_line
-            pending_line = ""
-        else:
-            with_write("with> ")
-            line = with_read_line_stdin()
-            if line.len() == 0:
-                with_write("\n")
-                let _d = session_engine_dispose(eng)
-                return exit_status
-        let trimmed = line.trim()
-        if trimmed.len() == 0:
-            continue
-        if trimmed == ":quit" or trimmed == ":exit":
-            let _d = session_engine_dispose(eng)
-            return exit_status
-        if trimmed == ":help":
-            print_repl_help()
-            continue
-        if trimmed == ":reset":
-            let reset = session_engine_reset(eng)
-            eng = reset.0
-            if reset.1.len() > 0:
-                with_eprint(reset.1)
-                continue
-            exit_status = 0
-            with_write("session reset\n")
-            continue
-        if trimmed.starts_with(":"):
-            with_eprint("error: unknown repl command '" ++ trimmed ++ "'")
-            let _d = session_engine_dispose(eng)
-            return 2
-
-        var entry = line.trim_end()
-        var collecting_block = false
-        while true:
-            let (status, _) = jupyter_is_complete(entry)
-            if status == "incomplete":
-                let opens_block = jupyter_is_complete(entry ++ "\n1").0 == "invalid"
-                if not opens_block: with_write("...   ")
-                let next = with_read_line_stdin()
-                if next.len() == 0:
-                    break
-                let next_raw = next.trim_end()
-                if opens_block and next_raw.len() > 0 and (next_raw.byte_at(0) == 32 or next_raw.byte_at(0) == 9):
-                    collecting_block = true
-                entry = entry ++ "\n" ++ next_raw
-                continue
-            if collecting_block:
-                let next = with_read_line_stdin()
-                if next.len() == 0:
-                    break
-                let next_raw = next.trim_end()
-                if next_raw.trim().len() == 0:
-                    break
-                let first_ch = next_raw.byte_at(0)
-                let trimmed_next = next_raw.trim()
-                if first_ch != 32 and first_ch != 9 and not (trimmed_next.starts_with("else") or trimmed_next.starts_with("catch")):
-                    pending_line = next
-                    break
-                entry = entry ++ "\n" ++ next_raw
-                continue
-            break
-
-        let cmd = jupyter_parse_command(entry)
-        if cmd.is_command and not cmd.timed():
-            var site = sess_diagnostic("session", 1, 1)
-            let (ok_c, pl_c, _ek_c, em_c) = jupyter_interactive_command(eng, cmd, entry, site)
-            if ok_c:
-                exit_status = 0
-                if pl_c.len() > 0:
-                    with_write(pl_c)
-                    if not pl_c.ends_with("\n"): with_write("\n")
-            else:
-                if em_c.len() > 0: with_eprint(em_c)
-            continue
-
-        let (next_engine, res, timing) = jupyter_submit_source(eng, entry, true, cmd)
-        eng = next_engine
-        if res.ok: exit_status = 0
-        jup_emit_terminal_output(res)
-        if timing.len() > 0: with_write(timing)
-        if not res.ok:
-            if res.error_message.len() > 0:
-                with_eprint(res.error_message)
-            if res.error_kind == SESS_ERR_POISONED or eng.state != SESSION_STATE_READY:
-                let _d = session_engine_dispose(eng)
-                return 1
-            if not res.caught_unwind:
-                exit_status = 1
-    let _d = session_engine_dispose(eng)
-    exit_status
-
 fn run_fmt_command(argc: i32) -> i32:
     let write_mode = cli_has_flag(argc, "-w")
     let list_mode = cli_has_flag(argc, "-l")
@@ -6614,7 +6130,6 @@ fn print_usage:
     with_write("\n")
     with_write("  fmt              Format With source\n")
     with_write("  doc              Generate documentation\n")
-    with_write("  repl             Start an interactive session\n")
     with_write("  lsp              Start the language server\n")
     with_write("  migrate          Migrate C source to With\n")
     with_write("\n")
@@ -6672,7 +6187,6 @@ fn print_usage:
     with_write("  --validate-all   Run all MIR validators from 'check'\n")
     with_write("  --validate-only  With 'test': run all MIR validators over each test and run none\n")
     with_write("  --agreement      With 'test': compare native and restricted evaluator results\n")
-    with_write("  --orc-agreement  With 'test': compare native and in-process ORC JIT results\n")
     with_write("  --object-pairs   With 'test': compare independent repeat and mapped objects\n")
     with_write("  --strip-comments With 'fmt': remove the comments nothing reads from files or\n")
     with_write("                   directories and leave the code as written (-w, -l, --check);\n")
@@ -6709,25 +6223,6 @@ fn print_doc_usage:
     with_write("  --debug-alloc-filter=<mode>\n")
     with_write("                   Leak report filter: all, non-root, roots\n")
     with_write("  --prelude=<mode> Select prelude mode: full, alloc, core, none\n")
-
-fn print_repl_usage:
-    with_write("Usage: with repl [options]\n")
-    with_write("\n")
-    with_write("Starts an interactive session. Declarations, imports, and bindings persist across inputs.\n")
-    with_write("\n")
-    with_write("REPL Commands:\n")
-    with_write("\n")
-    with_write("  :help                 Show REPL and session commands\n")
-    with_write("  :reset                Reset session state\n")
-    with_write("  :quit, :exit          Exit the REPL\n")
-    with_write("\n")
-    with_write("Session Commands:\n")
-    with_write("\n")
-    print_repl_session_commands()
-    with_write("\n")
-    with_write("REPL Options:\n")
-    with_write("\n")
-    with_write("  -h, --help        Print this help and exit\n")
 
 fn print_build_usage:
     with_write("Usage: with build [source.with|:target] [options]\n")

@@ -91,7 +91,7 @@ fn codegen_units_assign_from_mir(mir_ptr: i64, unit_count: i32) -> CodegenUnitAs
 
 fn codegen_unit_emit_module(ctx: i64, unit_module: i64, obj_path: &str, opt_level: i32, k: i32, do_profile: bool) -> i32:
     let t_unit = runtime_clock_nanos()
-    let tm = wl_init_target_machine(unit_module, opt_level, runtime_session_unwind_enabled())
+    let tm = wl_init_target_machine(unit_module, opt_level)
     if tm == 0:
         runtime_eprint(f"error: codegen-units target machine init failed for unit {k}")
         wl_module_dispose(unit_module)
