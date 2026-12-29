@@ -214,7 +214,7 @@ unsafe fn regex_pattern_info_count(code: *const i8, what: c_int, label: &str) ->
 
 // Dedicated lexical scope so both PCRE2 handles are armed with `defer`
 // immediately after acquisition and released in LIFO order before status
-// translation, including on allocation panics or loop-back-edge interrupts (D285).
+// translation.
 unsafe fn regex_match_exec_and_copy(code: *const i8, text: &str, start_offset: i32) -> (i32, List[i32]):
     let spans: List[i32] = []
     let gcontext = regex_general_context("Regex.captures_at")

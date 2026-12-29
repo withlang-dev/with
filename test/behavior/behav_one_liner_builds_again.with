@@ -1,0 +1,81 @@
+//! expect-stdout: ok
+
+// A kept one-liner stands for its text alone. One that reads a file of the
+// project, or that warns, is built on every run: the second run sees the
+// edited file, and says the warning again. Another with.toml is another
+// program, and so is the same text given in two parts.
+use std.fs
+use std.process
+use std.sysinfo
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn run(work: &str, base: &str, argv: &List[str]) -> (i32, str, str):
+    let r = run_to_files_in(work, argv, base ++ "/out.txt", base ++ "/err.txt")
+    (r.code, read_file(base ++ "/out.txt") ?? "", read_file(base ++ "/err.txt") ?? "")
+
+fn kept_programs(base: &str) -> isize:
+    let listing = list_files_text(base ++ "/xdg/with/one-liners/cache").unwrap_or("")
+    [line for line in listing.split("\n") if line.len() > 0].len()
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-behav-one-liner-again-{pid()}"
+    let _clean = remove_tree(base)
+    let work = base ++ "/work"
+    assert(mkdir_p(work).is_ok())
+    let prev_xdg = env("XDG_CACHE_HOME")
+    set_env("XDG_CACHE_HOME", base ++ "/xdg")
+
+    for text in ["first", "second"]:
+        assert(write_file(work ++ "/helper.with", f"pub fn word() -> str: \"{text}\"\n").is_ok())
+        let (code, out, err) = run(work, base, &[compiler, "-e", "use helper; print(word())"])
+        assert(code == 0 and out == text ++ "\n", f"an imported file that changed: code {code} out {out} err {err}")
+
+    for text in ["first", "second"]:
+        assert(write_file(work ++ "/note.txt", text).is_ok())
+        let (code, out, err) = run(work, base, &[compiler, "-e", "const NOTE: str = embed_file(\"note.txt\"); print(NOTE)"])
+        assert(code == 0 and out == text ++ "\n", f"an embedded file that changed: code {code} out {out} err {err}")
+
+    for word in ["1", "2"]:
+        assert(write_file(work ++ "/word.h", f"#define WORD {word}\n").is_ok())
+        let (code, out, err) = run(work, base, &[compiler, "-e", "use c_import(\"word.h\"); print(WORD)"])
+        assert(code == 0 and out == word ++ "\n", f"a C header that changed: code {code} out {out} err {err}")
+
+    for time in 1..3:
+        let (code, out, err) = run(work, base, &[compiler, "-e", "let s: HashSet[i32] = [1, 1]; print(s.len())"])
+        assert(code == 0 and out == "1\n" and err.contains("duplicate element in a set literal"), f"the warning on run {time}: code {code} out {out} err {err}")
+
+    let shown = "print(f\"{a} {__FILE__}\")"
+    let (_, both, _) = run(work, base, &[compiler, "-e", "let a = 1", "-e", shown])
+    let (_, one, _) = run(work, base, &[compiler, "-e", "let a = 1\n" ++ shown])
+    assert(both == "1 <cli -e>\n" and one == "1 <cli -e #1>\n", f"two parts and one with the same text: {both}{one}")
+
+    let adds = "let big: i32 = 2147483647; print(big + args.len() as i32)"
+    let (checked, _, said) = run(work, base, &[compiler, "-e", adds, "--", "one"])
+    assert(checked != 0 and said.contains("overflow"), f"an overflow panics: code {checked} err {said}")
+    assert(write_file(work ++ "/with.toml", "[package]\nname = \"wraps\"\n\n[build]\noverflow = \"wrap\"\n").is_ok())
+    let (wrapped, low, why) = run(work, base, &[compiler, "-e", adds, "--", "one"])
+    assert(wrapped == 0 and low == "-2147483648\n", f"with.toml says wrap: code {wrapped} out {low} err {why}")
+
+    let kept = kept_programs(base)
+    assert(kept == 4, f"kept: the two that name themselves and the two that add, not {kept}")
+    if os() != "Windows":
+        let dep = work ++ "/.with/deps/c/quiet/1.0"
+        assert(mkdir_p(dep).is_ok())
+        assert(write_file(dep ++ "/metadata.json", "{\n  \"name\": \"quiet\",\n  \"version\": \"1.0\",\n  \"include_paths\": [],\n  \"lib_paths\": [],\n  \"libs\": [],\n  \"defines\": [],\n  \"link_args\": [],\n  \"components\": []\n}\n").is_ok())
+        for section in ["[link]\nlibs = [\"m\"]\n", "[deps.c.m]\nlink = [\"m\"]\n", "[deps]\nc.quiet = \"1.0\"\n"]:
+            assert(write_file(work ++ "/with.toml", "[package]\nname = \"links\"\n\n" ++ section).is_ok())
+            let (linked, seven, more) = run(work, base, &[compiler, "-e", "print(7)"])
+            assert(linked == 0 and seven == "7\n", f"{section}: code {linked} out {seven} err {more}")
+            assert(kept_programs(base) == 4, f"a program that may link a library is not kept: {section}")
+
+    set_env("XDG_CACHE_HOME", prev_xdg)
+    let _done = remove_tree(base)
+    print("ok")

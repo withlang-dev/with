@@ -412,9 +412,7 @@ See §2.4 for scope cleanup, §§14.7 and 14.9 for cancellation and
 structured concurrency, and [§18.5c](../toolchain/bundles-and-interfaces.md#session-admission)
 for the boundary of a participating bundle.
 
-*Implementation status (D285). Structured session unwinding is implemented
-on macOS (verified by `test/internals_compiler/d285_gate_a4_test.with` and
-`test/internals_compiler/session_suite_{a..h}_test.with`); Linux and Windows
-verification is tracked in #4037.*
+*Implementation status (D285). Not implemented: the session engine this
+section governs was taken out of the compiler on 2026-12-28 (D300).*
 
 ---

@@ -1052,10 +1052,8 @@ impl Codegen:
             return declare_module_binding_global(name_sym, global_ty, is_mut)
         define_module_binding_global(name_sym, global_ty, init, is_mut)
 
-    fn loaded_by_earlier_cell() -> bool: session_cell and current_decl_index < sema.session_first_decl
-
     mut fn register_module_global_drop(name_sym: i32, tid: i32):
-        if tid == 0 or sema.type_needs_drop_frozen(tid) == 0 or loaded_by_earlier_cell(): return
+        if tid == 0 or sema.type_needs_drop_frozen(tid) == 0: return
         for i in 0..module_drop_global_syms.len():
             if module_drop_global_syms[i] == name_sym: return
         module_drop_global_syms.push(name_sym)
@@ -1073,7 +1071,6 @@ impl Codegen:
             register_module_global_drop(name_sym, result_tid)
         if current_decl_is_imported_module_symbol() and not tree_bundle_carries_current_decl():
             return true
-        if loaded_by_earlier_cell(): return true
         module_runtime_init_syms.push(name_sym)
         module_runtime_init_nodes.push(value_node)
         module_runtime_init_type_ids.push(result_tid)
@@ -1242,7 +1239,6 @@ impl Codegen:
         saved
 
     mut fn emit_mir_body_blocks(function: i64, mir_body: &MirBody, label: &str, node: i32):
-        let outer_eh = mir_eh_enter_function()
         mir_bind_global_locals(mir_body)
         for bb in 0..mir_body.block_count():
             mir_bb_values.push(wl_append_bb(context, function, f"mir.bb{bb}"))
@@ -1255,7 +1251,6 @@ impl Codegen:
                 continue
             wl_position_at_end(builder, mir_bb_values[bb])
             mir_emit_block_or_report(mir_body, bb, label, node)
-        mir_eh_leave_function(outer_eh)
         mir_terminate_default_unreachable()
 
     mut fn emit_module_runtime_init_fn(name_sym: i32, value_node: i32, result_tid: i32) -> i64:

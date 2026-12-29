@@ -1455,7 +1455,7 @@ Useful project facts for AI contributors:
 - Bootstrap uses a multi-stage fixpoint; stage outputs should match.
 - LLVM is the backend.
 - Build system: `build.with` using With code (`with build`).
-- `with build`, `with run`, `with test`, `with fmt`, `with doc`, `with repl` are the CLI surface.
+- `with build`, `with run`, `with test`, `with fmt`, `with doc` are the CLI surface.
 - `with migrate` translates C source to With.
 - C interop is a day-zero requirement.
 ```

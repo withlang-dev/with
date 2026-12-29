@@ -1,14 +1,11 @@
 # `.wo` bundles: compile a migrated corpus once, link it forever
 
-## Session capability metadata (D285)
+## Session records in older manifests
 
-For new artifacts see [§18.5c](bundles-and-interfaces.md#session-admission)
-and the [manifest and admission protocol](../completed/017-orc-session-unwind.md#63-capability-manifest).
-The session loader checks proof for each reached entry in a verified
-object. An existing manifest without this extension grants no proof.
-Preserve existing objects, interfaces, manifests, keys and pins. Recovery
-of a matching verified artifact or a diagnostic follows D282. The older
-build descriptions below do not authorize a rebuild or a manifest rewrite.
+A bundle built between 2026-12-18 and 2026-12-28 may carry `session-proof` and
+`session-requires` rows in its manifest. The session engine that read them is
+gone (D300). Nothing reads them now, and they do not make a bundle stale:
+preserve existing objects, interfaces, manifests, keys and pins (D282).
 
 ## Consuming an explicit store
 

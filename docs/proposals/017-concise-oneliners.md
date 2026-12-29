@@ -802,10 +802,10 @@ against the shorthand, raised before it ships.
 ### Startup and repeated use
 
 Measure end-to-end latency for `with -e 'print(1)'` and a typical `-n`
-filter before changing execution. Run the expanded program through the
-session engine’s JIT and cache compiled code by its inputs (D50). Repeated
-invocations on different files reuse the compilation. Each invocation
-reads its own input and starts with fresh program state.
+filter before changing execution. Build the expanded program as an ordinary
+program and keep it by its inputs (D50). Repeated invocations on different
+files start the program already built. Each invocation reads its own input
+and starts with fresh program state.
 
 Measure cold and warm runs separately. Set release targets from the
 baseline and gate regressions in a benchmark lane. Run a UAT scenario per

@@ -354,9 +354,8 @@ pub fn rt_raise(sig: i32) -> i32:
     proc_exit(128 + sig)
 
 pub fn rt_backtrace_print() {}
-pub fn rt_backtrace_print_fd(fd: i32) {}
 pub fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32: 0
-pub fn rt_backtrace_print_frames(buf: *const i64, n: i32, fd: i32) {}
+pub fn rt_backtrace_print_frames(buf: *const i64, n: i32) {}
 
 pub fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64:
     -1
@@ -1689,21 +1688,6 @@ pub fn strlen(s: *const u8) -> u64:
 // the runtime-domain-audit lane records each call's effect by its C symbol
 // instead (spec §16.2b.14, D76). The memory.size/memory.grow declarations
 // are LLVM intrinsics, not foreign calls.
-// ── D285 session unwind stubs (Wasm target) ─────────────────────────────────
-pub fn rt_unwind_raise(exn: *mut u8) -> i32: -1
-pub fn rt_unwind_delete(exn: *mut u8): ()
-pub fn rt_unwind_resume_addr() -> u64: 0
-pub fn rt_unwind_get_ip(ctx: *mut u8) -> u64: 0
-pub fn rt_unwind_get_region_start(ctx: *mut u8) -> u64: 0
-pub fn rt_unwind_get_lsda(ctx: *mut u8) -> *const u8: null
-pub fn rt_unwind_set_gr(ctx: *mut u8, reg: i32, val: u64): ()
-pub fn rt_unwind_set_ip(ctx: *mut u8, ip: u64): ()
-pub fn rt_win_raise_exception(code: u32, flags: u32, nargs: u32, args: *const u64): ()
-pub fn rt_win_load_dll_restricted(path_utf8: *const u8, path_len: i64) -> u64: 0
-pub fn rt_win_get_proc(handle: u64, sym_cstr: *const u8) -> u64: 0
-pub fn rt_win_free_dll(handle: u64) -> i32: 0
-pub fn rt_win_has_unwind_entry(pc: u64) -> i32: 0
-
 contract wasi:
     domain errno thread
     domain environ process written by any

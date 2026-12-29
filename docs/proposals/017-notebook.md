@@ -2,6 +2,8 @@
 
 `with notebook` starts a local web server and opens the notebook in the user’s default browser. A new notebook opens with the cursor in the first cell, ready to type. The application and the With execution engine ship in the `with` binary.
 
+**Status.** Not built. An early `with notebook` was taken out of the compiler on 2026-12-28 ([D300](../meetings/2026-12-28-D300-the-session-engine-leaves-the-compiler.md)).
+
 ## Three ways to work
 
 | Command | What opens | What Save writes |

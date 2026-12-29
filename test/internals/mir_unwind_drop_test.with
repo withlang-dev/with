@@ -1,7 +1,0 @@
-//! expect-stdout: ok
-
-use MirValidationTests
-
-fn main:
-    mir_test_unwind_drop()
-    print("ok")
