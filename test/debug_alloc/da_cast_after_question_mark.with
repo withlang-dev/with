@@ -1,0 +1,17 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: err no
+// A cast between a type and its distinct type gives one value, released once.
+type Name = distinct str
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn read(k: i32) -> Result[str, str]: if k > 1: Err("no") else: Ok(big(k))
+fn named(k: i32) -> Result[Name, str]:
+    let s = read(k)?
+    Ok(s as Name)
+fn show(k: i32):
+    match named(k):
+        Ok(n) => print(n as str)
+        Err(e) => print("err " ++ e)
+fn main:
+    show(1)
+    show(2)

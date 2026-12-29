@@ -1,0 +1,8 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 2 true
+// A block that ends in an element read gives that value wherever the block stands.
+fn pick[T](a: T) -> T: a
+fn main:
+    let xs = [1, 2, 3]
+    let bs = [false, true]
+    print(f"{pick({ let k = 1; xs[k] })} {pick({ let k = 1; bs[k] })}")

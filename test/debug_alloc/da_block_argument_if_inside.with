@@ -1,0 +1,7 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 3
+// A block that ends in an element read gives that value wherever the block stands.
+fn id(a: i32) -> i32: a
+fn main:
+    let xs = [1, 2, 3]
+    print(id({ let k = 2; if k > 1: xs[k] else: xs[0] }))

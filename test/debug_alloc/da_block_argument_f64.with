@@ -1,0 +1,7 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 2.5
+// A block that ends in an element read gives that value wherever the block stands.
+fn fid(a: f64) -> f64: a
+fn main:
+    let fs = [1.5, 2.5]
+    print(fid({ let k = 1; fs[k] }))

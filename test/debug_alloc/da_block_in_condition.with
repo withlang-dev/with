@@ -1,0 +1,6 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: yes
+// A block that ends in an element read gives that value wherever the block stands.
+fn main:
+    let xs = [1, 2, 3]
+    if ({ let k = 1; xs[k] }) > 1: print("yes")

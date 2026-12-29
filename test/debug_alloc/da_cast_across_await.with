@@ -1,0 +1,10 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap 7
+// A cast between a type and its distinct type gives one value, released once.
+type Name = distinct str
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+async fn seven -> i32: 7
+async fn main:
+    let n = big(1) as Name
+    let v = seven().await
+    print(f"{n as str} {v}")

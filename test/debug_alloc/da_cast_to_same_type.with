@@ -1,0 +1,8 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap 1-a-string-long-enough-to-live-on-the-heap
+// A cast to the type a value already has gives one value, released once.
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn main:
+    let s = big(1)
+    let t = s as str
+    print(f"{s} {t}")

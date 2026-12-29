@@ -1,0 +1,9 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 8
+// A pipeline has a type like any other expression, so its value can stand anywhere.
+type P { x: i32 }
+fn two(a: i32, b: i32) -> i32: a + b
+fn main:
+    let n = 3
+    let p = P { x: n |> two(5) }
+    print(p.x)

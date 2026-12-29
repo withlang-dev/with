@@ -1,0 +1,9 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap
+// A `scope` expression has a type like any other, so its value can stand anywhere.
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn main:
+    print(scope s {
+        let h = s.spawn(() => 1)
+        big(h.join())
+    })

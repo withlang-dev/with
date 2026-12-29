@@ -1,0 +1,8 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 5 1-a-string-long-enough-to-live-on-the-heap
+// A cast to a type parameter gives one value, released once.
+type Id = distinct i32
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn to[T](x: i32) -> T: x as T
+fn same[T](s: str) -> T: s as T
+fn main: print(f"{to[Id](5) as i32} {same[str](big(1))}")
