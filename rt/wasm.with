@@ -743,6 +743,12 @@ pub fn rt_file_mode(path: *const c_char) -> i32:
         return RT_S_IFLNK | 0o777
     RT_S_IFREG | 0o644
 
+pub fn rt_fchmod(fd: i32, mode: i32) -> i32:
+    -1
+
+pub fn rt_fd_mode(fd: i32) -> i32:
+    -1
+
 fn wasm_lstat_is_dir(path: *const u8) -> bool:
     let mode = rt_file_mode(path as *const c_char)
     mode >= 0 and (mode & RT_S_IFMT) == RT_S_IFDIR

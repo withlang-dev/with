@@ -1,0 +1,401 @@
+use std.box
+use std.collections
+use std.crypto.hmac
+use std.json
+use std.option
+use std.result
+use std.sync
+use std.time
+use std.traits
+use rt.rt_core
+
+pub const JUPYTER_PROTOCOL_VERSION: str = "5.3"
+pub const JUPYTER_DELIM: str = "<IDS|MSG>"
+pub const DEFAULT_DIGEST_HISTORY_SIZE: i64 = 65536
+
+pub enum WireError:
+    MissingDelimiter
+    MalformedFrameCount(i64)
+    InvalidIdentity(str)
+    UnsignedMessage
+    InvalidSignature
+    DuplicateSignature
+    InvalidUtf8(str)
+    InvalidJson(str, str)
+    InvalidHeader(str)
+
+pub type WireHeader {
+    pub msg_id: str,
+    pub session: str,
+    pub username: str,
+    pub date: str,
+    pub msg_type: str,
+    pub version: str,
+}
+
+pub type WireMessage {
+    pub idents: List[List[u8]],
+    pub header: WireHeader,
+    pub header_raw: str,
+    pub header_json: Json,
+    pub parent_header_json: Json,
+    pub metadata_json: Json,
+    pub content_json: Json,
+    pub buffers: List[List[u8]],
+}
+
+type WireReplayState {
+    lock: AtomicI64,
+    counter: AtomicI64,
+    history_set: HashMap[str, i64],
+    history_ring: List[str],
+    ring_head: isize,
+    max_history: i64,
+}
+
+pub type WireSession {
+    secret_key: str,
+    sess_id: str,
+    nonce_hex: str,
+    user: str,
+    state: Box[WireReplayState],
+}
+
+fn wire_str_bytes(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn wire_clone_bytes(src: &List[u8]) -> List[u8]:
+    var out = List[u8].with_capacity(src.len())
+    for b in src:
+        out.push(b)
+    out
+
+fn wire_slice_bytes(src: []u8) -> List[u8]:
+    var out = List[u8].with_capacity(src.len())
+    var i: isize = 0
+    while i < src.len():
+        out.push(src[i])
+        i = i + 1
+    out
+
+fn wire_is_delim(frame: &List[u8]) -> bool:
+    if frame.len() != 9:
+        return false
+    frame[0] == '<' and frame[1] == 'I' and frame[2] == 'D' and frame[3] == 'S' and frame[4] == '|' and frame[5] == 'M' and frame[6] == 'S' and frame[7] == 'G' and frame[8] == '>'
+
+fn wire_random_nonce_hex() -> str:
+    var raw: [u8; 8] = [0u8; 8]
+    with_fill_random(&raw mut raw[0], 8)
+    let hex = "0123456789abcdef"
+    var out = List[u8].with_capacity(16)
+    var i = 0
+    while i < 8:
+        let b = raw[i]
+        out.push(hex[((b >> 4u8) & 0x0fu8) as isize])
+        out.push(hex[(b & 0x0fu8) as isize])
+        i = i + 1
+    match str.from_utf8(&out):
+        Ok(s) => s
+        Err(_) => "0000000000000000"
+
+fn wire_utc_iso8601_now() -> Result[str, WireError]:
+    let ns = with_wall_clock_nanos()
+    match DateTime.from_unix_nanos(ns):
+        Ok(dt) =>
+            let dto = DateTimeOffset.utc(dt)
+            Ok(dto.format())
+        Err(_) => Err(WireError.InvalidHeader("system wall clock out of RFC 3339 range"))
+
+fn wire_is_ascii_digit(b: u8) -> bool:
+    b >= '0' and b <= '9'
+
+fn wire_check_rfc3339_prefix(date: &str) -> bool:
+    if date.len() < 20:
+        return false
+    if date[4] != '-' or date[7] != '-' or date[10] != 'T' or date[13] != ':' or date[16] != ':':
+        return false
+    let dpos = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+    for p in dpos:
+        if not wire_is_ascii_digit(date[p]):
+            return false
+    true
+
+pub fn is_valid_iso8601_utc(date: &str) -> bool:
+    if not wire_check_rfc3339_prefix(date):
+        return false
+    let n = date.len()
+    if date[n - 1] != 'Z':
+        return false
+    if n > 20:
+        if date[19] != '.' or n < 22 or n > 30:
+            return false
+        var i: isize = 20
+        while i < n - 1:
+            if not wire_is_ascii_digit(date[i]):
+                return false
+            i = i + 1
+    DateTimeOffset.parse(date).is_ok()
+
+pub fn is_valid_rfc3339_timestamp(date: &str) -> bool:
+    if not wire_check_rfc3339_prefix(date):
+        return false
+    let n = date.len()
+    var idx: isize = 19
+    if idx < n and date[idx] == '.':
+        idx = idx + 1
+        let frac_start = idx
+        while idx < n and wire_is_ascii_digit(date[idx]):
+            idx = idx + 1
+        let frac_len = idx - frac_start
+        if frac_len < 1 or frac_len > 9:
+            return false
+    if idx == n - 1 and date[idx] == 'Z':
+        return DateTimeOffset.parse(date).is_ok()
+    if idx + 6 == n and (date[idx] == '+' or date[idx] == '-') and date[idx + 3] == ':':
+        if wire_is_ascii_digit(date[idx + 1]) and wire_is_ascii_digit(date[idx + 2]) and wire_is_ascii_digit(date[idx + 4]) and wire_is_ascii_digit(date[idx + 5]):
+            return DateTimeOffset.parse(date).is_ok()
+    false
+
+fn wire_parse_json_object(frame: &List[u8], label: &str) -> Result[(str, Json), WireError]:
+    let text = match str.from_utf8(frame):
+        Ok(s) => s
+        Err(_) => return Err(WireError.InvalidUtf8(label.to_owned()))
+    let parsed = match from_json_strict[Json](&text):
+        Ok(v) => v
+        Err(_) => return Err(WireError.InvalidJson(label.to_owned(), "invalid strict JSON syntax"))
+    match parsed:
+        Json.Object(_) => Ok((text, parsed))
+        _ => Err(WireError.InvalidJson(label.to_owned(), "expected JSON object"))
+
+fn wire_extract_header_str(map: &HashMap[str, Json], key: &str, required: bool) -> Result[str, WireError]:
+    match map.get(key):
+        Some(v) =>
+            match v:
+                Json.String(s) =>
+                    if required and s.len() == 0:
+                        return Err(WireError.InvalidHeader("required header field '" ++ key ++ "' cannot be empty"))
+                    Ok(s.to_owned())
+                _ => Err(WireError.InvalidHeader("header field '" ++ key ++ "' must be a string"))
+        None =>
+            if required:
+                Err(WireError.InvalidHeader("missing required header field '" ++ key ++ "'"))
+            else:
+                Ok("")
+
+fn wire_extract_header(header_json: &Json) -> Result[WireHeader, WireError]:
+    match header_json:
+        Json.Object(map) =>
+            let msg_id = wire_extract_header_str(map, "msg_id", true)?
+            let msg_type = wire_extract_header_str(map, "msg_type", true)?
+            let session = wire_extract_header_str(map, "session", false)?
+            let username = wire_extract_header_str(map, "username", false)?
+            let date = match map.get("date"):
+                Some(v) =>
+                    match v:
+                        Json.String(s) =>
+                            if not is_valid_rfc3339_timestamp(s):
+                                return Err(WireError.InvalidHeader("header field 'date' is not a valid RFC 3339 timestamp"))
+                            s.to_owned()
+                        _ => return Err(WireError.InvalidHeader("header field 'date' must be a string"))
+                None => ""
+            let version = wire_extract_header_str(map, "version", false)?
+            Ok(WireHeader { msg_id, session, username, date, msg_type, version })
+        _ => Err(WireError.InvalidHeader("header is not a JSON object"))
+
+fn wire_header_to_json(hdr: &WireHeader) -> str:
+    "{\"date\":" ++ json_quote(&hdr.date) ++ ",\"msg_id\":" ++ json_quote(&hdr.msg_id) ++ ",\"msg_type\":" ++ json_quote(&hdr.msg_type) ++ ",\"session\":" ++ json_quote(&hdr.session) ++ ",\"username\":" ++ json_quote(&hdr.username) ++ ",\"version\":" ++ json_quote(&hdr.version) ++ "}"
+
+pub fn WireSession.with_history_limit(key: str, session_id: str, username: str, max_history: i64) -> WireSession:
+    let cap = if max_history < 1: 1 else: max_history
+    let st = WireReplayState {
+        lock: atomic_new(0),
+        counter: atomic_new(0),
+        history_set: HashMap.new(),
+        history_ring: List[str].new(),
+        ring_head: 0,
+        max_history: cap,
+    }
+    WireSession {
+        secret_key: key,
+        sess_id: session_id,
+        nonce_hex: wire_random_nonce_hex(),
+        user: username,
+        state: Box.new(st),
+    }
+
+pub fn WireSession.new(key: str, session_id: str, username: str) -> WireSession:
+    WireSession.with_history_limit(key, session_id, username, DEFAULT_DIGEST_HISTORY_SIZE)
+
+impl WireSession:
+    pub fn session_id() -> str:
+        sess_id.to_owned()
+
+    pub fn key() -> str:
+        secret_key.to_owned()
+
+    pub fn history_len() -> i64:
+        let st = state.as_mut_ptr()
+        unsafe:
+            while (*st).lock.swap(1, .Acquire) != 0: ()
+            let n = (*st).history_set.len()
+            (*st).lock.store(0, .Release)
+            n
+
+    pub fn history_ring_len() -> i64:
+        let st = state.as_mut_ptr()
+        unsafe:
+            while (*st).lock.swap(1, .Acquire) != 0: ()
+            let n = (*st).history_ring.len()
+            (*st).lock.store(0, .Release)
+            n
+
+    pub fn new_header(msg_type: &str) -> Result[WireHeader, WireError]:
+        if msg_type.len() == 0:
+            return Err(WireError.InvalidHeader("msg_type cannot be empty"))
+        let st = state.as_mut_ptr()
+        let seq = unsafe { (*st).counter.fetch_add(1, .SeqCst) + 1 }
+        let msg_id = f"{sess_id}_{nonce_hex}_{seq}"
+        let date = wire_utc_iso8601_now()?
+        Ok(WireHeader {
+            msg_id,
+            session: sess_id.to_owned(),
+            username: user.to_owned(),
+            date,
+            msg_type: msg_type.to_owned(),
+            version: JUPYTER_PROTOCOL_VERSION.to_owned(),
+        })
+
+    pub fn sign_parts(header_bytes: []u8, parent_bytes: []u8, metadata_bytes: []u8, content_bytes: []u8) -> str:
+        if secret_key.len() == 0:
+            return ""
+        let kbytes = wire_str_bytes(&secret_key)
+        var frames = List[List[u8]].with_capacity(4)
+        frames.push(wire_slice_bytes(header_bytes))
+        frames.push(wire_slice_bytes(parent_bytes))
+        frames.push(wire_slice_bytes(metadata_bytes))
+        frames.push(wire_slice_bytes(content_bytes))
+        hmac_sha256_frames_hex(kbytes[0..kbytes.len()], &frames)
+
+    pub fn encode_raw(idents: &List[List[u8]], header_json: &str, parent_header_json: &str, metadata_json: &str, content_json: &str, buffers: &List[List[u8]]) -> Result[List[List[u8]], WireError]:
+        for id in idents:
+            if wire_is_delim(id):
+                return Err(WireError.InvalidIdentity("routing identity cannot equal wire delimiter '<IDS|MSG>'"))
+        let h_bytes = wire_str_bytes(header_json)
+        let p_bytes = wire_str_bytes(parent_header_json)
+        let m_bytes = wire_str_bytes(metadata_json)
+        let c_bytes = wire_str_bytes(content_json)
+        let sig = sign_parts(h_bytes[0..h_bytes.len()], p_bytes[0..p_bytes.len()], m_bytes[0..m_bytes.len()], c_bytes[0..c_bytes.len()])
+        var out = List[List[u8]].with_capacity(idents.len() + 6 + buffers.len())
+        for id in idents:
+            out.push(wire_clone_bytes(id))
+        out.push(wire_str_bytes(JUPYTER_DELIM))
+        out.push(wire_str_bytes(&sig))
+        out.push(h_bytes)
+        out.push(p_bytes)
+        out.push(m_bytes)
+        out.push(c_bytes)
+        for buf in buffers:
+            out.push(wire_clone_bytes(buf))
+        Ok(out)
+
+    pub fn encode_msg(idents: &List[List[u8]], msg_type: &str, parent_header_raw: &str, metadata_json: &str, content_json: &str, buffers: &List[List[u8]]) -> Result[List[List[u8]], WireError]:
+        let hdr = new_header(msg_type)?
+        let hdr_json = wire_header_to_json(&hdr)
+        encode_raw(idents, &hdr_json, parent_header_raw, metadata_json, content_json, buffers)
+
+    pub fn encode_reply(parent: &WireMessage, msg_type: &str, metadata_json: &str, content_json: &str, buffers: &List[List[u8]]) -> Result[List[List[u8]], WireError]:
+        encode_msg(&parent.idents, msg_type, &parent.header_raw, metadata_json, content_json, buffers)
+
+    pub fn decode(frames: &List[List[u8]]) -> Result[WireMessage, WireError]:
+        var delim_idx: isize = -1
+        var i: isize = 0
+        while i < frames.len():
+            if wire_is_delim(&frames[i]):
+                delim_idx = i
+                break
+            i = i + 1
+        if delim_idx < 0:
+            return Err(WireError.MissingDelimiter)
+        let post_count: i64 = frames.len() - delim_idx - 1
+        if post_count < 5:
+            return Err(WireError.MalformedFrameCount(post_count))
+
+        let sig_frame = &frames[delim_idx + 1]
+        let hdr_frame = &frames[delim_idx + 2]
+        let parent_frame = &frames[delim_idx + 3]
+        let meta_frame = &frames[delim_idx + 4]
+        let content_frame = &frames[delim_idx + 5]
+
+        var sig_str = ""
+        if secret_key.len() > 0:
+            if sig_frame.len() == 0:
+                return Err(WireError.UnsignedMessage)
+            sig_str = match str.from_utf8(sig_frame):
+                Ok(s) => s
+                Err(_) => return Err(WireError.InvalidSignature)
+            let expected = sign_parts(hdr_frame[0..hdr_frame.len()], parent_frame[0..parent_frame.len()], meta_frame[0..meta_frame.len()], content_frame[0..content_frame.len()])
+            if not constant_time_eq_hex_digest(&sig_str, &expected):
+                return Err(WireError.InvalidSignature)
+
+        let (header_raw, header_json) = wire_parse_json_object(hdr_frame, "header")?
+        let header = wire_extract_header(&header_json)?
+        let (_, parent_header_json) = wire_parse_json_object(parent_frame, "parent_header")?
+        let (_, metadata_json) = wire_parse_json_object(meta_frame, "metadata")?
+        let (_, content_json) = wire_parse_json_object(content_frame, "content")?
+
+        if secret_key.len() > 0:
+            let st = state.as_mut_ptr()
+            var is_dup = false
+            unsafe:
+                while (*st).lock.swap(1, .Acquire) != 0: ()
+                if (*st).history_set.contains(&sig_str):
+                    is_dup = true
+                else:
+                    let cap = (*st).max_history
+                    var cur_len = (*st).history_set.len()
+                    while cur_len >= cap and (*st).ring_head < (*st).history_ring.len():
+                        let oldest = (*st).history_ring[(*st).ring_head].to_owned()
+                        (*st).ring_head = (*st).ring_head + 1
+                        let _rm = (*st).history_set.remove(&oldest)
+                        cur_len = (*st).history_set.len()
+                    if (*st).ring_head >= 16 and (*st).ring_head * 2 >= (*st).history_ring.len():
+                        var compacted = List[str].new()
+                        var ri = (*st).ring_head
+                        while ri < (*st).history_ring.len():
+                            compacted.push((*st).history_ring[ri].to_owned())
+                            ri = ri + 1
+                        (*st).history_ring = compacted
+                        (*st).ring_head = 0
+                    (*st).history_set.insert(sig_str.to_owned(), 1)
+                    (*st).history_ring.push(sig_str.to_owned())
+                (*st).lock.store(0, .Release)
+            if is_dup:
+                return Err(WireError.DuplicateSignature)
+
+        var idents = List[List[u8]].with_capacity(delim_idx)
+        i = 0
+        while i < delim_idx:
+            idents.push(wire_clone_bytes(&frames[i]))
+            i = i + 1
+
+        var buffers = List[List[u8]].new()
+        i = delim_idx + 6
+        while i < frames.len():
+            buffers.push(wire_clone_bytes(&frames[i]))
+            i = i + 1
+
+        Ok(WireMessage {
+            idents,
+            header,
+            header_raw,
+            header_json,
+            parent_header_json,
+            metadata_json,
+            content_json,
+            buffers,
+        })

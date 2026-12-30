@@ -1598,6 +1598,7 @@ test/behavior/behav_for_generic_iterator.with	*	evaluator
 test/behavior/behav_for_header_continues_after_comma.with	*	evaluator
 test/behavior/behav_for_index_loop_mutates_collection.with	*	evaluator
 test/behavior/behav_for_iter_mut_self.with	*	evaluator
+test/behavior/behav_for_list_join_handle.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_for_loop.with	*	evaluator
 test/behavior/behav_for_one_clause_comprehension.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_for_over_element_of_list.with	*	evaluator

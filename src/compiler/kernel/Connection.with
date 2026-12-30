@@ -1,0 +1,589 @@
+use std.collections
+use std.fs
+use std.json
+use std.libc
+use std.net
+use std.option
+use std.os
+use std.result
+use std.traits
+use rt.rt_core
+
+pub enum ConnectionError:
+    Io(str)
+    InvalidJson(str)
+    UnsupportedTransport(str)
+    UnsupportedAddress(str)
+    UnsupportedScheme(str)
+    UnsupportedEncryption(str)
+    InsecureConfiguration(str)
+    InvalidPort(str)
+    DuplicatePort(i32)
+    BindFailed(i32, str)
+
+pub type ConnectionInfo {
+    pub ip: str,
+    pub transport: str,
+    pub key: str,
+    pub signature_scheme: str,
+    pub shell_port: i32,
+    pub iopub_port: i32,
+    pub stdin_port: i32,
+    pub control_port: i32,
+    pub hb_port: i32,
+    pub extra_json: HashMap[str, Json],
+    pub owned_by_kernel: bool,
+}
+
+pub type BoundSocketSet {
+    pub shell_fd: i32,
+    pub iopub_fd: i32,
+    pub stdin_fd: i32,
+    pub control_fd: i32,
+    pub hb_fd: i32,
+}
+
+impl BoundSocketSet:
+    pub mut fn take_shell_fd() -> i32:
+        let fd = shell_fd
+        shell_fd = -1
+        fd
+
+    pub mut fn take_iopub_fd() -> i32:
+        let fd = iopub_fd
+        iopub_fd = -1
+        fd
+
+    pub mut fn take_stdin_fd() -> i32:
+        let fd = stdin_fd
+        stdin_fd = -1
+        fd
+
+    pub mut fn take_control_fd() -> i32:
+        let fd = control_fd
+        control_fd = -1
+        fd
+
+    pub mut fn take_hb_fd() -> i32:
+        let fd = hb_fd
+        hb_fd = -1
+        fd
+
+    pub mut fn close_all():
+        if shell_fd >= 0:
+            let _c = socket_close(shell_fd)
+            shell_fd = -1
+        if iopub_fd >= 0:
+            let _c = socket_close(iopub_fd)
+            iopub_fd = -1
+        if stdin_fd >= 0:
+            let _c = socket_close(stdin_fd)
+            stdin_fd = -1
+        if control_fd >= 0:
+            let _c = socket_close(control_fd)
+            control_fd = -1
+        if hb_fd >= 0:
+            let _c = socket_close(hb_fd)
+            hb_fd = -1
+
+impl Drop for BoundSocketSet:
+    move fn drop():
+        close_all()
+
+pub fn connection_file_mode(path: &str) -> i32:
+    with_fs_file_mode(path)
+
+pub fn connection_is_addr_in_use(errno_neg: i32) -> bool:
+    errno_neg == -48 or errno_neg == -98 or errno_neg == -10048
+
+pub fn connection_encode_random_key_bytes(raw: []u8) -> Result[str, ConnectionError]:
+    if raw.len() != 16:
+        return Err(ConnectionError.InsecureConfiguration("key material must be 16 bytes"))
+    let hex = "0123456789abcdef"
+    var out = List[u8].with_capacity(32)
+    var i: isize = 0
+    while i < 16:
+        let b = raw[i]
+        out.push(hex[((b >> 4u8) & 0x0fu8) as isize])
+        out.push(hex[(b & 0x0fu8) as isize])
+        i = i + 1
+    match str.from_utf8(&out):
+        Ok(s) => Ok(s)
+        Err(_) => Err(ConnectionError.InsecureConfiguration("failed encoding key material"))
+
+pub fn connection_generate_os_key() -> Result[str, ConnectionError]:
+    var raw: [u8; 16] = [0u8; 16]
+    with_fill_random(&raw mut raw[0], 16)
+    connection_encode_random_key_bytes(raw[0..16])
+
+fn conn_json_clone(v: &Json) -> Result[Json, ConnectionError]:
+    match v:
+        Json.Null => Ok(Json.Null)
+        Json.Bool(b) => Ok(Json.Bool(*b))
+        Json.Int(n) => Ok(Json.Int(*n))
+        Json.Float(f) => Ok(Json.Float(*f))
+        Json.Exact(_) =>
+            let s = match to_json(v):
+                Ok(text) => text
+                Err(_) => return Err(ConnectionError.InvalidJson("failed serializing exact JSON number"))
+            match from_json[Json](&s):
+                Ok(c) => Ok(c)
+                Err(_) => Err(ConnectionError.InvalidJson("failed cloning exact JSON number"))
+        Json.String(s) => Ok(Json.String(s.to_owned()))
+        Json.Array(items) =>
+            var out = List[Json].with_capacity(items.len())
+            for item in items:
+                out.push(conn_json_clone(item)?)
+            Ok(Json.Array(out))
+        Json.Object(map) =>
+            var out: HashMap[str, Json] = HashMap.new()
+            for (k, val) in map:
+                out.insert(k.to_owned(), conn_json_clone(val)?)
+            Ok(Json.Object(out))
+
+fn conn_opt_str_field(map: &HashMap[str, Json], key: &str) -> Result[Option[str], ConnectionError]:
+    match map.get(key):
+        None => Ok(None)
+        Some(v) =>
+            match v:
+                Json.String(s) => Ok(Some(s.to_owned()))
+                _ => Err(ConnectionError.InvalidJson("field '" ++ key ++ "' must be a string"))
+
+fn conn_parse_port_field(map: &HashMap[str, Json], key: &str) -> Result[i32, ConnectionError]:
+    match map.get(key):
+        None => Ok(0)
+        Some(v) =>
+            match v:
+                Json.Int(n) =>
+                    if *n < 0 or *n > 65535:
+                        return Err(ConnectionError.InvalidPort("port '" ++ key ++ "' out of range 0..65535"))
+                    Ok((*n) as i32)
+                _ => Err(ConnectionError.InvalidPort("port '" ++ key ++ "' must be an integer"))
+
+fn conn_is_known_key(k: &str) -> bool:
+    k == "ip" or k == "transport" or k == "key" or k == "signature_scheme" or k == "shell_port" or k == "iopub_port" or k == "stdin_port" or k == "control_port" or k == "hb_port"
+
+fn conn_normalize_ip(raw_ip: &str) -> Result[str, ConnectionError]:
+    if raw_ip == "127.0.0.1" or raw_ip == "localhost":
+        return Ok("127.0.0.1")
+    if raw_ip == "*" or raw_ip == "0.0.0.0":
+        return Ok("0.0.0.0")
+    Err(ConnectionError.UnsupportedAddress("bind address '" ++ raw_ip ++ "' is not supported"))
+
+pub fn connection_validate(info: &ConnectionInfo) -> Result[str, ConnectionError]:
+    if info.transport != "tcp":
+        return Err(ConnectionError.UnsupportedTransport("transport '" ++ info.transport ++ "' is not supported (only 'tcp' is supported)"))
+    let norm_ip = conn_normalize_ip(&info.ip)?
+    if info.signature_scheme != "hmac-sha256":
+        return Err(ConnectionError.UnsupportedScheme("signature_scheme '" ++ info.signature_scheme ++ "' is not supported (expected 'hmac-sha256')"))
+    if norm_ip == "0.0.0.0" and info.key.len() == 0:
+        return Err(ConnectionError.InsecureConfiguration("refusing unauthenticated wildcard bind on 0.0.0.0"))
+    let ports = [info.shell_port, info.iopub_port, info.stdin_port, info.control_port, info.hb_port]
+    var i: isize = 0
+    while i < 5:
+        if ports[i] < 0 or ports[i] > 65535:
+            return Err(ConnectionError.InvalidPort("port out of range 0..65535"))
+        if ports[i] > 0:
+            var j = i + 1
+            while j < 5:
+                if ports[j] == ports[i]:
+                    return Err(ConnectionError.DuplicatePort(ports[i]))
+                j = j + 1
+        i = i + 1
+    Ok(norm_ip)
+
+pub fn connection_parse_json(text: &str) -> Result[ConnectionInfo, ConnectionError]:
+    let doc = match from_json_strict[Json](text):
+        Ok(v) => v
+        Err(_) => return Err(ConnectionError.InvalidJson("connection file is not valid strict JSON"))
+    let map = match &doc:
+        Json.Object(m) => m
+        _ => return Err(ConnectionError.InvalidJson("connection file root must be a JSON object"))
+
+    match conn_opt_str_field(map, "curve_publickey")?:
+        Some(v) =>
+            if v.len() > 0:
+                return Err(ConnectionError.UnsupportedEncryption("CurveZMQ is not supported"))
+        None => ()
+    match conn_opt_str_field(map, "curve_secretkey")?:
+        Some(v) =>
+            if v.len() > 0:
+                return Err(ConnectionError.UnsupportedEncryption("CurveZMQ is not supported"))
+        None => ()
+
+    let transport = match conn_opt_str_field(map, "transport")?:
+        Some(t) => t
+        None => "tcp"
+    let raw_ip = match conn_opt_str_field(map, "ip")?:
+        Some(v) => v
+        None => "127.0.0.1"
+    let ip = conn_normalize_ip(&raw_ip)?
+    let scheme = match conn_opt_str_field(map, "signature_scheme")?:
+        Some(s) => s
+        None => "hmac-sha256"
+    let key = match conn_opt_str_field(map, "key")?:
+        Some(k) => k
+        None => connection_generate_os_key()?
+
+    let shell_port = conn_parse_port_field(map, "shell_port")?
+    let iopub_port = conn_parse_port_field(map, "iopub_port")?
+    let stdin_port = conn_parse_port_field(map, "stdin_port")?
+    let control_port = conn_parse_port_field(map, "control_port")?
+    let hb_port = conn_parse_port_field(map, "hb_port")?
+
+    var extra: HashMap[str, Json] = HashMap.new()
+    for (k, val) in map:
+        if not conn_is_known_key(k):
+            extra.insert(k.to_owned(), conn_json_clone(val)?)
+
+    let info = ConnectionInfo {
+        ip,
+        transport,
+        key,
+        signature_scheme: scheme,
+        shell_port,
+        iopub_port,
+        stdin_port,
+        control_port,
+        hb_port,
+        extra_json: extra,
+        owned_by_kernel: false,
+    }
+    let _norm = connection_validate(&info)?
+    Ok(info)
+
+pub fn connection_load_file(path: &str) -> Result[ConnectionInfo, ConnectionError]:
+    let text = match read_file(path):
+        Ok(s) => s
+        Err(e) => return Err(ConnectionError.Io(e.message()))
+    connection_parse_json(&text)
+
+pub fn connection_bind_with_retry(requested_port: i32, max_attempts: i32, binder: fn(i32, i32) -> (i32, i32)) -> Result[(i32, i32), ConnectionError]:
+    let attempts = if requested_port == 0: (if max_attempts > 0: max_attempts else: 1) else: 1
+    var attempt = 0
+    var last_err: i32 = 0
+    while attempt < attempts:
+        let (fd, bound_port) = binder(attempt, requested_port)
+        if fd >= 0:
+            return Ok((fd, bound_port))
+        last_err = fd
+        if requested_port != 0 or not connection_is_addr_in_use(fd):
+            return Err(ConnectionError.BindFailed(0 - fd, "socket bind failed"))
+        attempt = attempt + 1
+    Err(ConnectionError.BindFailed(0 - last_err, "socket bind exhausted retries"))
+
+fn conn_clone_info(info: &ConnectionInfo) -> Result[ConnectionInfo, ConnectionError]:
+    var extra: HashMap[str, Json] = HashMap.new()
+    for (k, val) in &info.extra_json:
+        extra.insert(k.to_owned(), conn_json_clone(val)?)
+    Ok(ConnectionInfo {
+        ip: info.ip.to_owned(),
+        transport: info.transport.to_owned(),
+        key: info.key.to_owned(),
+        signature_scheme: info.signature_scheme.to_owned(),
+        shell_port: info.shell_port,
+        iopub_port: info.iopub_port,
+        stdin_port: info.stdin_port,
+        control_port: info.control_port,
+        hb_port: info.hb_port,
+        extra_json: extra,
+        owned_by_kernel: info.owned_by_kernel,
+    })
+
+pub fn connection_bind_five_with(info: &ConnectionInfo, binder: fn(i32, i32) -> (i32, i32), closer: fn(i32) -> i32) -> Result[(BoundSocketSet, ConnectionInfo), ConnectionError]:
+    let norm_ip = connection_validate(info)?
+    var updated = conn_clone_info(info)?
+    let req_ports = [info.shell_port, info.iopub_port, info.stdin_port, info.control_port, info.hb_port]
+    var order = List[i32].with_capacity(5)
+    var s: i32 = 0
+    while s < 5:
+        if req_ports[s as isize] > 0:
+            order.push(s)
+        s = s + 1
+    s = 0
+    while s < 5:
+        if req_ports[s as isize] == 0:
+            order.push(s)
+        s = s + 1
+
+    var fds = [-1, -1, -1, -1, -1]
+    var bound_ports = [0, 0, 0, 0, 0]
+    var idx: isize = 0
+    while idx < 5:
+        let slot = order[idx]
+        let res = connection_bind_with_retry(req_ports[slot as isize], 100, (attempt: i32, port: i32) => binder(slot, port))
+        match res:
+            Ok((fd, bp)) =>
+                fds[slot as isize] = fd
+                bound_ports[slot as isize] = bp
+            Err(e) =>
+                var k: isize = 0
+                while k < 5:
+                    if fds[k] >= 0:
+                        let _cl = closer(fds[k])
+                        fds[k] = -1
+                    k = k + 1
+                return Err(e)
+        idx = idx + 1
+
+    updated.ip = norm_ip
+    updated.shell_port = bound_ports[0]
+    updated.iopub_port = bound_ports[1]
+    updated.stdin_port = bound_ports[2]
+    updated.control_port = bound_ports[3]
+    updated.hb_port = bound_ports[4]
+    let set = BoundSocketSet {
+        shell_fd: fds[0],
+        iopub_fd: fds[1],
+        stdin_fd: fds[2],
+        control_fd: fds[3],
+        hb_fd: fds[4],
+    }
+    Ok((set, updated))
+
+pub fn connection_bind_five(info: &ConnectionInfo) -> Result[(BoundSocketSet, ConnectionInfo), ConnectionError]:
+    let norm_ip = connection_validate(info)?
+    let wildcard = norm_ip == "0.0.0.0"
+    connection_bind_five_with(
+        info,
+        (slot: i32, port: i32) => {
+            let fd = if wildcard: tcp_listen(port) else: tcp_listen_loopback(port)
+            if fd < 0:
+                (fd, 0 as i32)
+            else:
+                let bp = sock_port(fd)
+                if bp <= 0:
+                    let _c = socket_close(fd)
+                    (-22 as i32, 0 as i32)
+                else:
+                    (fd, bp)
+        },
+        (fd: i32) => socket_close(fd)
+    )
+
+fn conn_build_merged_json_map(existing: Option[Json], info: &ConnectionInfo) -> Result[HashMap[str, Json], ConnectionError]:
+    var map: HashMap[str, Json] = HashMap.new()
+    match existing:
+        Some(Json.Object(orig)) =>
+            for (k, val) in &orig:
+                map.insert(k.to_owned(), conn_json_clone(val)?)
+        Some(_) => return Err(ConnectionError.InvalidJson("existing connection file root must be a JSON object"))
+        None =>
+            for (k, val) in &info.extra_json:
+                map.insert(k.to_owned(), conn_json_clone(val)?)
+    map.insert("shell_port", Json.Int(info.shell_port as i64))
+    map.insert("iopub_port", Json.Int(info.iopub_port as i64))
+    map.insert("stdin_port", Json.Int(info.stdin_port as i64))
+    map.insert("control_port", Json.Int(info.control_port as i64))
+    map.insert("hb_port", Json.Int(info.hb_port as i64))
+    map.insert("ip", Json.String(info.ip.to_owned()))
+    map.insert("key", Json.String(info.key.to_owned()))
+    map.insert("transport", Json.String(info.transport.to_owned()))
+    map.insert("signature_scheme", Json.String(info.signature_scheme.to_owned()))
+    Ok(map)
+
+fn conn_json_struct_eq(a: &Json, b: &Json) -> bool:
+    match a:
+        Json.Null =>
+            match b:
+                Json.Null => true
+                _ => false
+        Json.Bool(ba) =>
+            match b:
+                Json.Bool(bb) => *ba == *bb
+                _ => false
+        Json.Int(na) =>
+            match b:
+                Json.Int(nb) => *na == *nb
+                _ => false
+        Json.Float(fa) =>
+            match b:
+                Json.Float(fb) => *fa == *fb
+                _ => false
+        Json.Exact(_) =>
+            match b:
+                Json.Exact(_) =>
+                    let sa = to_json(a)
+                    let sb = to_json(b)
+                    match (sa, sb):
+                        (Ok(ta), Ok(tb)) => ta == tb
+                        _ => false
+                _ => false
+        Json.String(sa) =>
+            match b:
+                Json.String(sb) => sa == sb
+                _ => false
+        Json.Array(aa) =>
+            match b:
+                Json.Array(ab) =>
+                    if aa.len() != ab.len():
+                        return false
+                    var i: isize = 0
+                    while i < aa.len():
+                        if not conn_json_struct_eq(&aa[i], &ab[i]):
+                            return false
+                        i = i + 1
+                    true
+                _ => false
+        Json.Object(ma) =>
+            match b:
+                Json.Object(mb) => conn_json_maps_equal(ma, mb)
+                _ => false
+
+fn conn_json_maps_equal(a: &HashMap[str, Json], b: &HashMap[str, Json]) -> bool:
+    if a.len() != b.len():
+        return false
+    for (k, va) in a:
+        match b.get(k):
+            Some(vb) =>
+                if not conn_json_struct_eq(va, vb):
+                    return false
+            None => return false
+    true
+
+fn conn_cstr(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len() + 1)
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out.push(0u8)
+    out
+
+fn conn_write_all_fd(fd: i32, content: &str) -> bool:
+    let bytes = conn_cstr(content)
+    let total = content.len()
+    var off: isize = 0
+    while off < total:
+        let rem = (total - off) as u64
+        let ptr = (bytes.as_ptr() + (off as u64)) as *const c_void
+        let n = write(fd, ptr, rem)
+        if n <= 0:
+            return false
+        off = off + (n as isize)
+    true
+
+fn conn_mode_is_regular(mode: i32) -> bool:
+    mode >= 0 and (mode & 0xf000) == 0x8000
+
+fn conn_mode_is_private_regular(mode: i32) -> bool:
+    conn_mode_is_regular(mode) and (mode & 0x1ff) == 0x180
+
+fn conn_default_unlink(path: &str) -> i32:
+    let ctmp = conn_cstr(path)
+    unlink(ctmp.as_ptr() as *const c_char)
+
+fn conn_cleanup_temp_io(tmp_path: &str, primary_msg: &str, unlinker: fn(&str) -> i32) -> ConnectionError:
+    if unlinker(tmp_path) != 0:
+        return ConnectionError.Io(primary_msg ++ " (temp cleanup unlink also failed for " ++ tmp_path ++ ")")
+    ConnectionError.Io(primary_msg)
+
+fn conn_cleanup_temp_insecure(tmp_path: &str, primary_msg: &str, unlinker: fn(&str) -> i32) -> ConnectionError:
+    if unlinker(tmp_path) != 0:
+        return ConnectionError.Io(primary_msg ++ " (temp cleanup unlink also failed for " ++ tmp_path ++ ")")
+    ConnectionError.InsecureConfiguration(primary_msg)
+
+pub fn connection_write_private_atomic_with_ops(path: &str, content: &str, renamer: fn(&str, &str) -> i32, unlinker: fn(&str) -> i32) -> Result[Unit, ConnectionError]:
+    comptime if Target.os == .Windows:
+        return Err(ConnectionError.InsecureConfiguration("private 0600 connection file creation requires restricted ACL support on Windows"))
+    else:
+        var attempt = 0
+        var tmp_path = ""
+        var fd = -1
+        let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
+        while attempt < 128:
+            let cand = f"{path}.tmp.{attempt}"
+            let cpath = conn_cstr(&cand)
+            let opened = open(cpath.as_ptr() as *const c_char, flags, 0x180)
+            if opened >= 0:
+                fd = opened
+                tmp_path = cand
+                break
+            attempt = attempt + 1
+        if fd < 0:
+            return Err(ConnectionError.Io("could not create private temp connection file for " ++ path))
+
+        let wrote_ok = conn_write_all_fd(fd, content)
+        if not wrote_ok:
+            let _c = close(fd)
+            return Err(conn_cleanup_temp_io(&tmp_path, "failed writing private temp connection file " ++ tmp_path, unlinker))
+
+        let fchmod_rc = with_fs_fchmod(fd, 0x180)
+        if fchmod_rc < 0:
+            let _c = close(fd)
+            return Err(conn_cleanup_temp_io(&tmp_path, "failed enforcing 0600 permissions via fchmod on " ++ tmp_path, unlinker))
+
+        let fd_mode = with_fs_fd_mode(fd)
+        if not conn_mode_is_private_regular(fd_mode):
+            let _c = close(fd)
+            return Err(conn_cleanup_temp_insecure(&tmp_path, "temp connection file fd is not a 0600 regular file", unlinker))
+
+        let close_rc = close(fd)
+        if close_rc != 0:
+            return Err(conn_cleanup_temp_io(&tmp_path, "failed closing private temp connection file " ++ tmp_path, unlinker))
+
+        let ren_rc = renamer(&tmp_path, path)
+        if ren_rc != 0:
+            return Err(conn_cleanup_temp_io(&tmp_path, "failed atomic rename of connection file " ++ path, unlinker))
+        Ok(())
+
+pub fn connection_write_private_atomic_with(path: &str, content: &str, renamer: fn(&str, &str) -> i32) -> Result[Unit, ConnectionError]:
+    connection_write_private_atomic_with_ops(path, content, renamer, conn_default_unlink)
+
+pub fn connection_merge_and_write(path: &str, info: &ConnectionInfo) -> Result[bool, ConnectionError]:
+    comptime if Target.os == .Windows:
+        return Err(ConnectionError.InsecureConfiguration("private 0600 connection file creation requires restricted ACL support on Windows"))
+    let _norm = connection_validate(info)?
+    var existing_doc: Option[Json] = None
+    var existing_secure = false
+    let exist_mode = with_fs_file_mode(path)
+    if exist_mode < 0:
+        if exist_mode != -2:
+            return Err(ConnectionError.Io(f"failed inspecting existing connection path {path} (errno {0 - exist_mode})"))
+    else:
+        if not conn_mode_is_regular(exist_mode):
+            return Err(ConnectionError.InsecureConfiguration("existing connection path is not a regular file"))
+        existing_secure = conn_mode_is_private_regular(exist_mode)
+        let prev_text = match read_file(path):
+            Ok(s) => s
+            Err(e) => return Err(ConnectionError.Io(e.message()))
+        let parsed = match from_json_strict[Json](&prev_text):
+            Ok(v) => v
+            Err(_) => return Err(ConnectionError.InvalidJson("existing connection file is not valid strict JSON"))
+        match &parsed:
+            Json.Object(_) => ()
+            _ => return Err(ConnectionError.InvalidJson("existing connection file root must be a JSON object"))
+        existing_doc = Some(parsed)
+
+    let merged_map = conn_build_merged_json_map(
+        match &existing_doc:
+            Some(v) => Some(conn_json_clone(v)?)
+            None => None,
+        info
+    )?
+    match &existing_doc:
+        Some(Json.Object(prev_map)) =>
+            if conn_json_maps_equal(prev_map, &merged_map) and existing_secure:
+                return Ok(false)
+        _ => ()
+
+    let merged_val = Json.Object(merged_map)
+    let out_text = match to_json_pretty(&merged_val, 2):
+        Ok(s) => s ++ "\n"
+        Err(_) => return Err(ConnectionError.InvalidJson("failed serializing merged connection file"))
+
+    connection_write_private_atomic_with(path, &out_text, (src: &str, dst: &str) => {
+        match rename_file(src, dst):
+            Ok(_) => 0
+            Err(_) => -1
+    })?
+    Ok(true)
+
+pub fn connection_cleanup_file(path: &str, owned_by_kernel: bool) -> Result[bool, ConnectionError]:
+    if not owned_by_kernel:
+        return Ok(false)
+    if not file_exists(path):
+        return Ok(false)
+    match remove_file(path):
+        Ok(_) => Ok(true)
+        Err(e) => Err(ConnectionError.Io(e.message()))

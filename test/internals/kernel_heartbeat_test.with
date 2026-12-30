@@ -1,0 +1,349 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.net
+use std.os
+use std.process
+use std.sync
+use std.thread
+use std.time
+use compiler.kernel.Zmtp
+use compiler.kernel.Heartbeat
+
+var g_fail_once_join_count: AtomicI64 = atomic_new(0)
+var g_drop_deferred_handle: AtomicI64 = atomic_new(0)
+
+fn mock_fail_spawn(_router_raw: i64, _state_raw: i64) -> i64:
+    -12
+
+fn mock_join_fail_first_then_real(handle: i64) -> i32:
+    let prev = g_fail_once_join_count.fetch_add(1, .SeqCst)
+    if prev == 0:
+        return -22
+    heartbeat_default_join(handle)
+
+fn mock_join_always_fail_record(handle: i64) -> i32:
+    g_drop_deferred_handle.store(handle, .SeqCst)
+    -22
+
+fn mock_join_returns_worker_error(handle: i64) -> i32:
+    let _real = heartbeat_default_join(handle)
+    1
+
+fn bytes_from_str(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn bytes_eq(a: &List[u8], b: &List[u8]) -> bool:
+    if a.len() != b.len():
+        return false
+    var i: isize = 0
+    while i < a.len():
+        if a[i] != b[i]:
+            return false
+        i = i + 1
+    true
+
+fn str_from_bytes(b: &List[u8]) -> str:
+    match str.from_utf8(b):
+        Ok(s) => s
+        Err(_) => ""
+
+fn run_heartbeat_suite():
+    var hb = HeartbeatServer.start("127.0.0.1", 0).unwrap()
+    let port = hb.port()
+    assert(port > 0)
+    assert(hb.is_running())
+
+    // H1 + H2: text, empty 0-byte, binary \0/0xFF, 4096-byte long frame.
+    var req = ZmtpReq.connect("127.0.0.1", port, []).unwrap()
+    var p_text: List[List[u8]] = []
+    p_text.push(bytes_from_str("ping"))
+    assert(req.send_msg(&p_text).is_ok())
+    let r_text = req.recv_msg(3000).unwrap().unwrap()
+    assert(r_text.len() == 1 and str_from_bytes(&r_text[0]) == "ping")
+
+    var p_empty: List[List[u8]] = []
+    p_empty.push(List[u8].new())
+    assert(req.send_msg(&p_empty).is_ok())
+    let r_empty = req.recv_msg(3000).unwrap().unwrap()
+    assert(r_empty.len() == 1 and r_empty[0].len() == 0)
+
+    var bin = List[u8].new()
+    bin.push(0u8)
+    bin.push(1u8)
+    bin.push(0xffu8)
+    bin.push(0x7fu8)
+    var p_bin: List[List[u8]] = []
+    p_bin.push(bin)
+    assert(req.send_msg(&p_bin).is_ok())
+    let r_bin = req.recv_msg(3000).unwrap().unwrap()
+    assert(r_bin.len() == 1 and bytes_eq(&r_bin[0], &bin))
+
+    var big = List[u8].with_capacity(4096)
+    for i in 0..4096: big.push(((i * 31) & 0xff) as u8)
+    var p_big: List[List[u8]] = []
+    p_big.push(big)
+    assert(req.send_msg(&p_big).is_ok())
+    let r_big = req.recv_msg(3000).unwrap().unwrap()
+    assert(r_big.len() == 1 and bytes_eq(&r_big[0], &big))
+
+    // H6: Multipart envelope with intermediate empty/correlation frames echoed verbatim.
+    var dealer = ZmtpDealer.connect("127.0.0.1", port, bytes_from_str("corr-req")[0..8]).unwrap()
+    var corr_env: List[List[u8]] = []
+    corr_env.push(bytes_from_str("req-42"))
+    corr_env.push(List[u8].new())
+    corr_env.push(bytes_from_str("part-a"))
+    corr_env.push(bytes_from_str("part-b"))
+    assert(dealer.send_msg(&corr_env).is_ok())
+    let corr_back = dealer.recv_msg(3000).unwrap().unwrap()
+    assert(corr_back.len() == 4)
+    assert(str_from_bytes(&corr_back[0]) == "req-42")
+    assert(corr_back[1].len() == 0)
+    assert(str_from_bytes(&corr_back[2]) == "part-a")
+    assert(str_from_bytes(&corr_back[3]) == "part-b")
+    dealer.close()
+
+    // H3: Multiple concurrent REQ clients with unique payloads without cross-talk.
+    var req2 = ZmtpReq.connect("127.0.0.1", port, []).unwrap()
+    for round in 0..5:
+        var m1: List[List[u8]] = []
+        m1.push(bytes_from_str(f"c1-{round}"))
+        var m2: List[List[u8]] = []
+        m2.push(bytes_from_str(f"c2-{round}"))
+        assert(req.send_msg(&m1).is_ok())
+        assert(req2.send_msg(&m2).is_ok())
+        let a1 = req.recv_msg(3000).unwrap().unwrap()
+        let a2 = req2.recv_msg(3000).unwrap().unwrap()
+        assert(a1.len() == 1 and str_from_bytes(&a1[0]) == f"c1-{round}")
+        assert(a2.len() == 1 and str_from_bytes(&a2[0]) == f"c2-{round}")
+
+    // H4 + H7: Malformed raw TCP probe AND stalled 10-byte handshake alongside active REQ client.
+    let rogue = tcp_connect("127.0.0.1", port)
+    assert(rogue >= 0)
+    let junk = bytes_from_str("NOT-ZMTP-GARBAGE\r\n")
+    let _sj = send_all(rogue, junk[0..junk.len()])
+    let _cj = socket_close(rogue)
+
+    let stalled = tcp_connect("127.0.0.1", port)
+    assert(stalled >= 0)
+    let g = zmtp_encode_greeting()
+    let _ss = send_all(stalled, g[0..10])
+
+    var p_after: List[List[u8]] = []
+    p_after.push(bytes_from_str("still-alive"))
+    assert(req.send_msg(&p_after).is_ok())
+    let r_after = req.recv_msg(3000).unwrap().unwrap()
+    assert(r_after.len() == 1 and str_from_bytes(&r_after[0]) == "still-alive")
+
+    // H13: Main thread busy-works with a bounded deadline while background client exchanges heartbeats!
+    var client_done = atomic_new(0)
+    let done_ptr = &raw mut client_done as i64
+    let hb_port = port
+    let client_th = spawn_os(move () =>
+        var c = ZmtpReq.connect("127.0.0.1", hb_port, []).unwrap()
+        var ok = 1
+        for k in 0..5:
+            var mp: List[List[u8]] = []
+            mp.push(bytes_from_str(f"busy-{k}"))
+            if c.send_msg(&mp).is_err():
+                ok = 0
+                break
+            match c.recv_msg(3000):
+                Ok(Some(resp)) =>
+                    if resp.len() != 1 or str_from_bytes(&resp[0]) != f"busy-{k}":
+                        ok = 0
+                        break
+                _ =>
+                    ok = 0
+                    break
+        c.close()
+        let flag = done_ptr as *mut AtomicI64
+        unsafe { (*flag).store(1, .SeqCst) }
+        ok
+    )
+    var spin_acc: i64 = 0
+    let busy_deadline = now_ns() + 10000000000
+    while client_done.load(.SeqCst) == 0 and now_ns() < busy_deadline:
+        spin_acc = (spin_acc * 1664525 + 1013904223) & 0x7fffffff
+    assert(client_done.load(.SeqCst) == 1)
+    assert(join(&client_th) == 1)
+
+    // H8 + H9: Stop during actual partial frame header AND unread queued reply!
+    var partial_dealer = ZmtpDealer.connect("127.0.0.1", port, []).unwrap()
+    let partial_hdr: [u8; 3] = [0x00u8, 0x10u8, 0x41u8]
+    assert(partial_dealer.send_raw(partial_hdr[0..3]).is_ok())
+
+    var unread_dealer = ZmtpDealer.connect("127.0.0.1", port, []).unwrap()
+    let before_unread = hb.handled_count()
+    var fire: List[List[u8]] = []
+    fire.push(bytes_from_str("unread-reply"))
+    assert(unread_dealer.send_msg(&fire).is_ok())
+    // Synchronize until heartbeat has actually processed & queued the reply to unread_dealer!
+    let echo_dl = now_ns() + 2000000000
+    while hb.handled_count() <= before_unread and now_ns() < echo_dl: ()
+    assert(hb.handled_count() > before_unread)
+
+    // H5 + H10: Wake-based stop() finishes promptly (< 500 ms), double stop() is idempotent.
+    let t0 = now_ns()
+    assert(hb.stop() == 0)
+    let stop_ms = (now_ns() - t0) / 1000000
+    assert(stop_ms < 500)
+    assert(not hb.is_running())
+    assert(hb.stop() == 0)
+    assert(hb.handled_count() >= 16)
+
+    unread_dealer.close()
+    partial_dealer.close()
+    let _cs = socket_close(stalled)
+    req2.close()
+    req.close()
+
+    // H10b + P1.10: start_from_fd + Drop without explicit stop() cleans up and releases OS port cleanly!
+    let pre_fd = tcp_listen_loopback(0)
+    assert(pre_fd >= 0)
+    let rebind_port = sock_port(pre_fd)
+    {
+        var hb_drop = HeartbeatServer.start_from_fd(pre_fd, ZmtpLimits {}).unwrap()
+        assert(hb_drop.port() == rebind_port)
+        var r_drop = ZmtpReq.connect("127.0.0.1", rebind_port, []).unwrap()
+        var pd: List[List[u8]] = []
+        pd.push(bytes_from_str("drop-test"))
+        assert(r_drop.send_msg(&pd).is_ok())
+        let rd = r_drop.recv_msg(3000).unwrap().unwrap()
+        assert(rd.len() == 1 and str_from_bytes(&rd[0]) == "drop-test")
+        r_drop.close()
+    }
+
+    // H11: Rebind the exact released port immediately proving OS listener FD was closed.
+    let rebound_fd = tcp_listen_loopback(rebind_port)
+    assert(rebound_fd >= 0)
+    assert(socket_close(rebound_fd) == 0)
+
+    for _ in 0..3:
+        var cyc = HeartbeatServer.start("127.0.0.1", 0).unwrap()
+        var rc = ZmtpReq.connect("127.0.0.1", cyc.port(), []).unwrap()
+        var pc: List[List[u8]] = []
+        pc.push(bytes_from_str("cycle"))
+        assert(rc.send_msg(&pc).is_ok())
+        let rcv = rc.recv_msg(3000).unwrap().unwrap()
+        assert(rcv.len() == 1 and str_from_bytes(&rcv[0]) == "cycle")
+        rc.close()
+        assert(cyc.stop() == 0)
+
+    // H12: Bind failure returns Err without orphaned thread or leaked resources.
+    let hog = tcp_listen_loopback(0)
+    assert(hog >= 0)
+    let busy_port = sock_port(hog)
+    assert(HeartbeatServer.start("127.0.0.1", busy_port).is_err())
+    assert(socket_close(hog) == 0)
+
+    // P0.2: Injected spawn failure reclaims router, closes listener fd, frees shared state (leak count=0).
+    let sf_fd = tcp_listen_loopback(0)
+    assert(sf_fd >= 0)
+    let sf_port = sock_port(sf_fd)
+    assert(HeartbeatServer.start_from_fd_with_ops(sf_fd, ZmtpLimits {}, 50, mock_fail_spawn, heartbeat_default_join).is_err())
+    let sf_rebind = tcp_listen_loopback(sf_port)
+    assert(sf_rebind >= 0)
+    assert(socket_close(sf_rebind) == 0)
+
+    // P0.2: Injected join failure preserves thread_handle so retry stop() joins cleanly with zero leak.
+    g_fail_once_join_count.store(0, .SeqCst)
+    let jf_fd = tcp_listen_loopback(0)
+    assert(jf_fd >= 0)
+    var hb_jf = HeartbeatServer.start_from_fd_with_ops(jf_fd, ZmtpLimits {}, 50, heartbeat_default_spawn, mock_join_fail_first_then_real).unwrap()
+    assert(hb_jf.stop() == -22)
+    assert(hb_jf.has_pending_join())
+    assert(hb_jf.stop() == 0)
+    assert(not hb_jf.has_pending_join())
+    assert(not hb_jf.is_running())
+
+    // P0.2: Injected join failure followed by Drop does NOT UAF shared HeartbeatState while worker finishes!
+    g_drop_deferred_handle.store(0, .SeqCst)
+    let df_fd = tcp_listen_loopback(0)
+    assert(df_fd >= 0)
+    {
+        var hb_df = HeartbeatServer.start_from_fd_with_ops(df_fd, ZmtpLimits {}, 5000, heartbeat_default_spawn, mock_join_always_fail_record).unwrap()
+        var r_df = ZmtpReq.connect("127.0.0.1", hb_df.port(), []).unwrap()
+        var p_df: List[List[u8]] = []
+        p_df.push(bytes_from_str("before-drop-uaf-check"))
+        assert(r_df.send_msg(&p_df).is_ok())
+        let got_df = r_df.recv_msg(3000).unwrap().unwrap()
+        assert(got_df.len() == 1 and str_from_bytes(&got_df[0]) == "before-drop-uaf-check")
+        r_df.close()
+    }
+    let deferred_h = g_drop_deferred_handle.load(.SeqCst)
+    assert(deferred_h > 0)
+    assert(heartbeat_default_join(deferred_h) == 0)
+
+    // P0.2: Positive worker exit code (rc == 1 after join succeeded & freed handle) clears thread_handle so Drop never UAFs!
+    let we_fd = tcp_listen_loopback(0)
+    assert(we_fd >= 0)
+    var hb_we = HeartbeatServer.start_from_fd_with_ops(we_fd, ZmtpLimits {}, 50, heartbeat_default_spawn, mock_join_returns_worker_error).unwrap()
+    assert(hb_we.stop() == 1)
+    assert(not hb_we.has_pending_join())
+    assert(not hb_we.is_running())
+    assert(hb_we.stop() == 0)
+
+    // P1.14: Real wake-vs-fallback proof on an IDLE server with ZERO client activity and a 10000ms poll timeout!
+    let wk_fd = tcp_listen_loopback(0)
+    assert(wk_fd >= 0)
+    var hb_wk = HeartbeatServer.start_from_fd_with_ops(wk_fd, ZmtpLimits {}, 10000, heartbeat_default_spawn, heartbeat_default_join).unwrap()
+    let sync_dl = now_ns() + 2000000000
+    while (hb_wk.poll_count() < 1 or not hb_wk.is_polling()) and now_ns() < sync_dl: ()
+    assert(hb_wk.poll_count() >= 1 and hb_wk.is_polling())
+    let settle_until = now_ns() + 15000000
+    while now_ns() < settle_until: ()
+    let polls_before_stop = hb_wk.poll_count()
+    let wk_start = now_ns()
+    assert(hb_wk.stop() == 0)
+    let wk_ms = (now_ns() - wk_start) / 1000000
+    assert(wk_ms < 500)
+    assert(hb_wk.poll_count() == polls_before_stop)
+
+fn test_temp_root() -> str:
+    var root = env("TMPDIR")
+    if root.len() == 0:
+        root = env("TEMP")
+    if root.len() == 0:
+        root = env("TMP")
+    if root.len() == 0:
+        root = "/tmp"
+    while root.len() > 1 and root.ends_with("/"):
+        root = root.slice(0, root.len() - 1)
+    root
+
+fn main:
+    let argv = args()
+    if argv.len() >= 2 and argv[1] == "--child-alloc-check":
+        run_heartbeat_suite()
+        print("child-ok")
+        return
+
+    run_heartbeat_suite()
+
+    let self_bin = argv[0]
+    let tmp = test_temp_root()
+    let out_file = f"{tmp}/with-m2a-hb-alloc-{pid()}.stdout"
+    let err_file = f"{tmp}/with-m2a-hb-alloc-{pid()}.stderr"
+    let _r1 = remove_file(out_file)
+    let _r2 = remove_file(err_file)
+    let prev_dbg = env("WITH_DEBUG_ALLOC")
+    assert(set_env("WITH_DEBUG_ALLOC", "1") == 0)
+    var child_argv: List[str] = []
+    child_argv.push(self_bin)
+    child_argv.push("--child-alloc-check")
+    let fin = run_to_files(&child_argv, out_file, err_file, 30000)
+    let _restore = set_env("WITH_DEBUG_ALLOC", prev_dbg)
+    let out_text = read_file(out_file) ?? ""
+    let err_text = read_file(err_file) ?? ""
+    let _c1 = remove_file(out_file)
+    let _c2 = remove_file(err_file)
+    assert(fin.code == 0)
+    assert(out_text.contains("child-ok"))
+    assert(err_text.contains("leak count=0"))
+    print("ok")
