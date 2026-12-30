@@ -60,6 +60,16 @@ impl[T] Pair[T]:
 
 pub type Tally { pub n: i32 }
 
+pub type TallyUpdate { pub add: fn(i32, mut Tally) -> i32 }
+
+pub fn update_pair(f: fn(mut Tally, mut Tally) -> i32, mut a: Tally, mut b: Tally): f(a, b)
+
+pub trait CallbackInfo[F]:
+    fn arity() -> i32
+
+impl CallbackInfo[unsafe fn(mut Tally, unsafe extern "C" fn(i32, ...) -> i32) -> i32] for Tally:
+    fn arity(): 2
+
 impl Tally:
     /// A generic method of a type that is not generic.
     pub fn plus_count[T](xs: &List[T]) -> i32: self.n + xs.len32()

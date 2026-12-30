@@ -1,0 +1,10 @@
+//! expect-error: wrong argument type in call to 'update_pair'
+
+use shapes
+
+fn sum(a: Tally, b: Tally): a.n + b.n
+
+fn main:
+    var a = Tally { n: 2 }
+    var b = Tally { n: 5 }
+    print(update_pair(sum, a, b))
