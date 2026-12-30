@@ -2175,6 +2175,24 @@ pub fn with_exit(code: i32) -> Never:
     rt_exit(code)
 
 // Called from with_runtime_shutdown on normal program exit.
+var rt_lifecycle_init_count: i64 = 0
+var rt_lifecycle_shutdown_count: i64 = 0
+
+pub fn with_runtime_allocator_identity() -> i64:
+    &raw const dbg_alloc_total as i64
+
+pub fn with_runtime_note_init() -> Unit:
+    rt_lifecycle_init_count = rt_lifecycle_init_count + 1
+
+pub fn with_runtime_note_shutdown() -> Unit:
+    rt_lifecycle_shutdown_count = rt_lifecycle_shutdown_count + 1
+
+pub fn with_runtime_init_count() -> i64:
+    rt_lifecycle_init_count
+
+pub fn with_runtime_shutdown_count() -> i64:
+    rt_lifecycle_shutdown_count
+
 pub fn with_debug_alloc_report_leaks() -> Unit:
     hm_trace_report()
     if dbg_on() == 0:

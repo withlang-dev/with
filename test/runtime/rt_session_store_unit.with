@@ -1,0 +1,60 @@
+//! expect-stdout: ok
+
+use std.session.store
+
+var g_drop_log: List[i64] = []
+
+fn drop_tag(ptr: *mut u8):
+    let tag = ptr as i64
+    g_drop_log.push(tag)
+
+fn main:
+    var store = SessionStore.new()
+    assert(store.live_count() == 0)
+
+    let slot_a = store.commit("a", 1001u64, "List[isize]", 1u64, 1u32, true, 0x1001 as *mut u8, drop_tag)
+    let slot_b = store.commit("b", 2002u64, "List[isize]", 1u64, 2u32, false, 0x2002 as *mut u8, drop_tag)
+    let slot_c = store.commit("c", 3003u64, "List[isize]", 1u64, 3u32, true, 0x3003 as *mut u8, drop_tag)
+    let slot_d = store.commit("d", 4004u64, "List[isize]", 1u64, 4u32, true, 0x4004 as *mut u8, drop_tag)
+    assert(slot_a >= 0 and slot_b >= 0 and slot_c >= 0 and slot_d >= 0)
+    assert(store.live_count() == 4)
+
+    let gen_a = store.generation_of("a")
+    let gen_b = store.generation_of("b")
+    let gen_c = store.generation_of("c")
+    let gen_d = store.generation_of("d")
+    assert(gen_a > 0 and gen_b > 0 and gen_c > 0 and gen_d > 0)
+
+    assert(store.borrow("a", gen_a, 1001u64, false) as i64 == 0x1001)
+    assert(store.borrow("a", gen_a, 1001u64, true) as i64 == 0x1001)
+    assert(store.borrow("b", gen_b, 2002u64, false) as i64 == 0x2002)
+
+    assert(store.borrow("a", gen_a, 9999u64, false) as i64 == 0)
+    assert(store.borrow("a", gen_a + 1u64, 1001u64, false) as i64 == 0)
+    assert(store.borrow("b", gen_b, 2002u64, true) as i64 == 0)
+    assert(store.borrow("nonexistent", 1u64, 1001u64, false) as i64 == 0)
+
+    assert(store.borrow("a", gen_a, 1001u64, true) as i64 == 0x1001)
+    assert(store.borrow("b", gen_b, 2002u64, false) as i64 == 0x2002)
+
+    assert(store.mark_moved("c"))
+    assert(store.borrow("c", gen_c, 3003u64, false) as i64 == 0)
+    assert(store.borrow("c", gen_c, 3003u64, true) as i64 == 0)
+
+    assert(store.mark_unset("d"))
+    assert(store.borrow("d", gen_d, 4004u64, false) as i64 == 0)
+    assert(store.live_count() == 2)
+
+    let dropped_first = store.shutdown()
+    assert(dropped_first == 2)
+    assert(store.live_count() == 0)
+    assert(g_drop_log.len() == 2)
+    assert(g_drop_log[0] == 0x2002)
+    assert(g_drop_log[1] == 0x1001)
+
+    let dropped_second = store.shutdown()
+    assert(dropped_second == 0)
+    assert(g_drop_log.len() == 2)
+
+    assert(store.borrow("a", gen_a, 1001u64, false) as i64 == 0)
+    print("ok")

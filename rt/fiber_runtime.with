@@ -6,6 +6,8 @@ extern fn with_fiber_yield() -> Unit
 extern fn with_runtime_core_init() -> Unit
 extern fn with_install_interrupt_handlers()
 extern fn with_runtime_core_shutdown() -> Unit
+extern fn with_runtime_note_init() -> Unit
+extern fn with_runtime_note_shutdown() -> Unit
 extern fn with_debug_alloc_report_leaks() -> Unit
 extern fn with_runtime_core_has_fibers() -> i32
 extern fn with_runtime_core_run_one_step() -> Unit
@@ -84,6 +86,7 @@ fn fiber_report_unhandled_panics() -> i32:
         with_ewrite("\n")
 
 pub fn with_runtime_init():
+    with_runtime_note_init()
     // A program that runs a child passes SIGINT, SIGTERM and SIGHUP on to it
     // (the child runs in a process group of its own) and exits 128 + the
     // signal. Only the compiler installed this: a timed-out `with run`
@@ -92,6 +95,7 @@ pub fn with_runtime_init():
     with_runtime_core_init()
 
 pub fn with_runtime_shutdown():
+    with_runtime_note_shutdown()
     fiber_drain_detached_ready()
     fiber_clear_detached_buffers()
     // Tear down the runtime (which recycles every remaining fiber and frees the

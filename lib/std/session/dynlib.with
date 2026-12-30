@@ -1,0 +1,37 @@
+// Internal dynamic library loader over the platform runtime.
+
+use rt.platform
+
+pub type DynLib {
+    handle: i64,
+}
+
+pub fn DynLib.open(path: &str) -> Result[DynLib, str]:
+    let h = rt_dlopen(path)
+    if h == 0:
+        let err = rt_dlerror()
+        let msg = if err.len() > 0: err else: "failed to open dynamic library"
+        return Err(msg)
+    Ok(DynLib { handle: h })
+
+impl DynLib:
+    pub fn symbol(name: &str) -> Result[i64, str]:
+        if handle == 0:
+            return Err("library is closed")
+        let addr = rt_dlsym(handle, name)
+        if addr == 0:
+            let err = rt_dlerror()
+            let msg = if err.len() > 0: err else: "symbol not found"
+            return Err(msg)
+        Ok(addr)
+
+    pub mut fn close() -> Result[Unit, str]:
+        if handle == 0:
+            return Ok(())
+        let h = handle
+        handle = 0
+        if rt_dlclose(h) != 0:
+            let err = rt_dlerror()
+            let msg = if err.len() > 0: err else: "failed to close dynamic library"
+            return Err(msg)
+        Ok(())

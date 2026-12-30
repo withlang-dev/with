@@ -2718,6 +2718,104 @@ pub fn with_net_close(sock: i32) -> i32:
 // it, so the runtime-domain-audit lane records each call's effect by its C
 // symbol instead (build/compiler.with comp_process_state_alterers; spec
 // §16.2b.14, D76).
+// ── Dynamic library loading ────────────────────────────────────
+
+extern fn LoadLibraryW(path: *const u16) -> i64
+extern fn GetProcAddress(handle: i64, name: *const c_char) -> i64
+extern fn FreeLibrary(handle: i64) -> i32
+
+var rt_dl_err_buf: [512]u8 = [0u8; 512]
+var rt_dl_err_len: i64 = 0
+
+fn rt_dl_clear_err():
+    rt_dl_err_len = 0
+
+fn rt_dl_set_err_str(s: &str):
+    var n = rt_str_len(s)
+    if n > 511:
+        n = 511
+    let src = win_str_data(s)
+    var i = 0i64
+    while i < n:
+        rt_dl_err_buf[i] = unsafe *((src as i64 + i) as *const u8)
+        i = i + 1
+    rt_dl_err_buf[n] = 0u8
+    rt_dl_err_len = n
+
+fn rt_dl_has_nul(s: &str) -> bool:
+    let n = rt_str_len(s)
+    let src = win_str_data(s)
+    var i = 0i64
+    while i < n:
+        if (unsafe *((src as i64 + i) as *const u8)) == 0u8:
+            return true
+        i = i + 1
+    false
+
+pub fn rt_dlopen(path: &str) -> i64:
+    rt_dl_clear_err()
+    if rt_str_len(path) <= 0:
+        rt_dl_set_err_str("empty dynamic library path")
+        return 0
+    if rt_dl_has_nul(path):
+        rt_dl_set_err_str("dynamic library path contains NUL byte")
+        return 0
+    var wbuf: [4096]u16 = [0u16; 4096]
+    if win_str_to_utf16_buf(path, &raw mut wbuf as *mut [4096]u16 as *mut u16, 4096) == 0:
+        rt_dl_set_err_str("dynamic library path exceeds maximum length")
+        return 0
+    let h = LoadLibraryW(&wbuf as *const [4096]u16 as *const u16)
+    if h == 0:
+        let msg = rt_os_error_text(GetLastError())
+        rt_dl_set_err_str(msg)
+        return 0
+    h
+
+pub fn rt_dlsym(handle: i64, name: &str) -> i64:
+    rt_dl_clear_err()
+    if handle == 0:
+        rt_dl_set_err_str("null dynamic library handle")
+        return 0
+    let n = rt_str_len(name)
+    if n <= 0:
+        rt_dl_set_err_str("empty symbol name")
+        return 0
+    if rt_dl_has_nul(name):
+        rt_dl_set_err_str("symbol name contains NUL byte")
+        return 0
+    if n + 1 > 1024:
+        rt_dl_set_err_str("symbol name exceeds maximum length")
+        return 0
+    var buf: [1024]u8 = [0u8; 1024]
+    let src = win_str_data(name)
+    var i = 0i64
+    while i < n:
+        buf[i] = unsafe *((src as i64 + i) as *const u8)
+        i = i + 1
+    buf[n] = 0u8
+    let sym = GetProcAddress(handle, &buf as *const [1024]u8 as *const c_char)
+    if sym == 0:
+        let msg = rt_os_error_text(GetLastError())
+        rt_dl_set_err_str(msg)
+        return 0
+    sym
+
+pub fn rt_dlclose(handle: i64) -> i32:
+    rt_dl_clear_err()
+    if handle == 0:
+        rt_dl_set_err_str("null dynamic library handle")
+        return -1
+    if FreeLibrary(handle) == 0:
+        let msg = rt_os_error_text(GetLastError())
+        rt_dl_set_err_str(msg)
+        return -1
+    0
+
+pub fn rt_dlerror() -> str:
+    if rt_dl_err_len <= 0:
+        return with_str_from_cstr(c"".ptr)
+    with_str_from_bytes(&rt_dl_err_buf as *const [512]u8 as *const u8, rt_dl_err_len)
+
 contract win32:
     domain errno thread
     domain environ process written by any
@@ -2889,3 +2987,6 @@ contract win32:
     fn setsockopt
     fn getaddrinfo
     fn freeaddrinfo
+    fn LoadLibraryW
+    fn GetProcAddress
+    fn FreeLibrary
