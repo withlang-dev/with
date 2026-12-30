@@ -1,0 +1,1890 @@
+use std.box
+use std.collections
+use std.json
+use std.net
+use std.option
+use std.result
+use std.sync
+use std.time
+use std.traits
+use rt.rt_core
+use compiler.kernel.Connection
+use compiler.kernel.Heartbeat
+use compiler.kernel.Wire
+use compiler.kernel.Zmtp
+
+pub enum KernelServerError:
+    Connection(ConnectionError)
+    Transport(ZmtpError)
+    Wire(WireError)
+    Runtime(str)
+    RollbackJoinFailed(str, List[i64])
+
+pub enum ExecuteStatus:
+    Ok
+    Error(str, str, List[str])
+    SessionLost(str, str, List[str])
+
+pub type ExecuteRequest {
+    pub code: str,
+    pub silent: bool,
+    pub store_history: bool,
+    pub allow_stdin: bool,
+    pub stop_on_error: bool,
+    pub execution_count: i64,
+}
+
+pub resource type KernelIoSink {
+    state_raw: i64,
+    parent_raw: str,
+    silent: bool,
+}
+
+pub fn kernel_backend_noop_cancel(_ctx: i64) -> i32:
+    0
+
+pub type KernelBackend {
+    pub ctx: i64,
+    pub execute_fn: fn(i64, &ExecuteRequest, &KernelIoSink) -> ExecuteStatus,
+    pub shutdown_fn: fn(i64, bool) -> Result[Unit, str],
+    pub cancel_fn: fn(i64) -> i32,
+}
+
+pub type ServerThreadOps {
+    pub spawn_fn: fn(fn() -> i32) -> i64,
+    pub join_fn: fn(i64) -> i32,
+    pub hb_spawn_fn: fn(i64, i64) -> i64,
+    pub hb_join_fn: fn(i64) -> i32,
+    pub before_exec_fn: fn(i64) -> i32,
+    pub before_cancel_fn: fn(i64) -> i32,
+    pub before_shutdown_pub_fn: fn(i64) -> i32,
+    pub pub_publish_fn: fn(mut ZmtpPub, &List[List[u8]]) -> Result[i64, ZmtpError],
+    pub control_poll_fn: fn(mut ZmtpRouter, &NetPoller, i32) -> Result[bool, ZmtpError],
+}
+
+pub type KernelServerConfig {
+    pub implementation_version: str,
+    pub language_version: str,
+    pub username: str,
+    pub banner: str,
+    pub limits: ZmtpLimits,
+    pub drain_timeout_ms: i32,
+    pub max_iopub_queue_bytes: i64,
+    pub publish_starting_on_boot: bool,
+}
+
+pub fn KernelServerConfig.defaults() -> KernelServerConfig:
+    var def_limits = ZmtpLimits {}
+    def_limits.max_inbound_msgs_per_peer = 1024
+    KernelServerConfig {
+        implementation_version: "0.17.0",
+        language_version: "0.17.0",
+        username: "kernel",
+        banner: "With Jupyter Kernel",
+        limits: def_limits,
+        drain_timeout_ms: 1000,
+        max_iopub_queue_bytes: 16 * 1024 * 1024,
+        publish_starting_on_boot: true,
+    }
+
+type SrvRawFn0I32 {
+    fn_ptr: *mut u8,
+    ctx: *mut u8,
+}
+
+pub fn server_default_spawn(worker: fn() -> i32) -> i64:
+    let raw: SrvRawFn0I32 = unsafe transmute[SrvRawFn0I32](worker)
+    with_thread_spawn(raw.fn_ptr, raw.ctx)
+
+pub fn server_default_join(handle: i64) -> i32:
+    with_thread_join(handle)
+
+pub fn server_default_before_exec(_ctx: i64) -> i32:
+    0
+
+pub fn server_default_before_cancel(_ctx: i64) -> i32:
+    0
+
+pub fn server_default_before_shutdown_pub(_ctx: i64) -> i32:
+    0
+
+pub fn server_default_pub_publish(mut pub_sock: ZmtpPub, frames: &List[List[u8]]) -> Result[i64, ZmtpError]:
+    pub_sock.publish(frames)
+
+pub fn server_default_control_poll(mut ctrl: ZmtpRouter, poller: &NetPoller, timeout_ms: i32) -> Result[bool, ZmtpError]:
+    ctrl.poll_with_poller(poller, timeout_ms)
+
+pub fn ServerThreadOps.defaults() -> ServerThreadOps:
+    ServerThreadOps {
+        spawn_fn: server_default_spawn,
+        join_fn: server_default_join,
+        hb_spawn_fn: heartbeat_default_spawn,
+        hb_join_fn: heartbeat_default_join,
+        before_exec_fn: server_default_before_exec,
+        before_cancel_fn: server_default_before_cancel,
+        before_shutdown_pub_fn: server_default_before_shutdown_pub,
+        pub_publish_fn: server_default_pub_publish,
+        control_poll_fn: server_default_control_poll,
+    }
+
+type IoPubItem {
+    seq: i64,
+    byte_len: i64,
+    mandatory: bool,
+    frames: List[List[u8]],
+}
+
+type IoPubQueueState {
+    items: List[IoPubItem],
+    stream_bytes: i64,
+    accepting: bool,
+    max_bytes: i64,
+}
+
+type LifecycleState {
+    admitting: bool,
+    exec_active: bool,
+    backend_running: bool,
+    cancel_requested: bool,
+    cancel_in_flight: i64,
+    shutdown_state: i64,
+    shutdown_restart: bool,
+    pending_shutdown_replies: i64,
+    shutdown_finalized: bool,
+    backend_dead: bool,
+    deferred_shutdown: bool,
+    shutdown_err: str,
+}
+
+type ServerSharedState {
+    refs: AtomicI64,
+    stop_flag: AtomicI64,
+    worker_failed: AtomicI64,
+    shutdown_done: AtomicI64,
+    lifecycle_lock: AtomicI64,
+    lifecycle_raw: i64,
+    execution_count: AtomicI64,
+    malformed_count: AtomicI64,
+    unknown_msg_count: AtomicI64,
+    abort_snapshot_overflows: AtomicI64,
+    wire_lock: AtomicI64,
+    wire_raw: i64,
+    iopub_lock: AtomicI64,
+    iopub_queue_raw: i64,
+    iopub_enqueued_seq: AtomicI64,
+    iopub_acked_seq: AtomicI64,
+    iopub_failed_seq: AtomicI64,
+    iopub_rejected_count: AtomicI64,
+    iopub_publish_errors: AtomicI64,
+    iopub_alive: AtomicI64,
+    iopub_sub_events: AtomicI64,
+    iopub_active_subs: AtomicI64,
+    iopub_overflow_drops: AtomicI64,
+    iopub_pending_bytes: AtomicI64,
+    iopub_drain_incomplete: AtomicI64,
+    iopub_final_drain_done: AtomicI64,
+    control_alive: AtomicI64,
+    control_pending_bytes: AtomicI64,
+    control_shutdown_reply_sent: AtomicI64,
+    control_discarded_bytes: AtomicI64,
+    shell_alive: AtomicI64,
+    pollers_closed: AtomicI64,
+    iopub_poller: NetPoller,
+    control_poller: NetPoller,
+    shell_poller: NetPoller,
+    kernel_ident: str,
+    session_id: str,
+    implementation_version: str,
+    language_version: str,
+    banner: str,
+    drain_timeout_ms: i32,
+    backend: KernelBackend,
+    before_exec_fn: fn(i64) -> i32,
+    before_cancel_fn: fn(i64) -> i32,
+    before_shutdown_pub_fn: fn(i64) -> i32,
+    pub_publish_fn: fn(mut ZmtpPub, &List[List[u8]]) -> Result[i64, ZmtpError],
+    control_poll_fn: fn(mut ZmtpRouter, &NetPoller, i32) -> Result[bool, ZmtpError],
+    conn_info: ConnectionInfo,
+    conn_path: str,
+}
+
+pub type KernelServer {
+    state_raw: i64,
+    shell_router_raw: i64,
+    stdin_router_raw: i64,
+    hb_raw: i64,
+    iopub_thread: i64,
+    control_thread: i64,
+    shell_thread: i64,
+    spawn_fn: fn(fn() -> i32) -> i64,
+    join_fn: fn(i64) -> i32,
+    worker_err: str,
+    stopped: bool,
+}
+
+fn srv_sleep_ms(ms: i32):
+    let ns = if ms > 0: (ms as i64) * 1000000 else: 100000
+    let _r = with_nanosleep(ns)
+
+unsafe fn srv_spin_lock(lock: *mut AtomicI64):
+    while (*lock).compare_exchange(0, 1, .Acquire, .Relaxed).is_err():
+        srv_sleep_ms(0)
+
+unsafe fn srv_spin_unlock(lock: *mut AtomicI64):
+    (*lock).store(0, .Release)
+
+fn srv_bytes_from_str(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn srv_frames_byte_len(frames: &List[List[u8]]) -> i64:
+    var total: i64 = 0
+    var i: isize = 0
+    while i < frames.len():
+        total = total + frames[i].len()
+        i = i + 1
+    total
+
+fn srv_random_hex16() -> str:
+    var raw: [u8; 16] = [0u8; 16]
+    with_fill_random(&raw mut raw[0], 16)
+    let hex = "0123456789abcdef"
+    var out = List[u8].with_capacity(32)
+    var i = 0
+    while i < 16:
+        let b = raw[i]
+        out.push(hex[((b >> 4u8) & 0x0fu8) as isize])
+        out.push(hex[(b & 0x0fu8) as isize])
+        i = i + 1
+    match str.from_utf8(&out):
+        Ok(s) => s
+        Err(_) => "00000000000000000000000000000000"
+
+fn srv_rfc3339_now() -> str:
+    let ns = with_wall_clock_nanos()
+    match DateTime.from_unix_nanos(ns):
+        Ok(dt) =>
+            let dto = DateTimeOffset.utc(dt)
+            dto.format()
+        Err(_) => "1970-01-01T00:00:00Z"
+
+fn srv_state_retain(state_raw: i64):
+    if state_raw == 0:
+        return
+    let st = state_raw as *mut ServerSharedState
+    let _prev = unsafe { (*st).refs.fetch_add(1, .AcqRel) }
+
+unsafe fn srv_close_pollers_once(st: *mut ServerSharedState):
+    if (*st).pollers_closed.compare_exchange(0, 1, .AcqRel, .Acquire).is_ok():
+        (*st).iopub_poller.close()
+        (*st).control_poller.close()
+        (*st).shell_poller.close()
+
+fn srv_state_release(state_raw: i64):
+    if state_raw == 0:
+        return
+    let st = state_raw as *mut ServerSharedState
+    let prev = unsafe { (*st).refs.fetch_sub(1, .AcqRel) }
+    if prev == 1:
+        var boxed = unsafe { (state_raw as *mut ServerSharedState) as Box[ServerSharedState] }
+        let ptr = boxed.as_mut_ptr()
+        unsafe { srv_close_pollers_once(ptr) }
+        let wraw = unsafe { (*ptr).wire_raw }
+        if wraw != 0:
+            let wbox = unsafe { (wraw as *mut WireSession) as Box[WireSession] }
+            drop(wbox)
+        let qraw = unsafe { (*ptr).iopub_queue_raw }
+        if qraw != 0:
+            let qbox = unsafe { (qraw as *mut IoPubQueueState) as Box[IoPubQueueState] }
+            drop(qbox)
+        let lraw = unsafe { (*ptr).lifecycle_raw }
+        if lraw != 0:
+            let lbox = unsafe { (lraw as *mut LifecycleState) as Box[LifecycleState] }
+            drop(lbox)
+        drop(boxed)
+
+unsafe fn srv_cancel_active_exec(st: *mut ServerSharedState):
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    (*lc).cancel_requested = true
+    let can_cancel = (*lc).backend_running and not (*lc).backend_dead and (*lc).cancel_in_flight == 0
+    if can_cancel:
+        (*lc).cancel_in_flight = (*lc).cancel_in_flight + 1
+    srv_spin_unlock(lk)
+    if can_cancel:
+        let _hk = ((*st).before_cancel_fn)((*st).backend.ctx)
+        let b = &(*st).backend
+        let _cc = (b.cancel_fn)(b.ctx)
+        srv_spin_lock(lk)
+        (*lc).cancel_in_flight = (*lc).cancel_in_flight - 1
+        srv_spin_unlock(lk)
+
+unsafe fn srv_fail_worker(st: *mut ServerSharedState):
+    (*st).worker_failed.store(1, .SeqCst)
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    (*lc).admitting = false
+    (*lc).cancel_requested = true
+    srv_spin_unlock(lk)
+    (*st).stop_flag.store(1, .SeqCst)
+    srv_cancel_active_exec(st)
+    let _w1 = (*st).shell_poller.wake()
+    let _w2 = (*st).control_poller.wake()
+    let _w3 = (*st).iopub_poller.wake()
+
+unsafe fn srv_try_begin_exec(st: *mut ServerSharedState) -> bool:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    if not (*lc).admitting or (*lc).cancel_requested:
+        srv_spin_unlock(lk)
+        return false
+    (*lc).exec_active = true
+    (*lc).backend_running = false
+    srv_spin_unlock(lk)
+    true
+
+unsafe fn srv_try_enter_backend_exec(st: *mut ServerSharedState) -> bool:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    if not (*lc).admitting or (*lc).cancel_requested or (*lc).backend_dead:
+        srv_spin_unlock(lk)
+        return false
+    (*lc).backend_running = true
+    srv_spin_unlock(lk)
+    true
+
+unsafe fn srv_leave_backend_exec(st: *mut ServerSharedState):
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    (*lc).backend_running = false
+    srv_spin_unlock(lk)
+
+unsafe fn srv_end_exec(st: *mut ServerSharedState):
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    (*lc).backend_running = false
+    (*lc).exec_active = false
+    srv_spin_unlock(lk)
+
+unsafe fn srv_is_backend_running(st: *mut ServerSharedState) -> bool:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *const LifecycleState
+    let running = (*lc).backend_running
+    srv_spin_unlock(lk)
+    running
+
+unsafe fn srv_is_cancel_requested(st: *mut ServerSharedState) -> bool:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *const LifecycleState
+    let req = (*lc).cancel_requested
+    srv_spin_unlock(lk)
+    req
+
+unsafe fn srv_is_exec_or_cancel_busy(st: *mut ServerSharedState) -> bool:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *const LifecycleState
+    let busy = (*lc).exec_active or (*lc).cancel_in_flight > 0
+    srv_spin_unlock(lk)
+    busy
+
+unsafe fn srv_get_shutdown_state(st: *mut ServerSharedState) -> i64:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *const LifecycleState
+    let s = (*lc).shutdown_state
+    srv_spin_unlock(lk)
+    s
+
+unsafe fn srv_wire_decode(st: *mut ServerSharedState, frames: &List[List[u8]]) -> Result[WireMessage, WireError]:
+    let lk = &raw mut (*st).wire_lock
+    srv_spin_lock(lk)
+    let ws = (*st).wire_raw as *mut WireSession
+    let res = (*ws).decode(frames)
+    srv_spin_unlock(lk)
+    res
+
+unsafe fn srv_wire_encode_reply(st: *mut ServerSharedState, idents: &List[List[u8]], msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> Result[List[List[u8]], WireError]:
+    let lk = &raw mut (*st).wire_lock
+    srv_spin_lock(lk)
+    let ws = (*st).wire_raw as *mut WireSession
+    let hdr_res = (*ws).new_header(msg_type)
+    let out = match hdr_res:
+        Ok(hdr) =>
+            let hdr_json = wire_header_to_json(&hdr)
+            let empty_bufs = List[List[u8]].new()
+            (*ws).encode_raw(idents, &hdr_json, parent_raw, metadata_json, content_json, &empty_bufs)
+        Err(e) => Err(e)
+    srv_spin_unlock(lk)
+    out
+
+unsafe fn srv_enqueue_iopub(st: *mut ServerSharedState, topic: &str, msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str, mandatory: bool) -> i64:
+    if (*st).iopub_alive.load(.SeqCst) == 0 or (*st).iopub_failed_seq.load(.Acquire) > 0:
+        let _r = (*st).iopub_rejected_count.fetch_add(1, .SeqCst)
+        return 0
+    let idents = [srv_bytes_from_str(topic)]
+    match srv_wire_encode_reply(st, &idents, msg_type, parent_raw, metadata_json, content_json):
+        Err(_) =>
+            let _r = (*st).iopub_rejected_count.fetch_add(1, .SeqCst)
+            0
+        Ok(frames) =>
+            let blen = srv_frames_byte_len(&frames)
+            let lk = &raw mut (*st).iopub_lock
+            srv_spin_lock(lk)
+            let qs = (*st).iopub_queue_raw as *mut IoPubQueueState
+            if not (*qs).accepting or (*st).iopub_alive.load(.SeqCst) == 0 or (*st).iopub_failed_seq.load(.Acquire) > 0:
+                srv_spin_unlock(lk)
+                let _r = (*st).iopub_rejected_count.fetch_add(1, .SeqCst)
+                return 0
+            if not mandatory and (*qs).stream_bytes + blen > (*qs).max_bytes:
+                srv_spin_unlock(lk)
+                let _r = (*st).iopub_rejected_count.fetch_add(1, .SeqCst)
+                return 0
+            let seq = (*st).iopub_enqueued_seq.fetch_add(1, .SeqCst) + 1
+            if not mandatory:
+                (*qs).stream_bytes = (*qs).stream_bytes + blen
+            (*qs).items.push(IoPubItem { seq, byte_len: blen, mandatory, frames })
+            srv_spin_unlock(lk)
+            let _w = (*st).iopub_poller.wake()
+            seq
+
+unsafe fn srv_wait_iopub_published(st: *mut ServerSharedState, target_seq: i64, timeout_ms: i32) -> Result[Unit, str]:
+    if target_seq <= 0:
+        return Err("mandatory IOPub message was not enqueued")
+    let _w = (*st).iopub_poller.wake()
+    let start = now_ns()
+    let limit_ns = (timeout_ms as i64) * 1000000
+    loop:
+        let fseq = (*st).iopub_failed_seq.load(.Acquire)
+        if fseq > 0 and fseq <= target_seq:
+            return Err(f"IOPub publication failed at seq {fseq}")
+        if (*st).iopub_acked_seq.load(.Acquire) >= target_seq:
+            return Ok(())
+        if (*st).iopub_alive.load(.SeqCst) == 0:
+            let fseq2 = (*st).iopub_failed_seq.load(.Acquire)
+            if fseq2 > 0 and fseq2 <= target_seq:
+                return Err(f"IOPub publication failed at seq {fseq2}")
+            if (*st).iopub_acked_seq.load(.Acquire) >= target_seq:
+                return Ok(())
+            return Err("IOPub worker exited before publishing required message")
+        if now_ns() - start >= limit_ns:
+            return Err("timed out waiting for IOPub publication")
+        srv_sleep_ms(2)
+
+unsafe fn srv_topic(st: *mut ServerSharedState, suffix: &str) -> str:
+    let ident = &(*st).kernel_ident
+    f"kernel.{ident}.{suffix}"
+
+unsafe fn srv_publish_status(st: *mut ServerSharedState, state: &str, parent_raw: &str) -> i64:
+    let topic = srv_topic(st, "status")
+    let content = "{\"execution_state\":" ++ json_quote(state) ++ "}"
+    srv_enqueue_iopub(st, &topic, "status", parent_raw, "{}", &content, true)
+
+impl KernelIoSink:
+    pub fn emit_stdout(text: &str):
+        if silent or text.len() == 0 or state_raw == 0:
+            return
+        let st = state_raw as *mut ServerSharedState
+        let content = "{\"name\":\"stdout\",\"text\":" ++ json_quote(text) ++ "}"
+        let _seq = unsafe { srv_enqueue_iopub(st, "stream.stdout", "stream", &parent_raw, "{}", &content, false) }
+
+    pub fn emit_stderr(text: &str):
+        if silent or text.len() == 0 or state_raw == 0:
+            return
+        let st = state_raw as *mut ServerSharedState
+        let content = "{\"name\":\"stderr\",\"text\":" ++ json_quote(text) ++ "}"
+        let _seq = unsafe { srv_enqueue_iopub(st, "stream.stderr", "stream", &parent_raw, "{}", &content, false) }
+
+    pub fn is_cancelled() -> bool:
+        if state_raw == 0:
+            return true
+        let st = state_raw as *mut ServerSharedState
+        if (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0:
+            return true
+        unsafe { srv_is_cancel_requested(st) }
+
+fn srv_json_get_str(j: &Json, key: &str) -> Option[str]:
+    match j:
+        Json.Object(m) =>
+            match m.get(key):
+                Some(Json.String(s)) => Some(s ++ "")
+                _ => None
+        _ => None
+
+fn srv_json_get_opt_bool(j: &Json, key: &str, default_val: bool) -> Option[bool]:
+    match j:
+        Json.Object(m) =>
+            match m.get(key):
+                None => Some(default_val)
+                Some(Json.Bool(b)) => Some(*b)
+                Some(_) => None
+        _ => None
+
+fn srv_json_string_array(items: &List[str]) -> str:
+    var out = "["
+    var i: isize = 0
+    while i < items.len():
+        if i > 0:
+            out = out ++ ","
+        out = out ++ json_quote(&items[i])
+        i = i + 1
+    out ++ "]"
+
+unsafe fn srv_kernel_info_content(st: *mut ServerSharedState) -> str:
+    let impl_v = json_quote(&(*st).implementation_version)
+    let lang_v = json_quote(&(*st).language_version)
+    let banner_q = json_quote(&(*st).banner)
+    let proto_q = json_quote(JUPYTER_PROTOCOL_VERSION)
+    "{\"status\":\"ok\",\"protocol_version\":" ++ proto_q ++ ",\"implementation\":\"with_kernel\",\"implementation_version\":" ++ impl_v ++ ",\"language_info\":{\"name\":\"with\",\"version\":" ++ lang_v ++ ",\"mimetype\":\"text/x-with\",\"file_extension\":\".with\",\"codemirror_mode\":\"rust\",\"pygments_lexer\":\"rust\",\"nbconvert_exporter\":\"script\"},\"banner\":" ++ banner_q ++ ",\"help_links\":[],\"supported_features\":[]}"
+
+unsafe fn srv_send_on_router(st: *mut ServerSharedState, router: *mut ZmtpRouter, idents: &List[List[u8]], msg_type: &str, parent_raw: &str, metadata_json: &str, content_json: &str) -> bool:
+    match srv_wire_encode_reply(st, idents, msg_type, parent_raw, metadata_json, content_json):
+        Err(_) => false
+        Ok(frames) =>
+            match (*router).send_msg(&frames):
+                Ok(sent) => sent
+                Err(_) => false
+
+unsafe fn srv_build_shutdown_reply_content(st: *mut ServerSharedState) -> str:
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *const LifecycleState
+    let state = (*lc).shutdown_state
+    let restart_flag = (*lc).shutdown_restart
+    let emsg = (*lc).shutdown_err ++ ""
+    srv_spin_unlock(lk)
+    let rstr = if restart_flag: "true" else: "false"
+    if state == 2:
+        return "{\"status\":\"ok\",\"restart\":" ++ rstr ++ "}"
+    let tb = [emsg ++ ""]
+    "{\"status\":\"error\",\"restart\":" ++ rstr ++ ",\"ename\":\"ShutdownError\",\"evalue\":" ++ json_quote(&emsg) ++ ",\"traceback\":" ++ srv_json_string_array(&tb) ++ "}"
+
+unsafe fn srv_check_mandatory_enqueued(st: *mut ServerSharedState, seq: i64) -> bool:
+    if seq > 0:
+        return true
+    if (*st).iopub_failed_seq.load(.Acquire) > 0 or (*st).stop_flag.load(.SeqCst) == 0:
+        srv_fail_worker(st)
+    false
+
+unsafe fn srv_finish_iopub_mandatory(st: *mut ServerSharedState, target_seq: i64) -> bool:
+    let drain_ms = (*st).drain_timeout_ms
+    match srv_wait_iopub_published(st, target_seq, drain_ms):
+        Ok(_) => true
+        Err(_) =>
+            if (*st).iopub_failed_seq.load(.Acquire) > 0 or (*st).stop_flag.load(.SeqCst) == 0:
+                srv_fail_worker(st)
+            false
+
+unsafe fn srv_complete_shutdown_participant(st: *mut ServerSharedState, ok: bool):
+    if not ok:
+        (*st).worker_failed.store(1, .SeqCst)
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    (*lc).pending_shutdown_replies = (*lc).pending_shutdown_replies - 1
+    let is_last = (*lc).pending_shutdown_replies == 0
+    if is_last:
+        (*lc).shutdown_finalized = true
+    srv_spin_unlock(lk)
+    if is_last:
+        if (*st).worker_failed.load(.SeqCst) == 0:
+            (*st).shutdown_done.store(1, .SeqCst)
+        (*st).stop_flag.store(1, .SeqCst)
+        let _w1 = (*st).shell_poller.wake()
+        let _w2 = (*st).control_poller.wake()
+        let _w3 = (*st).iopub_poller.wake()
+
+unsafe fn srv_handle_shutdown(st: *mut ServerSharedState, router: *mut ZmtpRouter, msg: &WireMessage, is_control: bool) -> bool:
+    let restart = match srv_json_get_opt_bool(&msg.content_json, "restart", false):
+        Some(b) => b
+        None =>
+            let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+            if not srv_check_mandatory_enqueued(st, busy_seq):
+                return true
+            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            return not srv_finish_iopub_mandatory(st, idle_seq)
+
+    let drain_ms = (*st).drain_timeout_ms
+    var is_owner = false
+    let lk = &raw mut (*st).lifecycle_lock
+    srv_spin_lock(lk)
+    let lc = (*st).lifecycle_raw as *mut LifecycleState
+    if (*lc).shutdown_finalized:
+        srv_spin_unlock(lk)
+        return true
+    (*lc).admitting = false
+    (*lc).cancel_requested = true
+    (*lc).pending_shutdown_replies = (*lc).pending_shutdown_replies + 1
+    if (*lc).shutdown_state == 0:
+        is_owner = true
+        (*lc).shutdown_state = 1
+        (*lc).shutdown_restart = restart
+    srv_spin_unlock(lk)
+
+    if is_owner:
+        let _sh_hk = ((*st).before_shutdown_pub_fn)((*st).backend.ctx)
+
+    let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+    let early_pub_failed = busy_seq <= 0
+    if early_pub_failed and not is_owner:
+        srv_complete_shutdown_participant(st, false)
+        return true
+
+    var participant_ok = not early_pub_failed
+    if is_owner:
+        srv_cancel_active_exec(st)
+        let w_start = now_ns()
+        let w_limit = (drain_ms as i64) * 1000000
+        var last_cancel_ns = w_start
+        while srv_is_exec_or_cancel_busy(st) and now_ns() - w_start < w_limit:
+            if srv_is_backend_running(st) and now_ns() - last_cancel_ns >= 25000000:
+                srv_cancel_active_exec(st)
+                last_cancel_ns = now_ns()
+            srv_sleep_ms(2)
+
+        var run_shutdown_now = false
+        srv_spin_lock(lk)
+        if (*lc).exec_active or (*lc).cancel_in_flight > 0:
+            (*lc).shutdown_err = if early_pub_failed: "IOPub failed during shutdown" else: "timed out waiting for active execution to finish before shutdown"
+            (*lc).shutdown_state = 3
+            (*lc).deferred_shutdown = true
+        else if not (*lc).backend_dead:
+            (*lc).backend_dead = true
+            run_shutdown_now = true
+        srv_spin_unlock(lk)
+
+        if run_shutdown_now:
+            let b = &(*st).backend
+            match (b.shutdown_fn)(b.ctx, restart):
+                Ok(_) =>
+                    srv_spin_lock(lk)
+                    if early_pub_failed:
+                        (*lc).shutdown_err = "IOPub failed during shutdown"
+                        (*lc).shutdown_state = 3
+                    else:
+                        (*lc).shutdown_state = 2
+                    srv_spin_unlock(lk)
+                Err(emsg) =>
+                    srv_spin_lock(lk)
+                    (*lc).shutdown_err = emsg
+                    (*lc).shutdown_state = 3
+                    srv_spin_unlock(lk)
+
+        if early_pub_failed:
+            srv_complete_shutdown_participant(st, false)
+            return true
+
+        let content = srv_build_shutdown_reply_content(st)
+        let disc0 = (*router).outbound_discarded_bytes()
+        if srv_send_on_router(st, router, &msg.idents, "shutdown_reply", &msg.header_raw, "{}", &content):
+            if is_control:
+                let _rs = (*st).control_shutdown_reply_sent.fetch_add(1, .SeqCst)
+                (*st).control_pending_bytes.store((*router).pending_outbound_bytes(), .SeqCst)
+        else:
+            participant_ok = false
+        let topic = srv_topic(st, "shutdown")
+        let sh_io_seq = srv_enqueue_iopub(st, &topic, "shutdown_reply", &msg.header_raw, "{}", &content, true)
+        if sh_io_seq <= 0 or srv_wait_iopub_published(st, sh_io_seq, drain_ms).is_err():
+            participant_ok = false
+        let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+        if idle_seq <= 0 or srv_wait_iopub_published(st, idle_seq, drain_ms).is_err():
+            participant_ok = false
+        let drain_res = (*router).drain(drain_ms)
+        if is_control:
+            (*st).control_pending_bytes.store((*router).pending_outbound_bytes(), .SeqCst)
+            (*st).control_discarded_bytes.store((*router).outbound_discarded_bytes(), .SeqCst)
+        match drain_res:
+            Ok(true) =>
+                if (*router).outbound_discarded_bytes() != disc0:
+                    participant_ok = false
+            _ => participant_ok = false
+        srv_complete_shutdown_participant(st, participant_ok)
+        return true
+
+    while srv_get_shutdown_state(st) < 2:
+        srv_sleep_ms(2)
+    let content = srv_build_shutdown_reply_content(st)
+    let disc0 = (*router).outbound_discarded_bytes()
+    if srv_send_on_router(st, router, &msg.idents, "shutdown_reply", &msg.header_raw, "{}", &content):
+        if is_control:
+            let _rs = (*st).control_shutdown_reply_sent.fetch_add(1, .SeqCst)
+            (*st).control_pending_bytes.store((*router).pending_outbound_bytes(), .SeqCst)
+    else:
+        participant_ok = false
+    let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+    if idle_seq <= 0 or srv_wait_iopub_published(st, idle_seq, drain_ms).is_err():
+        participant_ok = false
+    let drain_res = (*router).drain(drain_ms)
+    if is_control:
+        (*st).control_pending_bytes.store((*router).pending_outbound_bytes(), .SeqCst)
+        (*st).control_discarded_bytes.store((*router).outbound_discarded_bytes(), .SeqCst)
+    match drain_res:
+        Ok(true) =>
+            if (*router).outbound_discarded_bytes() != disc0:
+                participant_ok = false
+        _ => participant_ok = false
+    srv_complete_shutdown_participant(st, participant_ok)
+    true
+
+unsafe fn srv_handle_non_execute_msg(st: *mut ServerSharedState, router: *mut ZmtpRouter, msg: &WireMessage, allow_comms: bool) -> bool:
+    let mtype = &msg.header.msg_type
+    if mtype == "kernel_info_request":
+        let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+        if not srv_check_mandatory_enqueued(st, busy_seq):
+            return true
+        let content = srv_kernel_info_content(st)
+        let _s = srv_send_on_router(st, router, &msg.idents, "kernel_info_reply", &msg.header_raw, "{}", &content)
+        let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+        return not srv_finish_iopub_mandatory(st, idle_seq)
+    if mtype == "comm_info_request":
+        let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+        if not srv_check_mandatory_enqueued(st, busy_seq):
+            return true
+        let _s = srv_send_on_router(st, router, &msg.idents, "comm_info_reply", &msg.header_raw, "{}", "{\"status\":\"ok\",\"comms\":{}}")
+        let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+        return not srv_finish_iopub_mandatory(st, idle_seq)
+    if mtype == "shutdown_request":
+        return srv_handle_shutdown(st, router, msg, not allow_comms)
+    if allow_comms and mtype == "comm_open":
+        let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+        if not srv_check_mandatory_enqueued(st, busy_seq):
+            return true
+        match srv_json_get_str(&msg.content_json, "comm_id"):
+            Some(cid) =>
+                if cid.len() > 0:
+                    let topic = "comm-" ++ cid
+                    let content = "{\"comm_id\":" ++ json_quote(&cid) ++ ",\"data\":{}}"
+                    let cseq = srv_enqueue_iopub(st, &topic, "comm_close", &msg.header_raw, "{}", &content, true)
+                    if not srv_check_mandatory_enqueued(st, cseq):
+                        return true
+            None => ()
+        let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+        return not srv_finish_iopub_mandatory(st, idle_seq)
+    if allow_comms and (mtype == "comm_msg" or mtype == "comm_close"):
+        let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+        if not srv_check_mandatory_enqueued(st, busy_seq):
+            return true
+        let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+        return not srv_finish_iopub_mandatory(st, idle_seq)
+    let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+    if not srv_check_mandatory_enqueued(st, busy_seq):
+        return true
+    let _u = (*st).unknown_msg_count.fetch_add(1, .SeqCst)
+    let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+    not srv_finish_iopub_mandatory(st, idle_seq)
+
+unsafe fn srv_abort_queued_execute(st: *mut ServerSharedState, router: *mut ZmtpRouter, msg: &WireMessage) -> bool:
+    let started = srv_rfc3339_now()
+    let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+    if not srv_check_mandatory_enqueued(st, busy_seq):
+        return false
+    let cur_count = (*st).execution_count.load(.SeqCst)
+    let meta = "{\"started\":" ++ json_quote(&started) ++ ",\"status\":\"aborted\"}"
+    let content = "{\"status\":\"aborted\",\"execution_count\":" ++ f"{cur_count}" ++ "}"
+    let _s = srv_send_on_router(st, router, &msg.idents, "execute_reply", &msg.header_raw, &meta, &content)
+    let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+    srv_finish_iopub_mandatory(st, idle_seq)
+
+unsafe fn srv_process_frozen_aborts(st: *mut ServerSharedState, router: *mut ZmtpRouter) -> bool:
+    while (*st).stop_flag.load(.SeqCst) == 0:
+        match (*router).pop_inbound_abort_snapshot():
+            None => break
+            Some(raw) =>
+                match srv_wire_decode(st, &raw):
+                    Err(_) =>
+                        let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+                    Ok(msg) =>
+                        if msg.header.msg_type == "execute_request":
+                            if not srv_abort_queued_execute(st, router, &msg):
+                                return true
+                        else:
+                            if srv_handle_non_execute_msg(st, router, &msg, true):
+                                return true
+    false
+
+unsafe fn srv_finish_execute_error(st: *mut ServerSharedState, router: *mut ZmtpRouter, msg: &WireMessage, exec_count: i64, silent: bool, stop_on_error: bool, meta: &str, ename: &str, evalue: &str, tb: &List[str]) -> bool:
+    var has_frozen_aborts = false
+    if not silent and stop_on_error:
+        match (*router).snapshot_abort_queue(250):
+            Ok((frozen, hit_limit)) =>
+                if hit_limit:
+                    let _ov = (*st).abort_snapshot_overflows.fetch_add(1, .SeqCst)
+                has_frozen_aborts = frozen > 0
+            Err(_) =>
+                srv_fail_worker(st)
+                srv_end_exec(st)
+                return true
+    if not silent:
+        let err_topic = srv_topic(st, "error")
+        let err_io = "{\"ename\":" ++ json_quote(ename) ++ ",\"evalue\":" ++ json_quote(evalue) ++ ",\"traceback\":" ++ srv_json_string_array(tb) ++ "}"
+        let err_seq = srv_enqueue_iopub(st, &err_topic, "error", &msg.header_raw, "{}", &err_io, true)
+        if not srv_check_mandatory_enqueued(st, err_seq):
+            srv_end_exec(st)
+            return true
+    let cur_seq = (*st).iopub_enqueued_seq.load(.SeqCst)
+    if not srv_finish_iopub_mandatory(st, cur_seq):
+        srv_end_exec(st)
+        return true
+    let rep = "{\"status\":\"error\",\"execution_count\":" ++ f"{exec_count}" ++ ",\"ename\":" ++ json_quote(ename) ++ ",\"evalue\":" ++ json_quote(evalue) ++ ",\"traceback\":" ++ srv_json_string_array(tb) ++ ",\"user_expressions\":{},\"payload\":[]}"
+    let _s = srv_send_on_router(st, router, &msg.idents, "execute_reply", &msg.header_raw, meta, &rep)
+    let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+    let idle_ok = srv_finish_iopub_mandatory(st, idle_seq)
+    srv_end_exec(st)
+    if not idle_ok:
+        return true
+    if has_frozen_aborts:
+        return srv_process_frozen_aborts(st, router)
+    false
+
+unsafe fn srv_handle_execute_request(st: *mut ServerSharedState, router: *mut ZmtpRouter, msg: &WireMessage) -> bool:
+    if not srv_try_begin_exec(st):
+        let _ab = srv_abort_queued_execute(st, router, msg)
+        return true
+    let started = srv_rfc3339_now()
+    let busy_seq = srv_publish_status(st, "busy", &msg.header_raw)
+    if not srv_check_mandatory_enqueued(st, busy_seq):
+        srv_end_exec(st)
+        return true
+    let code = match srv_json_get_str(&msg.content_json, "code"):
+        Some(c) => c
+        None =>
+            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            let ok = srv_finish_iopub_mandatory(st, idle_seq)
+            srv_end_exec(st)
+            return not ok
+    let silent = match srv_json_get_opt_bool(&msg.content_json, "silent", false):
+        Some(v) => v
+        None =>
+            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            let ok = srv_finish_iopub_mandatory(st, idle_seq)
+            srv_end_exec(st)
+            return not ok
+    let raw_store_history = match srv_json_get_opt_bool(&msg.content_json, "store_history", not silent):
+        Some(v) => v
+        None =>
+            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            let ok = srv_finish_iopub_mandatory(st, idle_seq)
+            srv_end_exec(st)
+            return not ok
+    let allow_stdin = match srv_json_get_opt_bool(&msg.content_json, "allow_stdin", false):
+        Some(v) => v
+        None =>
+            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            let ok = srv_finish_iopub_mandatory(st, idle_seq)
+            srv_end_exec(st)
+            return not ok
+    let stop_on_error = match srv_json_get_opt_bool(&msg.content_json, "stop_on_error", true):
+        Some(v) => v
+        None =>
+            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            let ok = srv_finish_iopub_mandatory(st, idle_seq)
+            srv_end_exec(st)
+            return not ok
+    let store_history = if silent: false else: raw_store_history
+
+    let _hook_rc = ((*st).before_exec_fn)((*st).backend.ctx)
+    if not srv_try_enter_backend_exec(st):
+        let cur_count = (*st).execution_count.load(.SeqCst)
+        let ab_meta = "{\"started\":" ++ json_quote(&started) ++ ",\"status\":\"aborted\"}"
+        let ab_content = "{\"status\":\"aborted\",\"execution_count\":" ++ f"{cur_count}" ++ "}"
+        let _s = srv_send_on_router(st, router, &msg.idents, "execute_reply", &msg.header_raw, &ab_meta, &ab_content)
+        let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+        let _ok = srv_finish_iopub_mandatory(st, idle_seq)
+        srv_end_exec(st)
+        return true
+
+    var exec_count = (*st).execution_count.load(.SeqCst)
+    if store_history and not silent:
+        exec_count = (*st).execution_count.fetch_add(1, .SeqCst) + 1
+
+    if not silent:
+        let ei_topic = srv_topic(st, "execute_input")
+        let ei_content = "{\"code\":" ++ json_quote(&code) ++ ",\"execution_count\":" ++ f"{exec_count}" ++ "}"
+        let ei_seq = srv_enqueue_iopub(st, &ei_topic, "execute_input", &msg.header_raw, "{}", &ei_content, true)
+        if not srv_check_mandatory_enqueued(st, ei_seq):
+            srv_end_exec(st)
+            return true
+
+    let req = ExecuteRequest {
+        code,
+        silent,
+        store_history,
+        allow_stdin,
+        stop_on_error,
+        execution_count: exec_count,
+    }
+    let sink = KernelIoSink {
+        state_raw: st as i64,
+        parent_raw: msg.header_raw ++ "",
+        silent,
+    }
+    let backend = &(*st).backend
+    let outcome = (backend.execute_fn)(backend.ctx, &req, &sink)
+    srv_leave_backend_exec(st)
+    let meta = "{\"started\":" ++ json_quote(&started) ++ "}"
+
+    match outcome:
+        ExecuteStatus.Ok =>
+            let cur_seq = (*st).iopub_enqueued_seq.load(.SeqCst)
+            if not srv_finish_iopub_mandatory(st, cur_seq):
+                srv_end_exec(st)
+                return true
+            let rep = "{\"status\":\"ok\",\"execution_count\":" ++ f"{exec_count}" ++ ",\"user_expressions\":{},\"payload\":[]}"
+            let _s = srv_send_on_router(st, router, &msg.idents, "execute_reply", &msg.header_raw, &meta, &rep)
+            let idle_seq = srv_publish_status(st, "idle", &msg.header_raw)
+            let idle_ok = srv_finish_iopub_mandatory(st, idle_seq)
+            srv_end_exec(st)
+            not idle_ok
+        ExecuteStatus.Error(ename, evalue, tb) =>
+            srv_finish_execute_error(st, router, msg, exec_count, silent, stop_on_error, &meta, &ename, &evalue, &tb)
+        ExecuteStatus.SessionLost(ename, evalue, tb) =>
+            srv_finish_execute_error(st, router, msg, exec_count, silent, stop_on_error, &meta, &ename, &evalue, &tb)
+
+unsafe fn srv_iopub_close_admission(st: *mut ServerSharedState):
+    let lk = &raw mut (*st).iopub_lock
+    srv_spin_lock(lk)
+    let qs = (*st).iopub_queue_raw as *mut IoPubQueueState
+    (*qs).accepting = false
+    srv_spin_unlock(lk)
+
+unsafe fn srv_iopub_drain_queue(pub_sock: *mut ZmtpPub, st: *mut ServerSharedState, close_admission: bool, shutdown_disc_baseline: *mut i64) -> bool:
+    var batch = List[IoPubItem].new()
+    let lk = &raw mut (*st).iopub_lock
+    srv_spin_lock(lk)
+    let qs = (*st).iopub_queue_raw as *mut IoPubQueueState
+    if close_admission:
+        (*qs).accepting = false
+    if (*qs).items.len() > 0:
+        var i: isize = 0
+        while i < (*qs).items.len():
+            batch.push((*qs).items[i])
+            i = i + 1
+        (*qs).items.clear()
+        (*qs).stream_bytes = 0
+    srv_spin_unlock(lk)
+
+    var all_ok = true
+    var j: isize = 0
+    while j < batch.len():
+        if (*st).iopub_failed_seq.load(.Acquire) > 0:
+            all_ok = false
+            break
+        let item_disc = (*pub_sock).outbound_discarded_bytes()
+        if *shutdown_disc_baseline < 0 and srv_get_shutdown_state(st) > 0:
+            *shutdown_disc_baseline = item_disc
+        match ((*st).pub_publish_fn)(*pub_sock, &batch[j].frames):
+            Ok(_) =>
+                (*st).iopub_acked_seq.store(batch[j].seq, .Release)
+            Err(_) =>
+                let _cf = (*st).iopub_failed_seq.compare_exchange(0, batch[j].seq, .AcqRel, .Acquire)
+                let _pe = (*st).iopub_publish_errors.fetch_add(1, .SeqCst)
+                all_ok = false
+                break
+        if *shutdown_disc_baseline < 0 and srv_get_shutdown_state(st) > 0:
+            *shutdown_disc_baseline = item_disc
+        j = j + 1
+    let poll_disc = (*pub_sock).outbound_discarded_bytes()
+    if *shutdown_disc_baseline < 0 and srv_get_shutdown_state(st) > 0:
+        *shutdown_disc_baseline = poll_disc
+    match (*pub_sock).poll_once(0):
+        Ok(_) => ()
+        Err(_) => all_ok = false
+    if *shutdown_disc_baseline < 0 and srv_get_shutdown_state(st) > 0:
+        *shutdown_disc_baseline = poll_disc
+    (*st).iopub_sub_events.store((*pub_sock).subscription_event_count(), .SeqCst)
+    (*st).iopub_active_subs.store((*pub_sock).active_subscriber_count(), .SeqCst)
+    (*st).iopub_overflow_drops.store((*pub_sock).overflow_drop_count(), .SeqCst)
+    (*st).iopub_pending_bytes.store((*pub_sock).pending_outbound_bytes(), .SeqCst)
+    all_ok
+
+fn srv_iopub_worker_loop(pub_raw: i64, state_raw: i64) -> i32:
+    var pub_box = unsafe { (pub_raw as *mut ZmtpPub) as Box[ZmtpPub] }
+    let pub_sock = pub_box.as_mut_ptr()
+    let st = state_raw as *mut ServerSharedState
+    var exit_rc: i32 = 0
+    var shutdown_disc_baseline: i64 = -1
+    loop:
+        if not (unsafe { srv_iopub_drain_queue(pub_sock, st, false, &raw mut shutdown_disc_baseline) }):
+            exit_rc = 1
+            unsafe { srv_fail_worker(st) }
+            break
+        if (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0:
+            break
+        let pre_poll_disc = unsafe { (*pub_sock).outbound_discarded_bytes() }
+        if shutdown_disc_baseline < 0 and (unsafe { srv_get_shutdown_state(st) }) > 0:
+            shutdown_disc_baseline = pre_poll_disc
+        let polled = unsafe { (*pub_sock).poll_with_poller(&(*st).iopub_poller, 25) }
+        if shutdown_disc_baseline < 0 and (unsafe { srv_get_shutdown_state(st) }) > 0:
+            shutdown_disc_baseline = pre_poll_disc
+        unsafe { (*st).iopub_sub_events.store((*pub_sock).subscription_event_count(), .SeqCst) }
+        unsafe { (*st).iopub_active_subs.store((*pub_sock).active_subscriber_count(), .SeqCst) }
+        unsafe { (*st).iopub_overflow_drops.store((*pub_sock).overflow_drop_count(), .SeqCst) }
+        unsafe { (*st).iopub_pending_bytes.store((*pub_sock).pending_outbound_bytes(), .SeqCst) }
+        match polled:
+            Ok(_) => ()
+            Err(_) =>
+                exit_rc = 1
+                unsafe { srv_fail_worker(st) }
+                break
+    if exit_rc == 0:
+        if not (unsafe { srv_iopub_drain_queue(pub_sock, st, true, &raw mut shutdown_disc_baseline) }):
+            exit_rc = 1
+            unsafe { srv_fail_worker(st) }
+        let disc0 = if shutdown_disc_baseline >= 0: shutdown_disc_baseline else: unsafe { (*pub_sock).outbound_discarded_bytes() }
+        let drain_ms = unsafe { (*st).drain_timeout_ms }
+        let drain_res = unsafe { (*pub_sock).drain(drain_ms) }
+        let disc1 = unsafe { (*pub_sock).outbound_discarded_bytes() }
+        match drain_res:
+            Ok(true) =>
+                if disc1 != disc0:
+                    let rem = unsafe { (*pub_sock).pending_outbound_bytes() }
+                    unsafe { (*st).iopub_pending_bytes.store(rem, .SeqCst) }
+                    let _di = unsafe { (*st).iopub_drain_incomplete.fetch_add(1, .SeqCst) }
+                    if unsafe { srv_get_shutdown_state(st) } > 0:
+                        exit_rc = 1
+                        unsafe { srv_fail_worker(st) }
+                else:
+                    unsafe { (*st).iopub_pending_bytes.store(0, .SeqCst) }
+            Ok(false) =>
+                let rem = unsafe { (*pub_sock).pending_outbound_bytes() }
+                unsafe { (*st).iopub_pending_bytes.store(rem, .SeqCst) }
+                let _di = unsafe { (*st).iopub_drain_incomplete.fetch_add(1, .SeqCst) }
+                if unsafe { srv_get_shutdown_state(st) } > 0:
+                    exit_rc = 1
+                    unsafe { srv_fail_worker(st) }
+            Err(_) =>
+                exit_rc = 1
+                unsafe { srv_fail_worker(st) }
+    else:
+        unsafe { srv_iopub_close_admission(st) }
+    unsafe { (*pub_sock).close() }
+    drop(pub_box)
+    unsafe { (*st).iopub_active_subs.store(0, .SeqCst) }
+    unsafe { (*st).iopub_final_drain_done.store(1, .SeqCst) }
+    unsafe { (*st).iopub_alive.store(0, .SeqCst) }
+    if exit_rc != 0 or (unsafe { srv_is_cancel_requested(st) }):
+        var last_c = now_ns()
+        while unsafe { srv_is_backend_running(st) }:
+            if now_ns() - last_c >= 25000000:
+                unsafe { srv_cancel_active_exec(st) }
+                last_c = now_ns()
+            srv_sleep_ms(2)
+    srv_state_release(state_raw)
+    exit_rc
+
+fn srv_control_worker_loop(ctrl_raw: i64, state_raw: i64) -> i32:
+    var ctrl_box = unsafe { (ctrl_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+    let ctrl = ctrl_box.as_mut_ptr()
+    let st = state_raw as *mut ServerSharedState
+    var exit_rc: i32 = 0
+    while (unsafe { (*st).stop_flag.load(.SeqCst) }) == 0:
+        let polled = unsafe { ((*st).control_poll_fn)(*ctrl, &(*st).control_poller, 25) }
+        match polled:
+            Ok(_) => ()
+            Err(_) =>
+                exit_rc = 1
+                unsafe { srv_fail_worker(st) }
+                break
+        loop:
+            if (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0:
+                break
+            match unsafe { (*ctrl).pop_inbound() }:
+                Some(raw) =>
+                    match unsafe { srv_wire_decode(st, &raw) }:
+                        Err(_) =>
+                            let _m = unsafe { (*st).malformed_count.fetch_add(1, .SeqCst) }
+                        Ok(msg) =>
+                            if unsafe { srv_handle_non_execute_msg(st, ctrl, &msg, false) }:
+                                break
+                None => break
+    let drain_ms = unsafe { (*st).drain_timeout_ms }
+    let ctrl_drain = unsafe { (*ctrl).drain(drain_ms) }
+    unsafe { (*st).control_pending_bytes.store((*ctrl).pending_outbound_bytes(), .SeqCst) }
+    unsafe { (*st).control_discarded_bytes.store((*ctrl).outbound_discarded_bytes(), .SeqCst) }
+    match ctrl_drain:
+        Ok(_) => ()
+        Err(_) =>
+            exit_rc = 1
+            unsafe { srv_fail_worker(st) }
+    if (unsafe { (*st).worker_failed.load(.SeqCst) }) != 0:
+        exit_rc = 1
+    unsafe { (*ctrl).close() }
+    drop(ctrl_box)
+    unsafe { (*st).control_alive.store(0, .SeqCst) }
+    if exit_rc != 0 or (unsafe { srv_is_cancel_requested(st) }):
+        var last_c = now_ns()
+        while unsafe { srv_is_backend_running(st) }:
+            if now_ns() - last_c >= 25000000:
+                unsafe { srv_cancel_active_exec(st) }
+                last_c = now_ns()
+            srv_sleep_ms(2)
+    srv_state_release(state_raw)
+    exit_rc
+
+unsafe fn srv_shell_loop_body(shell: *mut ZmtpRouter, st: *mut ServerSharedState) -> i32:
+    var exit_rc: i32 = 0
+    while (*st).stop_flag.load(.SeqCst) == 0:
+        let polled = (*shell).poll_with_poller(&(*st).shell_poller, 25)
+        match polled:
+            Ok(_) => ()
+            Err(_) =>
+                exit_rc = 1
+                srv_fail_worker(st)
+                break
+        loop:
+            if (*st).stop_flag.load(.SeqCst) != 0:
+                break
+            match (*shell).pop_inbound():
+                Some(raw) =>
+                    match srv_wire_decode(st, &raw):
+                        Err(_) =>
+                            let _m = (*st).malformed_count.fetch_add(1, .SeqCst)
+                        Ok(msg) =>
+                            if msg.header.msg_type == "execute_request":
+                                if srv_handle_execute_request(st, shell, &msg):
+                                    break
+                            else:
+                                if srv_handle_non_execute_msg(st, shell, &msg, true):
+                                    break
+                None => break
+    let drain_ms = (*st).drain_timeout_ms
+    match (*shell).drain(drain_ms):
+        Ok(_) => ()
+        Err(_) =>
+            exit_rc = 1
+            srv_fail_worker(st)
+    if (*st).worker_failed.load(.SeqCst) != 0:
+        exit_rc = 1
+    exit_rc
+
+fn srv_shell_bg_worker_loop(shell_raw: i64, state_raw: i64) -> i32:
+    var shell_box = unsafe { (shell_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+    let shell = shell_box.as_mut_ptr()
+    let st = state_raw as *mut ServerSharedState
+    let rc = unsafe { srv_shell_loop_body(shell, st) }
+    unsafe { (*shell).close() }
+    drop(shell_box)
+    unsafe { (*st).shell_alive.store(0, .SeqCst) }
+    srv_state_release(state_raw)
+    rc
+
+pub fn KernelServer.start_from_info_with_ops(info: ConnectionInfo, conn_path: str, config: KernelServerConfig, backend: KernelBackend, ops: ServerThreadOps) -> Result[KernelServer, KernelServerError]:
+    let ServerThreadOps { spawn_fn, join_fn, hb_spawn_fn, hb_join_fn, before_exec_fn, before_cancel_fn, before_shutdown_pub_fn, pub_publish_fn, control_poll_fn } = ops
+    let _valid = match connection_validate(&info):
+        Ok(ip) => ip
+        Err(e) => return Err(KernelServerError.Connection(e))
+
+    let (sockets0, bound_info) = match connection_bind_five(&info):
+        Ok(pair) => pair
+        Err(e) => return Err(KernelServerError.Connection(e))
+    var sockets = sockets0
+
+    var shell_r = match ZmtpRouter.from_fd(sockets.take_shell_fd(), config.limits):
+        Ok(r) => r
+        Err(e) => return Err(KernelServerError.Transport(e))
+
+    var ctrl_r = match ZmtpRouter.from_fd(sockets.take_control_fd(), config.limits):
+        Ok(r) => r
+        Err(e) =>
+            shell_r.close()
+            return Err(KernelServerError.Transport(e))
+
+    var iopub_p = match ZmtpPub.from_fd(sockets.take_iopub_fd(), config.limits):
+        Ok(p) => p
+        Err(e) =>
+            shell_r.close()
+            ctrl_r.close()
+            return Err(KernelServerError.Transport(e))
+
+    var stdin_r = match ZmtpRouter.from_fd(sockets.take_stdin_fd(), config.limits):
+        Ok(r) => r
+        Err(e) =>
+            shell_r.close()
+            ctrl_r.close()
+            iopub_p.close()
+            return Err(KernelServerError.Transport(e))
+
+    var hb_srv = match HeartbeatServer.start_from_fd_with_ops(sockets.take_hb_fd(), config.limits, 50, hb_spawn_fn, hb_join_fn):
+        Ok(h) => h
+        Err(e) =>
+            shell_r.close()
+            ctrl_r.close()
+            iopub_p.close()
+            stdin_r.close()
+            return Err(KernelServerError.Transport(e))
+
+    let (iopub_poller, p1) = NetPoller.new()
+    let (control_poller, p2) = NetPoller.new()
+    let (shell_poller, p3) = NetPoller.new()
+    if p1 < 0 or p2 < 0 or p3 < 0:
+        var ip_c = iopub_poller
+        var cp_c = control_poller
+        var sp_c = shell_poller
+        ip_c.close()
+        cp_c.close()
+        sp_c.close()
+        var hb_ok = false
+        var ha = 0
+        while ha < 64:
+            if hb_srv.stop() >= 0:
+                hb_ok = true
+                break
+            srv_sleep_ms(2)
+            ha = ha + 1
+        shell_r.close()
+        ctrl_r.close()
+        iopub_p.close()
+        stdin_r.close()
+        if not hb_ok:
+            var unjoined = List[i64].new()
+            let hh = hb_srv.take_pending_join_handle()
+            if hh > 0:
+                unjoined.push(hh)
+            return Err(KernelServerError.RollbackJoinFailed("NetPoller.new failed and heartbeat rollback join failed", unjoined))
+        return Err(KernelServerError.Runtime("NetPoller.new failed during KernelServer startup"))
+
+    let k_ident = srv_random_hex16()
+    var s_id = srv_random_hex16()
+    if s_id == k_ident:
+        s_id = srv_random_hex16()
+    let wire_box = Box.new(WireSession.new(bound_info.key ++ "", s_id ++ "", config.username ++ ""))
+    let wire_raw = wire_box.into_raw() as i64
+    let max_q = if config.max_iopub_queue_bytes > 0: config.max_iopub_queue_bytes else: 16 * 1024 * 1024
+    let q_box = Box.new(IoPubQueueState {
+        items: List[IoPubItem].new(),
+        stream_bytes: 0,
+        accepting: true,
+        max_bytes: max_q,
+    })
+    let q_raw = q_box.into_raw() as i64
+    let lc_box = Box.new(LifecycleState {
+        admitting: true,
+        exec_active: false,
+        backend_running: false,
+        cancel_requested: false,
+        cancel_in_flight: 0,
+        shutdown_state: 0,
+        shutdown_restart: false,
+        pending_shutdown_replies: 0,
+        shutdown_finalized: false,
+        backend_dead: false,
+        deferred_shutdown: false,
+        shutdown_err: "",
+    })
+    let lc_raw = lc_box.into_raw() as i64
+    let eff_drain = if config.drain_timeout_ms > 0: config.drain_timeout_ms else: 1000
+
+    let state_box = Box.new(ServerSharedState {
+        refs: atomic_new(1),
+        stop_flag: atomic_new(0),
+        worker_failed: atomic_new(0),
+        shutdown_done: atomic_new(0),
+        lifecycle_lock: atomic_new(0),
+        lifecycle_raw: lc_raw,
+        execution_count: atomic_new(0),
+        malformed_count: atomic_new(0),
+        unknown_msg_count: atomic_new(0),
+        abort_snapshot_overflows: atomic_new(0),
+        wire_lock: atomic_new(0),
+        wire_raw,
+        iopub_lock: atomic_new(0),
+        iopub_queue_raw: q_raw,
+        iopub_enqueued_seq: atomic_new(0),
+        iopub_acked_seq: atomic_new(0),
+        iopub_failed_seq: atomic_new(0),
+        iopub_rejected_count: atomic_new(0),
+        iopub_publish_errors: atomic_new(0),
+        iopub_alive: atomic_new(1),
+        iopub_sub_events: atomic_new(0),
+        iopub_active_subs: atomic_new(0),
+        iopub_overflow_drops: atomic_new(0),
+        iopub_pending_bytes: atomic_new(0),
+        iopub_drain_incomplete: atomic_new(0),
+        iopub_final_drain_done: atomic_new(0),
+        control_alive: atomic_new(1),
+        control_pending_bytes: atomic_new(0),
+        control_shutdown_reply_sent: atomic_new(0),
+        control_discarded_bytes: atomic_new(0),
+        shell_alive: atomic_new(0),
+        pollers_closed: atomic_new(0),
+        iopub_poller,
+        control_poller,
+        shell_poller,
+        kernel_ident: k_ident,
+        session_id: s_id,
+        implementation_version: config.implementation_version,
+        language_version: config.language_version,
+        banner: config.banner,
+        drain_timeout_ms: eff_drain,
+        backend,
+        before_exec_fn,
+        before_cancel_fn,
+        before_shutdown_pub_fn,
+        pub_publish_fn,
+        control_poll_fn,
+        conn_info: bound_info,
+        conn_path: conn_path ++ "",
+    })
+    let state_raw = state_box.into_raw() as i64
+
+    let pub_box = Box.new(iopub_p)
+    let pub_raw = pub_box.into_raw() as i64
+    srv_state_retain(state_raw)
+    let iopub_th = spawn_fn(move () => srv_iopub_worker_loop(pub_raw, state_raw))
+    if iopub_th <= 0:
+        var reclaimed_pub = unsafe { (pub_raw as *mut ZmtpPub) as Box[ZmtpPub] }
+        unsafe { (*reclaimed_pub.as_mut_ptr()).close() }
+        drop(reclaimed_pub)
+        let st = state_raw as *mut ServerSharedState
+        unsafe { (*st).iopub_alive.store(0, .SeqCst) }
+        unsafe { (*st).control_alive.store(0, .SeqCst) }
+        var hb_ok = false
+        var ha = 0
+        while ha < 64:
+            if hb_srv.stop() >= 0:
+                hb_ok = true
+                break
+            srv_sleep_ms(2)
+            ha = ha + 1
+        shell_r.close()
+        ctrl_r.close()
+        stdin_r.close()
+        srv_state_release(state_raw)
+        srv_state_release(state_raw)
+        if not hb_ok:
+            var unjoined = List[i64].new()
+            let hh = hb_srv.take_pending_join_handle()
+            if hh > 0:
+                unjoined.push(hh)
+            return Err(KernelServerError.RollbackJoinFailed("failed to spawn iopub thread (and failed joining heartbeat thread during rollback)", unjoined))
+        return Err(KernelServerError.Runtime("failed to spawn iopub thread"))
+
+    let ctrl_box = Box.new(ctrl_r)
+    let ctrl_raw = ctrl_box.into_raw() as i64
+    srv_state_retain(state_raw)
+    let ctrl_th = spawn_fn(move () => srv_control_worker_loop(ctrl_raw, state_raw))
+    if ctrl_th <= 0:
+        var reclaimed_ctrl = unsafe { (ctrl_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+        unsafe { (*reclaimed_ctrl.as_mut_ptr()).close() }
+        drop(reclaimed_ctrl)
+        let st = state_raw as *mut ServerSharedState
+        unsafe { (*st).control_alive.store(0, .SeqCst) }
+        unsafe { (*st).stop_flag.store(1, .SeqCst) }
+        let _w = unsafe { (*st).iopub_poller.wake() }
+        var io_ok = false
+        var ja = 0
+        while ja < 64:
+            if join_fn(iopub_th) >= 0:
+                io_ok = true
+                break
+            srv_sleep_ms(2)
+            ja = ja + 1
+        var hb_ok = false
+        var ha = 0
+        while ha < 64:
+            if hb_srv.stop() >= 0:
+                hb_ok = true
+                break
+            srv_sleep_ms(2)
+            ha = ha + 1
+        shell_r.close()
+        stdin_r.close()
+        srv_state_release(state_raw)
+        srv_state_release(state_raw)
+        if not io_ok or not hb_ok:
+            var unjoined = List[i64].new()
+            if not io_ok:
+                unjoined.push(iopub_th)
+            if not hb_ok:
+                let hh = hb_srv.take_pending_join_handle()
+                if hh > 0:
+                    unjoined.push(hh)
+            return Err(KernelServerError.RollbackJoinFailed("failed to spawn control thread (and failed joining worker thread(s) during rollback)", unjoined))
+        return Err(KernelServerError.Runtime("failed to spawn control thread"))
+
+    let shell_box = Box.new(shell_r)
+    let shell_raw = shell_box.into_raw() as i64
+    let stdin_box = Box.new(stdin_r)
+    let stdin_raw = stdin_box.into_raw() as i64
+    let hb_box = Box.new(hb_srv)
+    let hb_raw = hb_box.into_raw() as i64
+
+    var srv = KernelServer {
+        state_raw,
+        shell_router_raw: shell_raw,
+        stdin_router_raw: stdin_raw,
+        hb_raw,
+        iopub_thread: iopub_th,
+        control_thread: ctrl_th,
+        shell_thread: 0,
+        spawn_fn,
+        join_fn,
+        worker_err: "",
+        stopped: false,
+    }
+
+    if conn_path.len() > 0:
+        let st = state_raw as *const ServerSharedState
+        match connection_merge_and_write(&conn_path, unsafe { &(*st).conn_info }):
+            Ok(_) => ()
+            Err(e) =>
+                var attempt = 0
+                while attempt < 64:
+                    let _st = srv.stop_and_join()
+                    if not srv.has_pending_joins():
+                        break
+                    srv_sleep_ms(2)
+                    attempt = attempt + 1
+                if srv.has_pending_joins():
+                    let handles = srv.take_pending_join_handles()
+                    return Err(KernelServerError.RollbackJoinFailed("connection file write failed (and failed joining worker thread(s) during rollback)", handles))
+                return Err(KernelServerError.Connection(e))
+
+    if config.publish_starting_on_boot:
+        let st = state_raw as *mut ServerSharedState
+        let _sq = unsafe { srv_publish_status(st, "starting", "{}") }
+
+    Ok(srv)
+
+pub fn KernelServer.start_from_info_with_hb_ops(info: ConnectionInfo, conn_path: str, config: KernelServerConfig, backend: KernelBackend, hb_spawn: fn(i64, i64) -> i64, hb_join: fn(i64) -> i32) -> Result[KernelServer, KernelServerError]:
+    var ops = ServerThreadOps.defaults()
+    ops.hb_spawn_fn = hb_spawn
+    ops.hb_join_fn = hb_join
+    KernelServer.start_from_info_with_ops(info, conn_path, config, backend, ops)
+
+pub fn KernelServer.start_from_info(info: ConnectionInfo, conn_path: str, config: KernelServerConfig, backend: KernelBackend) -> Result[KernelServer, KernelServerError]:
+    KernelServer.start_from_info_with_ops(info, conn_path, config, backend, ServerThreadOps.defaults())
+
+pub fn KernelServer.start_from_file(conn_path: &str, config: KernelServerConfig, backend: KernelBackend) -> Result[KernelServer, KernelServerError]:
+    let info = match connection_load_file(conn_path):
+        Ok(ci) => ci
+        Err(e) => return Err(KernelServerError.Connection(e))
+    KernelServer.start_from_info(info, conn_path ++ "", config, backend)
+
+impl KernelServer:
+    pub fn connection_info() -> &ConnectionInfo:
+        let st = state_raw as *const ServerSharedState
+        unsafe { &(*st).conn_info }
+
+    pub fn kernel_ident() -> &str:
+        let st = state_raw as *const ServerSharedState
+        unsafe { &(*st).kernel_ident }
+
+    pub fn session_id() -> &str:
+        let st = state_raw as *const ServerSharedState
+        unsafe { &(*st).session_id }
+
+    pub fn execution_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).execution_count.load(.SeqCst) }
+
+    pub fn malformed_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).malformed_count.load(.SeqCst) }
+
+    pub fn unknown_msg_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).unknown_msg_count.load(.SeqCst) }
+
+    pub fn abort_snapshot_overflow_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).abort_snapshot_overflows.load(.SeqCst) }
+
+    pub fn is_exec_active() -> bool:
+        if state_raw == 0: return false
+        let st = state_raw as *mut ServerSharedState
+        unsafe:
+            let lk = &raw mut (*st).lifecycle_lock
+            srv_spin_lock(lk)
+            let lc = (*st).lifecycle_raw as *const LifecycleState
+            let v = (*lc).exec_active
+            srv_spin_unlock(lk)
+            v
+
+    pub fn cancel_in_flight_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *mut ServerSharedState
+        unsafe:
+            let lk = &raw mut (*st).lifecycle_lock
+            srv_spin_lock(lk)
+            let lc = (*st).lifecycle_raw as *const LifecycleState
+            let v = (*lc).cancel_in_flight
+            srv_spin_unlock(lk)
+            v
+
+    pub fn is_shutdown_in_progress() -> bool:
+        if state_raw == 0: return false
+        let st = state_raw as *mut ServerSharedState
+        unsafe:
+            let lk = &raw mut (*st).lifecycle_lock
+            srv_spin_lock(lk)
+            let lc = (*st).lifecycle_raw as *const LifecycleState
+            let v = (*lc).shutdown_state == 1
+            srv_spin_unlock(lk)
+            v
+
+    mut fn take_pending_join_handles() -> List[i64]:
+        request_stop()
+        var out = List[i64].new()
+        if shell_thread > 0:
+            out.push(shell_thread)
+            shell_thread = 0
+        if control_thread > 0:
+            out.push(control_thread)
+            control_thread = 0
+        if iopub_thread > 0:
+            out.push(iopub_thread)
+            iopub_thread = 0
+        if hb_raw != 0:
+            let hb_ptr = hb_raw as *mut HeartbeatServer
+            let hh = unsafe { (*hb_ptr).take_pending_join_handle() }
+            if hh > 0:
+                out.push(hh)
+            let hbox = unsafe { (hb_raw as *mut HeartbeatServer) as Box[HeartbeatServer] }
+            drop(hbox)
+            hb_raw = 0
+        if shell_router_raw != 0:
+            var sbox = unsafe { (shell_router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+            unsafe { (*sbox.as_mut_ptr()).close() }
+            drop(sbox)
+            shell_router_raw = 0
+        if stdin_router_raw != 0:
+            var in_box = unsafe { (stdin_router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+            unsafe { (*in_box.as_mut_ptr()).close() }
+            drop(in_box)
+            stdin_router_raw = 0
+        stopped = true
+        out
+
+    pub fn iopub_rejected_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_rejected_count.load(.SeqCst) }
+
+    pub fn iopub_publish_error_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_publish_errors.load(.SeqCst) }
+
+    pub fn iopub_acked_seq() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_acked_seq.load(.Acquire) }
+
+    pub fn iopub_failed_seq() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_failed_seq.load(.Acquire) }
+
+    pub fn iopub_active_subscribers() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_active_subs.load(.SeqCst) }
+
+    pub fn is_iopub_alive() -> bool:
+        if state_raw == 0: return false
+        let st = state_raw as *const ServerSharedState
+        (unsafe { (*st).iopub_alive.load(.SeqCst) }) != 0
+
+    pub fn iopub_pending_outbound_bytes() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_pending_bytes.load(.SeqCst) }
+
+    pub fn iopub_drain_incomplete_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).iopub_drain_incomplete.load(.SeqCst) }
+
+    pub fn control_pending_outbound_bytes() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).control_pending_bytes.load(.SeqCst) }
+
+    pub fn control_shutdown_reply_sent_count() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).control_shutdown_reply_sent.load(.SeqCst) }
+
+    pub fn control_outbound_discarded_bytes() -> i64:
+        if state_raw == 0: return 0
+        let st = state_raw as *const ServerSharedState
+        unsafe { (*st).control_discarded_bytes.load(.SeqCst) }
+
+    pub fn has_pending_joins() -> bool:
+        if shell_thread > 0 or control_thread > 0 or iopub_thread > 0:
+            return true
+        if hb_raw != 0:
+            let hb_ptr = hb_raw as *const HeartbeatServer
+            if unsafe { (*hb_ptr).has_pending_join() }:
+                return true
+        false
+
+    pub fn is_stopping() -> bool:
+        if state_raw == 0: return true
+        let st = state_raw as *const ServerSharedState
+        (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0
+
+    pub fn wait_for_iopub_subscribers(min_active: i64, timeout_ms: i32) -> bool:
+        if state_raw == 0 or stopped: return false
+        let st = state_raw as *const ServerSharedState
+        let start = now_ns()
+        let limit_ns = (timeout_ms as i64) * 1000000
+        loop:
+            if (unsafe { (*st).iopub_alive.load(.SeqCst) }) == 0 or (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0:
+                return false
+            if (unsafe { (*st).iopub_active_subs.load(.SeqCst) }) >= min_active:
+                return true
+            if now_ns() - start >= limit_ns:
+                return false
+            srv_sleep_ms(5)
+
+    pub fn publish_starting_status() -> bool:
+        if state_raw == 0: return false
+        let st = state_raw as *mut ServerSharedState
+        let seq = unsafe { srv_publish_status(st, "starting", "{}") }
+        seq > 0
+
+    pub fn request_stop():
+        if state_raw == 0: return
+        let st = state_raw as *mut ServerSharedState
+        unsafe:
+            let lk = &raw mut (*st).lifecycle_lock
+            srv_spin_lock(lk)
+            let lc = (*st).lifecycle_raw as *mut LifecycleState
+            (*lc).admitting = false
+            (*lc).cancel_requested = true
+            srv_spin_unlock(lk)
+            srv_cancel_active_exec(st)
+            (*st).stop_flag.store(1, .SeqCst)
+            let _w1 = (*st).shell_poller.wake()
+            let _w2 = (*st).control_poller.wake()
+            let _w3 = (*st).iopub_poller.wake()
+
+    pub mut fn start_background() -> Result[Unit, KernelServerError]:
+        if state_raw == 0 or shell_router_raw == 0 or stopped:
+            return Err(KernelServerError.Runtime("KernelServer is already stopped or running"))
+        if shell_thread > 0:
+            return Err(KernelServerError.Runtime("KernelServer background shell thread already started"))
+        let st = state_raw as *mut ServerSharedState
+        let sraw = shell_router_raw
+        shell_router_raw = 0
+        unsafe { (*st).shell_alive.store(1, .SeqCst) }
+        srv_state_retain(state_raw)
+        let st_raw = state_raw
+        let th = spawn_fn(move () => srv_shell_bg_worker_loop(sraw, st_raw))
+        if th <= 0:
+            shell_router_raw = sraw
+            unsafe { (*st).shell_alive.store(0, .SeqCst) }
+            srv_state_release(state_raw)
+            return Err(KernelServerError.Runtime("failed to spawn shell thread"))
+        shell_thread = th
+        Ok(())
+
+    pub mut fn wait_shutdown(timeout_ms: i32) -> Result[bool, KernelServerError]:
+        if state_raw == 0:
+            return Ok(true)
+        let st = state_raw as *const ServerSharedState
+        let start = now_ns()
+        let limit_ns = (timeout_ms as i64) * 1000000
+        loop:
+            if (unsafe { (*st).worker_failed.load(.SeqCst) }) != 0:
+                return Err(KernelServerError.Runtime("worker thread failed before shutdown completed"))
+            let sh_done = (unsafe { (*st).shutdown_done.load(.SeqCst) }) != 0
+            let io_done = (unsafe { (*st).iopub_final_drain_done.load(.SeqCst) }) != 0 or (unsafe { (*st).iopub_alive.load(.SeqCst) }) == 0
+            if sh_done and io_done:
+                if (unsafe { (*st).worker_failed.load(.SeqCst) }) != 0:
+                    return Err(KernelServerError.Runtime("worker thread failed during shutdown"))
+                return Ok(true)
+            let worker_dead = (unsafe { (*st).iopub_alive.load(.SeqCst) }) == 0 or (unsafe { (*st).control_alive.load(.SeqCst) }) == 0
+            if worker_dead:
+                if (unsafe { (*st).shutdown_done.load(.SeqCst) }) != 0:
+                    if now_ns() - start >= limit_ns:
+                        return Ok(false)
+                    srv_sleep_ms(2)
+                    continue
+                if (unsafe { (*st).worker_failed.load(.SeqCst) }) != 0:
+                    return Err(KernelServerError.Runtime("worker thread failed before shutdown completed"))
+                return Err(KernelServerError.Runtime("worker thread died before shutdown completed"))
+            if now_ns() - start >= limit_ns:
+                return Ok(false)
+            srv_sleep_ms(5)
+
+    pub mut fn run() -> Result[Unit, KernelServerError]:
+        if state_raw == 0 or shell_router_raw == 0 or stopped:
+            return Err(KernelServerError.Runtime("KernelServer is already stopped or running"))
+        if shell_thread > 0:
+            return Err(KernelServerError.Runtime("KernelServer is already running in background"))
+        let st = state_raw as *mut ServerSharedState
+        let sraw = shell_router_raw
+        shell_router_raw = 0
+        var shell_box = unsafe { (sraw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+        let shell = shell_box.as_mut_ptr()
+        let rc = unsafe { srv_shell_loop_body(shell, st) }
+        unsafe { (*shell).close() }
+        drop(shell_box)
+        let join_res = stop_and_join()
+        if rc != 0:
+            return Err(KernelServerError.Runtime(f"shell loop failed with exit code {rc}"))
+        join_res
+
+    pub mut fn stop_and_join() -> Result[Unit, KernelServerError]:
+        if stopped or state_raw == 0:
+            return Ok(())
+        request_stop()
+
+        var join_err = ""
+        let st = state_raw as *mut ServerSharedState
+
+        if shell_thread > 0:
+            var last_cancel_ns = now_ns()
+            while unsafe { (*st).shell_alive.load(.SeqCst) } != 0:
+                if unsafe { srv_is_backend_running(st) } and now_ns() - last_cancel_ns >= 25000000:
+                    unsafe { srv_cancel_active_exec(st) }
+                    last_cancel_ns = now_ns()
+                srv_sleep_ms(2)
+            let rc = join_fn(shell_thread)
+            if rc < 0:
+                join_err = f"shell thread join failed ({rc})"
+            else:
+                shell_thread = 0
+                if rc > 0 and worker_err.len() == 0:
+                    worker_err = f"shell worker exited with code {rc}"
+
+        if control_thread > 0:
+            let rc = join_fn(control_thread)
+            if rc < 0:
+                if join_err.len() == 0:
+                    join_err = f"control thread join failed ({rc})"
+            else:
+                control_thread = 0
+                if rc > 0 and worker_err.len() == 0:
+                    worker_err = f"control worker exited with code {rc}"
+
+        if iopub_thread > 0:
+            let rc = join_fn(iopub_thread)
+            if rc < 0:
+                if join_err.len() == 0:
+                    join_err = f"iopub thread join failed ({rc})"
+            else:
+                iopub_thread = 0
+                if rc > 0 and worker_err.len() == 0:
+                    worker_err = f"iopub worker exited with code {rc}"
+
+        if hb_raw != 0:
+            let hb_ptr = hb_raw as *mut HeartbeatServer
+            let hrc = unsafe { (*hb_ptr).stop() }
+            if hrc < 0:
+                if join_err.len() == 0:
+                    join_err = f"heartbeat thread join failed ({hrc})"
+            else:
+                let hbox = unsafe { (hb_raw as *mut HeartbeatServer) as Box[HeartbeatServer] }
+                drop(hbox)
+                hb_raw = 0
+                if hrc > 0 and worker_err.len() == 0:
+                    worker_err = f"heartbeat worker exited with code {hrc}"
+
+        if shell_router_raw != 0:
+            var sbox = unsafe { (shell_router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+            unsafe { (*sbox.as_mut_ptr()).close() }
+            drop(sbox)
+            shell_router_raw = 0
+
+        if stdin_router_raw != 0:
+            var in_box = unsafe { (stdin_router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+            unsafe { (*in_box.as_mut_ptr()).close() }
+            drop(in_box)
+            stdin_router_raw = 0
+
+        if shell_thread == 0 and control_thread == 0:
+            while unsafe { srv_is_exec_or_cancel_busy(st) }:
+                srv_sleep_ms(2)
+            var run_deferred = false
+            var def_restart = false
+            unsafe:
+                let lk = &raw mut (*st).lifecycle_lock
+                srv_spin_lock(lk)
+                let lc = (*st).lifecycle_raw as *mut LifecycleState
+                if (*lc).deferred_shutdown and not (*lc).backend_dead:
+                    (*lc).deferred_shutdown = false
+                    (*lc).backend_dead = true
+                    def_restart = (*lc).shutdown_restart
+                    run_deferred = true
+                srv_spin_unlock(lk)
+            if run_deferred:
+                let b = unsafe { &(*st).backend }
+                match (b.shutdown_fn)(b.ctx, def_restart):
+                    Ok(_) => ()
+                    Err(e) =>
+                        if worker_err.len() == 0:
+                            worker_err = e
+
+        if join_err.len() > 0:
+            return Err(KernelServerError.Runtime(join_err))
+
+        unsafe { srv_close_pollers_once(st) }
+        let cpath = unsafe { (*st).conn_path ++ "" }
+        let owned = unsafe { (*st).conn_info.owned_by_kernel }
+        var cleanup_err: Option[ConnectionError] = None
+        if cpath.len() > 0:
+            match connection_cleanup_file(&cpath, owned):
+                Ok(_) => ()
+                Err(ce) => cleanup_err = Some(ce)
+        stopped = true
+        if worker_err.len() > 0:
+            return Err(KernelServerError.Runtime(worker_err ++ ""))
+        match cleanup_err:
+            Some(ce) => return Err(KernelServerError.Connection(ce))
+            None => ()
+        Ok(())
+
+impl Drop for KernelServer:
+    move fn drop():
+        var attempt = 0
+        while not stopped and attempt < 64:
+            let _r = stop_and_join()
+            if not has_pending_joins():
+                break
+            srv_sleep_ms(2)
+            attempt = attempt + 1
+        let leaked_joins = has_pending_joins()
+        if hb_raw != 0:
+            let hbox = unsafe { (hb_raw as *mut HeartbeatServer) as Box[HeartbeatServer] }
+            drop(hbox)
+            hb_raw = 0
+        if shell_router_raw != 0:
+            var sbox = unsafe { (shell_router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+            unsafe { (*sbox.as_mut_ptr()).close() }
+            drop(sbox)
+            shell_router_raw = 0
+        if stdin_router_raw != 0:
+            var in_box = unsafe { (stdin_router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+            unsafe { (*in_box.as_mut_ptr()).close() }
+            drop(in_box)
+            stdin_router_raw = 0
+        srv_state_release(state_raw)
+        state_raw = 0
+        if leaked_joins:
+            panic("KernelServer dropped with unjoined worker thread(s)")

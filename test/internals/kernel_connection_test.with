@@ -343,11 +343,22 @@ fn test_c5_c8_c9_c10_c11_c12_merge_permissions_and_cleanup():
         assert(read_file(collide_path).unwrap() == "DO-NOT-TOUCH")
         assert((connection_file_mode(new_path) & 0x1ff) == 0x180)
 
-        // C9: Caller-provided file survives cleanup; kernel-created file is removed.
+        // C9: Caller-provided file survives cleanup; kernel-created file is removed; missing file returns Ok(false);
+        //     inaccessible parent directory (EACCES) MUST return Err, not silently report absent!
         assert(not connection_cleanup_file(path, false).unwrap())
         assert(file_exists(path))
         assert(connection_cleanup_file(new_path, true).unwrap())
         assert(not file_exists(new_path))
+        assert(not connection_cleanup_file(new_path, true).unwrap())
+
+        let locked_dir = dir ++ "/locked"
+        assert(mkdir_p(locked_dir).is_ok())
+        let locked_file = locked_dir ++ "/conn.json"
+        assert(write_file(locked_file, "{}").is_ok())
+        assert(chmod(&locked_dir, 0).is_ok())
+        if not file_exists(&locked_file):
+            assert(connection_cleanup_file(&locked_file, true).is_err())
+        assert(chmod(&locked_dir, 0x1c0).is_ok())
 
         let _rm = remove_tree(dir)
 

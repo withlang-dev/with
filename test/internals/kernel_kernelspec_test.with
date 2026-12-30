@@ -1,0 +1,656 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.json
+use std.libc
+use std.os
+use std.process
+use std.sync
+use std.thread
+use compiler.kernel.Connection
+use compiler.kernel.KernelSpec
+
+fn test_temp_root() -> str:
+    var root = env("TMPDIR")
+    if root.len() == 0:
+        root = env("TEMP")
+    if root.len() == 0:
+        root = env("TMP")
+    if root.len() == 0:
+        root = "/tmp"
+    while root.len() > 1 and root.ends_with("/"):
+        root = root.slice(0, root.len() - 1)
+    root
+
+fn make_temp_dir(tag: &str) -> str:
+    let root = test_temp_root()
+    let base = f"{root}/with-m2b-kspec-{pid()}-{tag}"
+    let _rm = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    base
+
+fn list_dir_entries(path: &str) -> List[str]:
+    let raw = list_dir_text(path).unwrap()
+    var out: List[str] = []
+    for line in raw.split("\n"):
+        let t = line.trim()
+        if t.len() > 0:
+            out.push(t ++ "")
+    out
+
+var G_OPEN_CALLS: AtomicI64 = atomic_new(0)
+var G_SWAP_TARGET_DIR: str = ""
+
+fn ks_collide_once_opener(path: &str) -> i32:
+    let prev = G_OPEN_CALLS.fetch_add(1, .SeqCst)
+    if prev == 0:
+        return -17
+    ks_default_open_temp(path)
+
+fn ks_perm_denied_opener(_path: &str) -> i32:
+    let _prev = G_OPEN_CALLS.fetch_add(1, .SeqCst)
+    -13
+
+fn ks_partial_writer(fd: i32, _content: &str) -> bool:
+    let partial = "{\"partial\":"
+    let _ok = ks_default_write_all_fd(fd, partial)
+    false
+
+fn ks_fail_closer(fd: i32) -> i32:
+    let _c = ks_default_close_fd(fd)
+    -1
+
+fn ks_fail_renamer(_old_path: &str, _new_path: &str) -> i32:
+    -1
+
+fn ks_fail_unlinker(_path: &str) -> i32:
+    -1
+
+fn env_darwin(k: &str) -> KernelEnvValue:
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_linux_default(k: &str) -> KernelEnvValue:
+    if k == "HOME": return KernelEnvValue.Value("/home/alice")
+    KernelEnvValue.Unset
+
+fn env_linux_xdg(k: &str) -> KernelEnvValue:
+    if k == "HOME": return KernelEnvValue.Value("/home/alice")
+    if k == "XDG_DATA_HOME": return KernelEnvValue.Value("/var/data/alice/")
+    KernelEnvValue.Unset
+
+fn env_linux_xdg_empty(k: &str) -> KernelEnvValue:
+    if k == "HOME": return KernelEnvValue.Value("/home/alice")
+    if k == "XDG_DATA_HOME": return KernelEnvValue.Value("")
+    if k == "JUPYTER_DATA_DIR": return KernelEnvValue.Value("")
+    KernelEnvValue.Unset
+
+fn env_jupyter_override(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_DATA_DIR": return KernelEnvValue.Value("/custom/jup/")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    if k == "APPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Roaming")
+    KernelEnvValue.Unset
+
+fn env_windows_appdata(k: &str) -> KernelEnvValue:
+    if k == "APPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Roaming")
+    KernelEnvValue.Unset
+
+fn env_windows_config_fallback(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_CONFIG_DIR": return KernelEnvValue.Value("C:/Users/alice/.jupyter")
+    KernelEnvValue.Unset
+
+fn env_windows_userprofile_fallback(k: &str) -> KernelEnvValue:
+    if k == "USERPROFILE": return KernelEnvValue.Value("C:/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("1")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_explicit_empty(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_yes(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("YES")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_false(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("false")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_zero(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("0")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_zero_dot(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("0.0")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_off(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("OFF")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_no(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("No")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_darwin_n(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("n")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_override(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("1")
+    if k == "JUPYTER_DATA_DIR": return KernelEnvValue.Value("/override/data/")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    if k == "LOCALAPPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Local")
+    KernelEnvValue.Unset
+
+fn env_pdirs_windows_local(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("1")
+    if k == "LOCALAPPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Local")
+    if k == "APPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Roaming")
+    KernelEnvValue.Unset
+
+fn env_pdirs_windows_explicit_empty(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("")
+    if k == "LOCALAPPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Local")
+    if k == "APPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Roaming")
+    KernelEnvValue.Unset
+
+fn env_pdirs_windows_userprofile(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("true")
+    if k == "USERPROFILE": return KernelEnvValue.Value("C:/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_windows_appdata_only(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("1")
+    if k == "APPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Roaming")
+    KernelEnvValue.Unset
+
+fn env_pdirs_windows_false(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("0")
+    if k == "LOCALAPPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Local")
+    if k == "APPDATA": return KernelEnvValue.Value("C:/Users/alice/AppData/Roaming")
+    KernelEnvValue.Unset
+
+fn env_pdirs_linux_default(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("1")
+    if k == "HOME": return KernelEnvValue.Value("/home/alice")
+    KernelEnvValue.Unset
+
+fn env_pdirs_linux_xdg(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.Value("1")
+    if k == "HOME": return KernelEnvValue.Value("/home/alice")
+    if k == "XDG_DATA_HOME": return KernelEnvValue.Value("/var/xdg/alice")
+    KernelEnvValue.Unset
+
+fn env_invalid_utf8_jdd(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_DATA_DIR": return KernelEnvValue.InvalidUtf8("JUPYTER_DATA_DIR invalid UTF-8")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_invalid_utf8_pdirs(k: &str) -> KernelEnvValue:
+    if k == "JUPYTER_PLATFORM_DIRS": return KernelEnvValue.InvalidUtf8("JUPYTER_PLATFORM_DIRS invalid UTF-8")
+    if k == "HOME": return KernelEnvValue.Value("/Users/alice")
+    KernelEnvValue.Unset
+
+fn env_empty(_k: &str) -> KernelEnvValue:
+    KernelEnvValue.Unset
+
+fn json_obj_str(obj: &Json, key: &str) -> str:
+    match obj:
+        Json.Object(m) =>
+            match m.get(key):
+                Some(Json.String(s)) => s ++ ""
+                _ => ""
+        _ => ""
+
+fn test_a1_a2_render_json_defaults_and_escaping():
+    let opts = kernelspec_default_options("/usr/local/bin/with", KernelInstallTarget.User)
+    let text = kernelspec_render_json(&opts).unwrap()
+    let parsed = from_json_strict[Json](&text).unwrap()
+    assert(json_obj_str(&parsed, "display_name") == "With")
+    assert(json_obj_str(&parsed, "language") == "with")
+    assert(json_obj_str(&parsed, "interrupt_mode") == "message")
+    assert(json_obj_str(&parsed, "kernel_protocol_version") == "5.3")
+    match &parsed:
+        Json.Object(m) =>
+            match m.get("argv"):
+                Some(Json.Array(arr)) =>
+                    assert(arr.len() == 4)
+                    match &arr[0]:
+                        Json.String(s) => assert(s == "/usr/local/bin/with")
+                        _ => assert(false)
+                    match &arr[1]:
+                        Json.String(s) => assert(s == "kernel")
+                        _ => assert(false)
+                    match &arr[2]:
+                        Json.String(s) => assert(s == "-f")
+                        _ => assert(false)
+                    match &arr[3]:
+                        Json.String(s) => assert(s == "{connection_file}")
+                        _ => assert(false)
+                _ => assert(false)
+            match m.get("metadata"):
+                Some(Json.Object(meta)) => assert(meta.len() == 0)
+                _ => assert(false)
+        _ => assert(false)
+
+    let custom = KernelSpecOptions {
+        kernel_name: "With_Dev-1.0",
+        display_name: "With \"Dev\" \\ Nightly",
+        with_executable: "C:\\Program Files\\With \"v1\"\\with.exe",
+        target: KernelInstallTarget.User,
+    }
+    let text2 = kernelspec_render_json(&custom).unwrap()
+    let parsed2 = from_json_strict[Json](&text2).unwrap()
+    assert(json_obj_str(&parsed2, "display_name") == "With \"Dev\" \\ Nightly")
+    match &parsed2:
+        Json.Object(m) =>
+            match m.get("argv"):
+                Some(Json.Array(arr)) =>
+                    match &arr[0]:
+                        Json.String(s) => assert(s == "C:\\Program Files\\With \"v1\"\\with.exe")
+                        _ => assert(false)
+                _ => assert(false)
+        _ => assert(false)
+
+fn test_a3_a4_resolve_dir_all_platforms():
+    let base = kernelspec_default_options("/bin/with", KernelInstallTarget.User)
+    assert(kernelspec_resolve_dir_with(&base, env_darwin, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_linux_default, "Linux").unwrap() == "/home/alice/.local/share/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_linux_xdg, "Linux").unwrap() == "/var/data/alice/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_linux_xdg_empty, "Linux").unwrap() == "/home/alice/.local/share/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_windows_appdata, "Windows").unwrap() == "C:/Users/alice/AppData/Roaming/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_windows_config_fallback, "Windows").unwrap() == "C:/Users/alice/.jupyter/data/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_windows_userprofile_fallback, "Windows").unwrap() == "C:/Users/alice/.jupyter/data/kernels/with")
+
+    assert(kernelspec_resolve_dir_with(&base, env_jupyter_override, "Macos").unwrap() == "/custom/jup/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_jupyter_override, "Linux").unwrap() == "/custom/jup/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_jupyter_override, "Windows").unwrap() == "/custom/jup/kernels/with")
+
+    // JUPYTER_PLATFORM_DIRS mode (jupyter_core 5.8.1 / platformdirs: unset is disabled; explicitly empty "" is enabled!).
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin, "Macos").unwrap() == "/Users/alice/Library/Application Support/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_explicit_empty, "Macos").unwrap() == "/Users/alice/Library/Application Support/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_yes, "Darwin").unwrap() == "/Users/alice/Library/Application Support/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_false, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_zero, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_zero_dot, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_off, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_no, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_darwin_n, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_windows_local, "Windows").unwrap() == "C:/Users/alice/AppData/Local/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_windows_explicit_empty, "Windows").unwrap() == "C:/Users/alice/AppData/Local/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_windows_userprofile, "Windows").unwrap() == "C:/Users/alice/AppData/Local/Jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_windows_appdata_only, "Windows").is_err())
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_windows_false, "Windows").unwrap() == "C:/Users/alice/AppData/Roaming/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_linux_default, "Linux").unwrap() == "/home/alice/.local/share/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_linux_xdg, "Linux").unwrap() == "/var/xdg/alice/jupyter/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_override, "Macos").unwrap() == "/override/data/kernels/with")
+    assert(kernelspec_resolve_dir_with(&base, env_pdirs_override, "Windows").unwrap() == "/override/data/kernels/with")
+
+    // Round 8 P2-4: Invalid UTF-8 environment variables MUST fail loudly instead of silently redirecting!
+    match kernelspec_resolve_dir_with(&base, env_invalid_utf8_jdd, "Macos"):
+        Err(KernelSpecError.InvalidOptions(_)) => ()
+        _ => assert(false)
+    match kernelspec_resolve_dir_with(&base, env_invalid_utf8_pdirs, "Macos"):
+        Err(KernelSpecError.InvalidOptions(_)) => ()
+        _ => assert(false)
+
+    let upper = KernelSpecOptions {
+        kernel_name: "With-Test_1",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.User,
+    }
+    assert(kernelspec_resolve_dir_with(&upper, env_darwin, "Macos").unwrap() == "/Users/alice/Library/Jupyter/kernels/with-test_1")
+
+    let p_opts = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.Prefix("/opt/env/"),
+    }
+    assert(kernelspec_resolve_dir_with(&p_opts, env_empty, "Linux").unwrap() == "/opt/env/share/jupyter/kernels/with")
+
+    let sp_opts = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.SysPrefix("/usr/local"),
+    }
+    assert(kernelspec_resolve_dir_with(&sp_opts, env_empty, "Macos").unwrap() == "/usr/local/share/jupyter/kernels/with")
+
+    let d_opts = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.Dir("/tmp/custom-dir/"),
+    }
+    assert(kernelspec_resolve_dir_with(&d_opts, env_empty, "Macos").unwrap() == "/tmp/custom-dir")
+
+    // P1 #14: POSIX preserves trailing backslash (valid POSIX filename character); Windows strips it!
+    let bs_opts = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.Dir("/tmp/dir-with-backslash\\"),
+    }
+    assert(kernelspec_resolve_dir_with(&bs_opts, env_empty, "Macos").unwrap() == "/tmp/dir-with-backslash\\")
+    assert(kernelspec_resolve_dir_with(&bs_opts, env_empty, "Linux").unwrap() == "/tmp/dir-with-backslash\\")
+    assert(kernelspec_resolve_dir_with(&bs_opts, env_empty, "Windows").unwrap() == "/tmp/dir-with-backslash")
+
+fn test_a5_reject_invalid_options_and_names():
+    assert(kernelspec_normalize_name("With_3.12-dev").unwrap() == "with_3.12-dev")
+    assert(kernelspec_normalize_name("").is_err())
+    assert(kernelspec_normalize_name(".").is_err())
+    assert(kernelspec_normalize_name("..").is_err())
+    assert(kernelspec_normalize_name("../evil").is_err())
+    assert(kernelspec_normalize_name("a/b").is_err())
+    assert(kernelspec_normalize_name("a\\b").is_err())
+    assert(kernelspec_normalize_name("with kernel").is_err())
+    assert(kernelspec_normalize_name("with.").is_err())
+    assert(kernelspec_normalize_name("with ").is_err())
+    assert(kernelspec_normalize_name("CON").is_err())
+    assert(kernelspec_normalize_name("nul").is_err())
+    assert(kernelspec_normalize_name("com1").is_err())
+    assert(kernelspec_normalize_name("LPT9.txt").is_err())
+    assert(kernelspec_normalize_name("aux.json").is_err())
+
+    var with_nul: List[u8] = [119u8, 0u8, 105u8]
+    let nul_name = str.from_utf8(&with_nul).unwrap()
+    assert(kernelspec_normalize_name(&nul_name).is_err())
+
+    let empty_exe = kernelspec_default_options("", KernelInstallTarget.User)
+    assert(kernelspec_render_json(&empty_exe).is_err())
+    assert(kernelspec_resolve_dir_with(&empty_exe, env_darwin, "Macos").is_err())
+
+    let empty_disp = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.User,
+    }
+    assert(kernelspec_render_json(&empty_disp).is_err())
+
+    let base = kernelspec_default_options("/bin/with", KernelInstallTarget.User)
+    assert(kernelspec_resolve_dir_with(&base, env_empty, "Macos").is_err())
+    assert(kernelspec_resolve_dir_with(&base, env_empty, "Linux").is_err())
+    assert(kernelspec_resolve_dir_with(&base, env_empty, "Windows").is_err())
+
+    let empty_prefix = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.SysPrefix(""),
+    }
+    assert(kernelspec_resolve_dir_with(&empty_prefix, env_empty, "Macos").is_err())
+
+    let empty_dir = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable: "/bin/with",
+        target: KernelInstallTarget.Dir(""),
+    }
+    assert(kernelspec_resolve_dir_with(&empty_dir, env_empty, "Macos").is_err())
+
+fn test_a6_a7_install_nested_and_idempotent_overwrite():
+    let root = make_temp_dir("install")
+    let prefix = f"{root}/env"
+    let opts1 = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With v1",
+        with_executable: "/opt/bin/with-1",
+        target: KernelInstallTarget.Prefix(prefix),
+    }
+    let installed_dir = kernelspec_install(&opts1).unwrap()
+    assert(installed_dir == f"{prefix}/share/jupyter/kernels/with")
+    let kjson_path = f"{installed_dir}/kernel.json"
+    let body1 = read_file(kjson_path).unwrap()
+    let parsed1 = from_json_strict[Json](&body1).unwrap()
+    assert(json_obj_str(&parsed1, "display_name") == "With v1")
+    assert(json_obj_str(&parsed1, "interrupt_mode") == "message")
+    comptime if Target.os != .Windows:
+        let m = connection_file_mode(&kjson_path)
+        assert(m >= 0 and (m & 0xf000) == 0x8000)
+        assert((m & 0x002) == 0)
+
+    let opts2 = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With v2",
+        with_executable: "/opt/bin/with-2",
+        target: KernelInstallTarget.Prefix(prefix),
+    }
+    let installed_dir2 = kernelspec_install(&opts2).unwrap()
+    assert(installed_dir2 == installed_dir)
+    let body2 = read_file(kjson_path).unwrap()
+    let parsed2 = from_json_strict[Json](&body2).unwrap()
+    assert(json_obj_str(&parsed2, "display_name") == "With v2")
+    let entries = list_dir_entries(&installed_dir)
+    assert(entries.len() == 1 and entries[0] == "kernel.json")
+
+    let _rm = remove_tree(root)
+
+fn test_a8_a9_symlink_and_nonregular_refusals():
+    let root = make_temp_dir("symlinks")
+
+    let dir1 = f"{root}/dir1"
+    assert(mkdir_p(dir1).is_ok())
+    let secret = f"{root}/secret.txt"
+    assert(write_file(secret, "untouched").is_ok())
+    assert(symlink(secret, f"{dir1}/kernel.json").is_ok())
+    let opts1 = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(dir1))
+    assert(kernelspec_install(&opts1).is_err())
+    assert(read_file(secret).unwrap() == "untouched")
+
+    let dir2 = f"{root}/dir2"
+    assert(mkdir_p(dir2).is_ok())
+    let dangling_target = f"{root}/never-created.json"
+    assert(symlink(dangling_target, f"{dir2}/kernel.json").is_ok())
+    let opts2 = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(dir2))
+    assert(kernelspec_install(&opts2).is_err())
+    assert(not file_exists(dangling_target))
+
+    let dir3 = f"{root}/dir3"
+    assert(mkdir_p(f"{dir3}/kernel.json").is_ok())
+    let opts3 = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(dir3))
+    assert(kernelspec_install(&opts3).is_err())
+
+    let real_dir = f"{root}/real_dir"
+    assert(mkdir_p(real_dir).is_ok())
+    let link_dir = f"{root}/link_dir"
+    assert(symlink(real_dir, link_dir).is_ok())
+    let opts4a = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(link_dir))
+    assert(kernelspec_install(&opts4a).is_err())
+    let opts4b = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(f"{link_dir}/"))
+    assert(kernelspec_install(&opts4b).is_err())
+    assert(not file_exists(f"{real_dir}/kernel.json"))
+
+    let pfx = f"{root}/pfx"
+    assert(mkdir_p(f"{pfx}/share").is_ok())
+    let escaped = f"{root}/escaped"
+    assert(mkdir_p(escaped).is_ok())
+    assert(symlink(escaped, f"{pfx}/share/jupyter").is_ok())
+    let opts5 = kernelspec_default_options("/bin/with", KernelInstallTarget.Prefix(pfx))
+    assert(kernelspec_install(&opts5).is_err())
+    assert(not file_exists(f"{escaped}/kernels/with/kernel.json"))
+
+    let file_as_dir = f"{root}/not-a-dir"
+    assert(write_file(file_as_dir, "plain").is_ok())
+    let opts6 = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(file_as_dir))
+    assert(kernelspec_install(&opts6).is_err())
+
+    let _rm = remove_tree(root)
+
+fn test_a10_failure_collision_close_and_cleanup_contracts():
+    let root = make_temp_dir("failures")
+    let target_dir = f"{root}/kdir"
+    let opts_orig = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "Original",
+        with_executable: "/bin/with-orig",
+        target: KernelInstallTarget.Dir(target_dir),
+    }
+    assert(kernelspec_install(&opts_orig).is_ok())
+    let kjson_path = f"{target_dir}/kernel.json"
+    let orig_body = read_file(kjson_path).unwrap()
+
+    let opts_new = KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "Updated",
+        with_executable: "/bin/with-new",
+        target: KernelInstallTarget.Dir(target_dir),
+    }
+
+    // 1. Real partial write (writes non-zero partial JSON before failing) preserves original and cleans temp.
+    assert(kernelspec_install_with_all_ops(&opts_new, env_empty, "Macos", ks_default_open_temp, ks_partial_writer, ks_default_close_fd, ks_default_rename, ks_default_unlink).is_err())
+    assert(read_file(kjson_path).unwrap() == orig_body)
+    let e1 = list_dir_entries(&target_dir)
+    assert(e1.len() == 1 and e1[0] == "kernel.json")
+
+    // 2. Close failure preserves original and cleans temp.
+    assert(kernelspec_install_with_all_ops(&opts_new, env_empty, "Macos", ks_default_open_temp, ks_default_write_all_fd, ks_fail_closer, ks_default_rename, ks_default_unlink).is_err())
+    assert(read_file(kjson_path).unwrap() == orig_body)
+    let e2 = list_dir_entries(&target_dir)
+    assert(e2.len() == 1 and e2[0] == "kernel.json")
+
+    // 3. Permanent open failure (-13 EACCES) fails immediately without 32 blind retries.
+    G_OPEN_CALLS.store(0, .SeqCst)
+    let perm_res = kernelspec_install_with_all_ops(&opts_new, env_empty, "Macos", ks_perm_denied_opener, ks_default_write_all_fd, ks_default_close_fd, ks_default_rename, ks_default_unlink)
+    match perm_res:
+        Err(KernelSpecError.Io(msg)) => assert(msg.contains("-13"))
+        _ => assert(false)
+    assert(G_OPEN_CALLS.load(.SeqCst) == 1)
+
+    // 3b. Production ks_default_open_temp directly returns real negative OS errnos (not collapsed to -1)!
+    let prod_exist = f"{target_dir}/existing-probe.tmp"
+    assert(write_file(prod_exist, "x").is_ok())
+    let prod_eexist_rc = ks_default_open_temp(&prod_exist)
+    let prod_missing_rc = ks_default_open_temp(&f"{target_dir}/no-such-subdir/probe.tmp")
+    comptime if Target.os == .Windows:
+        assert(prod_eexist_rc == -80 or prod_eexist_rc == -183)
+        assert(prod_missing_rc == -2 or prod_missing_rc == -3)
+    else:
+        assert(prod_eexist_rc == -17)
+        assert(prod_missing_rc == -2)
+    assert(remove_file(prod_exist).is_ok())
+
+    // 4. Genuine temp collision (-17 EEXIST) retries and succeeds on next nonce!
+    G_OPEN_CALLS.store(0, .SeqCst)
+    assert(kernelspec_install_with_all_ops(&opts_new, env_empty, "Macos", ks_collide_once_opener, ks_default_write_all_fd, ks_default_close_fd, ks_default_rename, ks_default_unlink).is_ok())
+    assert(G_OPEN_CALLS.load(.SeqCst) == 2)
+    let updated_body = read_file(kjson_path).unwrap()
+    assert(updated_body.contains("Updated"))
+
+    // 5. Rename failure preserves previous valid file and cleans temp; unlink failure surfaces loudly.
+    assert(kernelspec_install_with_ops(&opts_orig, env_empty, "Macos", ks_default_write_all_fd, ks_fail_renamer, ks_default_unlink).is_err())
+    assert(read_file(kjson_path).unwrap() == updated_body)
+    let err_res = kernelspec_install_with_ops(&opts_orig, env_empty, "Macos", ks_default_write_all_fd, ks_fail_renamer, ks_fail_unlinker)
+    match err_res:
+        Err(KernelSpecError.Io(msg)) => assert(msg.contains("cleanup") or msg.contains("unlink"))
+        _ => assert(false)
+    assert(read_file(kjson_path).unwrap() == updated_body)
+
+    // 6. Final validation failure (target swapped to symlink mid-install) surfaces cleanup unlink failure!
+    let dir_swap = f"{root}/swap-dir"
+    assert(mkdir_p(dir_swap).is_ok())
+    let swap_target = f"{root}/swap-secret.txt"
+    assert(write_file(swap_target, "keep").is_ok())
+    let opts_swap = kernelspec_default_options("/bin/with", KernelInstallTarget.Dir(dir_swap ++ ""))
+    let swap_res = kernelspec_install_with_all_ops(&opts_swap, env_empty, "Macos", ks_default_open_temp, (fd: i32, content: &str) => {
+        let ok = ks_default_write_all_fd(fd, content)
+        let _s = symlink(swap_target, f"{dir_swap}/kernel.json")
+        ok
+    }, ks_default_close_fd, ks_default_rename, ks_fail_unlinker)
+    match swap_res:
+        Err(KernelSpecError.Io(msg)) => assert(msg.contains("cleanup") or msg.contains("unlink"))
+        _ => assert(false)
+    assert(read_file(swap_target).unwrap() == "keep")
+
+    let _rm = remove_tree(root)
+
+fn test_a11_concurrent_installers_create_dir_and_preserve_atomicity():
+    let root = make_temp_dir("concurrent")
+    // Do NOT precreate target_dir — exercise concurrent directory creation + atomic kernel.json replacement!
+    let pfx = f"{root}/concurrent-pfx"
+
+    // Windows rt_handles descriptor table is unsynchronized across threads (tracked in #4078).
+    comptime if Target.os == .Windows:
+        var iter = 0
+        while iter < 10:
+            let tag = f"0-{iter}"
+            let opts = KernelSpecOptions {
+                kernel_name: "with",
+                display_name: "With-" ++ tag,
+                with_executable: "/bin/with-" ++ tag,
+                target: KernelInstallTarget.Prefix(pfx ++ ""),
+            }
+            assert(kernelspec_install(&opts).is_ok())
+            iter = iter + 1
+    else:
+        var handles: List[JoinHandle] = []
+        var i = 0
+        while i < 6:
+            let idx = i
+            let pfx_copy = pfx ++ ""
+            handles.push(spawn_os(move () => {
+                var iter = 0
+                while iter < 5:
+                    let tag = f"{idx}-{iter}"
+                    let opts = KernelSpecOptions {
+                        kernel_name: "with",
+                        display_name: "With-" ++ tag,
+                        with_executable: "/bin/with-" ++ tag,
+                        target: KernelInstallTarget.Prefix(pfx_copy ++ ""),
+                    }
+                    match kernelspec_install(&opts):
+                        Ok(_) => ()
+                        Err(_) => return 1
+                    iter = iter + 1
+                0
+            }))
+            i = i + 1
+        for h in handles:
+            assert(join(h) == 0)
+
+    let target_dir = f"{pfx}/share/jupyter/kernels/with"
+    let body = read_file(f"{target_dir}/kernel.json").unwrap()
+    let parsed = from_json_strict[Json](&body).unwrap()
+    assert(json_obj_str(&parsed, "language") == "with")
+    assert(json_obj_str(&parsed, "interrupt_mode") == "message")
+    // Final file must belong coherently to one exact complete writer (display_name tag == argv[0] tag)!
+    let disp = json_obj_str(&parsed, "display_name")
+    assert(disp.starts_with("With-"))
+    let tag = disp.slice(5, disp.len())
+    match &parsed:
+        Json.Object(m) =>
+            match m.get("argv"):
+                Some(Json.Array(arr)) =>
+                    match &arr[0]:
+                        Json.String(exe) => assert(exe == "/bin/with-" ++ tag)
+                        _ => assert(false)
+                _ => assert(false)
+        _ => assert(false)
+    let entries = list_dir_entries(&target_dir)
+    assert(entries.len() == 1 and entries[0] == "kernel.json")
+    let _rm = remove_tree(root)
+
+fn main:
+    test_a1_a2_render_json_defaults_and_escaping()
+    test_a3_a4_resolve_dir_all_platforms()
+    test_a5_reject_invalid_options_and_names()
+    test_a6_a7_install_nested_and_idempotent_overwrite()
+    test_a8_a9_symlink_and_nonregular_refusals()
+    test_a10_failure_collision_close_and_cleanup_contracts()
+    test_a11_concurrent_installers_create_dir_and_preserve_atomicity()
+    print("ok")

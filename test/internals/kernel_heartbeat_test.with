@@ -305,6 +305,18 @@ fn run_heartbeat_suite():
     assert(wk_ms < 500)
     assert(hb_wk.poll_count() == polls_before_stop)
 
+    // take_pending_join_handle() signals worker stop even if called before stop(), so joining returned handle never hangs!
+    let tk_fd = tcp_listen_loopback(0)
+    assert(tk_fd >= 0)
+    var hb_tk = HeartbeatServer.start_from_fd_with_ops(tk_fd, ZmtpLimits {}, 10000, heartbeat_default_spawn, heartbeat_default_join).unwrap()
+    let tk_h = hb_tk.take_pending_join_handle()
+    assert(tk_h > 0)
+    assert(not hb_tk.has_pending_join())
+    let tk_t0 = now_ns()
+    assert(heartbeat_default_join(tk_h) == 0)
+    assert((now_ns() - tk_t0) / 1000000 < 1000)
+    drop(hb_tk)
+
 fn test_temp_root() -> str:
     var root = env("TMPDIR")
     if root.len() == 0:

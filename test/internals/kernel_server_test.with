@@ -1,0 +1,2171 @@
+//! expect-stdout: ok
+
+use std.box
+use std.fs
+use std.json
+use std.net
+use std.os
+use std.process
+use std.sync
+use std.thread
+use std.time
+use compiler.kernel.Connection
+use compiler.kernel.Heartbeat
+use compiler.kernel.Server
+use compiler.kernel.Wire
+use compiler.kernel.Zmtp
+
+fn sleep_ms(ms: i32):
+    if ms <= 0:
+        return
+    let (poller, rc) = NetPoller.new()
+    if rc < 0:
+        return
+    let empty_fds: List[i32] = []
+    let empty_evs: List[i32] = []
+    let _p = poller.poll(&empty_fds, &empty_evs, ms)
+    var p = poller
+    p.close()
+
+fn test_temp_root() -> str:
+    var root = env("TMPDIR")
+    if root.len() == 0:
+        root = env("TEMP")
+    if root.len() == 0:
+        root = env("TMP")
+    if root.len() == 0:
+        root = "/tmp"
+    while root.len() > 1 and root.ends_with("/"):
+        root = root.slice(0, root.len() - 1)
+    root
+
+fn make_temp_dir(tag: &str) -> str:
+    let root = test_temp_root()
+    let base = f"{root}/with-m2b-srv-{pid()}-{tag}"
+    let _rm = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    base
+
+fn bytes_from_str(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn str_from_bytes(b: &List[u8]) -> str:
+    match str.from_utf8(b):
+        Ok(s) => s
+        Err(_) => ""
+
+fn json_str_field(j: &Json, key: &str) -> str:
+    match j:
+        Json.Object(m) =>
+            match m.get(key):
+                Some(Json.String(s)) => s ++ ""
+                _ => ""
+        _ => ""
+
+fn json_int_field(j: &Json, key: &str) -> i64:
+    match j:
+        Json.Object(m) =>
+            match m.get(key):
+                Some(Json.Int(n)) => n
+                _ => -999999
+        _ => -999999
+
+fn json_bool_field(j: &Json, key: &str) -> bool:
+    match j:
+        Json.Object(m) =>
+            match m.get(key):
+                Some(Json.Bool(b)) => b
+                _ => false
+        _ => false
+
+fn json_has_key(j: &Json, key: &str) -> bool:
+    match j:
+        Json.Object(m) => m.contains(key)
+        _ => false
+
+fn default_conn_info(key: str) -> ConnectionInfo:
+    ConnectionInfo {
+        ip: "127.0.0.1",
+        transport: "tcp",
+        key,
+        signature_scheme: "hmac-sha256",
+        shell_port: 0,
+        iopub_port: 0,
+        stdin_port: 0,
+        control_port: 0,
+        hb_port: 0,
+        extra_json: HashMap.new(),
+        owned_by_kernel: false,
+    }
+
+// Deterministic mock backend state shared via atomics.
+var G_EXEC_CALLS: AtomicI64 = atomic_new(0)
+var G_SHUTDOWN_CALLS: AtomicI64 = atomic_new(0)
+var G_CANCEL_CALLS: AtomicI64 = atomic_new(0)
+var G_LAST_RESTART: AtomicI64 = atomic_new(-1)
+var G_SHUTDOWN_FAIL: AtomicI64 = atomic_new(0)
+var G_SHUTDOWN_DELAY_MS: AtomicI64 = atomic_new(0)
+var G_BLOCK_ENTERED: AtomicI64 = atomic_new(0)
+var G_BLOCK_RELEASE: AtomicI64 = atomic_new(0)
+var G_BLOCK_EXITED_SEQ: AtomicI64 = atomic_new(0)
+var G_SHUTDOWN_ENTERED_SEQ: AtomicI64 = atomic_new(0)
+var G_ORDER_CLOCK: AtomicI64 = atomic_new(0)
+var G_EXEC_DONE_TS_MS: AtomicI64 = atomic_new(0)
+var G_SPAWN_COUNT: AtomicI64 = atomic_new(0)
+var G_SPAWN_FAIL_AT: AtomicI64 = atomic_new(-1)
+var G_JOIN_FAIL_ONCE: AtomicI64 = atomic_new(0)
+var G_JOIN_FAIL_REMAINING: AtomicI64 = atomic_new(0)
+var G_JOIN_FAKE_WORKER_ERR: AtomicI64 = atomic_new(0)
+var G_BEFORE_EXEC_ENTERED: AtomicI64 = atomic_new(0)
+var G_BEFORE_EXEC_RELEASE: AtomicI64 = atomic_new(0)
+var G_BEFORE_CANCEL_ENTERED: AtomicI64 = atomic_new(0)
+var G_BEFORE_CANCEL_RELEASE: AtomicI64 = atomic_new(0)
+var G_CANCEL_EXITED_SEQ: AtomicI64 = atomic_new(0)
+var G_CANCEL_IGNORES_BLOCK: AtomicI64 = atomic_new(0)
+var G_PUB_CALLS: AtomicI64 = atomic_new(0)
+var G_PUB_FAIL_AT: AtomicI64 = atomic_new(-1)
+var G_PUB_GATE_ENABLED: AtomicI64 = atomic_new(0)
+var G_PUB_GATE_ENTERED: AtomicI64 = atomic_new(0)
+var G_PUB_GATE_RELEASE: AtomicI64 = atomic_new(0)
+var G_PUB_DELAY_MS: AtomicI64 = atomic_new(0)
+var G_CTRL_POLL_CALLS: AtomicI64 = atomic_new(0)
+var G_CTRL_POLL_FAIL_AT: AtomicI64 = atomic_new(-1)
+var G_CTRL_POLL_WAIT_BLOCK: AtomicI64 = atomic_new(0)
+var G_CTRL_POLL_WAIT_EDGE: AtomicI64 = atomic_new(0)
+var G_HB_JOIN_FAIL_REMAINING: AtomicI64 = atomic_new(0)
+var G_BEFORE_SH_PUB_ENTERED: AtomicI64 = atomic_new(0)
+var G_BEFORE_SH_PUB_RELEASE: AtomicI64 = atomic_new(0)
+var G_EDGE_ENTERED: AtomicI64 = atomic_new(0)
+var G_EDGE_RUNNING: AtomicI64 = atomic_new(0)
+var G_EDGE_STOP: AtomicI64 = atomic_new(0)
+var G_EDGE_IGNORED_CANCELS: AtomicI64 = atomic_new(0)
+var G_EDGE_EXITED_SEQ: AtomicI64 = atomic_new(0)
+
+fn reset_backend_globals():
+    G_EXEC_CALLS.store(0, .SeqCst)
+    G_SHUTDOWN_CALLS.store(0, .SeqCst)
+    G_CANCEL_CALLS.store(0, .SeqCst)
+    G_LAST_RESTART.store(-1, .SeqCst)
+    G_SHUTDOWN_FAIL.store(0, .SeqCst)
+    G_SHUTDOWN_DELAY_MS.store(0, .SeqCst)
+    G_BLOCK_ENTERED.store(0, .SeqCst)
+    G_BLOCK_RELEASE.store(0, .SeqCst)
+    G_BLOCK_EXITED_SEQ.store(0, .SeqCst)
+    G_SHUTDOWN_ENTERED_SEQ.store(0, .SeqCst)
+    G_ORDER_CLOCK.store(0, .SeqCst)
+    G_EXEC_DONE_TS_MS.store(0, .SeqCst)
+    G_SPAWN_COUNT.store(0, .SeqCst)
+    G_SPAWN_FAIL_AT.store(-1, .SeqCst)
+    G_JOIN_FAIL_ONCE.store(0, .SeqCst)
+    G_JOIN_FAIL_REMAINING.store(0, .SeqCst)
+    G_JOIN_FAKE_WORKER_ERR.store(0, .SeqCst)
+    G_BEFORE_EXEC_ENTERED.store(0, .SeqCst)
+    G_BEFORE_EXEC_RELEASE.store(0, .SeqCst)
+    G_BEFORE_CANCEL_ENTERED.store(0, .SeqCst)
+    G_BEFORE_CANCEL_RELEASE.store(0, .SeqCst)
+    G_CANCEL_EXITED_SEQ.store(0, .SeqCst)
+    G_CANCEL_IGNORES_BLOCK.store(0, .SeqCst)
+    G_PUB_CALLS.store(0, .SeqCst)
+    G_PUB_FAIL_AT.store(-1, .SeqCst)
+    G_PUB_GATE_ENABLED.store(0, .SeqCst)
+    G_PUB_GATE_ENTERED.store(0, .SeqCst)
+    G_PUB_GATE_RELEASE.store(0, .SeqCst)
+    G_PUB_DELAY_MS.store(0, .SeqCst)
+    G_CTRL_POLL_CALLS.store(0, .SeqCst)
+    G_CTRL_POLL_FAIL_AT.store(-1, .SeqCst)
+    G_CTRL_POLL_WAIT_BLOCK.store(0, .SeqCst)
+    G_CTRL_POLL_WAIT_EDGE.store(0, .SeqCst)
+    G_HB_JOIN_FAIL_REMAINING.store(0, .SeqCst)
+    G_BEFORE_SH_PUB_ENTERED.store(0, .SeqCst)
+    G_BEFORE_SH_PUB_RELEASE.store(0, .SeqCst)
+    G_EDGE_ENTERED.store(0, .SeqCst)
+    G_EDGE_RUNNING.store(0, .SeqCst)
+    G_EDGE_STOP.store(0, .SeqCst)
+    G_EDGE_IGNORED_CANCELS.store(0, .SeqCst)
+    G_EDGE_EXITED_SEQ.store(0, .SeqCst)
+
+fn mock_cancel(_ctx: i64) -> i32:
+    let _c = G_CANCEL_CALLS.fetch_add(1, .SeqCst)
+    if G_CANCEL_IGNORES_BLOCK.load(.SeqCst) == 0:
+        G_BLOCK_RELEASE.store(1, .SeqCst)
+    let seq = G_ORDER_CLOCK.fetch_add(1, .SeqCst) + 1
+    G_CANCEL_EXITED_SEQ.store(seq, .SeqCst)
+    0
+
+fn mock_before_exec_pause(_ctx: i64) -> i32:
+    G_BEFORE_EXEC_ENTERED.store(1, .SeqCst)
+    let dl = now_ns() + 5000000000
+    while G_BEFORE_EXEC_RELEASE.load(.SeqCst) == 0 and now_ns() < dl:
+        sleep_ms(5)
+    0
+
+fn mock_before_cancel_pause(_ctx: i64) -> i32:
+    G_BEFORE_CANCEL_ENTERED.store(1, .SeqCst)
+    let dl = now_ns() + 5000000000
+    while G_BEFORE_CANCEL_RELEASE.load(.SeqCst) == 0 and now_ns() < dl:
+        sleep_ms(5)
+    0
+
+fn mock_before_shutdown_pub_pause(_ctx: i64) -> i32:
+    G_BEFORE_SH_PUB_ENTERED.store(1, .SeqCst)
+    let dl = now_ns() + 5000000000
+    while G_BEFORE_SH_PUB_RELEASE.load(.SeqCst) == 0 and now_ns() < dl:
+        sleep_ms(5)
+    0
+
+fn mock_edge_cancel(_ctx: i64) -> i32:
+    let _c = G_CANCEL_CALLS.fetch_add(1, .SeqCst)
+    if G_EDGE_RUNNING.load(.SeqCst) == 1:
+        G_EDGE_STOP.store(1, .SeqCst)
+    else:
+        let _ig = G_EDGE_IGNORED_CANCELS.fetch_add(1, .SeqCst)
+    0
+
+fn mock_pub_fail_at_n(mut pub_sock: ZmtpPub, frames: &List[List[u8]]) -> Result[i64, ZmtpError]:
+    let idx = G_PUB_CALLS.fetch_add(1, .SeqCst) + 1
+    let dms = G_PUB_DELAY_MS.load(.SeqCst)
+    if dms > 0:
+        sleep_ms(dms as i32)
+    if G_PUB_GATE_ENABLED.load(.SeqCst) != 0 and idx >= 2 and G_PUB_GATE_RELEASE.load(.SeqCst) == 0:
+        G_PUB_GATE_ENTERED.store(1, .SeqCst)
+        let dl = now_ns() + 3000000000
+        while G_PUB_GATE_RELEASE.load(.SeqCst) == 0 and now_ns() < dl:
+            sleep_ms(5)
+    if idx == G_PUB_FAIL_AT.load(.SeqCst):
+        return Err(ZmtpError.Closed)
+    server_default_pub_publish(pub_sock, frames)
+
+fn mock_ctrl_poll_fail_at_n(mut ctrl: ZmtpRouter, poller: &NetPoller, timeout_ms: i32) -> Result[bool, ZmtpError]:
+    if G_CTRL_POLL_WAIT_EDGE.load(.SeqCst) != 0:
+        if G_EDGE_ENTERED.load(.SeqCst) != 0:
+            return Err(ZmtpError.IoError(9, "injected control poll error while edge exec initializing"))
+        return server_default_control_poll(ctrl, poller, timeout_ms)
+    if G_CTRL_POLL_WAIT_BLOCK.load(.SeqCst) != 0:
+        if G_BLOCK_ENTERED.load(.SeqCst) != 0:
+            return Err(ZmtpError.IoError(9, "injected control poll error while exec blocked"))
+        return server_default_control_poll(ctrl, poller, timeout_ms)
+    let idx = G_CTRL_POLL_CALLS.fetch_add(1, .SeqCst) + 1
+    if idx >= G_CTRL_POLL_FAIL_AT.load(.SeqCst) and G_CTRL_POLL_FAIL_AT.load(.SeqCst) > 0:
+        return Err(ZmtpError.IoError(9, "injected control poll error"))
+    server_default_control_poll(ctrl, poller, timeout_ms)
+
+fn mock_join_fail_n_then_real(handle: i64) -> i32:
+    let rem = G_JOIN_FAIL_REMAINING.load(.SeqCst)
+    if rem > 0:
+        let _d = G_JOIN_FAIL_REMAINING.fetch_sub(1, .SeqCst)
+        return -22
+    server_default_join(handle)
+
+fn mock_join_always_fail(_handle: i64) -> i32:
+    -22
+
+fn mock_hb_join_fail_n_then_real(handle: i64) -> i32:
+    let rem = G_HB_JOIN_FAIL_REMAINING.load(.SeqCst)
+    if rem > 0:
+        let _d = G_HB_JOIN_FAIL_REMAINING.fetch_sub(1, .SeqCst)
+        return -22
+    heartbeat_default_join(handle)
+
+fn mock_hb_join_always_fail(_handle: i64) -> i32:
+    -22
+
+fn mock_execute(_ctx: i64, req: &ExecuteRequest, sink: &KernelIoSink) -> ExecuteStatus:
+    let _c = G_EXEC_CALLS.fetch_add(1, .SeqCst)
+    if req.code == "sleep-check-ts":
+        sleep_ms(1100)
+        G_EXEC_DONE_TS_MS.store(1, .SeqCst)
+        return ExecuteStatus.Ok
+    if req.code == "print-both":
+        sink.emit_stdout("")
+        sink.emit_stdout("hello ")
+        sink.emit_stderr("warn-1\n")
+        sink.emit_stdout("world 🌍\n")
+        sink.emit_stderr("")
+        sink.emit_stderr("warn-2\n")
+        return ExecuteStatus.Ok
+    if req.code == "print-unicode":
+        sink.emit_stdout("café 日本語 🚀\n")
+        return ExecuteStatus.Ok
+    if req.code == "burst-iopub":
+        var idx = 0
+        while idx < 120:
+            sink.emit_stdout("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n")
+            idx = idx + 1
+        return ExecuteStatus.Ok
+    if req.code == "big-iopub-flood":
+        var chunk = ""
+        var ci = 0
+        while ci < 256:
+            chunk = chunk ++ "0123456789abcdef0123456789abcdef"
+            ci = ci + 1
+        var idx = 0
+        while idx < 320:
+            sink.emit_stdout(&chunk)
+            idx = idx + 1
+        return ExecuteStatus.Ok
+    if req.code == "edge-delay-start":
+        G_EDGE_ENTERED.store(1, .SeqCst)
+        // Wait until at least one cancellation arrives and is ignored BEFORE marking execution running!
+        let dl_ig = now_ns() + 3000000000
+        while G_EDGE_IGNORED_CANCELS.load(.SeqCst) == 0 and now_ns() < dl_ig:
+            sleep_ms(2)
+        G_EDGE_RUNNING.store(1, .SeqCst)
+        let dl_st = now_ns() + 5000000000
+        while G_EDGE_STOP.load(.SeqCst) == 0 and now_ns() < dl_st:
+            sleep_ms(5)
+        G_EDGE_RUNNING.store(0, .SeqCst)
+        let seq = G_ORDER_CLOCK.fetch_add(1, .SeqCst) + 1
+        G_EDGE_EXITED_SEQ.store(seq, .SeqCst)
+        return ExecuteStatus.Ok
+    if req.code == "print-then-fail":
+        sink.emit_stdout("before-err\n")
+        var tb: List[str] = []
+        tb.push("Cell In[1], line 2")
+        tb.push("RuntimeError: boom")
+        return ExecuteStatus.Error("RuntimeError", "boom", tb)
+    if req.code == "fail":
+        var tb: List[str] = []
+        tb.push("CompileError: bad syntax")
+        return ExecuteStatus.Error("CompileError", "bad syntax", tb)
+    if req.code == "session-lost":
+        var tb: List[str] = []
+        tb.push("Worker crashed: state lost")
+        return ExecuteStatus.SessionLost("SessionLost", "worker terminated unexpectedly", tb)
+    if req.code == "block-then-ok":
+        G_BLOCK_ENTERED.store(1, .SeqCst)
+        let dl = now_ns() + 5000000000
+        while G_BLOCK_RELEASE.load(.SeqCst) == 0 and now_ns() < dl:
+            sleep_ms(5)
+        let seq = G_ORDER_CLOCK.fetch_add(1, .SeqCst) + 1
+        G_BLOCK_EXITED_SEQ.store(seq, .SeqCst)
+        sink.emit_stdout("unblocked\n")
+        return ExecuteStatus.Ok
+    if req.code == "block-then-fail":
+        G_BLOCK_ENTERED.store(1, .SeqCst)
+        let dl = now_ns() + 5000000000
+        while G_BLOCK_RELEASE.load(.SeqCst) == 0 and now_ns() < dl:
+            sleep_ms(5)
+        var tb: List[str] = []
+        tb.push("AbortTrigger: failed")
+        return ExecuteStatus.Error("AbortTrigger", "failed", tb)
+    ExecuteStatus.Ok
+
+fn mock_shutdown(_ctx: i64, restart: bool) -> Result[Unit, str]:
+    let seq = G_ORDER_CLOCK.fetch_add(1, .SeqCst) + 1
+    G_SHUTDOWN_ENTERED_SEQ.store(seq, .SeqCst)
+    let _c = G_SHUTDOWN_CALLS.fetch_add(1, .SeqCst)
+    G_LAST_RESTART.store(if restart: 1 else: 0, .SeqCst)
+    let delay = G_SHUTDOWN_DELAY_MS.load(.SeqCst)
+    if delay > 0:
+        sleep_ms(delay as i32)
+    if G_SHUTDOWN_FAIL.load(.SeqCst) != 0:
+        return Err("backend shutdown disk error")
+    Ok(())
+
+fn make_mock_backend() -> KernelBackend:
+    KernelBackend {
+        ctx: 0,
+        execute_fn: mock_execute,
+        shutdown_fn: mock_shutdown,
+        cancel_fn: mock_cancel,
+    }
+
+fn mock_fail_hb_spawn(_r: i64, _s: i64) -> i64:
+    -12
+
+fn mock_spawn_fail_at_n(worker: fn() -> i32) -> i64:
+    let idx = G_SPAWN_COUNT.fetch_add(1, .SeqCst)
+    if idx == G_SPAWN_FAIL_AT.load(.SeqCst):
+        return -12
+    server_default_spawn(worker)
+
+fn mock_join_fail_first_then_real(handle: i64) -> i32:
+    if G_JOIN_FAIL_ONCE.compare_exchange(1, 0, .AcqRel, .Acquire).is_ok():
+        return -22
+    let rc = server_default_join(handle)
+    if G_JOIN_FAKE_WORKER_ERR.compare_exchange(1, 0, .AcqRel, .Acquire).is_ok():
+        return 1
+    rc
+
+fn send_signed_req(mut dealer: ZmtpDealer, mut sess: WireSession, msg_type: &str, content_json: &str) -> str:
+    let hdr = sess.new_header(msg_type).unwrap()
+    let id = hdr.msg_id ++ ""
+    let hdr_json = wire_header_to_json(&hdr)
+    let empty_idents: List[List[u8]] = []
+    let empty_bufs: List[List[u8]] = []
+    let frames = sess.encode_raw(&empty_idents, &hdr_json, "{}", "{}", content_json, &empty_bufs).unwrap()
+    assert(dealer.send_msg(&frames).is_ok())
+    id
+
+fn recv_wire_reply(mut dealer: ZmtpDealer, mut verifier: WireSession, timeout_ms: i32) -> WireMessage:
+    let raw = dealer.recv_msg(timeout_ms).unwrap().unwrap()
+    verifier.decode(&raw).unwrap()
+
+// Strict IOPub collector: preserves unmatched messages in `other_out` and ASSERTS terminal `idle` was received!
+fn recv_iopub_strict(mut sub: ZmtpSub, mut verifier: WireSession, parent_id: &str, timeout_ms: i32, mut other_out: List[WireMessage]) -> List[WireMessage]:
+    var out: List[WireMessage] = []
+    let dl = now_ns() + (timeout_ms as i64) * 1000000
+    while now_ns() < dl:
+        let rem = ((dl - now_ns()) / 1000000) as i32
+        let wait_ms = if rem > 20: 20 else if rem > 0: rem else: 1
+        match sub.recv_msg(wait_ms):
+            Ok(Some(raw)) =>
+                let m = verifier.decode(&raw).unwrap()
+                let pid = json_str_field(&m.parent_header_json, "msg_id")
+                if pid == parent_id:
+                    let is_idle = m.header.msg_type == "status" and json_str_field(&m.content_json, "execution_state") == "idle"
+                    out.push(m)
+                    if is_idle:
+                        return out
+                else:
+                    other_out.push(m)
+            Ok(None) => ()
+            Err(_) => assert(false)
+    assert(false)
+    out
+
+fn connect_sub_synced(srv: &KernelServer, port: i32, expected_active: i64) -> ZmtpSub:
+    var sub = ZmtpSub.connect("127.0.0.1", port).unwrap()
+    let empty_prefix: List[u8] = []
+    assert(sub.subscribe(empty_prefix[0..0]).is_ok())
+    assert(srv.wait_for_iopub_subscribers(expected_active, 3000))
+    sub
+
+fn test_b1_boot_starting_port_merge_and_startup_rollback():
+    reset_backend_globals()
+    let dir = make_temp_dir("b1")
+    let conn_path = f"{dir}/kernel-test.json"
+    let initial = "{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"b1secret\",\"signature_scheme\":\"hmac-sha256\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"custom_extra\":\"keep-me\"}"
+    assert(write_file(conn_path, initial).is_ok())
+
+    // 1. Startup rollback on heartbeat spawn failure leaves caller-owned connection file UNTOUCHED!
+    let info_hb = connection_load_file(&conn_path).unwrap()
+    let hb_fail = KernelServer.start_from_info_with_hb_ops(info_hb, conn_path ++ "", KernelServerConfig.defaults(), make_mock_backend(), mock_fail_hb_spawn, heartbeat_default_join)
+    assert(hb_fail.is_err())
+    assert(read_file(conn_path).unwrap() == initial)
+
+    // 2. Startup rollback on iopub spawn failure (spawn #0) AND control spawn failure (spawn #1) leaves file untouched & zero leaks!
+    reset_backend_globals()
+    G_SPAWN_FAIL_AT.store(0, .SeqCst)
+    var ops_fail0 = ServerThreadOps.defaults()
+    ops_fail0.spawn_fn = mock_spawn_fail_at_n
+    let info_io = connection_load_file(&conn_path).unwrap()
+    assert(KernelServer.start_from_info_with_ops(info_io, conn_path ++ "", KernelServerConfig.defaults(), make_mock_backend(), ops_fail0).is_err())
+    assert(read_file(conn_path).unwrap() == initial)
+
+    reset_backend_globals()
+    G_SPAWN_FAIL_AT.store(1, .SeqCst)
+    var ops_fail1 = ServerThreadOps.defaults()
+    ops_fail1.spawn_fn = mock_spawn_fail_at_n
+    let info_ctrl = connection_load_file(&conn_path).unwrap()
+    assert(KernelServer.start_from_info_with_ops(info_ctrl, conn_path ++ "", KernelServerConfig.defaults(), make_mock_backend(), ops_fail1).is_err())
+    assert(read_file(conn_path).unwrap() == initial)
+
+    // 3. Default boot (publish_starting_on_boot=true):
+    //    On Windows, private 0600 connection-file merge explicitly refuses with InsecureConfiguration until ACL support exists.
+    //    On POSIX, resolved ports merge back (0600) preserving custom_extra.
+    reset_backend_globals()
+    comptime if Target.os == .Windows:
+        match KernelServer.start_from_file(&conn_path, KernelServerConfig.defaults(), make_mock_backend()):
+            Err(KernelServerError.Connection(ConnectionError.InsecureConfiguration(_))) => ()
+            _ => assert(false)
+        assert(read_file(conn_path).unwrap() == initial)
+        var srv = KernelServer.start_from_info(default_conn_info("b1secret"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+        let info = srv.connection_info()
+        assert(info.shell_port > 0 and info.iopub_port > 0 and info.stdin_port > 0 and info.control_port > 0 and info.hb_port > 0)
+        assert(srv.kernel_ident().len() >= 16 and srv.session_id().len() >= 16 and srv.kernel_ident() != srv.session_id())
+        var sub = connect_sub_synced(&srv, info.iopub_port, 1)
+        assert(srv.iopub_active_subscribers() == 1)
+        assert(srv.publish_starting_status())
+        var verifier = WireSession.new("b1secret", "verifier", "client")
+        let start_raw = sub.recv_msg(2000).unwrap().unwrap()
+        let start_msg = verifier.decode(&start_raw).unwrap()
+        assert(start_msg.header.msg_type == "status" and json_str_field(&start_msg.content_json, "execution_state") == "starting")
+        sub.close()
+        assert(srv.stop_and_join().is_ok())
+        assert(srv.iopub_active_subscribers() == 0)
+        assert(not srv.wait_for_iopub_subscribers(1, 50))
+    else:
+        var srv = KernelServer.start_from_file(&conn_path, KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+        let info = srv.connection_info()
+        assert(info.shell_port > 0 and info.iopub_port > 0 and info.stdin_port > 0 and info.control_port > 0 and info.hb_port > 0)
+        assert(srv.kernel_ident().len() >= 16)
+        assert(srv.session_id().len() >= 16)
+        assert(srv.kernel_ident() != srv.session_id())
+
+        let merged_text = read_file(conn_path).unwrap()
+        let merged_json = from_json_strict[Json](&merged_text).unwrap()
+        assert(json_int_field(&merged_json, "shell_port") == info.shell_port as i64)
+        assert(json_str_field(&merged_json, "custom_extra") == "keep-me")
+        assert((connection_file_mode(&conn_path) & 0x1ff) == 0x180)
+
+        // Sync subscriber, verify active subscriber count = 1, then verify explicit `starting` wire shape.
+        var sub = connect_sub_synced(&srv, info.iopub_port, 1)
+        assert(srv.iopub_active_subscribers() == 1)
+        assert(srv.publish_starting_status())
+        var verifier = WireSession.new("b1secret", "verifier", "client")
+        let start_raw = sub.recv_msg(2000).unwrap().unwrap()
+        let start_msg = verifier.decode(&start_raw).unwrap()
+        assert(start_msg.idents.len() == 1)
+        assert(str_from_bytes(&start_msg.idents[0]) == f"kernel.{srv.kernel_ident()}.status")
+        assert(start_msg.header.msg_type == "status")
+        assert(json_str_field(&start_msg.content_json, "execution_state") == "starting")
+        assert(not json_has_key(&start_msg.parent_header_json, "msg_id"))
+
+        // Heartbeat echoes live.
+        let hb_id = bytes_from_str("hb1")
+        var hb = ZmtpReq.connect("127.0.0.1", info.hb_port, hb_id[0..hb_id.len()]).unwrap()
+        var ping: List[List[u8]] = []
+        ping.push(bytes_from_str("alive?"))
+        assert(hb.send_msg(&ping).is_ok())
+        let pong = hb.recv_msg(2000).unwrap().unwrap()
+        assert(pong.len() == 1 and str_from_bytes(&pong[0]) == "alive?")
+
+        hb.close()
+        sub.close()
+        assert(srv.stop_and_join().is_ok())
+        assert(srv.iopub_active_subscribers() == 0)
+        assert(not srv.wait_for_iopub_subscribers(1, 50))
+        assert(file_exists(conn_path))
+
+        // Kernel-owned connection file IS removed on shutdown.
+        let owned_path = f"{dir}/kernel-owned.json"
+        var owned_info = default_conn_info("owned-key")
+        owned_info.owned_by_kernel = true
+        var srv2 = KernelServer.start_from_info(owned_info, owned_path ++ "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+        assert(file_exists(owned_path))
+        assert(srv2.stop_and_join().is_ok())
+        assert(not file_exists(owned_path))
+
+    let _rm = remove_tree(dir)
+
+fn test_b2_to_b6_kernel_info_and_comms():
+    reset_backend_globals()
+    var srv = KernelServer.start_from_info(default_conn_info("k2"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(srv.start_background().is_ok())
+    let shell_port = srv.connection_info().shell_port
+    let ctrl_port = srv.connection_info().control_port
+    let iopub_port = srv.connection_info().iopub_port
+    let kident = srv.kernel_ident() ++ ""
+
+    var sub = connect_sub_synced(&srv, iopub_port, 1)
+    let sid = bytes_from_str("client-shell")
+    var shell = ZmtpDealer.connect("127.0.0.1", shell_port, sid[0..sid.len()]).unwrap()
+    let cid = bytes_from_str("client-ctrl")
+    var ctrl = ZmtpDealer.connect("127.0.0.1", ctrl_port, cid[0..cid.len()]).unwrap()
+    var cli_sess = WireSession.new("k2", "cli-session", "eric")
+    var ver_sess = WireSession.new("k2", "ver-session", "eric")
+    var stray: List[WireMessage] = []
+
+    let req1 = send_signed_req(shell, cli_sess, "kernel_info_request", "{}")
+    let rep1 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(rep1.header.msg_type == "kernel_info_reply")
+    assert(json_str_field(&rep1.parent_header_json, "msg_id") == req1)
+    assert(json_str_field(&rep1.content_json, "status") == "ok")
+    assert(json_str_field(&rep1.content_json, "protocol_version") == "5.3")
+    assert(json_str_field(&rep1.content_json, "implementation") == "with_kernel")
+    assert(json_str_field(&rep1.content_json, "implementation_version").len() > 0)
+    assert(json_str_field(&rep1.content_json, "banner").len() > 0)
+    match &rep1.content_json:
+        Json.Object(m) =>
+            match m.get("language_info"):
+                Some(li) =>
+                    assert(json_str_field(li, "name") == "with")
+                    assert(json_str_field(li, "file_extension") == ".with")
+                    assert(json_str_field(li, "codemirror_mode") == "rust")
+                None => assert(false)
+            match m.get("supported_features"):
+                Some(Json.Array(a)) => assert(a.len() == 0)
+                _ => assert(false)
+        _ => assert(false)
+    let io1 = recv_iopub_strict(sub, ver_sess, &req1, 2000, stray)
+    assert(io1.len() == 2 and stray.len() == 0)
+    assert(str_from_bytes(&io1[0].idents[0]) == f"kernel.{kident}.status")
+    assert(json_str_field(&io1[0].content_json, "execution_state") == "busy")
+    assert(json_str_field(&io1[1].content_json, "execution_state") == "idle")
+
+    let req2 = send_signed_req(ctrl, cli_sess, "kernel_info_request", "{}")
+    let rep2 = recv_wire_reply(ctrl, ver_sess, 2000)
+    assert(rep2.header.msg_type == "kernel_info_reply")
+    assert(json_str_field(&rep2.parent_header_json, "msg_id") == req2)
+    let io2 = recv_iopub_strict(sub, ver_sess, &req2, 2000, stray)
+    assert(io2.len() == 2 and stray.len() == 0)
+
+    let req3 = send_signed_req(shell, cli_sess, "comm_info_request", "{\"target_name\":\"widget\"}")
+    let rep3 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(rep3.header.msg_type == "comm_info_reply" and json_str_field(&rep3.content_json, "status") == "ok")
+    match &rep3.content_json:
+        Json.Object(m) =>
+            match m.get("comms"):
+                Some(Json.Object(cm)) => assert(cm.len() == 0)
+                _ => assert(false)
+        _ => assert(false)
+    let io3 = recv_iopub_strict(sub, ver_sess, &req3, 2000, stray)
+    assert(io3.len() == 2 and stray.len() == 0)
+
+    let req4 = send_signed_req(shell, cli_sess, "comm_open", "{\"comm_id\":\"c1\",\"target_name\":\"unknown.target\",\"data\":{}}")
+    let io4 = recv_iopub_strict(sub, ver_sess, &req4, 2000, stray)
+    assert(io4.len() == 3 and stray.len() == 0)
+    assert(io4[1].header.msg_type == "comm_close" and str_from_bytes(&io4[1].idents[0]) == "comm-c1" and json_str_field(&io4[1].content_json, "comm_id") == "c1")
+
+    let req4b = send_signed_req(shell, cli_sess, "comm_open", "{\"target_name\":\"x\"}")
+    let io4b = recv_iopub_strict(sub, ver_sess, &req4b, 2000, stray)
+    assert(io4b.len() == 2 and stray.len() == 0)
+
+    let req5 = send_signed_req(shell, cli_sess, "comm_msg", "{\"comm_id\":\"c1\",\"data\":{}}")
+    let io5 = recv_iopub_strict(sub, ver_sess, &req5, 2000, stray)
+    assert(io5.len() == 2 and stray.len() == 0)
+    let req6 = send_signed_req(shell, cli_sess, "comm_close", "{\"comm_id\":\"c1\",\"data\":{}}")
+    let io6 = recv_iopub_strict(sub, ver_sess, &req6, 2000, stray)
+    assert(io6.len() == 2 and stray.len() == 0)
+
+    shell.close()
+    ctrl.close()
+    sub.close()
+    assert(srv.stop_and_join().is_ok())
+
+fn test_b7_to_b12_execute_counting_streams_errors_and_silent():
+    reset_backend_globals()
+    var srv = KernelServer.start_from_info(default_conn_info("k3"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(srv.start_background().is_ok())
+    let shell_port = srv.connection_info().shell_port
+    let iopub_port = srv.connection_info().iopub_port
+    let kident = srv.kernel_ident() ++ ""
+
+    var sub = connect_sub_synced(&srv, iopub_port, 1)
+    let sid = bytes_from_str("exec-cli")
+    var shell = ZmtpDealer.connect("127.0.0.1", shell_port, sid[0..sid.len()]).unwrap()
+    var cli_sess = WireSession.new("k3", "exec-sess", "eric")
+    var ver_sess = WireSession.new("k3", "ver-sess", "eric")
+    var stray: List[WireMessage] = []
+
+    // Empty-code silent count query before any stored execution -> count 0, no execute_input.
+    let q0 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"\",\"silent\":true,\"store_history\":true}")
+    let rq0 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rq0.content_json, "status") == "ok" and json_int_field(&rq0.content_json, "execution_count") == 0)
+    let ioq0 = recv_iopub_strict(sub, ver_sess, &q0, 2000, stray)
+    assert(ioq0.len() == 2 and stray.len() == 0)
+
+    // Normal execution 1 (sleeps 1.1s) -> verify metadata.started is strictly EARLIER than reply header date!
+    let r1 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"sleep-check-ts\"}")
+    let rep1 = recv_wire_reply(shell, ver_sess, 4000)
+    assert(rep1.header.msg_type == "execute_reply")
+    assert(json_str_field(&rep1.content_json, "status") == "ok" and json_int_field(&rep1.content_json, "execution_count") == 1)
+    let started_str = json_str_field(&rep1.metadata_json, "started")
+    assert(is_valid_rfc3339_timestamp(&started_str))
+    assert(G_EXEC_DONE_TS_MS.load(.SeqCst) == 1)
+    // Both timestamps are UTC RFC 3339 strings; started was captured 1.1s before rep1.header.date!
+    assert(started_str < rep1.header.date)
+    let io1 = recv_iopub_strict(sub, ver_sess, &r1, 2000, stray)
+    assert(io1.len() == 3 and stray.len() == 0)
+    assert(io1[1].header.msg_type == "execute_input" and str_from_bytes(&io1[1].idents[0]) == f"kernel.{kident}.execute_input")
+    assert(json_int_field(&io1[1].content_json, "execution_count") == 1)
+
+    // store_history=false, silent=false -> emits execute_input & Unicode stream, keeps count=1.
+    let r2 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"print-unicode\",\"silent\":false,\"store_history\":false}")
+    let rep2 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep2.content_json, "status") == "ok" and json_int_field(&rep2.content_json, "execution_count") == 1)
+    let io2 = recv_iopub_strict(sub, ver_sess, &r2, 2000, stray)
+    assert(io2.len() == 4 and stray.len() == 0)
+    assert(io2[2].header.msg_type == "stream" and json_str_field(&io2[2].content_json, "text") == "café 日本語 🚀\n")
+
+    // silent=true with output -> suppresses execute_input AND stream, keeps count=1.
+    let r3 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"print-both\",\"silent\":true,\"store_history\":true}")
+    let rep3 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep3.content_json, "status") == "ok" and json_int_field(&rep3.content_json, "execution_count") == 1)
+    let io3 = recv_iopub_strict(sub, ver_sess, &r3, 2000, stray)
+    assert(io3.len() == 2 and stray.len() == 0)
+
+    // Normal execution 2 -> multi-chunk stdout + stderr ordering, count=2.
+    let r4 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"print-both\"}")
+    let rep4 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep4.content_json, "status") == "ok" and json_int_field(&rep4.content_json, "execution_count") == 2)
+    let io4 = recv_iopub_strict(sub, ver_sess, &r4, 2000, stray)
+    assert(io4.len() == 7 and stray.len() == 0)
+    assert(io4[2].header.msg_type == "stream" and json_str_field(&io4[2].content_json, "text") == "hello ")
+    assert(io4[3].header.msg_type == "stream" and str_from_bytes(&io4[3].idents[0]) == "stream.stderr" and json_str_field(&io4[3].content_json, "text") == "warn-1\n")
+    assert(io4[4].header.msg_type == "stream" and json_str_field(&io4[4].content_json, "text") == "world 🌍\n")
+    assert(io4[5].header.msg_type == "stream" and json_str_field(&io4[5].content_json, "text") == "warn-2\n")
+
+    // B11: Output before error + IOPub error has NO "status" or "execution_count"; count=3.
+    let r5 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"print-then-fail\"}")
+    let rep5 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep5.content_json, "status") == "error" and json_int_field(&rep5.content_json, "execution_count") == 3)
+    let io5 = recv_iopub_strict(sub, ver_sess, &r5, 2000, stray)
+    assert(io5.len() == 5 and stray.len() == 0)
+    assert(io5[2].header.msg_type == "stream" and json_str_field(&io5[2].content_json, "text") == "before-err\n")
+    assert(io5[3].header.msg_type == "error" and not json_has_key(&io5[3].content_json, "status") and not json_has_key(&io5[3].content_json, "execution_count"))
+
+    // SessionLost outcome emits IOPub error + error reply (count=4).
+    let r5b = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"session-lost\"}")
+    let rep5b = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep5b.content_json, "status") == "error" and json_str_field(&rep5b.content_json, "ename") == "SessionLost" and json_int_field(&rep5b.content_json, "execution_count") == 4)
+    let io5b = recv_iopub_strict(sub, ver_sess, &r5b, 2000, stray)
+    assert(io5b.len() == 4 and io5b[2].header.msg_type == "error" and stray.len() == 0)
+
+    // B12: silent=true error emits NO IOPub error AND does NOT abort a queued next cell!
+    G_BLOCK_ENTERED.store(0, .SeqCst)
+    G_BLOCK_RELEASE.store(0, .SeqCst)
+    let r6 = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"block-then-fail\",\"silent\":true,\"stop_on_error\":true}")
+    let dl6 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl6:
+        sleep_ms(5)
+    let r6_next = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"noop\"}")
+    sleep_ms(30)
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let rep6 = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep6.content_json, "status") == "error" and json_int_field(&rep6.content_json, "execution_count") == 4)
+    let io6 = recv_iopub_strict(sub, ver_sess, &r6, 2000, stray)
+    assert(io6.len() == 2)
+    let rep6_next = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&rep6_next.parent_header_json, "msg_id") == r6_next and json_str_field(&rep6_next.content_json, "status") == "ok" and json_int_field(&rep6_next.content_json, "execution_count") == 5)
+    let _io6n = recv_iopub_strict(sub, ver_sess, &r6_next, 2000, stray)
+
+    shell.close()
+    sub.close()
+    assert(srv.stop_and_join().is_ok())
+
+fn test_b13_to_b16_blocked_control_large_queue_abort_and_second_client():
+    reset_backend_globals()
+    var srv = KernelServer.start_from_info(default_conn_info("k4"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(srv.start_background().is_ok())
+    let shell_port = srv.connection_info().shell_port
+    let ctrl_port = srv.connection_info().control_port
+    let iopub_port = srv.connection_info().iopub_port
+    let hb_port = srv.connection_info().hb_port
+
+    var sub = connect_sub_synced(&srv, iopub_port, 1)
+    let sid1 = bytes_from_str("blk-shell-1")
+    var shell = ZmtpDealer.connect("127.0.0.1", shell_port, sid1[0..sid1.len()]).unwrap()
+    let sid2 = bytes_from_str("blk-shell-2")
+    var shell2 = ZmtpDealer.connect("127.0.0.1", shell_port, sid2[0..sid2.len()]).unwrap()
+    let cid = bytes_from_str("blk-ctrl")
+    var ctrl = ZmtpDealer.connect("127.0.0.1", ctrl_port, cid[0..cid.len()]).unwrap()
+    let hid = bytes_from_str("blk-hb")
+    var hb = ZmtpReq.connect("127.0.0.1", hb_port, hid[0..hid.len()]).unwrap()
+    var cli_sess = WireSession.new("k4", "blk-sess", "eric")
+    var ver_sess = WireSession.new("k4", "ver-sess", "eric")
+    var stray: List[WireMessage] = []
+
+    // Warm up shell2 handshake before blocking shell.
+    let w2 = send_signed_req(shell2, cli_sess, "kernel_info_request", "{}")
+    let rw2 = recv_wire_reply(shell2, ver_sess, 2000)
+    assert(json_str_field(&rw2.parent_header_json, "msg_id") == w2)
+    let _iow2 = recv_iopub_strict(sub, ver_sess, &w2, 2000, stray)
+
+    // B16: Blocked shell execution -> control kernel_info AND heartbeat respond immediately; parent headers stay isolated!
+    let blk_id = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let w_dl = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < w_dl:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    let ctrl_req = send_signed_req(ctrl, cli_sess, "kernel_info_request", "{}")
+    let ctrl_rep = recv_wire_reply(ctrl, ver_sess, 2000)
+    assert(ctrl_rep.header.msg_type == "kernel_info_reply" and json_str_field(&ctrl_rep.parent_header_json, "msg_id") == ctrl_req)
+
+    // Unsupported control execute_request does NOT invoke execute_fn!
+    let before_execs = G_EXEC_CALLS.load(.SeqCst)
+    let _ctrl_exec = send_signed_req(ctrl, cli_sess, "execute_request", "{\"code\":\"noop\"}")
+    let ctrl_ping = send_signed_req(ctrl, cli_sess, "kernel_info_request", "{}")
+    let ctrl_ping_rep = recv_wire_reply(ctrl, ver_sess, 2000)
+    assert(json_str_field(&ctrl_ping_rep.parent_header_json, "msg_id") == ctrl_ping)
+    assert(G_EXEC_CALLS.load(.SeqCst) == before_execs)
+
+    var hb_ping: List[List[u8]] = []
+    hb_ping.push(bytes_from_str("mid-exec"))
+    assert(hb.send_msg(&hb_ping).is_ok())
+    let hb_pong = hb.recv_msg(2000).unwrap().unwrap()
+    assert(hb_pong.len() == 1 and str_from_bytes(&hb_pong[0]) == "mid-exec")
+
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let blk_rep = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&blk_rep.parent_header_json, "msg_id") == blk_id and json_str_field(&blk_rep.content_json, "status") == "ok")
+    let blk_io = recv_iopub_strict(sub, ver_sess, &blk_id, 2000, stray)
+    var saw_unblocked = false
+    for m in &blk_io:
+        if m.header.msg_type == "stream" and json_str_field(&m.content_json, "text") == "unblocked\n":
+            saw_unblocked = true
+    assert(saw_unblocked)
+
+    // B13 + B15 + P1 #4/#5: Queue a LARGE (>40 KiB) cell, a second client's cell, AND intervening info requests while blocked!
+    var big_code = ""
+    var bi = 0
+    while bi < 640:
+        big_code = big_code ++ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        bi = bi + 1
+    let big_content = "{\"code\":" ++ json_quote(&big_code) ++ "}"
+
+    G_BLOCK_ENTERED.store(0, .SeqCst)
+    G_BLOCK_RELEASE.store(0, .SeqCst)
+    let f_id = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"block-then-fail\",\"stop_on_error\":true}")
+    let w_dl2 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < w_dl2:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    let q_ki = send_signed_req(shell, cli_sess, "kernel_info_request", "{}")
+    let q_big = send_signed_req(shell, cli_sess, "execute_request", &big_content)
+    let q_ci = send_signed_req(shell, cli_sess, "comm_info_request", "{}")
+    let q_c2 = send_signed_req(shell2, cli_sess, "execute_request", "{\"code\":\"print-both\"}")
+    sleep_ms(80)
+    let calls_before_abort = G_EXEC_CALLS.load(.SeqCst)
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+
+    let r_fail = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_fail.parent_header_json, "msg_id") == f_id and json_str_field(&r_fail.content_json, "status") == "error")
+
+    // Immediately react to the failure reply with a FRESH request: because abort_batch was snapshotted BEFORE r_fail was sent,
+    // this fresh cell MUST execute normally, never swept into the abort batch!
+    let fresh_id = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"noop\"}")
+
+    let r_ki = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_ki.parent_header_json, "msg_id") == q_ki and json_str_field(&r_ki.content_json, "status") == "ok")
+    let r_big = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_big.parent_header_json, "msg_id") == q_big and json_str_field(&r_big.content_json, "status") == "aborted" and json_str_field(&r_big.metadata_json, "status") == "aborted")
+    assert(json_int_field(&r_big.content_json, "execution_count") == 2)
+    let r_ci = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_ci.parent_header_json, "msg_id") == q_ci and json_str_field(&r_ci.content_json, "status") == "ok")
+    let r_c2 = recv_wire_reply(shell2, ver_sess, 2000)
+    assert(json_str_field(&r_c2.parent_header_json, "msg_id") == q_c2 and json_str_field(&r_c2.content_json, "status") == "aborted")
+    assert(json_int_field(&r_c2.content_json, "execution_count") == 2)
+
+    let r_fresh = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_fresh.parent_header_json, "msg_id") == fresh_id and json_str_field(&r_fresh.content_json, "status") == "ok")
+    // Only the fresh cell executed (+1), neither the 40 KiB cell nor shell2's cell ever invoked backend!
+    assert(G_EXEC_CALLS.load(.SeqCst) == calls_before_abort + 1)
+
+    // P1 #6: Deep queued batch (>256 cells, exceeding prior 256-poll cap) MUST abort EVERY queued cell!
+    G_BLOCK_ENTERED.store(0, .SeqCst)
+    G_BLOCK_RELEASE.store(0, .SeqCst)
+    let deep_fail_id = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"block-then-fail\",\"stop_on_error\":true}")
+    let w_dl_deep = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < w_dl_deep:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+    var deep_ids: List[str] = []
+    var di = 0
+    while di < 280:
+        deep_ids.push(send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"noop\"}"))
+        di = di + 1
+    sleep_ms(120)
+    let calls_before_deep = G_EXEC_CALLS.load(.SeqCst)
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let r_deep_fail = recv_wire_reply(shell, ver_sess, 4000)
+    assert(json_str_field(&r_deep_fail.parent_header_json, "msg_id") == deep_fail_id and json_str_field(&r_deep_fail.content_json, "status") == "error")
+    let deep_ec = json_int_field(&r_deep_fail.content_json, "execution_count")
+    var dj: isize = 0
+    while dj < deep_ids.len():
+        let r_ab = recv_wire_reply(shell, ver_sess, 4000)
+        assert(json_str_field(&r_ab.parent_header_json, "msg_id") == deep_ids[dj])
+        assert(json_str_field(&r_ab.content_json, "status") == "aborted")
+        assert(json_int_field(&r_ab.content_json, "execution_count") == deep_ec)
+        dj = dj + 1
+    assert(G_EXEC_CALLS.load(.SeqCst) == calls_before_deep)
+
+    // B14: stop_on_error: false does NOT abort queued execute_request.
+    G_BLOCK_ENTERED.store(0, .SeqCst)
+    G_BLOCK_RELEASE.store(0, .SeqCst)
+    let nf_id = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"block-then-fail\",\"stop_on_error\":false}")
+    let w_dl3 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < w_dl3:
+        sleep_ms(5)
+    let next_ok = send_signed_req(shell, cli_sess, "execute_request", "{\"code\":\"noop\"}")
+    sleep_ms(50)
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let r_nf = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_nf.parent_header_json, "msg_id") == nf_id and json_str_field(&r_nf.content_json, "status") == "error")
+    let r_nok = recv_wire_reply(shell, ver_sess, 2000)
+    assert(json_str_field(&r_nok.parent_header_json, "msg_id") == next_ok and json_str_field(&r_nok.content_json, "status") == "ok")
+
+    hb.close()
+    ctrl.close()
+    shell2.close()
+    shell.close()
+    sub.close()
+    assert(srv.stop_and_join().is_ok())
+
+fn test_b17_b18_shutdown_coordination_errors_joins_and_port_rebind():
+    // 1. Shutdown while execution is BLOCKED: cancel_fn fires, execute_fn finishes BEFORE shutdown_fn runs!
+    reset_backend_globals()
+    var srv1 = KernelServer.start_from_info(default_conn_info("k5a"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(srv1.start_background().is_ok())
+    let sport1 = srv1.connection_info().shell_port
+    let cport1 = srv1.connection_info().control_port
+    let iport1 = srv1.connection_info().iopub_port
+    let kident1 = srv1.kernel_ident() ++ ""
+    var sub1 = connect_sub_synced(&srv1, iport1, 1)
+    let sid1 = bytes_from_str("sh1-s")
+    var shell1 = ZmtpDealer.connect("127.0.0.1", sport1, sid1[0..sid1.len()]).unwrap()
+    let cid1 = bytes_from_str("sh1-c")
+    var ctrl1 = ZmtpDealer.connect("127.0.0.1", cport1, cid1[0..cid1.len()]).unwrap()
+    var cli1 = WireSession.new("k5a", "sc1", "eric")
+    var ver1 = WireSession.new("k5a", "sv1", "eric")
+    var stray1: List[WireMessage] = []
+
+    let _blk = send_signed_req(shell1, cli1, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let w_dl = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < w_dl:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    let sh_id = send_signed_req(ctrl1, cli1, "shutdown_request", "{\"restart\":true}")
+    let sh_rep = recv_wire_reply(ctrl1, ver1, 3000)
+    assert(sh_rep.header.msg_type == "shutdown_reply" and json_str_field(&sh_rep.parent_header_json, "msg_id") == sh_id)
+    assert(json_str_field(&sh_rep.content_json, "status") == "ok" and json_bool_field(&sh_rep.content_json, "restart"))
+    assert(G_CANCEL_CALLS.load(.SeqCst) >= 1)
+    assert(G_BLOCK_EXITED_SEQ.load(.SeqCst) > 0 and G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > G_BLOCK_EXITED_SEQ.load(.SeqCst))
+
+    let sh_io = recv_iopub_strict(sub1, ver1, &sh_id, 2000, stray1)
+    var saw_iopub_shutdown = false
+    for m in &sh_io:
+        if m.header.msg_type == "shutdown_reply":
+            assert(m.header.msg_id != sh_rep.header.msg_id)
+            assert(str_from_bytes(&m.idents[0]) == f"kernel.{kident1}.shutdown")
+            assert(json_bool_field(&m.content_json, "restart"))
+            saw_iopub_shutdown = true
+    assert(saw_iopub_shutdown)
+    assert(srv1.wait_shutdown(3000).unwrap())
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1 and G_LAST_RESTART.load(.SeqCst) == 1)
+    shell1.close()
+    ctrl1.close()
+    sub1.close()
+    assert(srv1.stop_and_join().is_ok())
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+
+    // 2. Concurrent conflicting shutdown requests (restart=true on control + restart=false on shell)
+    //    AND backend shutdown failure with delay EXCEEDING drain_timeout_ms (140ms > 40ms)!
+    //    Both routed replies AND IOPub shutdown_reply MUST report identical error + SAME restart!
+    reset_backend_globals()
+    G_SHUTDOWN_FAIL.store(1, .SeqCst)
+    G_SHUTDOWN_DELAY_MS.store(140, .SeqCst)
+    var cfg2 = KernelServerConfig.defaults()
+    cfg2.drain_timeout_ms = 40
+    var srv2 = KernelServer.start_from_info(default_conn_info("k5b"), "", cfg2, make_mock_backend()).unwrap()
+    assert(srv2.start_background().is_ok())
+    let sport2 = srv2.connection_info().shell_port
+    let cport2 = srv2.connection_info().control_port
+    let iport2 = srv2.connection_info().iopub_port
+    var sub2 = connect_sub_synced(&srv2, iport2, 1)
+    let sid2 = bytes_from_str("sh2-s")
+    var shell2 = ZmtpDealer.connect("127.0.0.1", sport2, sid2[0..sid2.len()]).unwrap()
+    let cid2 = bytes_from_str("sh2-c")
+    var ctrl2 = ZmtpDealer.connect("127.0.0.1", cport2, cid2[0..cid2.len()]).unwrap()
+    var cli2 = WireSession.new("k5b", "sc2", "eric")
+    var ver2 = WireSession.new("k5b", "sv2", "eric")
+
+    // Warm up both connections first.
+    let wk1 = send_signed_req(shell2, cli2, "kernel_info_request", "{}")
+    let _rk1 = recv_wire_reply(shell2, ver2, 2000)
+    let wk2 = send_signed_req(ctrl2, cli2, "kernel_info_request", "{}")
+    let _rk2 = recv_wire_reply(ctrl2, ver2, 2000)
+    var stray2: List[WireMessage] = []
+    let _iw1 = recv_iopub_strict(sub2, ver2, &wk1, 2000, stray2)
+    let _iw2 = recv_iopub_strict(sub2, ver2, &wk2, 2000, stray2)
+
+    let sh_ctrl = send_signed_req(ctrl2, cli2, "shutdown_request", "{\"restart\":true}")
+    let sh_shell = send_signed_req(shell2, cli2, "shutdown_request", "{\"restart\":false}")
+    let rep_c = recv_wire_reply(ctrl2, ver2, 3000)
+    let rep_s = recv_wire_reply(shell2, ver2, 3000)
+    assert(json_str_field(&rep_c.parent_header_json, "msg_id") == sh_ctrl)
+    assert(json_str_field(&rep_s.parent_header_json, "msg_id") == sh_shell)
+    // Both routed replies MUST report status="error" with actual backend error AND identical authoritative restart decision!
+    assert(json_str_field(&rep_c.content_json, "status") == "error" and json_str_field(&rep_c.content_json, "evalue") == "backend shutdown disk error")
+    assert(json_str_field(&rep_s.content_json, "status") == "error" and json_str_field(&rep_s.content_json, "evalue") == "backend shutdown disk error")
+    let auth_restart = json_bool_field(&rep_c.content_json, "restart")
+    assert(auth_restart == json_bool_field(&rep_s.content_json, "restart"))
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+
+    // Also read and verify the IOPub shutdown_reply carries the exact same error + restart!
+    var saw_err_iopub_sh = false
+    let io_dl2 = now_ns() + 2000000000
+    while not saw_err_iopub_sh and now_ns() < io_dl2:
+        match sub2.recv_msg(30):
+            Ok(Some(raw_m)) =>
+                let m = ver2.decode(&raw_m).unwrap()
+                if m.header.msg_type == "shutdown_reply":
+                    assert(json_str_field(&m.content_json, "status") == "error")
+                    assert(json_str_field(&m.content_json, "evalue") == "backend shutdown disk error")
+                    assert(json_bool_field(&m.content_json, "restart") == auth_restart)
+                    saw_err_iopub_sh = true
+            Ok(None) => ()
+            Err(_) => break
+    assert(saw_err_iopub_sh)
+    assert(srv2.wait_shutdown(3000).unwrap())
+    // Round 7 P2-4: Shell shutdown reply MUST NOT corrupt control-channel shutdown reply count!
+    assert(srv2.control_shutdown_reply_sent_count() == 1)
+
+    shell2.close()
+    ctrl2.close()
+    sub2.close()
+    assert(srv2.stop_and_join().is_ok())
+    // P1 #3: stop_and_join after backend shutdown MUST NOT call cancel_fn!
+    assert(G_CANCEL_CALLS.load(.SeqCst) == 0)
+
+    // Non-vacuous port rebind verification: shell port MUST be released and immediately rebindable!
+    var rebound = ZmtpRouter.bind("127.0.0.1", sport2, ZmtpLimits {}).unwrap()
+    rebound.close()
+
+    // 3. Failed join retry, positive worker exit propagation, and local stop_and_join unblocking a blocked execute_fn!
+    reset_backend_globals()
+    G_JOIN_FAIL_ONCE.store(1, .SeqCst)
+    G_JOIN_FAKE_WORKER_ERR.store(1, .SeqCst)
+    var j_ops = ServerThreadOps.defaults()
+    j_ops.join_fn = mock_join_fail_first_then_real
+    var srv3 = KernelServer.start_from_info_with_ops(default_conn_info("k5c"), "", KernelServerConfig.defaults(), make_mock_backend(), j_ops).unwrap()
+    assert(srv3.start_background().is_ok())
+    let sport3 = srv3.connection_info().shell_port
+    let sid3 = bytes_from_str("sh3-s")
+    var shell3 = ZmtpDealer.connect("127.0.0.1", sport3, sid3[0..sid3.len()]).unwrap()
+    var cli3 = WireSession.new("k5c", "sc3", "eric")
+    let _b3 = send_signed_req(shell3, cli3, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let w_dl3 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < w_dl3:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    // First stop_and_join cancels blocked backend AND fails join (-22), keeping pending handle retryable!
+    assert(srv3.stop_and_join().is_err())
+    let cancels_after_first = G_CANCEL_CALLS.load(.SeqCst)
+    assert(cancels_after_first >= 1)
+    assert(srv3.has_pending_joins())
+    // Wait until backend exits, then retry stop_and_join: MUST NOT spuriously cancel again,
+    // succeeds real join, and propagates sticky positive worker exit code (1) as Err!
+    let w_done3 = now_ns() + 2000000000
+    while G_BLOCK_EXITED_SEQ.load(.SeqCst) == 0 and now_ns() < w_done3:
+        sleep_ms(5)
+    assert(G_BLOCK_EXITED_SEQ.load(.SeqCst) > 0)
+    sleep_ms(30)
+    let cancels_before_retry = G_CANCEL_CALLS.load(.SeqCst)
+    assert(srv3.stop_and_join().is_err())
+    assert(G_CANCEL_CALLS.load(.SeqCst) == cancels_before_retry)
+    assert(not srv3.has_pending_joins())
+    shell3.close()
+
+fn test_b19_b20_malformed_per_case_replay_bounded_iopub_and_unsigned():
+    reset_backend_globals()
+    var srv = KernelServer.start_from_info(default_conn_info("k6"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(srv.start_background().is_ok())
+    let sport = srv.connection_info().shell_port
+    let cport = srv.connection_info().control_port
+    let iport = srv.connection_info().iopub_port
+    var sub = connect_sub_synced(&srv, iport, 1)
+
+    let bin_id1: List[u8] = [0xffu8, 0x00u8, 0x11u8, 0xfeu8]
+    let bin_id2: List[u8] = [0x80u8, 0x01u8, 0x22u8, 0x99u8]
+    var d1 = ZmtpDealer.connect("127.0.0.1", sport, bin_id1[0..bin_id1.len()]).unwrap()
+    var d2 = ZmtpDealer.connect("127.0.0.1", sport, bin_id2[0..bin_id2.len()]).unwrap()
+    let cid = bytes_from_str("c6")
+    var ctrl = ZmtpDealer.connect("127.0.0.1", cport, cid[0..cid.len()]).unwrap()
+    var cli_sess = WireSession.new("k6", "s6", "eric")
+    var bad_sess = WireSession.new("wrong-key", "s6", "eric")
+    var ver_sess = WireSession.new("k6", "v6", "eric")
+    var stray: List[WireMessage] = []
+
+    // Per-case malformed verification (synchronized by a subsequent valid probe on the same channel):
+    // Case 1: Missing <IDS|MSG> on shell -> malformed_count +1.
+    var m0 = srv.malformed_count()
+    var bad1: List[List[u8]] = []
+    bad1.push(bytes_from_str("garbage"))
+    assert(d1.send_msg(&bad1).is_ok())
+    let p1 = send_signed_req(d1, cli_sess, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(d1, ver_sess, 2000).parent_header_json, "msg_id") == p1)
+    assert(srv.malformed_count() == m0 + 1)
+
+    // Case 2: Missing <IDS|MSG> on control -> malformed_count +1.
+    m0 = srv.malformed_count()
+    assert(ctrl.send_msg(&bad1).is_ok())
+    let p2 = send_signed_req(ctrl, cli_sess, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(ctrl, ver_sess, 2000).parent_header_json, "msg_id") == p2)
+    assert(srv.malformed_count() == m0 + 1)
+
+    // Case 3: Wrong HMAC signature -> malformed_count +1.
+    m0 = srv.malformed_count()
+    let _bad_sig = send_signed_req(d1, bad_sess, "kernel_info_request", "{}")
+    let p3 = send_signed_req(d1, cli_sess, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(d1, ver_sess, 2000).parent_header_json, "msg_id") == p3)
+    assert(srv.malformed_count() == m0 + 1)
+
+    // Case 4: Cross-channel replay shell -> control -> malformed_count +1.
+    m0 = srv.malformed_count()
+    let hdr_rep = cli_sess.new_header("kernel_info_request").unwrap()
+    let rep_id = hdr_rep.msg_id ++ ""
+    let hdr_rep_json = wire_header_to_json(&hdr_rep)
+    let empty_id: List[List[u8]] = []
+    let bufs: List[List[u8]] = [bytes_from_str("extra-bin-buf")]
+    let signed_frames = cli_sess.encode_raw(&empty_id, &hdr_rep_json, "{}", "{}", "{}", &bufs).unwrap()
+    assert(d1.send_msg(&signed_frames).is_ok())
+    assert(json_str_field(&recv_wire_reply(d1, ver_sess, 2000).parent_header_json, "msg_id") == rep_id)
+    assert(ctrl.send_msg(&signed_frames).is_ok())
+    let p4 = send_signed_req(ctrl, cli_sess, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(ctrl, ver_sess, 2000).parent_header_json, "msg_id") == p4)
+    assert(srv.malformed_count() == m0 + 1)
+
+    // Case 5: Cross-channel replay control -> shell -> malformed_count +1.
+    m0 = srv.malformed_count()
+    let hdr_rep2 = cli_sess.new_header("kernel_info_request").unwrap()
+    let rep_id2 = hdr_rep2.msg_id ++ ""
+    let hdr_rep2_json = wire_header_to_json(&hdr_rep2)
+    let empty_b: List[List[u8]] = []
+    let signed_ctrl = cli_sess.encode_raw(&empty_id, &hdr_rep2_json, "{}", "{}", "{}", &empty_b).unwrap()
+    assert(ctrl.send_msg(&signed_ctrl).is_ok())
+    assert(json_str_field(&recv_wire_reply(ctrl, ver_sess, 2000).parent_header_json, "msg_id") == rep_id2)
+    assert(d1.send_msg(&signed_ctrl).is_ok())
+    let p5 = send_signed_req(d1, cli_sess, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(d1, ver_sess, 2000).parent_header_json, "msg_id") == p5)
+    assert(srv.malformed_count() == m0 + 1)
+
+    // Case 6: Malformed execute_request (missing code, non-bool silent, non-bool store_history) + malformed shutdown_request (non-bool restart)!
+    let before_exec = G_EXEC_CALLS.load(.SeqCst)
+    m0 = srv.malformed_count()
+    let mc1 = send_signed_req(d1, cli_sess, "execute_request", "{}")
+    let _iom1 = recv_iopub_strict(sub, ver_sess, &mc1, 2000, stray)
+    assert(srv.malformed_count() == m0 + 1)
+
+    let mc2 = send_signed_req(d1, cli_sess, "execute_request", "{\"code\":\"noop\",\"silent\":\"yes\"}")
+    let _iom2 = recv_iopub_strict(sub, ver_sess, &mc2, 2000, stray)
+    assert(srv.malformed_count() == m0 + 2)
+
+    let mc3 = send_signed_req(d1, cli_sess, "execute_request", "{\"code\":\"noop\",\"store_history\":123}")
+    let _iom3 = recv_iopub_strict(sub, ver_sess, &mc3, 2000, stray)
+    assert(srv.malformed_count() == m0 + 3)
+
+    let mc4 = send_signed_req(ctrl, cli_sess, "shutdown_request", "{\"restart\":\"nope\"}")
+    let _iom4 = recv_iopub_strict(sub, ver_sess, &mc4, 2000, stray)
+    assert(srv.malformed_count() == m0 + 4)
+    assert(not srv.is_stopping())
+    assert(G_EXEC_CALLS.load(.SeqCst) == before_exec)
+
+    // Case 7: Unknown msg_type increments unknown_msg_count +1 and emits busy/idle.
+    let u0 = srv.unknown_msg_count()
+    let unk_id = send_signed_req(d1, cli_sess, "does_not_exist", "{}")
+    let io_unk = recv_iopub_strict(sub, ver_sess, &unk_id, 2000, stray)
+    assert(io_unk.len() == 2 and srv.unknown_msg_count() == u0 + 1)
+
+    // Case 8: Bounded IOPub stream queue rejects deterministically under accumulated pressure (gated via pub_publish_fn),
+    //         while mandatory protocol messages (status: busy/idle) are NEVER dropped by stream pressure!
+    reset_backend_globals()
+    var bcfg = KernelServerConfig.defaults()
+    bcfg.max_iopub_queue_bytes = 2048
+    bcfg.publish_starting_on_boot = false
+    var bops = ServerThreadOps.defaults()
+    bops.pub_publish_fn = mock_pub_fail_at_n
+    var bsrv = KernelServer.start_from_info_with_ops(default_conn_info("k6b"), "", bcfg, make_mock_backend(), bops).unwrap()
+    assert(bsrv.start_background().is_ok())
+    let bsport = bsrv.connection_info().shell_port
+    let biport = bsrv.connection_info().iopub_port
+    var bsub = connect_sub_synced(&bsrv, biport, 1)
+    let bsid = bytes_from_str("b-cli")
+    var bd = ZmtpDealer.connect("127.0.0.1", bsport, bsid[0..bsid.len()]).unwrap()
+    var bsess = WireSession.new("k6b", "sb6", "eric")
+    var bver = WireSession.new("k6b", "vb6", "eric")
+    var bstray: List[WireMessage] = []
+
+    // Single small message fits comfortably with 0 rejections.
+    let small_id = send_signed_req(bd, bsess, "execute_request", "{\"code\":\"print-unicode\"}")
+    let small_rep = recv_wire_reply(bd, bver, 3000)
+    assert(json_str_field(&small_rep.parent_header_json, "msg_id") == small_id and json_str_field(&small_rep.content_json, "status") == "ok")
+    let _small_io = recv_iopub_strict(bsub, bver, &small_id, 2000, bstray)
+    assert(bsrv.iopub_rejected_count() == 0)
+
+    // Deterministically gate IOPub publication so stream chunks accumulate in the 2048-byte queue without racing scheduler!
+    G_PUB_CALLS.store(0, .SeqCst)
+    G_PUB_GATE_ENTERED.store(0, .SeqCst)
+    G_PUB_GATE_RELEASE.store(0, .SeqCst)
+    G_PUB_GATE_ENABLED.store(1, .SeqCst)
+    let burst_id = send_signed_req(bd, bsess, "execute_request", "{\"code\":\"burst-iopub\"}")
+    let g_dl = now_ns() + 3000000000
+    while (G_PUB_GATE_ENTERED.load(.SeqCst) == 0 or bsrv.iopub_rejected_count() == 0) and now_ns() < g_dl:
+        sleep_ms(5)
+    assert(G_PUB_GATE_ENTERED.load(.SeqCst) == 1)
+    assert(bsrv.iopub_rejected_count() > 0)
+    G_PUB_GATE_RELEASE.store(1, .SeqCst)
+    let burst_rep = recv_wire_reply(bd, bver, 3000)
+    assert(json_str_field(&burst_rep.parent_header_json, "msg_id") == burst_id and json_str_field(&burst_rep.content_json, "status") == "ok")
+    let _burst_io = recv_iopub_strict(bsub, bver, &burst_id, 2000, bstray)
+    bd.close()
+    bsub.close()
+    assert(bsrv.stop_and_join().is_ok())
+
+    // Case 9: Multi-client binary identity routing + multi-frame routing identity stack + reconnect!
+    let extra_ident: List[List[u8]] = [bytes_from_str("sub-route-frame")]
+    let hdr_m = cli_sess.new_header("kernel_info_request").unwrap()
+    let m_id = hdr_m.msg_id ++ ""
+    let hdr_m_json = wire_header_to_json(&hdr_m)
+    let mf_frames = cli_sess.encode_raw(&extra_ident, &hdr_m_json, "{}", "{}", "{}", &empty_b).unwrap()
+    assert(d1.send_msg(&mf_frames).is_ok())
+    let d2_id = send_signed_req(d2, cli_sess, "comm_info_request", "{}")
+    let rep_d1 = recv_wire_reply(d1, ver_sess, 2000)
+    let rep_d2 = recv_wire_reply(d2, ver_sess, 2000)
+    assert(json_str_field(&rep_d1.parent_header_json, "msg_id") == m_id)
+    assert(rep_d1.idents.len() == 1 and str_from_bytes(&rep_d1.idents[0]) == "sub-route-frame")
+    assert(json_str_field(&rep_d2.parent_header_json, "msg_id") == d2_id and rep_d2.header.msg_type == "comm_info_reply")
+
+    d2.close()
+    var d2_re = ZmtpDealer.connect("127.0.0.1", sport, bin_id2[0..bin_id2.len()]).unwrap()
+    let re_id = send_signed_req(d2_re, cli_sess, "kernel_info_request", "{}")
+    let re_rep = recv_wire_reply(d2_re, ver_sess, 2000)
+    assert(json_str_field(&re_rep.parent_header_json, "msg_id") == re_id)
+
+    d2_re.close()
+    d1.close()
+    ctrl.close()
+    sub.close()
+    assert(srv.stop_and_join().is_ok())
+
+    // Case 10: Unsigned mode (key == "") on loopback + Drop without explicit stop_and_join!
+    var unsigned_srv = KernelServer.start_from_info(default_conn_info(""), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(unsigned_srv.start_background().is_ok())
+    let us_port = unsigned_srv.connection_info().shell_port
+    let uid = bytes_from_str("unsigned-cli")
+    var ud = ZmtpDealer.connect("127.0.0.1", us_port, uid[0..uid.len()]).unwrap()
+    var usess = WireSession.new("", "u-sess", "eric")
+    var uver = WireSession.new("", "u-ver", "eric")
+    let ureq = send_signed_req(ud, usess, "kernel_info_request", "{}")
+    let urep = recv_wire_reply(ud, uver, 2000)
+    assert(json_str_field(&urep.parent_header_json, "msg_id") == ureq and urep.header.msg_type == "kernel_info_reply")
+    ud.close()
+    drop(unsigned_srv)
+
+fn test_b21_round2_lifecycle_iopub_worker_and_join_contracts():
+    // 1. P0 #1 + Round 6 P1-2: Deterministic pause BETWEEN execution slot admission and backend execute_fn entry.
+    //    Shutdown on control MUST block until slot clears, MUST NOT consume cancel_fn before backend entry,
+    //    and once released shell MUST abort without invoking execute_fn, THEN shutdown_fn runs!
+    reset_backend_globals()
+    var ops1 = ServerThreadOps.defaults()
+    ops1.before_exec_fn = mock_before_exec_pause
+    var srv1 = KernelServer.start_from_info_with_ops(default_conn_info("r2a"), "", KernelServerConfig.defaults(), make_mock_backend(), ops1).unwrap()
+    assert(srv1.start_background().is_ok())
+    let s1 = srv1.connection_info().shell_port
+    let c1 = srv1.connection_info().control_port
+    let sid1 = bytes_from_str("r2a-s")
+    let cid1 = bytes_from_str("r2a-c")
+    var shell1 = ZmtpDealer.connect("127.0.0.1", s1, sid1[0..sid1.len()]).unwrap()
+    var ctrl1 = ZmtpDealer.connect("127.0.0.1", c1, cid1[0..cid1.len()]).unwrap()
+    var cli1 = WireSession.new("r2a", "r2as", "eric")
+    var ver1 = WireSession.new("r2a", "r2av", "eric")
+
+    let ex1 = send_signed_req(shell1, cli1, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let dl1 = now_ns() + 3000000000
+    while G_BEFORE_EXEC_ENTERED.load(.SeqCst) == 0 and now_ns() < dl1:
+        sleep_ms(5)
+    assert(G_BEFORE_EXEC_ENTERED.load(.SeqCst) == 1)
+    assert(G_EXEC_CALLS.load(.SeqCst) == 0)
+
+    // Send shutdown while shell is parked strictly between admission and execute_fn!
+    let sh1 = send_signed_req(ctrl1, cli1, "shutdown_request", "{\"restart\":false}")
+    sleep_ms(80)
+    // Shutdown MUST NOT have called shutdown_fn yet AND MUST NOT prematurely waste cancel_fn before backend entry!
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 0)
+    assert(G_CANCEL_CALLS.load(.SeqCst) == 0)
+
+    // Release the before_exec pause -> shell aborts cleanly WITHOUT entering execute_fn, THEN shutdown_fn runs!
+    G_BEFORE_EXEC_RELEASE.store(1, .SeqCst)
+    let ex1_rep = recv_wire_reply(shell1, ver1, 3000)
+    assert(json_str_field(&ex1_rep.parent_header_json, "msg_id") == ex1 and json_str_field(&ex1_rep.content_json, "status") == "aborted")
+    let sh1_rep = recv_wire_reply(ctrl1, ver1, 3000)
+    assert(json_str_field(&sh1_rep.parent_header_json, "msg_id") == sh1 and json_str_field(&sh1_rep.content_json, "status") == "ok")
+    assert(G_EXEC_CALLS.load(.SeqCst) == 0)
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+    assert(srv1.wait_shutdown(3000).unwrap())
+    shell1.close()
+    ctrl1.close()
+    assert(srv1.stop_and_join().is_ok())
+
+    // 2. P1 #3: Execution timeout during shutdown defers backend shutdown_fn until shell exits in stop_and_join(),
+    //    and never invokes cancel_fn after backend shutdown!
+    reset_backend_globals()
+    G_CANCEL_IGNORES_BLOCK.store(1, .SeqCst)
+    var cfg2 = KernelServerConfig.defaults()
+    cfg2.drain_timeout_ms = 50
+    var srv2 = KernelServer.start_from_info(default_conn_info("r2b"), "", cfg2, make_mock_backend()).unwrap()
+    assert(srv2.start_background().is_ok())
+    let s2 = srv2.connection_info().shell_port
+    let c2 = srv2.connection_info().control_port
+    let sid2 = bytes_from_str("r2b-s")
+    let cid2 = bytes_from_str("r2b-c")
+    var shell2 = ZmtpDealer.connect("127.0.0.1", s2, sid2[0..sid2.len()]).unwrap()
+    var ctrl2 = ZmtpDealer.connect("127.0.0.1", c2, cid2[0..cid2.len()]).unwrap()
+    var cli2 = WireSession.new("r2b", "r2bs", "eric")
+    var ver2 = WireSession.new("r2b", "r2bv", "eric")
+
+    let _ex2 = send_signed_req(shell2, cli2, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let dl2 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl2:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    let sh2 = send_signed_req(ctrl2, cli2, "shutdown_request", "{\"restart\":true}")
+    let sh2_rep = recv_wire_reply(ctrl2, ver2, 3000)
+    assert(json_str_field(&sh2_rep.parent_header_json, "msg_id") == sh2 and json_str_field(&sh2_rep.content_json, "status") == "error")
+    // Backend shutdown_fn was NOT called concurrently with still-blocked execute_fn!
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 0)
+
+    // Unblock execute_fn -> wait for shutdown participant to finish, then stop_and_join() joins shell and runs deferred shutdown_fn ONCE!
+    assert(srv2.wait_shutdown(3000).unwrap())
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    shell2.close()
+    ctrl2.close()
+    assert(srv2.stop_and_join().is_ok())
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1 and G_LAST_RESTART.load(.SeqCst) == 1)
+    let cancel_before_idempotent = G_CANCEL_CALLS.load(.SeqCst)
+    assert(srv2.stop_and_join().is_ok())
+    assert(G_CANCEL_CALLS.load(.SeqCst) == cancel_before_idempotent)
+
+    // 3. P1 #4 + P1 #5: Contiguous IOPub ack — failure at seq N (2) MUST NOT let N+1 advance acked_seq,
+    //    and MUST terminate the server with Err rather than silently succeeding!
+    reset_backend_globals()
+    G_PUB_FAIL_AT.store(2, .SeqCst)
+    var ops3 = ServerThreadOps.defaults()
+    ops3.pub_publish_fn = mock_pub_fail_at_n
+    var cfg3 = KernelServerConfig.defaults()
+    cfg3.publish_starting_on_boot = false
+    var srv3 = KernelServer.start_from_info_with_ops(default_conn_info("r2c"), "", cfg3, make_mock_backend(), ops3).unwrap()
+    assert(srv3.start_background().is_ok())
+    let s3 = srv3.connection_info().shell_port
+    let sid3 = bytes_from_str("r2c-s")
+    var shell3 = ZmtpDealer.connect("127.0.0.1", s3, sid3[0..sid3.len()]).unwrap()
+    var cli3 = WireSession.new("r2c", "r2cs", "eric")
+    // Execute emits busy (seq 1 OK), execute_input (seq 2 FAILS!), stream/idle (seq 3+ NEVER acked!).
+    let _ex3 = send_signed_req(shell3, cli3, "execute_request", "{\"code\":\"print-unicode\"}")
+    let w3_res = srv3.wait_shutdown(3000)
+    assert(w3_res.is_err())
+    assert(srv3.iopub_publish_error_count() >= 1)
+    assert(srv3.iopub_failed_seq() == 2)
+    assert(srv3.iopub_acked_seq() < 2)
+    shell3.close()
+    assert(srv3.stop_and_join().is_err())
+
+    // 4. P1 #7: Control worker poll failure wakes foreground run() immediately with Err AND fails wait_shutdown()!
+    reset_backend_globals()
+    G_CTRL_POLL_FAIL_AT.store(2, .SeqCst)
+    var ops4a = ServerThreadOps.defaults()
+    ops4a.control_poll_fn = mock_ctrl_poll_fail_at_n
+    var srv4a = KernelServer.start_from_info_with_ops(default_conn_info("r2d"), "", KernelServerConfig.defaults(), make_mock_backend(), ops4a).unwrap()
+    let t0_run = now_ns()
+    assert(srv4a.run().is_err())
+    assert((now_ns() - t0_run) / 1000000 < 2000)
+
+    reset_backend_globals()
+    G_CTRL_POLL_FAIL_AT.store(2, .SeqCst)
+    var ops4b = ServerThreadOps.defaults()
+    ops4b.control_poll_fn = mock_ctrl_poll_fail_at_n
+    var srv4b = KernelServer.start_from_info_with_ops(default_conn_info("r2e"), "", KernelServerConfig.defaults(), make_mock_backend(), ops4b).unwrap()
+    assert(srv4b.start_background().is_ok())
+    let t0_ws = now_ns()
+    assert(srv4b.wait_shutdown(5000).is_err())
+    assert((now_ns() - t0_ws) / 1000000 < 2000)
+    assert(srv4b.stop_and_join().is_err())
+
+    // 5. P1 #8: Failed joins during rollback (control + heartbeat, transient AND retry exhaustion) & Drop!
+    // 5a. Control-spawn rollback transient iopub join failure recovers cleanly.
+    reset_backend_globals()
+    G_SPAWN_FAIL_AT.store(1, .SeqCst)
+    G_JOIN_FAIL_REMAINING.store(2, .SeqCst)
+    var ops5a = ServerThreadOps.defaults()
+    ops5a.spawn_fn = mock_spawn_fail_at_n
+    ops5a.join_fn = mock_join_fail_n_then_real
+    assert(KernelServer.start_from_info_with_ops(default_conn_info("r2f"), "", KernelServerConfig.defaults(), make_mock_backend(), ops5a).is_err())
+    assert(G_JOIN_FAIL_REMAINING.load(.SeqCst) == 0)
+
+    // 5b. Control-spawn rollback transient heartbeat join failure recovers cleanly.
+    reset_backend_globals()
+    G_SPAWN_FAIL_AT.store(1, .SeqCst)
+    G_HB_JOIN_FAIL_REMAINING.store(2, .SeqCst)
+    var ops5hb = ServerThreadOps.defaults()
+    ops5hb.spawn_fn = mock_spawn_fail_at_n
+    ops5hb.hb_join_fn = mock_hb_join_fail_n_then_real
+    assert(KernelServer.start_from_info_with_ops(default_conn_info("r2fh"), "", KernelServerConfig.defaults(), make_mock_backend(), ops5hb).is_err())
+    assert(G_HB_JOIN_FAIL_REMAINING.load(.SeqCst) == 0)
+
+    // 5c. Control-spawn rollback retry exhaustion (both iopub AND heartbeat join always fail) returns RollbackJoinFailed
+    //     preserving ownership of BOTH unjoined handles, which caller joins cleanly with 0 leaks!
+    reset_backend_globals()
+    G_SPAWN_FAIL_AT.store(1, .SeqCst)
+    var ops5ex = ServerThreadOps.defaults()
+    ops5ex.spawn_fn = mock_spawn_fail_at_n
+    ops5ex.join_fn = mock_join_always_fail
+    ops5ex.hb_join_fn = mock_hb_join_always_fail
+    match KernelServer.start_from_info_with_ops(default_conn_info("r2fx"), "", KernelServerConfig.defaults(), make_mock_backend(), ops5ex):
+        Err(KernelServerError.RollbackJoinFailed(_, handles)) =>
+            assert(handles.len() == 2)
+            assert(server_default_join(handles[0]) == 0)
+            assert(heartbeat_default_join(handles[1]) == 0)
+        _ => assert(false)
+
+    // 5d. Drop transient join recovery retries cleanly with 0 leaks.
+    reset_backend_globals()
+    G_JOIN_FAIL_REMAINING.store(3, .SeqCst)
+    var ops5b = ServerThreadOps.defaults()
+    ops5b.join_fn = mock_join_fail_n_then_real
+    var srv5b = KernelServer.start_from_info_with_ops(default_conn_info("r2g"), "", KernelServerConfig.defaults(), make_mock_backend(), ops5b).unwrap()
+    assert(srv5b.start_background().is_ok())
+    assert(srv5b.stop_and_join().is_err())
+    assert(srv5b.has_pending_joins())
+    drop(srv5b)
+    assert(G_JOIN_FAIL_REMAINING.load(.SeqCst) == 0)
+
+    // 6. Round 3 P0: Deterministic cancellation-vs-shutdown race!
+    //    Pause strictly inside before_cancel_fn (after reserving cancel_in_flight=1, before calling cancel_fn),
+    //    let execute_fn finish, trigger shutdown_request -> shutdown_fn MUST block until cancel_fn completes!
+    reset_backend_globals()
+    var ops6 = ServerThreadOps.defaults()
+    ops6.before_cancel_fn = mock_before_cancel_pause
+    var srv6 = KernelServer.start_from_info_with_ops(default_conn_info("r3a"), "", KernelServerConfig.defaults(), make_mock_backend(), ops6).unwrap()
+    assert(srv6.start_background().is_ok())
+    let s6 = srv6.connection_info().shell_port
+    let c6 = srv6.connection_info().control_port
+    let sid6 = bytes_from_str("r3a-s")
+    let cid6 = bytes_from_str("r3a-c")
+    var shell6 = ZmtpDealer.connect("127.0.0.1", s6, sid6[0..sid6.len()]).unwrap()
+    var ctrl6 = ZmtpDealer.connect("127.0.0.1", c6, cid6[0..cid6.len()]).unwrap()
+    var cli6 = WireSession.new("r3a", "r3as", "eric")
+    var ver6 = WireSession.new("r3a", "r3av", "eric")
+
+    let _ex6 = send_signed_req(shell6, cli6, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let dl6 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl6:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    // Spawn a thread that calls request_stop() -> enters before_cancel_fn and parks there!
+    let srv6_ptr = (&raw mut srv6) as i64
+    let stopper = spawn_os(move () => {
+        unsafe { (*(srv6_ptr as *const KernelServer)).request_stop() }
+        0
+    })
+    let dl6c = now_ns() + 3000000000
+    while G_BEFORE_CANCEL_ENTERED.load(.SeqCst) == 0 and now_ns() < dl6c:
+        sleep_ms(5)
+    assert(G_BEFORE_CANCEL_ENTERED.load(.SeqCst) == 1)
+
+    // Now unblock execute_fn and WAIT until srv_end_exec() has actually cleared exec_active == false!
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let dl6x = now_ns() + 3000000000
+    while srv6.is_exec_active() and now_ns() < dl6x:
+        sleep_ms(5)
+    assert(not srv6.is_exec_active())
+    assert(srv6.cancel_in_flight_count() == 1)
+
+    // NOW send shutdown_request while exec_active == false && cancel_in_flight == 1, and WAIT until shutdown is in progress!
+    let sh6 = send_signed_req(ctrl6, cli6, "shutdown_request", "{\"restart\":false}")
+    let dl6s = now_ns() + 3000000000
+    while not srv6.is_shutdown_in_progress() and now_ns() < dl6s:
+        sleep_ms(5)
+    assert(srv6.is_shutdown_in_progress())
+    sleep_ms(40)
+    // Shutdown is genuinely parked solely on cancel_in_flight == 1 (exec_active is already false)!
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 0)
+    // Release before_cancel_fn -> cancel_fn finishes strictly BEFORE shutdown_fn runs!
+    G_BEFORE_CANCEL_RELEASE.store(1, .SeqCst)
+    let sh6_rep = recv_wire_reply(ctrl6, ver6, 3000)
+    assert(json_str_field(&sh6_rep.parent_header_json, "msg_id") == sh6 and json_str_field(&sh6_rep.content_json, "status") == "ok")
+    assert(join(stopper) == 0)
+    assert(G_CANCEL_CALLS.load(.SeqCst) == 1)
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+    assert(G_CANCEL_EXITED_SEQ.load(.SeqCst) > 0 and G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > G_CANCEL_EXITED_SEQ.load(.SeqCst))
+    shell6.close()
+    ctrl6.close()
+    // Note: stopper called external request_stop() concurrently with shutdown_request, so stop_and_join() may observe
+    // IOPub closing early during shutdown_reply (P1 #1), while all threads MUST still join cleanly with zero leaks!
+    let _r6 = srv6.stop_and_join()
+    assert(not srv6.has_pending_joins())
+    assert(G_CANCEL_CALLS.load(.SeqCst) == 1)
+
+    // 7. Round 3 P1: Failed IOPub publication during shutdown_reply MUST fail wait_shutdown() (NEVER Ok(true))!
+    reset_backend_globals()
+    G_PUB_FAIL_AT.store(2, .SeqCst)
+    var ops7 = ServerThreadOps.defaults()
+    ops7.pub_publish_fn = mock_pub_fail_at_n
+    var cfg7 = KernelServerConfig.defaults()
+    cfg7.publish_starting_on_boot = false
+    var srv7 = KernelServer.start_from_info_with_ops(default_conn_info("r3b"), "", cfg7, make_mock_backend(), ops7).unwrap()
+    assert(srv7.start_background().is_ok())
+    let c7 = srv7.connection_info().control_port
+    let cid7 = bytes_from_str("r3b-c")
+    var ctrl7 = ZmtpDealer.connect("127.0.0.1", c7, cid7[0..cid7.len()]).unwrap()
+    var cli7 = WireSession.new("r3b", "r3bs", "eric")
+    // Shutdown emits busy (seq 1 OK), IOPub shutdown_reply (seq 2 FAILS!) -> wait_shutdown MUST return Err!
+    let _sh7 = send_signed_req(ctrl7, cli7, "shutdown_request", "{\"restart\":false}")
+    assert(srv7.wait_shutdown(3000).is_err())
+    assert(srv7.iopub_failed_seq() == 2)
+    ctrl7.close()
+    assert(srv7.stop_and_join().is_err())
+
+    // 8. Round 3 P1: Foreground run() BLOCKED inside execute_fn MUST wake via cancel_fn when control worker fails!
+    reset_backend_globals()
+    G_CTRL_POLL_WAIT_BLOCK.store(1, .SeqCst)
+    var ops8 = ServerThreadOps.defaults()
+    ops8.control_poll_fn = mock_ctrl_poll_fail_at_n
+    var srv8 = KernelServer.start_from_info_with_ops(default_conn_info("r3c"), "", KernelServerConfig.defaults(), make_mock_backend(), ops8).unwrap()
+    let s8 = srv8.connection_info().shell_port
+    let client8 = spawn_os(move () => {
+        let sid8 = bytes_from_str("r3c-s")
+        var d8 = ZmtpDealer.connect("127.0.0.1", s8, sid8[0..sid8.len()]).unwrap()
+        var c8 = WireSession.new("r3c", "r3cs", "eric")
+        let _req = send_signed_req(d8, c8, "execute_request", "{\"code\":\"block-then-ok\"}")
+        let w8 = now_ns() + 3000000000
+        while G_BLOCK_EXITED_SEQ.load(.SeqCst) == 0 and now_ns() < w8:
+            sleep_ms(5)
+        d8.close()
+        0
+    })
+    let t0_fg = now_ns()
+    assert(srv8.run().is_err())
+    assert((now_ns() - t0_fg) / 1000000 < 2000)
+    assert(G_CANCEL_CALLS.load(.SeqCst) >= 1)
+    assert(G_BLOCK_EXITED_SEQ.load(.SeqCst) > 0)
+    assert(join(client8) == 0)
+    let cancels_after_8 = G_CANCEL_CALLS.load(.SeqCst)
+    assert(srv8.stop_and_join().is_ok())
+    assert(G_CANCEL_CALLS.load(.SeqCst) == cancels_after_8)
+
+    // 9a. Round 5 P1-1 + P1-2 combined regression:
+    //     280 pre-queued requests + deliberately delayed IOPub (> 250ms total abort dispatch!) +
+    //     client IMMEDIATELY sends fresh_id right after receiving execute_reply(error) (before reading aborts)!
+    //     ALL 280 pre-queued requests MUST abort (0 executed) AND fresh_id MUST execute normally!
+    reset_backend_globals()
+    G_PUB_DELAY_MS.store(2, .SeqCst)
+    var ops9a = ServerThreadOps.defaults()
+    ops9a.pub_publish_fn = mock_pub_fail_at_n
+    var cfg9a = KernelServerConfig.defaults()
+    cfg9a.drain_timeout_ms = 2000
+    var srv9a = KernelServer.start_from_info_with_ops(default_conn_info("r5a"), "", cfg9a, make_mock_backend(), ops9a).unwrap()
+    assert(srv9a.start_background().is_ok())
+    let s9a = srv9a.connection_info().shell_port
+    let sid9a = bytes_from_str("r5a-s")
+    var shell9a = ZmtpDealer.connect("127.0.0.1", s9a, sid9a[0..sid9a.len()]).unwrap()
+    var cli9a = WireSession.new("r5a", "r5as", "eric")
+    var ver9a = WireSession.new("r5a", "r5av", "eric")
+
+    let f9a = send_signed_req(shell9a, cli9a, "execute_request", "{\"code\":\"block-then-fail\",\"stop_on_error\":true}")
+    let dl9a = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl9a:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+    var q9a: List[str] = []
+    var qi9 = 0
+    while qi9 < 280:
+        q9a.push(send_signed_req(shell9a, cli9a, "execute_request", "{\"code\":\"noop\"}"))
+        qi9 = qi9 + 1
+    sleep_ms(120)
+    let calls_before_9a = G_EXEC_CALLS.load(.SeqCst)
+    let t0_9a = now_ns()
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let rep_f9a = recv_wire_reply(shell9a, ver9a, 5000)
+    assert(json_str_field(&rep_f9a.parent_header_json, "msg_id") == f9a and json_str_field(&rep_f9a.content_json, "status") == "error")
+    let f9a_ec = json_int_field(&rep_f9a.content_json, "execution_count")
+
+    // IMMEDIATELY submit fresh_id upon receiving the error reply (BEFORE receiving ANY of the 280 abort replies)!
+    let fresh9a = send_signed_req(shell9a, cli9a, "execute_request", "{\"code\":\"noop\"}")
+
+    var qj9: isize = 0
+    while qj9 < q9a.len():
+        let r_ab9 = recv_wire_reply(shell9a, ver9a, 10000)
+        assert(json_str_field(&r_ab9.parent_header_json, "msg_id") == q9a[qj9])
+        assert(json_str_field(&r_ab9.content_json, "status") == "aborted")
+        assert(json_int_field(&r_ab9.content_json, "execution_count") == f9a_ec)
+        qj9 = qj9 + 1
+    // Confirm the delayed IOPub dispatch genuinely took > 250ms yet ALL 280 aborted cleanly!
+    assert((now_ns() - t0_9a) / 1000000 > 250)
+    let r_fresh9a = recv_wire_reply(shell9a, ver9a, 5000)
+    assert(json_str_field(&r_fresh9a.parent_header_json, "msg_id") == fresh9a)
+    assert(json_str_field(&r_fresh9a.content_json, "status") == "ok")
+    assert(json_int_field(&r_fresh9a.content_json, "execution_count") == f9a_ec + 1)
+    assert(G_EXEC_CALLS.load(.SeqCst) == calls_before_9a + 1)
+    shell9a.close()
+    assert(srv9a.stop_and_join().is_ok())
+
+    // 9b. Sustained traffic from ALREADY-CONNECTED flood_d hits transport admission limit and returns error reply promptly!
+    reset_backend_globals()
+    var cfg9 = KernelServerConfig.defaults()
+    cfg9.limits.max_inbound_msgs_per_peer = 16
+    var srv9 = KernelServer.start_from_info(default_conn_info("r3d"), "", cfg9, make_mock_backend()).unwrap()
+    assert(srv9.start_background().is_ok())
+    let s9 = srv9.connection_info().shell_port
+    let sid9 = bytes_from_str("r3d-s")
+    var shell9 = ZmtpDealer.connect("127.0.0.1", s9, sid9[0..sid9.len()]).unwrap()
+    let fid9 = bytes_from_str("r3d-flood")
+    var flood_d = ZmtpDealer.connect("127.0.0.1", s9, fid9[0..fid9.len()]).unwrap()
+    var cli9 = WireSession.new("r3d", "r3ds", "eric")
+    var ver9 = WireSession.new("r3d", "r3dv", "eric")
+    var fcli9 = WireSession.new("r3d", "r3df", "eric")
+
+    // Warm up flood_d handshake BEFORE blocking shell so flood_d is 100% ZMTP-Active!
+    let fw0 = send_signed_req(flood_d, fcli9, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(flood_d, ver9, 2000).parent_header_json, "msg_id") == fw0)
+
+    let ov_before = srv9.abort_snapshot_overflow_count()
+    let f9b = send_signed_req(shell9, cli9, "execute_request", "{\"code\":\"block-then-fail\",\"stop_on_error\":true}")
+    let dl9b = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl9b:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+    let stop_flood = Box.new(atomic_new(0))
+    let sf_raw = stop_flood.into_raw() as i64
+    let sent_flood = Box.new(atomic_new(0))
+    let sent_raw = sent_flood.into_raw() as i64
+    let flooder = spawn_os(move () => {
+        var n = 0
+        while (unsafe { (*(sf_raw as *const AtomicI64)).load(.SeqCst) }) == 0 and n < 500:
+            let _id = send_signed_req(flood_d, fcli9, "execute_request", "{\"code\":\"noop\"}")
+            let _a = unsafe { (*(sent_raw as *const AtomicI64)).fetch_add(1, .SeqCst) }
+            n = n + 1
+            if n >= 80:
+                sleep_ms(1)
+        flood_d.close()
+        0
+    })
+    let dl_sent = now_ns() + 3000000000
+    while (unsafe { (*(sent_raw as *const AtomicI64)).load(.SeqCst) }) < 80 and now_ns() < dl_sent:
+        sleep_ms(5)
+    assert((unsafe { (*(sent_raw as *const AtomicI64)).load(.SeqCst) }) >= 80)
+    let t0_f9 = now_ns()
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let rep_f9 = recv_wire_reply(shell9, ver9, 3000)
+    assert(json_str_field(&rep_f9.parent_header_json, "msg_id") == f9b and json_str_field(&rep_f9.content_json, "status") == "error")
+    assert((now_ns() - t0_f9) / 1000000 < 1500)
+    assert(srv9.abort_snapshot_overflow_count() > ov_before)
+    unsafe { (*(sf_raw as *const AtomicI64)).store(1, .SeqCst) }
+    assert(join(flooder) == 0)
+    let sf_reclaim = unsafe { (sf_raw as *mut AtomicI64) as Box[AtomicI64] }
+    let sent_reclaim = unsafe { (sent_raw as *mut AtomicI64) as Box[AtomicI64] }
+    drop(sf_reclaim)
+    drop(sent_reclaim)
+    shell9.close()
+    assert(srv9.stop_and_join().is_ok())
+
+    // 10. Round 4/5 P1 + P2: Synchronize strictly on actual shutdown_fn entry (G_SHUTDOWN_ENTERED_SEQ > 0),
+    //     keep control dealer CONNECTED through wait_shutdown() AND stop_and_join() to isolate IOPub publication failure!
+    reset_backend_globals()
+    G_SHUTDOWN_DELAY_MS.store(120, .SeqCst)
+    var cfg10 = KernelServerConfig.defaults()
+    cfg10.drain_timeout_ms = 200
+    var srv10 = KernelServer.start_from_info(default_conn_info("r4a"), "", cfg10, make_mock_backend()).unwrap()
+    assert(srv10.start_background().is_ok())
+    let c10 = srv10.connection_info().control_port
+    let cid10 = bytes_from_str("r4a-c")
+    var ctrl10 = ZmtpDealer.connect("127.0.0.1", c10, cid10[0..cid10.len()]).unwrap()
+    var cli10 = WireSession.new("r4a", "r4as", "eric")
+    let _sh10 = send_signed_req(ctrl10, cli10, "shutdown_request", "{\"restart\":false}")
+    let dl10 = now_ns() + 3000000000
+    while G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) == 0 and now_ns() < dl10:
+        sleep_ms(5)
+    assert(G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > 0)
+    // External request_stop() closes IOPub while shutdown_fn runs (with ctrl10 STILL CONNECTED!).
+    srv10.request_stop()
+    assert(srv10.wait_shutdown(3000).is_err())
+    assert(srv10.stop_and_join().is_err())
+    ctrl10.close()
+
+    // 11. Round 4 P1: Late startup rollback (connection_merge_and_write fails AFTER all workers started)
+    //     with persistent join failure MUST return RollbackJoinFailed carrying all 3 unjoined handles (0 leaks)!
+    reset_backend_globals()
+    let bad_dir = make_temp_dir("r4late")
+    var ops11 = ServerThreadOps.defaults()
+    ops11.join_fn = mock_join_always_fail
+    ops11.hb_join_fn = mock_hb_join_always_fail
+    match KernelServer.start_from_info_with_ops(default_conn_info("r4b"), bad_dir ++ "", KernelServerConfig.defaults(), make_mock_backend(), ops11):
+        Err(KernelServerError.RollbackJoinFailed(_, handles)) =>
+            assert(handles.len() == 3)
+            assert(server_default_join(handles[0]) == 0)
+            assert(server_default_join(handles[1]) == 0)
+            assert(heartbeat_default_join(handles[2]) == 0)
+        _ => assert(false)
+    let _rm11 = remove_tree(bad_dir)
+
+    // 12. Round 5 P1-3 + Round 6 P2-2: Synchronize strictly AFTER shutdown_reply is enqueued onto the backpressured
+    //     control out_queue (reply_sent == 1 && pending_outbound_bytes > 0) BEFORE closing ctrl12, proving drain() discard failure!
+    reset_backend_globals()
+    var big_banner = ""
+    var bi12 = 0
+    while bi12 < 512:
+        big_banner = big_banner ++ "0123456789abcdef0123456789abcdef"
+        bi12 = bi12 + 1
+    var cfg12 = KernelServerConfig.defaults()
+    cfg12.banner = big_banner
+    cfg12.drain_timeout_ms = 500
+    var srv12 = KernelServer.start_from_info(default_conn_info("r5c"), "", cfg12, make_mock_backend()).unwrap()
+    assert(srv12.start_background().is_ok())
+    let c12 = srv12.connection_info().control_port
+    let cid12 = bytes_from_str("r5c-c")
+    var ctrl12 = ZmtpDealer.connect("127.0.0.1", c12, cid12[0..cid12.len()]).unwrap()
+    var cli12 = WireSession.new("r5c", "r5cs", "eric")
+    // Queue 160 unread ~16 KiB kernel_info_reply messages (~2.6 MiB >> loopback TCP buffers) to saturate control out_queue!
+    var ki12 = 0
+    while ki12 < 160:
+        let _k = send_signed_req(ctrl12, cli12, "kernel_info_request", "{}")
+        ki12 = ki12 + 1
+    let _sh12 = send_signed_req(ctrl12, cli12, "shutdown_request", "{\"restart\":false}")
+    let dl12 = now_ns() + 5000000000
+    while (srv12.control_shutdown_reply_sent_count() == 0 or srv12.control_pending_outbound_bytes() == 0) and now_ns() < dl12:
+        sleep_ms(2)
+    assert(srv12.control_shutdown_reply_sent_count() == 1)
+    assert(srv12.control_pending_outbound_bytes() > 0)
+    // Disconnect control peer NOW while shutdown_reply is actively queued inside drain(drain_ms)!
+    ctrl12.close()
+    assert(srv12.wait_shutdown(3000).is_err())
+    assert(srv12.stop_and_join().is_err())
+    assert(srv12.control_shutdown_reply_sent_count() == 1)
+    assert(srv12.control_outbound_discarded_bytes() > 0)
+
+    // 13. Round 6 P1-1: Two-peer ZMTP PING concatenated with execute_request in a single TCP transmission
+    //     MUST NOT terminate snapshot_abort_queue early; peer 2's execute_request MUST be aborted, not executed!
+    reset_backend_globals()
+    var srv13 = KernelServer.start_from_info(default_conn_info("r6a"), "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+    assert(srv13.start_background().is_ok())
+    let s13 = srv13.connection_info().shell_port
+    let sid13a = bytes_from_str("r6a-p1")
+    let sid13b = bytes_from_str("r6a-p2")
+    var shell13a = ZmtpDealer.connect("127.0.0.1", s13, sid13a[0..sid13a.len()]).unwrap()
+    var shell13b = ZmtpDealer.connect("127.0.0.1", s13, sid13b[0..sid13b.len()]).unwrap()
+    var cli13a = WireSession.new("r6a", "r6sa", "eric")
+    var cli13b = WireSession.new("r6a", "r6sb", "eric")
+    var ver13 = WireSession.new("r6a", "r6v", "eric")
+    let warm13 = send_signed_req(shell13b, cli13b, "kernel_info_request", "{}")
+    assert(json_str_field(&recv_wire_reply(shell13b, ver13, 2000).parent_header_json, "msg_id") == warm13)
+
+    let fail13 = send_signed_req(shell13a, cli13a, "execute_request", "{\"code\":\"block-then-fail\",\"stop_on_error\":true}")
+    let dl13 = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl13:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    // Send PING + signed execute_request together in ONE raw write on peer 2!
+    let pctx13 = bytes_from_str("ping13")
+    let ping13 = zmtp_encode_ping(0u16, pctx13[0..pctx13.len()]).unwrap()
+    let hdr13 = cli13b.new_header("execute_request").unwrap()
+    let exec13_id = hdr13.msg_id ++ ""
+    let hdr13_json = wire_header_to_json(&hdr13)
+    let empty_id13: List[List[u8]] = []
+    let empty_buf13: List[List[u8]] = []
+    let exec13_frames = cli13b.encode_raw(&empty_id13, &hdr13_json, "{}", "{}", "{\"code\":\"noop\"}", &empty_buf13).unwrap()
+    let exec13_wire = zmtp_encode_message(&exec13_frames)
+    var raw13 = List[u8].with_capacity(ping13.len() + exec13_wire.len())
+    var r13i: isize = 0
+    while r13i < ping13.len():
+        raw13.push(ping13[r13i])
+        r13i = r13i + 1
+    r13i = 0
+    while r13i < exec13_wire.len():
+        raw13.push(exec13_wire[r13i])
+        r13i = r13i + 1
+    assert(shell13b.send_raw(raw13[0..raw13.len()]).is_ok())
+    sleep_ms(50)
+
+    let calls_before_13 = G_EXEC_CALLS.load(.SeqCst)
+    G_BLOCK_RELEASE.store(1, .SeqCst)
+    let rep13a = recv_wire_reply(shell13a, ver13, 3000)
+    assert(json_str_field(&rep13a.parent_header_json, "msg_id") == fail13 and json_str_field(&rep13a.content_json, "status") == "error")
+    // Peer 2 receives PONG (handled inside recv_msg) followed by aborted execute_reply!
+    let rep13b = recv_wire_reply(shell13b, ver13, 3000)
+    assert(json_str_field(&rep13b.parent_header_json, "msg_id") == exec13_id and json_str_field(&rep13b.content_json, "status") == "aborted")
+    assert(G_EXEC_CALLS.load(.SeqCst) == calls_before_13)
+    shell13a.close()
+    shell13b.close()
+    assert(srv13.stop_and_join().is_ok())
+
+    // 14. Round 6 P1-2: Edge-triggered backend that IGNORES cancellation arriving before execution marks itself running!
+    //     Both (14a) shutdown_request and (14b) direct stop_and_join() MUST re-signal cancel_fn and NEVER hang!
+    reset_backend_globals()
+    let edge_backend14a = KernelBackend {
+        ctx: 0,
+        execute_fn: mock_execute,
+        shutdown_fn: mock_shutdown,
+        cancel_fn: mock_edge_cancel,
+    }
+    var srv14a = KernelServer.start_from_info(default_conn_info("r6b1"), "", KernelServerConfig.defaults(), edge_backend14a).unwrap()
+    assert(srv14a.start_background().is_ok())
+    let s14a = srv14a.connection_info().shell_port
+    let c14a = srv14a.connection_info().control_port
+    let sid14a = bytes_from_str("r6b1-s")
+    let cid14a = bytes_from_str("r6b1-c")
+    var shell14a = ZmtpDealer.connect("127.0.0.1", s14a, sid14a[0..sid14a.len()]).unwrap()
+    var ctrl14a = ZmtpDealer.connect("127.0.0.1", c14a, cid14a[0..cid14a.len()]).unwrap()
+    var cli14a = WireSession.new("r6b1", "r6b1s", "eric")
+    var ver14a = WireSession.new("r6b1", "r6b1v", "eric")
+    let _ex14a = send_signed_req(shell14a, cli14a, "execute_request", "{\"code\":\"edge-delay-start\"}")
+    let dl14a = now_ns() + 3000000000
+    while G_EDGE_ENTERED.load(.SeqCst) == 0 and now_ns() < dl14a:
+        sleep_ms(2)
+    assert(G_EDGE_ENTERED.load(.SeqCst) == 1)
+    let sh14a = send_signed_req(ctrl14a, cli14a, "shutdown_request", "{\"restart\":false}")
+    let rep14a = recv_wire_reply(ctrl14a, ver14a, 3000)
+    assert(json_str_field(&rep14a.parent_header_json, "msg_id") == sh14a and json_str_field(&rep14a.content_json, "status") == "ok")
+    assert(G_EDGE_IGNORED_CANCELS.load(.SeqCst) >= 1)
+    assert(G_CANCEL_CALLS.load(.SeqCst) >= 2)
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+    assert(G_EDGE_EXITED_SEQ.load(.SeqCst) > 0 and G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > G_EDGE_EXITED_SEQ.load(.SeqCst))
+    assert(srv14a.wait_shutdown(3000).unwrap())
+    shell14a.close()
+    ctrl14a.close()
+    assert(srv14a.stop_and_join().is_ok())
+
+    reset_backend_globals()
+    let edge_backend14b = KernelBackend {
+        ctx: 0,
+        execute_fn: mock_execute,
+        shutdown_fn: mock_shutdown,
+        cancel_fn: mock_edge_cancel,
+    }
+    var srv14b = KernelServer.start_from_info(default_conn_info("r6b2"), "", KernelServerConfig.defaults(), edge_backend14b).unwrap()
+    assert(srv14b.start_background().is_ok())
+    let s14b = srv14b.connection_info().shell_port
+    let sid14b = bytes_from_str("r6b2-s")
+    var shell14b = ZmtpDealer.connect("127.0.0.1", s14b, sid14b[0..sid14b.len()]).unwrap()
+    var cli14b = WireSession.new("r6b2", "r6b2s", "eric")
+    let _ex14b = send_signed_req(shell14b, cli14b, "execute_request", "{\"code\":\"edge-delay-start\"}")
+    let dl14b = now_ns() + 3000000000
+    while G_EDGE_ENTERED.load(.SeqCst) == 0 and now_ns() < dl14b:
+        sleep_ms(2)
+    assert(G_EDGE_ENTERED.load(.SeqCst) == 1)
+    assert(srv14b.stop_and_join().is_ok())
+    assert(G_EDGE_IGNORED_CANCELS.load(.SeqCst) >= 1)
+    assert(G_CANCEL_CALLS.load(.SeqCst) >= 2)
+    assert(G_EDGE_EXITED_SEQ.load(.SeqCst) > 0)
+    shell14b.close()
+
+    // 15. Round 6 P1-3: Initial shutdown busy status enqueue failure MUST still run backend shutdown_fn EXACTLY ONCE
+    //     after active execution and cancellation quiesce, while propagating failure!
+    reset_backend_globals()
+    G_CANCEL_IGNORES_BLOCK.store(1, .SeqCst)
+    var ops15 = ServerThreadOps.defaults()
+    ops15.before_shutdown_pub_fn = mock_before_shutdown_pub_pause
+    var srv15 = KernelServer.start_from_info_with_ops(default_conn_info("r6c"), "", KernelServerConfig.defaults(), make_mock_backend(), ops15).unwrap()
+    assert(srv15.start_background().is_ok())
+    let s15 = srv15.connection_info().shell_port
+    let c15 = srv15.connection_info().control_port
+    let sid15 = bytes_from_str("r6c-s")
+    let cid15 = bytes_from_str("r6c-c")
+    var shell15 = ZmtpDealer.connect("127.0.0.1", s15, sid15[0..sid15.len()]).unwrap()
+    var ctrl15 = ZmtpDealer.connect("127.0.0.1", c15, cid15[0..cid15.len()]).unwrap()
+    var cli15 = WireSession.new("r6c", "r6cs", "eric")
+    let _ex15 = send_signed_req(shell15, cli15, "execute_request", "{\"code\":\"block-then-ok\"}")
+    let dl15e = now_ns() + 3000000000
+    while G_BLOCK_ENTERED.load(.SeqCst) == 0 and now_ns() < dl15e:
+        sleep_ms(5)
+    assert(G_BLOCK_ENTERED.load(.SeqCst) == 1)
+
+    let _sh15 = send_signed_req(ctrl15, cli15, "shutdown_request", "{\"restart\":true}")
+    let dl15s = now_ns() + 3000000000
+    while G_BEFORE_SH_PUB_ENTERED.load(.SeqCst) == 0 and now_ns() < dl15s:
+        sleep_ms(5)
+    assert(G_BEFORE_SH_PUB_ENTERED.load(.SeqCst) == 1)
+
+    // Close IOPub admission deterministically before shutdown's initial busy publish while block-then-ok is STILL live!
+    srv15.request_stop()
+    let dl15i = now_ns() + 3000000000
+    while srv15.is_iopub_alive() and now_ns() < dl15i:
+        sleep_ms(5)
+    assert(not srv15.is_iopub_alive())
+    assert(G_BLOCK_EXITED_SEQ.load(.SeqCst) == 0)
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 0)
+
+    // Now allow cancellation to unblock execution and release shutdown -> busy_seq == 0 MUST still quiesce & call shutdown_fn ONCE!
+    G_CANCEL_IGNORES_BLOCK.store(0, .SeqCst)
+    G_BEFORE_SH_PUB_RELEASE.store(1, .SeqCst)
+    assert(srv15.wait_shutdown(3000).is_err())
+    shell15.close()
+    ctrl15.close()
+    assert(srv15.stop_and_join().is_err())
+    assert(G_BLOCK_EXITED_SEQ.load(.SeqCst) > 0)
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+    assert(G_LAST_RESTART.load(.SeqCst) == 1)
+    assert(G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > G_BLOCK_EXITED_SEQ.load(.SeqCst))
+
+    // 16. Round 6 P2-3 + Round 7 P1-2: Connection-file cleanup error MUST propagate from stop_and_join() on POSIX,
+    //     while Windows preserves its explicit InsecureConfiguration refusal and tests connection_cleanup_file error propagation!
+    reset_backend_globals()
+    let dir16 = make_temp_dir("r6clean")
+    let cpath16 = f"{dir16}/conn.json"
+    var ci16 = default_conn_info("r6d")
+    ci16.owned_by_kernel = true
+    comptime if Target.os == .Windows:
+        match KernelServer.start_from_info(ci16, cpath16 ++ "", KernelServerConfig.defaults(), make_mock_backend()):
+            Err(KernelServerError.Connection(ConnectionError.InsecureConfiguration(_))) => ()
+            _ => assert(false)
+        assert(not connection_cleanup_file(&cpath16, true).unwrap())
+        assert(mkdir_p(&cpath16).is_ok())
+        assert(write_file(f"{cpath16}/blocker.txt", "locked").is_ok())
+        assert(connection_cleanup_file(&cpath16, true).is_err())
+    else:
+        var srv16 = KernelServer.start_from_info(ci16, cpath16 ++ "", KernelServerConfig.defaults(), make_mock_backend()).unwrap()
+        assert(srv16.start_background().is_ok())
+        assert(file_exists(&cpath16))
+        // Replace kernel-owned connection file with a non-empty directory so remove_file() fails with OS error!
+        assert(remove_file(&cpath16).is_ok())
+        assert(mkdir_p(&cpath16).is_ok())
+        assert(write_file(f"{cpath16}/blocker.txt", "locked").is_ok())
+        match srv16.stop_and_join():
+            Err(KernelServerError.Connection(_)) => ()
+            _ => assert(false)
+    let _rm16 = remove_tree(dir16)
+
+    // 17. Round 6 P2-1 + Round 7 P2-1: Final IOPub drain failure during shutdown MUST fail wait_shutdown() AND stop_and_join()!
+    reset_backend_globals()
+    var cfg17 = KernelServerConfig.defaults()
+    cfg17.drain_timeout_ms = 120
+    cfg17.limits.max_out_queue_bytes = 32 * 1024 * 1024
+    var srv17 = KernelServer.start_from_info(default_conn_info("r6e"), "", cfg17, make_mock_backend()).unwrap()
+    assert(srv17.start_background().is_ok())
+    let s17 = srv17.connection_info().shell_port
+    let c17 = srv17.connection_info().control_port
+    let io17 = srv17.connection_info().iopub_port
+    var sub17 = connect_sub_synced(&srv17, io17, 1)
+    let sid17 = bytes_from_str("r6e-s")
+    let cid17 = bytes_from_str("r6e-c")
+    var shell17 = ZmtpDealer.connect("127.0.0.1", s17, sid17[0..sid17.len()]).unwrap()
+    var ctrl17 = ZmtpDealer.connect("127.0.0.1", c17, cid17[0..cid17.len()]).unwrap()
+    var cli17 = WireSession.new("r6e", "r6es", "eric")
+    var ver17 = WireSession.new("r6e", "r6ev", "eric")
+
+    // Saturate sub17's TCP receive buffer + pub_sock out_queue while sub17 refuses to read!
+    let ex17 = send_signed_req(shell17, cli17, "execute_request", "{\"code\":\"big-iopub-flood\"}")
+    let rep17 = recv_wire_reply(shell17, ver17, 5000)
+    assert(json_str_field(&rep17.parent_header_json, "msg_id") == ex17 and json_str_field(&rep17.content_json, "status") == "ok")
+    assert(srv17.iopub_pending_outbound_bytes() > 0)
+
+    let sh17 = send_signed_req(ctrl17, cli17, "shutdown_request", "{\"restart\":false}")
+    let sh17_rep = recv_wire_reply(ctrl17, ver17, 3000)
+    assert(json_str_field(&sh17_rep.parent_header_json, "msg_id") == sh17 and json_str_field(&sh17_rep.content_json, "status") == "ok")
+    assert(srv17.wait_shutdown(3000).is_err())
+    assert(srv17.stop_and_join().is_err())
+    assert(srv17.iopub_drain_incomplete_count() > 0)
+    assert(srv17.iopub_pending_outbound_bytes() > 0)
+    sub17.close()
+    shell17.close()
+    ctrl17.close()
+
+    // 17b. Round 8 P2-2: Subscriber disconnecting DURING shutdown transition (while shutdown_state == 1 and IOPub is
+    //      still in its main poll/drain loop!) MUST trigger incomplete-drain accounting and fail wait_shutdown() & stop_and_join()!
+    reset_backend_globals()
+    G_SHUTDOWN_DELAY_MS.store(60, .SeqCst)
+    var cfg17b = KernelServerConfig.defaults()
+    cfg17b.drain_timeout_ms = 500
+    cfg17b.limits.max_out_queue_bytes = 32 * 1024 * 1024
+    var srv17b = KernelServer.start_from_info(default_conn_info("r8b"), "", cfg17b, make_mock_backend()).unwrap()
+    assert(srv17b.start_background().is_ok())
+    let s17b = srv17b.connection_info().shell_port
+    let c17b = srv17b.connection_info().control_port
+    let io17b = srv17b.connection_info().iopub_port
+    var sub17b = connect_sub_synced(&srv17b, io17b, 1)
+    let sid17b = bytes_from_str("r8b-s")
+    let cid17b = bytes_from_str("r8b-c")
+    var shell17b = ZmtpDealer.connect("127.0.0.1", s17b, sid17b[0..sid17b.len()]).unwrap()
+    var ctrl17b = ZmtpDealer.connect("127.0.0.1", c17b, cid17b[0..cid17b.len()]).unwrap()
+    var cli17b = WireSession.new("r8b", "r8bs", "eric")
+    var ver17b = WireSession.new("r8b", "r8bv", "eric")
+    let ex17b = send_signed_req(shell17b, cli17b, "execute_request", "{\"code\":\"big-iopub-flood\"}")
+    let rep17b = recv_wire_reply(shell17b, ver17b, 5000)
+    assert(json_str_field(&rep17b.parent_header_json, "msg_id") == ex17b and json_str_field(&rep17b.content_json, "status") == "ok")
+    assert(srv17b.iopub_pending_outbound_bytes() > 0)
+    let sh17b = send_signed_req(ctrl17b, cli17b, "shutdown_request", "{\"restart\":false}")
+    let dl17b = now_ns() + 3000000000
+    while G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) == 0 and now_ns() < dl17b:
+        sleep_ms(2)
+    assert(G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > 0)
+    // Close backpressured subscriber RIGHT DURING shutdown transition (before stop_flag == 1)!
+    sub17b.close()
+    let sh17b_rep = recv_wire_reply(ctrl17b, ver17b, 3000)
+    assert(json_str_field(&sh17b_rep.parent_header_json, "msg_id") == sh17b and json_str_field(&sh17b_rep.content_json, "status") == "ok")
+    assert(srv17b.wait_shutdown(3000).is_err())
+    assert(srv17b.stop_and_join().is_err())
+    assert(srv17b.iopub_drain_incomplete_count() > 0)
+    shell17b.close()
+    ctrl17b.close()
+
+    // 17c. Round 9 P2-2: Backpressured subscriber disconnecting strictly BEFORE shutdown begins
+    //      MUST NOT cause a false incomplete-drain failure on a later clean shutdown!
+    reset_backend_globals()
+    var cfg17c = KernelServerConfig.defaults()
+    cfg17c.drain_timeout_ms = 500
+    cfg17c.limits.max_out_queue_bytes = 32 * 1024 * 1024
+    var srv17c = KernelServer.start_from_info(default_conn_info("r9c"), "", cfg17c, make_mock_backend()).unwrap()
+    assert(srv17c.start_background().is_ok())
+    let s17c = srv17c.connection_info().shell_port
+    let c17c = srv17c.connection_info().control_port
+    let io17c = srv17c.connection_info().iopub_port
+    var sub17c = connect_sub_synced(&srv17c, io17c, 1)
+    let sid17c = bytes_from_str("r9c-s")
+    let cid17c = bytes_from_str("r9c-c")
+    var shell17c = ZmtpDealer.connect("127.0.0.1", s17c, sid17c[0..sid17c.len()]).unwrap()
+    var ctrl17c = ZmtpDealer.connect("127.0.0.1", c17c, cid17c[0..cid17c.len()]).unwrap()
+    var cli17c = WireSession.new("r9c", "r9cs", "eric")
+    var ver17c = WireSession.new("r9c", "r9cv", "eric")
+    let ex17c = send_signed_req(shell17c, cli17c, "execute_request", "{\"code\":\"big-iopub-flood\"}")
+    let rep17c = recv_wire_reply(shell17c, ver17c, 5000)
+    assert(json_str_field(&rep17c.parent_header_json, "msg_id") == ex17c and json_str_field(&rep17c.content_json, "status") == "ok")
+    assert(srv17c.iopub_pending_outbound_bytes() > 0)
+    // Disconnect the slow subscriber BEFORE shutdown begins and let IOPub sweep it during normal operation.
+    sub17c.close()
+    let dl17c = now_ns() + 3000000000
+    while (srv17c.iopub_active_subscribers() > 0 or srv17c.iopub_pending_outbound_bytes() > 0) and now_ns() < dl17c:
+        let ki17c = send_signed_req(shell17c, cli17c, "kernel_info_request", "{}")
+        assert(json_str_field(&recv_wire_reply(shell17c, ver17c, 2000).parent_header_json, "msg_id") == ki17c)
+        sleep_ms(10)
+    assert(srv17c.iopub_active_subscribers() == 0)
+    assert(srv17c.iopub_pending_outbound_bytes() == 0)
+    // Subsequent shutdown MUST succeed cleanly with zero false incomplete-drain reports!
+    let sh17c = send_signed_req(ctrl17c, cli17c, "shutdown_request", "{\"restart\":false}")
+    let sh17c_rep = recv_wire_reply(ctrl17c, ver17c, 3000)
+    assert(json_str_field(&sh17c_rep.parent_header_json, "msg_id") == sh17c and json_str_field(&sh17c_rep.content_json, "status") == "ok")
+    assert(srv17c.wait_shutdown(3000).unwrap())
+    assert(srv17c.stop_and_join().is_ok())
+    assert(srv17c.iopub_drain_incomplete_count() == 0)
+    shell17c.close()
+    ctrl17c.close()
+
+    // 18. Round 7 P1-1: Foreground run() + control worker failure + edge-triggered backend ignoring initial cancel!
+    //     Failing worker MUST keep re-signaling cancel_fn until foreground backend exits so run() terminates promptly!
+    reset_backend_globals()
+    G_CTRL_POLL_WAIT_EDGE.store(1, .SeqCst)
+    var ops18 = ServerThreadOps.defaults()
+    ops18.control_poll_fn = mock_ctrl_poll_fail_at_n
+    let edge_backend18 = KernelBackend {
+        ctx: 0,
+        execute_fn: mock_execute,
+        shutdown_fn: mock_shutdown,
+        cancel_fn: mock_edge_cancel,
+    }
+    var srv18 = KernelServer.start_from_info_with_ops(default_conn_info("r7a"), "", KernelServerConfig.defaults(), edge_backend18, ops18).unwrap()
+    let s18 = srv18.connection_info().shell_port
+    let client18 = spawn_os(move () => {
+        let sid18 = bytes_from_str("r7a-s")
+        var d18 = ZmtpDealer.connect("127.0.0.1", s18, sid18[0..sid18.len()]).unwrap()
+        var c18 = WireSession.new("r7a", "r7as", "eric")
+        let _req = send_signed_req(d18, c18, "execute_request", "{\"code\":\"edge-delay-start\"}")
+        let w18 = now_ns() + 3000000000
+        while G_EDGE_EXITED_SEQ.load(.SeqCst) == 0 and now_ns() < w18:
+            sleep_ms(5)
+        d18.close()
+        0
+    })
+    let t0_18 = now_ns()
+    assert(srv18.run().is_err())
+    assert((now_ns() - t0_18) / 1000000 < 2000)
+    assert(join(client18) == 0)
+    assert(G_EDGE_IGNORED_CANCELS.load(.SeqCst) >= 1)
+    assert(G_EDGE_STOP.load(.SeqCst) == 1)
+    assert(G_CANCEL_CALLS.load(.SeqCst) >= 2)
+    assert(G_EDGE_EXITED_SEQ.load(.SeqCst) > 0)
+
+    // 19. Round 8 P1-1: Foreground run() + deferred shutdown timeout (drain_timeout_ms=20 < 25ms cancel retry) +
+    //     edge-triggered backend ignoring initial cancel -> MUST keep re-signaling cancel_fn, finish promptly,
+    //     and run deferred shutdown_fn EXACTLY ONCE after execution exits!
+    reset_backend_globals()
+    var cfg19 = KernelServerConfig.defaults()
+    cfg19.drain_timeout_ms = 20
+    let edge_backend19 = KernelBackend {
+        ctx: 0,
+        execute_fn: mock_execute,
+        shutdown_fn: mock_shutdown,
+        cancel_fn: mock_edge_cancel,
+    }
+    var srv19 = KernelServer.start_from_info(default_conn_info("r8a"), "", cfg19, edge_backend19).unwrap()
+    let s19 = srv19.connection_info().shell_port
+    let c19 = srv19.connection_info().control_port
+    let client19 = spawn_os(move () => {
+        let sid19 = bytes_from_str("r8a-s")
+        let cid19 = bytes_from_str("r8a-c")
+        var ds19 = ZmtpDealer.connect("127.0.0.1", s19, sid19[0..sid19.len()]).unwrap()
+        var dc19 = ZmtpDealer.connect("127.0.0.1", c19, cid19[0..cid19.len()]).unwrap()
+        var cli19 = WireSession.new("r8a", "r8as", "eric")
+        var ver19 = WireSession.new("r8a", "r8av", "eric")
+        let _ex19 = send_signed_req(ds19, cli19, "execute_request", "{\"code\":\"edge-delay-start\"}")
+        let dl19 = now_ns() + 3000000000
+        while G_EDGE_ENTERED.load(.SeqCst) == 0 and now_ns() < dl19:
+            sleep_ms(2)
+        if G_EDGE_ENTERED.load(.SeqCst) != 1:
+            ds19.close()
+            dc19.close()
+            return 1
+        let sh19 = send_signed_req(dc19, cli19, "shutdown_request", "{\"restart\":true}")
+        let rep19 = recv_wire_reply(dc19, ver19, 3000)
+        let ok = json_str_field(&rep19.parent_header_json, "msg_id") == sh19 and json_str_field(&rep19.content_json, "status") == "error"
+        ds19.close()
+        dc19.close()
+        if ok: 0 else: 2
+    })
+    let t0_19 = now_ns()
+    assert(srv19.run().is_ok())
+    assert((now_ns() - t0_19) / 1000000 < 2000)
+    assert(join(client19) == 0)
+    assert(G_EDGE_IGNORED_CANCELS.load(.SeqCst) >= 1)
+    assert(G_EDGE_STOP.load(.SeqCst) == 1)
+    assert(G_CANCEL_CALLS.load(.SeqCst) >= 2)
+    assert(G_EDGE_EXITED_SEQ.load(.SeqCst) > 0)
+    assert(G_SHUTDOWN_CALLS.load(.SeqCst) == 1)
+    assert(G_LAST_RESTART.load(.SeqCst) == 1)
+    assert(G_SHUTDOWN_ENTERED_SEQ.load(.SeqCst) > G_EDGE_EXITED_SEQ.load(.SeqCst))
+
+fn run_drop_exhaust_child():
+    reset_backend_globals()
+    var ops = ServerThreadOps.defaults()
+    ops.join_fn = mock_join_always_fail
+    var srv = KernelServer.start_from_info_with_ops(default_conn_info("r3drop"), "", KernelServerConfig.defaults(), make_mock_backend(), ops).unwrap()
+    assert(srv.start_background().is_ok())
+    drop(srv)
+
+fn run_server_suite():
+    test_b1_boot_starting_port_merge_and_startup_rollback()
+    test_b2_to_b6_kernel_info_and_comms()
+    test_b7_to_b12_execute_counting_streams_errors_and_silent()
+    test_b13_to_b16_blocked_control_large_queue_abort_and_second_client()
+    test_b17_b18_shutdown_coordination_errors_joins_and_port_rebind()
+    test_b19_b20_malformed_per_case_replay_bounded_iopub_and_unsigned()
+    test_b21_round2_lifecycle_iopub_worker_and_join_contracts()
+
+fn main:
+    let argv = args()
+    if argv.len() >= 2 and argv[1] == "--child-alloc-check":
+        run_server_suite()
+        print("child-ok")
+        return
+    if argv.len() >= 2 and argv[1] == "--child-drop-exhaust":
+        run_drop_exhaust_child()
+        return
+
+    run_server_suite()
+
+    let self_bin = argv[0]
+    let tmp = test_temp_root()
+
+    // Verify Drop retry exhaustion fails loudly (non-zero exit + panic message) instead of silently leaking!
+    let d_out = f"{tmp}/with-m2b-srv-drop-{pid()}.stdout"
+    let d_err = f"{tmp}/with-m2b-srv-drop-{pid()}.stderr"
+    let _dr1 = remove_file(d_out)
+    let _dr2 = remove_file(d_err)
+    var d_argv: List[str] = []
+    d_argv.push(self_bin)
+    d_argv.push("--child-drop-exhaust")
+    let d_fin = run_to_files(&d_argv, d_out, d_err, 30000)
+    let d_err_text = read_file(d_err) ?? ""
+    let _dc1 = remove_file(d_out)
+    let _dc2 = remove_file(d_err)
+    assert(d_fin.code != 0)
+    assert(d_err_text.contains("KernelServer dropped with unjoined worker thread"))
+
+    let out_file = f"{tmp}/with-m2b-srv-alloc-{pid()}.stdout"
+    let err_file = f"{tmp}/with-m2b-srv-alloc-{pid()}.stderr"
+    let _r1 = remove_file(out_file)
+    let _r2 = remove_file(err_file)
+    let prev_dbg = env("WITH_DEBUG_ALLOC")
+    assert(set_env("WITH_DEBUG_ALLOC", "1") == 0)
+    var child_argv: List[str] = []
+    child_argv.push(self_bin)
+    child_argv.push("--child-alloc-check")
+    let fin = run_to_files(&child_argv, out_file, err_file, 60000)
+    let _restore = set_env("WITH_DEBUG_ALLOC", prev_dbg)
+    let out_text = read_file(out_file) ?? ""
+    let err_text = read_file(err_file) ?? ""
+    let _c1 = remove_file(out_file)
+    let _c2 = remove_file(err_file)
+    assert(fin.code == 0)
+    assert(out_text.contains("child-ok"))
+    assert(err_text.contains("leak count=0"))
+    print("ok")

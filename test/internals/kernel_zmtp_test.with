@@ -1,5 +1,6 @@
 //! expect-stdout: ok
 
+use std.box
 use std.net
 use std.thread
 use std.time
@@ -1137,6 +1138,325 @@ fn test_z9_z10_z11_z12_ping_pong_expiry_and_staged_greeting():
     d.close()
     router.close()
 
+fn test_z19_router_pending_bytes_and_drain():
+    var lim = ZmtpLimits {}
+    lim.max_out_queue_bytes = 32 * 1024 * 1024
+    var router = ZmtpRouter.bind("127.0.0.1", 0, lim).unwrap()
+    let port = router.port()
+
+    let id = bytes_from_str("drain-dealer")
+    var d = ZmtpDealer.connect_begin("127.0.0.1", port, id[0..id.len()]).unwrap()
+    pump_router_until(router, 1, 2000)
+    assert(d.finish_handshake(2000).is_ok())
+
+    var hello: List[List[u8]] = []
+    hello.push(bytes_from_str("hi"))
+    assert(d.send_msg(&hello).is_ok())
+    let req = router.recv_msg(2000).unwrap().unwrap()
+    assert(req.len() == 2)
+
+    assert(router.pending_outbound_bytes() == 0)
+    assert(router.drain(100).unwrap())
+
+    var big = List[u8].with_capacity(65536)
+    var k: isize = 0
+    while k < 65536:
+        big.push(65u8)
+        k = k + 1
+    var sent_count = 0
+    while sent_count < 512 and router.pending_outbound_bytes() == 0:
+        var out_frames: List[List[u8]] = []
+        out_frames.push(bytes_from_str("drain-dealer"))
+        out_frames.push(big)
+        assert(router.send_msg(&out_frames).unwrap())
+        sent_count = sent_count + 1
+    assert(router.pending_outbound_bytes() > 0)
+
+    // Bounded drain times out cleanly while peer refuses to read.
+    assert(not router.drain(30).unwrap())
+    assert(router.pending_outbound_bytes() > 0)
+
+    // Spawn a background reader so router.drain() itself drives the flush to zero!
+    let expected = sent_count
+    let reader = spawn_os(move () => {
+        var got = 0
+        let dl = now_ns() + 5000000000
+        while got < expected and now_ns() < dl:
+            match d.recv_msg(50):
+                Ok(Some(m)) =>
+                    if m.len() != 1 or m[0].len() != 65536:
+                        d.close()
+                        return 2
+                    got = got + 1
+                Ok(None) => ()
+                Err(_) =>
+                    d.close()
+                    return 3
+        d.close()
+        if got == expected: 0 else: 1
+    })
+    assert(router.drain(5000).unwrap())
+    assert(router.pending_outbound_bytes() == 0)
+    assert(router.outbound_discarded_bytes() == 0)
+    assert(join(reader) == 0)
+
+    // P1-3: Peer disconnecting while outbound bytes are pending MUST make drain() return Ok(false) and record discarded bytes!
+    let dl_drop = now_ns() + 2000000000
+    while router.ready_peer_count() > 0 and now_ns() < dl_drop:
+        let _p0 = router.poll_once(10)
+    let id2 = bytes_from_str("drop-dealer")
+    var d2 = ZmtpDealer.connect_begin("127.0.0.1", port, id2[0..id2.len()]).unwrap()
+    pump_router_until(router, 1, 2000)
+    assert(d2.finish_handshake(2000).is_ok())
+    var hi2: List[List[u8]] = []
+    hi2.push(bytes_from_str("hi2"))
+    assert(d2.send_msg(&hi2).is_ok())
+    let _m2 = router.recv_msg(2000).unwrap().unwrap()
+    var sent2 = 0
+    while sent2 < 512 and router.pending_outbound_bytes() == 0:
+        var out2: List[List[u8]] = []
+        out2.push(bytes_from_str("drop-dealer"))
+        out2.push(big)
+        assert(router.send_msg(&out2).unwrap())
+        sent2 = sent2 + 1
+    assert(router.pending_outbound_bytes() > 0)
+    d2.close()
+    assert(not router.drain(2000).unwrap())
+    assert(router.outbound_discarded_bytes() > 0)
+
+    router.close()
+
+fn test_z20_pub_pending_drain_overflow_and_slow_sub_isolation():
+    var lim = ZmtpLimits {}
+    lim.max_out_queue_bytes = 256 * 1024
+    var pub_sock = ZmtpPub.bind("127.0.0.1", 0, lim).unwrap()
+    let port = pub_sock.port()
+
+    var fast_sub = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    var slow_sub = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    let dl = now_ns() + 3000000000
+    while pub_sock.ready_peer_count() < 2 and now_ns() < dl:
+        let _p = pub_sock.poll_once(10)
+    assert(fast_sub.finish_handshake(2000).is_ok())
+    assert(slow_sub.finish_handshake(2000).is_ok())
+    let topic = bytes_from_str("stream.")
+    assert(fast_sub.subscribe(topic[0..topic.len()]).is_ok())
+    assert(slow_sub.subscribe(topic[0..topic.len()]).is_ok())
+    assert(pub_sock.wait_for_subscription_events(2, 2000))
+    assert(pub_sock.active_subscriber_count() == 2)
+    assert(pub_sock.pending_outbound_bytes() == 0)
+    assert(pub_sock.overflow_drop_count() == 0)
+
+    // Dynamically publish until slow_sub overflows while fast_sub continuously drains every message.
+    var payload = List[u8].with_capacity(32768)
+    var k: isize = 0
+    while k < 32768:
+        payload.push(66u8)
+        k = k + 1
+    var published = 0
+    var fast_got = 0
+    while published < 512 and (pub_sock.overflow_drop_count() == 0 or published < 16):
+        var frames: List[List[u8]] = []
+        frames.push(bytes_from_str("stream.stdout"))
+        frames.push(bytes_from_str(f"seq-{published}"))
+        frames.push(payload)
+        let _n = pub_sock.publish(&frames).unwrap()
+        published = published + 1
+        loop:
+            let _p = pub_sock.poll_once(0)
+            match fast_sub.recv_msg(0):
+                Ok(Some(m)) =>
+                    assert(m.len() == 3 and str_from_bytes(&m[1]) == f"seq-{fast_got}")
+                    fast_got = fast_got + 1
+                Ok(None) => break
+                Err(_) => assert(false)
+    let drain_dl = now_ns() + 3000000000
+    while fast_got < published and now_ns() < drain_dl:
+        let _p = pub_sock.poll_once(5)
+        match fast_sub.recv_msg(20):
+            Ok(Some(m)) =>
+                assert(m.len() == 3 and str_from_bytes(&m[1]) == f"seq-{fast_got}")
+                fast_got = fast_got + 1
+            Ok(None) => ()
+            Err(_) => assert(false)
+    assert(fast_got == published)
+    assert(pub_sock.overflow_drop_count() > 0)
+
+    // Unsubscribe updates active_subscriber_count (unlike monotonic subscription_event_count).
+    assert(slow_sub.unsubscribe(topic[0..topic.len()]).is_ok())
+    assert(pub_sock.wait_for_subscription_events(3, 2000))
+    assert(pub_sock.active_subscriber_count() == 1)
+
+    // Drain slow_sub by reading EVERY SINGLE accepted message (published - overflow_drops) before closing!
+    let expected_slow = (published as i64) - pub_sock.overflow_drop_count()
+    assert(expected_slow > 0)
+    let slow_reader = spawn_os(move () => {
+        let dl2 = now_ns() + 5000000000
+        var got: i64 = 0
+        while got < expected_slow and now_ns() < dl2:
+            match slow_sub.recv_msg(30):
+                Ok(Some(_)) => got = got + 1
+                Ok(None) => ()
+                Err(_) => break
+        let rc = if got == expected_slow: 0 else: 1
+        slow_sub.close()
+        rc
+    })
+    assert(pub_sock.drain(5000).unwrap())
+    assert(pub_sock.pending_outbound_bytes() == 0)
+    assert(join(slow_reader) == 0)
+
+    fast_sub.close()
+    pub_sock.close()
+
+fn test_z21_pub_poll_with_poller_wakes_immediately():
+    var pub_sock = ZmtpPub.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let port = pub_sock.port()
+    let (poller, prc) = NetPoller.new()
+    assert(prc == 0)
+
+    // 1. Cross-thread wake while blocked inside poll_with_poller(5000).
+    let p_box = Box.new(poller)
+    let p_raw = p_box.into_raw() as i64
+    let waker = spawn_os(move () => {
+        let (tm, trc) = NetPoller.new()
+        if trc == 0:
+            let ef: List[i32] = []
+            let ee: List[i32] = []
+            let _w = tm.poll(&ef, &ee, 35)
+            var tmc = tm
+            tmc.close()
+        let p_ptr = p_raw as *const NetPoller
+        if unsafe { (*p_ptr).wake() }: 0 else: 1
+    })
+    let t0 = now_ns()
+    let p_ref = p_raw as *const NetPoller
+    let woken = pub_sock.poll_with_poller(unsafe { &*p_ref }, 5000).unwrap()
+    let dt_ms = (now_ns() - t0) / 1000000
+    assert(woken)
+    assert(dt_ms >= 20 and dt_ms < 1000)
+    assert(join(waker) == 0)
+
+    // 2. Simultaneous wake AND incoming SUB socket readiness: both must be handled (peer accepted!).
+    var sub = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    assert(unsafe { (*p_ref).wake() })
+    let (tm2, trc2) = NetPoller.new()
+    if trc2 == 0:
+        let ef: List[i32] = []
+        let ee: List[i32] = []
+        let _w = tm2.poll(&ef, &ee, 25)
+        var tmc2 = tm2
+        tmc2.close()
+    let woken2 = pub_sock.poll_with_poller(unsafe { &*p_ref }, 500).unwrap()
+    assert(woken2)
+    assert(pub_sock.peer_count() == 1)
+
+    sub.close()
+    var p_reclaim = unsafe { (p_raw as *mut NetPoller) as Box[NetPoller] }
+    unsafe { (*p_reclaim.as_mut_ptr()).close() }
+    drop(p_reclaim)
+    pub_sock.close()
+
+fn test_z22_snapshot_abort_queue_ping_and_closed_error():
+    var router = ZmtpRouter.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let port = router.port()
+
+    let id1 = bytes_from_str("snap-p1")
+    let id2 = bytes_from_str("snap-p2")
+    var d1 = ZmtpDealer.connect_begin("127.0.0.1", port, id1[0..id1.len()]).unwrap()
+    var d2 = ZmtpDealer.connect_begin("127.0.0.1", port, id2[0..id2.len()]).unwrap()
+    pump_router_until(router, 2, 2000)
+    assert(d1.finish_handshake(2000).is_ok())
+    assert(d2.finish_handshake(2000).is_ok())
+
+    // Concatenate ZMTP PING + application message in a single TCP transmission on peer 2.
+    let pctx = bytes_from_str("snap")
+    let ping_wire = zmtp_encode_ping(0u16, pctx[0..pctx.len()]).unwrap()
+    var frames: List[List[u8]] = []
+    frames.push(bytes_from_str("after-ping-exec"))
+    let msg_wire = zmtp_encode_message(&frames)
+    var combined = List[u8].with_capacity(ping_wire.len() + msg_wire.len())
+    var i: isize = 0
+    while i < ping_wire.len():
+        combined.push(ping_wire[i])
+        i = i + 1
+    i = 0
+    while i < msg_wire.len():
+        combined.push(msg_wire[i])
+        i = i + 1
+    assert(d2.send_raw(combined[0..combined.len()]).is_ok())
+
+    // Wait briefly for loopback delivery, then freeze abort queue; PING must NOT terminate snapshot early!
+    let (tm, trc) = NetPoller.new()
+    if trc == 0:
+        let ef: List[i32] = []
+        let ee: List[i32] = []
+        let _w = tm.poll(&ef, &ee, 25)
+        var tmc = tm
+        tmc.close()
+
+    let (frozen, hit_limit) = router.snapshot_abort_queue(250).unwrap()
+    assert(frozen == 1 and not hit_limit)
+    let popped = router.pop_inbound_abort_snapshot().unwrap()
+    assert(popped.len() == 2 and str_from_bytes(&popped[0]) == "snap-p2" and str_from_bytes(&popped[1]) == "after-ping-exec")
+    assert(router.pop_inbound_abort_snapshot().is_none())
+
+    match d2.recv_raw_item(2000).unwrap().unwrap():
+        ZmtpFrameItem.Command(cname, cbody) =>
+            assert(cname == "PONG" and str_from_bytes(&cbody) == "snap")
+        _ => assert(false)
+
+    // Round 7 P2-3: Fragmented message arriving steadily across > 100ms (five 30ms chunks = ~120ms < 250ms window)
+    // MUST reset partial_wait_start on poll_once(5) progress and freeze the complete message!
+    var frag_frames: List[List[u8]] = []
+    frag_frames.push(bytes_from_str("frag-part-0-0123456789"))
+    frag_frames.push(bytes_from_str("frag-part-1-abcdefghij"))
+    let frag_wire = zmtp_encode_message(&frag_frames)
+    let split_n: isize = 5
+    let chunk_sz = frag_wire.len() / split_n
+    // Send chunk 0 immediately so has_partial_inbound() is true on snapshot entry.
+    assert(d1.send_raw(frag_wire[0..chunk_sz]).is_ok())
+    let (tmf, trcf) = NetPoller.new()
+    if trcf == 0:
+        let ef: List[i32] = []
+        let ee: List[i32] = []
+        let _w = tmf.poll(&ef, &ee, 10)
+        var tmc = tmf
+        tmc.close()
+
+    let d1_box = Box.new(d1)
+    let d1_raw = d1_box.into_raw() as i64
+    let trickler = spawn_os(move () => {
+        var ci: isize = 1
+        while ci < split_n:
+            let (ts, tsrc) = NetPoller.new()
+            if tsrc == 0:
+                let ef: List[i32] = []
+                let ee: List[i32] = []
+                let _w = ts.poll(&ef, &ee, 30)
+                var tsc = ts
+                tsc.close()
+            let s0 = ci * chunk_sz
+            let s1 = if ci + 1 == split_n: frag_wire.len() else: (ci + 1) * chunk_sz
+            if unsafe { (*(d1_raw as *mut ZmtpDealer)).send_raw(frag_wire[s0..s1]) }.is_err():
+                return 1
+            ci = ci + 1
+        0
+    })
+    let (frozen_f, hit_limit_f) = router.snapshot_abort_queue(350).unwrap()
+    assert(join(trickler) == 0)
+    var d1_reclaim = unsafe { (d1_raw as *mut ZmtpDealer) as Box[ZmtpDealer] }
+    assert(frozen_f == 1 and not hit_limit_f)
+    let pop_f = router.pop_inbound_abort_snapshot().unwrap()
+    assert(pop_f.len() == 3 and str_from_bytes(&pop_f[0]) == "snap-p1" and str_from_bytes(&pop_f[1]) == "frag-part-0-0123456789" and str_from_bytes(&pop_f[2]) == "frag-part-1-abcdefghij")
+    assert(router.pop_inbound_abort_snapshot().is_none())
+
+    unsafe { (*d1_reclaim.as_mut_ptr()).close() }
+    drop(d1_reclaim)
+    d2.close()
+    router.close()
+    assert(router.snapshot_abort_queue(50).is_err())
+
 fn main:
     test_z1_z2_greeting()
     test_z3_frame_codec()
@@ -1146,4 +1466,8 @@ fn main:
     test_z6_z7_z16_router_dealer_req_and_handover()
     test_z8_z17_pub_sub()
     test_z9_z10_z11_z12_ping_pong_expiry_and_staged_greeting()
+    test_z19_router_pending_bytes_and_drain()
+    test_z20_pub_pending_drain_overflow_and_slow_sub_isolation()
+    test_z21_pub_poll_with_poller_wakes_immediately()
+    test_z22_snapshot_abort_queue_ping_and_closed_error()
     print("ok")

@@ -207,7 +207,7 @@ fn wire_extract_header(header_json: &Json) -> Result[WireHeader, WireError]:
             Ok(WireHeader { msg_id, session, username, date, msg_type, version })
         _ => Err(WireError.InvalidHeader("header is not a JSON object"))
 
-fn wire_header_to_json(hdr: &WireHeader) -> str:
+pub fn wire_header_to_json(hdr: &WireHeader) -> str:
     "{\"date\":" ++ json_quote(&hdr.date) ++ ",\"msg_id\":" ++ json_quote(&hdr.msg_id) ++ ",\"msg_type\":" ++ json_quote(&hdr.msg_type) ++ ",\"session\":" ++ json_quote(&hdr.session) ++ ",\"username\":" ++ json_quote(&hdr.username) ++ ",\"version\":" ++ json_quote(&hdr.version) ++ "}"
 
 pub fn WireSession.with_history_limit(key: str, session_id: str, username: str, max_history: i64) -> WireSession:

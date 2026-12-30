@@ -533,57 +533,67 @@ pub fn connection_write_private_atomic_with(path: &str, content: &str, renamer: 
 pub fn connection_merge_and_write(path: &str, info: &ConnectionInfo) -> Result[bool, ConnectionError]:
     comptime if Target.os == .Windows:
         return Err(ConnectionError.InsecureConfiguration("private 0600 connection file creation requires restricted ACL support on Windows"))
-    let _norm = connection_validate(info)?
-    var existing_doc: Option[Json] = None
-    var existing_secure = false
-    let exist_mode = with_fs_file_mode(path)
-    if exist_mode < 0:
-        if exist_mode != -2:
-            return Err(ConnectionError.Io(f"failed inspecting existing connection path {path} (errno {0 - exist_mode})"))
     else:
-        if not conn_mode_is_regular(exist_mode):
-            return Err(ConnectionError.InsecureConfiguration("existing connection path is not a regular file"))
-        existing_secure = conn_mode_is_private_regular(exist_mode)
-        let prev_text = match read_file(path):
-            Ok(s) => s
-            Err(e) => return Err(ConnectionError.Io(e.message()))
-        let parsed = match from_json_strict[Json](&prev_text):
-            Ok(v) => v
-            Err(_) => return Err(ConnectionError.InvalidJson("existing connection file is not valid strict JSON"))
-        match &parsed:
-            Json.Object(_) => ()
-            _ => return Err(ConnectionError.InvalidJson("existing connection file root must be a JSON object"))
-        existing_doc = Some(parsed)
+        let _norm = connection_validate(info)?
+        var existing_doc: Option[Json] = None
+        var existing_secure = false
+        let exist_mode = with_fs_file_mode(path)
+        if exist_mode < 0:
+            if exist_mode != -2:
+                return Err(ConnectionError.Io(f"failed inspecting existing connection path {path} (errno {0 - exist_mode})"))
+        else:
+            if not conn_mode_is_regular(exist_mode):
+                return Err(ConnectionError.InsecureConfiguration("existing connection path is not a regular file"))
+            existing_secure = conn_mode_is_private_regular(exist_mode)
+            let prev_text = match read_file(path):
+                Ok(s) => s
+                Err(e) => return Err(ConnectionError.Io(e.message()))
+            let parsed = match from_json_strict[Json](&prev_text):
+                Ok(v) => v
+                Err(_) => return Err(ConnectionError.InvalidJson("existing connection file is not valid strict JSON"))
+            match &parsed:
+                Json.Object(_) => ()
+                _ => return Err(ConnectionError.InvalidJson("existing connection file root must be a JSON object"))
+            existing_doc = Some(parsed)
 
-    let merged_map = conn_build_merged_json_map(
+        let merged_map = conn_build_merged_json_map(
+            match &existing_doc:
+                Some(v) => Some(conn_json_clone(v)?)
+                None => None,
+            info
+        )?
         match &existing_doc:
-            Some(v) => Some(conn_json_clone(v)?)
-            None => None,
-        info
-    )?
-    match &existing_doc:
-        Some(Json.Object(prev_map)) =>
-            if conn_json_maps_equal(prev_map, &merged_map) and existing_secure:
-                return Ok(false)
-        _ => ()
+            Some(Json.Object(prev_map)) =>
+                if conn_json_maps_equal(prev_map, &merged_map) and existing_secure:
+                    return Ok(false)
+            _ => ()
 
-    let merged_val = Json.Object(merged_map)
-    let out_text = match to_json_pretty(&merged_val, 2):
-        Ok(s) => s ++ "\n"
-        Err(_) => return Err(ConnectionError.InvalidJson("failed serializing merged connection file"))
+        let merged_val = Json.Object(merged_map)
+        let out_text = match to_json_pretty(&merged_val, 2):
+            Ok(s) => s ++ "\n"
+            Err(_) => return Err(ConnectionError.InvalidJson("failed serializing merged connection file"))
 
-    connection_write_private_atomic_with(path, &out_text, (src: &str, dst: &str) => {
-        match rename_file(src, dst):
-            Ok(_) => 0
-            Err(_) => -1
-    })?
-    Ok(true)
+        connection_write_private_atomic_with(path, &out_text, (src: &str, dst: &str) => {
+            match rename_file(src, dst):
+                Ok(_) => 0
+                Err(_) => -1
+        })?
+        Ok(true)
+
+fn conn_is_not_found_errno(code: i32) -> bool:
+    comptime if Target.os == .Windows:
+        code == 2 or code == 3
+    else:
+        code == 2
 
 pub fn connection_cleanup_file(path: &str, owned_by_kernel: bool) -> Result[bool, ConnectionError]:
     if not owned_by_kernel:
         return Ok(false)
-    if not file_exists(path):
-        return Ok(false)
     match remove_file(path):
         Ok(_) => Ok(true)
+        Err(.Os(code, _)) =>
+            if conn_is_not_found_errno(code):
+                Ok(false)
+            else:
+                Err(ConnectionError.Io(f"failed removing connection file (os error {code})"))
         Err(e) => Err(ConnectionError.Io(e.message()))
