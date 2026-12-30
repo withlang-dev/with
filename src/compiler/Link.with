@@ -144,21 +144,14 @@ fn link_stage_darwin_lib_archive(dirs: &List[str], name: &str) -> str:
         if link_stage_file_exists(base ++ ".a"): return base ++ ".a"
     ""
 
-fn link_stage_is_temp_archive_path(path: &str) -> bool:
-    if not path.ends_with(".a"):
-        return false
-    var i = 0
-    while i + 3 < path.len():
-        if path.slice(i, (i + 3)) == ".o.":
-            return link_stage_is_digit(path[(i + 3)])
-        i = i + 1
-    false
+fn link_stage_is_temp_archive_path(path: &str):
+    if not path.ends_with(".a"): return false
+    let at = path.index_of(".o.")
+    at >= 0 and at + 3 < path.len() and link_stage_is_digit(path[at + 3])
 
-fn link_stage_framework_name(lib: &str) -> str:
+fn link_stage_framework_name(lib: &str):
     let prefix = "framework:"
-    if lib.len() > prefix.len() and lib.slice(0, prefix.len()) == prefix:
-        return lib.slice(prefix.len(), lib.len())
-    ""
+    if lib.starts_with(prefix): lib.slice(prefix.len(), lib.len()) else: ""
 
 fn link_stage_lib_args(lib: &str, is_darwin: i32) -> List[str]:
     let out: List[str] = []

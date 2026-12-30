@@ -16,6 +16,11 @@ type SourceLocation {
 
 type Location = SourceLocation
 
+fn source_char_end(text: &str, start: isize):
+    var end = start + 1
+    while end < text.len() and (text[end] & 0xC0) == 0x80: end += 1
+    end
+
 fn Source.from_string(path: &str, text: &str, file_id: FileId) -> Source:
     Source {
         path: with_str_clone_ref(path),

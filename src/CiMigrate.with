@@ -1449,8 +1449,7 @@ fn ci_migrate_ensure_parent_dir(path: &str):
     if dir_end > 0:
         with_fs_mkdir_p(path.slice(0, dir_end))
 
-fn ci_migrate_path_is_c_file(path: &str) -> bool:
-    path.len() > 2 and path.slice(path.len() - 2, path.len()) == ".c"
+fn ci_migrate_path_is_c_file(path: &str): path.len() > 2 and path.ends_with(".c")
 
 fn ci_migrate_basename_is_hidden(path: &str) -> bool:
     let base = ci_migrate_path_basename(path)
@@ -1858,7 +1857,7 @@ fn ci_shard_unesc(s: &str) -> str:
     var i: isize = 0
     while i < s.len():
         let c = s[i]
-        if c == 92 and i + 1 < s.len():
+        if c == 92 and i + 1 < s.len() and s[i + 1] < 128:
             if i > start: out.push_str(s.slice(start, i))
             let n = s[i + 1]
             if n == 110: out.push_str("\n")
@@ -3237,7 +3236,7 @@ fn ci_migrate_apply_writes_clauses() -> i32:
         var pos: isize = 0
         var replaced_any = false
         while pos + marker_prefix_len <= text_len:
-            if text[pos] == 64 and (pos == 0 or text[pos - 1] != 34) and ci_str_matches_at(text, pos as i32, marker_prefix):
+            if text[pos] == 64 and (pos == 0 or text[pos - 1] != 34) and ci_str_matches_at(text, pos, marker_prefix):
                 let name_start = pos + marker_prefix_len
                 var name_end = name_start
                 while name_end + 1 < text_len and not (text[name_end] == 64 and text[name_end + 1] == 64):

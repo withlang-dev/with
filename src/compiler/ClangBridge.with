@@ -3386,7 +3386,7 @@ fn macro_source_is_define_line(source: &str) -> bool:
     i = i + 1
     while i < bridge_len(source) and (bridge_byte_at(source, i) == 32 or bridge_byte_at(source, i) == 9):
         i = i + 1
-    i + 6 <= bridge_len(source) and bridge_slice(source, i, (i + 6)) == "define"
+    bridge_starts_with(source[i..], "define")
 
 unsafe fn macro_session_add_from_define_line(ms: *mut MacroSession, line_ptr: *const u8, loc_ptr: *const u8, origin_flags: i32):
     if line_ptr as i64 == 0:

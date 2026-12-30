@@ -2315,6 +2315,7 @@ test/behavior/behav_user_run_is_quiet.with	*	excluded: subprocess: spawns compil
 test/behavior/behav_utf8_adversarial_no_hole.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_utf8_fmt_precision_and_slice.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_utf8_fs_io_net_process.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_utf8_source_path.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_utf8_str_slice_end_boundary_panics.with	*	evaluator
 test/behavior/behav_utf8_str_slice_start_boundary_panics.with	*	evaluator
 test/behavior/behav_utf8_unicode_escapes.with	*	excluded: c-interop: requires C ABI or FFI lowering

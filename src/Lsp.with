@@ -307,7 +307,7 @@ fn json_unescape(s: &str) -> str:
     var i: isize = 0
     while i < s.len():
         let ch = s[i]
-        if ch == 92 and i + 1 < s.len():
+        if ch == 92 and i + 1 < s.len() and s[i + 1] < 128:
             if i > start: out.push_str(s.slice(start, i))
             let next = s[(i + 1)]
             if next == 110:

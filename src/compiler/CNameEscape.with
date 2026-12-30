@@ -1,4 +1,5 @@
 use rt.rt_core
+use Source.source_char_end
 
 fn ci_names_prelude_function(name: &str) -> bool:
     name == "print" or name == "eprint" or name == "write" or name == "ewrite" or
@@ -81,19 +82,19 @@ fn ci_char_lower(ch: i32) -> str:
         return with_str_from_byte(ch + 32)
     with_str_from_byte(ch)
 
-fn ci_compute_snake_prefix(name: &str) -> str:
+fn ci_compute_snake_prefix(name: &str):
     let len = with_str_len(name)
     if len == 0:
         return ""
     var result = ""
     var prev_lower = false
     var prev_upper = false
-    var i: i64 = 0
+    var i = 0
     while i < len:
         let ch = with_str_byte_at_ref(name, i)
+        let end = source_char_end(name, i)
         let is_upper = ch >= 65 and ch <= 90
         let is_lower_ch = ch >= 97 and ch <= 122
-        let is_digit = ch >= 48 and ch <= 57
         if is_upper:
             if prev_lower:
                 result = result ++ "_"
@@ -103,25 +104,11 @@ fn ci_compute_snake_prefix(name: &str) -> str:
                     if with_str_len(result) > 0:
                         result = result ++ "_"
             result = result ++ ci_char_lower(ch)
-            prev_upper = true
-            prev_lower = false
-        else if is_lower_ch:
-            result = result ++ with_str_slice_ref(name, i, i + 1)
-            prev_upper = false
-            prev_lower = true
-        else if is_digit:
-            result = result ++ with_str_slice_ref(name, i, i + 1)
-            prev_upper = false
-            prev_lower = false
-        else if ch == 95:
-            result = result ++ "_"
-            prev_upper = false
-            prev_lower = false
         else:
-            result = result ++ with_str_slice_ref(name, i, i + 1)
-            prev_upper = false
-            prev_lower = false
-        i = i + 1
+            result = result ++ name[i..end]
+        prev_upper = is_upper
+        prev_lower = is_lower_ch
+        i = end
     result ++ "_"
 
 fn ci_strip_snake_prefix(fn_name: &str, prefix: &str) -> str:
@@ -129,7 +116,7 @@ fn ci_strip_snake_prefix(fn_name: &str, prefix: &str) -> str:
     let flen = with_str_len(fn_name)
     if flen <= plen:
         return ""
-    if with_str_slice_ref(fn_name, 0, plen) == prefix:
+    if fn_name.starts_with(prefix):
         return with_str_slice_ref(fn_name, plen, flen)
     ""
 
@@ -138,7 +125,7 @@ fn ci_strip_struct_prefix(fn_name: &str, struct_name: &str) -> str:
     let flen = with_str_len(fn_name)
     if flen <= slen + 1:
         return ""
-    if with_str_slice_ref(fn_name, 0, slen) == struct_name and with_str_byte_at_ref(fn_name, slen) == 95:
+    if fn_name.starts_with(struct_name) and with_str_byte_at_ref(fn_name, slen) == 95:
         return with_str_slice_ref(fn_name, slen + 1, flen)
     var matches = true
     var ci: i64 = 0

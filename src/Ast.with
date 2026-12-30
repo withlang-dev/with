@@ -1,6 +1,7 @@
 use compiler.foundation.Ids.Symbol
 use compiler.foundation.Ids.NodeId
 use Span
+use Source.source_char_end
 use compiler.foundation.Ids.FileId
 use Token
 use InternPool
@@ -2856,7 +2857,7 @@ fn ast_validate_string_literal(content: &str, is_fstring: bool, is_cstr: bool, i
                 let hi = ast_hex_digit_value(content[i + 2] as i32)
                 let lo = ast_hex_digit_value(content[i + 3] as i32)
                 if hi < 0 or lo < 0:
-                    return "invalid hex escape sequence '\\x" ++ content.slice(i + 2, i + 4) ++ "': expected two hexadecimal digits"
+                    return "invalid hex escape sequence '\\x" ++ content.slice(i + 2, source_char_end(content, i + 3)) ++ "': expected two hexadecimal digits"
                 if not is_cstr and hi * 16 + lo >= 0x80:
                     return "non-ASCII hex escape '\\x" ++ content.slice(i + 2, i + 4) ++ "' is not allowed in UTF-8 str literal (use '\\u{...}' for Unicode scalar values, '[0x80u8, ...]' for raw bytes, or 'c\"...\"' for raw C bytes)"
                 i += 4
@@ -2889,7 +2890,7 @@ fn ast_validate_string_literal(content: &str, is_fstring: bool, is_cstr: bool, i
             if esc == 'n' or esc == 't' or esc == 'r' or esc == '0' or esc == '\\' or esc == '"' or esc == '\'' or esc == '{' or esc == '}':
                 i += 2
                 continue
-            return "unknown escape sequence '\\" ++ content.slice(i + 1, i + 2) ++ "' in string literal (supported: \\n \\t \\r \\0 \\\\ \\\" \\' \\{ \\} \\xHH \\u{H...})"
+            return "unknown escape sequence '\\" ++ content.slice(i + 1, source_char_end(content, i + 1)) ++ "' in string literal (supported: \\n \\t \\r \\0 \\\\ \\\" \\' \\{ \\} \\xHH \\u{H...})"
         if not is_cstr and ch >= 0x80:
             let step = ast_utf8_seq_len(content, i)
             if step == 0:

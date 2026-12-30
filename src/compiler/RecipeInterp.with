@@ -1,5 +1,6 @@
 use std.string.StringBuilder
 use compiler.Runtime
+use Source.source_char_end
 use rt.rt_core
 
 
@@ -34,7 +35,7 @@ fn py_unescape(body: &str, raw: bool) -> str:
     let n = body.len()
     var start = 0
     while i < n:
-        if body[i] != '\\' or i + 1 >= n:
+        if body[i] != '\\' or i + 1 >= n or body[i + 1] >= 128:
             i = i + 1
             continue
         out.push_str(body.slice(start, i))
@@ -87,7 +88,7 @@ fn py_lex_fstring(body: &str, line: i32, out0: List[PyTok]) -> List[PyTok]:
                 if body[j] == '{': depth = depth + 1
                 if body[j] == '}': depth = depth - 1
                 j = j + 1
-            let field = body.slice(i + 1, j - 1)
+            let field = body.slice(i + 1, if depth == 0: j - 1 else: j)
             out.push(py_tok(PT_STR, literal.to_str(), line))
             literal = StringBuilder.new()
             out.push(py_tok(PT_OP, "f{", line))
@@ -98,8 +99,10 @@ fn py_lex_fstring(body: &str, line: i32, out0: List[PyTok]) -> List[PyTok]:
             out.push(py_tok(PT_OP, "f}", line))
             i = j
         else:
-            literal.push_str(body.slice(i, i + 1))
-            i = i + 1
+            let start = i
+            i += 1
+            while i < n and body[i] != '{' and body[i] != '}': i += 1
+            literal.push_str(body[start..i])
     out.push(py_tok(PT_STR, literal.to_str(), line))
     out.push(py_tok(PT_OP, "]fstr", line))
     out
@@ -193,20 +196,21 @@ fn py_lex(src: &str) -> List[PyTok]:
             continue
         if c == '(' or c == '[' or c == '{': depth = depth + 1
         if c == ')' or c == ']' or c == '}': depth = depth - 1
-        if i + 2 < n:
+        if i + 2 < n and src[i + 2] < 128:
             let three = src.slice(i, i + 3)
             if three == "**=" or three == "//=" or three == "...":
                 out.push(py_tok(PT_OP, three, line))
                 i = i + 3
                 continue
-        if i + 1 < n:
+        if i + 1 < n and src[i + 1] < 128:
             let two = src.slice(i, i + 2)
             if two == "==" or two == "!=" or two == "<=" or two == ">=" or two == "+=" or two == "-=" or two == "*=" or two == "/=" or two == "->" or two == "**" or two == "//" or two == ":=" or two == "|=" or two == "%=":
                 out.push(py_tok(PT_OP, two, line))
                 i = i + 2
                 continue
-        out.push(py_tok(PT_OP, src.slice(i, i + 1), line))
-        i = i + 1
+        let end = source_char_end(src, i)
+        out.push(py_tok(PT_OP, src[i..end], line))
+        i = end
     if out.len() > 0 and out[out.len() - 1].kind != PT_NEWLINE: out.push(py_tok(PT_NEWLINE, "", line))
     while indents.len() > 1:
         indents.pop()
@@ -1212,8 +1216,10 @@ impl PyInterp:
                         out = out ++ part.s
                         i = i + close + 1
                     else:
-                        out = out ++ s.slice(i, i + 1)
-                        i = i + 1
+                        let start = i
+                        i += 1
+                        while i < n and s[i] != '{' and s[i] != '}': i += 1
+                        out = out ++ s[start..i]
                 return pv_str(out)
             if name == "join" and arg0.k == V_LIST:
                 var out = ""

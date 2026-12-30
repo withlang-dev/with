@@ -108,14 +108,7 @@ fn lock_str_compare(a: &str, b: &str) -> i32:
         return 1
     0
 
-fn lock_json_escape(value: &str):
-    var out = ""
-    for i in 0..value.len():
-        let ch = value[i]
-        if ch == 34 or ch == 92:
-            out = out ++ "\\"
-        out = out ++ value.slice(i, (i + 1))
-    out
+fn lock_json_escape(value: &str): conan_json_escape(value)
 
 fn lock_json_string(key: &str, value: &str, comma: bool):
     let q = "\x22"

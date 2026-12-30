@@ -80,16 +80,11 @@ fn codegen_hash_name_component(value: i64) -> str:
         return "n" ++ f"{0 - value}"
     f"{value}"
 
-fn fn_abi_std_tree_relative(path: &str) -> str:
+fn fn_abi_std_tree_relative(path: &str):
     if path.starts_with("lib/std/"):
         return path.slice("lib/".len(), path.len())
-    let marker = "/lib/std/"
-    var i = 0 as i64
-    while i + marker.len() <= path.len():
-        if path.slice(i, i + marker.len()) == marker:
-            return path.slice(i + "/lib/".len(), path.len())
-        i = i + 1
-    ""
+    let at = path.index_of("/lib/std/")
+    if at < 0: "" else: path.slice(at + "/lib/".len(), path.len())
 
 fn fn_abi_file_prefix_mapped(path: &str) -> str:
     if not fn_abi_file_prefix_map_names(path): return with_str_clone_ref(path)
