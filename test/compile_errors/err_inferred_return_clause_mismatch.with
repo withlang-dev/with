@@ -1,0 +1,6 @@
+//! expect-check-fail: function clause signature mismatch for 'classify'
+
+fn classify(0: i64): true
+fn classify(n: i64): n
+
+fn main: classify(1)

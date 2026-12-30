@@ -1756,6 +1756,9 @@ test/behavior/behav_infer_return_early_call.with	*	evaluator
 test/behavior/behav_infer_return_early_comparison.with	*	evaluator
 test/behavior/behav_infer_return_early_logical.with	*	evaluator
 test/behavior/behav_infer_return_tail_only_bool.with	*	evaluator
+test/behavior/behav_inferred_return_callable_values.with	*	evaluator
+test/behavior/behav_inferred_return_clause_alias.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
+test/behavior/behav_inferred_return_unit_callback.with	*	evaluator
 test/behavior/behav_inferred_return_view_beside_value.with	*	evaluator
 test/behavior/behav_inherent_generic_impl.with	*	evaluator
 test/behavior/behav_int_bit_methods_runtime.with	*	evaluator

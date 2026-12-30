@@ -1877,9 +1877,8 @@ impl Sema:
         fn_decl_nodes.insert(body_sym, node)
         fn_decl_source_paths.insert(body_sym, decl_source_path_for_index(decl_index))
         fn_clause_body_dispatch.insert(body_sym, dispatch_sym)
-        let dispatch_sig = get_sig(dispatch_sym)
-        if dispatch_sig >= 0:
-            copy_sig_alias(body_sym, dispatch_sig)
+        if clause_dispatch_alias(body_sym) != 0:
+            copy_sig_alias(body_sym, get_sig(dispatch_sym))
         if no_alloc_fns.contains(dispatch_sym):
             no_alloc_fns.insert(body_sym, 1)
         body_sym

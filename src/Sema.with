@@ -5930,7 +5930,10 @@ impl Sema:
         let te_start = type_extra.len()
         for pi in 0..param_count:
             type_extra.push(params[pi])
-        let tid = add_type(kind, te_start, param_count, ret as i32)
+        add_callable_type(kind, te_start, param_count, ret, flags)
+
+    mut fn add_callable_type(kind: i32, start: isize, param_count: isize, ret: i32, flags: i32):
+        let tid = add_type(kind, start, param_count, ret)
         if (flags & CALLABLE_UNSAFE) != 0:
             unsafe_fn_type_set.insert(tid as i32, 1)
         if (flags & CALLABLE_VARIADIC) != 0:
@@ -10182,12 +10185,29 @@ impl Sema:
         true
 
     mut fn set_sig_return_type(idx: i32, ret: i32):
-        if sig_idx_valid(idx) == false:
+        if not sig_idx_valid(idx) or sig_ret_types[idx] == ret:
             return
+        if types_frozen != 0:
+            sema_phase_bug("BUG: Sema.set_sig_return_type called after freeze_types")
+        let tid = sig_type_ids[idx]
+        if tid != 0:
+            let updated = add_callable_type(type_kinds[tid], type_d0[tid], type_d1[tid], ret, callable_type_flags(tid))
+            sig_type_ids[idx] = updated as i32
         sig_ret_types[idx] = ret
-        let fn_tid: i32 = sig_type_ids[idx]
-        if fn_tid >= 0 and fn_tid < type_d2.len():
-            type_d2[fn_tid] = ret
+
+    mut fn publish_sig_return_type(idx: i32, ret: i32):
+        set_sig_return_type(idx, ret)
+        body_typed_sigs.insert(idx, 1)
+        let dispatch = clause_dispatch_alias(sig_names[idx])
+        if dispatch != 0:
+            let source = get_sig(dispatch)
+            sig_type_ids[source] = sig_type_ids[idx]
+            sig_ret_types[source] = ret
+            body_typed_sigs.insert(source, 1)
+
+    fn clause_dispatch_alias(body_sym: i32):
+        let dispatch = fn_clause_body_dispatch.get(body_sym) ?? 0
+        if dispatch != 0 and fn_symbol_decl_node(dispatch) == fn_symbol_decl_node(body_sym): dispatch else: 0
 
     mut fn copy_sig_alias(alias: i32, source_sig: i32):
         if sig_idx_valid(source_sig) == false:

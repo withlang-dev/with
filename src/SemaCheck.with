@@ -2948,6 +2948,7 @@ impl Sema:
             let index = if reverse: count - 1 - di else: di
             if not automatic.contains(index): check_decl_body_in_order(index)
         check_automatic_json_methods(automatic)
+        check_inferred_clause_returns()
         resolve_allocating_callees()
         let saved_file_id = local_file_id
         var ci = 0
@@ -2976,6 +2977,20 @@ impl Sema:
         check_calls_against_live_global_views()
         order_global_initializers()
         check_script_capture_order()
+
+    mut fn check_inferred_clause_returns():
+        let saved_file = local_file_id
+        for group in 0..fn_clause_group_count():
+            let dispatch = fn_clause_group_name(group)
+            let source = get_sig(dispatch)
+            if not body_typed_sigs.contains(source): continue
+            for ci in 1..fn_clause_group_clause_count(group):
+                let node = fn_clause_group_clause(group, ci)
+                let clause = get_sig(fn_decl_semantic_symbol(node, 0))
+                if body_typed_sigs.contains(clause) and not types_identical(sig_return_type(source), sig_return_type(clause)):
+                    local_file_id = decl_source_file_id_for_index(find_decl_index(node))
+                    emit_error(f"function clause signature mismatch for '{pool_resolve(dispatch)}'", node)
+        local_file_id = saved_file
 
     mut fn decl_returns_view(decl: i32, di: i32) -> bool:
         let sig = get_sig(fn_decl_semantic_symbol_at(decl, ast.get_data0(decl as NodeId), di))
@@ -3018,6 +3033,8 @@ impl Sema:
             let fn_sym = fn_decl_semantic_symbol_at(decl, ast.get_data0(decl), di)
             if fn_sym != 0 and not body_decl_by_fn.contains(fn_sym):
                 body_decl_by_fn.insert(fn_sym, di)
+                let dispatch = clause_dispatch_alias(fn_sym)
+                if dispatch != 0: body_decl_by_fn.insert(dispatch, di)
             let meta = ast.find_fn_meta(decl)
             if meta < 0 or ast.fn_meta_tp_count(meta) != 0 or fn_decl_is_entry_point(decl) != 0: continue
             if ast.fn_meta_ret(meta) != 0 and not decl_returns_view(decl, di) and not decl_may_store_view_into_receiver(decl, di): continue
@@ -5318,8 +5335,7 @@ impl Sema:
             let contract = trait_impl_method_contract(decl, fn_name)
             if contract.ok != 0 and contract.ret_type != 0:
                 let contract_ret = fn_signature_return_type(ast.get_data2(decl), contract.ret_type as TypeId)
-                set_sig_return_type(sig_idx, contract_ret as i32)
-                body_typed_sigs.insert(sig_idx, 1)
+                publish_sig_return_type(sig_idx, contract_ret)
             assoc_type_bindings.clear()
             if saved_self != 0:
                 named_types.insert(syms.self_type, saved_self)
@@ -5994,13 +6010,12 @@ impl Sema:
         if not has_ret_annotation:
             if trait_contract.ok != 0 and trait_contract.ret_type != 0:
                 let contract_ret = fn_signature_return_type(flags, trait_contract.ret_type as TypeId)
-                set_sig_return_type(sig_idx, contract_ret as i32)
+                publish_sig_return_type(sig_idx, contract_ret)
                 check_annotated_body_result(body, body_ty, body_expected_ret, body_materializes_copy, sig_idx)
             else:
                 let inferred_ret = infer_unannotated_function_return_type(body, body_ty, fn_decl_is_entry_point(node))
                 let sig_ret = fn_signature_return_type(flags, inferred_ret as TypeId)
-                set_sig_return_type(sig_idx, sig_ret as i32)
-            body_typed_sigs.insert(sig_idx, 1)
+                publish_sig_return_type(sig_idx, sig_ret)
         else:
             check_annotated_body_result(body, body_ty, body_expected_ret, body_materializes_copy, sig_idx)
             if trait_contract.ok == 0: note_restated_fn_return(node, meta, flags, body, body_ty, ret_type, body_materializes_copy, fn_name)

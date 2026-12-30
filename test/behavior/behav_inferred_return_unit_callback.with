@@ -1,0 +1,11 @@
+//! expect-stdout: ok
+
+fn helper(a: i64, b: &str): a > 0 and b.len() > 0
+
+fn caller(cb: fn(i64, &str) -> Unit): cb(1, "hi")
+
+fn my_cb(a: i64, b: &str): ()
+
+fn main:
+    caller(my_cb)
+    print("ok")
