@@ -1,0 +1,21 @@
+//! expect: ok
+
+use shapes
+
+fn add(n: i32, mut t: Tally):
+    t.n += n
+    t.n
+
+fn transfer(mut a: Tally, mut b: Tally):
+    a.n -= 1
+    b.n += 1
+    b.n
+
+fn main:
+    var a = Tally { n: 2 }
+    var b = Tally { n: 5 }
+    let update = TallyUpdate { add: add }
+    print(update.add(3, a))
+    print(update_pair(transfer, a, b))
+    print(a.n)
+    print(b.n)

@@ -1173,32 +1173,23 @@ fn render_type_expr(pool: &AstPool, intern: &InternPool, node: NodeId) -> str:
             return "*mut " ++ render_type_expr(pool, intern, (pointee) as NodeId)
         return "*const " ++ render_type_expr(pool, intern, (pointee) as NodeId)
 
-    if kind == NodeKind.NK_TYPE_FN:
+    if kind == NodeKind.NK_TYPE_FN or kind == NodeKind.NK_TYPE_EXTERN_FN:
         let extra_start = pool.get_data0(node)
         let param_count = pool.get_data1(node)
         let ret = pool.get_data2(node)
+        let mut_mask = pool.fn_type_mut_mask(node)
         let out = StringBuilder.new()
         if pool.is_unsafe_fn_type_node(node): out.push_str("unsafe ")
+        if kind == NodeKind.NK_TYPE_EXTERN_FN: out.push_str("extern \"C\" ")
         out.push_str("fn(")
         for pi in 0..param_count:
             if pi > 0:
                 out.push_str(", ")
-            out.push_str(render_type_expr(pool, intern, (pool.get_extra(extra_start + pi)) as NodeId))
-        out.push_str(") -> " ++ render_type_expr(pool, intern, (ret) as NodeId))
-        return out.to_str()
-
-    if kind == NodeKind.NK_TYPE_EXTERN_FN:
-        let extra_start = pool.get_data0(node)
-        let param_count = pool.get_data1(node)
-        let ret = pool.get_data2(node)
-        let out = StringBuilder.new()
-        if pool.is_unsafe_fn_type_node(node): out.push_str("unsafe ")
-        out.push_str("extern \"C\" fn(")
-        for pi in 0..param_count:
-            if pi > 0:
-                out.push_str(", ")
-            out.push_str(render_type_expr(pool, intern, (pool.get_extra(extra_start + pi)) as NodeId))
-        out.push_str(") -> " ++ render_type_expr(pool, intern, (ret) as NodeId))
+            if pi < 32 and ((mut_mask >> pi) & 1) != 0: out.push_str("mut ")
+            out.push_str(render_type_expr(pool, intern, pool.get_extra(extra_start + pi) as NodeId))
+        if pool.is_variadic_fn_type_node(node):
+            out.push_str(if param_count > 0: ", ..." else: "...")
+        out.push_str(") -> " ++ render_type_expr(pool, intern, ret as NodeId))
         return out.to_str()
 
     if kind == NodeKind.NK_TYPE_TUPLE:

@@ -352,6 +352,7 @@ impl BundleEmitter:
             for pi in 0..param_count:
                 if pi > 0:
                     out = out ++ ", "
+                if sema.fn_type_param_is_mut(resolved as i32, pi): out = out ++ "mut "
                 out = out ++ spell(sema, sema.type_extra[(te_start + pi)])
             if sema.variadic_fn_type_set.contains(resolved as i32):
                 out = out ++ (if param_count > 0: ", ..." else: "...")

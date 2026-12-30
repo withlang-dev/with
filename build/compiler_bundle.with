@@ -152,7 +152,12 @@ pub fn run_package_interface_check_action(ctx: ActionCtx) -> i32:
     if source_fp.len() != 64 or source_fp != wi_fp:
         return cb_fail(ctx, "the interface's fingerprint (" ++ wi_fp ++ ") differs from the source's (" ++ source_fp ++ "); diff " ++ prefix ++ ".fp.tsv against " ++ prefix ++ ".wi.fp.tsv")
     var wrong = 0
-    let run_labels = ["ok_inferred_return_and_origins", "ok_generic_function_instantiated", "ok_generic_type_and_methods", "ok_comptime_function_reaches_a_private_one", "ok_suspends_allowed", "ok_inferred_global_origin_read"]
+    let rows = fs.read_text(prefix ++ ".fp.tsv")
+    for spelling in ["fn(i32, mut Tally) -> i32", "fn(mut Tally, mut Tally) -> i32", "CallbackInfo[unsafe fn(mut Tally, unsafe extern \"C\" fn(i32, ...) -> i32) -> i32]"]:
+        if not wi_text.contains(spelling) or not rows.contains(spelling):
+            wrong += 1
+            eprint("package-interface-check: missing `" ++ spelling ++ "` in the interface or declaration fingerprint")
+    let run_labels = ["ok_inferred_return_and_origins", "ok_generic_function_instantiated", "ok_generic_type_and_methods", "ok_comptime_function_reaches_a_private_one", "ok_suspends_allowed", "ok_inferred_global_origin_read", "ok_mut_callback"]
     let source_run_outputs = []
     for rel in programs:
         let path = dir ++ "/" ++ rel
