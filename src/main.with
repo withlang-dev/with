@@ -63,6 +63,7 @@ use compiler.Compilation.Config
 use Archive
 use compiler.Link
 use compiler.LinkCommand
+use compiler.SessionCell
 use compiler.PackageBundles
 use std.crypto.sha256.sha256_hash_str
 use std.crypto.sha256.sha256_hex
@@ -268,7 +269,7 @@ fn cli_value_or_prefix(argc: i32, flag: &str, prefix: &str) -> str:
     ""
 
 fn cli_known_flags() -> List[str]:
-    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--recursive", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--shared-defs", "--shared-fragment", "--stats", "--strict-effects", "--strip-comments", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
+    ["--abi-sha", "--alloc", "--baseline", "--binary", "--bundle-corpus", "--bundle-fingerprint", "--c-export-functions", "--c-export", "--c-sysroot", "--c-target", "--ceremony-census", "--check", "--contains", "--contract", "--convert-goto-to-structured", "--debug-alloc-filter", "--debug-alloc", "--deterministic", "--diff", "--dry-run", "--dump-abi", "--dump-ast", "--dump-async-mir", "--dump-drop-plan", "--dump-drop-state", "--dump-mir", "--dump-place-map", "--dump-project-info", "--dump-resolved", "--dump-tokens", "--dump-typed", "--emit-all", "--emit-bundle-interface", "--emit-bundle-manifest", "--emit-c", "--emit-contracts", "--emit-obj", "--emit-session-rt", "--emit-shared", "--exclude", "--exit-code", "--explain-mir-origin", "--explain", "--facade", "--facts", "--fail-fast", "--filter", "--force-reinstall", "--force", "--freestanding", "--from-source", "--generation", "--gir", "--graph", "--help", "--install-system-packages", "--ir-roundtrip", "--keep-binary", "--lib", "--link-bundle", "--link-object", "--macro-prefix-map", "--max-width", "--migrate-one", "--name", "--no-c-export", "--no-deps", "--no-prelude", "--no-runtime", "--no-std", "--open", "--out", "--output", "--overflow", "--pic", "--prefer-brace", "--prefer-colon", "--prefer-curly", "--prelude", "--quiet", "--recursive", "--refuse-module-rounds", "--release", "--runtime-generation", "--self-id", "--sema-body-order-reverse", "--session-state", "--shared-defs", "--shared-fragment", "--shared-runtime", "--stats", "--strict-effects", "--strip-comments", "--target", "--test", "--trace-alloc", "--trace-cleanup-edge", "--trace-ownership", "--trace-place", "--validate-all", "--agreement", "--agreement-inventory", "--test-argv0", "--eval-case", "--object-pairs", "--validate-only", "--validate-ownership", "--verbose", "--version", "--width-slice", "-D", "-e", "-f", "-g0", "-h", "-I", "-include", "-l", "-n", "-o", "-O0", "-O1", "-O2", "-O3", "-p", "-q", "-v", "-w"]
 
 fn cli_unknown_flag(argc: i32) -> str:
     let known = cli_known_flags()
@@ -302,7 +303,8 @@ fn cli_option_takes_value(arg: &str):
     arg == "--contains" or arg == "--baseline" or arg == "--exit-code" or arg == "--test" or
     arg == "--debug-alloc-filter" or arg == "--out" or arg == "--max-width" or
     arg == "--link-object" or arg == "--link-bundle" or arg == "--emit-bundle-manifest" or
-    arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus"
+    arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus" or
+    arg == "--shared-runtime" or arg == "--session-state"
 
 fn cli_apply_c_sysroot(argc: i32) -> bool:
     let c_sysroot = driver_first_flag_value(argc, "--c-sysroot")
@@ -1063,6 +1065,7 @@ fn run_cli(full_argc: i32) -> i32:
     if cli_command(argc) == "cc": return with_cc_main()
     if cli_command(argc) == "__ld": return with_ld_main()
     if cli_command(argc) == "__dsymutil": return with_dsymutil_cli_main()
+    if cli_command(argc) == "__session-cell": return run_session_cell_command(argc)
     if cli_command(argc) == "__facade-scan-shard": return (not migrate_run_facade_scan_shard(argc)) as i32
     if cli_command(argc) == "__facade-check-headers": return (not migrate_run_facade_check_headers(argc)) as i32
     if cli_command(argc) == "__dlltool": return with_dlltool_cli_main()
@@ -3608,6 +3611,18 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
     build_graph_time_origin = cmd_t0
     var actual_options = options
     var actual_source = move actual_options.source_path
+    if actual_options.output_kind == BuildOutputKind.SessionRuntime:
+        if actual_options.target_explicit:
+            target_spec_set_active(actual_options.target_kind)
+        if actual_options.output_path.len() == 0:
+            with_eprint("error: --emit-session-rt requires -o <output-dir>")
+            return 1
+        if not link_stage_emit_session_runtime(actual_options.output_path):
+            with_eprint("error: build failed")
+            link_stage_cleanup_current_process_temp_archives()
+            return 1
+        link_stage_cleanup_current_process_temp_archives()
+        return 0
     if actual_source == "":
         let root = build_graph_find_build_root(".")
         if root.len() == 0:
@@ -3723,6 +3738,18 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
         if obj_path == "":
             obj_path = link_stage_output_path_for_source(actual_options.source_path) ++ ".o"
         let result = comp.emit_object_to_path(actual_options.source_path, obj_path)
+        if result == "":
+            with_eprint("error: build failed")
+            link_stage_cleanup_current_process_temp_archives()
+            return 1
+        comp.print_warnings()
+        link_stage_cleanup_current_process_temp_archives()
+        return 0
+    if actual_options.output_kind == BuildOutputKind.Shared:
+        var shared_path = with_str_clone_ref(actual_options.output_path)
+        if shared_path == "":
+            shared_path = link_stage_output_path_for_source(actual_options.source_path) ++ link_stage_shared_lib_ext(target_spec_os())
+        let result = comp.emit_shared_to_path(actual_options.source_path, shared_path)
         if result == "":
             with_eprint("error: build failed")
             link_stage_cleanup_current_process_temp_archives()

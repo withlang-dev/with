@@ -1,6 +1,7 @@
 // Single-owner session value store and host callback ABI (Milestone 1).
 
 use rt.rt_core
+use std.traits
 
 pub const SESSION_ABI_VERSION: u64 = 1
 
@@ -19,19 +20,21 @@ pub type SessionSlot {
     state: SessionSlotState,
     mutable: bool,
     ptr: *mut u8,
-    drop_fn: extern "C" fn(*mut u8) -> Unit,
+    drop_fn: unsafe extern "C" fn(*mut u8) -> Unit,
 }
 
 @[repr(C)]
 pub type SessionHost {
     abi_version: u64,
     store: *mut u8,
-    commit_fn: unsafe extern "C" fn(*mut u8, *const u8, i64, u64, *const u8, i64, u64, u32, i32, *mut u8, extern "C" fn(*mut u8) -> Unit) -> i64,
+    commit_fn: unsafe extern "C" fn(*mut u8, *const u8, i64, u64, *const u8, i64, u64, u32, i32, *mut u8, unsafe extern "C" fn(*mut u8) -> Unit) -> i64,
     borrow_fn: unsafe extern "C" fn(*mut u8, *const u8, i64, u64, u64, i32) -> *mut u8,
 }
 
 pub type SessionStore {
     slots: List[SessionSlot],
+    pending: List[SessionSlot],
+    in_tx: bool,
     next_generation: u64,
 }
 
@@ -44,7 +47,55 @@ pub fn session_runtime_init_count() -> i64:
 pub fn session_runtime_shutdown_count() -> i64:
     with_runtime_shutdown_count()
 
-fn session_noop_drop(ptr: *mut u8) {}
+unsafe fn session_noop_drop(ptr: *mut u8) {}
+
+unsafe fn session_str_ptr(s: &str) -> *const u8:
+    if s.len() == 0:
+        return 0 as *const u8
+    *(s as *const str as *const *const u8)
+
+impl SessionHost:
+    pub fn check_abi() -> bool:
+        abi_version == SESSION_ABI_VERSION
+
+    pub unsafe fn commit_raw(
+        name: &str,
+        type_hash: u64,
+        type_name: &str,
+        cell_id: u64,
+        line: u32,
+        mutable: bool,
+        value_ptr: *mut u8,
+        drop_fn: unsafe extern "C" fn(*mut u8) -> Unit,
+    ) -> i64:
+        (commit_fn)(
+            self.store,
+            session_str_ptr(name),
+            name.len(),
+            type_hash,
+            session_str_ptr(type_name),
+            type_name.len(),
+            cell_id,
+            line,
+            mutable as i32,
+            value_ptr,
+            drop_fn,
+        )
+
+    pub unsafe fn borrow_raw(
+        name: &str,
+        expected_generation: u64,
+        expected_type_hash: u64,
+        want_mut: bool,
+    ) -> *mut u8:
+        (borrow_fn)(
+            self.store,
+            session_str_ptr(name),
+            name.len(),
+            expected_generation,
+            expected_type_hash,
+            want_mut as i32,
+        )
 
 unsafe fn session_host_commit(
     store_ptr: *mut u8,
@@ -57,13 +108,15 @@ unsafe fn session_host_commit(
     line: u32,
     mutable: i32,
     value_ptr: *mut u8,
-    drop_fn: extern "C" fn(*mut u8) -> Unit,
+    drop_fn: unsafe extern "C" fn(*mut u8) -> Unit,
 ) -> i64:
     if store_ptr as i64 == 0:
         return -1
     let name = with_str_from_bytes(name_ptr, name_len)
     let type_name = with_str_from_bytes(type_name_ptr, type_name_len)
     let store = store_ptr as *mut SessionStore
+    if (*store).in_tx:
+        return (*store).stage_commit(name, type_hash, type_name, cell_id, line, mutable != 0, value_ptr, drop_fn)
     (*store).commit(name, type_hash, type_name, cell_id, line, mutable != 0, value_ptr, drop_fn)
 
 unsafe fn session_host_borrow(
@@ -77,13 +130,13 @@ unsafe fn session_host_borrow(
     if store_ptr as i64 == 0:
         return 0 as *mut u8
     let name = with_str_from_bytes(name_ptr, name_len)
-    let store = store_ptr as *const SessionStore
+    let store = store_ptr as *mut SessionStore
     (*store).borrow(name, expected_generation, expected_type_hash, want_mut != 0)
 
 pub fn SessionStore.new() -> SessionStore:
-    SessionStore { slots: [], next_generation: 1u64 }
+    SessionStore { slots: [], pending: [], in_tx: false, next_generation: 1u64 }
 
-pub fn SessionStore.host_table(store_ptr: *mut SessionStore) -> SessionHost:
+pub unsafe fn SessionStore.host_table(store_ptr: *mut SessionStore) -> SessionHost:
     SessionHost {
         abi_version: SESSION_ABI_VERSION,
         store: store_ptr as *mut u8,
@@ -99,9 +152,20 @@ impl SessionStore:
                 count = count + 1
         count
 
+    pub fn pending_count() -> i64:
+        pending.len()
+
     pub fn find_slot(name: &str) -> i64:
         var idx = 0i64
         for slot in slots:
+            if slot.name == name:
+                return idx
+            idx = idx + 1
+        -1
+
+    fn find_pending(name: &str) -> i64:
+        var idx = 0i64
+        for slot in pending:
             if slot.name == name:
                 return idx
             idx = idx + 1
@@ -113,7 +177,11 @@ impl SessionStore:
             return 0u64
         slots[idx].generation
 
-    pub mut fn commit(
+    pub mut fn begin_tx():
+        let _discard = rollback_tx()
+        in_tx = true
+
+    pub unsafe mut fn stage_commit(
         name: &str,
         type_hash: u64,
         type_name: &str,
@@ -121,8 +189,95 @@ impl SessionStore:
         line: u32,
         mutable: bool,
         ptr: *mut u8,
-        drop_fn: extern "C" fn(*mut u8) -> Unit,
+        drop_fn: unsafe extern "C" fn(*mut u8) -> Unit,
     ) -> i64:
+        if not in_tx:
+            return -1
+        let existing = find_slot(name)
+        if existing >= 0 and slots[existing].state == SessionSlotState.Live:
+            return -1
+        if find_pending(name) >= 0:
+            return -1
+        var gen = next_generation
+        for _ in pending:
+            gen = gen + 1u64
+        pending.push(SessionSlot {
+            name: name.to_owned(),
+            generation: gen,
+            type_hash: type_hash,
+            type_name: type_name.to_owned(),
+            cell_id: cell_id,
+            line: line,
+            state: SessionSlotState.Live,
+            mutable: mutable,
+            ptr: ptr,
+            drop_fn: drop_fn,
+        })
+        pending.len() - 1
+
+    pub mut fn commit_tx() -> i64:
+        if not in_tx:
+            return 0
+        for slot in pending:
+            let existing = find_slot(slot.name)
+            if existing >= 0 and slots[existing].state == SessionSlotState.Live:
+                let _rolled = rollback_tx()
+                return -1
+        var committed = 0i64
+        for slot in pending:
+            let existing = find_slot(slot.name)
+            let published = SessionSlot {
+                name: slot.name.to_owned(),
+                generation: next_generation,
+                type_hash: slot.type_hash,
+                type_name: slot.type_name.to_owned(),
+                cell_id: slot.cell_id,
+                line: slot.line,
+                state: SessionSlotState.Live,
+                mutable: slot.mutable,
+                ptr: slot.ptr,
+                drop_fn: slot.drop_fn,
+            }
+            next_generation = next_generation + 1u64
+            if existing >= 0:
+                slots[existing] = published
+            else:
+                slots.push(published)
+            committed = committed + 1
+        pending = []
+        in_tx = false
+        committed
+
+    pub mut fn rollback_tx() -> i64:
+        var dropped = 0i64
+        var idx = pending.len()
+        while idx > 0:
+            idx = idx - 1
+            let p = pending[idx].ptr
+            let d = pending[idx].drop_fn
+            pending[idx].state = SessionSlotState.Unset
+            pending[idx].ptr = 0 as *mut u8
+            pending[idx].drop_fn = session_noop_drop
+            if p as i64 != 0:
+                unsafe:
+                    d(p)
+            dropped = dropped + 1
+        pending = []
+        in_tx = false
+        dropped
+
+    pub unsafe mut fn commit(
+        name: &str,
+        type_hash: u64,
+        type_name: &str,
+        cell_id: u64,
+        line: u32,
+        mutable: bool,
+        ptr: *mut u8,
+        drop_fn: unsafe extern "C" fn(*mut u8) -> Unit,
+    ) -> i64:
+        if in_tx:
+            return -1
         let existing = find_slot(name)
         if existing >= 0 and slots[existing].state == SessionSlotState.Live:
             return -1
@@ -146,7 +301,7 @@ impl SessionStore:
         slots.push(slot)
         slots.len() - 1
 
-    pub fn borrow(name: &str, expected_generation: u64, expected_type_hash: u64, want_mut: bool) -> *mut u8:
+    pub unsafe fn borrow(name: &str, expected_generation: u64, expected_type_hash: u64, want_mut: bool) -> *mut u8:
         let idx = find_slot(name)
         if idx < 0:
             return 0 as *mut u8
@@ -161,25 +316,32 @@ impl SessionStore:
             return 0 as *mut u8
         slot.ptr
 
-    pub mut fn mark_moved(name: &str) -> bool:
+    pub unsafe mut fn take_moved(name: &str) -> *mut u8:
         let idx = find_slot(name)
         if idx < 0 or slots[idx].state != SessionSlotState.Live:
-            return false
+            return 0 as *mut u8
+        let p = slots[idx].ptr
         slots[idx].state = SessionSlotState.Moved
         slots[idx].ptr = 0 as *mut u8
         slots[idx].drop_fn = session_noop_drop
-        true
+        p
 
-    pub mut fn mark_unset(name: &str) -> bool:
+    pub mut fn unset(name: &str) -> bool:
         let idx = find_slot(name)
         if idx < 0 or slots[idx].state != SessionSlotState.Live:
             return false
+        let p = slots[idx].ptr
+        let d = slots[idx].drop_fn
         slots[idx].state = SessionSlotState.Unset
         slots[idx].ptr = 0 as *mut u8
         slots[idx].drop_fn = session_noop_drop
+        if p as i64 != 0:
+            unsafe:
+                d(p)
         true
 
     pub mut fn shutdown() -> i64:
+        let _rolled = rollback_tx()
         var dropped = 0i64
         var idx = slots.len()
         while idx > 0:
@@ -191,6 +353,11 @@ impl SessionStore:
                 slots[idx].ptr = 0 as *mut u8
                 slots[idx].drop_fn = session_noop_drop
                 if p as i64 != 0:
-                    d(p)
+                    unsafe:
+                        d(p)
                 dropped = dropped + 1
         dropped
+
+impl Drop for SessionStore:
+    move fn drop():
+        let _d = shutdown()

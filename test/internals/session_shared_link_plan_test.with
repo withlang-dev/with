@@ -1,0 +1,241 @@
+//! expect-stdout: ok
+
+use compiler.Link
+use compiler.LinkCommand
+
+fn has_arg(command: &LinkStageCommand, needle: &str) -> bool:
+    for arg in command.args:
+        if arg == needle:
+            return true
+    false
+
+fn has_arg_containing(command: &LinkStageCommand, needle: &str) -> bool:
+    for arg in command.args:
+        if arg.contains(needle):
+            return true
+    false
+
+fn has_arg_pair(command: &LinkStageCommand, a: &str, b: &str) -> bool:
+    var i: i64 = 0
+    while i + 1 < command.args.len():
+        if command.args[i] == a and command.args[i + 1] == b:
+            return true
+        i = i + 1
+    false
+
+fn has_any_static_runtime(command: &LinkStageCommand) -> bool:
+    for arg in command.args:
+        let base = link_stage_basename(arg)
+        if base == "rt.o" or base == "fiber_asm.o" or (base.starts_with("wo_rt_") and base.ends_with(".o")):
+            return true
+    for inp in command.inputs:
+        let base = link_stage_basename(inp)
+        if base == "rt.o" or base == "fiber_asm.o" or (base.starts_with("wo_rt_") and base.ends_with(".o")):
+            return true
+    false
+
+fn push_u16_le(mut buf: List[u8], v: i64):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+
+fn push_u32_le(mut buf: List[u8], v: i64):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+    buf.push(((v >> 16) & 0xff) as u8)
+    buf.push(((v >> 24) & 0xff) as u8)
+
+fn push_coff_sym(mut buf: List[u8], name: &str, value: i64, section: i64, typ: i64, class: i64):
+    for i in 0..8:
+        if i < name.len():
+            buf.push(name[i])
+        else:
+            buf.push(0 as u8)
+    push_u32_le(buf, value)
+    push_u16_le(buf, section & 0xffff)
+    push_u16_le(buf, typ)
+    buf.push((class & 0xff) as u8)
+    buf.push(0 as u8)
+
+fn bytes_to_str(bytes: &List[u8]) -> str:
+    var out = ""
+    for b in bytes:
+        out = out ++ str_from_byte(b as i32)
+    out
+
+fn build_synthetic_coff() -> str:
+    var buf: List[u8] = []
+    push_u16_le(buf, 0x8664)
+    push_u16_le(buf, 2)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 20)
+    push_u32_le(buf, 8)
+    push_u16_le(buf, 0)
+    push_u16_le(buf, 0)
+    push_coff_sym(buf, "rt_fn", 0, 1, 0x20, 2)
+    push_coff_sym(buf, "rt_dat", 0, 2, 0x0, 2)
+    push_coff_sym(buf, "cmn_sym", 8, 0, 0x0, 2)
+    push_coff_sym(buf, "wk_sym", 0, 0, 0x0, 105)
+    push_coff_sym(buf, "ext_und", 0, 0, 0x0, 2)
+    push_coff_sym(buf, "loc_fn", 0, 1, 0x20, 3)
+    push_coff_sym(buf, "$int_l", 0, 1, 0x20, 2)
+    push_coff_sym(buf, ".Ltmp0", 0, 1, 0x20, 2)
+    push_u32_le(buf, 4)
+    bytes_to_str(&buf)
+
+fn main:
+    assert(link_stage_session_rt_filename("Macos") == "libwith_session_rt.dylib")
+    assert(link_stage_session_rt_filename("Linux") == "libwith_session_rt.so")
+    assert(link_stage_session_rt_filename("Windows") == "with_session_rt.dll")
+    assert(link_stage_shared_lib_ext("Macos") == ".dylib")
+    assert(link_stage_shared_lib_ext("Linux") == ".so")
+    assert(link_stage_shared_lib_ext("Windows") == ".dll")
+
+    let mac_rt = link_stage_make_session_rt_command_for(
+        "Macos", "aarch64", "ld64.lld", "/sdk/macos",
+        "/tmp/rt.o", "/tmp/fiber_asm.o", "/out/libwith_session_rt.dylib", "", ""
+    )
+    assert(has_arg(&mac_rt, "-dylib"))
+    assert(has_arg_pair(&mac_rt, "-arch", "arm64"))
+    assert(has_arg_pair(&mac_rt, "-install_name", "@rpath/libwith_session_rt.dylib"))
+    assert(not has_arg(&mac_rt, "-dead_strip"))
+    assert(has_arg(&mac_rt, "/tmp/rt.o"))
+    assert(has_arg(&mac_rt, "/tmp/fiber_asm.o"))
+    assert(has_arg(&mac_rt, "-lSystem"))
+
+    let mac_x64 = link_stage_make_session_rt_command_for(
+        "Macos", "x86_64", "ld64.lld", "/sdk/macos",
+        "/tmp/rt.o", "/tmp/fiber_asm.o", "/out/libwith_session_rt.dylib", "", ""
+    )
+    assert(has_arg_pair(&mac_x64, "-arch", "x86_64"))
+    let mac_bad = link_stage_make_session_rt_command_for(
+        "Macos", "riscv64", "ld64.lld", "/sdk/macos",
+        "/tmp/rt.o", "/tmp/fiber_asm.o", "/out/libwith_session_rt.dylib", "", ""
+    )
+    assert(mac_bad.linker.len() == 0)
+
+    for arch in ["x86_64", "aarch64"]:
+        let lin_rt = link_stage_make_session_rt_command_for(
+            "Linux", arch, "ld.lld", "/sdk/linux",
+            "/tmp/rt.o", "/tmp/fiber_asm.o", "/out/libwith_session_rt.so", "", ""
+        )
+        assert(has_arg(&lin_rt, "-shared"))
+        assert(has_arg_pair(&lin_rt, "-soname", "libwith_session_rt.so"))
+        assert(has_arg_pair(&lin_rt, "-z", "defs"))
+        assert(not has_arg_containing(&lin_rt, "crt1.o"))
+        assert(not has_arg_containing(&lin_rt, "crtbeginS.o"))
+        assert(not has_arg(&lin_rt, "--gc-sections"))
+        assert(has_arg_containing(&lin_rt, "/usr/lib/crti.o"))
+        assert(has_arg_containing(&lin_rt, "/usr/lib/clang_rt.crtbegin.o"))
+        assert(has_arg_containing(&lin_rt, "/usr/lib/libclang_rt.builtins.a"))
+        assert(has_arg_containing(&lin_rt, "/usr/lib/clang_rt.crtend.o"))
+        assert(has_arg_containing(&lin_rt, "/usr/lib/crtn.o"))
+        assert(has_arg(&lin_rt, "-lm"))
+        assert(has_arg(&lin_rt, "-lpthread"))
+        assert(has_arg(&lin_rt, "-ldl"))
+        assert(has_arg(&lin_rt, "-lc"))
+        assert(has_arg(&lin_rt, "/tmp/rt.o"))
+        assert(has_arg(&lin_rt, "/tmp/fiber_asm.o"))
+
+    for arch in ["x86_64", "aarch64"]:
+        let win_rt = link_stage_make_session_rt_command_for(
+            "Windows", arch, "lld-link", "/sdk/win",
+            "/tmp/rt.o", "/tmp/fiber_asm.o", "/out/with_session_rt.dll",
+            "/out/with_session_rt.def", "/out/with_session_rt.lib"
+        )
+        assert(has_arg(&win_rt, "/dll"))
+        assert(has_arg(&win_rt, "-lldmingw"))
+        assert(has_arg_containing(&win_rt, "dllcrt2.o"))
+        assert(not has_arg_containing(&win_rt, "/crt2.o"))
+        assert(not has_arg(&win_rt, "/entry:mainCRTStartup"))
+        assert(not has_arg(&win_rt, "/opt:ref"))
+        assert(has_arg(&win_rt, "/def:/out/with_session_rt.def"))
+        assert(has_arg(&win_rt, "/implib:/out/with_session_rt.lib"))
+        assert(has_arg(&win_rt, "/tmp/rt.o"))
+        assert(has_arg(&win_rt, "/tmp/fiber_asm.o"))
+
+    let coff = build_synthetic_coff()
+    let checked = extract_coff_dll_exports_checked(coff)
+    assert(checked.ok)
+    let exports = checked.symbols
+    assert(exports.len() == 2)
+    assert(exports[0].name == "rt_fn" and not exports[0].is_data)
+    assert(exports[1].name == "rt_dat" and exports[1].is_data)
+    assert(not extract_coff_dll_exports_checked("short").ok)
+    assert(not extract_coff_dll_exports_checked("!<arch>\nfake archive bytes").ok)
+    assert(not link_stage_coff_export_allowed("__with_internal"))
+    assert(not link_stage_coff_export_allowed("__wcu$0_helper"))
+    assert(not link_stage_coff_export_allowed("@feat.00"))
+
+    let mac_cell = link_stage_make_shared_cell_command_for(
+        "Macos", "aarch64", "ld64.lld", "/sdk/macos",
+        "/tmp/cell_1.o", "/out/libwith_session_rt.dylib", "/out/cell_1.dylib", ""
+    )
+    assert(has_arg(&mac_cell, "-dylib"))
+    assert(has_arg(&mac_cell, "/out/libwith_session_rt.dylib"))
+    assert(has_arg_pair(&mac_cell, "-rpath", "@loader_path"))
+    assert(has_arg_pair(&mac_cell, "-rpath", "@executable_path"))
+    assert(not has_any_static_runtime(&mac_cell))
+
+    let mac_worker = link_stage_make_shared_rt_worker_command_for(
+        "Macos", "aarch64", "ld64.lld", "/sdk/macos",
+        "/tmp/worker.o", "/out/libwith_session_rt.dylib", "/out/session_worker"
+    )
+    assert(not has_arg(&mac_worker, "-dylib"))
+    assert(has_arg(&mac_worker, "/out/libwith_session_rt.dylib"))
+    assert(has_arg_pair(&mac_worker, "-rpath", "@executable_path"))
+    assert(has_arg_pair(&mac_worker, "-rpath", "@loader_path"))
+    assert(not has_any_static_runtime(&mac_worker))
+
+    for arch in ["x86_64", "aarch64"]:
+        let lin_cell = link_stage_make_shared_cell_command_for(
+            "Linux", arch, "ld.lld", "/sdk/linux",
+            "/tmp/cell_1.o", "/out/libwith_session_rt.so", "/out/cell_1.so", ""
+        )
+        assert(has_arg(&lin_cell, "-shared"))
+        assert(has_arg_pair(&lin_cell, "-z", "defs"))
+        assert(has_arg_pair(&lin_cell, "-z", "origin"))
+        assert(has_arg_pair(&lin_cell, "-rpath", "$ORIGIN"))
+        assert(has_arg(&lin_cell, "/out/libwith_session_rt.so"))
+        assert(not has_any_static_runtime(&lin_cell))
+
+        let lin_worker = link_stage_make_shared_rt_worker_command_for(
+            "Linux", arch, "ld.lld", "/sdk/linux",
+            "/tmp/worker.o", "/out/libwith_session_rt.so", "/out/session_worker"
+        )
+        assert(not has_arg(&lin_worker, "-shared"))
+        assert(has_arg_pair(&lin_worker, "-z", "origin"))
+        assert(has_arg_pair(&lin_worker, "-rpath", "$ORIGIN"))
+        assert(has_arg(&lin_worker, "/out/libwith_session_rt.so"))
+        assert(not has_any_static_runtime(&lin_worker))
+
+        let win_cell = link_stage_make_shared_cell_command_for(
+            "Windows", arch, "lld-link", "/sdk/win",
+            "/tmp/cell_1.o", "/out/with_session_rt.lib", "/out/cell_1.dll", "/out/cell_1.def"
+        )
+        assert(has_arg(&win_cell, "/dll"))
+        assert(has_arg(&win_cell, "-lldmingw"))
+        assert(has_arg_containing(&win_cell, "dllcrt2.o"))
+        assert(not has_arg(&win_cell, "/entry:mainCRTStartup"))
+        assert(has_arg(&win_cell, "/def:/out/cell_1.def"))
+        assert(has_arg(&win_cell, "/out/with_session_rt.lib"))
+        assert(not has_any_static_runtime(&win_cell))
+
+        let win_worker = link_stage_make_shared_rt_worker_command_for(
+            "Windows", arch, "lld-link", "/sdk/win",
+            "/tmp/worker.o", "/out/with_session_rt.lib", "/out/session_worker.exe"
+        )
+        assert(not has_arg(&win_worker, "/dll"))
+        assert(has_arg(&win_worker, "-lldmingw"))
+        assert(has_arg(&win_worker, "/entry:mainCRTStartup"))
+        assert(has_arg_containing(&win_worker, "crt2.o"))
+        assert(has_arg(&win_worker, "/out/with_session_rt.lib"))
+        assert(not has_any_static_runtime(&win_worker))
+
+    let good_meta = "target darwin_aarch64\nabi-sha abc123\ngeneration gen42\npic 1\n"
+    assert(link_stage_validate_session_rt_meta(good_meta, "darwin_aarch64", "abc123", "gen42") == "")
+    assert(link_stage_validate_session_rt_meta(good_meta, "linux_x86_64", "abc123", "gen42").len() > 0)
+    assert(link_stage_validate_session_rt_meta(good_meta, "darwin_aarch64", "wrong_abi", "gen42").len() > 0)
+    assert(link_stage_validate_session_rt_meta(good_meta, "darwin_aarch64", "abc123", "wrong_gen").len() > 0)
+    assert(link_stage_validate_session_rt_meta("target darwin_aarch64\nabi-sha abc123\ngeneration gen42\npic 0\n", "darwin_aarch64", "abc123", "gen42").len() > 0)
+
+    print("ok")

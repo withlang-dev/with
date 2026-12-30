@@ -1,0 +1,90 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+use std.session.dynlib
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn shared_ext() -> str:
+    let host = os()
+    if host == "Windows": ".dll" else if host == "Macos": ".dylib" else: ".so"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let base = temp_root() ++ f"/with-rt-dynlib-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let rt_dir = base ++ "/rt"
+    let rt_build = run_to_files(&[compiler, "build", "--emit-session-rt", "-O1", "-o", rt_dir], base ++ "/rt.out", base ++ "/rt.err", 120000)
+    let rt_err = read_file(base ++ "/rt.err") ?? ""
+    assert(rt_build.code == 0, f"emit-session-rt failed (rc={rt_build.code}): {rt_err}")
+
+    let ext = shared_ext()
+    let rt_link = if ext == ".dll": rt_dir ++ "/with_session_rt.lib" else if ext == ".dylib": rt_dir ++ "/libwith_session_rt.dylib" else: rt_dir ++ "/libwith_session_rt.so"
+
+    let src_a = base ++ "/lib_a.with"
+    let src_b = base ++ "/lib_b.with"
+    let lib_a = rt_dir ++ "/lib_a" ++ ext
+    let lib_b = rt_dir ++ "/lib_b" ++ ext
+    assert(write_file(src_a, "@[c_export(\"with_dynlib_test_val\")]\nfn get_val() -> i64: 111\n").is_ok())
+    assert(write_file(src_b, "@[c_export(\"with_dynlib_test_val\")]\nfn get_val() -> i64: 222\n").is_ok())
+
+    let ba = run_to_files(&[compiler, "build", src_a, "--emit-shared", "--shared-runtime", rt_link, "-O1", "-o", lib_a], base ++ "/ba.out", base ++ "/ba.err", 120000)
+    let ba_err = read_file(base ++ "/ba.err") ?? ""
+    assert(ba.code == 0, f"build lib_a failed (rc={ba.code}): {ba_err}")
+
+    let bb = run_to_files(&[compiler, "build", src_b, "--emit-shared", "--shared-runtime", rt_link, "-O1", "-o", lib_b], base ++ "/bb.out", base ++ "/bb.err", 120000)
+    let bb_err = read_file(base ++ "/bb.err") ?? ""
+    assert(bb.code == 0, f"build lib_b failed (rc={bb.code}): {bb_err}")
+
+    let open_missing = unsafe { DynLib.open(base ++ "/does_not_exist" ++ ext) }
+    let missing_err = match open_missing:
+        Ok(_) => ""
+        Err(msg) => msg
+    assert(missing_err.len() > 0)
+
+    assert(unsafe { DynLib.open("") }.is_err())
+    assert(unsafe { DynLib.open("bad" ++ str_from_byte(0) ++ "path") }.is_err())
+
+    var handle_a = unsafe { DynLib.open(lib_a) }.unwrap()
+    var handle_b = unsafe { DynLib.open(lib_b) }.unwrap()
+
+    let missing_sym = unsafe { handle_a.symbol("with_dynlib_no_such_symbol") }
+    let sym_err = match missing_sym:
+        Ok(_) => ""
+        Err(msg) => msg
+    assert(sym_err.len() > 0)
+
+    assert(unsafe { handle_a.symbol("") }.is_err())
+    assert(unsafe { handle_a.symbol("bad" ++ str_from_byte(0) ++ "sym") }.is_err())
+
+    let sym_a = unsafe { handle_a.symbol("with_dynlib_test_val") }.unwrap()
+    let sym_b = unsafe { handle_b.symbol("with_dynlib_test_val") }.unwrap()
+    assert(sym_a != 0 and sym_b != 0 and sym_a != sym_b)
+
+    let fn_a: extern "C" fn() -> i64 = unsafe { transmute[extern "C" fn() -> i64](sym_a) }
+    let fn_b: extern "C" fn() -> i64 = unsafe { transmute[extern "C" fn() -> i64](sym_b) }
+    assert(fn_a() == 111)
+    assert(fn_b() == 222)
+
+    assert(unsafe { handle_a.close() }.is_ok())
+    assert(unsafe { handle_b.close() }.is_ok())
+
+    // Verify Drop closes DynLib automatically on scope exit.
+    if true:
+        let scoped = unsafe { DynLib.open(lib_a) }.unwrap()
+        let sym_s = unsafe { scoped.symbol("with_dynlib_test_val") }.unwrap()
+        let fn_s: extern "C" fn() -> i64 = unsafe { transmute[extern "C" fn() -> i64](sym_s) }
+        assert(fn_s() == 111)
+
+    let _done = remove_tree(base)
+    print("ok")

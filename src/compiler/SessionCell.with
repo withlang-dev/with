@@ -1,0 +1,789 @@
+use Ast
+use Diagnostic
+use InternPool
+use Lexer
+use Parser
+use Resolve
+use Sema
+use SemaTypes
+use Source
+use Token
+use compiler.BundleInterfaces
+use compiler.Compilation
+use compiler.DriverOptions
+use compiler.Link
+use compiler.LinkCommand
+use compiler.Runtime
+use compiler.foundation.Ids.FileId
+use compiler.foundation.Ids.NodeId
+use compiler.foundation.Ids.Symbol
+use compiler.foundation.Ids.TypeId
+use std.string.StringBuilder
+use rt.rt_core
+
+type SessionCellBinding {
+    name: str,
+    generation: u64,
+    type_hash: u64,
+    mutable: bool,
+    is_pod: bool,
+    cell_id: u64,
+    line: u32,
+    type_name: str,
+}
+
+type SessionCellState {
+    next_cell_id: u64,
+    next_generation: u64,
+    bindings: List[SessionCellBinding],
+}
+
+type SessionCellReadResult {
+    ok: bool,
+    error_msg: str,
+    state: SessionCellState,
+}
+
+type SessionCellCandidate {
+    name: str,
+    mutable: bool,
+    line: u32,
+}
+
+type SessionCellU64Parse {
+    ok: bool,
+    value: u64,
+}
+
+fn session_cell_parse_u64_strict(text: &str) -> SessionCellU64Parse:
+    if text.len() == 0:
+        return SessionCellU64Parse { ok: false, value: 0u64 }
+    var out = 0u64
+    for b in text.bytes():
+        if b < 48 or b > 57:
+            return SessionCellU64Parse { ok: false, value: 0u64 }
+        let digit = (b - 48) as u64
+        if out > (18446744073709551615u64 - digit) / 10u64:
+            return SessionCellU64Parse { ok: false, value: 0u64 }
+        out = out * 10u64 + digit
+    SessionCellU64Parse { ok: true, value: out }
+
+fn session_cell_valid_ident(name: &str) -> bool:
+    if name.len() == 0:
+        return false
+    var first = true
+    for b in name.bytes():
+        let is_alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+        let is_digit = b >= 48 and b <= 57
+        if first:
+            if not is_alpha:
+                return false
+            first = false
+        else if not is_alpha and not is_digit:
+            return false
+    true
+
+fn session_cell_hex_nibble(ch: u8) -> u64:
+    if ch >= 48 and ch <= 57:
+        return (ch - 48) as u64
+    if ch >= 97 and ch <= 102:
+        return (ch - 87) as u64
+    if ch >= 65 and ch <= 70:
+        return (ch - 55) as u64
+    0u64
+
+fn session_cell_type_hash(type_name: &str) -> u64:
+    let hex = bundle_text_sha256("with-session-type-v1:" ++ type_name)
+    var out = 0u64
+    var i = 0
+    while i < 16 and i < hex.len():
+        out = (out << 4u64) | session_cell_hex_nibble(hex[i])
+        i = i + 1
+    if out == 0u64:
+        return 1u64
+    out
+
+fn session_cell_read_state(path: &str) -> SessionCellReadResult:
+    var state = SessionCellState {
+        next_cell_id: 1u64,
+        next_generation: 1u64,
+        bindings: [],
+    }
+    if path.len() == 0:
+        return SessionCellReadResult { ok: false, error_msg: "empty session state path", state }
+    if runtime_file_exists(path) == 0:
+        return SessionCellReadResult { ok: true, error_msg: "", state }
+    let content = runtime_read_file(path)
+    if content.len() == 0:
+        return SessionCellReadResult { ok: false, error_msg: "session state file is empty or unreadable: " ++ path, state }
+    var saw_meta = false
+    for raw_line in content.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0:
+            continue
+        let cols = line.split("\t")
+        if cols.len() == 3 and cols[0] == "meta":
+            if saw_meta:
+                return SessionCellReadResult { ok: false, error_msg: "duplicate meta row in session state: " ++ path, state }
+            let cid = session_cell_parse_u64_strict(cols[1])
+            let gen = session_cell_parse_u64_strict(cols[2])
+            if not cid.ok or not gen.ok or cid.value == 0u64 or gen.value == 0u64:
+                return SessionCellReadResult { ok: false, error_msg: "invalid meta counters in session state: " ++ path, state }
+            state.next_cell_id = cid.value
+            state.next_generation = gen.value
+            saw_meta = true
+        else if cols.len() == 9 and cols[0] == "slot":
+            let name = cols[1]
+            if not session_cell_valid_ident(name) or session_cell_has_binding(state.bindings, name):
+                return SessionCellReadResult { ok: false, error_msg: "invalid or duplicate slot name in session state: " ++ name, state }
+            let gen = session_cell_parse_u64_strict(cols[2])
+            let thash = session_cell_parse_u64_strict(cols[3])
+            let cid = session_cell_parse_u64_strict(cols[6])
+            let ln = session_cell_parse_u64_strict(cols[7])
+            if not gen.ok or not thash.ok or not cid.ok or not ln.ok or gen.value == 0u64 or cid.value == 0u64 or ln.value == 0u64:
+                return SessionCellReadResult { ok: false, error_msg: "invalid numeric slot field in session state for " ++ name, state }
+            if (cols[4] != "0" and cols[4] != "1") or (cols[5] != "0" and cols[5] != "1"):
+                return SessionCellReadResult { ok: false, error_msg: "invalid boolean flag in session state for " ++ name, state }
+            let tname = cols[8]
+            if tname.len() == 0:
+                return SessionCellReadResult { ok: false, error_msg: "empty type name in session state for " ++ name, state }
+            if thash.value != session_cell_type_hash(tname):
+                return SessionCellReadResult { ok: false, error_msg: "type hash mismatch in session state for " ++ name, state }
+            state.bindings.push(SessionCellBinding {
+                name: with_str_clone_ref(name),
+                generation: gen.value,
+                type_hash: thash.value,
+                mutable: cols[4] == "1",
+                is_pod: cols[5] == "1",
+                cell_id: cid.value,
+                line: ln.value as u32,
+                type_name: with_str_clone_ref(tname),
+            })
+        else:
+            return SessionCellReadResult { ok: false, error_msg: "malformed row in session state: " ++ path, state }
+    if not saw_meta:
+        return SessionCellReadResult { ok: false, error_msg: "missing meta header in session state: " ++ path, state }
+    var expected_gen = 1u64
+    for b in state.bindings:
+        if b.generation != expected_gen or b.generation >= state.next_generation or b.cell_id >= state.next_cell_id:
+            return SessionCellReadResult { ok: false, error_msg: "slot counter out of bounds or non-sequential in session state for " ++ b.name, state }
+        expected_gen = expected_gen + 1u64
+    if state.next_generation != expected_gen:
+        return SessionCellReadResult { ok: false, error_msg: "session state next_generation does not match recorded slots in " ++ path, state }
+    SessionCellReadResult { ok: true, error_msg: "", state }
+
+fn session_cell_write_state(path: &str, state: &SessionCellState) -> bool:
+    let dir = link_stage_dirname(path)
+    if dir.len() > 0 and runtime_mkdir_p(dir) != 0:
+        runtime_eprint("error: could not create directory for session state " ++ path)
+        return false
+    let sb = StringBuilder.new()
+    sb.push_str(f"meta\t{state.next_cell_id}\t{state.next_generation}\n")
+    for b in state.bindings:
+        let mflag = if b.mutable: "1" else: "0"
+        let pflag = if b.is_pod: "1" else: "0"
+        sb.push_str(f"slot\t{b.name}\t{b.generation}\t{b.type_hash}\t{mflag}\t{pflag}\t{b.cell_id}\t{b.line}\t{b.type_name}\n")
+    let tmp = path ++ f".{runtime_getpid()}.{runtime_clock_nanos()}.tmp"
+    if runtime_write_file(tmp, sb.to_str()) != 0:
+        runtime_remove_file(tmp)
+        runtime_eprint("error: could not write temporary session state " ++ tmp)
+        return false
+    if runtime_rename(tmp, path) != 0:
+        runtime_remove_file(tmp)
+        runtime_eprint("error: could not commit session state " ++ path)
+        return false
+    true
+
+fn session_cell_has_binding(bindings: &List[SessionCellBinding], name: &str) -> bool:
+    for b in bindings:
+        if b.name == name:
+            return true
+    false
+
+fn session_cell_has_candidate(candidates: &List[SessionCellCandidate], name: &str) -> bool:
+    for c in candidates:
+        if c.name == name:
+            return true
+    false
+
+fn session_cell_line_of_offset(source: &str, offset: i32) -> u32:
+    var line = 1u32
+    var i = 0
+    while i < offset and i < source.len():
+        if source[i] == 10:
+            line = line + 1u32
+        i = i + 1
+    line
+
+fn session_cell_decl_label(pool: &AstPool, intern: &InternPool, decl: NodeId) -> str:
+    let k = pool.kind(decl)
+    if k == NodeKind.NK_FN_DECL:
+        let nm = intern.resolve(pool.get_data0(decl) as Symbol)
+        if nm == "main":
+            return "explicit `fn main` (session cells use implicit-main mode, D299)"
+        return "top-level `fn` declaration `" ++ nm ++ "`"
+    if k == NodeKind.NK_TYPE_DECL:
+        return "top-level `type`/`enum` declaration"
+    if k == NodeKind.NK_USE_DECL:
+        return "top-level `use` import"
+    if k == NodeKind.NK_TRAIT_DECL:
+        return "top-level `trait` declaration"
+    if k == NodeKind.NK_IMPL_DECL:
+        return "top-level `impl` block"
+    if k == NodeKind.NK_EXTERN_FN:
+        return "top-level `extern` declaration"
+    if k == NodeKind.NK_C_IMPORT:
+        return "top-level `c_import` declaration"
+    if k == NodeKind.NK_LET_DECL:
+        return "top-level module global/const declaration"
+    "top-level declaration"
+
+fn session_cell_escape_str(text: &str) -> str:
+    let sb = StringBuilder.with_capacity(text.len())
+    var idx = 0
+    for ch in text.bytes():
+        if ch == 92:
+            sb.push_str("\\\\")
+        else if ch == 34:
+            sb.push_str("\\\"")
+        else if ch == 10:
+            sb.push_str("\\n")
+        else if ch == 13:
+            sb.push_str("\\r")
+        else if ch == 9:
+            sb.push_str("\\t")
+        else:
+            sb.push_str(text.slice(idx, idx + 1))
+        idx = idx + 1
+    sb.to_str()
+
+fn session_cell_offset_inside_string_token(tokens: &TokenList, offset: i32) -> bool:
+    var ti = 0
+    while ti < tokens.len():
+        let tag = tokens.get_tag(ti)
+        if tag == TokenKind.TK_EOF:
+            break
+        if tag == TokenKind.TK_STRING_LIT or tag == TokenKind.TK_C_STRING_LIT or tag == TokenKind.TK_STRING_START or tag == TokenKind.TK_STRING_FRAGMENT or tag == TokenKind.TK_STRING_END:
+            let s = tokens.get_start(ti)
+            let e = tokens.get_end(ti)
+            if offset > s and offset < e:
+                return true
+        ti = ti + 1
+    false
+
+fn session_cell_indent_lines(source: &str) -> str:
+    let lexer = Lexer.init(source, 0)
+    let tokens = lexer.tokenize()
+    let sb = StringBuilder.with_capacity(source.len() + 64)
+    var at_line_start = true
+    var i = 0
+    let n = source.len()
+    while i < n:
+        let ch = source[i]
+        if at_line_start and ch != 10:
+            if not session_cell_offset_inside_string_token(tokens, i as i32):
+                sb.push_str("    ")
+            at_line_start = false
+        sb.push_str(source.slice(i, i + 1))
+        if ch == 10:
+            at_line_start = true
+        i = i + 1
+    if n > 0 and source[n - 1] != 10:
+        sb.push_str("\n")
+    sb.to_str()
+
+fn session_cell_prior_param_list(bindings: &List[SessionCellBinding], include_host: bool) -> str:
+    let sb = StringBuilder.new()
+    var need_comma = false
+    if include_host:
+        sb.push_str("__with_host: &SessionHost")
+        need_comma = true
+    for b in bindings:
+        if need_comma:
+            sb.push_str(", ")
+        if b.mutable:
+            sb.push_str("mut ")
+            sb.push_str(b.name)
+            sb.push_str(": ")
+            sb.push_str(b.type_name)
+        else if b.is_pod:
+            sb.push_str(b.name)
+            sb.push_str(": ")
+            sb.push_str(b.type_name)
+        else:
+            sb.push_str(b.name)
+            sb.push_str(": &")
+            sb.push_str(b.type_name)
+        need_comma = true
+    sb.to_str()
+
+fn session_cell_build_probe_source(prior: &List[SessionCellBinding], normalized_source: &str) -> str:
+    let sb = StringBuilder.new()
+    sb.push_str("fn __with_session_probe(")
+    sb.push_str(session_cell_prior_param_list(prior, false))
+    sb.push_str(") -> i32:\n")
+    sb.push_str(session_cell_indent_lines(normalized_source))
+    sb.push_str("    0\n")
+    sb.to_str()
+
+fn session_cell_build_wrapper_source(
+    prior: &List[SessionCellBinding],
+    new_bindings: &List[SessionCellBinding],
+    normalized_source: &str,
+) -> str:
+    let sb = StringBuilder.new()
+    sb.push_str("use std.session.store\n")
+    sb.push_str("use std.box\n\n")
+    var idx = 0
+    for nb in new_bindings:
+        sb.push_str(f"unsafe fn __with_session_drop_{idx}(ptr: *mut u8):\n")
+        sb.push_str(f"    let _owned = (ptr as *mut {nb.type_name}) as Box[{nb.type_name}]\n\n")
+        sb.push_str(f"fn __with_session_commit_{idx}(host: &SessionHost, val: {nb.type_name}) -> i64:\n")
+        sb.push_str("    let raw = Box.new(val).into_raw() as *mut u8\n")
+        let mut_lit = if nb.mutable: "true" else: "false"
+        let esc_name = session_cell_escape_str(nb.name)
+        let esc_tname = session_cell_escape_str(nb.type_name)
+        sb.push_str(f"    let rc = unsafe {{ host.commit_raw(\"{esc_name}\", {nb.type_hash}u64, \"{esc_tname}\", {nb.cell_id}u64, {nb.line}u32, {mut_lit}, raw, __with_session_drop_{idx}) }}\n")
+        sb.push_str("    if rc < 0:\n")
+        sb.push_str("        unsafe:\n")
+        sb.push_str(f"            __with_session_drop_{idx}(raw)\n")
+        sb.push_str("    rc\n\n")
+        idx = idx + 1
+
+    sb.push_str("fn __with_session_body(")
+    sb.push_str(session_cell_prior_param_list(prior, true))
+    sb.push_str(") -> i32:\n")
+    sb.push_str(session_cell_indent_lines(normalized_source))
+    var cidx = 0
+    for nb in new_bindings:
+        sb.push_str(f"    if __with_session_commit_{cidx}(__with_host, {nb.name}) < 0:\n")
+        sb.push_str("        return -2\n")
+        cidx = cidx + 1
+    sb.push_str("    0\n\n")
+
+    sb.push_str("@[c_export(\"with_session_cell_abi_version\")]\n")
+    sb.push_str("fn with_session_cell_abi_version() -> u64:\n")
+    sb.push_str("    SESSION_ABI_VERSION\n\n")
+
+    sb.push_str("@[c_export(\"with_session_cell_alloc_id\")]\n")
+    sb.push_str("fn with_session_cell_alloc_id() -> i64:\n")
+    sb.push_str("    session_allocator_identity()\n\n")
+
+    sb.push_str("@[c_export(\"with_session_cell_runtime_counts\")]\n")
+    sb.push_str("unsafe fn with_session_cell_runtime_counts(out_init: *mut i64, out_shutdown: *mut i64):\n")
+    sb.push_str("    *out_init = session_runtime_init_count()\n")
+    sb.push_str("    *out_shutdown = session_runtime_shutdown_count()\n\n")
+
+    sb.push_str("@[c_export(\"with_session_cell_run\")]\n")
+    sb.push_str("unsafe fn with_session_cell_run(host_raw: *mut u8) -> i32:\n")
+    sb.push_str("    if host_raw as i64 == 0:\n")
+    sb.push_str("        return -1\n")
+    sb.push_str("    let host = &(*(host_raw as *const SessionHost))\n")
+    sb.push_str("    if not host.check_abi():\n")
+    sb.push_str("        return -1\n")
+    var pidx = 0
+    for pb in prior:
+        let esc_name = session_cell_escape_str(pb.name)
+        let want_mut = if pb.mutable: "true" else: "false"
+        sb.push_str(f"    let __slot_{pidx} = host.borrow_raw(\"{esc_name}\", {pb.generation}u64, {pb.type_hash}u64, {want_mut})\n")
+        sb.push_str(f"    if __slot_{pidx} as i64 == 0:\n")
+        sb.push_str("        return -3\n")
+        pidx = pidx + 1
+    sb.push_str("    __with_session_body(host")
+    var aidx = 0
+    for pb in prior:
+        if pb.mutable:
+            sb.push_str(f", *(__slot_{aidx} as *mut {pb.type_name})")
+        else if pb.is_pod:
+            sb.push_str(f", *(__slot_{aidx} as *const {pb.type_name})")
+        else:
+            sb.push_str(f", &(*(__slot_{aidx} as *const {pb.type_name}))")
+        aidx = aidx + 1
+    sb.push_str(")\n")
+    sb.to_str()
+
+fn session_cell_span_inside_any_closure(pool: &AstPool, node: NodeId) -> bool:
+    let ns = pool.get_start(node)
+    let ne = pool.get_end(node)
+    for nid in 1..pool.node_count():
+        let cand = nid as NodeId
+        if pool.kind(cand) == NodeKind.NK_CLOSURE:
+            let cs = pool.get_start(cand)
+            let ce = pool.get_end(cand)
+            if ns >= cs and ne <= ce:
+                return true
+    false
+
+fn session_cell_check_all_nodes(
+    cell_path: &str,
+    pool: &AstPool,
+    intern: &InternPool,
+    prior: &List[SessionCellBinding],
+) -> bool:
+    for nid in 1..pool.node_count():
+        let node = nid as NodeId
+        let k = pool.kind(node)
+        if k == NodeKind.NK_RETURN and not session_cell_span_inside_any_closure(pool, node):
+            runtime_eprint("error: " ++ cell_path ++ ": `return` at cell level is not supported in M1 session cells")
+            return false
+        if k == NodeKind.NK_MOVE_ARG and not session_cell_span_inside_any_closure(pool, node):
+            var inner = pool.get_data0(node) as NodeId
+            while inner != 0 and pool.kind(inner) == NodeKind.NK_GROUPED:
+                inner = pool.get_data0(inner) as NodeId
+            if inner != 0 and pool.kind(inner) == NodeKind.NK_IDENT:
+                let moved_name = intern.resolve(pool.get_data0(inner) as Symbol)
+                if session_cell_has_binding(prior, moved_name):
+                    runtime_eprint("error: " ++ cell_path ++ ": moving prior session binding `" ++ moved_name ++ "` across cells is not supported in M1")
+                    return false
+    true
+
+fn session_cell_validate_ast(
+    cell_path: &str,
+    normalized_source: &str,
+    prior: &List[SessionCellBinding],
+    mut candidates: List[SessionCellCandidate],
+) -> bool:
+    let lexer = Lexer.init(normalized_source, 0)
+    let tokens = lexer.tokenize()
+    let intern = InternPool.init()
+    var diags = DiagnosticList.init()
+    var parser = Parser.init(tokens, normalized_source, FileId(0), intern, diags)
+    parser.enable_statement_main_mode()
+    let pool = parser.parse_module()
+    diags = parser.take_diags()
+
+    if parser.explicit_main_decl != 0:
+        runtime_eprint("error: " ++ cell_path ++ ": session cells use implicit-main mode (D299); remove explicit `fn main`")
+        return false
+
+    if diags.has_errors():
+        let src = Source.from_string(cell_path, normalized_source, 0)
+        diags.render_all(src)
+        return false
+
+    let synthesized_count = (parser.top_level_stmts.len() > 0) as i32
+    let explicit_decls = pool.decl_count() - synthesized_count
+    if explicit_decls > 0:
+        let decl = pool.get_decl(0)
+        let what = session_cell_decl_label(pool, intern, decl)
+        runtime_eprint("error: " ++ cell_path ++ ": " ++ what ++ " is not supported in M1 session cells")
+        return false
+
+    if not session_cell_check_all_nodes(cell_path, pool, intern, prior):
+        return false
+
+    for raw_stmt in parser.top_level_stmts:
+        let stmt = raw_stmt as NodeId
+        let k = pool.kind(stmt)
+        if k == NodeKind.NK_LET_PATTERN or k == NodeKind.NK_LET_ELSE or k == NodeKind.NK_TUPLE_DESTRUCTURE:
+            runtime_eprint("error: " ++ cell_path ++ ": top-level destructuring or let-else bindings are not supported in M1 session cells")
+            return false
+        if k == NodeKind.NK_FN_DECL or k == NodeKind.NK_TYPE_DECL or k == NodeKind.NK_USE_DECL or k == NodeKind.NK_TRAIT_DECL or k == NodeKind.NK_IMPL_DECL:
+            runtime_eprint("error: " ++ cell_path ++ ": " ++ session_cell_decl_label(pool, intern, stmt) ++ " is not supported in M1 session cells")
+            return false
+        if k == NodeKind.NK_LET_BINDING:
+            let name = intern.resolve(pool.get_data0(stmt) as Symbol)
+            if name.starts_with("__with_"):
+                runtime_eprint("error: " ++ cell_path ++ ": binding name `" ++ name ++ "` is reserved by the session compiler")
+                return false
+            if session_cell_has_binding(prior, name):
+                runtime_eprint("error: " ++ cell_path ++ ": rebinding existing session variable `" ++ name ++ "` is not supported in M1")
+                return false
+            if session_cell_has_candidate(candidates, name):
+                runtime_eprint("error: " ++ cell_path ++ ": duplicate top-level binding `" ++ name ++ "` in the same cell is not supported in M1")
+                return false
+            let is_mut = (pool.get_data2(stmt) % 2) != 0
+            let line = session_cell_line_of_offset(normalized_source, pool.get_start(stmt))
+            candidates.push(SessionCellCandidate { name, mutable: is_mut, line })
+    true
+
+fn session_cell_find_probe_fn(pool: &AstPool, intern: &InternPool) -> NodeId:
+    for di in 0..pool.decl_count():
+        let decl = pool.get_decl(di)
+        if pool.kind(decl) == NodeKind.NK_FN_DECL:
+            if intern.resolve(pool.get_data0(decl) as Symbol) == "__with_session_probe":
+                return decl
+    0 as NodeId
+
+fn session_cell_is_owned_std_container(sg: StdGeneric) -> bool:
+    sg == StdGeneric.List or sg == StdGeneric.HashMap or sg == StdGeneric.HashSet or sg == StdGeneric.BTreeMap or sg == StdGeneric.BTreeSet or sg == StdGeneric.Option or sg == StdGeneric.Result or sg == StdGeneric.SlotMap
+
+fn session_cell_nonpersistable_reason(mut sema: Sema, tid: i32, mut visited: List[i32]) -> str:
+    if tid <= 0:
+        return "unresolved type"
+    let resolved = sema.resolve_alias(tid as TypeId) as i32
+    if visited.contains(resolved):
+        return ""
+    visited.push(resolved)
+    let tk = sema.get_type_kind(resolved as TypeId)
+    if tk == TypeKind.TY_REF: return "borrow"
+    if tk == TypeKind.TY_SLICE: return "slice"
+    if tk == TypeKind.TY_PTR: return "raw pointer"
+    if tk == TypeKind.TY_FN or tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_GENERIC_FN: return "function value"
+    if tk == TypeKind.TY_TRAIT_OBJ: return "trait object"
+    if tk == TypeKind.TY_ERR or tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER: return "non-value type"
+    if sema.type_is_ephemeral_value(resolved) or sema.facade_record_is_view_type(resolved):
+        return "ephemeral view"
+    if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_RANGE:
+        return session_cell_nonpersistable_reason(sema, sema.get_type_d0(resolved as TypeId), visited)
+    if tk == TypeKind.TY_TUPLE:
+        let te_start = sema.get_type_d0(resolved as TypeId)
+        for ei in 0..sema.get_type_d1(resolved as TypeId):
+            let why = session_cell_nonpersistable_reason(sema, sema.type_extra[te_start + ei], visited)
+            if why.len() > 0: return why
+        return ""
+    if tk == TypeKind.TY_GENERIC_INST:
+        let argc = sema.get_generic_inst_arg_count(resolved)
+        for ai in 0..argc:
+            let why = session_cell_nonpersistable_reason(sema, sema.get_generic_inst_arg(resolved, ai), visited)
+            if why.len() > 0: return why
+        let sg = sema.std_generic_of(resolved)
+        if session_cell_is_owned_std_container(sg):
+            return ""
+        if sg == StdGeneric.ListIter or sg == StdGeneric.ListIntoIter or sg == StdGeneric.IterAsGen or sg == StdGeneric.AdaptedIter:
+            return "iterator"
+        for fi in 0..sema.type_reflection_field_count(resolved):
+            let why = session_cell_nonpersistable_reason(sema, sema.type_reflection_field_type(resolved, fi), visited)
+            if why.len() > 0: return why
+        for vi in 0..sema.type_reflection_variant_count(resolved):
+            for pi in 0..sema.type_reflection_variant_payload_count(resolved, vi):
+                let why = session_cell_nonpersistable_reason(sema, sema.type_reflection_variant_payload_type(resolved, vi, pi), visited)
+                if why.len() > 0: return why
+        return ""
+    if tk == TypeKind.TY_STRUCT:
+        let te_start = sema.get_type_d1(resolved as TypeId)
+        for fi in 0..sema.get_type_d2(resolved as TypeId):
+            let why = session_cell_nonpersistable_reason(sema, sema.type_extra[te_start + fi * 3 + 1], visited)
+            if why.len() > 0: return why
+        return ""
+    if tk == TypeKind.TY_ENUM:
+        var pos = sema.get_type_d1(resolved as TypeId)
+        for _ in 0..sema.get_type_d2(resolved as TypeId):
+            let pc = sema.type_extra[pos + 1]
+            for pi in 0..pc:
+                let why = session_cell_nonpersistable_reason(sema, sema.type_extra[pos + 2 + pi], visited)
+                if why.len() > 0: return why
+            pos = pos + 2 + pc
+        return ""
+    ""
+
+fn session_cell_verify_prior_sema_types(
+    cell_path: &str,
+    mut sema: Sema,
+    probe_pool: &AstPool,
+    probe_fn: NodeId,
+    prior: &List[SessionCellBinding],
+) -> bool:
+    if prior.len() == 0:
+        return true
+    let fn_sym = probe_pool.get_data0(probe_fn)
+    let sig_idx = sema.get_sig(fn_sym)
+    if not sema.sig_idx_valid(sig_idx) or sema.sig_get_param_count(sig_idx) != prior.len():
+        runtime_eprint("error: " ++ cell_path ++ ": internal error verifying prior session parameter types")
+        return false
+    var pi = 0
+    for pb in prior:
+        let raw_tid = sema.sig_param_type(sig_idx, pi)
+        let resolved_raw = sema.resolve_alias(raw_tid as TypeId)
+        let slot_tid = if not pb.mutable and not pb.is_pod:
+            if sema.get_type_kind(resolved_raw) != TypeKind.TY_REF:
+                runtime_eprint("error: " ++ cell_path ++ ": prior binding `" ++ pb.name ++ "` parameter did not resolve to a borrow")
+                return false
+            sema.get_type_d0(resolved_raw)
+        else:
+            raw_tid
+        var prior_visited = []
+        let nonpersist = session_cell_nonpersistable_reason(sema, slot_tid, prior_visited)
+        if nonpersist.len() > 0:
+            runtime_eprint("error: " ++ cell_path ++ ": persisted session binding `" ++ pb.name ++ "` carries non-persistable " ++ nonpersist)
+            return false
+        let resolved_slot = sema.resolve_alias(slot_tid as TypeId)
+        let tk = sema.get_type_kind(resolved_slot)
+        let canonical = sema.type_name(slot_tid)
+        if canonical != pb.type_name:
+            runtime_eprint("error: " ++ cell_path ++ ": persisted session binding `" ++ pb.name ++ "` type spelling '" ++ pb.type_name ++ "' does not match canonical type '" ++ canonical ++ "'")
+            return false
+        if session_cell_type_hash(canonical) != pb.type_hash:
+            runtime_eprint("error: " ++ cell_path ++ ": persisted session binding `" ++ pb.name ++ "` type hash mismatch")
+            return false
+        let computed_pod = tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL
+        if computed_pod != pb.is_pod:
+            runtime_eprint("error: " ++ cell_path ++ ": persisted session binding `" ++ pb.name ++ "` POD classification mismatch")
+            return false
+        pi = pi + 1
+    true
+
+fn session_cell_extract_bindings(
+    cell_path: &str,
+    mut probe_comp: Compilation,
+    probe_pool: &AstPool,
+    prior: &List[SessionCellBinding],
+    candidates: &List[SessionCellCandidate],
+    cell_id: u64,
+    start_gen: u64,
+    mut out_bindings: List[SessionCellBinding],
+) -> bool:
+    let probe_fn = session_cell_find_probe_fn(probe_pool, probe_comp.zcu.pool)
+    if probe_fn == 0:
+        runtime_eprint("error: " ++ cell_path ++ ": internal error locating session probe function")
+        return false
+    let body = probe_pool.get_data1(probe_fn) as NodeId
+    if body == 0 or probe_pool.kind(body) != NodeKind.NK_BLOCK:
+        runtime_eprint("error: " ++ cell_path ++ ": internal error inspecting session probe block")
+        return false
+    if not session_cell_verify_prior_sema_types(cell_path, probe_comp.zcu.last_sema, probe_pool, probe_fn, prior):
+        return false
+    let extra_start = probe_pool.get_data0(body)
+    let stmt_count = probe_pool.get_data1(body)
+    var next_gen = start_gen
+    var cand_idx = 0
+    for si in 0..stmt_count:
+        let stmt = probe_pool.get_extra(extra_start + si) as NodeId
+        if probe_pool.kind(stmt) != NodeKind.NK_LET_BINDING:
+            continue
+        let name = probe_comp.zcu.pool.resolve(probe_pool.get_data0(stmt) as Symbol)
+        if probe_comp.zcu.last_sema.view_bound_let_nodes.contains(stmt as i32):
+            runtime_eprint("error: " ++ cell_path ++ ": top-level view binding `" ++ name ++ "` cannot persist across session cells")
+            return false
+        let tid = probe_comp.zcu.last_sema.typed_binding_types.get(stmt as i32) ?? 0
+        if tid == 0:
+            runtime_eprint("error: " ++ cell_path ++ ": could not determine concrete type for session binding `" ++ name ++ "`")
+            return false
+        var visited = []
+        let nonpersist = session_cell_nonpersistable_reason(probe_comp.zcu.last_sema, tid, visited)
+        if nonpersist.len() > 0:
+            runtime_eprint("error: " ++ cell_path ++ ": top-level binding `" ++ name ++ "` carries non-persistable " ++ nonpersist ++ " (`" ++ probe_comp.zcu.last_sema.type_name(tid) ++ "`) which cannot persist across session cells")
+            return false
+        let resolved = probe_comp.zcu.last_sema.resolve_alias(tid as TypeId)
+        let tk = probe_comp.zcu.last_sema.get_type_kind(resolved)
+        let type_str = probe_comp.zcu.last_sema.type_name(tid)
+        if type_str.len() == 0 or type_str.contains("<") or type_str.starts_with("impl "):
+            runtime_eprint("error: " ++ cell_path ++ ": binding `" ++ name ++ "` has non-spellable type `" ++ type_str ++ "`")
+            return false
+        let is_pod = tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL
+        let is_mut = if cand_idx < candidates.len(): candidates[cand_idx].mutable else: (probe_pool.get_data2(stmt) % 2) != 0
+        let line = if cand_idx < candidates.len(): candidates[cand_idx].line else: 1u32
+        cand_idx = cand_idx + 1
+        out_bindings.push(SessionCellBinding {
+            name: with_str_clone_ref(name),
+            generation: next_gen,
+            type_hash: session_cell_type_hash(type_str),
+            mutable: is_mut,
+            is_pod,
+            cell_id,
+            line,
+            type_name: type_str,
+        })
+        next_gen = next_gen + 1u64
+    if cand_idx != candidates.len():
+        runtime_eprint("error: " ++ cell_path ++ ": internal mismatch between parsed and checked session bindings")
+        return false
+    true
+
+fn run_session_cell_command(argc: i32) -> i32:
+    var state_path = ""
+    var shared_rt_path = ""
+    var cell_path = ""
+    var out_path = ""
+    var opt_level = 1
+    var i = 2
+    while i < argc:
+        let arg = with_arg_at(i)
+        if arg == "--session-state":
+            if i + 1 >= argc or with_arg_at(i + 1).starts_with("-"):
+                runtime_eprint("error: --session-state requires a path argument")
+                return 2
+            state_path = with_arg_at(i + 1)
+            i = i + 2
+        else if arg == "--shared-runtime":
+            if i + 1 >= argc or with_arg_at(i + 1).starts_with("-"):
+                runtime_eprint("error: --shared-runtime requires a path argument")
+                return 2
+            shared_rt_path = with_arg_at(i + 1)
+            i = i + 2
+        else if arg == "-o" or arg == "--output":
+            if i + 1 >= argc or with_arg_at(i + 1).starts_with("-"):
+                runtime_eprint("error: " ++ arg ++ " requires an output path argument")
+                return 2
+            out_path = with_arg_at(i + 1)
+            i = i + 2
+        else if arg == "-O1":
+            opt_level = 1
+            i = i + 1
+        else if arg == "-O2":
+            opt_level = 2
+            i = i + 1
+        else if arg == "-O3":
+            opt_level = 3
+            i = i + 1
+        else if arg.starts_with("-"):
+            runtime_eprint("error: unknown __session-cell option '" ++ arg ++ "'")
+            return 2
+        else if cell_path.len() == 0:
+            cell_path = arg
+            i = i + 1
+        else:
+            runtime_eprint("error: unexpected __session-cell argument '" ++ arg ++ "'")
+            return 2
+
+    if state_path.len() == 0 or shared_rt_path.len() == 0 or cell_path.len() == 0 or out_path.len() == 0:
+        runtime_eprint("usage: with __session-cell --session-state <state.tsv> --shared-runtime <rt> <cell.with> [-O1] -o <out_lib>")
+        return 2
+    let c_cell = resolve_canonical_module_key(cell_path)
+    let c_state = resolve_canonical_module_key(state_path)
+    let c_rt = resolve_canonical_module_key(shared_rt_path)
+    let c_out = resolve_canonical_module_key(out_path)
+    if c_cell == c_out or c_state == c_out or c_cell == c_state or c_rt == c_out:
+        runtime_eprint("error: __session-cell input, state, runtime and output paths must be distinct")
+        return 2
+    if runtime_file_exists(cell_path) == 0:
+        runtime_eprint("error: session cell source not found: " ++ cell_path)
+        return 1
+
+    let raw_source = runtime_read_file(cell_path)
+    let normalized = raw_source.replace("\r\n", "\n").replace("\r", "\n")
+    let loaded = session_cell_read_state(state_path)
+    if not loaded.ok:
+        runtime_eprint("error: " ++ loaded.error_msg)
+        return 1
+    var state = loaded.state
+    var candidates = []
+    if not session_cell_validate_ast(cell_path, normalized, state.bindings, candidates):
+        return 1
+
+    let probe_source = session_cell_build_probe_source(state.bindings, normalized)
+    var probe_comp = Compilation.init()
+    probe_comp.configure(opt_level, false, false, true)
+    probe_comp.set_debug_info(false)
+    let probe_pool = probe_comp.compile_source_text(cell_path, probe_source)
+    if probe_pool.decl_count() == 0 or not probe_comp.check_pool(probe_pool, cell_path):
+        return 1
+
+    var new_bindings = []
+    if not session_cell_extract_bindings(cell_path, probe_comp, probe_pool, state.bindings, candidates, state.next_cell_id, state.next_generation, new_bindings):
+        return 1
+
+    let wrapper_source = session_cell_build_wrapper_source(state.bindings, new_bindings, normalized)
+    let emit_comp = Compilation.init()
+    emit_comp.configure(opt_level, false, false, true)
+    emit_comp.set_debug_info(false)
+    emit_comp.set_pic_mode(true)
+    emit_comp.set_shared_runtime_path(shared_rt_path)
+    let staged_out = out_path ++ f".{runtime_getpid()}.{runtime_clock_nanos()}.staged"
+    let built = emit_comp.emit_shared_from_source_to_path(cell_path, wrapper_source, staged_out)
+    if built.len() == 0:
+        runtime_remove_file(staged_out)
+        return 1
+
+    state.next_cell_id = state.next_cell_id + 1u64
+    for nb in new_bindings:
+        state.next_generation = state.next_generation + 1u64
+        state.bindings.push(nb)
+    if not session_cell_write_state(state_path, state):
+        runtime_remove_file(staged_out)
+        return 1
+    if runtime_rename(staged_out, out_path) != 0:
+        runtime_remove_file(staged_out)
+        runtime_eprint("error: could not install compiled cell library " ++ out_path)
+        return 1
+    0

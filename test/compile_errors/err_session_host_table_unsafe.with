@@ -1,0 +1,7 @@
+//! expect-check-fail: unsafe
+
+use std.session.store
+
+fn main:
+    var store = SessionStore.new()
+    let _host = SessionStore.host_table(&raw mut store)
