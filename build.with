@@ -289,8 +289,7 @@ fn stage_rt_bundle_tags() -> List[str]:
 // #2703: every target beside the host whose corpus bundles the release
 // carries as `<name>@<tag>` slots: a cross build outside a checkout reads
 // its target's engines (pcre2, mlib, ...) from them, as it reads that
-// target's runtime from `rt@<tag>`. wasm32's are stage1's (#2131), the
-// others stage2's (cross_wo_bundle_targets).
+// target's runtime from `rt@<tag>`.
 fn carried_bundle_tags() -> List[str]:
     let tags: List[str] = List.new()
     for tag in stage_rt_bundle_tags():
@@ -390,35 +389,39 @@ fn cross_triple(tag: &str) -> str:
         return "wasm32-unknown-unknown"
     "x86_64-unknown-linux-gnu"
 
-// The pcre2-style bundle plan for a cross tag: the same corpus, compiled by
-// the release compiler with --target=<triple> into its own store slot and
-// out/wo/<tag>/ (build/wo.with; #946). For the host's own tag (the linux_x86_64
-// cross compiler built on linux-x86_64) it is the host plan: both once
-// installed into one store slot, <store>/<name>/<tag>-<abi>, two targets
-// owning each file (#2014).
-fn cross_wo_plan(ctx: &BuildCtx, host_plan: &WoBundle, tag: &str) -> WoBundle:
-    let triple = if tag == wo_host_target(): "" else: cross_triple(tag)
-    var deps = []
-    for dep in host_plan.bundle_deps:
-        deps.push(build_owned_text(dep))
-    wo_bundle_plan_for_target(ctx, host_plan.name, host_plan.corpus_rel, host_plan.root, tag, triple, deps)
+type TargetBundles:
+    tag: str
+    plans: List[WoBundle]
 
-// A cross tag's bundle targets: none for a host plan, which the host graph
-// already builds and installs. Built by stage1, as the host's and wasm32's
-// are (#2131), after stage1's runtime bundle for the tag, whose manifest holds
-// the contracts the corpus bundle imports (D138): stage2 embeds them and the
-// release carries what stage2 embeds (#2703); the cross compilers carry the
-// same bundles (#946).
-fn cross_wo_bundle_targets(out: Build, ctx: &BuildCtx, plan: &WoBundle) -> Build:
-    if plan.triple.len() == 0: return out
-    wo_bundle_targets(out, ctx, plan, bootstrap_compiler_bin("with-stage1"), "stage1-rt-bundle-" ++ plan.target, "out/bootstrap/lib/cross/" ++ plan.target ++ "/rt.manifest")
+// One plan per slot, in embedding order. A cross compiler targeting the
+// host shares its plans and install destinations with the host (#2014).
+fn compiler_bundles(ctx: &BuildCtx):
+    let bundles = []
+    bundles.push(TargetBundles { tag: wo_host_target(), plans: corpora_bundle_plans(ctx) })
+    for tag in carried_bundle_tags():
+        let plans = []
+        for host in bundles[0].plans:
+            let deps = []
+            for dep in host.bundle_deps: deps.push(dep)
+            plans.push(wo_bundle_plan_for_target(ctx, host.name, host.corpus_rel, host.root, tag, cross_triple(tag), deps))
+        bundles.push(TargetBundles { tag, plans })
+    bundles
 
-// Every registered corpus's plan for one cross tag, in registry order.
-fn cross_wo_plans(ctx: &BuildCtx, host_plans: &List[WoBundle], tag: &str) -> List[WoBundle]:
-    var plans: List[WoBundle] = List.new()
-    for pi in 0..host_plans.len():
-        plans.push(cross_wo_plan(ctx, host_plans[pi], tag))
-    plans
+fn bundles_for(bundles: &List[TargetBundles], tag: &str) -> &List[WoBundle]:
+    for i in 0..bundles.len():
+        if bundles[i].tag == tag: return bundles[i].plans
+    panic("missing compiler bundle plans for " ++ tag)
+
+// Stage1 provides the runtime contracts checked for each target (D138).
+fn add_wo_targets(graph: Build, ctx: &BuildCtx, bundles: &List[TargetBundles]):
+    var out = graph
+    for platform in bundles:
+        let host = platform.tag == wo_host_target()
+        let runtime = if host: "stage1-rt-bundle" else: "stage1-rt-bundle-" ++ platform.tag
+        let dir = if host: "out/bootstrap/lib" else: "out/bootstrap/lib/cross/" ++ platform.tag
+        for plan in platform.plans:
+            out = wo_bundle_targets(out, ctx, plan, bootstrap_compiler_bin("with-stage1"), runtime, dir ++ "/rt.manifest")
+    out
 
 fn cross_platform_source(tag: &str) -> str:
     if tag == "linux_aarch64":
@@ -494,8 +497,7 @@ fn cross_fiber_asm_source(tag: &str) -> str:
     "runtime/fiber_asm_linux_x86_64.s"
 
 // Register the full cross runtime/bridge/embed/rsp target set for one
-// cross tag under name prefix `p`, grouped as `group_name`; `wo` is the
-// tag's bundle plan, built here and embedded by the tag's compiler.
+// cross tag under name prefix `p`, grouped as `group_name`.
 fn add_cross_rt_targets(out0: Build, ctx: &BuildCtx, tag: &str, p: &str, group_name: &str, plans: &List[WoBundle]) -> Build:
     var out = out0
     let dir = cross_dir(tag)
@@ -515,11 +517,8 @@ fn add_cross_rt_targets(out0: Build, ctx: &BuildCtx, tag: &str, p: &str, group_n
     cross_embedded = cross_embedded.arg("fiber_asm_o")
     cross_embedded = cross_embedded.dep(p ++ "cimport-stubs-object")
     cross_embedded = cross_embedded.dep(p ++ "fiber-asm-object")
-    // Each cross compiler embeds every corpus bundle compiled for its own
-    // target by the release compiler (#946).
-    for pi in 0..plans.len():
-        out = cross_wo_bundle_targets(out, ctx, plans[pi])
-        cross_embedded = target_with_wo_blobs(cross_embedded, plans[pi])
+    for plan in plans:
+        cross_embedded = target_with_wo_blobs(cross_embedded, plan)
     // A cross compiler carries no wasm32 runtime yet (#2131: empty slots).
     // The bundle index names the wasm32 bundle slots in every compiler
     // (#2390): empty here, as in the bootstrap embedding.
@@ -628,8 +627,9 @@ fn add_cross_rt_targets(out0: Build, ctx: &BuildCtx, tag: &str, p: &str, group_n
 // stage1's runtime objects and corpus bundles compile after stage1-rt-bundle:
 // their std imports read the runtime's interface from it (D30 step 3), the
 // bundle being the one unit that reads the runtime's source.
-fn add_stage1_runtime_targets(out0: Build, ctx: &BuildCtx, host_runtime: &HostRuntimeSpec, corpus_plans: &List[WoBundle], wasm_plans: &List[WoBundle]) -> Build:
+fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundles: &List[TargetBundles]):
     var out = out0
+    let corpus_plans = bundles_for(bundles, wo_host_target())
     let dir = "out/bootstrap/lib"
     let stage1 = bootstrap_compiler_bin("with-stage1")
     let objects: List[str] = List.new()
@@ -686,18 +686,7 @@ fn add_stage1_runtime_targets(out0: Build, ctx: &BuildCtx, host_runtime: &HostRu
         embedded = target_with_rt_bundle_blobs_as(embedded, dir ++ "/cross/" ++ tag, "stage1-rt-bundle-" ++ tag, "rt_" ++ tag)
     for oi in 0..objects.len():
         embedded = embedded.dep(build_owned_text(objects[oi]))
-    for pi in 0..corpus_plans.len():
-        embedded = target_with_wo_blobs(embedded, corpus_plans[pi])
-    // #2131: the wasm32 bundles beside the host's, under their own symbols,
-    // and the wasm32 runtime objects stage1 compiles beside the native ones.
-    for pi in 0..wasm_plans.len():
-        embedded = target_with_wo_blobs_as(embedded, wasm_plans[pi], wasm_plans[pi].name ++ "_wasm32")
-    // #2703: and every other carried target's, stage1's too: a link carries
-    // what its compiler embeds, so the release's come from here.
-    for carried in carried_bundle_tags():
-        if carried == "wasm32": continue
-        for plan in cross_wo_plans(ctx, corpus_plans, carried):
-            embedded = target_with_wo_blobs_as(embedded, plan, plan.name ++ "_" ++ carried)
+    embedded = target_with_compiler_wo_blobs(embedded, bundles)
     embedded = target_with_darwin_sysroot_blob(embedded)
     let embedded_obj = embedded_objects_object("stage-embedded-objects-object", &embedded, "")
     out = out.add_target(embedded)
@@ -1069,6 +1058,14 @@ fn target_with_empty_wo_blobs(target: Target, prefix: &str, dir: &str, name: &st
 // blobs of an embed target.
 fn target_with_wo_blobs(target: Target, plan: &WoBundle) -> Target:
     target_with_wo_blobs_as(target, plan, plan.name)
+
+fn target_with_compiler_wo_blobs(target: Target, bundles: &List[TargetBundles]):
+    var out = target
+    for platform in bundles:
+        for plan in platform.plans:
+            let symbol = if plan.triple.len() == 0: plan.name else: plan.name ++ "_" ++ plan.target
+            out = target_with_wo_blobs_as(out, plan, symbol)
+    out
 
 // The plan's blobs under the symbol base `wo_<symbol>_<kind>`: the plan's
 // own name for a compiler's own bundles, `<name>_<target>` for a second
@@ -3827,17 +3824,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     out = out.add_target(sdk_group_target())
     out = out.add_target(sdk_package_target(ctx))
 
-    // D38 .wo bundles (wo_bundles.md, build/wo.with): one per registered
-    // corpus (build/corpora.with), in registry order. stage1 is the first
-    // compiler carrying the tree's ABI stamp, so it builds a bundle when the
-    // store lacks its corpus; every later stage compiles with --link-bundle
-    // out/wo/<name> and the release binary embeds them all. Every site below
-    // iterates this list, so a corpus is wired everywhere by construction.
-    let corpus_plans = corpora_bundle_plans(ctx)
-    // #2131: the same corpora for wasm32, carried by the native compiler
-    // beside its own (there is no wasm32 cross compiler); the index names
-    // each as `<name>@wasm32` and its blobs are `wo_<name>_wasm32_*`.
-    let corpus_plans_wasm32 = cross_wo_plans(ctx, &corpus_plans, "wasm32")
+    let bundles = compiler_bundles(ctx)
+    let corpus_plans = bundles_for(bundles, wo_host_target())
 
     var compat_runtime = target_new(.Action, "compat-runtime-source", "").output("out/gen/compat_runtime.with")
     compat_runtime = compat_runtime.extra_output("out/gen/compiler/EmbeddedStdlibData.with")
@@ -3846,11 +3834,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     // an arg here and carried as blobs by the embedded-objects targets (an
     // unfilled slot carries zero-length blobs).
     compat_runtime = compat_runtime.extra_output("out/gen/compiler/EmbeddedBundlesData.with")
-    for pi in 0..corpus_plans.len():
-        compat_runtime = compat_runtime.arg(build_owned_text(corpus_plans[pi].name))
-    for carried in carried_bundle_tags():
-        for pi in 0..corpus_plans.len():
-            compat_runtime = compat_runtime.arg(corpus_plans[pi].name ++ "@" ++ carried)
+    for platform in bundles:
+        for plan in platform.plans:
+            compat_runtime = compat_runtime.arg(if plan.triple.len() == 0: plan.name else: plan.name ++ "@" ++ plan.target)
     // D30 R3: the runtime bundle's slot, and the wasm32 runtime's beside it.
     compat_runtime = compat_runtime.arg("rt")
     for tag in stage_rt_bundle_tags():
@@ -4332,10 +4318,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     // out/bootstrap/lib beside it. stage2 links them (stage1 compiled its
     // code), stage2 and stage3 embed them, and stage1 run by hand finds them
     // as <compiler_dir>/../lib — its own embedded runtime is the seed's.
-    out = add_stage1_runtime_targets(out, ctx, &host_runtime, &corpus_plans, &corpus_plans_wasm32)
-
-    for pi in 0..corpus_plans.len():
-        out = wo_bundle_targets(out, ctx, corpus_plans[pi], bootstrap_compiler_bin("with-stage1"), "stage1-rt-bundle", "out/bootstrap/lib/rt.manifest")
+    out = add_stage1_runtime_targets(out, host_runtime, bundles)
+    out = add_wo_targets(out, ctx, bundles)
 
     // Dev tier (D14): the sanctioned iterate loop. One self-compile —
     // seed → stage1 — yields a testable compiler at out/bootstrap/bin/
@@ -4369,8 +4353,8 @@ pub fn build(ctx: BuildCtx) -> Build:
 
     // #684 Phase 2: per-layer separate compilation for stage2 (by with-stage1)
     // and stage3/link-compiler (by with-stage2).
-    out = add_compiler_layer_targets(out, &ctx, "stage2", bootstrap_compiler_bin("with-stage1"), "stage1", "out/bootstrap/lib", "stage1-runtime", &corpus_plans)
-    out = add_compiler_layer_targets(out, &ctx, "stage3", stage_compiler_bin("with-stage2"), "stage2", "out/lib", "runtime-producer", &corpus_plans)
+    out = add_compiler_layer_targets(out, ctx, "stage2", bootstrap_compiler_bin("with-stage1"), "stage1", "out/bootstrap/lib", "stage1-runtime", corpus_plans)
+    out = add_compiler_layer_targets(out, ctx, "stage3", stage_compiler_bin("with-stage2"), "stage2", "out/lib", "runtime-producer", corpus_plans)
 
     var stage2 = target_new(.Action, "stage2", "").output(stage_compiler_bin("with-stage2"))
     stage2 = target_with_dsym(stage2, &ctx, stage_compiler_bin("with-stage2"))
@@ -4609,20 +4593,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     embedded_objects = embedded_objects.arg("cimport_stubs_o")
     embedded_objects = embedded_objects.input("out/lib/fiber_asm.o")
     embedded_objects = embedded_objects.arg("fiber_asm_o")
-    // The release binary embeds the tree's bundles (D38), and the wasm32
-    // ones beside them under their own symbols (#2131).
-    for pi in 0..corpus_plans.len():
-        embedded_objects = target_with_wo_blobs(embedded_objects, corpus_plans[pi])
-    for pi in 0..corpus_plans_wasm32.len():
-        embedded_objects = target_with_wo_blobs_as(embedded_objects, corpus_plans_wasm32[pi], corpus_plans_wasm32[pi].name ++ "_wasm32")
-    // #2703: and every other carried target's, so a release binary checks and
-    // builds cross targets outside the checkout too.
-    for carried in carried_bundle_tags():
-        if carried == "wasm32": continue
-        for plan in cross_wo_plans(ctx, &corpus_plans, carried):
-            embedded_objects = target_with_wo_blobs_as(embedded_objects, plan, plan.name ++ "_" ++ carried)
-    // ...and the wasm32 runtime objects (`:cross-rt-wasm`, compiled by
-    // stage2), so `--target wasm32` links outside the repository (#2131).
+    embedded_objects = target_with_compiler_wo_blobs(embedded_objects, bundles)
     embedded_objects = target_with_darwin_sysroot_blob(embedded_objects)
     // Every consumed object's producer, declared (#680 edge audit).
     embedded_objects = embedded_objects.dep("cimport-stubs-object")
@@ -4656,25 +4627,13 @@ pub fn build(ctx: BuildCtx) -> Build:
     // exclusively from that directory (§18.5). Note: these graph
     // actions must be driven by a --target-capable compiler
     // (WITH=out/release/bin/with) until the seed is updated.
-    // Each cross compiler embeds every corpus bundle compiled for its own
-    // target by the release compiler (#946): `<name>-wo-<os>-<arch>` builds
-    // it into out/wo/<tag>/ and its store slot.
-    let corpus_plans_linux_x86_64 = cross_wo_plans(ctx, &corpus_plans, "linux_x86_64")
-    let corpus_plans_linux_aarch64 = cross_wo_plans(ctx, &corpus_plans, "linux_aarch64")
-    out = add_cross_rt_targets(out, ctx, "linux_x86_64", "cross-", "cross-rt", &corpus_plans_linux_x86_64)
-    out = add_cross_rt_targets(out, ctx, "linux_aarch64", "cross-arm-", "cross-rt-arm", &corpus_plans_linux_aarch64)
+    out = add_cross_rt_targets(out, ctx, "linux_x86_64", "cross-", "cross-rt", bundles_for(bundles, "linux_x86_64"))
+    out = add_cross_rt_targets(out, ctx, "linux_aarch64", "cross-arm-", "cross-rt-arm", bundles_for(bundles, "linux_aarch64"))
 
     // ── Cross-target runtime (wasm32) ───────────────────────────────
     // `with build :cross-rt-wasm` builds the wasm32 program runtime into
     // out/lib/cross/wasm32/ for `with build --target=wasm32 prog.with`.
-    // #2131: every corpus bundle compiled for wasm32 too, by stage1 as the
-    // host's bundles are (there is no wasm32 cross compiler to build them
-    // with the release), into out/wo/wasm32/ and the store, so the native
-    // compiler can carry them beside its own and a `--target wasm32` link
-    // finds a bundle of its target.
-    for pi in 0..corpus_plans_wasm32.len():
-        out = wo_bundle_targets(out, ctx, corpus_plans_wasm32[pi], bootstrap_compiler_bin("with-stage1"), "stage1-rt-bundle-wasm32", "out/bootstrap/lib/cross/wasm32/rt.manifest")
-    out = add_cross_wasm_rt_targets(out, "wasm32", "cross-wasm-", "cross-rt-wasm", &corpus_plans_wasm32)
+    out = add_cross_wasm_rt_targets(out, "wasm32", "cross-wasm-", "cross-rt-wasm", bundles_for(bundles, "wasm32"))
 
     // ── Cross-target runtime (windows_x86_64) ───────────────────────
     // `with build :cross-rt-windows` builds the full windows_x86_64
@@ -4697,9 +4656,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     cross_win_embedded = cross_win_embedded.arg("fiber_asm_o")
     cross_win_embedded = cross_win_embedded.dep("cross-win-cimport-stubs-object")
     cross_win_embedded = cross_win_embedded.dep("cross-win-fiber-asm-object")
-    let corpus_plans_windows_x86_64 = cross_wo_plans(ctx, &corpus_plans, "windows_x86_64")
+    let corpus_plans_windows_x86_64 = bundles_for(bundles, "windows_x86_64")
     for pi in 0..corpus_plans_windows_x86_64.len():
-        out = cross_wo_bundle_targets(out, ctx, corpus_plans_windows_x86_64[pi])
         cross_win_embedded = target_with_wo_blobs(cross_win_embedded, corpus_plans_windows_x86_64[pi])
     // The bundle index names the wasm32 bundle slots in every compiler
     // (#2390): empty here, as in the bootstrap embedding.
@@ -4752,9 +4710,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     cross_winarm_embedded = cross_winarm_embedded.arg("fiber_asm_o")
     cross_winarm_embedded = cross_winarm_embedded.dep("cross-winarm-cimport-stubs-object")
     cross_winarm_embedded = cross_winarm_embedded.dep("cross-winarm-fiber-asm-object")
-    let corpus_plans_windows_aarch64 = cross_wo_plans(ctx, &corpus_plans, "windows_aarch64")
+    let corpus_plans_windows_aarch64 = bundles_for(bundles, "windows_aarch64")
     for pi in 0..corpus_plans_windows_aarch64.len():
-        out = cross_wo_bundle_targets(out, ctx, corpus_plans_windows_aarch64[pi])
         cross_winarm_embedded = target_with_wo_blobs(cross_winarm_embedded, corpus_plans_windows_aarch64[pi])
     // The bundle index names the wasm32 bundle slots in every compiler
     // (#2390): empty here, as in the bootstrap embedding.
@@ -4890,10 +4847,12 @@ pub fn build(ctx: BuildCtx) -> Build:
     stamp = stamp.extra_output("out/command/build")
     stamp = stamp.write_scope("out/release/bin")
     stamp = stamp.dep("stage2")
-    // #1157: publishing each bundle into the store happens here, behind the
-    // millisecond stamp, instead of upstream of every stage compile.
-    for pi in 0..corpus_plans.len():
-        stamp = stamp.dep(wo_group_target_name(corpus_plans[pi]))
+    // #1157: publication is a sibling of stage2. Reinstalling a slot can
+    // rerun this stamp without invalidating a single consumer of its bytes.
+    if not wo_has_input_store(ctx):
+        for platform in bundles:
+            for plan in platform.plans:
+                stamp = stamp.dep(wo_group_target_name(plan))
     out = out.add_target(stamp)
 
     var build_handoff = target_new(.CopyFile, "update-bin", release_compiler_bin("with")).output(host_bin("out/bin/with"))
