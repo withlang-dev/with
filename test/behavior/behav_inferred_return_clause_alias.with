@@ -1,0 +1,17 @@
+//! expect-stdout: ok
+
+fn via_value():
+    let predicate = classify
+    predicate(1, "positive") and not predicate(0, "positive")
+
+fn classify(0: i64, tag: &str): tag == "zero"
+fn classify(n: i64, tag: &str): n > 0 and tag == "positive"
+
+fn visit(cb: fn(i64, &str) -> Unit): cb(1, "one")
+fn observe(n: i64, tag: &str): assert(n == 1 and tag == "one")
+
+fn main:
+    visit(observe)
+    assert(classify(0, "zero"))
+    assert(via_value())
+    print("ok")

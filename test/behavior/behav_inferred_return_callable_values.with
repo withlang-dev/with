@@ -1,0 +1,41 @@
+//! expect-stdout: ok
+
+type Counter { n: i32 }
+
+trait Threshold:
+    fn above(self: &Self, limit: i64) -> bool
+
+impl Threshold for Counter:
+    fn above(limit: i64): n > limit
+
+impl Counter:
+    mut fn increment():
+        n += 1
+        n
+
+fn visit(cb: fn(&Counter, i64) -> Unit, c: &Counter): cb(c, 4)
+fn observe(c: &Counter, limit: i64): assert(c.n == limit)
+fn change(cb: fn(mut Counter) -> i32, mut c: Counter): cb(c)
+
+fn countdown(n: i64, step: i32):
+    if n <= 0: n else: countdown(n - step, step)
+
+fn run(cb: fn(i64, i32) -> Unit): cb(5, 2)
+fn sink(n: i64, step: i32): assert(n == 5 and step == 2)
+
+fn identity[T](x: T): x
+fn apply(f: fn(i64) -> i64, x: i64): f(x)
+
+fn main:
+    var c = Counter { n: 3 }
+    assert(change(Counter.increment, c) == 4)
+    let above = Counter.above
+    assert(above(c, 3))
+    visit(observe, c)
+    let count = countdown
+    assert(count(5, 2) == -1)
+    run(sink)
+    assert(apply(identity, 42) == 42)
+    let same: fn(bool) -> bool = identity
+    assert(same(true))
+    print("ok")
