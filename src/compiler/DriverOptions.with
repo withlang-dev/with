@@ -10,6 +10,8 @@ enum BuildOutputKind: i32:
     C = 2
     LlvmIr = 3
     Archive = 4
+    Shared = 5
+    SessionRuntime = 6
 
 impl Copy for BuildOutputKind
 
@@ -48,6 +50,8 @@ type BuildCommandOptions {
     bundle_fingerprint_path: str,
     bundle_corpus: str,
     compiler_hooks_enabled: bool,
+    pic_mode: bool,
+    shared_runtime_path: str,
 }
 
 type BuildGraphCommandOptions {
@@ -130,6 +134,8 @@ fn build_command_options_default -> BuildCommandOptions:
         bundle_fingerprint_path: "",
         bundle_corpus: "",
         compiler_hooks_enabled: true,
+        pic_mode: false,
+        shared_runtime_path: "",
     }
 
 fn driver_clone_str(s: &str) -> str:
@@ -173,6 +179,8 @@ fn build_command_options_clone(base: &BuildCommandOptions) -> BuildCommandOption
         bundle_fingerprint_path: with_str_clone_ref(base.bundle_fingerprint_path),
         bundle_corpus: with_str_clone_ref(base.bundle_corpus),
         compiler_hooks_enabled: base.compiler_hooks_enabled,
+        pic_mode: base.pic_mode,
+        shared_runtime_path: with_str_clone_ref(base.shared_runtime_path),
     }
 
 fn build_graph_command_options_default -> BuildGraphCommandOptions:
@@ -257,7 +265,7 @@ fn driver_build_source_arg(argc: i32) -> str:
         if arg == "-o":
             step = 2
             skip = true
-        if not skip and (arg == "--output" or arg == "--filter" or arg == "-f" or arg == "--explain" or arg == "--target" or arg == "--link-object" or arg == "--link-bundle" or arg == "--emit-bundle-manifest" or arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus"):
+        if not skip and (arg == "--output" or arg == "--filter" or arg == "-f" or arg == "--explain" or arg == "--target" or arg == "--link-object" or arg == "--link-bundle" or arg == "--emit-bundle-manifest" or arg == "--emit-bundle-interface" or arg == "--bundle-fingerprint" or arg == "--bundle-corpus" or arg == "--shared-runtime" or arg == "--session-state"):
             step = 2
             skip = true
         if not skip and driver_has_output_prefix(arg):
@@ -468,10 +476,20 @@ fn parse_build_command_options(argc: i32) -> BuildCommandParseResult:
 
     let emit_c = driver_has_flag(argc, "--emit-c")
     let emit_obj = driver_has_flag(argc, "--emit-obj")
-    if emit_c and emit_obj:
+    let emit_shared = driver_has_flag(argc, "--emit-shared")
+    let emit_session_rt = driver_has_flag(argc, "--emit-session-rt")
+    let emit_modes = (emit_c as i32) + (emit_obj as i32) + (emit_shared as i32) + (emit_session_rt as i32)
+    if emit_c and emit_obj and not emit_shared and not emit_session_rt:
         return BuildCommandParseResult {
             ok: false,
             error_msg: "--emit-c and --emit-obj are mutually exclusive",
+            build,
+            graph,
+        }
+    if emit_modes > 1:
+        return BuildCommandParseResult {
+            ok: false,
+            error_msg: "--emit-c, --emit-obj, --emit-shared and --emit-session-rt are mutually exclusive",
             build,
             graph,
         }
@@ -483,10 +501,59 @@ fn parse_build_command_options(argc: i32) -> BuildCommandParseResult:
             build,
             graph,
         }
+    if driver_has_flag(argc, "--shared-runtime"):
+        var rt_val = ""
+        var sri = 2
+        while sri < argc:
+            if with_arg_at(sri) == "--shared-runtime":
+                if sri + 1 >= argc or with_arg_at(sri + 1).len() == 0 or with_arg_at(sri + 1).starts_with("-"):
+                    return BuildCommandParseResult {
+                        ok: false,
+                        error_msg: "--shared-runtime requires a non-empty path argument",
+                        build,
+                        graph,
+                    }
+                rt_val = with_arg_at(sri + 1)
+                break
+            sri = sri + 1
+        build.shared_runtime_path = rt_val
+    if emit_shared and build.shared_runtime_path.len() == 0:
+        return BuildCommandParseResult {
+            ok: false,
+            error_msg: "--emit-shared requires --shared-runtime <path>",
+            build,
+            graph,
+        }
+    if build.shared_runtime_path.len() > 0 and (emit_c or emit_obj):
+        return BuildCommandParseResult {
+            ok: false,
+            error_msg: "--shared-runtime cannot be combined with --emit-c or --emit-obj",
+            build,
+            graph,
+        }
+    if emit_session_rt and build.source_path.len() > 0:
+        return BuildCommandParseResult {
+            ok: false,
+            error_msg: "--emit-session-rt does not take a source file argument",
+            build,
+            graph,
+        }
+    if emit_session_rt and build.shared_runtime_path.len() > 0:
+        return BuildCommandParseResult {
+            ok: false,
+            error_msg: "--emit-session-rt cannot be combined with --shared-runtime",
+            build,
+            graph,
+        }
+    build.pic_mode = driver_has_flag(argc, "--pic") or emit_shared or build.shared_runtime_path.len() > 0
     if emit_c:
         build.output_kind = BuildOutputKind.C
     else if emit_obj:
         build.output_kind = BuildOutputKind.Object
+    else if emit_shared:
+        build.output_kind = BuildOutputKind.Shared
+    else if emit_session_rt:
+        build.output_kind = BuildOutputKind.SessionRuntime
     build.link_objects = driver_flag_values(argc, "--link-object")
     build.link_bundles = driver_link_bundle_args(argc)
     let manifest_paths = driver_flag_values(argc, "--emit-bundle-manifest")

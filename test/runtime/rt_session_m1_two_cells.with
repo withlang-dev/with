@@ -1,0 +1,480 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn host_os_tag() -> str:
+    os()
+
+fn read_u16_le(bytes: &List[u8], off: i64) -> i64:
+    (bytes[off] as i64) | ((bytes[off + 1] as i64) << 8)
+
+fn read_u32_le(bytes: &List[u8], off: i64) -> i64:
+    (bytes[off] as i64) | ((bytes[off + 1] as i64) << 8) | ((bytes[off + 2] as i64) << 16) | ((bytes[off + 3] as i64) << 24)
+
+fn read_u64_le(bytes: &List[u8], off: i64) -> i64:
+    read_u32_le(bytes, off) | (read_u32_le(bytes, off + 4) << 32)
+
+fn read_cstr(bytes: &List[u8], off: i64) -> str:
+    var out = ""
+    var i = off
+    while i < bytes.len() and bytes[i] != 0:
+        out = out ++ str_from_byte(bytes[i] as i32)
+        i = i + 1
+    out
+
+fn binary_imports_library(path: &str, needle: &str) -> bool:
+    let bytes = read_bytes(path).unwrap()
+    if bytes.len() < 64: return false
+    if read_u32_le(&bytes, 0) == 0xfeedfacf:
+        let ncmds = read_u32_le(&bytes, 16)
+        var off: i64 = 32
+        for _ in 0..ncmds:
+            if off + 8 > bytes.len(): break
+            let cmd = read_u32_le(&bytes, off)
+            let cmdsize = read_u32_le(&bytes, off + 4)
+            if cmdsize < 8 or off + cmdsize > bytes.len(): break
+            if cmd == 0xc or cmd == 0x80000018:
+                let name_off = read_u32_le(&bytes, off + 8)
+                if name_off < cmdsize:
+                    let name = read_cstr(&bytes, off + name_off)
+                    if name.contains(needle): return true
+            off = off + cmdsize
+        return false
+    if bytes[0] == 0x7f and bytes[1] == 'E' and bytes[2] == 'L' and bytes[3] == 'F':
+        let shoff = read_u64_le(&bytes, 0x28)
+        let shentsize = read_u16_le(&bytes, 0x3a)
+        let shnum = read_u16_le(&bytes, 0x3c)
+        for s in 0..shnum:
+            let sh = shoff + s * shentsize
+            if sh + 64 > bytes.len(): break
+            let sh_type = read_u32_le(&bytes, sh + 4)
+            if sh_type == 6:
+                let dyn_off = read_u64_le(&bytes, sh + 24)
+                let dyn_size = read_u64_le(&bytes, sh + 32)
+                let str_idx = read_u32_le(&bytes, sh + 40)
+                if str_idx >= 0 and str_idx < shnum:
+                    let str_sh = shoff + str_idx * shentsize
+                    let str_off = read_u64_le(&bytes, str_sh + 24)
+                    var pos = dyn_off
+                    while pos + 16 <= dyn_off + dyn_size and pos + 16 <= bytes.len():
+                        let d_tag = read_u64_le(&bytes, pos)
+                        let d_val = read_u64_le(&bytes, pos + 8)
+                        if d_tag == 0: break
+                        if d_tag == 1:
+                            let name = read_cstr(&bytes, str_off + d_val)
+                            if name.contains(needle): return true
+                        pos = pos + 16
+        return false
+    if bytes[0] == 'M' and bytes[1] == 'Z':
+        let pe = read_u32_le(&bytes, 0x3c)
+        if pe + 24 > bytes.len(): return false
+        let num_sections = read_u16_le(&bytes, pe + 6)
+        let opt_size = read_u16_le(&bytes, pe + 20)
+        let opt_off = pe + 24
+        let magic = read_u16_le(&bytes, opt_off)
+        let dd_off = opt_off + (if magic == 0x20b: 112 else: 96)
+        let imp_rva = read_u32_le(&bytes, dd_off + 8)
+        if imp_rva == 0: return false
+        let sec_off = opt_off + opt_size
+        let imp_file = pe_rva_to_off(&bytes, sec_off, num_sections, imp_rva)
+        if imp_file < 0: return false
+        var pos = imp_file
+        while pos + 20 <= bytes.len():
+            let name_rva = read_u32_le(&bytes, pos + 12)
+            let orig_thunk = read_u32_le(&bytes, pos)
+            let first_thunk = read_u32_le(&bytes, pos + 16)
+            if name_rva == 0 and orig_thunk == 0 and first_thunk == 0: break
+            let name_file = pe_rva_to_off(&bytes, sec_off, num_sections, name_rva)
+            if name_file >= 0:
+                let name = read_cstr(&bytes, name_file)
+                if name.to_lower().contains(needle.to_lower()): return true
+            pos = pos + 20
+        return false
+    false
+
+fn pe_rva_to_off(bytes: &List[u8], sec_off: i64, num_sections: i64, rva: i64) -> i64:
+    for i in 0..num_sections:
+        let s = sec_off + i * 40
+        if s + 40 > bytes.len(): break
+        let vsize = read_u32_le(bytes, s + 8)
+        let vaddr = read_u32_le(bytes, s + 12)
+        let rsize = read_u32_le(bytes, s + 16)
+        let rptr = read_u32_le(bytes, s + 20)
+        let span = if vsize > rsize: vsize else: rsize
+        if rva >= vaddr and rva < vaddr + span:
+            return rptr + (rva - vaddr)
+    -1
+
+fn parse_positive_int_after(line: &str, prefix: &str) -> i64:
+    let idx = line.find(prefix)
+    if idx < 0: return -1
+    var pos = idx + prefix.len()
+    var val: i64 = 0
+    var digits = 0
+    while pos < line.len() and line[pos] >= '0' and line[pos] <= '9':
+        val = val * 10 + (line[pos] - '0') as i64
+        digits = digits + 1
+        pos = pos + 1
+    if digits == 0: -1 else: val
+
+fn assert_clean_debug_alloc(stderr_text: &str, label: &str):
+    assert(not stderr_text.contains("debug-alloc: LEAK"), f"{label}: leaked memory:\n{stderr_text}")
+    assert(not stderr_text.contains("suppressed leak count"), f"{label}: suppressed leaks:\n{stderr_text}")
+    assert(not stderr_text.contains("DOUBLE FREE"), f"{label}: double free:\n{stderr_text}")
+    assert(not stderr_text.contains("invalid free"), f"{label}: invalid free:\n{stderr_text}")
+    assert(not stderr_text.contains("ledger full"), f"{label}: truncated ledger:\n{stderr_text}")
+    var summary_count = 0
+    var allocs: i64 = 0
+    for raw in stderr_text.split("\n"):
+        let line = raw.trim()
+        if line.starts_with("debug-alloc: leak count="):
+            summary_count = summary_count + 1
+            assert(line.starts_with("debug-alloc: leak count=0 allocations="), f"{label}: nonzero leaks: {line}")
+            allocs = parse_positive_int_after(line, "allocations=")
+    assert(summary_count == 1, f"{label}: expected exactly 1 debug-alloc summary, got {summary_count}:\n{stderr_text}")
+    assert(allocs > 0, f"{label}: expected allocations > 0, got {allocs}:\n{stderr_text}")
+
+fn compile_cell(compiler: &str, state_path: &str, rt_link: &str, cell_src: &str, out_lib: &str, log_prefix: &str) -> (i32, str):
+    let out_f = log_prefix ++ ".out"
+    let err_f = log_prefix ++ ".err"
+    let res = run_to_files(
+        &[compiler, "__session-cell", "--session-state", state_path, "--shared-runtime", rt_link, cell_src, "-O1", "-o", out_lib],
+        out_f, err_f, 120000
+    )
+    let err = read_file(err_f) ?? ""
+    (res.code, err)
+
+fn run_worker_script(worker_bin: &str, script_text: &str, work_dir: &str, label: &str, clear_loader_env: bool) -> (i32, str, str):
+    let prev_dbg = env("WITH_DEBUG_ALLOC")
+    let prev_dyld = env("DYLD_LIBRARY_PATH")
+    let prev_dyld_fb = env("DYLD_FALLBACK_LIBRARY_PATH")
+    let prev_ld = env("LD_LIBRARY_PATH")
+    set_env("WITH_DEBUG_ALLOC", "1")
+    if clear_loader_env:
+        set_env("DYLD_LIBRARY_PATH", "")
+        set_env("DYLD_FALLBACK_LIBRARY_PATH", "")
+        set_env("LD_LIBRARY_PATH", "")
+
+    let cmd_file = work_dir ++ "/" ++ label ++ ".cmds"
+    let out_file = work_dir ++ "/" ++ label ++ ".stdout"
+    let err_file = work_dir ++ "/" ++ label ++ ".stderr"
+    assert(write_file(cmd_file, script_text).is_ok())
+    let res = run_to_files(&[worker_bin, "--commands", cmd_file], out_file, err_file, 60000)
+
+    set_env("WITH_DEBUG_ALLOC", prev_dbg)
+    if clear_loader_env:
+        set_env("DYLD_LIBRARY_PATH", prev_dyld)
+        set_env("DYLD_FALLBACK_LIBRARY_PATH", prev_dyld_fb)
+        set_env("LD_LIBRARY_PATH", prev_ld)
+
+    let out = read_file(out_file) ?? ""
+    let err = read_file(err_file) ?? ""
+    (res.code, out, err)
+
+fn find_field(line: &str, key: &str) -> str:
+    let want = key ++ "="
+    for part in line.split(" "):
+        if part.starts_with(want):
+            return part.slice(want.len(), part.len())
+    ""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let os_tag = host_os_tag()
+    let ext = if os_tag == "Windows": ".dll" else if os_tag == "Macos": ".dylib" else: ".so"
+    let exe_ext = if os_tag == "Windows": ".exe" else: ""
+    let rt_name = if os_tag == "Windows": "with_session_rt.dll" else if os_tag == "Macos": "libwith_session_rt.dylib" else: "libwith_session_rt.so"
+    let rt_link_name = if os_tag == "Windows": "with_session_rt.lib" else: rt_name
+
+    let base = temp_root() ++ f"/with-m1-two-cells-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let rt_dir = base ++ "/bundle"
+    let rt_build = run_to_files(&[compiler, "build", "--emit-session-rt", "-O1", "-o", rt_dir], base ++ "/rt.out", base ++ "/rt.err", 120000)
+    let rt_err = read_file(base ++ "/rt.err") ?? ""
+    assert(rt_build.code == 0, f"emit-session-rt failed: {rt_err}")
+    let rt_lib = rt_dir ++ "/" ++ rt_name
+    let rt_link = rt_dir ++ "/" ++ rt_link_name
+    assert(file_exists(rt_lib), f"missing {rt_lib}")
+    assert(file_exists(rt_link), f"missing {rt_link}")
+
+    let worker_bin = rt_dir ++ "/session_worker" ++ exe_ext
+    let wb = run_to_files(
+        &[compiler, "build", "tools/session_worker.with", "--shared-runtime", rt_link, "-O1", "-o", worker_bin],
+        base ++ "/wb.out", base ++ "/wb.err", 120000
+    )
+    let wb_err = read_file(base ++ "/wb.err") ?? ""
+    assert(wb.code == 0, f"worker build failed: {wb_err}")
+    assert(binary_imports_library(worker_bin, rt_name), "worker must import shared session runtime")
+
+    // Test 11: Canonical M1 two cells + declaration-only Cell 1 + allocator identity + shutdown sequencing + debug-alloc
+    let s1 = base ++ "/s1_state.tsv"
+    let c1_src = base ++ "/s1_c1.with"
+    let c2_src = base ++ "/s1_c2.with"
+    let c1_lib = rt_dir ++ "/s1_c1" ++ ext
+    let c2_lib = rt_dir ++ "/s1_c2" ++ ext
+    assert(write_file(c1_src, "var numbers = [1, 2, 3]\n").is_ok())
+    assert(write_file(c2_src, "numbers.push(4)\nprint(numbers.len())\n").is_ok())
+    let (rc1, e1) = compile_cell(compiler, s1, rt_link, c1_src, c1_lib, base ++ "/s1_c1")
+    assert(rc1 == 0, f"s1 cell 1 compile failed: {e1}")
+    let (rc2, e2) = compile_cell(compiler, s1, rt_link, c2_src, c2_lib, base ++ "/s1_c2")
+    assert(rc2 == 0, f"s1 cell 2 compile failed: {e2}")
+    assert(binary_imports_library(c1_lib, rt_name), "cell 1 must import shared session runtime")
+    assert(binary_imports_library(c2_lib, rt_name), "cell 2 must import shared session runtime")
+
+    let (wrc1, wout1, werr1) = run_worker_script(
+        worker_bin,
+        "INFO\nLOAD " ++ c1_lib ++ "\nLOAD " ++ c2_lib ++ "\nSHUTDOWN\n",
+        base, "s1_run", false
+    )
+    assert(wrc1 == 0, f"s1 worker failed rc={wrc1}:\n{wout1}\n{werr1}")
+    assert_clean_debug_alloc(werr1, "canonical-two-cells")
+    var worker_aid = ""
+    var cell1_aid = ""
+    var cell2_aid = ""
+    var saw_4 = false
+    var saw_shutdown = false
+    var cell_idx = 0
+    for raw in wout1.split("\n"):
+        let line = raw.trim()
+        if line == "4": saw_4 = true
+        if line.starts_with("@INFO "):
+            worker_aid = find_field(line, "alloc_id")
+            assert(find_field(line, "init") == "1")
+            assert(find_field(line, "shutdown") == "0")
+        else if line.starts_with("@CELL_OK "):
+            assert(find_field(line, "init") == "1")
+            assert(find_field(line, "shutdown") == "0")
+            if cell_idx == 0: cell1_aid = find_field(line, "alloc_id")
+            if cell_idx == 1: cell2_aid = find_field(line, "alloc_id")
+            cell_idx = cell_idx + 1
+        else if line.starts_with("@SHUTDOWN_OK "):
+            saw_shutdown = true
+            assert(find_field(line, "dropped") == "1")
+            assert(find_field(line, "remaining") == "0")
+            assert(find_field(line, "init") == "1")
+            assert(find_field(line, "shutdown") == "0")
+    assert(saw_4, f"expected stdout 4:\n{wout1}")
+    assert(saw_shutdown, f"expected SHUTDOWN_OK:\n{wout1}")
+    assert(worker_aid.len() > 0 and worker_aid != "0", "worker alloc_id must be nonzero")
+    assert(worker_aid == cell1_aid and worker_aid == cell2_aid, f"allocator identity mismatch: w={worker_aid} c1={cell1_aid} c2={cell2_aid}")
+
+    // Test 12: Cell 1 never re-executes
+    let s2 = base ++ "/s2_state.tsv"
+    assert(write_file(base ++ "/s2_c1.with", "print(\"init-once\")\nvar numbers = [1, 2, 3]\n").is_ok())
+    assert(write_file(base ++ "/s2_c2.with", "numbers.push(4)\nprint(numbers.len())\n").is_ok())
+    assert(write_file(base ++ "/s2_c3.with", "numbers.push(5)\nprint(numbers.len())\n").is_ok())
+    let (s2r1, s2e1) = compile_cell(compiler, s2, rt_link, base ++ "/s2_c1.with", rt_dir ++ "/s2_c1" ++ ext, base ++ "/s2_c1")
+    assert(s2r1 == 0, f"s2 c1 failed: {s2e1}")
+    let (s2r2, s2e2) = compile_cell(compiler, s2, rt_link, base ++ "/s2_c2.with", rt_dir ++ "/s2_c2" ++ ext, base ++ "/s2_c2")
+    assert(s2r2 == 0, f"s2 c2 failed: {s2e2}")
+    let (s2r3, s2e3) = compile_cell(compiler, s2, rt_link, base ++ "/s2_c3.with", rt_dir ++ "/s2_c3" ++ ext, base ++ "/s2_c3")
+    assert(s2r3 == 0, f"s2 c3 failed: {s2e3}")
+    let (wrc2, wout2, werr2) = run_worker_script(
+        worker_bin,
+        "LOAD " ++ rt_dir ++ "/s2_c1" ++ ext ++ "\nLOAD " ++ rt_dir ++ "/s2_c2" ++ ext ++ "\nLOAD " ++ rt_dir ++ "/s2_c3" ++ ext ++ "\nSHUTDOWN\n",
+        base, "s2_run", false
+    )
+    assert(wrc2 == 0, f"s2 worker failed: {wout2}\n{werr2}")
+    assert_clean_debug_alloc(werr2, "never-reexec")
+    var init_once_count = 0
+    var user_lines: List[str] = []
+    for raw in wout2.split("\n"):
+        let line = raw.trim()
+        if line.len() > 0 and not line.starts_with("@"):
+            user_lines.push(line)
+            if line == "init-once": init_once_count = init_once_count + 1
+    assert(init_once_count == 1, f"expected init-once exactly once, got {init_once_count}:\n{wout2}")
+    assert(user_lines.len() == 3 and user_lines[0] == "init-once" and user_lines[1] == "4" and user_lines[2] == "5", f"unexpected output:\n{wout2}")
+
+    // Test 13: Escaping runtime list literal + stack clobber + cross-cell growth/realloc/free
+    let s3 = base ++ "/s3_state.tsv"
+    assert(write_file(base ++ "/s3_c1.with", "let base_v = 10\nvar numbers = [base_v, 20]\nnumbers.push(30)\n").is_ok())
+    assert(write_file(base ++ "/s3_c2.with", "for i in 0..40:\n    numbers.push(100 + i)\nprint(numbers[0])\nprint(numbers[1])\nprint(numbers[2])\nprint(numbers[42])\nprint(numbers.len())\n").is_ok())
+    let (s3r1, s3e1) = compile_cell(compiler, s3, rt_link, base ++ "/s3_c1.with", rt_dir ++ "/s3_c1" ++ ext, base ++ "/s3_c1")
+    assert(s3r1 == 0, f"s3 c1 failed: {s3e1}")
+    let (s3r2, s3e2) = compile_cell(compiler, s3, rt_link, base ++ "/s3_c2.with", rt_dir ++ "/s3_c2" ++ ext, base ++ "/s3_c2")
+    assert(s3r2 == 0, f"s3 c2 failed: {s3e2}")
+    let (wrc3, wout3, werr3) = run_worker_script(
+        worker_bin,
+        "LOAD " ++ rt_dir ++ "/s3_c1" ++ ext ++ "\nCLOBBER_STACK\nLOAD " ++ rt_dir ++ "/s3_c2" ++ ext ++ "\nSHUTDOWN\n",
+        base, "s3_run", false
+    )
+    assert(wrc3 == 0, f"s3 worker failed: {wout3}\n{werr3}")
+    assert_clean_debug_alloc(werr3, "escaping-literal-growth")
+    var s3_lines: List[str] = []
+    for raw in wout3.split("\n"):
+        let line = raw.trim()
+        if line.len() > 0 and not line.starts_with("@"):
+            s3_lines.push(line)
+    assert(s3_lines.len() == 5 and s3_lines[0] == "10" and s3_lines[1] == "20" and s3_lines[2] == "30" and s3_lines[3] == "139" and s3_lines[4] == "43", f"unexpected s3 output:\n{wout3}")
+
+    // Test 14: Immutable let + compile error rollback + late compile error
+    let s4 = base ++ "/s4_state.tsv"
+    assert(write_file(base ++ "/s4_c1.with", "let items = [10, 20, 30]\nvar count = [1]\n").is_ok())
+    assert(write_file(base ++ "/s4_bad_let.with", "items = [40]\n").is_ok())
+    assert(write_file(base ++ "/s4_bad_late.with", "count.push(99)\nunknown_ident_xyz\n").is_ok())
+    assert(write_file(base ++ "/s4_c2.with", "print(items.len())\nprint(items[0])\nprint(count.len())\n").is_ok())
+    let (s4r1, s4e1) = compile_cell(compiler, s4, rt_link, base ++ "/s4_c1.with", rt_dir ++ "/s4_c1" ++ ext, base ++ "/s4_c1")
+    assert(s4r1 == 0, f"s4 c1 failed: {s4e1}")
+    let s4_before_fail = read_file(s4).unwrap()
+    let (s4_bad1, _) = compile_cell(compiler, s4, rt_link, base ++ "/s4_bad_let.with", rt_dir ++ "/s4_bad1" ++ ext, base ++ "/s4_bad1")
+    assert(s4_bad1 != 0, "reassigning immutable let session binding must fail compile")
+    assert(not file_exists(rt_dir ++ "/s4_bad1" ++ ext), "failed compile must not leave cell library")
+    assert(read_file(s4).unwrap() == s4_before_fail, "failed compile must preserve session state byte-for-byte")
+    let (s4_bad2, _) = compile_cell(compiler, s4, rt_link, base ++ "/s4_bad_late.with", rt_dir ++ "/s4_bad2" ++ ext, base ++ "/s4_bad2")
+    assert(s4_bad2 != 0, "late compile error after valid mutation must fail compile")
+    assert(not file_exists(rt_dir ++ "/s4_bad2" ++ ext), "failed late-error compile must not leave cell library")
+    assert(read_file(s4).unwrap() == s4_before_fail, "late compile failure must preserve session state byte-for-byte")
+
+    let tampered_state = base ++ "/s4_tampered.tsv"
+    assert(write_file(tampered_state, "meta\t2\t2\nslot\titems\t1\t99999\t0\t0\t1\t1\tList[isize]\n").is_ok())
+    let (tamper_rc, tamper_err) = compile_cell(compiler, tampered_state, rt_link, base ++ "/s4_c2.with", rt_dir ++ "/s4_tamper" ++ ext, base ++ "/s4_tamper")
+    assert(tamper_rc != 0 and tamper_err.len() > 0, "tampered session state hash must be rejected loudly")
+    let (s4r2, s4e2) = compile_cell(compiler, s4, rt_link, base ++ "/s4_c2.with", rt_dir ++ "/s4_c2" ++ ext, base ++ "/s4_c2")
+    assert(s4r2 == 0, f"s4 c2 failed: {s4e2}")
+    let (wrc4, wout4, werr4) = run_worker_script(
+        worker_bin,
+        "LOAD " ++ rt_dir ++ "/s4_c1" ++ ext ++ "\nLOAD " ++ rt_dir ++ "/s4_c2" ++ ext ++ "\nSHUTDOWN\n",
+        base, "s4_run", false
+    )
+    assert(wrc4 == 0, f"s4 worker failed: {wout4}\n{werr4}")
+    assert_clean_debug_alloc(werr4, "immutable-and-late-error")
+    var s4_lines: List[str] = []
+    for raw in wout4.split("\n"):
+        let line = raw.trim()
+        if line.len() > 0 and not line.starts_with("@"):
+            s4_lines.push(line)
+    assert(s4_lines.len() == 3 and s4_lines[0] == "3" and s4_lines[1] == "10" and s4_lines[2] == "1", f"unexpected s4 output:\n{wout4}")
+
+    // Test 15: Failed admission (missing file, junk file, missing entry sym, wrong ABI version) preserves Cell 1
+    let junk_lib = rt_dir ++ "/junk" ++ ext
+    assert(write_file(junk_lib, "not a native shared library\n").is_ok())
+    let no_entry_src = base ++ "/no_entry.with"
+    let no_entry_lib = rt_dir ++ "/no_entry" ++ ext
+    assert(write_file(no_entry_src, "@[c_export(\"with_session_cell_abi_version\")]\nfn abi() -> u64: 1\n").is_ok())
+    let ne_b = run_to_files(&[compiler, "build", no_entry_src, "--emit-shared", "--shared-runtime", rt_link, "-O1", "-o", no_entry_lib], base ++ "/ne.out", base ++ "/ne.err", 120000)
+    assert(ne_b.code == 0, "no_entry shared build should succeed")
+    let bad_abi_src = base ++ "/bad_abi.with"
+    let bad_abi_lib = rt_dir ++ "/bad_abi" ++ ext
+    assert(write_file(bad_abi_src, "@[c_export(\"with_session_cell_abi_version\")]\nfn abi() -> u64: 999\n@[c_export(\"with_session_cell_run\")]\nfn run_cell(host: *mut u8) -> i32: 0\n").is_ok())
+    let ba_b = run_to_files(&[compiler, "build", bad_abi_src, "--emit-shared", "--shared-runtime", rt_link, "-O1", "-o", bad_abi_lib], base ++ "/ba.out", base ++ "/ba.err", 120000)
+    assert(ba_b.code == 0, "bad_abi shared build should succeed")
+    let (wrc5, wout5, werr5) = run_worker_script(
+        worker_bin,
+        "LOAD " ++ c1_lib ++ "\nLOAD " ++ rt_dir ++ "/missing" ++ ext ++ "\nLOAD " ++ junk_lib ++ "\nLOAD " ++ no_entry_lib ++ "\nLOAD " ++ bad_abi_lib ++ "\nLOAD " ++ c2_lib ++ "\nSHUTDOWN\n",
+        base, "s5_run", false
+    )
+    assert(wrc5 == 0, f"s5 worker failed: {wout5}\n{werr5}")
+    assert_clean_debug_alloc(werr5, "failed-admission")
+    var err_count = 0
+    var saw_4_after_bad = false
+    for raw in wout5.split("\n"):
+        let line = raw.trim()
+        if line.starts_with("@CELL_ERR "): err_count = err_count + 1
+        if line == "4": saw_4_after_bad = true
+    assert(err_count == 4, f"expected 4 CELL_ERR lines, got {err_count}:\n{wout5}")
+    assert(saw_4_after_bad, f"expected Cell 2 to run after failed admissions:\n{wout5}")
+
+    // Test 16: Strict implicit-main (D299) + loud refusals + CRLF parity
+    let s6 = base ++ "/s6_state.tsv"
+    let bad_cells: List[(str, str)] = []
+    bad_cells.push(("fn_main", "fn main:\n    print(1)\n"))
+    bad_cells.push(("pub_fn_main", "pub fn main:\n    print(1)\n"))
+    bad_cells.push(("mixed_fn_main", "var a = [1]\nfn main:\n    print(1)\n"))
+    bad_cells.push(("fn_decl", "fn helper(x: i32) -> i32: x\n"))
+    bad_cells.push(("type_decl", "type Foo { x: i32 }\n"))
+    bad_cells.push(("use_decl", "use std.fs\n"))
+    bad_cells.push(("top_view", "let v = &numbers\n"))
+    bad_cells.push(("nested_opt_view", "let ov = Some(&numbers)\n"))
+    bad_cells.push(("nested_tup_view", "let tv = (1, &numbers)\n"))
+    bad_cells.push(("destructure", "let (da, db) = (1, 2)\n"))
+    bad_cells.push(("cond_return", "if true:\n    return\n"))
+    bad_cells.push(("move_prior", "let y = move numbers\n"))
+    assert(write_file(base ++ "/s6_seed.with", "var numbers = [1, 2]\n").is_ok())
+    let (s6r0, s6e0) = compile_cell(compiler, s6, rt_link, base ++ "/s6_seed.with", rt_dir ++ "/s6_seed" ++ ext, base ++ "/s6_seed")
+    assert(s6r0 == 0, f"s6 seed failed: {s6e0}")
+    for (tag, code) in bad_cells:
+        let p = base ++ "/s6_" ++ tag ++ ".with"
+        assert(write_file(p, code).is_ok())
+        let (brc, berr) = compile_cell(compiler, s6, rt_link, p, rt_dir ++ "/s6_" ++ tag ++ ext, base ++ "/s6_" ++ tag)
+        assert(brc != 0 and berr.len() > 0, f"expected {tag} to be rejected loudly")
+    assert(write_file(base ++ "/s6_rebind.with", "var numbers = [9]\n").is_ok())
+    let (rb_rc, rb_err) = compile_cell(compiler, s6, rt_link, base ++ "/s6_rebind.with", rt_dir ++ "/s6_rebind" ++ ext, base ++ "/s6_rebind")
+    assert(rb_rc != 0 and rb_err.len() > 0, "expected rebinding existing variable to be refused loudly in M1")
+
+    let s6_ok = base ++ "/s6_comment_str.with"
+    assert(write_file(s6_ok, "// fn main should not be rejected in a comment\nvar noted = [7, 8]\nprint(\"fn main\")\nif true:\n    let inner_list = [99]\n    let moved_local = move inner_list\n    assert(moved_local.len() == 1)\n").is_ok())
+    let (ok_rc, ok_err) = compile_cell(compiler, s6, rt_link, s6_ok, rt_dir ++ "/s6_ok" ++ ext, base ++ "/s6_ok")
+    assert(ok_rc == 0, f"comment/string/local-move cell must be accepted: {ok_err}")
+
+    // Worker EOF without explicit SHUTDOWN must still drop all live values cleanly via Drop.
+    let (wrc_eof, wout_eof, werr_eof) = run_worker_script(
+        worker_bin,
+        "LOAD " ++ c1_lib ++ "\nLOAD " ++ c2_lib ++ "\n",
+        base, "s6_eof_run", false
+    )
+    assert(wrc_eof == 0 and wout_eof.contains("\n4\n"), f"EOF cleanup run failed: {wout_eof}\n{werr_eof}")
+    assert_clean_debug_alloc(werr_eof, "eof-auto-drop")
+
+    let s6_crlf = base ++ "/s6_crlf_state.tsv"
+    assert(write_file(base ++ "/s6_crlf_1.with", "var numbers = [1, 2, 3]\r\n").is_ok())
+    assert(write_file(base ++ "/s6_crlf_2.with", "numbers.push(4)\r\nprint(numbers.len())\r\n").is_ok())
+    let (cr1, ce1) = compile_cell(compiler, s6_crlf, rt_link, base ++ "/s6_crlf_1.with", rt_dir ++ "/s6_crlf_1" ++ ext, base ++ "/s6_crlf_1")
+    assert(cr1 == 0, f"CRLF cell 1 failed: {ce1}")
+    let (cr2, ce2) = compile_cell(compiler, s6_crlf, rt_link, base ++ "/s6_crlf_2.with", rt_dir ++ "/s6_crlf_2" ++ ext, base ++ "/s6_crlf_2")
+    assert(cr2 == 0, f"CRLF cell 2 failed: {ce2}")
+    let (wrc6, wout6, werr6) = run_worker_script(
+        worker_bin,
+        "LOAD " ++ rt_dir ++ "/s6_crlf_1" ++ ext ++ "\nLOAD " ++ rt_dir ++ "/s6_crlf_2" ++ ext ++ "\nSHUTDOWN\n",
+        base, "s6_crlf_run", false
+    )
+    assert(wrc6 == 0 and wout6.contains("\n4\n"), f"CRLF run failed: {wout6}\n{werr6}")
+    assert_clean_debug_alloc(werr6, "crlf-two-cells")
+
+    // Test 17: Relocated deployment (spaces + Unicode path, cleared loader env, unrelated cwd)
+    let reloc = temp_root() ++ f"/with m1 reloc café {pid()}/run dir"
+    let _rclean = remove_tree(temp_root() ++ f"/with m1 reloc café {pid()}")
+    assert(mkdir_p(reloc).is_ok())
+    let copy_pairs = [(rt_lib, rt_name), (worker_bin, "session_worker" ++ exe_ext), (c1_lib, "cell_1" ++ ext), (c2_lib, "cell_2" ++ ext)]
+    for (src_p, dst_name) in copy_pairs:
+        let b = read_bytes(src_p).unwrap()
+        let dst = reloc ++ "/" ++ dst_name
+        assert(write_bytes(dst, &b).is_ok())
+        if os_tag != "Windows":
+            assert(chmod(dst, 493).is_ok())
+    assert(remove_tree(rt_dir).is_ok())
+    let (wrc7, wout7, werr7) = run_worker_script(
+        reloc ++ "/session_worker" ++ exe_ext,
+        "LOAD " ++ reloc ++ "/cell_1" ++ ext ++ "\nLOAD " ++ reloc ++ "/cell_2" ++ ext ++ "\nSHUTDOWN\n",
+        reloc, "reloc_run", true
+    )
+    assert(wrc7 == 0 and wout7.contains("\n4\n"), f"relocated run failed rc={wrc7}:\n{wout7}\n{werr7}")
+    assert_clean_debug_alloc(werr7, "relocated-deployment")
+    let _rclean2 = remove_tree(temp_root() ++ f"/with m1 reloc café {pid()}")
+
+    // Test 18: Ordinary-program regression (Invariant 6)
+    let plain_src = base ++ "/plain.with"
+    let plain_bin = base ++ "/plain" ++ exe_ext
+    assert(write_file(plain_src, "fn main:\n    print(\"plain\")\n").is_ok())
+    let pb = run_to_files(&[compiler, "build", plain_src, "-O1", "-o", plain_bin], base ++ "/pb.out", base ++ "/pb.err", 120000)
+    let pb_err = read_file(base ++ "/pb.err") ?? ""
+    assert(pb.code == 0, f"plain build failed: {pb_err}")
+    assert(not binary_imports_library(plain_bin, rt_name), "ordinary executable must NOT import shared session runtime")
+    let pr = run_to_files(&[plain_bin], base ++ "/pr.out", base ++ "/pr.err", 20000)
+    let pr_out = (read_file(base ++ "/pr.out") ?? "").trim()
+    assert(pr.code == 0 and pr_out == "plain", f"plain run failed: {pr_out}")
+
+    let _done = remove_tree(base)
+    print("ok")

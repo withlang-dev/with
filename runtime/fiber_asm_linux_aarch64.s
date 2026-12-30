@@ -82,6 +82,7 @@ with_fiber_prepare_initial_context:
     ret
 
 .globl with_fiber_start
+.hidden with_fiber_start
 .p2align 2
 with_fiber_start:
     sub sp, sp, #32

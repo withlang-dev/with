@@ -1926,6 +1926,122 @@ pub fn rt_cpu_time_ns() -> i64:
 // chdir alters the working directory, setrlimit the limits, fork and exec
 // the children, …). One becomes a domain, with rows here, the first time a
 // facade presents a safe view whose validity it decides.
+// ── Dynamic library loading ────────────────────────────────────
+
+@[link_name("dlopen")]
+extern fn rt_libc_dlopen(path: *const c_char, mode: i32) -> *mut c_void
+@[link_name("dlsym")]
+extern fn rt_libc_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void
+@[link_name("dlclose")]
+extern fn rt_libc_dlclose(handle: *mut c_void) -> i32
+@[link_name("dlerror")]
+extern fn rt_libc_dlerror() -> *const c_char
+
+var rt_dl_err_buf: [512]u8 = [0u8; 512]
+var rt_dl_err_len: i64 = 0
+
+fn rt_dl_clear_err():
+    rt_dl_err_len = 0
+
+fn rt_dl_set_err_bytes(ptr: *const u8, len: i64):
+    var n = len
+    if n > 511:
+        n = 511
+    var i = 0i64
+    while i < n:
+        rt_dl_err_buf[i] = unsafe *((ptr as i64 + i) as *const u8)
+        i = i + 1
+    rt_dl_err_buf[n] = 0u8
+    rt_dl_err_len = n
+
+fn rt_dl_set_err_str(s: &str):
+    rt_dl_set_err_bytes(rt_str_data(s), rt_str_len(s))
+
+fn rt_dl_set_err_cstr(p: *const c_char):
+    if p as i64 == 0:
+        rt_dl_set_err_str("unknown dynamic loader error")
+        return
+    rt_dl_set_err_bytes(p as *const u8, rt_cstr_len(p))
+
+fn rt_dl_copy_cstr(s: &str, out: *mut u8, cap: i64) -> i32:
+    let n = rt_str_len(s)
+    if n <= 0:
+        return -1
+    if n + 1 > cap:
+        return -3
+    let src = rt_str_data(s)
+    var i = 0i64
+    while i < n:
+        let b = unsafe *((src as i64 + i) as *const u8)
+        if b == 0u8:
+            return -2
+        unsafe *((out as i64 + i) as *mut u8) = b
+        i = i + 1
+    unsafe *((out as i64 + n) as *mut u8) = 0u8
+    0
+
+pub fn rt_dlopen(path: &str) -> i64:
+    rt_dl_clear_err()
+    var buf: [4096]u8 = [0u8; 4096]
+    let prep = rt_dl_copy_cstr(path, &raw mut buf as *mut [4096]u8 as *mut u8, 4096)
+    if prep == -1:
+        rt_dl_set_err_str("empty dynamic library path")
+        return 0
+    if prep == -2:
+        rt_dl_set_err_str("dynamic library path contains NUL byte")
+        return 0
+    if prep != 0:
+        rt_dl_set_err_str("dynamic library path exceeds maximum length")
+        return 0
+    // RTLD_NOW (0x2) | RTLD_LOCAL (0x4)
+    let h = rt_libc_dlopen(&buf as *const [4096]u8 as *const c_char, 6)
+    if h as i64 == 0:
+        rt_dl_set_err_cstr(rt_libc_dlerror())
+        return 0
+    h as i64
+
+pub fn rt_dlsym(handle: i64, name: &str) -> i64:
+    rt_dl_clear_err()
+    if handle == 0:
+        rt_dl_set_err_str("null dynamic library handle")
+        return 0
+    var buf: [1024]u8 = [0u8; 1024]
+    let prep = rt_dl_copy_cstr(name, &raw mut buf as *mut [1024]u8 as *mut u8, 1024)
+    if prep == -1:
+        rt_dl_set_err_str("empty symbol name")
+        return 0
+    if prep == -2:
+        rt_dl_set_err_str("symbol name contains NUL byte")
+        return 0
+    if prep != 0:
+        rt_dl_set_err_str("symbol name exceeds maximum length")
+        return 0
+    let _cleared = rt_libc_dlerror()
+    let sym = rt_libc_dlsym(handle as *mut c_void, &buf as *const [1024]u8 as *const c_char)
+    let err = rt_libc_dlerror()
+    if err as i64 != 0:
+        rt_dl_set_err_cstr(err)
+        return 0
+    if sym as i64 == 0:
+        rt_dl_set_err_str("symbol resolved to null")
+        return 0
+    sym as i64
+
+pub fn rt_dlclose(handle: i64) -> i32:
+    rt_dl_clear_err()
+    if handle == 0:
+        rt_dl_set_err_str("null dynamic library handle")
+        return -1
+    let rc = rt_libc_dlclose(handle as *mut c_void)
+    if rc != 0:
+        rt_dl_set_err_cstr(rt_libc_dlerror())
+    rc
+
+pub fn rt_dlerror() -> str:
+    if rt_dl_err_len <= 0:
+        return with_str_from_cstr(c"".ptr)
+    with_str_from_bytes(&rt_dl_err_buf as *const [512]u8 as *const u8, rt_dl_err_len)
+
 contract libsystem:
     domain errno thread
     domain environ process written by any
@@ -2390,3 +2506,9 @@ contract libsystem:
     fn rt_libc_setrlimit
         preserves domain environ
         preserves domain locale
+    // POSIX dlopen/dlsym/dlclose/dlerror(3): dynamic library initializers and
+    // finalizers may run arbitrary code, so these rows claim no preservation.
+    fn rt_libc_dlopen
+    fn rt_libc_dlsym
+    fn rt_libc_dlclose
+    fn rt_libc_dlerror

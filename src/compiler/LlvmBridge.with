@@ -11,6 +11,7 @@ let LLVM_CodeGenLevelLess: i32 = 1
 let LLVM_CodeGenLevelDefault: i32 = 2
 let LLVM_CodeGenLevelAggressive: i32 = 3
 let LLVM_RelocDefault: i32 = 0
+let LLVM_RelocPIC: i32 = 2
 let LLVM_CodeModelDefault: i32 = 0
 let LLVM_VoidTypeKind: i32 = 0
 let LLVM_FloatTypeKind: i32 = 2
@@ -472,12 +473,24 @@ fn codegen_level(level: i32) -> i32:
     LLVM_CodeGenLevelDefault
 
 var wl_active_triple: str = ""
+var wl_active_reloc_mode: i32 = 0
 
 fn wl_set_active_target_triple(triple: &str):
     let value = with_str_clone_ref(triple)
     llvm_init_lock()
     unsafe { wl_active_triple = value }
     llvm_init_unlock()
+
+fn wl_set_active_reloc_mode(mode: i32):
+    llvm_init_lock()
+    wl_active_reloc_mode = mode
+    llvm_init_unlock()
+
+fn llvm_active_reloc_mode() -> i32:
+    llvm_init_lock()
+    let mode = wl_active_reloc_mode
+    llvm_init_unlock()
+    mode
 
 fn llvm_object_triple(default_triple: *mut u8) -> str:
     llvm_init_lock()
@@ -510,7 +523,7 @@ fn wl_init_target_machine(mod_ref: i64, level: i32) -> i64:
             return 0
         let tm = LLVMCreateTargetMachine(target, triple,
             c"generic".ptr, c"".ptr,
-            codegen_level(level), LLVM_RelocDefault, LLVM_CodeModelDefault)
+            codegen_level(level), llvm_active_reloc_mode(), LLVM_CodeModelDefault)
         if tm as i64 == 0:
             let msg = "LLVM target machine creation failed\n"
             rt_write(2, msg as *const u8, 36)

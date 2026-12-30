@@ -1,0 +1,122 @@
+// Standalone native session worker process for Jupyter Milestone 1.
+
+use std.fs
+use std.process
+use std.session.dynlib
+use std.session.store
+
+fn clobber_stack_depth(depth: i32, seed: u8) -> u64:
+    var buf: [u8; 4096] = [seed; 4096]
+    var acc = 0u64
+    var i = 0
+    while i < 4096:
+        buf[i] = ((i as u8) ^ seed)
+        acc = acc + (buf[i] as u64)
+        i = i + 64
+    if depth > 0:
+        return acc + clobber_stack_depth(depth - 1, seed ^ 0x5Au8)
+    acc
+
+fn parse_commands_path() -> str:
+    let argv = args()
+    var i = 1
+    while i + 1 < argv.len():
+        if argv[i] == "--commands":
+            return argv[i + 1]
+        i = i + 1
+    ""
+
+fn main:
+    let cmd_path = parse_commands_path()
+    if cmd_path.len() == 0:
+        eprint("usage: session_worker --commands <script-file>")
+        exit_code(2)
+    let script_res = read_file(cmd_path)
+    if script_res.is_err():
+        eprint("error: could not read commands file: " ++ cmd_path)
+        exit_code(1)
+    let script = script_res.unwrap()
+
+    // loaded_libs is declared BEFORE store so LIFO drop destroys all live
+    // values in store BEFORE any cell DynLib closes, even on EOF without SHUTDOWN.
+    var loaded_libs = []
+    var store = SessionStore.new()
+    let worker_aid = session_allocator_identity()
+
+    for raw_line in script.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0:
+            continue
+        if line == "INFO":
+            print(f"@INFO alloc_id={worker_aid} init={session_runtime_init_count()} shutdown={session_runtime_shutdown_count()}")
+            continue
+        if line == "CLOBBER_STACK":
+            let chk = clobber_stack_depth(8, 0xA5u8)
+            print(f"@CLOBBER_OK checksum={chk}")
+            continue
+        if line == "SHUTDOWN":
+            let dropped = store.shutdown()
+            print(f"@SHUTDOWN_OK dropped={dropped} remaining={store.live_count()} init={session_runtime_init_count()} shutdown={session_runtime_shutdown_count()}")
+            break
+        if line.starts_with("LOAD "):
+            let path = line.slice(5, line.len()).trim()
+            let opened = unsafe { DynLib.open(path) }
+            if opened.is_err():
+                let msg = match opened:
+                    Ok(_) => ""
+                    Err(e) => e
+                print("@CELL_ERR open " ++ msg)
+                continue
+            let lib = opened.unwrap()
+
+            let abi_sym = unsafe { lib.symbol("with_session_cell_abi_version") }
+            if abi_sym.is_err():
+                print("@CELL_ERR missing with_session_cell_abi_version")
+                continue
+            let abi_fn: extern "C" fn() -> u64 = unsafe { transmute[extern "C" fn() -> u64](abi_sym.unwrap()) }
+            let abi = abi_fn()
+            if abi != SESSION_ABI_VERSION:
+                print(f"@CELL_ERR bad_abi {abi}")
+                continue
+
+            let run_sym = unsafe { lib.symbol("with_session_cell_run") }
+            if run_sym.is_err():
+                print("@CELL_ERR missing with_session_cell_run")
+                continue
+
+            let aid_sym = unsafe { lib.symbol("with_session_cell_alloc_id") }
+            if aid_sym.is_err():
+                print("@CELL_ERR missing with_session_cell_alloc_id")
+                continue
+            let aid_fn: extern "C" fn() -> i64 = unsafe { transmute[extern "C" fn() -> i64](aid_sym.unwrap()) }
+            let cell_aid = aid_fn()
+            if cell_aid == 0 or cell_aid != worker_aid:
+                print(f"@CELL_ERR alloc_id_mismatch {cell_aid}")
+                continue
+
+            let counts_sym = unsafe { lib.symbol("with_session_cell_runtime_counts") }
+            if counts_sym.is_err():
+                print("@CELL_ERR missing with_session_cell_runtime_counts")
+                continue
+            let counts_fn: unsafe extern "C" fn(*mut i64, *mut i64) -> Unit = unsafe { transmute[unsafe extern "C" fn(*mut i64, *mut i64) -> Unit](counts_sym.unwrap()) }
+            var cell_init = 0i64
+            var cell_shutdown = 0i64
+            unsafe:
+                counts_fn(&raw mut cell_init, &raw mut cell_shutdown)
+            if cell_init != 1 or cell_shutdown != 0:
+                print(f"@CELL_ERR runtime_counts init={cell_init} shutdown={cell_shutdown}")
+                continue
+
+            loaded_libs.push(lib)
+            let run_fn: unsafe extern "C" fn(*mut u8) -> i32 = unsafe { transmute[unsafe extern "C" fn(*mut u8) -> i32](run_sym.unwrap()) }
+            store.begin_tx()
+            var host = unsafe { SessionStore.host_table(&raw mut store) }
+            let rc = unsafe { run_fn(&raw mut host as *mut u8) }
+            if rc != 0:
+                let _rolled = store.rollback_tx()
+                print(f"@CELL_ERR run rc={rc}")
+                continue
+            let _committed = store.commit_tx()
+            print(f"@CELL_OK alloc_id={cell_aid} init={cell_init} shutdown={cell_shutdown}")
+            continue
+        print("@CELL_ERR unknown_command " ++ line)

@@ -1,0 +1,9 @@
+//! expect-check-fail: use of moved value
+
+use std.session.dynlib
+
+fn main:
+    var lib = unsafe { DynLib.open("libmissing.dylib") }.unwrap()
+    let moved = lib
+    let _a = unsafe { lib.close() }
+    let _b = unsafe { moved.close() }

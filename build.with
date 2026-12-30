@@ -5033,6 +5033,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // invariants the debug allocator cannot observe.
     var runtime_tests = test_lane(.Test, "runtime-tests", "test/runtime/*.with")
     runtime_tests = runtime_tests.arg("compiler=" ++ release_compiler_bin("with"))
+    runtime_tests = runtime_tests.input("tools/session_worker.with")
     runtime_tests = runtime_tests.dep("build")
     out = out.add_target(runtime_tests)
 

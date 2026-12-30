@@ -195,7 +195,7 @@ fn link_stage_collect_cleanup_files(extras: &List[str]):
 fn link_stage_basename(path: &str) -> str:
     var last_slash = -1
     for i in 0..path.len():
-        if path[i] == 47:
+        if path[i] == 47 or path[i] == 92:
             last_slash = i as i32
     if last_slash < 0:
         return with_str_clone_ref(path)
@@ -2260,3 +2260,714 @@ fn link_stage_link_object_to_binary_plan_with_units(obj_path: &str, extra_object
     if extras.len() == 0 and link_libs.len() == 0 and link_args.len() == 0:
         return link_stage_link_with_extras_libs_args_plan(obj_path, bin_path, extras, link_libs, link_args)
     link_stage_link_with_extras_libs_args_plan(obj_path, bin_path, extras, link_libs, link_args)
+
+type CoffExportSymbol {
+    name: str,
+    is_data: bool,
+}
+
+fn link_stage_session_rt_filename(os: &str) -> str:
+    if os == "Macos": return "libwith_session_rt.dylib"
+    if os == "Windows": return "with_session_rt.dll"
+    "libwith_session_rt.so"
+
+fn link_stage_shared_lib_ext(os: &str) -> str:
+    if os == "Macos": return ".dylib"
+    if os == "Windows": return ".dll"
+    ".so"
+
+fn link_stage_coff_str_at(data: &str, offset: i64) -> str:
+    if offset < 0 or offset >= data.len():
+        return ""
+    var end = offset
+    while end < data.len() and data[end] != 0:
+        end = end + 1
+    data.slice(offset, end)
+
+fn link_stage_coff_short_name(data: &str, at: i64) -> str:
+    var end = at
+    while end < at + 8 and end < data.len() and data[end] != 0:
+        end = end + 1
+    data.slice(at, end)
+
+type CoffExportResult {
+    ok: bool,
+    symbols: List[CoffExportSymbol],
+    error_msg: str,
+}
+
+fn link_stage_coff_export_allowed(name: &str) -> bool:
+    if name.len() == 0: return false
+    if name[0] == '$' or name[0] == '.' or name[0] == '@': return false
+    if name.starts_with("__real@") or name.starts_with("??_") or name.starts_with("__with_") or name.starts_with("__wcu$") or name.starts_with("__wcb$"): return false
+    true
+
+fn extract_coff_dll_exports_checked(data: &str) -> CoffExportResult:
+    let result = []
+    if data.starts_with("!<arch>\n"):
+        return CoffExportResult { ok: false, symbols: result, error_msg: "expected single COFF object, got static archive" }
+    if data.len() < 20:
+        return CoffExportResult { ok: false, symbols: result, error_msg: "COFF object is truncated (< 20 bytes)" }
+    let machine = link_stage_read_u16_le(data, 0)
+    if machine != 0x8664 and machine != 0xaa64 and machine != 0xa641 and machine != 0x14c and machine != 0x1c4:
+        return CoffExportResult { ok: false, symbols: result, error_msg: f"unsupported COFF machine 0x{machine}" }
+    let num_sections = link_stage_read_u16_le(data, 2)
+    let symtab = link_stage_read_u32_le(data, 8)
+    let count = link_stage_read_u32_le(data, 12)
+    if symtab <= 0 or count < 0 or symtab + count * 18 + 4 > data.len():
+        return CoffExportResult { ok: false, symbols: result, error_msg: "COFF symbol table out of bounds" }
+    let strtab = symtab + count * 18
+    let strtab_size = link_stage_read_u32_le(data, strtab)
+    if strtab_size < 4 or strtab + strtab_size > data.len():
+        return CoffExportResult { ok: false, symbols: result, error_msg: "COFF string table out of bounds" }
+    var seen: HashMap[str, i32] = [:]
+    var i = 0i64
+    while i < count:
+        let at = symtab + i * 18
+        let section = link_stage_read_u16_le(data, at + 12)
+        let signed_section = if section >= 0x8000: section - 0x10000 else: section
+        let sym_type = link_stage_read_u16_le(data, at + 14)
+        let class = data[at + 16] as i32
+        let aux = data[at + 17] as i64
+        if i + 1 + aux > count:
+            return CoffExportResult { ok: false, symbols: result, error_msg: "COFF auxiliary symbol count out of bounds" }
+        if class == 2 and signed_section > 0 and signed_section <= num_sections:
+            var name = ""
+            if link_stage_read_u32_le(data, at) == 0:
+                let str_off = link_stage_read_u32_le(data, at + 4)
+                if str_off < 4 or str_off >= strtab_size:
+                    return CoffExportResult { ok: false, symbols: result, error_msg: "COFF string offset out of bounds" }
+                name = link_stage_coff_str_at(data, strtab + str_off)
+            else:
+                name = link_stage_coff_short_name(data, at)
+            if link_stage_coff_export_allowed(name) and not seen.contains(name):
+                seen.insert(with_str_clone_ref(name), 1)
+                let is_data = (sym_type & 0x30) != 0x20
+                result.push(CoffExportSymbol { name: with_str_clone_ref(name), is_data })
+        i = i + 1 + aux
+    CoffExportResult { ok: true, symbols: result, error_msg: "" }
+
+fn extract_coff_dll_exports(data: &str) -> List[CoffExportSymbol]:
+    let res = extract_coff_dll_exports_checked(data)
+    if res.ok: res.symbols else: []
+
+fn link_stage_write_coff_def_file(def_path: &str, lib_name: &str, obj_paths: &List[str]) -> bool:
+    var out = "LIBRARY " ++ lib_name ++ "\nEXPORTS\n"
+    var seen: HashMap[str, i32] = [:]
+    for obj_path in obj_paths:
+        let data = runtime_read_file(obj_path)
+        let parsed = extract_coff_dll_exports_checked(data)
+        if not parsed.ok:
+            with_eprint("error: COFF export scan failed for " ++ obj_path ++ ": " ++ parsed.error_msg)
+            return false
+        for sym in parsed.symbols:
+            if not seen.contains(sym.name):
+                seen.insert(with_str_clone_ref(sym.name), 1)
+                if sym.is_data:
+                    out = out ++ "    " ++ sym.name ++ " DATA\n"
+                else:
+                    out = out ++ "    " ++ sym.name ++ "\n"
+    runtime_write_file(def_path, out) == 0
+
+fn link_stage_darwin_arch_for(arch: &str) -> str:
+    if arch == "aarch64" or arch == "arm64": "arm64"
+    else if arch == "x86_64": "x86_64"
+    else: ""
+
+fn link_stage_linux_emulation_for(arch: &str) -> str:
+    if arch == "aarch64": "aarch64linux" else: "elf_x86_64"
+
+fn link_stage_linux_dynamic_linker_for(arch: &str) -> str:
+    if arch == "aarch64": "/lib/ld-linux-aarch64.so.1" else: "/lib64/ld-linux-x86-64.so.2"
+
+fn link_stage_make_session_rt_command_for(
+    target_os: &str,
+    target_arch: &str,
+    linker: &str,
+    sysroot: &str,
+    rt_obj: &str,
+    fiber_obj: &str,
+    out_path: &str,
+    def_path: &str,
+    implib_path: &str,
+) -> LinkStageCommand:
+    let args = []
+    let env = []
+    let inputs = []
+    let outputs = []
+    let cleanup = []
+    let rt_name = link_stage_session_rt_filename(target_os)
+    if target_os == "Macos":
+        let darwin_arch = link_stage_darwin_arch_for(target_arch)
+        if darwin_arch.len() == 0:
+            return link_stage_empty_command()
+        let minos = link_stage_darwin_platform_version(rt_obj, [with_str_clone_ref(fiber_obj)], [], [])
+        args.push("-dylib")
+        args.push("-arch")
+        args.push(darwin_arch)
+        args.push("-platform_version")
+        args.push("macos")
+        args.push(with_str_clone_ref(minos))
+        args.push(minos)
+        args.push("-install_name")
+        args.push("@rpath/" ++ rt_name)
+        args.push("-o")
+        args.push(with_str_clone_ref(out_path))
+        outputs.push(with_str_clone_ref(out_path))
+        args.push(with_str_clone_ref(rt_obj))
+        inputs.push(with_str_clone_ref(rt_obj))
+        args.push(with_str_clone_ref(fiber_obj))
+        inputs.push(with_str_clone_ref(fiber_obj))
+        args.push("-lSystem")
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    if target_os == "Linux":
+        let lib = sysroot ++ "/usr/lib"
+        args.push("-m")
+        args.push(link_stage_linux_emulation_for(target_arch))
+        args.push("-shared")
+        args.push("-soname")
+        args.push(rt_name)
+        args.push("-z")
+        args.push("defs")
+        args.push("--eh-frame-hdr")
+        args.push("--hash-style=gnu")
+        args.push("--build-id")
+        args.push("-o")
+        args.push(with_str_clone_ref(out_path))
+        outputs.push(with_str_clone_ref(out_path))
+        for crt in ["crti.o", "clang_rt.crtbegin.o"]:
+            let p = lib ++ "/" ++ crt
+            args.push(with_str_clone_ref(p))
+            inputs.push(p)
+        args.push(with_str_clone_ref(rt_obj))
+        inputs.push(with_str_clone_ref(rt_obj))
+        args.push(with_str_clone_ref(fiber_obj))
+        inputs.push(with_str_clone_ref(fiber_obj))
+        args.push("-L" ++ lib)
+        args.push("-lm")
+        args.push("-lpthread")
+        args.push("-ldl")
+        args.push("-lc")
+        for tail in ["libclang_rt.builtins.a", "clang_rt.crtend.o", "crtn.o"]:
+            let p = lib ++ "/" ++ tail
+            args.push(with_str_clone_ref(p))
+            inputs.push(p)
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    if target_os == "Windows":
+        let libc_dir = link_stage_windows_libc_dir(sysroot, target_arch)
+        let builtins = link_stage_windows_builtins(sysroot, target_arch)
+        args.push("/nologo")
+        args.push("/Brepro")
+        args.push("/dll")
+        args.push("/debug")
+        args.push("/pdb:" ++ link_stage_windows_pdb_path(out_path))
+        args.push("/pdbaltpath:%_PDB%")
+        args.push("-lldmingw")
+        args.push("/libpath:" ++ libc_dir)
+        if def_path.len() > 0:
+            args.push("/def:" ++ def_path)
+            inputs.push(with_str_clone_ref(def_path))
+        if implib_path.len() > 0:
+            args.push("/implib:" ++ implib_path)
+            outputs.push(with_str_clone_ref(implib_path))
+        args.push("/out:" ++ out_path)
+        outputs.push(with_str_clone_ref(out_path))
+        args.push(with_str_clone_ref(rt_obj))
+        inputs.push(with_str_clone_ref(rt_obj))
+        args.push(with_str_clone_ref(fiber_obj))
+        inputs.push(with_str_clone_ref(fiber_obj))
+        args.push(libc_dir ++ "/dllcrt2.o")
+        inputs.push(libc_dir ++ "/dllcrt2.o")
+        args.push("mingw32.lib")
+        args.push(with_str_clone_ref(builtins))
+        inputs.push(with_str_clone_ref(builtins))
+        args.push("mingwex.lib")
+        if link_stage_file_exists(libc_dir ++ "/pthread.lib"):
+            args.push("pthread.lib")
+        args.push("ucrt.lib")
+        for system_item in link_stage_windows_system_libs():
+            args.push(with_str_clone_ref(system_item))
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    link_stage_empty_command()
+
+fn link_stage_make_shared_cell_command_for(
+    target_os: &str,
+    target_arch: &str,
+    linker: &str,
+    sysroot: &str,
+    cell_obj: &str,
+    shared_rt: &str,
+    out_path: &str,
+    def_path: &str,
+) -> LinkStageCommand:
+    let args = []
+    let env = []
+    let inputs = []
+    let outputs = []
+    let cleanup = []
+    if target_os == "Macos":
+        let darwin_arch = link_stage_darwin_arch_for(target_arch)
+        if darwin_arch.len() == 0:
+            return link_stage_empty_command()
+        let minos = link_stage_darwin_platform_version(cell_obj, [], [], [])
+        args.push("-dylib")
+        args.push("-arch")
+        args.push(darwin_arch)
+        args.push("-platform_version")
+        args.push("macos")
+        args.push(with_str_clone_ref(minos))
+        args.push(minos)
+        args.push("-rpath")
+        args.push("@loader_path")
+        args.push("-rpath")
+        args.push("@executable_path")
+        args.push("-o")
+        args.push(with_str_clone_ref(out_path))
+        outputs.push(with_str_clone_ref(out_path))
+        args.push(with_str_clone_ref(cell_obj))
+        inputs.push(with_str_clone_ref(cell_obj))
+        args.push(with_str_clone_ref(shared_rt))
+        inputs.push(with_str_clone_ref(shared_rt))
+        args.push("-lSystem")
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    if target_os == "Linux":
+        let lib = sysroot ++ "/usr/lib"
+        args.push("-m")
+        args.push(link_stage_linux_emulation_for(target_arch))
+        args.push("-shared")
+        args.push("-z")
+        args.push("defs")
+        args.push("-z")
+        args.push("origin")
+        args.push("-rpath")
+        args.push("$ORIGIN")
+        args.push("--eh-frame-hdr")
+        args.push("--hash-style=gnu")
+        args.push("--build-id")
+        args.push("-o")
+        args.push(with_str_clone_ref(out_path))
+        outputs.push(with_str_clone_ref(out_path))
+        for crt in ["crti.o", "clang_rt.crtbegin.o"]:
+            let p = lib ++ "/" ++ crt
+            args.push(with_str_clone_ref(p))
+            inputs.push(p)
+        args.push(with_str_clone_ref(cell_obj))
+        inputs.push(with_str_clone_ref(cell_obj))
+        args.push(with_str_clone_ref(shared_rt))
+        inputs.push(with_str_clone_ref(shared_rt))
+        args.push("-L" ++ lib)
+        args.push("-lm")
+        args.push("-lpthread")
+        args.push("-ldl")
+        args.push("-lc")
+        for tail in ["libclang_rt.builtins.a", "clang_rt.crtend.o", "crtn.o"]:
+            let p = lib ++ "/" ++ tail
+            args.push(with_str_clone_ref(p))
+            inputs.push(p)
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    if target_os == "Windows":
+        let libc_dir = link_stage_windows_libc_dir(sysroot, target_arch)
+        let builtins = link_stage_windows_builtins(sysroot, target_arch)
+        args.push("/nologo")
+        args.push("/Brepro")
+        args.push("/dll")
+        args.push("/debug")
+        args.push("/pdb:" ++ link_stage_windows_pdb_path(out_path))
+        args.push("/pdbaltpath:%_PDB%")
+        args.push("-lldmingw")
+        args.push("/libpath:" ++ libc_dir)
+        if def_path.len() > 0:
+            args.push("/def:" ++ def_path)
+            inputs.push(with_str_clone_ref(def_path))
+        args.push("/out:" ++ out_path)
+        outputs.push(with_str_clone_ref(out_path))
+        args.push(with_str_clone_ref(cell_obj))
+        inputs.push(with_str_clone_ref(cell_obj))
+        args.push(with_str_clone_ref(shared_rt))
+        inputs.push(with_str_clone_ref(shared_rt))
+        args.push(libc_dir ++ "/dllcrt2.o")
+        inputs.push(libc_dir ++ "/dllcrt2.o")
+        args.push("mingw32.lib")
+        args.push(with_str_clone_ref(builtins))
+        inputs.push(with_str_clone_ref(builtins))
+        args.push("mingwex.lib")
+        if link_stage_file_exists(libc_dir ++ "/pthread.lib"):
+            args.push("pthread.lib")
+        args.push("ucrt.lib")
+        for system_item in link_stage_windows_system_libs():
+            args.push(with_str_clone_ref(system_item))
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    link_stage_empty_command()
+
+fn link_stage_make_shared_rt_worker_command_for(
+    target_os: &str,
+    target_arch: &str,
+    linker: &str,
+    sysroot: &str,
+    obj_path: &str,
+    shared_rt: &str,
+    out_path: &str,
+) -> LinkStageCommand:
+    let args = []
+    let env = []
+    let inputs = []
+    let outputs = []
+    let cleanup = []
+    if target_os == "Macos":
+        let darwin_arch = link_stage_darwin_arch_for(target_arch)
+        if darwin_arch.len() == 0:
+            return link_stage_empty_command()
+        let minos = link_stage_darwin_platform_version(obj_path, [], [], [])
+        args.push("-arch")
+        args.push(darwin_arch)
+        args.push("-platform_version")
+        args.push("macos")
+        args.push(with_str_clone_ref(minos))
+        args.push(minos)
+        args.push("-dead_strip")
+        args.push("-rpath")
+        args.push("@executable_path")
+        args.push("-rpath")
+        args.push("@loader_path")
+        args.push("-o")
+        args.push(with_str_clone_ref(out_path))
+        outputs.push(with_str_clone_ref(out_path))
+        args.push(with_str_clone_ref(obj_path))
+        inputs.push(with_str_clone_ref(obj_path))
+        args.push(with_str_clone_ref(shared_rt))
+        inputs.push(with_str_clone_ref(shared_rt))
+        args.push("-lSystem")
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    if target_os == "Linux":
+        let lib = sysroot ++ "/usr/lib"
+        args.push("-m")
+        args.push(link_stage_linux_emulation_for(target_arch))
+        args.push("--eh-frame-hdr")
+        args.push("--hash-style=gnu")
+        args.push("--build-id")
+        args.push("--gc-sections")
+        args.push("-z")
+        args.push("origin")
+        args.push("-rpath")
+        args.push("$ORIGIN")
+        args.push("-dynamic-linker")
+        args.push(link_stage_linux_dynamic_linker_for(target_arch))
+        args.push("-o")
+        args.push(with_str_clone_ref(out_path))
+        outputs.push(with_str_clone_ref(out_path))
+        for crt in ["crt1.o", "crti.o", "clang_rt.crtbegin.o"]:
+            let p = lib ++ "/" ++ crt
+            args.push(with_str_clone_ref(p))
+            inputs.push(p)
+        args.push(with_str_clone_ref(obj_path))
+        inputs.push(with_str_clone_ref(obj_path))
+        args.push(with_str_clone_ref(shared_rt))
+        inputs.push(with_str_clone_ref(shared_rt))
+        args.push("-L" ++ lib)
+        args.push("-lm")
+        args.push("-lpthread")
+        args.push("-ldl")
+        args.push("-lc")
+        for tail in ["libclang_rt.builtins.a", "clang_rt.crtend.o", "crtn.o"]:
+            let p = lib ++ "/" ++ tail
+            args.push(with_str_clone_ref(p))
+            inputs.push(p)
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    if target_os == "Windows":
+        let libc_dir = link_stage_windows_libc_dir(sysroot, target_arch)
+        let builtins = link_stage_windows_builtins(sysroot, target_arch)
+        args.push("/nologo")
+        args.push("/Brepro")
+        args.push("/subsystem:console")
+        args.push("/debug")
+        args.push("/pdb:" ++ link_stage_windows_pdb_path(out_path))
+        args.push("/pdbaltpath:%_PDB%")
+        args.push("/stack:8388608")
+        args.push("/opt:ref")
+        args.push("/opt:icf")
+        args.push("-lldmingw")
+        args.push("/entry:mainCRTStartup")
+        args.push("/libpath:" ++ libc_dir)
+        args.push("/out:" ++ out_path)
+        outputs.push(with_str_clone_ref(out_path))
+        args.push(with_str_clone_ref(obj_path))
+        inputs.push(with_str_clone_ref(obj_path))
+        args.push(with_str_clone_ref(shared_rt))
+        inputs.push(with_str_clone_ref(shared_rt))
+        args.push(libc_dir ++ "/crt2.o")
+        inputs.push(libc_dir ++ "/crt2.o")
+        args.push("mingw32.lib")
+        args.push(with_str_clone_ref(builtins))
+        inputs.push(with_str_clone_ref(builtins))
+        args.push("mingwex.lib")
+        if link_stage_file_exists(libc_dir ++ "/pthread.lib"):
+            args.push("pthread.lib")
+        args.push("ucrt.lib")
+        for system_item in link_stage_windows_system_libs():
+            args.push(with_str_clone_ref(system_item))
+        return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
+    link_stage_empty_command()
+
+fn link_stage_validate_session_rt_meta(meta_text: &str, want_target: &str, want_abi: &str, want_gen: &str) -> str:
+    if meta_text.len() == 0:
+        return "missing or empty session runtime metadata (with_session_rt.meta)"
+    let target = link_stage_bundle_manifest_field(meta_text, "target")
+    if target != want_target:
+        return "session runtime target mismatch: got '" ++ target ++ "', expected '" ++ want_target ++ "'"
+    let abi = link_stage_bundle_manifest_field(meta_text, "abi-sha")
+    if want_abi.len() > 0 and abi != want_abi:
+        return "session runtime ABI mismatch: got '" ++ abi ++ "', expected '" ++ want_abi ++ "'"
+    let gen = link_stage_bundle_manifest_field(meta_text, "generation")
+    if want_gen.len() > 0 and gen != want_gen:
+        return "session runtime compiler generation mismatch: got '" ++ gen ++ "', expected '" ++ want_gen ++ "'"
+    let pic = link_stage_bundle_manifest_field(meta_text, "pic")
+    if pic != "1":
+        return "session runtime was not built with PIC enabled"
+    ""
+
+fn link_stage_session_rt_expected_abi() -> str:
+    if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
+
+fn link_stage_session_rt_expected_gen() -> str:
+    if compiler_generation_is_stamped(): compiler_generation() else: ""
+
+fn link_stage_validate_shared_rt_dir(shared_rt_path: &str) -> bool:
+    let target_os = target_spec_os()
+    let expected_name = if target_os == "Windows": "with_session_rt.lib" else: link_stage_session_rt_filename(target_os)
+    if link_stage_basename(shared_rt_path) != expected_name:
+        with_eprint("error: shared session runtime path " ++ shared_rt_path ++ " must name " ++ expected_name)
+        return false
+    if runtime_file_exists(shared_rt_path) == 0:
+        with_eprint("error: shared session runtime not found: " ++ shared_rt_path)
+        return false
+    let bin_data = runtime_read_file(shared_rt_path)
+    if bin_data.len() < 4:
+        with_eprint("error: shared session runtime is empty or unreadable: " ++ shared_rt_path)
+        return false
+    if target_os == "Macos":
+        if link_stage_read_u32_le(bin_data, 0) != 0xfeedfacf:
+            with_eprint("error: shared session runtime is not a 64-bit Mach-O dylib: " ++ shared_rt_path)
+            return false
+    else if target_os == "Linux":
+        if bin_data[0] != 0x7f or bin_data[1] != 'E' or bin_data[2] != 'L' or bin_data[3] != 'F':
+            with_eprint("error: shared session runtime is not an ELF shared library: " ++ shared_rt_path)
+            return false
+    else if target_os == "Windows":
+        if not bin_data.starts_with("!<arch>\n"):
+            with_eprint("error: Windows shared session runtime link input must be a COFF import library (.lib): " ++ shared_rt_path)
+            return false
+    let dir = link_stage_dirname(shared_rt_path)
+    let meta_path = dir ++ "/with_session_rt.meta"
+    let meta_text = runtime_read_file(meta_path)
+    let problem = link_stage_validate_session_rt_meta(
+        meta_text,
+        target_spec_resolved_name(),
+        link_stage_session_rt_expected_abi(),
+        link_stage_session_rt_expected_gen(),
+    )
+    if problem.len() > 0:
+        with_eprint("error: shared session runtime validation failed for " ++ shared_rt_path ++ ": " ++ problem)
+        return false
+    true
+
+type SessionRtObjects {
+    ok: bool,
+    rt_obj: str,
+    fiber_obj: str,
+}
+
+fn link_stage_validate_rt_bundle_metadata(label: &str, manifest: &str, wi_text: &str) -> bool:
+    let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
+    if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
+        with_eprint("error: " ++ label ++ " ABI mismatch (" ++ bundle_abi ++ " vs " ++ compiler_abi_sha() ++ ")")
+        return false
+    let bundle_target = link_stage_bundle_manifest_field(manifest, "target")
+    if bundle_target != target_spec_resolved_name():
+        with_eprint("error: " ++ label ++ " target mismatch (" ++ bundle_target ++ " vs " ++ target_spec_resolved_name() ++ ")")
+        return false
+    if compiler_generation_is_stamped():
+        let gen = link_stage_bundle_manifest_field(manifest, "generation")
+        if gen != compiler_generation():
+            with_eprint("error: " ++ label ++ " generation mismatch (" ++ gen ++ " vs " ++ compiler_generation() ++ ")")
+            return false
+    let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
+    let actual_wi_sha = bundle_text_sha256(wi_text)
+    if manifest_wi_sha.len() == 0 or actual_wi_sha != manifest_wi_sha:
+        with_eprint("error: " ++ label ++ " interface digest mismatch")
+        return false
+    true
+
+fn link_stage_find_session_rt_objects() -> SessionRtObjects:
+    let root_dir = link_stage_runtime_root_bundle_dir()
+    if root_dir.len() > 0:
+        let rt_path = root_dir ++ "/rt.o"
+        let manifest = runtime_read_file(root_dir ++ "/rt.manifest")
+        let wi_text = runtime_read_file(root_dir ++ "/rt.wi")
+        let rt_data = runtime_read_file(rt_path)
+        if rt_data.len() > 0 and manifest.len() > 0 and wi_text.len() > 0:
+            if not link_stage_validate_rt_bundle_metadata("runtime root " ++ root_dir, manifest, wi_text):
+                return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+            if rt_data.starts_with("!<arch>\n"):
+                with_eprint("error: session runtime requires a single PIC relocatable rt.o, but " ++ rt_path ++ " is a static archive")
+                return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+            let fiber_in_root = root_dir ++ "/fiber_asm.o"
+            let fiber_obj = if link_stage_runtime_dir_is_this_generation(root_dir) and runtime_read_file(fiber_in_root).len() > 0: fiber_in_root else: link_stage_find_runtime_object_path("fiber_asm.o")
+            if fiber_obj.len() == 0:
+                with_eprint("error: could not locate fiber_asm.o matching runtime root " ++ root_dir)
+                return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+            return SessionRtObjects { ok: true, rt_obj: rt_path, fiber_obj }
+
+    let count = embedded_bundle_count()
+    let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
+    for bi in 0..count:
+        if embedded_bundle_name(bi) != "rt" or not embedded_bundle_for_this_target(bi):
+            continue
+        if not embedded_bundle_present(bi):
+            continue
+        if not link_stage_embedded_runtime_is_this_generation():
+            with_eprint(link_stage_runtime_generation_refusal())
+            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+        let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
+        let wi_text = embedded_bundle_interface_text(bi)
+        if not link_stage_validate_rt_bundle_metadata("embedded runtime bundle", manifest, wi_text):
+            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+        let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+        if data.starts_with("!<arch>\n"):
+            with_eprint("error: embedded rt.o is a static archive; rebuild runtime with single-unit PIC")
+            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+        let bundle_target = link_stage_bundle_manifest_field(manifest, "target")
+        let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
+        let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, "rt", bundle_target, manifest_wi_sha, data)
+        if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(data, obj_path):
+            with_eprint("error: could not extract embedded runtime bundle to " ++ obj_path)
+            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+        let fiber_obj = link_stage_find_runtime_object_path("fiber_asm.o")
+        if fiber_obj.len() == 0:
+            with_eprint("error: could not locate fiber_asm.o matching embedded runtime bundle")
+            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+        return SessionRtObjects { ok: true, rt_obj: obj_path, fiber_obj }
+    with_eprint("error: could not locate validated runtime object (rt.o) for session runtime")
+    SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+
+fn link_stage_wrap_self_lld(target_os: &str, sysroot: &str, command: LinkStageCommand) -> LinkStagePlan:
+    let self_exe = with_self_exe()
+    if self_exe.len() == 0:
+        with_eprint("error: link: cannot locate compiler executable for embedded lld")
+        return link_stage_plan_fail()
+    let args = []
+    args.push("__ld")
+    if target_os == "Macos":
+        args.push("-flavor")
+        args.push("darwin")
+        args.push("-syslibroot")
+        args.push(with_str_clone_ref(sysroot))
+    else if target_os == "Linux":
+        args.push("-flavor")
+        args.push("gnu")
+    else if target_os == "Windows":
+        args.push("-flavor")
+        args.push("link")
+    for arg in command.args:
+        args.push(with_str_clone_ref(arg))
+    var out = command
+    out.args = args
+    out.linker = self_exe
+    link_stage_plan_for_command(out)
+
+fn link_stage_active_sysroot_for(target_os: &str) -> str:
+    if target_os == "Macos":
+        let sr = darwin_sdk_root()
+        if sr.len() == 0 or with_fs_is_dir(sr) == 0:
+            with_eprint("error: link: no valid macOS sysroot available")
+            return ""
+        return sr
+    if target_os == "Linux":
+        let sr = link_stage_linux_own_sysroot_dir()
+        if sr.len() == 0:
+            with_eprint("error: link: no valid Linux sysroot available")
+            return ""
+        return sr
+    if target_os == "Windows":
+        let sr = link_stage_windows_sdk_dir()
+        if sr.len() == 0:
+            with_eprint("error: link: no valid Windows SDK available")
+            return ""
+        return sr
+    ""
+
+fn link_stage_emit_session_runtime(out_dir: &str) -> bool:
+    let target_os = target_spec_os()
+    let target_arch = target_spec_arch()
+    if target_os != "Macos" and target_os != "Linux" and target_os != "Windows":
+        with_eprint("error: --emit-session-rt is unsupported on target " ++ target_spec_resolved_name())
+        return false
+    if runtime_mkdir_p(out_dir) != 0:
+        with_eprint("error: could not create session runtime output directory " ++ out_dir)
+        return false
+    let objs = link_stage_find_session_rt_objects()
+    if not objs.ok:
+        return false
+    let rt_obj = objs.rt_obj
+    let fiber_obj = objs.fiber_obj
+    let sysroot = link_stage_active_sysroot_for(target_os)
+    if sysroot.len() == 0:
+        return false
+    let rt_name = link_stage_session_rt_filename(target_os)
+    let out_path = out_dir ++ "/" ++ rt_name
+    var def_path = ""
+    var implib_path = ""
+    if target_os == "Windows":
+        def_path = out_dir ++ "/with_session_rt.def"
+        implib_path = out_dir ++ "/with_session_rt.lib"
+        if not link_stage_write_coff_def_file(def_path, rt_name, [with_str_clone_ref(rt_obj), with_str_clone_ref(fiber_obj)]):
+            with_eprint("error: could not write COFF exports file " ++ def_path)
+            return false
+    let raw_cmd = link_stage_make_session_rt_command_for(target_os, target_arch, "lld", sysroot, rt_obj, fiber_obj, out_path, def_path, implib_path)
+    if raw_cmd.linker.len() == 0:
+        return false
+    let plan = link_stage_wrap_self_lld(target_os, sysroot, raw_cmd)
+    let res = link_stage_result_for_plan(plan)
+    if not res.ok:
+        return false
+    let abi_text = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: "unstamped"
+    let gen_text = if compiler_generation_is_stamped(): compiler_generation() else: "unstamped"
+    let meta = "target " ++ target_spec_resolved_name() ++ "\nabi-sha " ++ abi_text ++ "\ngeneration " ++ gen_text ++ "\npic 1\n"
+    if runtime_write_file(out_dir ++ "/with_session_rt.meta", meta) != 0:
+        with_eprint("error: could not write session runtime metadata in " ++ out_dir)
+        return false
+    true
+
+fn link_stage_link_shared_cell_plan(obj_path: &str, out_path: &str, shared_rt_path: &str) -> LinkStagePlan:
+    let target_os = target_spec_os()
+    let target_arch = target_spec_arch()
+    if shared_rt_path.len() == 0:
+        with_eprint("error: --emit-shared requires --shared-runtime <path>")
+        return link_stage_plan_fail()
+    if not link_stage_validate_shared_rt_dir(shared_rt_path):
+        return link_stage_plan_fail()
+    let sysroot = link_stage_active_sysroot_for(target_os)
+    if sysroot.len() == 0:
+        return link_stage_plan_fail()
+    var def_path = ""
+    if target_os == "Windows":
+        def_path = out_path ++ ".def"
+        if not link_stage_write_coff_def_file(def_path, link_stage_basename(out_path), [with_str_clone_ref(obj_path)]):
+            with_eprint("error: could not write cell COFF exports file " ++ def_path)
+            return link_stage_plan_fail()
+    let raw_cmd = link_stage_make_shared_cell_command_for(target_os, target_arch, "lld", sysroot, obj_path, shared_rt_path, out_path, def_path)
+    if raw_cmd.linker.len() == 0:
+        return link_stage_plan_fail()
+    link_stage_wrap_self_lld(target_os, sysroot, raw_cmd)
+
+fn link_stage_link_shared_rt_worker_plan(obj_path: &str, bin_path: &str, shared_rt_path: &str) -> LinkStagePlan:
+    let target_os = target_spec_os()
+    let target_arch = target_spec_arch()
+    if not link_stage_validate_shared_rt_dir(shared_rt_path):
+        return link_stage_plan_fail()
+    let sysroot = link_stage_active_sysroot_for(target_os)
+    if sysroot.len() == 0:
+        return link_stage_plan_fail()
+    let raw_cmd = link_stage_make_shared_rt_worker_command_for(target_os, target_arch, "lld", sysroot, obj_path, shared_rt_path, bin_path)
+    if raw_cmd.linker.len() == 0:
+        return link_stage_plan_fail()
+    link_stage_wrap_self_lld(target_os, sysroot, raw_cmd)

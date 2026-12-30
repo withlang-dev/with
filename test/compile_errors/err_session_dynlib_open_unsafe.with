@@ -1,0 +1,6 @@
+//! expect-check-fail: unsafe
+
+use std.session.dynlib
+
+fn main:
+    let _lib = DynLib.open("libmissing.dylib")

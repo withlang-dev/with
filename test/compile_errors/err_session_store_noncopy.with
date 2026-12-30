@@ -1,0 +1,9 @@
+//! expect-check-fail: use of moved value
+
+use std.session.store
+
+fn main:
+    var store = SessionStore.new()
+    let moved = store
+    print(store.live_count())
+    print(moved.live_count())

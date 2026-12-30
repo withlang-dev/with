@@ -45,6 +45,7 @@ with_fiber_prepare_initial_context:
     ret
 
 .globl with_fiber_start
+.hidden with_fiber_start
 .p2align 4
 with_fiber_start:
     // Entry rsp ≡ 8 (mod 16): prepare_initial_context sets rsp = (top & -16) - 8,

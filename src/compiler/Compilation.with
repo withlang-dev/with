@@ -432,6 +432,8 @@ impl Compilation:
         set_release(options.release)
         set_compiler_hooks_enabled(options.compiler_hooks_enabled)
         set_target_kind(options.target_kind)
+        set_pic_mode(options.pic_mode)
+        set_shared_runtime_path(options.shared_runtime_path)
         emit_all = options.emit_all
         link_objects = driver_clone_str_list(options.link_objects)
         set_link_paths(options.link_search_paths, options.link_rpaths)
@@ -638,7 +640,7 @@ impl Compilation:
         true
 
     mut fn prepare_package_bundles(entry_path: &str, entry_text_override: &str) -> bool:
-        if package_bundles_loaded or emit_c_in_unit or bundle_corpus.len() > 0:
+        if package_bundles_loaded or emit_c_in_unit or bundle_corpus.len() > 0 or config.shared_runtime_path.len() > 0:
             return true
         if config.no_std or config.alloc_mode or not config.runtime_available:
             return true
@@ -784,6 +786,13 @@ impl Compilation:
         let cfg = move self.config
         cfg.compiler_hooks_enabled = enabled
         config = cfg
+
+    mut fn set_pic_mode(enabled: bool):
+        config.pic_mode = enabled
+        zcu.pic_mode = enabled
+
+    mut fn set_shared_runtime_path(path: &str):
+        config.shared_runtime_path = with_str_clone_ref(path)
 
     mut fn set_tool_mode_entry_path(path: &str):
         let cfg = move self.config
@@ -1321,7 +1330,15 @@ impl Compilation:
         let unit_objects = codegen_unit_extra_objects(obj_path, zcu.last_codegen_unit_count)
         for loi in 0..link_objects.len():
             unit_objects.push(with_str_clone_ref(link_objects[loi]))
-        var link_plan = link_stage_link_object_to_binary_plan_with_units(obj_path, unit_objects, bin_path, all_link_libs, zcu.project_config.link_search_paths, _sp_dla, requires_async_runtime)
+        if config.shared_runtime_path.len() > 0:
+            if unit_objects.len() > 0 or all_link_libs.len() > 0 or zcu.project_config.link_search_paths.len() > 0 or _sp_dla.len() > 0:
+                runtime_eprint("error: --shared-runtime worker links do not yet support extra link objects, libraries, search paths or rpaths")
+                compilation_cleanup_build_products(obj_path, bin_path)
+                return compilation_binary_link_plan_fail()
+        var link_plan = if config.shared_runtime_path.len() > 0:
+            link_stage_link_shared_rt_worker_plan(obj_path, bin_path, config.shared_runtime_path)
+        else:
+            link_stage_link_object_to_binary_plan_with_units(obj_path, unit_objects, bin_path, all_link_libs, zcu.project_config.link_search_paths, _sp_dla, requires_async_runtime)
         if not link_plan.ok:
             compilation_cleanup_build_products(obj_path, bin_path)
             return compilation_binary_link_plan_fail()
@@ -1630,6 +1647,54 @@ impl Compilation:
         let ar = link_stage_make_archive_to_path(obj, ar_path)
         compilation_remove_file_best_effort(obj)
         ar
+
+    mut fn emit_shared_from_pool_to_path(pool: &AstPool, source_path: &str, out_path: &str) -> str:
+        if config.shared_runtime_path.len() == 0:
+            runtime_eprint("error: --emit-shared requires --shared-runtime <path>")
+            return ""
+        let output_dir = link_stage_dirname(out_path)
+        if not compilation_ensure_output_dir(output_dir):
+            return ""
+        if pool.decl_count() == 0:
+            return ""
+        let prepared_pool = prepare_pool_after_typecheck_hooks(pool, source_path)
+        if prepared_pool.decl_count() == 0:
+            return ""
+        if not ensure_codegen_mir(prepared_pool):
+            return ""
+        if link_objects.len() > 0 or zcu.last_link_lib_names.len() > 0 or zcu.project_config.link_libs.len() > 0 or zcu.project_config.dep_link_libs.len() > 0 or zcu.project_config.link_search_paths.len() > 0 or zcu.project_config.dep_link_args.len() > 0:
+            runtime_eprint("error: --emit-shared does not yet support extra link objects, libraries, search paths or link args")
+            return ""
+        require_active_pool(prepared_pool)
+        set_pic_mode(true)
+        let stamp = f"{runtime_getpid()}.{runtime_clock_nanos()}"
+        let obj_path = out_path ++ "." ++ stamp ++ ".o"
+        let backend_rc = zcu.compile_to_object_backend(prepared_pool, config.opt_level, obj_path, config.debug_info, config.release, false)
+        if backend_rc != 0:
+            compilation_remove_file_best_effort(obj_path)
+            return ""
+        let tmp_out = out_path ++ "." ++ stamp ++ ".tmp"
+        let link_plan = link_stage_link_shared_cell_plan(obj_path, tmp_out, config.shared_runtime_path)
+        let res = link_stage_result_for_plan(link_plan)
+        compilation_remove_file_best_effort(obj_path)
+        if target_spec_os() == "Windows":
+            compilation_remove_file_best_effort(tmp_out ++ ".def")
+        if not res.ok:
+            compilation_remove_file_best_effort(tmp_out)
+            return ""
+        if runtime_rename(tmp_out, out_path) != 0:
+            compilation_remove_file_best_effort(tmp_out)
+            runtime_eprint("error: could not install shared library " ++ out_path)
+            return ""
+        with_str_clone_ref(out_path)
+
+    mut fn emit_shared_to_path(source_path: &str, out_path: &str) -> str:
+        let pool = compile_entry_file(source_path)
+        emit_shared_from_pool_to_path(pool, source_path, out_path)
+
+    mut fn emit_shared_from_source_to_path(source_path: &str, source_text: &str, out_path: &str) -> str:
+        let pool = compile_source_text(source_path, source_text)
+        emit_shared_from_pool_to_path(pool, source_path, out_path)
 
     mut fn build_binary_to_path(source_path: &str, bin_path: &str) -> str:
         if bin_path.len() == 0:
