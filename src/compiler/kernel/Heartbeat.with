@@ -175,6 +175,16 @@ impl HeartbeatServer:
     pub fn has_pending_join() -> bool:
         thread_handle > 0
 
+    pub mut fn take_pending_join_handle() -> i64:
+        if state_raw != 0:
+            let st = state_raw as *mut HeartbeatState
+            unsafe { (*st).stop_flag.store(1, .SeqCst) }
+            let _w = unsafe { (*st).poller.wake() }
+        let h = thread_handle
+        thread_handle = 0
+        running = false
+        h
+
     pub mut fn stop() -> i32:
         if state_raw == 0:
             return 0

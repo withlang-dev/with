@@ -804,6 +804,7 @@ type ServerPeer {
     inbound: List[List[List[u8]]],
     inbound_head: isize,
     inbound_bytes: i64,
+    abort_watermark_remaining: i64,
     frame_reserved: bool,
     subs: List[SubEntry],
     sub_bytes: i64,
@@ -833,6 +834,7 @@ fn server_peer_new(conn_id: i64, fd: i32, limits: ZmtpLimits) -> ServerPeer:
         inbound: List[List[List[u8]]].new(),
         inbound_head: 0,
         inbound_bytes: 0,
+        abort_watermark_remaining: 0,
         frame_reserved: false,
         subs: List[SubEntry].new(),
         sub_bytes: 0,
@@ -886,6 +888,8 @@ impl ServerPeer:
         inbound[idx] = List[List[u8]].new()
         inbound_head = inbound_head + 1
         inbound_bytes = inbound_bytes - mbytes
+        if abort_watermark_remaining > 0:
+            abort_watermark_remaining = abort_watermark_remaining - 1
         if inbound_head == inbound.len():
             inbound = List[List[List[u8]]].new()
             inbound_head = 0
@@ -964,6 +968,8 @@ pub type ZmtpRouter {
     peers: List[ServerPeer],
     ident_to_conn: HashMap[str, i64],
     total_inbound_bytes: i64,
+    discarded_outbound_bytes: i64,
+    inbound_progress_events: i64,
     multipart_owner_cid: i64,
     rr_cursor: isize,
     read_rr_cursor: isize,
@@ -989,6 +995,8 @@ pub fn ZmtpRouter.from_fd(fd: i32, limits: ZmtpLimits) -> Result[ZmtpRouter, Zmt
         peers: List[ServerPeer].new(),
         ident_to_conn: HashMap.new(),
         total_inbound_bytes: 0,
+        discarded_outbound_bytes: 0,
+        inbound_progress_events: 0,
         multipart_owner_cid: 0,
         rr_cursor: 0,
         read_rr_cursor: 0,
@@ -1030,6 +1038,48 @@ impl ZmtpRouter:
 
     pub fn buffered_inbound_bytes() -> i64:
         total_buffered_inbound_bytes()
+
+    pub fn pending_outbound_bytes() -> i64:
+        var total: i64 = 0
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                total = total + peers[i].out_queue.pending_bytes()
+            i = i + 1
+        total
+
+    pub fn outbound_discarded_bytes() -> i64:
+        discarded_outbound_bytes
+
+    pub fn has_partial_inbound() -> bool:
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                if peers[i].decoder.has_partial_message() or peers[i].decoder.buffered_len() > 0:
+                    return true
+            i = i + 1
+        false
+
+    pub mut fn drain(timeout_ms: i32) -> Result[bool, ZmtpError]:
+        if closed:
+            return Err(ZmtpError.Closed)
+        let start_discarded = discarded_outbound_bytes
+        if pending_outbound_bytes() == 0:
+            return Ok(true)
+        let start = now_ns()
+        let limit_ns = (timeout_ms as i64) * 1000000
+        loop:
+            let elapsed = now_ns() - start
+            var rem_ms = if timeout_ms <= 0: 0 else: ((limit_ns - elapsed) / 1000000) as i32
+            if rem_ms < 0:
+                rem_ms = 0
+            if rem_ms > 20:
+                rem_ms = 20
+            let _p = poll_once(rem_ms)?
+            if pending_outbound_bytes() == 0:
+                return Ok(discarded_outbound_bytes == start_discarded)
+            if timeout_ms <= 0 or now_ns() - start >= limit_ns:
+                return Ok(false)
 
     fn find_peer_idx_by_conn(conn_id: i64) -> isize:
         var i: isize = 0
@@ -1300,6 +1350,7 @@ impl ZmtpRouter:
                     let prev_parts = peers[idx].decoder.pending_parts.len()
                     match peers[idx].decoder.next_item():
                         Ok(Some(ZmtpFrameItem.Command(name, body))) =>
+                            inbound_progress_events = inbound_progress_events + 1
                             peers[idx].frame_reserved = false
                             if name == "PING":
                                 if body.len() < 2 or body.len() > 18:
@@ -1327,6 +1378,7 @@ impl ZmtpRouter:
                                 peers[idx].closed = true
                                 return
                         Ok(Some(ZmtpFrameItem.Message(parts))) =>
+                            inbound_progress_events = inbound_progress_events + 1
                             peers[idx].frame_reserved = false
                             if multipart_owner_cid == peers[idx].conn_id:
                                 multipart_owner_cid = 0
@@ -1383,6 +1435,7 @@ impl ZmtpRouter:
                         if multipart_owner_cid == peers[idx].conn_id:
                             multipart_owner_cid = 0
                         break
+                    inbound_progress_events = inbound_progress_events + 1
                     var start: isize = 0
                     match peers[idx].stage:
                         PeerStage.Greeting =>
@@ -1454,10 +1507,14 @@ impl ZmtpRouter:
         i = 0
         while i < peers.len():
             if peers[i].closed:
+                let lost_out = peers[i].out_queue.pending_bytes()
+                if lost_out > 0:
+                    discarded_outbound_bytes = discarded_outbound_bytes + lost_out
                 total_inbound_bytes = total_inbound_bytes - peers[i].inbound_bytes
                 peers[i].inbound = List[List[List[u8]]].new()
                 peers[i].inbound_head = 0
                 peers[i].inbound_bytes = 0
+                peers[i].abort_watermark_remaining = 0
                 peers[i].frame_reserved = false
                 if multipart_owner_cid == peers[i].conn_id:
                     multipart_owner_cid = 0
@@ -1493,6 +1550,7 @@ impl ZmtpRouter:
                     inbound: peers[i].inbound,
                     inbound_head: peers[i].inbound_head,
                     inbound_bytes: peers[i].inbound_bytes,
+                    abort_watermark_remaining: peers[i].abort_watermark_remaining,
                     frame_reserved: peers[i].frame_reserved,
                     subs: peers[i].subs,
                     sub_bytes: peers[i].sub_bytes,
@@ -1593,10 +1651,9 @@ impl ZmtpRouter:
             if rc == -4:
                 return Ok(woken)
             return Err(ZmtpError.IoError(0 - rc, "poll failed"))
-        if woken:
-            return Ok(true)
-        dispatch_poll_results(include_listener, &snap_cids, &rev)?
-        Ok(false)
+        if rc > 0:
+            dispatch_poll_results(include_listener, &snap_cids, &rev)?
+        Ok(woken)
 
     pub mut fn poll_once(timeout_ms: i32) -> Result[bool, ZmtpError]:
         if closed:
@@ -1620,6 +1677,86 @@ impl ZmtpRouter:
             return Err(ZmtpError.IoError(0 - rc, "poll_sockets failed"))
         dispatch_poll_results(include_listener, &snap_cids, &rev)?
         Ok(rc > 0)
+
+    fn total_pending_inbound_count() -> i64:
+        var total: i64 = 0
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                total = total + peers[i].pending_inbound_count()
+            i = i + 1
+        total
+
+    pub mut fn snapshot_abort_queue(max_window_ms: i32) -> Result[(i64, bool), ZmtpError]:
+        if closed:
+            return Err(ZmtpError.Closed)
+        let snap_start = now_ns()
+        let max_window_ns = (if max_window_ms > 0: max_window_ms as i64 else: 250) * 1000000
+        var partial_wait_start: i64 = 0
+        var hit_limit = false
+        loop:
+            if now_ns() - snap_start >= max_window_ns:
+                hit_limit = true
+                break
+            let before_bytes = total_buffered_inbound_bytes()
+            let before_msgs = total_pending_inbound_count()
+            let before_prog = inbound_progress_events
+            let _p = poll_once(0)?
+            let after_bytes = total_buffered_inbound_bytes()
+            let after_msgs = total_pending_inbound_count()
+            if after_bytes != before_bytes or after_msgs != before_msgs or inbound_progress_events != before_prog:
+                partial_wait_start = 0
+                continue
+            if has_partial_inbound():
+                if partial_wait_start == 0:
+                    partial_wait_start = now_ns()
+                if now_ns() - partial_wait_start >= 100000000:
+                    hit_limit = true
+                    break
+                let pb_bytes = total_buffered_inbound_bytes()
+                let pb_msgs = total_pending_inbound_count()
+                let pb_prog = inbound_progress_events
+                let _p2 = poll_once(5)?
+                if total_buffered_inbound_bytes() != pb_bytes or total_pending_inbound_count() != pb_msgs or inbound_progress_events != pb_prog:
+                    partial_wait_start = 0
+                continue
+            break
+        var total_frozen: i64 = 0
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                let cnt = peers[i].pending_inbound_count()
+                peers[i].abort_watermark_remaining = cnt
+                total_frozen = total_frozen + cnt
+                if cnt >= limits.max_inbound_msgs_per_peer or (limits.max_inbound_bytes > 0 and total_buffered_inbound_bytes() >= limits.max_inbound_bytes):
+                    hit_limit = true
+            i = i + 1
+        Ok((total_frozen, hit_limit))
+
+    pub mut fn pop_inbound_abort_snapshot() -> Option[List[List[u8]]]:
+        if closed or peers.len() == 0:
+            return None
+        let n = peers.len()
+        var checked: isize = 0
+        while checked < n:
+            let idx = (rr_cursor + checked) % n
+            if not peers[idx].closed and peers[idx].abort_watermark_remaining > 0:
+                match peers[idx].pop_one_inbound():
+                    Some((msg, mbytes)) =>
+                        total_inbound_bytes = total_inbound_bytes - mbytes
+                        rr_cursor = (idx + 1) % n
+                        var step: isize = 0
+                        while step < n:
+                            let pidx = (rr_cursor + step) % n
+                            if not peers[pidx].closed:
+                                process_peer_items(pidx)
+                            step = step + 1
+                        sweep_closed_and_stale()
+                        return Some(msg)
+                    None =>
+                        peers[idx].abort_watermark_remaining = 0
+            checked = checked + 1
+        None
 
     pub mut fn pop_inbound() -> Option[List[List[u8]]]:
         if closed or peers.len() == 0:
@@ -1725,6 +1862,8 @@ pub type ZmtpPub {
     next_conn_id: i64,
     peers: List[ServerPeer],
     sub_events: i64,
+    overflow_drops: i64,
+    discarded_outbound_bytes: i64,
     closed: bool,
 }
 
@@ -1746,6 +1885,8 @@ pub fn ZmtpPub.from_fd(fd: i32, limits: ZmtpLimits) -> Result[ZmtpPub, ZmtpError
         next_conn_id: 1,
         peers: List[ServerPeer].new(),
         sub_events: 0,
+        overflow_drops: 0,
+        discarded_outbound_bytes: 0,
         closed: false,
     })
 
@@ -1774,6 +1915,43 @@ impl ZmtpPub:
 
     pub fn subscription_event_count() -> i64:
         sub_events
+
+    pub fn active_subscriber_count() -> i64:
+        var count: i64 = 0
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                match peers[i].stage:
+                    PeerStage.Active =>
+                        if peers[i].subs.len() > 0:
+                            count = count + 1
+                    _ => ()
+            i = i + 1
+        count
+
+    pub fn overflow_drop_count() -> i64:
+        overflow_drops
+
+    pub fn outbound_discarded_bytes() -> i64:
+        discarded_outbound_bytes
+
+    pub fn pending_outbound_bytes() -> i64:
+        var total: i64 = 0
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                total = total + peers[i].out_queue.pending_bytes()
+            i = i + 1
+        total
+
+    pub fn has_partial_inbound() -> bool:
+        var i: isize = 0
+        while i < peers.len():
+            if not peers[i].closed:
+                if peers[i].decoder.has_partial_message() or peers[i].decoder.buffered_len() > 0:
+                    return true
+            i = i + 1
+        false
 
     fn find_peer_idx_by_conn(conn_id: i64) -> isize:
         var i: isize = 0
@@ -1977,6 +2155,9 @@ impl ZmtpPub:
         i = 0
         while i < peers.len():
             if peers[i].closed:
+                let lost_out = peers[i].out_queue.pending_bytes()
+                if lost_out > 0:
+                    discarded_outbound_bytes = discarded_outbound_bytes + lost_out
                 if peers[i].fd >= 0:
                     let _c = socket_close(peers[i].fd)
                     peers[i].fd = -1
@@ -2002,6 +2183,7 @@ impl ZmtpPub:
                     inbound: peers[i].inbound,
                     inbound_head: peers[i].inbound_head,
                     inbound_bytes: peers[i].inbound_bytes,
+                    abort_watermark_remaining: 0,
                     frame_reserved: false,
                     subs: peers[i].subs,
                     sub_bytes: peers[i].sub_bytes,
@@ -2009,6 +2191,65 @@ impl ZmtpPub:
                 })
             i = i + 1
         peers = kept
+
+    mut fn dispatch_pub_poll_results(include_listener: bool, snap_cids: &List[i64], rev: &List[i32]) -> Result[Unit, ZmtpError]:
+        var base: isize = 0
+        if include_listener:
+            base = 1
+            if rev.len() > 0:
+                if (rev[0] & (NET_POLL_ERR | NET_POLL_NVAL)) != 0:
+                    return Err(ZmtpError.IoError(9, "PUB listener poll error"))
+                if (rev[0] & NET_POLL_READ) != 0:
+                    accept_pending()?
+        var i: isize = 0
+        while i < snap_cids.len():
+            let r = rev[base + i]
+            if r != 0:
+                let pidx = find_peer_idx_by_conn(snap_cids[i])
+                if pidx >= 0 and not peers[pidx].closed:
+                    if (r & (NET_POLL_READ | NET_POLL_HUP)) != 0:
+                        read_peer(pidx)
+                    if not peers[pidx].closed and (r & NET_POLL_WRITE) != 0:
+                        match peers[pidx].out_queue.flush_fd(peers[pidx].fd):
+                            NetOutcome.Ok(_) => ()
+                            NetOutcome.WouldBlock => ()
+                            _ => peers[pidx].closed = true
+                    if not peers[pidx].closed and (r & (NET_POLL_ERR | NET_POLL_NVAL)) != 0:
+                        peers[pidx].closed = true
+            i = i + 1
+        sweep_closed()
+        Ok(())
+
+    pub mut fn poll_with_poller(poller: &NetPoller, timeout_ms: i32) -> Result[bool, ZmtpError]:
+        if closed:
+            return Err(ZmtpError.Closed)
+        sweep_closed()
+        var fds = List[i32].new()
+        var evs = List[i32].new()
+        var snap_cids = List[i64].new()
+        let pcount = peers.len()
+        let include_listener = pcount < limits.max_peers
+        if include_listener:
+            fds.push(listen_fd)
+            evs.push(NET_POLL_READ)
+        var i: isize = 0
+        while i < peers.len():
+            fds.push(peers[i].fd)
+            var mask = NET_POLL_READ
+            if not peers[i].out_queue.is_empty():
+                mask = mask | NET_POLL_WRITE
+            evs.push(mask)
+            snap_cids.push(peers[i].conn_id)
+            i = i + 1
+        let wait_ms = zmtp_clip_timeout_for_handshakes(&peers, limits.handshake_timeout_ms, timeout_ms)
+        let (rc, rev, woken) = poller.poll(&fds, &evs, wait_ms)
+        if rc < 0:
+            if rc == -4:
+                return Ok(woken)
+            return Err(ZmtpError.IoError(0 - rc, "PUB poller poll failed"))
+        if rc > 0:
+            dispatch_pub_poll_results(include_listener, &snap_cids, &rev)?
+        Ok(woken)
 
     pub mut fn poll_once(timeout_ms: i32) -> Result[bool, ZmtpError]:
         if closed:
@@ -2037,32 +2278,29 @@ impl ZmtpPub:
             if rc == -4:
                 return Ok(false)
             return Err(ZmtpError.IoError(0 - rc, "PUB poll_sockets failed"))
-        var base: isize = 0
-        if include_listener:
-            base = 1
-            if rev.len() > 0:
-                if (rev[0] & (NET_POLL_ERR | NET_POLL_NVAL)) != 0:
-                    return Err(ZmtpError.IoError(9, "PUB listener poll error"))
-                if (rev[0] & NET_POLL_READ) != 0:
-                    accept_pending()?
-        i = 0
-        while i < snap_cids.len():
-            let r = rev[base + i]
-            if r != 0:
-                let pidx = find_peer_idx_by_conn(snap_cids[i])
-                if pidx >= 0 and not peers[pidx].closed:
-                    if (r & (NET_POLL_READ | NET_POLL_HUP)) != 0:
-                        read_peer(pidx)
-                    if not peers[pidx].closed and (r & NET_POLL_WRITE) != 0:
-                        match peers[pidx].out_queue.flush_fd(peers[pidx].fd):
-                            NetOutcome.Ok(_) => ()
-                            NetOutcome.WouldBlock => ()
-                            _ => peers[pidx].closed = true
-                    if not peers[pidx].closed and (r & (NET_POLL_ERR | NET_POLL_NVAL)) != 0:
-                        peers[pidx].closed = true
-            i = i + 1
-        sweep_closed()
+        dispatch_pub_poll_results(include_listener, &snap_cids, &rev)?
         Ok(rc > 0)
+
+    pub mut fn drain(timeout_ms: i32) -> Result[bool, ZmtpError]:
+        if closed:
+            return Err(ZmtpError.Closed)
+        let start_discarded = discarded_outbound_bytes
+        if pending_outbound_bytes() == 0:
+            return Ok(true)
+        let start = now_ns()
+        let limit_ns = (timeout_ms as i64) * 1000000
+        loop:
+            let elapsed = now_ns() - start
+            var rem_ms = if timeout_ms <= 0: 0 else: ((limit_ns - elapsed) / 1000000) as i32
+            if rem_ms < 0:
+                rem_ms = 0
+            if rem_ms > 20:
+                rem_ms = 20
+            let _p = poll_once(rem_ms)?
+            if pending_outbound_bytes() == 0:
+                return Ok(discarded_outbound_bytes == start_discarded)
+            if timeout_ms <= 0 or now_ns() - start >= limit_ns:
+                return Ok(false)
 
     pub mut fn wait_for_subscription_events(min_count: i64, timeout_ms: i32) -> bool:
         let start = now_ns()
@@ -2098,6 +2336,8 @@ impl ZmtpPub:
                         NetOutcome.Ok(_) => delivered = delivered + 1
                         NetOutcome.WouldBlock => delivered = delivered + 1
                         _ => peers[i].closed = true
+                else:
+                    overflow_drops = overflow_drops + 1
             i = i + 1
         sweep_closed()
         Ok(delivered)
