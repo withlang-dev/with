@@ -2181,10 +2181,10 @@ var rt_lifecycle_shutdown_count: i64 = 0
 pub fn with_runtime_allocator_identity() -> i64:
     &raw const dbg_alloc_total as i64
 
-pub fn with_runtime_note_init() -> Unit:
+pub fn with_runtime_note_init():
     rt_lifecycle_init_count = rt_lifecycle_init_count + 1
 
-pub fn with_runtime_note_shutdown() -> Unit:
+pub fn with_runtime_note_shutdown():
     rt_lifecycle_shutdown_count = rt_lifecycle_shutdown_count + 1
 
 pub fn with_runtime_init_count() -> i64:

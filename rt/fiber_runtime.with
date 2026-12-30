@@ -6,8 +6,8 @@ extern fn with_fiber_yield() -> Unit
 extern fn with_runtime_core_init() -> Unit
 extern fn with_install_interrupt_handlers()
 extern fn with_runtime_core_shutdown() -> Unit
-extern fn with_runtime_note_init() -> Unit
-extern fn with_runtime_note_shutdown() -> Unit
+extern fn with_runtime_note_init()
+extern fn with_runtime_note_shutdown()
 extern fn with_debug_alloc_report_leaks() -> Unit
 extern fn with_runtime_core_has_fibers() -> i32
 extern fn with_runtime_core_run_one_step() -> Unit
