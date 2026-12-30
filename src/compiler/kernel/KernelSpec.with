@@ -1,0 +1,478 @@
+use std.collections
+use std.fs
+use std.json
+use std.libc
+use std.option
+use std.os
+use std.process
+use std.result
+use rt.rt_core
+use rt.platform
+use compiler.kernel.Wire
+
+pub enum KernelSpecError:
+    InvalidName(str)
+    InvalidOptions(str)
+    MissingEnv(str)
+    UnsafePath(str)
+    Io(str)
+
+pub enum KernelInstallTarget:
+    User
+    SysPrefix(str)
+    Prefix(str)
+    Dir(str)
+
+pub enum KernelEnvValue:
+    Unset
+    Value(str)
+    InvalidUtf8(str)
+
+pub type KernelSpecOptions {
+    pub kernel_name: str,
+    pub display_name: str,
+    pub with_executable: str,
+    pub target: KernelInstallTarget,
+}
+
+pub fn kernelspec_default_options(with_executable: str, target: KernelInstallTarget) -> KernelSpecOptions:
+    KernelSpecOptions {
+        kernel_name: "with",
+        display_name: "With",
+        with_executable,
+        target,
+    }
+
+fn ks_contains_nul(s: &str) -> bool:
+    var i: isize = 0
+    while i < s.len():
+        if s[i] == 0u8:
+            return true
+        i = i + 1
+    false
+
+fn ks_is_windows_os(os_name: &str) -> bool:
+    os_name == "Windows"
+
+fn ks_ascii_lower(s: &str) -> str:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        let b = s[i]
+        if b >= 'A' and b <= 'Z':
+            out.push((b as i32 + 32) as u8)
+        else:
+            out.push(b)
+        i = i + 1
+    match str.from_utf8(&out):
+        Ok(low) => low
+        Err(_) => ""
+
+fn ks_is_platform_dirs_enabled(raw_opt: &Option[str]) -> bool:
+    match raw_opt:
+        None => false
+        Some(raw) =>
+            let low = ks_ascii_lower(raw)
+            if low == "no" or low == "n" or low == "false" or low == "off" or low == "0" or low == "0.0":
+                return false
+            true
+
+fn ks_env_opt_str(v: KernelEnvValue) -> Result[Option[str], KernelSpecError]:
+    match v:
+        KernelEnvValue.Unset => Ok(None)
+        KernelEnvValue.Value(s) => Ok(Some(s))
+        KernelEnvValue.InvalidUtf8(msg) => Err(KernelSpecError.InvalidOptions(msg))
+
+fn ks_env_nonempty(v: KernelEnvValue) -> Result[str, KernelSpecError]:
+    match ks_env_opt_str(v)?:
+        Some(s) => Ok(s)
+        None => Ok("")
+
+fn ks_trim_trailing_seps(path: &str, os_name: &str) -> str:
+    var end = path.len()
+    let win = ks_is_windows_os(os_name)
+    while end > 1:
+        let ch = path[end - 1]
+        if ch == '/' or (win and ch == '\\'):
+            end = end - 1
+        else:
+            break
+    path.slice(0, end)
+
+fn ks_is_windows_reserved_stem(stem: &str) -> bool:
+    if stem == "con" or stem == "prn" or stem == "aux" or stem == "nul":
+        return true
+    if stem.len() == 4:
+        let pref = stem.slice(0, 3)
+        let last = stem[3]
+        if (pref == "com" or pref == "lpt") and last >= '1' and last <= '9':
+            return true
+    false
+
+pub fn kernelspec_normalize_name(name: &str) -> Result[str, KernelSpecError]:
+    if name.len() == 0:
+        return Err(KernelSpecError.InvalidName("kernel_name cannot be empty"))
+    if ks_contains_nul(name):
+        return Err(KernelSpecError.InvalidName("kernel_name contains NUL byte"))
+    if name == "." or name == "..":
+        return Err(KernelSpecError.InvalidName("kernel_name cannot be '.' or '..'"))
+    let last = name[name.len() - 1]
+    if last == '.' or last == ' ':
+        return Err(KernelSpecError.InvalidName("kernel_name cannot end with '.' or space"))
+    var out = List[u8].with_capacity(name.len())
+    var i: isize = 0
+    while i < name.len():
+        let b = name[i]
+        let is_upper = b >= 'A' and b <= 'Z'
+        let is_lower = b >= 'a' and b <= 'z'
+        let is_digit = b >= '0' and b <= '9'
+        let is_punct = b == '.' or b == '_' or b == '-'
+        if not (is_upper or is_lower or is_digit or is_punct):
+            return Err(KernelSpecError.InvalidName("kernel_name contains disallowed character"))
+        let low = if is_upper: (b + 32u8) else: b
+        out.push(low)
+        i = i + 1
+    let norm = match str.from_utf8(&out):
+        Ok(s) => s
+        Err(_) => return Err(KernelSpecError.InvalidName("kernel_name is not valid UTF-8"))
+    if norm == "." or norm == "..":
+        return Err(KernelSpecError.InvalidName("kernel_name cannot be '.' or '..'"))
+    var dot_pos: isize = norm.len()
+    var j: isize = 0
+    while j < norm.len():
+        if norm[j] == '.':
+            dot_pos = j
+            break
+        j = j + 1
+    let stem = norm.slice(0, dot_pos)
+    if ks_is_windows_reserved_stem(&stem):
+        return Err(KernelSpecError.InvalidName("kernel_name uses Windows reserved device name"))
+    Ok(norm)
+
+fn ks_validate_text_fields(opts: &KernelSpecOptions) -> Result[str, KernelSpecError]:
+    let norm = kernelspec_normalize_name(&opts.kernel_name)?
+    if opts.with_executable.len() == 0 or ks_contains_nul(&opts.with_executable):
+        return Err(KernelSpecError.InvalidOptions("with_executable must be a non-empty path without NUL bytes"))
+    if opts.display_name.len() == 0 or ks_contains_nul(&opts.display_name):
+        return Err(KernelSpecError.InvalidOptions("display_name must be non-empty without NUL bytes"))
+    Ok(norm)
+
+type KsResolvedPath {
+    base_root: str,
+    rel_parts: List[str],
+    full_dir: str,
+    os_name: str,
+}
+
+fn ks_resolve_plan(opts: &KernelSpecOptions, env_fn: fn(&str) -> KernelEnvValue, os_name: &str) -> Result[KsResolvedPath, KernelSpecError]:
+    let norm = ks_validate_text_fields(opts)?
+    match &opts.target:
+        KernelInstallTarget.Dir(raw_dir) =>
+            if raw_dir.len() == 0 or ks_contains_nul(raw_dir):
+                return Err(KernelSpecError.InvalidOptions("install directory must be non-empty without NUL bytes"))
+            let trimmed = ks_trim_trailing_seps(raw_dir, os_name)
+            Ok(KsResolvedPath {
+                base_root: trimmed ++ "",
+                rel_parts: [],
+                full_dir: trimmed,
+                os_name: os_name ++ "",
+            })
+        KernelInstallTarget.Prefix(raw_pfx) =>
+            if raw_pfx.len() == 0 or ks_contains_nul(raw_pfx):
+                return Err(KernelSpecError.InvalidOptions("prefix must be non-empty without NUL bytes"))
+            let base = ks_trim_trailing_seps(raw_pfx, os_name)
+            let parts = ["share", "jupyter", "kernels", norm ++ ""]
+            let full = f"{base}/share/jupyter/kernels/{norm}"
+            Ok(KsResolvedPath { base_root: base, rel_parts: parts, full_dir: full, os_name: os_name ++ "" })
+        KernelInstallTarget.SysPrefix(raw_pfx) =>
+            if raw_pfx.len() == 0 or ks_contains_nul(raw_pfx):
+                return Err(KernelSpecError.InvalidOptions("sys-prefix must be non-empty without NUL bytes"))
+            let base = ks_trim_trailing_seps(raw_pfx, os_name)
+            let parts = ["share", "jupyter", "kernels", norm ++ ""]
+            let full = f"{base}/share/jupyter/kernels/{norm}"
+            Ok(KsResolvedPath { base_root: base, rel_parts: parts, full_dir: full, os_name: os_name ++ "" })
+        KernelInstallTarget.User =>
+            let jdd = ks_env_nonempty(env_fn("JUPYTER_DATA_DIR"))?
+            if jdd.len() > 0:
+                if ks_contains_nul(&jdd):
+                    return Err(KernelSpecError.InvalidOptions("JUPYTER_DATA_DIR contains NUL byte"))
+                let base = ks_trim_trailing_seps(&jdd, os_name)
+                let parts = ["kernels", norm ++ ""]
+                return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/kernels/{norm}", os_name: os_name ++ "" })
+            let pdirs_opt = ks_env_opt_str(env_fn("JUPYTER_PLATFORM_DIRS"))?
+            let use_pdirs = ks_is_platform_dirs_enabled(&pdirs_opt)
+            if os_name == "Macos" or os_name == "Darwin":
+                let home = ks_env_nonempty(env_fn("HOME"))?
+                if home.len() == 0:
+                    return Err(KernelSpecError.MissingEnv("HOME is not set"))
+                let base = ks_trim_trailing_seps(&home, os_name)
+                if use_pdirs:
+                    let parts = ["Library", "Application Support", "Jupyter", "kernels", norm ++ ""]
+                    return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/Library/Application Support/Jupyter/kernels/{norm}", os_name: os_name ++ "" })
+                let parts = ["Library", "Jupyter", "kernels", norm ++ ""]
+                return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/Library/Jupyter/kernels/{norm}", os_name: os_name ++ "" })
+            if os_name == "Windows":
+                if use_pdirs:
+                    let local_appdata = ks_env_nonempty(env_fn("LOCALAPPDATA"))?
+                    if local_appdata.len() > 0:
+                        let base = ks_trim_trailing_seps(&local_appdata, os_name)
+                        let parts = ["Jupyter", "kernels", norm ++ ""]
+                        return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/Jupyter/kernels/{norm}", os_name: os_name ++ "" })
+                    let uprof = ks_env_nonempty(env_fn("USERPROFILE"))?
+                    if uprof.len() > 0:
+                        let base = ks_trim_trailing_seps(&uprof, os_name)
+                        let parts = ["AppData", "Local", "Jupyter", "kernels", norm ++ ""]
+                        return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/AppData/Local/Jupyter/kernels/{norm}", os_name: os_name ++ "" })
+                    return Err(KernelSpecError.MissingEnv("LOCALAPPDATA and USERPROFILE are not set"))
+                let appdata = ks_env_nonempty(env_fn("APPDATA"))?
+                if appdata.len() > 0:
+                    let base = ks_trim_trailing_seps(&appdata, os_name)
+                    let parts = ["jupyter", "kernels", norm ++ ""]
+                    return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/jupyter/kernels/{norm}", os_name: os_name ++ "" })
+                let cfg_dir = ks_env_nonempty(env_fn("JUPYTER_CONFIG_DIR"))?
+                if cfg_dir.len() > 0:
+                    let base = ks_trim_trailing_seps(&cfg_dir, os_name)
+                    let parts = ["data", "kernels", norm ++ ""]
+                    return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/data/kernels/{norm}", os_name: os_name ++ "" })
+                let uprof = ks_env_nonempty(env_fn("USERPROFILE"))?
+                if uprof.len() > 0:
+                    let base = ks_trim_trailing_seps(&uprof, os_name)
+                    let parts = [".jupyter", "data", "kernels", norm ++ ""]
+                    return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/.jupyter/data/kernels/{norm}", os_name: os_name ++ "" })
+                return Err(KernelSpecError.MissingEnv("APPDATA, JUPYTER_CONFIG_DIR, and USERPROFILE are not set"))
+            let xdg = ks_env_nonempty(env_fn("XDG_DATA_HOME"))?
+            if xdg.len() > 0:
+                let base = ks_trim_trailing_seps(&xdg, os_name)
+                let parts = ["jupyter", "kernels", norm ++ ""]
+                return Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/jupyter/kernels/{norm}", os_name: os_name ++ "" })
+            let home = ks_env_nonempty(env_fn("HOME"))?
+            if home.len() == 0:
+                return Err(KernelSpecError.MissingEnv("HOME is not set"))
+            let base = ks_trim_trailing_seps(&home, os_name)
+            let parts = [".local", "share", "jupyter", "kernels", norm ++ ""]
+            Ok(KsResolvedPath { base_root: base ++ "", rel_parts: parts, full_dir: f"{base}/.local/share/jupyter/kernels/{norm}", os_name: os_name ++ "" })
+
+pub fn kernelspec_resolve_dir_with(opts: &KernelSpecOptions, env_fn: fn(&str) -> KernelEnvValue, os_name: &str) -> Result[str, KernelSpecError]:
+    let plan = ks_resolve_plan(opts, env_fn, os_name)?
+    Ok(plan.full_dir)
+
+fn ks_host_env(k: &str) -> KernelEnvValue:
+    match env_bytes(k):
+        None => KernelEnvValue.Unset
+        Some(raw) =>
+            match str.from_utf8(&raw):
+                Ok(s) => KernelEnvValue.Value(s)
+                Err(_) => KernelEnvValue.InvalidUtf8(f"environment variable {k} contains invalid UTF-8")
+
+pub fn kernelspec_resolve_dir(opts: &KernelSpecOptions) -> Result[str, KernelSpecError]:
+    kernelspec_resolve_dir_with(opts, ks_host_env, os())
+
+pub fn kernelspec_render_json(opts: &KernelSpecOptions) -> Result[str, KernelSpecError]:
+    let _norm = ks_validate_text_fields(opts)?
+    let exe_q = json_quote(&opts.with_executable)
+    let disp_q = json_quote(&opts.display_name)
+    let proto_q = json_quote(JUPYTER_PROTOCOL_VERSION)
+    let out = "{\n" ++ "  \"argv\": [" ++ exe_q ++ ", \"kernel\", \"-f\", \"{connection_file}\"],\n" ++ "  \"display_name\": " ++ disp_q ++ ",\n" ++ "  \"language\": \"with\",\n" ++ "  \"interrupt_mode\": \"message\",\n" ++ "  \"metadata\": {},\n" ++ "  \"kernel_protocol_version\": " ++ proto_q ++ "\n}\n"
+    Ok(out)
+
+fn ks_mode_is_dir(mode: i32) -> bool:
+    mode >= 0 and (mode & 0xf000) == 0x4000
+
+fn ks_mode_is_reg(mode: i32) -> bool:
+    mode >= 0 and (mode & 0xf000) == 0x8000
+
+fn ks_mode_is_symlink(mode: i32) -> bool:
+    mode >= 0 and (mode & 0xf000) == 0xa000
+
+fn ks_is_missing_rc(rc: i32, os_name: &str) -> bool:
+    if ks_is_windows_os(os_name):
+        return rc == -2 or rc == -3
+    rc == -2
+
+fn ks_cstr(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len() + 1)
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out.push(0u8)
+    out
+
+fn ks_random_hex8() -> str:
+    var raw: [u8; 8] = [0u8; 8]
+    with_fill_random(&raw mut raw[0], 8)
+    let hex = "0123456789abcdef"
+    var out = List[u8].with_capacity(16)
+    var i = 0
+    while i < 8:
+        let b = raw[i]
+        out.push(hex[((b >> 4u8) & 0x0fu8) as isize])
+        out.push(hex[(b & 0x0fu8) as isize])
+        i = i + 1
+    match str.from_utf8(&out):
+        Ok(s) => s
+        Err(_) => "0000000000000000"
+
+fn ks_ensure_dir_no_symlink(path: &str, os_name: &str) -> Result[Unit, KernelSpecError]:
+    let clean = ks_trim_trailing_seps(path, os_name)
+    let mode = with_fs_file_mode(&clean)
+    if mode >= 0:
+        if ks_mode_is_symlink(mode):
+            return Err(KernelSpecError.UnsafePath("refusing symlink directory component: " ++ clean))
+        if not ks_mode_is_dir(mode):
+            return Err(KernelSpecError.UnsafePath("expected directory, found non-directory: " ++ clean))
+        return Ok(())
+    if not ks_is_missing_rc(mode, os_name):
+        return Err(KernelSpecError.Io(f"lstat failed on directory component {clean} (code {0 - mode})"))
+    let rc = with_fs_mkdir(&clean)
+    if rc != 0:
+        let mode2 = with_fs_file_mode(&clean)
+        if ks_mode_is_symlink(mode2):
+            return Err(KernelSpecError.UnsafePath("refusing symlink directory component: " ++ clean))
+        if ks_mode_is_dir(mode2):
+            return Ok(())
+        return Err(KernelSpecError.Io(f"mkdir failed for {clean} (code {rc})"))
+    let verify = with_fs_file_mode(&clean)
+    if not ks_mode_is_dir(verify):
+        return Err(KernelSpecError.UnsafePath("created path is not a regular directory: " ++ clean))
+    Ok(())
+
+fn ks_ensure_plan_dirs(plan: &KsResolvedPath) -> Result[Unit, KernelSpecError]:
+    let base_mode = with_fs_file_mode(&plan.base_root)
+    if base_mode >= 0:
+        if ks_mode_is_symlink(base_mode):
+            return Err(KernelSpecError.UnsafePath("refusing symlink install root: " ++ plan.base_root))
+        if not ks_mode_is_dir(base_mode):
+            return Err(KernelSpecError.UnsafePath("install root is not a directory: " ++ plan.base_root))
+    else if ks_is_missing_rc(base_mode, &plan.os_name):
+        let mut_rc = with_fs_mkdir_p(&plan.base_root)
+        if mut_rc != 0:
+            let race_mode = with_fs_file_mode(&plan.base_root)
+            if not ks_mode_is_dir(race_mode):
+                return Err(KernelSpecError.Io(f"could not create install root directory {plan.base_root} (code {mut_rc})"))
+        let post_mode = with_fs_file_mode(&plan.base_root)
+        if ks_mode_is_symlink(post_mode) or not ks_mode_is_dir(post_mode):
+            return Err(KernelSpecError.UnsafePath("install root is not a real directory: " ++ plan.base_root))
+    else:
+        return Err(KernelSpecError.Io(f"could not inspect install root {plan.base_root} (code {0 - base_mode})"))
+    var cur = plan.base_root ++ ""
+    var i: isize = 0
+    while i < plan.rel_parts.len():
+        cur = f"{cur}/{plan.rel_parts[i]}"
+        ks_ensure_dir_no_symlink(&cur, &plan.os_name)?
+        i = i + 1
+    Ok(())
+
+fn ks_check_target_file_safe(path: &str, os_name: &str) -> Result[Unit, KernelSpecError]:
+    let mode = with_fs_file_mode(path)
+    if mode >= 0:
+        if ks_mode_is_symlink(mode):
+            return Err(KernelSpecError.UnsafePath("refusing to overwrite symlink: " ++ path))
+        if not ks_mode_is_reg(mode):
+            return Err(KernelSpecError.UnsafePath("refusing to overwrite non-regular file: " ++ path))
+        return Ok(())
+    if not ks_is_missing_rc(mode, os_name):
+        return Err(KernelSpecError.Io(f"lstat failed on target file {path} (code {0 - mode})"))
+    Ok(())
+
+fn ks_is_exists_rc(rc: i32, os_name: &str) -> bool:
+    if ks_is_windows_os(os_name):
+        return rc == -80 or rc == -183
+    rc == -17
+
+pub fn ks_default_open_temp(path: &str) -> i32:
+    let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
+    let cpath = ks_cstr(path)
+    rt_open(cpath.as_ptr() as *const c_char, flags, 0x1a4)
+
+pub fn ks_default_write_all_fd(fd: i32, content: &str) -> bool:
+    let bytes = ks_cstr(content)
+    let total = content.len()
+    var off: isize = 0
+    while off < total:
+        let ptr = (bytes.as_ptr() + (off as u64)) as *const c_void
+        let n = write(fd, ptr, (total - off) as u64)
+        if n <= 0:
+            return false
+        off = off + (n as isize)
+    true
+
+pub fn ks_default_close_fd(fd: i32) -> i32:
+    close(fd)
+
+pub fn ks_default_rename(old_path: &str, new_path: &str) -> i32:
+    with_fs_rename_file(old_path, new_path)
+
+pub fn ks_default_unlink(path: &str) -> i32:
+    with_fs_remove_file(path)
+
+fn ks_cleanup_temp_err(tmp_path: &str, primary: &str, unlinker: fn(&str) -> i32) -> KernelSpecError:
+    if unlinker(tmp_path) != 0:
+        return KernelSpecError.Io(primary ++ " (temp cleanup unlink failed for " ++ tmp_path ++ ")")
+    KernelSpecError.Io(primary)
+
+fn ks_cleanup_temp_with_err(tmp_path: &str, err: KernelSpecError, unlinker: fn(&str) -> i32) -> KernelSpecError:
+    if unlinker(tmp_path) != 0:
+        let detail = match err:
+            KernelSpecError.UnsafePath(m) => m
+            KernelSpecError.Io(m) => m
+            KernelSpecError.InvalidName(m) => m
+            KernelSpecError.InvalidOptions(m) => m
+            KernelSpecError.MissingEnv(m) => m
+        return KernelSpecError.Io(detail ++ " (temp cleanup unlink failed for " ++ tmp_path ++ ")")
+    err
+
+pub fn kernelspec_install_with_all_ops(opts: &KernelSpecOptions, env_fn: fn(&str) -> KernelEnvValue, os_name: &str, opener: fn(&str) -> i32, writer: fn(i32, &str) -> bool, closer: fn(i32) -> i32, renamer: fn(&str, &str) -> i32, unlinker: fn(&str) -> i32) -> Result[str, KernelSpecError]:
+    let plan = ks_resolve_plan(opts, env_fn, os_name)?
+    let body = kernelspec_render_json(opts)?
+    ks_ensure_plan_dirs(&plan)?
+    let target_file = f"{plan.full_dir}/kernel.json"
+    ks_check_target_file_safe(&target_file, &plan.os_name)?
+
+    var attempt = 0
+    var fd = -1
+    var tmp_path = ""
+    while attempt < 32:
+        let nonce = ks_random_hex8()
+        let cand = f"{plan.full_dir}/.kernel.json.tmp.{nonce}"
+        let opened = opener(&cand)
+        if opened >= 0:
+            fd = opened
+            tmp_path = cand
+            break
+        if ks_is_exists_rc(opened, &plan.os_name):
+            attempt = attempt + 1
+            continue
+        return Err(KernelSpecError.Io(f"failed creating temporary kernelspec file {cand} (rc={opened})"))
+    if fd < 0:
+        return Err(KernelSpecError.Io("exhausted temporary kernelspec name retries due to collisions in " ++ plan.full_dir))
+
+    comptime if Target.os != .Windows:
+        let fd_mode = with_fs_fd_mode(fd)
+        if not ks_mode_is_reg(fd_mode):
+            let _c = closer(fd)
+            return Err(ks_cleanup_temp_err(&tmp_path, "temporary kernelspec fd is not a regular file", unlinker))
+
+    if not writer(fd, &body):
+        let _c = closer(fd)
+        return Err(ks_cleanup_temp_err(&tmp_path, "failed writing temporary kernelspec file " ++ tmp_path, unlinker))
+
+    if closer(fd) != 0:
+        return Err(ks_cleanup_temp_err(&tmp_path, "failed closing temporary kernelspec file " ++ tmp_path, unlinker))
+
+    match ks_ensure_dir_no_symlink(&plan.full_dir, &plan.os_name):
+        Ok(_) => ()
+        Err(e) => return Err(ks_cleanup_temp_with_err(&tmp_path, e, unlinker))
+    match ks_check_target_file_safe(&target_file, &plan.os_name):
+        Ok(_) => ()
+        Err(e) => return Err(ks_cleanup_temp_with_err(&tmp_path, e, unlinker))
+
+    if renamer(&tmp_path, &target_file) != 0:
+        return Err(ks_cleanup_temp_err(&tmp_path, "failed atomic rename of kernelspec file " ++ target_file, unlinker))
+    Ok(plan.full_dir)
+
+pub fn kernelspec_install_with_ops(opts: &KernelSpecOptions, env_fn: fn(&str) -> KernelEnvValue, os_name: &str, writer: fn(i32, &str) -> bool, renamer: fn(&str, &str) -> i32, unlinker: fn(&str) -> i32) -> Result[str, KernelSpecError]:
+    kernelspec_install_with_all_ops(opts, env_fn, os_name, ks_default_open_temp, writer, ks_default_close_fd, renamer, unlinker)
+
+pub fn kernelspec_install(opts: &KernelSpecOptions) -> Result[str, KernelSpecError]:
+    kernelspec_install_with_all_ops(opts, ks_host_env, os(), ks_default_open_temp, ks_default_write_all_fd, ks_default_close_fd, ks_default_rename, ks_default_unlink)
