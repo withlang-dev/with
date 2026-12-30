@@ -1,4 +1,5 @@
 use CiIR
+use Source.source_char_end
 use CiPrint
 use CiMigrate
 use std.cfg.stackify
@@ -1096,9 +1097,6 @@ fn ci_unique_name(name: &str) -> str:
 fn ci_build_include_text(header_spec: &str) -> str:
     if header_spec.len() > 0:
         if header_spec[0] == 35 or ci_str_contains(header_spec, "\n") or ci_str_contains(header_spec, ";"):
-            return with_str_clone_ref(header_spec)
-    if header_spec.len() >= 8:
-        if header_spec.slice(0, 8) == "#include":
             return with_str_clone_ref(header_spec)
     if header_spec.len() > 2 and header_spec[0] == 60:
         return "#include " ++ header_spec
@@ -9479,9 +9477,9 @@ fn ci_offsetof_from_embedded_text(session: i64, cursor: i32, record: &str, text:
         var call_len: isize = 0
         let at_boundary = i == 0 or not ci_is_ident_char(text[i - 1])
         if at_boundary:
-            if i + 18 <= tlen and text.slice(i, i + 18) == "__builtin_offsetof":
+            if ci_str_matches_at(text, i, "__builtin_offsetof"):
                 call_len = 18
-            else if i + 8 <= tlen and text.slice(i, i + 8) == "offsetof":
+            else if ci_str_matches_at(text, i, "offsetof"):
                 call_len = 8
         if call_len > 0:
             var p = i + call_len
@@ -13729,18 +13727,10 @@ fn ci_is_space(c: i32) -> bool:
 fn ci_starts_with(s: &str, prefix: &str):
     ci_str_matches_at(s, 0, prefix)
 
-fn ci_str_matches_at(text: &str, pos: i32, needle: &str) -> bool:
-    if pos < 0:
-        return false
-    let start = pos as i64
-    let nlen = needle.len()
-    if start + nlen > text.len():
-        return false
-    var i: i64 = 0
-    while i < nlen:
-        if text[start + i] != needle[i]:
-            return false
-        i = i + 1
+fn ci_str_matches_at(text: &str, pos: isize, needle: &str):
+    if pos < 0 or pos + needle.len() > text.len(): return false
+    for i in 0..needle.len():
+        if text[pos + i] != needle[i]: return false
     true
 
 fn ci_str_contains(text: &str, needle: &str) -> bool:
@@ -14419,7 +14409,7 @@ fn ci_render_string_literal_as_byte_array(value: &str, ty: &str) -> str:
             i = i + 1
             continue
         var quote_pos = i
-        if i + 2 < slen and value.slice(i, (i + 2)) == "u8":
+        if i + 2 < slen and ci_str_matches_at(value, i, "u8"):
             quote_pos = i + 2
         else if c == 76 or c == 85 or c == 117:
             quote_pos = i + 1
@@ -14507,7 +14497,7 @@ fn ci_text_has_pp_define_outside_string(s: &str) -> bool:
             var j = i + 1
             while j < slen and (s[j] == 32 or s[j] == 9):
                 j = j + 1
-            if j + 6 <= slen and s.slice(j, (j + 6)) == "define":
+            if ci_str_matches_at(s, j, "define"):
                 return true
         i = i + 1
     false
@@ -18935,11 +18925,14 @@ fn ci_unexposed_expr_form(session: i64, cursor: i32) -> i32:
 
 let CXK_GENERIC_SELECTION: i32 = 122
 
-fn ci_generic_type_key(text: &str) -> str:
+fn ci_generic_type_key(text: &str):
     var out = ""
     var pending_blank = false
-    for i in 0..text.len():
+    var i = 0
+    while i < text.len():
+        let start = i
         let c = text[i]
+        i = source_char_end(text, i)
         if c == 92: continue
         if c == 32 or c == 9 or c == 10 or c == 13:
             pending_blank = out.len() > 0
@@ -18950,7 +18943,7 @@ fn ci_generic_type_key(text: &str) -> str:
             continue
         if pending_blank: out = out ++ " "
         pending_blank = false
-        out = out ++ text[i..i + 1]
+        out = out ++ text[start..i]
     if out.starts_with("const "): out = out[6..]
     if out.starts_with("volatile "): out = out[9..]
     if out == "signed" or out == "signed int": return "int"

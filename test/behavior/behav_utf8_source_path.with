@@ -1,0 +1,14 @@
+//! expect-stdout: ok
+use pre_d_build_runner
+
+fn main:
+    let case = p7_case_dir("utf8_source_path")
+    let rel = "dir space 日本/prog.with"
+    let path = p7_join(case, rel)
+    p7_write(case, rel, "print(__FILE__)\n")
+    let checked = p7_run(case, "check", "check\0" ++ path ++ "\0")
+    p7_assert_success(checked, "check a UTF-8 path")
+    let ran = p7_run(case, "run", "run\0" ++ path ++ "\0")
+    p7_assert_success(ran, "run a UTF-8 path")
+    assert(ran.stdout == path ++ "\n")
+    print("ok")

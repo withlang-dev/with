@@ -1,4 +1,5 @@
 use Resolve
+use Source.source_char_end
 use compiler.Runtime
 use Overflow
 use rt.rt_core
@@ -723,6 +724,7 @@ fn project_config_parse_string_array(value: &str):
             var escaped = 0
             while i < total:
                 let ch = value[i]
+                let end = source_char_end(value, i)
                 if escaped != 0:
                     if ch == 110:
                         entry = entry ++ "\n"
@@ -731,15 +733,15 @@ fn project_config_parse_string_array(value: &str):
                     else if ch == 114:
                         entry = entry ++ "\r"
                     else:
-                        entry = entry ++ value.slice(i, (i + 1))
+                        entry = entry ++ value.slice(i, end)
                     escaped = 0
                 else if ch == 92:
                     escaped = 1
                 else if ch == 34:
                     break
                 else:
-                    entry = entry ++ value.slice(i, (i + 1))
-                i = i + 1
+                    entry = entry ++ value.slice(i, end)
+                i = end
             if entry.len() > 0:
                 out.push(entry)
         i = i + 1

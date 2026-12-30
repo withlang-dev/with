@@ -5755,7 +5755,7 @@ fn run_migrate_command(argc: i32) -> i32:
             exclude_basenames = exclude_basenames ++ "|" ++ with_arg_at(ai + 1) ++ "|"
             ai = ai + 2
             continue
-        if arg.len() > 10 and arg.slice(0, 10) == "--exclude=":
+        if arg.len() > 10 and arg.starts_with("--exclude="):
             exclude_basenames = exclude_basenames ++ "|" ++ arg.slice(10, arg.len()) ++ "|"
             ai = ai + 1
             continue
@@ -5791,7 +5791,7 @@ fn run_migrate_command(argc: i32) -> i32:
         return (unchecked > 0) as i32
 
     if output_path.len() == 0:
-        if source_path.len() > 2 and source_path.slice(source_path.len() - 2, source_path.len()) == ".c":
+        if source_path.len() > 2 and source_path.ends_with(".c"):
             output_path = source_path.slice(0, source_path.len() - 2) ++ ".with"
         else:
             output_path = source_path ++ ".with"

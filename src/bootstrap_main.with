@@ -33,11 +33,6 @@ fn main -> Unit:
     with_eprint("error: bootstrap recovery entry supports only build/check/version/help")
     exit_code(1)
 
-fn has_prefix(arg: &str, prefix: &str) -> bool:
-    if arg.len() < prefix.len():
-        return false
-    arg.slice(0, prefix.len()) == prefix
-
 fn parse_source_arg(argc: i32) -> str:
     var i = 2
     while i < argc:
@@ -45,7 +40,7 @@ fn parse_source_arg(argc: i32) -> str:
         if arg == "-o" or arg == "--target" or arg == "--rt-interface":
             i = i + 2
             continue
-        if has_prefix(arg, "--output=") or has_prefix(arg, "--target=") or has_prefix(arg, "--rt-interface=") or arg == "--emit-c" or arg == "--emit-all" or arg == "--no-prelude":
+        if arg.starts_with("--output=") or arg.starts_with("--target=") or arg.starts_with("--rt-interface=") or arg == "--emit-c" or arg == "--emit-all" or arg == "--no-prelude":
             i = i + 1
             continue
         if arg.len() > 0 and arg[0] != 45:
@@ -69,7 +64,7 @@ fn parse_option_arg(argc: i32, short_flag: &str, long_prefix: &str) -> str:
             if i + 1 < argc:
                 return with_arg_at(i + 1)
             return ""
-        if has_prefix(arg, long_prefix):
+        if arg.starts_with(long_prefix):
             return arg.slice(long_prefix.len(), arg.len())
         i = i + 1
     ""

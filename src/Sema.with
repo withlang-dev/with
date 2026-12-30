@@ -2016,25 +2016,9 @@ fn sema_selection_names(selected: &str, name: &str) -> bool:
             return true
     false
 
-fn sema_std_module_dotted(path: &str) -> str:
-    var rel = ""
-    if path.starts_with("<embedded-std>/"):
-        rel = path.slice("<embedded-std>/".len(), path.len())
-    else if path.starts_with("lib/std/"):
-        rel = path.slice("lib/".len(), path.len())
-    else:
-        var i = 0 as i64
-        let marker = "/lib/std/"
-        while i + marker.len() <= path.len():
-            if path.slice(i, i + marker.len()) == marker:
-                rel = path.slice(i + "/lib/".len(), path.len())
-                break
-            i = i + 1
-    if rel.len() == 0:
-        return ""
-    if source_ext_is_source(rel):
-        rel = rel.slice(0, rel.len() - source_ext_len(rel))
-    rel.replace("/", ".")
+fn sema_std_module_dotted(path: &str):
+    let rel = if path.starts_with("<embedded-std>/"): path.slice("<embedded-std>/".len(), path.len()) else: fn_abi_std_tree_relative(path)
+    source_ext_stem(rel).replace("/", ".")
 
 fn sema_prelude_gate_allows_name(name: &str) -> bool:
     if name == "print" or name == "eprint":
@@ -5533,7 +5517,7 @@ fn extract_param_name_from_segment(segment: &str) -> str:
         if end <= start:
             return ""
 
-    if start + 3 <= end and segment.slice(start, (start + 3)) == "mut":
+    if segment[start..end].starts_with("mut"):
         if start + 3 == end or sema_is_ident_char(segment[start + 3]) == false:
             start = start + 3
             while start < end and sema_is_space_char(segment[start]):

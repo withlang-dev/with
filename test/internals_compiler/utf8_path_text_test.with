@@ -1,0 +1,67 @@
+//! expect-stdout: ok
+use FnAbi
+use Sema
+use ComptimeEval
+use compiler.BundleInterfaces
+use compiler.Compilation
+use compiler.Link
+use compiler.SessionCell
+use compiler.ProjectConfig
+use compiler.ConanClient
+use compiler.LockFile
+use compiler.RecipeInterp
+use compiler.ClangBridge
+use compiler.CNameEscape
+use Uat
+use CImport
+use CiMigrate
+use Ast
+use Lsp
+
+fn main:
+    let root = "/dir space 日本"
+    let rel = "é/日本/🦀.with"
+    let path = root ++ "/" ++ rel
+    assert(codegen_canonical_module_path(path) == path)
+    assert(codegen_canonical_module_path("lib/std/" ++ rel) == "<embedded-std>/std/" ++ rel)
+    assert(codegen_canonical_module_path(root ++ "/lib/std/" ++ rel) == "<embedded-std>/std/" ++ rel)
+    assert(sema_std_module_dotted("<embedded-std>/std/" ++ rel) == "std.é.日本.🦀")
+    assert(sema_std_module_dotted(root ++ "/lib/std/" ++ rel) == "std.é.日本.🦀")
+    assert(sema_std_module_dotted(path) == "")
+    assert(bundle_module_dotted_name("<embedded-std>/std/" ++ rel) == "std.é.日本.🦀")
+    assert(compilation_module_import_name(root, path) == "é.日本.🦀")
+    assert(comptime_module_name_for_path(root, path) == "é.日本.🦀")
+    assert(link_stage_is_temp_archive_path(root ++ "/lib.o.42.a"))
+    assert(not link_stage_is_temp_archive_path(root ++ "/lib.a"))
+    assert(not link_stage_is_temp_archive_path(root ++ "/lib.o.日.a"))
+    assert(link_stage_framework_name("framework:日本") == "日本")
+    assert(link_stage_framework_name("lib日本語") == "")
+
+    let text = "é\\日本\t🦀\n"
+    let escaped = "é\\\\日本\\t🦀\\n"
+    assert(compilation_escape_with_string(text) == escaped)
+    assert(comptime_effect_escape(text) == escaped)
+    let fields = compilation_split_escaped_fields(escaped ++ "\t" ++ path)
+    assert(fields.len() == 2 and fields[0] == text and fields[1] == path)
+    assert(session_cell_indent_lines("print(\"日本\")\n\nprint(\"🦀\")") == "    print(\"日本\")\n\n    print(\"🦀\")\n")
+    assert(project_config_parse_string_array("[\"é\\\\日本\\t🦀\\n\"]")[0] == text)
+    assert(uat_split_command("run \"" ++ path ++ "\"")[1] == path)
+    assert(uat_split_command("run é/日本 \"\\🦀\"")[2] == "🦀")
+    assert(conan_json_escape("é\\日\"本") == "é\\\\日\\\"本")
+    assert(lock_json_escape(path) == path)
+    assert(conan_package_cmake_env_name("é-lib日本") == "WITH_GET_CMAKE_é_LIB日本")
+    assert(py_unescape("\\日本", false) == "\\日本")
+    assert(py_lex("x='日本'")[2].text == "日本")
+    assert(py_lex("f'🦀'")[1].text == "🦀")
+    assert(ci_build_include_text("dir abc日本.h") == "#include <dir abc日本.h>")
+    assert(not ci_text_has_pp_define_outside_string("#abcd日本"))
+    assert(not macro_source_is_define_line("#abcd日本"))
+    assert(ci_generic_type_key("const 日本 *") == "日本*")
+    assert(ci_compute_snake_prefix("Lib日本") == "lib日本_")
+    assert(ci_strip_struct_prefix("日本_x", "ab") == "")
+    assert(not ci_migrate_path_is_c_file(root))
+    assert(ci_shard_unesc("\\日本\\t") == "\\日本\t")
+    assert(json_unescape("\\日本\\t") == "\\日本\t")
+    assert(ast_validate_string_literal("\\日", false, false, false).contains("\\日"))
+    assert(ast_validate_string_literal("\\x0日", false, false, false).contains("\\x0日"))
+    print("ok")

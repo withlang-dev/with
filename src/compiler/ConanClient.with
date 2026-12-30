@@ -674,13 +674,7 @@ fn conan_ref_version(req: &str) -> str:
     req.slice((slash + 1), end)
 
 fn conan_json_escape(value: &str):
-    var out = ""
-    for i in 0..value.len():
-        let ch = value[i]
-        if ch == 34 or ch == 92:
-            out = out ++ "\\"
-        out = out ++ value.slice(i, (i + 1))
-    out
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
 
 fn conan_json_array(values: &List[str]):
     let q = "\x22"
@@ -1657,14 +1651,7 @@ var g_conan_from_source: bool = false
 fn conan_set_from_source(enabled: bool) -> Unit:
     g_conan_from_source = enabled
 
-fn conan_package_cmake_env_name(name: &str):
-    var out = "WITH_GET_CMAKE_"
-    for i in 0..name.len():
-        let c = name[i]
-        if c == '-': out = out ++ "_"
-        else if c >= 'a' and c <= 'z': out = out ++ str_from_byte(c - 32)
-        else: out = out ++ name.slice(i, i + 1)
-    out
+fn conan_package_cmake_env_name(name: &str): "WITH_GET_CMAKE_" ++ name.replace("-", "_").to_upper()
 
 type ConanCMakeEnv {
     defines: List[str],

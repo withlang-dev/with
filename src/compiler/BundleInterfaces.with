@@ -342,10 +342,7 @@ fn bundle_module_dotted_name(canonical_path: &str) -> str:
     if not canonical_path.starts_with(prefix) or not source_ext_is_source(canonical_path):
         return ""
     let rel = canonical_path.slice(prefix.len(), canonical_path.len() - source_ext_len(canonical_path))
-    var out = ""
-    for i in 0..rel.len():
-        out = out ++ (if rel[i] == '/': "." else: rel.slice(i, i + 1))
-    out
+    rel.replace("/", ".")
 
 fn bundle_stem_basename(path: &str) -> str:
     let stem = if source_ext_is_source(path): source_ext_stem(path) else: with_str_clone_ref(path)

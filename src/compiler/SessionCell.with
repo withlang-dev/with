@@ -238,25 +238,6 @@ fn session_cell_decl_label(pool: &AstPool, intern: &InternPool, decl: NodeId) ->
         return "top-level module global/const declaration"
     "top-level declaration"
 
-fn session_cell_escape_str(text: &str) -> str:
-    let sb = StringBuilder.with_capacity(text.len())
-    var idx = 0
-    for ch in text.bytes():
-        if ch == 92:
-            sb.push_str("\\\\")
-        else if ch == 34:
-            sb.push_str("\\\"")
-        else if ch == 10:
-            sb.push_str("\\n")
-        else if ch == 13:
-            sb.push_str("\\r")
-        else if ch == 9:
-            sb.push_str("\\t")
-        else:
-            sb.push_str(text.slice(idx, idx + 1))
-        idx = idx + 1
-    sb.to_str()
-
 fn session_cell_offset_inside_string_token(tokens: &TokenList, offset: i32) -> bool:
     var ti = 0
     while ti < tokens.len():
@@ -271,25 +252,20 @@ fn session_cell_offset_inside_string_token(tokens: &TokenList, offset: i32) -> b
         ti = ti + 1
     false
 
-fn session_cell_indent_lines(source: &str) -> str:
+fn session_cell_indent_lines(source: &str):
     let lexer = Lexer.init(source, 0)
     let tokens = lexer.tokenize()
     let sb = StringBuilder.with_capacity(source.len() + 64)
-    var at_line_start = true
     var i = 0
     let n = source.len()
     while i < n:
-        let ch = source[i]
-        if at_line_start and ch != 10:
-            if not session_cell_offset_inside_string_token(tokens, i as i32):
-                sb.push_str("    ")
-            at_line_start = false
-        sb.push_str(source.slice(i, i + 1))
-        if ch == 10:
-            at_line_start = true
-        i = i + 1
-    if n > 0 and source[n - 1] != 10:
+        let start = i
+        while i < n and source[i] != '\n': i += 1
+        if i > start and not session_cell_offset_inside_string_token(tokens, start as i32):
+            sb.push_str("    ")
+        sb.push_str(source[start..i])
         sb.push_str("\n")
+        i += 1
     sb.to_str()
 
 fn session_cell_prior_param_list(bindings: &List[SessionCellBinding], include_host: bool) -> str:
@@ -341,8 +317,8 @@ fn session_cell_build_wrapper_source(
         sb.push_str(f"fn __with_session_commit_{idx}(host: &SessionHost, val: {nb.type_name}) -> i64:\n")
         sb.push_str("    let raw = Box.new(val).into_raw() as *mut u8\n")
         let mut_lit = if nb.mutable: "true" else: "false"
-        let esc_name = session_cell_escape_str(nb.name)
-        let esc_tname = session_cell_escape_str(nb.type_name)
+        let esc_name = compilation_escape_with_string(nb.name)
+        let esc_tname = compilation_escape_with_string(nb.type_name)
         sb.push_str(f"    let rc = unsafe {{ host.commit_raw(\"{esc_name}\", {nb.type_hash}u64, \"{esc_tname}\", {nb.cell_id}u64, {nb.line}u32, {mut_lit}, raw, __with_session_drop_{idx}) }}\n")
         sb.push_str("    if rc < 0:\n")
         sb.push_str("        unsafe:\n")
@@ -383,7 +359,7 @@ fn session_cell_build_wrapper_source(
     sb.push_str("        return -1\n")
     var pidx = 0
     for pb in prior:
-        let esc_name = session_cell_escape_str(pb.name)
+        let esc_name = compilation_escape_with_string(pb.name)
         let want_mut = if pb.mutable: "true" else: "false"
         sb.push_str(f"    let __slot_{pidx} = host.borrow_raw(\"{esc_name}\", {pb.generation}u64, {pb.type_hash}u64, {want_mut})\n")
         sb.push_str(f"    if __slot_{pidx} as i64 == 0:\n")

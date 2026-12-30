@@ -2965,20 +2965,7 @@ impl ComptimeEvaluator:
             let _restore = with_setenv_str(runtime_env_names[i], runtime_env_values[i])
 
 fn comptime_effect_escape(text: &str):
-    var out = ""
-    for i in 0..text.len():
-        let ch = text[i]
-        if ch == 92:
-            out = out ++ "\\\\"
-        else if ch == 9:
-            out = out ++ "\\t"
-        else if ch == 10:
-            out = out ++ "\\n"
-        else if ch == 13:
-            out = out ++ "\\r"
-        else:
-            out = out ++ text.slice(i, (i + 1))
-    out
+    text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
 
 impl ComptimeEvaluator:
     mut fn record_effect(line: &str):
@@ -5860,16 +5847,7 @@ fn comptime_module_name_for_path(root: &str, path: &str):
     let prefix = if root.ends_with("/"): with_str_clone_ref(root) else: root ++ "/"
     if root.len() > 0 and path.starts_with(prefix):
         rel = path.slice(prefix.len(), path.len())
-    if source_ext_is_source(rel):
-        rel = rel.slice(0, rel.len() - source_ext_len(rel))
-    var out = ""
-    for i in 0..rel.len():
-        let ch = rel[i]
-        if ch == 47:
-            out = out ++ "."
-        else:
-            out = out ++ rel.slice(i, (i + 1))
-    out
+    source_ext_stem(rel).replace("/", ".")
 
 fn comptime_line_column_for_offset(text: &str, offset: i32) -> ComptimeLineColumn:
     var line: i32 = 0
@@ -6406,11 +6384,11 @@ impl ComptimeEvaluator:
                 return comptime_workspace_compile_plan_invalid()
             let migrate_source = workspace_path(capability.project_root, migrate_source_option)
             var migrate_output = workspace_str_option(migrate_options, "output_path")
-            let migrate_is_dir = (with_fs_is_dir(migrate_source) != 0 or (migrate_source.len() > 2 and migrate_source.slice(migrate_source.len() - 2, migrate_source.len()) != ".c" and migrate_source.slice(migrate_source.len() - 2, migrate_source.len()) != ".h")) as i32
+            let migrate_is_dir = (with_fs_is_dir(migrate_source) != 0 or (migrate_source.len() > 2 and not migrate_source.ends_with(".c") and not migrate_source.ends_with(".h"))) as i32
             if migrate_output.len() == 0:
                 if migrate_is_dir != 0:
                     migrate_output = migrate_source_option ++ "_migrated"
-                else if migrate_source_option.len() > 2 and migrate_source_option.slice(migrate_source_option.len() - 2, migrate_source_option.len()) == ".c":
+                else if migrate_source_option.len() > 2 and migrate_source_option.ends_with(".c"):
                     migrate_output = migrate_source_option.slice(0, migrate_source_option.len() - 2) ++ ".with"
                 else:
                     migrate_output = migrate_source_option ++ ".with"

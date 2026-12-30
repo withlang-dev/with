@@ -1,6 +1,7 @@
 use compiler.foundation.Ids.NodeId
 use compiler.foundation.Ids.Symbol
 use compiler.SourceExt
+use Source.source_char_end
 use Ast
 use Diagnostic
 use Resolve
@@ -204,28 +205,15 @@ fn compilation_join_strings(values: &List[str], separator: &str):
     out
 
 fn compilation_escape_with_string(value: &str):
-    var out = ""
-    for i in 0..value.len():
-        let ch = value[i]
-        if ch == 92:
-            out = out ++ "\\\\"
-        else if ch == 34:
-            out = out ++ "\\\""
-        else if ch == 10:
-            out = out ++ "\\n"
-        else if ch == 13:
-            out = out ++ "\\r"
-        else if ch == 9:
-            out = out ++ "\\t"
-        else:
-            out = out ++ value.slice(i, (i + 1))
-    out
+    value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
 fn compilation_split_escaped_fields(line: &str):
     let fields: List[str] = []
     var cur = ""
     var escaped = false
-    for i in 0..line.len():
+    var i = 0
+    while i < line.len():
+        let end = source_char_end(line, i)
         let ch = line[i]
         if escaped:
             if ch == 110:
@@ -235,7 +223,7 @@ fn compilation_split_escaped_fields(line: &str):
             else if ch == 114:
                 cur = cur ++ "\r"
             else:
-                cur = cur ++ line.slice(i, (i + 1))
+                cur = cur ++ line.slice(i, end)
             escaped = false
         else if ch == 92:
             escaped = true
@@ -243,7 +231,8 @@ fn compilation_split_escaped_fields(line: &str):
             fields.push(cur)
             cur = ""
         else:
-            cur = cur ++ line.slice(i, (i + 1))
+            cur = cur ++ line.slice(i, end)
+        i = end
     fields.push(cur)
     fields
 
@@ -289,17 +278,7 @@ fn compilation_relative_source_path(root: &str, path: &str) -> str:
     with_str_clone_ref(path)
 
 fn compilation_module_import_name(root: &str, path: &str):
-    var rel = compilation_relative_source_path(root, path)
-    if source_ext_is_source(rel):
-        rel = rel.slice(0, rel.len() - source_ext_len(rel))
-    var out = ""
-    for i in 0..rel.len():
-        let ch = rel[i]
-        if ch == 47:
-            out = out ++ "."
-        else:
-            out = out ++ rel.slice(i, (i + 1))
-    out
+    source_ext_stem(compilation_relative_source_path(root, path)).replace("/", ".")
 
 fn compilation_span_file_id_for_path(zcu: &Zcu, path: &str) -> FileId:
     if path == zcu.current_source_path:
