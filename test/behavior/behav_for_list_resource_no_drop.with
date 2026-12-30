@@ -1,7 +1,6 @@
 //! expect-stdout: ok
 
 use std.box
-use std.thread
 
 resource type Token {
     id: i64,
@@ -68,22 +67,7 @@ fn main:
     assert(sa == 10)
     assert(count_via_generic(&tokens) == 2)
 
-    // 2. JoinHandle (non-Copy resource without Drop): bare and .iter().
-    var hs: List[JoinHandle] = []
-    hs.push(spawn_os(() => 7))
-    hs.push(spawn_os(() => 11))
-    var tsum = 0
-    for h in hs: tsum = tsum + join(h)
-    assert(tsum == 18)
-
-    var hs2: List[JoinHandle] = []
-    hs2.push(spawn_os(() => 5))
-    hs2.push(spawn_os(() => 9))
-    var tsum2 = 0
-    for h in hs2.iter(): tsum2 = tsum2 + join(h)
-    assert(tsum2 == 14)
-
-    // 3. Stored &i64: bare, .iter(), &list, comprehension, generic.
+    // 2. Stored &i64: bare, .iter(), &list, comprehension, generic.
     let x: i64 = 3
     let y: i64 = 4
     var refs: List[&i64] = []

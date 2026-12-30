@@ -2701,17 +2701,29 @@ impl ComptimeEvaluator:
             return arena_load_value(alloc_id, index * es, elem_ty, node)
         comptime_control_value(extra_value_at(list_val.extra_start + index as i32))
 
-    mut fn ensure_local_slot_arena(idx: isize, hint_ty: i32, node: i32) -> i32:
+    mut fn ensure_local_slot_arena(idx: isize, hint_ty: i32, node: i32, deref_view: bool = false) -> i32:
         if slot_alloc_ids[idx] > 0:
             return slot_alloc_ids[idx]
+        var cur_val = comptime_value_clone(slot_values[idx])
+        if deref_view:
+            let want_ref = hint_ty != 0 and sema.get_type_kind(sema.resolve_alias(hint_ty as TypeId)) == TypeKind.TY_REF
+            if cur_val.kind == ComptimeValueKind.CV_REF:
+                let derefed = deref_ref_value(cur_val, node)
+                if derefed.kind != ComptimeControlKind.CTL_VALUE:
+                    return 0
+                cur_val = derefed.value
+            while not want_ref and cur_val.kind == ComptimeValueKind.CV_REF:
+                let derefed = deref_ref_value(cur_val, node)
+                if derefed.kind != ComptimeControlKind.CTL_VALUE:
+                    return 0
+                cur_val = derefed.value
         var ty = hint_ty
         if ty == 0:
-            ty = comptime_value_semantic_type(slot_values[idx])
+            ty = comptime_value_semantic_type(cur_val)
         let size = if ty != 0: sema.type_layout_size_of(ty) else: 8
         let alloc_id = arena_alloc(size, ComptimeArenaKind.ARENA_LOCAL, ty, node)
         if alloc_id == 0:
             return 0
-        let cur_val = comptime_value_clone(slot_values[idx])
         if cur_val.kind != ComptimeValueKind.CV_INVALID:
             if not arena_store_value(alloc_id, 0, ty, cur_val, node):
                 return 0
@@ -8020,7 +8032,7 @@ impl ComptimeEvaluator:
                     return source
                 let slot = lookup_slot_index(ast.get_data0(operand as NodeId))
                 if slot >= 0:
-                    let aid = ensure_local_slot_arena(slot, pointee, node)
+                    let aid = ensure_local_slot_arena(slot, pointee, node, true)
                     if aid == 0: return comptime_control_error()
                     return comptime_control_value(comptime_value_ptr(target_type, arena_allocs[aid - 1].base_addr, aid, 0))
         var value_signal = deref_control(source, node)
