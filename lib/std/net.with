@@ -174,8 +174,12 @@ pub fn NetPoller.new() -> (NetPoller, i32):
     if rx < 0:
         let _c2 = socket_close(tx)
         return (NetPoller { wake_rx: -1, wake_tx: -1, closed: true }, rx)
-    let _nb1 = set_nonblocking(rx, true)
-    let _nb2 = set_nonblocking(tx, true)
+    let nb1 = set_nonblocking(rx, true)
+    let nb2 = set_nonblocking(tx, true)
+    if nb1 < 0 or nb2 < 0:
+        let _c1 = socket_close(rx)
+        let _c2 = socket_close(tx)
+        return (NetPoller { wake_rx: -1, wake_tx: -1, closed: true }, if nb1 < 0: nb1 else: nb2)
     (NetPoller { wake_rx: rx, wake_tx: tx, closed: false }, 0)
 
 impl NetPoller:

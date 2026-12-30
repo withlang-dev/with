@@ -1,0 +1,147 @@
+//! expect-stdout: ok
+
+use std.box
+use std.thread
+
+resource type Token {
+    id: i64,
+}
+
+type TokenAlias = Token
+
+type BigAgg {
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+type BigAggRef = &BigAgg
+
+fn read_token(t: &Token) -> i64:
+    t.id
+
+fn sum_borrowed_tokens(xs: &List[Token]) -> i64:
+    var total: i64 = 0
+    for tok in xs:
+        total = total + read_token(tok)
+    total
+
+fn sum_borrowed_aggs(xs: &List[&BigAgg]) -> i64:
+    var total: i64 = 0
+    for r in xs:
+        total = total + (*r).a + (*r).b + (*r).c
+    total
+
+fn count_via_generic[T](xs: &List[T]) -> i64:
+    var n: i64 = 0
+    for _ in xs:
+        n = n + 1
+    n
+
+fn main:
+    // 1. Non-Copy resource without Drop: bare, .iter(), &list, borrowed param, comprehension, alias.
+    var tokens: List[Token] = []
+    tokens.push(Token { id: 10 })
+    tokens.push(Token { id: 25 })
+    var s1: i64 = 0
+    for tok in tokens: s1 = s1 + read_token(tok)
+    assert(s1 == 35)
+
+    var s2: i64 = 0
+    for tok in tokens.iter(): s2 = s2 + read_token(tok)
+    assert(s2 == 35)
+
+    var s3: i64 = 0
+    for tok in &tokens: s3 = s3 + read_token(tok)
+    assert(s3 == 35)
+
+    assert(sum_borrowed_tokens(&tokens) == 35)
+
+    let comp_toks = [read_token(tok) for tok in tokens]
+    assert(comp_toks.len() == 2 and comp_toks[0] == 10 and comp_toks[1] == 25)
+
+    var aliased: List[TokenAlias] = []
+    aliased.push(Token { id: 4 })
+    aliased.push(Token { id: 6 })
+    var sa: i64 = 0
+    for tok in aliased: sa = sa + read_token(tok)
+    assert(sa == 10)
+    assert(count_via_generic(&tokens) == 2)
+
+    // 2. JoinHandle (non-Copy resource without Drop): bare and .iter().
+    var hs: List[JoinHandle] = []
+    hs.push(spawn_os(() => 7))
+    hs.push(spawn_os(() => 11))
+    var tsum = 0
+    for h in hs: tsum = tsum + join(h)
+    assert(tsum == 18)
+
+    var hs2: List[JoinHandle] = []
+    hs2.push(spawn_os(() => 5))
+    hs2.push(spawn_os(() => 9))
+    var tsum2 = 0
+    for h in hs2.iter(): tsum2 = tsum2 + join(h)
+    assert(tsum2 == 14)
+
+    // 3. Stored &i64: bare, .iter(), &list, comprehension, generic.
+    let x: i64 = 3
+    let y: i64 = 4
+    var refs: List[&i64] = []
+    refs.push(&x)
+    refs.push(&y)
+    var r1: i64 = 0
+    for r in refs: r1 = r1 + *r
+    assert(r1 == 7)
+
+    var r2: i64 = 0
+    for r in refs.iter(): r2 = r2 + *r
+    assert(r2 == 7)
+
+    var r3: i64 = 0
+    for r in &refs: r3 = r3 + **r
+    assert(r3 == 7)
+
+    let comp_refs = [*r for r in refs]
+    assert(comp_refs.len() == 2 and comp_refs[0] == 3 and comp_refs[1] == 4)
+    assert(count_via_generic(&refs) == 2)
+
+    // 4. Stored &BigAgg (larger aggregate ref): bare, .iter(), &list, borrowed param, comprehension, alias.
+    let g1 = BigAgg { a: 1, b: 2, c: 3 }
+    let g2 = BigAgg { a: 10, b: 20, c: 30 }
+    var arefs: List[BigAggRef] = []
+    arefs.push(&g1)
+    arefs.push(&g2)
+    var a1: i64 = 0
+    for ar in arefs: a1 = a1 + ar.a + ar.b + ar.c
+    assert(a1 == 66)
+
+    var a2: i64 = 0
+    for ar in arefs.iter(): a2 = a2 + ar.a + ar.b + ar.c
+    assert(a2 == 66)
+
+    assert(sum_borrowed_aggs(&arefs) == 66)
+
+    let comp_aggs = [ar.a + ar.b + ar.c for ar in arefs]
+    assert(comp_aggs.len() == 2 and comp_aggs[0] == 6 and comp_aggs[1] == 60)
+
+    // 5. Resource with Drop (Box[i64]): bare, .iter(), &list, comprehension, generic.
+    var boxes: List[Box[i64]] = []
+    boxes.push(Box.new(100))
+    boxes.push(Box.new(200))
+    var b1: i64 = 0
+    for bx in boxes: b1 = b1 + *bx.as_ref()
+    assert(b1 == 300)
+
+    var b2: i64 = 0
+    for bx in boxes.iter(): b2 = b2 + *bx.as_ref()
+    assert(b2 == 300)
+
+    var b3: i64 = 0
+    for bx in &boxes: b3 = b3 + *bx.as_ref()
+    assert(b3 == 300)
+
+    let comp_boxes = [*bx.as_ref() for bx in boxes]
+    assert(comp_boxes.len() == 2 and comp_boxes[0] == 100 and comp_boxes[1] == 200)
+    assert(count_via_generic(&boxes) == 2)
+
+    print("ok")

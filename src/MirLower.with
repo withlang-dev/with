@@ -7206,7 +7206,7 @@ impl MirBuilder:
                 let rin_std = sema.std_generic_of(ref_inner_resolved as i32)
                 if rin_std == StdGeneric.List:
                     let ref_loop_elem = loop_element_type(for_node)
-                    if sema.get_type_kind(sema.resolve_alias(ref_loop_elem as TypeId)) == TypeKind.TY_REF:
+                    if list_loop_borrows_slot(ref_inner_ty, ref_loop_elem):
                         return lower_for_iter_ref(for_node, pat_or_sym, ref_inner, body_expr)
                     return lower_for_list(for_node, pat_or_sym, ref_inner, body_expr)
                 if rin_std == StdGeneric.HashMap:
@@ -7222,7 +7222,7 @@ impl MirBuilder:
                 let rp_std = sema.std_generic_of(ref_pointee as i32)
                 if rp_std == StdGeneric.List:
                     let ref_loop_elem2 = loop_element_type(for_node)
-                    if sema.get_type_kind(sema.resolve_alias(ref_loop_elem2 as TypeId)) == TypeKind.TY_REF:
+                    if list_loop_borrows_slot(iter_ty, ref_loop_elem2):
                         return lower_for_iter_ref(for_node, pat_or_sym, iter_expr, body_expr)
                     return lower_for_list(for_node, pat_or_sym, iter_expr, body_expr)
                 if rp_std == StdGeneric.HashMap:
@@ -7240,8 +7240,8 @@ impl MirBuilder:
                 let iter_std = sema.std_generic_of(resolved as i32)
                 if iter_std != StdGeneric.None:
                     if iter_std == StdGeneric.List:
-                        let bare_elem = sema.get_generic_inst_arg(resolved as i32, 0)
-                        if sema.type_needs_drop_frozen(bare_elem) != 0:
+                        let bare_loop_elem = loop_element_type(for_node)
+                        if list_loop_borrows_slot(iter_ty, bare_loop_elem):
                             return lower_for_iter_ref(for_node, pat_or_sym, iter_expr, body_expr)
                         return lower_for_list(for_node, pat_or_sym, iter_expr, body_expr)
                     if iter_std == StdGeneric.HashMap:
@@ -7257,9 +7257,8 @@ impl MirBuilder:
                     let recv_resolved = sema.resolve_alias(expr_type(recv) as TypeId)
                     if sema.std_generic_of(recv_resolved as i32) == StdGeneric.List:
                         body.note_elided_call_node(iter_expr)
-                        let it_elem = sema.get_generic_inst_arg(recv_resolved as i32, 0)
                         let elem_ty = loop_element_type(for_node)
-                        if sema.type_needs_drop_frozen(it_elem) != 0 or sema.get_type_kind(sema.resolve_alias(elem_ty as TypeId)) == TypeKind.TY_REF:
+                        if list_loop_borrows_slot(expr_type(recv), elem_ty):
                             return lower_for_iter_ref(for_node, pat_or_sym, recv, body_expr)
                         return lower_for_list(for_node, pat_or_sym, recv, body_expr)
 
@@ -8304,6 +8303,18 @@ impl MirBuilder:
 
         switch_to(exit_bb)
 
+    fn list_loop_borrows_slot(list_ty: i32, loop_elem_ty: i32) -> bool:
+        if list_ty == 0 or loop_elem_ty == 0:
+            return false
+        var lr = sema.resolve_alias(list_ty as TypeId)
+        if sema.get_type_kind(lr) == TypeKind.TY_REF:
+            lr = sema.resolve_alias(sema.get_type_d0(lr) as TypeId)
+        if sema.std_generic_of(lr as i32) != StdGeneric.List:
+            return false
+        let stored = sema.resolve_alias(sema.get_generic_inst_arg(lr as i32, 0) as TypeId)
+        let bound = sema.resolve_alias(loop_elem_ty as TypeId)
+        sema.get_type_kind(bound) == TypeKind.TY_REF and sema.resolve_alias(sema.get_type_d0(bound) as TypeId) == stored
+
     mut fn lower_comprehension_list(comp_node: i32, clause_index: i32, out_place: i32, out_elem_ty: i32, pat_or_sym: i32, iter_expr: i32):
         let iter_ty = expr_type(iter_expr)
         let elem_ty = clause_element_type(comp_node, clause_index)
@@ -8316,7 +8327,7 @@ impl MirBuilder:
             list_place = materialize_operand(iter_op, iter_ty, ast.get_start(iter_expr as NodeId))
         if place_holds_reference(list_place):
             list_place = new_deref_place(list_place)
-        let elem_is_view = sema.get_type_kind(sema.resolve_alias(elem_ty as TypeId)) == TypeKind.TY_REF
+        let elem_is_view = list_loop_borrows_slot(iter_ty, elem_ty)
 
         let len_local = new_temp(sema.ty_i64)
         let len_place = place_for_local(len_local)
