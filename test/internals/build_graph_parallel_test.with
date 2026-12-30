@@ -1,0 +1,17 @@
+//! expect-stdout: ok
+
+use BuildGraphModel
+
+fn main:
+    let header = "WITH_BUILD_GRAPH\t2\npackage\tapp\t1\ndefault_target\tapp\n"
+    let action = "target\t23\tapp\t\t0\t0\tout/app\n"
+    let graph = parse_build_graph(header ++ action)
+    assert(graph.ok and graph.targets[0].parallel == 0)
+    graph.targets[0].parallel = 1
+    let parsed = parse_build_graph(build_graph_emit(graph))
+    if not parsed.ok: panic(parsed.error_msg)
+    assert(parsed.targets[0].parallel == 1)
+    assert(not parse_build_graph(header ++ "parallel\t0\t1\n").ok)
+    assert(not parse_build_graph(header ++ action ++ "parallel\t0\n").ok)
+    assert(not parse_build_graph(header ++ action ++ "parallel\t0\t2\n").ok)
+    print("ok")

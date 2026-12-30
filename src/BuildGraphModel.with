@@ -353,6 +353,11 @@ fn parse_build_graph(text: &str) -> BuildGraph:
                 graph.error_msg = "invalid network line in build graph"
                 return graph
             current.network = build_graph_parse_i32(fields[2])
+        else if tag == "parallel":
+            if fields.len() != 3 or not has_current or (fields[2] != "0" and fields[2] != "1"):
+                graph.error_msg = "invalid parallel line in build graph"
+                return graph
+            current.parallel = build_graph_parse_i32(fields[2])
         else:
             graph.error_msg = "unknown build graph line: " ++ tag
             return graph
