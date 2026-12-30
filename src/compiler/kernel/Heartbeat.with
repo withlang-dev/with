@@ -1,0 +1,201 @@
+use std.box
+use std.net
+use std.option
+use std.result
+use std.sync
+use std.traits
+use rt.rt_core
+use compiler.kernel.Zmtp
+
+type HbRawFn0I32 {
+    fn_ptr: *mut u8,
+    ctx: *mut u8,
+}
+
+type HeartbeatState {
+    refs: AtomicI64,
+    stop_flag: AtomicI64,
+    alive: AtomicI64,
+    handled: AtomicI64,
+    polls: AtomicI64,
+    in_poll: AtomicI64,
+    bound_port: i32,
+    poll_timeout_ms: i32,
+    poller: NetPoller,
+}
+
+pub type HeartbeatServer {
+    state_raw: i64,
+    thread_handle: i64,
+    join_fn: fn(i64) -> i32,
+    running: bool,
+}
+
+fn heartbeat_state_release(state_raw: i64):
+    if state_raw == 0:
+        return
+    let st = state_raw as *mut HeartbeatState
+    let prev = unsafe { (*st).refs.fetch_sub(1, .AcqRel) }
+    if prev == 1:
+        var boxed = unsafe { (state_raw as *mut HeartbeatState) as Box[HeartbeatState] }
+        let ptr = boxed.as_mut_ptr()
+        unsafe { (*ptr).poller.close() }
+        drop(boxed)
+
+fn heartbeat_worker_loop(router_raw: i64, state_raw: i64) -> i32:
+    var router_box = unsafe { (router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+    let router = router_box.as_mut_ptr()
+    let st = state_raw as *mut HeartbeatState
+    let poll_ms = unsafe { (*st).poll_timeout_ms }
+    var exit_rc: i32 = 0
+    while (unsafe { (*st).stop_flag.load(.SeqCst) }) == 0:
+        let _pinc = unsafe { (*st).polls.fetch_add(1, .SeqCst) }
+        unsafe { (*st).in_poll.store(1, .SeqCst) }
+        let polled = unsafe { (*router).poll_with_poller(&(*st).poller, poll_ms) }
+        unsafe { (*st).in_poll.store(0, .SeqCst) }
+        match polled:
+            Ok(woken) =>
+                if woken or (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0:
+                    break
+            Err(_) =>
+                exit_rc = 1
+                break
+        loop:
+            if (unsafe { (*st).stop_flag.load(.SeqCst) }) != 0:
+                break
+            let next_msg = unsafe { (*router).pop_inbound() }
+            match next_msg:
+                Some(frames) =>
+                    let sent = unsafe { (*router).send_msg(&frames) }
+                    match sent:
+                        Ok(true) =>
+                            let _inc = unsafe { (*st).handled.fetch_add(1, .SeqCst) }
+                        _ => ()
+                None => break
+    unsafe { (*router).close() }
+    drop(router_box)
+    unsafe { (*st).alive.store(0, .SeqCst) }
+    heartbeat_state_release(state_raw)
+    exit_rc
+
+pub fn heartbeat_default_spawn(router_raw: i64, state_raw: i64) -> i64:
+    let worker: fn() -> i32 = move () => heartbeat_worker_loop(router_raw, state_raw)
+    let raw: HbRawFn0I32 = unsafe transmute[HbRawFn0I32](worker)
+    with_thread_spawn(raw.fn_ptr, raw.ctx)
+
+pub fn heartbeat_default_join(handle: i64) -> i32:
+    with_thread_join(handle)
+
+fn heartbeat_start_router_with_ops(router: ZmtpRouter, poll_timeout_ms: i32, spawn_fn: fn(i64, i64) -> i64, join_fn: fn(i64) -> i32) -> Result[HeartbeatServer, ZmtpError]:
+    let actual_port = router.port()
+    let eff_poll_ms = if poll_timeout_ms > 0: poll_timeout_ms else: 50
+    let (poller, prc) = NetPoller.new()
+    if prc < 0:
+        var r_clean = router
+        r_clean.close()
+        return Err(ZmtpError.IoError(0 - prc, "NetPoller.new failed"))
+    let state_box = Box.new(HeartbeatState {
+        refs: atomic_new(2),
+        stop_flag: atomic_new(0),
+        alive: atomic_new(1),
+        handled: atomic_new(0),
+        polls: atomic_new(0),
+        in_poll: atomic_new(0),
+        bound_port: actual_port,
+        poll_timeout_ms: eff_poll_ms,
+        poller,
+    })
+    let state_raw = state_box.into_raw() as i64
+    let router_box = Box.new(router)
+    let router_raw = router_box.into_raw() as i64
+    let th = spawn_fn(router_raw, state_raw)
+    if th <= 0:
+        var reclaimed = unsafe { (router_raw as *mut ZmtpRouter) as Box[ZmtpRouter] }
+        let rptr = reclaimed.as_mut_ptr()
+        unsafe { (*rptr).close() }
+        drop(reclaimed)
+        let st = state_raw as *mut HeartbeatState
+        unsafe { (*st).alive.store(0, .SeqCst) }
+        heartbeat_state_release(state_raw)
+        heartbeat_state_release(state_raw)
+        let err_code = if th < 0: (0 - th) as i32 else: 12
+        return Err(ZmtpError.IoError(err_code, "heartbeat thread spawn failed"))
+    Ok(HeartbeatServer {
+        state_raw,
+        thread_handle: th,
+        join_fn,
+        running: true,
+    })
+
+pub fn HeartbeatServer.start_from_fd_with_ops(fd: i32, limits: ZmtpLimits, poll_timeout_ms: i32, spawn_fn: fn(i64, i64) -> i64, join_fn: fn(i64) -> i32) -> Result[HeartbeatServer, ZmtpError]:
+    let router = ZmtpRouter.from_fd(fd, limits)?
+    heartbeat_start_router_with_ops(router, poll_timeout_ms, spawn_fn, join_fn)
+
+pub fn HeartbeatServer.start_from_fd(fd: i32, limits: ZmtpLimits) -> Result[HeartbeatServer, ZmtpError]:
+    HeartbeatServer.start_from_fd_with_ops(fd, limits, 50, heartbeat_default_spawn, heartbeat_default_join)
+
+pub fn HeartbeatServer.start_with_limits(ip: &str, port: i32, limits: ZmtpLimits) -> Result[HeartbeatServer, ZmtpError]:
+    let router = ZmtpRouter.bind(ip, port, limits)?
+    heartbeat_start_router_with_ops(router, 50, heartbeat_default_spawn, heartbeat_default_join)
+
+pub fn HeartbeatServer.start(ip: &str, port: i32) -> Result[HeartbeatServer, ZmtpError]:
+    HeartbeatServer.start_with_limits(ip, port, ZmtpLimits {})
+
+impl HeartbeatServer:
+    pub fn port() -> i32:
+        if state_raw == 0:
+            return 0
+        let st = state_raw as *const HeartbeatState
+        unsafe { (*st).bound_port }
+
+    pub fn is_running() -> bool:
+        if not running or state_raw == 0:
+            return false
+        let st = state_raw as *const HeartbeatState
+        (unsafe { (*st).alive.load(.SeqCst) }) != 0
+
+    pub fn handled_count() -> i64:
+        if state_raw == 0:
+            return 0
+        let st = state_raw as *const HeartbeatState
+        unsafe { (*st).handled.load(.SeqCst) }
+
+    pub fn poll_count() -> i64:
+        if state_raw == 0:
+            return 0
+        let st = state_raw as *const HeartbeatState
+        unsafe { (*st).polls.load(.SeqCst) }
+
+    pub fn is_polling() -> bool:
+        if state_raw == 0:
+            return false
+        let st = state_raw as *const HeartbeatState
+        (unsafe { (*st).in_poll.load(.SeqCst) }) != 0
+
+    pub fn has_pending_join() -> bool:
+        thread_handle > 0
+
+    pub mut fn stop() -> i32:
+        if state_raw == 0:
+            return 0
+        if not running and thread_handle == 0:
+            return 0
+        let st = state_raw as *mut HeartbeatState
+        unsafe { (*st).stop_flag.store(1, .SeqCst) }
+        let _w = unsafe { (*st).poller.wake() }
+        var exit_rc: i32 = 0
+        if thread_handle > 0:
+            let rc = join_fn(thread_handle)
+            if rc < 0:
+                running = (unsafe { (*st).alive.load(.SeqCst) }) != 0
+                return rc
+            thread_handle = 0
+            exit_rc = rc
+        running = false
+        exit_rc
+
+impl Drop for HeartbeatServer:
+    move fn drop():
+        let _rc = stop()
+        heartbeat_state_release(state_raw)
+        state_raw = 0

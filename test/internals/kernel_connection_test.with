@@ -1,0 +1,359 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.json
+use std.libc
+use std.net
+use std.os
+use std.process
+use compiler.kernel.Connection
+use compiler.kernel.Heartbeat
+use compiler.kernel.Zmtp
+
+fn test_temp_root() -> str:
+    var root = env("TMPDIR")
+    if root.len() == 0:
+        root = env("TEMP")
+    if root.len() == 0:
+        root = env("TMP")
+    if root.len() == 0:
+        root = "/tmp"
+    while root.len() > 1 and root.ends_with("/"):
+        root = root.slice(0, root.len() - 1)
+    root
+
+fn make_temp_dir(tag: &str) -> str:
+    let root = test_temp_root()
+    let base = f"{root}/with-m2a-conn-{pid()}-{tag}"
+    let _rm = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    base
+
+fn test_c1_c2_c13_parse_and_refusals():
+    // P0.3: OS CSPRNG key generation contract (two keys distinct, 32 lowercase hex chars, rejects wrong length).
+    let k1 = connection_generate_os_key().unwrap()
+    let k2 = connection_generate_os_key().unwrap()
+    assert(k1.len() == 32 and k2.len() == 32 and k1 != k2)
+    assert(connection_encode_random_key_bytes([1u8, 2u8, 3u8]).is_err())
+
+    let valid1 = "{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"abc123\",\"signature_scheme\":\"hmac-sha256\",\"shell_port\":50001,\"iopub_port\":50002,\"stdin_port\":50003,\"control_port\":50004,\"hb_port\":50005}"
+    let c1 = connection_parse_json(valid1).unwrap()
+    assert(c1.ip == "127.0.0.1" and c1.transport == "tcp" and c1.key == "abc123")
+    assert(c1.shell_port == 50001 and c1.hb_port == 50005)
+
+    let valid_star = "{\"ip\":\"*\",\"transport\":\"tcp\",\"key\":\"secret\",\"signature_scheme\":\"hmac-sha256\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}"
+    let c_star = connection_parse_json(valid_star).unwrap()
+    assert(c_star.ip == "0.0.0.0")
+
+    let valid_lh = "{\"ip\":\"localhost\",\"transport\":\"tcp\",\"key\":\"\",\"signature_scheme\":\"hmac-sha256\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}"
+    let c_lh = connection_parse_json(valid_lh).unwrap()
+    assert(c_lh.ip == "127.0.0.1" and c_lh.key == "")
+
+    // C13: Missing key generates fresh 32-char CSPRNG key; explicit "" opts into unsigned loopback.
+    let missing_key = "{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}"
+    let c_mk1 = connection_parse_json(missing_key).unwrap()
+    let c_mk2 = connection_parse_json(missing_key).unwrap()
+    assert(c_mk1.key.len() == 32 and c_mk2.key.len() == 32 and c_mk1.key != c_mk2.key)
+    assert(c_mk1.signature_scheme == "hmac-sha256")
+
+    // C2: Loud refusals.
+    assert(connection_parse_json("{\"ip\":\"*\",\"transport\":\"tcp\",\"key\":\"\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"0.0.0.0\",\"transport\":\"tcp\",\"key\":\"\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"/tmp/x\",\"transport\":\"ipc\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"192.0.2.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"::1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"signature_scheme\":\"hmac-md5\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"\",\"signature_scheme\":\"hmac-sha512\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"curve_publickey\":\"abc\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"curve_secretkey\":\"def\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"curve_publickey\":\"abc\",\"curve_secretkey\":\"def\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":-1,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":65536,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":null,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":true,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":12.5,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":\"5000\",\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":5555,\"iopub_port\":5555,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_err())
+    assert(connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":1,\"iopub_port\":65535,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").is_ok())
+    assert(connection_parse_json("{broken").is_err())
+    assert(connection_parse_json("[1,2,3]").is_err())
+
+fn test_c3_retry_logic():
+    assert(connection_is_addr_in_use(-48))
+    assert(connection_is_addr_in_use(-98))
+    assert(connection_is_addr_in_use(-10048))
+    assert(not connection_is_addr_in_use(-13))
+
+    var calls1 = 0
+    let r1 = connection_bind_with_retry(0, 100, (attempt: i32, port: i32) => {
+        calls1 = calls1 + 1
+        (-13 as i32, 0 as i32)
+    })
+    assert(r1.is_err() and calls1 == 1)
+
+    var calls2 = 0
+    let r2 = connection_bind_with_retry(0, 100, (attempt: i32, port: i32) => {
+        calls2 = calls2 + 1
+        if attempt == 0: (-48 as i32, 0 as i32)
+        else if attempt == 1: (-98 as i32, 0 as i32)
+        else if attempt == 2: (-10048 as i32, 0 as i32)
+        else: (42 as i32, 54321 as i32)
+    })
+    match r2:
+        Ok((fd, bound)) => assert(fd == 42 and bound == 54321 and calls2 == 4)
+        Err(_) => assert(false)
+
+    var calls3 = 0
+    let r3 = connection_bind_with_retry(0, 100, (attempt: i32, port: i32) => {
+        calls3 = calls3 + 1
+        (-48 as i32, 0 as i32)
+    })
+    assert(r3.is_err() and calls3 == 100)
+
+    var calls4 = 0
+    let r4 = connection_bind_with_retry(55555, 100, (attempt: i32, port: i32) => {
+        calls4 = calls4 + 1
+        (-48 as i32, 0 as i32)
+    })
+    assert(r4.is_err() and calls4 == 1)
+
+fn test_c4_c6_c7_five_socket_bind_rollback_and_handoff():
+    // C4 + P1.10: Live 5-socket ephemeral bind + safe consuming handoff into HeartbeatServer & ZmtpRouter/ZmtpPub!
+    let info = connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").unwrap()
+    var (sockets, bound_info) = connection_bind_five(&info).unwrap()
+    let ports = [bound_info.shell_port, bound_info.iopub_port, bound_info.stdin_port, bound_info.control_port, bound_info.hb_port]
+    for i in 0..5:
+        assert(ports[i] > 0)
+        for j in (i + 1)..5:
+            assert(ports[i] != ports[j])
+
+    // Adopt hb_fd via consuming take_hb_fd() into HeartbeatServer.start_from_fd, and shell_fd into ZmtpRouter.from_fd!
+    let adopted_hb_fd = sockets.take_hb_fd()
+    assert(adopted_hb_fd >= 0 and sockets.hb_fd == -1)
+    var hb = HeartbeatServer.start_from_fd(adopted_hb_fd, ZmtpLimits {}).unwrap()
+    assert(hb.port() == bound_info.hb_port)
+
+    let adopted_shell_fd = sockets.take_shell_fd()
+    assert(adopted_shell_fd >= 0 and sockets.shell_fd == -1)
+    var sh_router = ZmtpRouter.from_fd(adopted_shell_fd, ZmtpLimits {}).unwrap()
+    assert(sh_router.port() == bound_info.shell_port)
+
+    // Dropping/closing BoundSocketSet closes ONLY the remaining 3 un-adopted FDs (zero double-close of hb/shell)!
+    sockets.close_all()
+    var req = ZmtpReq.connect("127.0.0.1", bound_info.hb_port, []).unwrap()
+    var p: List[List[u8]] = []
+    var b = List[u8].new()
+    b.push('o')
+    b.push('k')
+    p.push(b)
+    assert(req.send_msg(&p).is_ok())
+    let back = req.recv_msg(2000).unwrap().unwrap()
+    assert(back.len() == 1 and back[0].len() == 2)
+    req.close()
+    assert(hb.stop() == 0)
+    sh_router.close()
+
+    // P1.11: Mutated invalid ConnectionInfo rejected at bind boundary!
+    var tampered = connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0}").unwrap()
+    tampered.ip = "192.0.2.9"
+    assert(connection_bind_five(&tampered).is_err())
+    tampered.ip = "0.0.0.0"
+    tampered.key = ""
+    assert(connection_bind_five(&tampered).is_err())
+
+    // C6 + P1.11: Explicit port in slot 4 binds BEFORE ephemeral slots 0..3!
+    var mixed = connection_parse_json("{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"k\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":45678}").unwrap()
+    var bound_order: List[i32] = []
+    var next_fd = 200
+    let (msocks, mbound) = connection_bind_five_with(
+        &mixed,
+        (slot: i32, port: i32) => {
+            bound_order.push(slot)
+            let fd = next_fd
+            next_fd = next_fd + 1
+            (fd, if port > 0: port else: 41000 + slot)
+        },
+        (fd: i32) => 0 as i32
+    ).unwrap()
+    assert(bound_order.len() == 5 and bound_order[0] == 4)
+    assert(mbound.hb_port == 45678)
+    // Fake fds in msocks: vacate them before Drop so Drop doesn't close unrelated fds 200..204!
+    let _ = msocks.take_shell_fd()
+    let _ = msocks.take_iopub_fd()
+    let _ = msocks.take_stdin_fd()
+    let _ = msocks.take_control_fd()
+    let _ = msocks.take_hb_fd()
+
+    // C7: Fourth bind fails -> all 3 earlier listeners MUST be closed cleanly (transactional rollback)!
+    var closed_fds: List[i32] = []
+    var next_fd2 = 100
+    let rb = connection_bind_five_with(
+        &info,
+        (slot: i32, port: i32) => {
+            if slot == 3:
+                (-13 as i32, 0 as i32)
+            else:
+                let fd = next_fd2
+                next_fd2 = next_fd2 + 1
+                (fd, 40000 + slot)
+        },
+        (fd: i32) => {
+            closed_fds.push(fd)
+            0 as i32
+        }
+    )
+    assert(rb.is_err())
+    assert(closed_fds.len() == 3)
+    assert(closed_fds[0] == 100 and closed_fds[1] == 101 and closed_fds[2] == 102)
+
+fn test_c5_c8_c9_c10_c11_c12_merge_permissions_and_cleanup():
+    let dir = make_temp_dir("merge")
+    let path = dir ++ "/kernel-test.json"
+
+    // C5 + C10: Includes a true Json.Exact number (123456789012345678901234567890 > i64::MAX)!
+    let orig = "{\"ip\":\"127.0.0.1\",\"transport\":\"tcp\",\"key\":\"secret-xyz\",\"signature_scheme\":\"hmac-sha256\",\"shell_port\":0,\"iopub_port\":0,\"stdin_port\":0,\"control_port\":0,\"hb_port\":0,\"kernel_name\":\"with\",\"custom_null\":null,\"custom_uni\":\"café\",\"custom_exact\":123456789012345678901234567890,\"custom_float\":3.25,\"custom_nested\":{\"b\":2,\"a\":[true,2,\"x\"]}}"
+    assert(write_file(path, orig).is_ok())
+
+    var info = connection_load_file(path).unwrap()
+    info.shell_port = 51001
+    info.iopub_port = 51002
+    info.stdin_port = 51003
+    info.control_port = 51004
+    info.hb_port = 51005
+
+    let wrote_res = connection_merge_and_write(path, &info)
+    comptime if Target.os == .Windows:
+        match wrote_res:
+            Err(ConnectionError.InsecureConfiguration(_)) => ()
+            _ => assert(false)
+        let atomic_win = connection_write_private_atomic_with(path, "{}", (s: &str, d: &str) => 0 as i32)
+        match atomic_win:
+            Err(ConnectionError.InsecureConfiguration(_)) => ()
+            _ => assert(false)
+        let _rm_w = remove_tree(dir)
+        return
+    else:
+        let wrote1 = wrote_res.unwrap()
+        assert(wrote1)
+
+        let mode = connection_file_mode(path)
+        assert(mode >= 0 and (mode & 0x1ff) == 0x180 and (mode & 0xf000) == 0x8000)
+
+        let merged_text = read_file(path).unwrap()
+        let doc = from_json_strict[Json](merged_text).unwrap()
+        match doc:
+            Json.Object(m) =>
+                assert(m.contains("kernel_name"))
+                assert(m.contains("custom_null"))
+                assert(m.contains("custom_uni"))
+                assert(m.contains("custom_exact"))
+                assert(m.contains("custom_float"))
+                assert(m.contains("custom_nested"))
+                assert(merged_text.contains("123456789012345678901234567890"))
+                assert(merged_text.contains("51005"))
+            _ => assert(false)
+
+        // C11: Unchanged merge with secure 0600 mode is a no-op (even with reordered nested object keys!).
+        let wrote2 = connection_merge_and_write(path, &info).unwrap()
+        assert(not wrote2)
+        assert(read_file(path).unwrap() == merged_text)
+
+        // P0.4: Existing symlink (non-regular file) is refused BEFORE reading or chmodding target!
+        let sym_target = dir ++ "/sym-target.json"
+        assert(write_file(sym_target, merged_text).is_ok())
+        assert(chmod(sym_target, 0x1a4).is_ok())
+        let sym_path = dir ++ "/sym-link.json"
+        assert(symlink(sym_target, sym_path).is_ok())
+        match connection_merge_and_write(sym_path, &info):
+            Err(ConnectionError.InsecureConfiguration(_)) => ()
+            _ => assert(false)
+        assert((connection_file_mode(sym_target) & 0x1ff) == 0x1a4)
+
+        // P0.4: Dangling symlink is also refused before creating/modifying target!
+        let dangling_path = dir ++ "/dangling.json"
+        assert(symlink(dir ++ "/does-not-exist.json", dangling_path).is_ok())
+        match connection_merge_and_write(dangling_path, &info):
+            Err(ConnectionError.InsecureConfiguration(_)) => ()
+            _ => assert(false)
+
+        // P0.4: Non-ENOENT lstat error (ENOTDIR under regular file) fails loudly instead of treating path as absent!
+        let enotdir_path = path ++ "/child.json"
+        match connection_merge_and_write(enotdir_path, &info):
+            Err(ConnectionError.Io(_)) => ()
+            _ => assert(false)
+
+        // P1.12: Existing non-object JSON rejected on merge!
+        let bad_root_path = dir ++ "/bad-root.json"
+        assert(write_file(bad_root_path, "[1, 2, 3]").is_ok())
+        assert(connection_merge_and_write(bad_root_path, &info).is_err())
+
+        // P1.12: External edit to existing unknown key is preserved (not clobbered by stale info.extra_json!).
+        let ext_edit = merged_text.replace("\"kernel_name\": \"with\"", "\"kernel_name\": \"external-update\"")
+        assert(write_file(path, ext_edit).is_ok())
+        assert(chmod(path, 0x180).is_ok())
+        let _w_ext = connection_merge_and_write(path, &info).unwrap()
+        assert(read_file(path).unwrap().contains("external-update"))
+
+        // C11: Widened permissions (0644) hardened back to 0600 via atomic private replacement.
+        assert(chmod(path, 0x1a4).is_ok())
+        let _wrote3 = connection_merge_and_write(path, &info).unwrap()
+        assert((connection_file_mode(path) & 0x1ff) == 0x180)
+
+        // C8: Injected rename failure retains original file intact and cleans up temp file.
+        let before_fail = read_file(path).unwrap()
+        let fail_res = connection_write_private_atomic_with(path, "{\"corrupt\":true}", (src: &str, dst: &str) => -13 as i32)
+        assert(fail_res.is_err())
+        assert(read_file(path).unwrap() == before_fail)
+        let dir_entries = list_dir_text(dir).unwrap()
+        assert(not dir_entries.contains(".tmp"))
+
+        // P1.12: Injected unlink cleanup failure is explicitly reported in ConnectionError.Io!
+        let ul_path = dir ++ "/unlink-fail.json"
+        let ul_res = connection_write_private_atomic_with_ops(ul_path, "{\"x\":1}", (s: &str, d: &str) => -13 as i32, (t: &str) => -1 as i32)
+        match ul_res:
+            Err(ConnectionError.Io(msg)) =>
+                assert(msg.contains("unlink"))
+            _ => assert(false)
+        let _rm_leftover = remove_file(ul_path ++ ".tmp.0")
+
+        // Descriptor adoption contract: ZmtpRouter.from_fd and ZmtpPub.from_fd consume/close fd on error!
+        assert(ZmtpRouter.from_fd(-1, ZmtpLimits {}).is_err())
+        assert(ZmtpPub.from_fd(-1, ZmtpLimits {}).is_err())
+        var cpath_bytes = List[u8].with_capacity(path.len() + 1)
+        var ci: isize = 0
+        while ci < path.len():
+            cpath_bytes.push(path[ci])
+            ci = ci + 1
+        cpath_bytes.push(0u8)
+        let reg_fd1 = open(cpath_bytes.as_ptr() as *const c_char, O_RDONLY, 0)
+        assert(reg_fd1 >= 0)
+        assert(ZmtpRouter.from_fd(reg_fd1, ZmtpLimits {}).is_err())
+        assert(close(reg_fd1) < 0)
+        let reg_fd2 = open(cpath_bytes.as_ptr() as *const c_char, O_RDONLY, 0)
+        assert(reg_fd2 >= 0)
+        assert(ZmtpPub.from_fd(reg_fd2, ZmtpLimits {}).is_err())
+        assert(close(reg_fd2) < 0)
+
+        // C12: Pre-existing colliding temp file is NOT overwritten (O_EXCL skips to next candidate).
+        let new_path = dir ++ "/fresh.json"
+        let collide_path = new_path ++ ".tmp.0"
+        assert(write_file(collide_path, "DO-NOT-TOUCH").is_ok())
+        assert(connection_merge_and_write(new_path, &info).unwrap())
+        assert(read_file(collide_path).unwrap() == "DO-NOT-TOUCH")
+        assert((connection_file_mode(new_path) & 0x1ff) == 0x180)
+
+        // C9: Caller-provided file survives cleanup; kernel-created file is removed.
+        assert(not connection_cleanup_file(path, false).unwrap())
+        assert(file_exists(path))
+        assert(connection_cleanup_file(new_path, true).unwrap())
+        assert(not file_exists(new_path))
+
+        let _rm = remove_tree(dir)
+
+fn main:
+    test_c1_c2_c13_parse_and_refusals()
+    test_c3_retry_logic()
+    test_c4_c6_c7_five_socket_bind_rollback_and_handoff()
+    test_c5_c8_c9_c10_c11_c12_merge_permissions_and_cleanup()
+    print("ok")

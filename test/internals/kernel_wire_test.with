@@ -1,0 +1,432 @@
+//! expect-stdout: ok
+
+use std.collections
+use std.json
+use std.thread
+use std.sync
+use std.time
+use compiler.kernel.Wire
+use compiler.kernel.Zmtp
+
+fn bytes_from_str(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn bytes_eq(a: &List[u8], b: &List[u8]) -> bool:
+    if a.len() != b.len():
+        return false
+    var i: isize = 0
+    while i < a.len():
+        if a[i] != b[i]:
+            return false
+        i = i + 1
+    true
+
+fn str_from_bytes(b: &List[u8]) -> str:
+    match str.from_utf8(b):
+        Ok(s) => s
+        Err(_) => ""
+
+fn test_w1_frozen_reference_vectors_and_buffers():
+    let sess = WireSession.new("test-secret-key-5.3", "sess-001", "eric")
+    let h = "{\"date\":\"2026-12-30T12:00:00Z\",\"msg_id\":\"msg-001\",\"msg_type\":\"execute_request\",\"session\":\"sess-001\",\"username\":\"eric\",\"version\":\"5.3\"}"
+    let p = "{}"
+    let m1 = "{\"extra\":\"caf\\u00e9\", \"spaces\": 1}"
+    let c = "{\"code\":\"print(\\\"hi\\\")\",\"silent\":false}"
+    let expected1 = "706803adabc08b1a87b3a3c6439a000ece52e06f65fed240f407e06cebfca65b"
+
+    let sig1 = sess.sign_parts(bytes_from_str(h)[0..h.len()], bytes_from_str(p)[0..p.len()], bytes_from_str(m1)[0..m1.len()], bytes_from_str(c)[0..c.len()])
+    assert(sig1 == expected1)
+
+    let m2 = "{\"z\": 2, \"a\": \"café\", \"empty\": null}"
+    let expected2 = "a918719a684cf02e7b231ff48f5100cb67d886f1fc9d49092e6613a8a1c3e201"
+    let sig2 = sess.sign_parts(bytes_from_str(h)[0..h.len()], bytes_from_str(p)[0..p.len()], bytes_from_str(m2)[0..m2.len()], bytes_from_str(c)[0..c.len()])
+    assert(sig2 == expected2)
+
+    // P1.16: Routing identity equal to "<IDS|MSG>" rejected on encode!
+    var bad_idents: List[List[u8]] = []
+    bad_idents.push(bytes_from_str("<IDS|MSG>"))
+    var empty_bufs: List[List[u8]] = []
+    assert(sess.encode_raw(&bad_idents, h, p, m2, c, &empty_bufs).is_err())
+
+    var idents: List[List[u8]] = []
+    idents.push(bytes_from_str("id1"))
+    var buffers: List[List[u8]] = []
+    var bin0 = List[u8].new()
+    bin0.push(0u8)
+    bin0.push(0xffu8)
+    bin0.push(0xfeu8)
+    buffers.push(bin0)
+    buffers.push(List[u8].new())
+    buffers.push(bytes_from_str("<IDS|MSG>"))
+
+    let frames = sess.encode_raw(&idents, h, p, m2, c, &buffers).unwrap()
+    assert(frames.len() == 10)
+    assert(str_from_bytes(&frames[0]) == "id1")
+    assert(str_from_bytes(&frames[1]) == "<IDS|MSG>")
+    assert(str_from_bytes(&frames[2]) == expected2)
+
+    let decoded = sess.decode(&frames).unwrap()
+    assert(decoded.idents.len() == 1 and str_from_bytes(&decoded.idents[0]) == "id1")
+    assert(decoded.header.msg_id == "msg-001")
+    assert(decoded.header.msg_type == "execute_request")
+    assert(decoded.header.version == "5.3")
+    assert(decoded.header_raw == h)
+    assert(decoded.buffers.len() == 3)
+    assert(decoded.buffers[0].len() == 3 and decoded.buffers[0][0] == 0u8 and decoded.buffers[0][1] == 0xffu8 and decoded.buffers[0][2] == 0xfeu8)
+    assert(decoded.buffers[1].len() == 0)
+    assert(str_from_bytes(&decoded.buffers[2]) == "<IDS|MSG>")
+
+fn test_w2_unsigned_mode():
+    let sess = WireSession.new("", "sess-open", "eric")
+    var idents: List[List[u8]] = []
+    var buffers: List[List[u8]] = []
+    let frames = sess.encode_msg(&idents, "kernel_info_request", "{}", "{}", "{}", &buffers).unwrap()
+    assert(str_from_bytes(&frames[0]) == "<IDS|MSG>")
+    assert(frames[1].len() == 0)
+    assert(sess.decode(&frames).is_ok())
+    assert(sess.decode(&frames).is_ok())
+
+fn test_w3_auth_failures_and_no_history_pollution():
+    let sess = WireSession.new("k-auth", "sess-a", "eric")
+    var idents: List[List[u8]] = []
+    var buffers: List[List[u8]] = []
+    let good = sess.encode_msg(&idents, "kernel_info_request", "{}", "{}", "{}", &buffers).unwrap()
+    assert(good.len() == 6)
+
+    // Missing signature -> UnsignedMessage.
+    var unsigned_frames: List[List[u8]] = []
+    unsigned_frames.push(good[0])
+    unsigned_frames.push(List[u8].new())
+    for i in 2..6: unsigned_frames.push(good[i])
+    match sess.decode(&unsigned_frames):
+        Err(WireError.UnsignedMessage) => ()
+        _ => assert(false)
+
+    // Short signature -> InvalidSignature.
+    var bad_len: List[List[u8]] = []
+    bad_len.push(good[0])
+    bad_len.push(bytes_from_str("deadbeef"))
+    for i in 2..6: bad_len.push(good[i])
+    match sess.decode(&bad_len):
+        Err(WireError.InvalidSignature) => ()
+        _ => assert(false)
+
+    // Real 64-character UPPERCASE hex signature -> InvalidSignature!
+    var upper_sig = List[u8].with_capacity(64)
+    for b in good[1]:
+        let ch = if b >= 'a' and b <= 'f': b - 32u8 else: b
+        upper_sig.push(ch)
+    var bad_upper: List[List[u8]] = []
+    bad_upper.push(good[0])
+    bad_upper.push(upper_sig)
+    for i in 2..6: bad_upper.push(good[i])
+    match sess.decode(&bad_upper):
+        Err(WireError.InvalidSignature) => ()
+        _ => assert(false)
+
+    // Tampered content carrying genuine signature of `good` MUST NOT pollute digest_history!
+    var polluted: List[List[u8]] = []
+    polluted.push(good[0])
+    polluted.push(good[1])
+    polluted.push(good[2])
+    polluted.push(good[3])
+    polluted.push(good[4])
+    polluted.push(bytes_from_str("{\"tampered\":true}"))
+    match sess.decode(&polluted):
+        Err(WireError.InvalidSignature) => ()
+        _ => assert(false)
+    assert(sess.history_len() == 0)
+
+    assert(sess.decode(&good).is_ok())
+    assert(sess.history_len() == 1)
+
+fn test_w4_w9_w16_replay_fifo_eviction_and_compaction():
+    let sess = WireSession.with_history_limit("k-replay", "sess-r", "eric", 4)
+    var idents: List[List[u8]] = []
+    var buffers: List[List[u8]] = []
+    let m1 = sess.encode_msg(&idents, "execute_request", "{}", "{}", "{\"n\":1}", &buffers).unwrap()
+    let m2 = sess.encode_msg(&idents, "execute_request", "{}", "{}", "{\"n\":2}", &buffers).unwrap()
+    let m3 = sess.encode_msg(&idents, "execute_request", "{}", "{}", "{\"n\":3}", &buffers).unwrap()
+    let m4 = sess.encode_msg(&idents, "execute_request", "{}", "{}", "{\"n\":4}", &buffers).unwrap()
+    let m5 = sess.encode_msg(&idents, "execute_request", "{}", "{}", "{\"n\":5}", &buffers).unwrap()
+
+    assert(sess.decode(&m1).is_ok())
+    assert(sess.decode(&m2).is_ok())
+    assert(sess.decode(&m3).is_ok())
+    assert(sess.decode(&m4).is_ok())
+    assert(sess.history_len() == 4)
+
+    // W9: Same signed JSON with different ident & buffer is STILL a replay.
+    var m1_disguised: List[List[u8]] = []
+    m1_disguised.push(bytes_from_str("different-ident"))
+    for f in m1: m1_disguised.push(f)
+    m1_disguised.push(bytes_from_str("extra-buffer"))
+    match sess.decode(&m1_disguised):
+        Err(WireError.DuplicateSignature) => ()
+        _ => assert(false)
+
+    // W16: Replaying m1 did NOT refresh its FIFO position; m5 evicts m1, so m1 is readmitted while m2..m5 stay rejected.
+    assert(sess.decode(&m5).is_ok())
+    assert(sess.history_len() == 4)
+    match sess.decode(&m2):
+        Err(WireError.DuplicateSignature) => ()
+        _ => assert(false)
+    match sess.decode(&m5):
+        Err(WireError.DuplicateSignature) => ()
+        _ => assert(false)
+    // Evicted m1 is genuinely no longer in the bounded window!
+    assert(sess.decode(&m1).is_ok())
+
+    // Ring compaction test: 30 unique messages keep ring length bounded!
+    for k in 0..30:
+        let mk = sess.encode_msg(&idents, "execute_request", "{}", "{}", f"{{\"seq\":{k}}}", &buffers).unwrap()
+        assert(sess.decode(&mk).is_ok())
+    assert(sess.history_len() == 4)
+    assert(sess.history_ring_len() <= 20)
+
+fn test_w5_w11_w12_w13_w14_malformed_and_compatibility():
+    let sess = WireSession.new("k-compat", "sess-c", "eric")
+    var idents: List[List[u8]] = []
+    var buffers: List[List[u8]] = []
+
+    let empty_frames: List[List[u8]] = []
+    match sess.decode(&empty_frames):
+        Err(WireError.MissingDelimiter) => ()
+        _ => assert(false)
+
+    var no_delim: List[List[u8]] = []
+    no_delim.push(bytes_from_str("bad"))
+    match sess.decode(&no_delim):
+        Err(WireError.MissingDelimiter) => ()
+        _ => assert(false)
+
+    var short_frames: List[List[u8]] = []
+    short_frames.push(bytes_from_str("<IDS|MSG>"))
+    short_frames.push(List[u8].new())
+    short_frames.push(bytes_from_str("{}"))
+    match sess.decode(&short_frames):
+        Err(WireError.MalformedFrameCount(_)) => ()
+        _ => assert(false)
+
+    let good_h = "{\"date\":\"2026-12-30T12:00:00Z\",\"msg_id\":\"m-ok\",\"msg_type\":\"custom_future_type\",\"session\":\"s\",\"username\":\"u\",\"version\":\"5.3\",\"unknown_hdr\":42}"
+    let bad_hdr_json = sess.encode_raw(&idents, "{broken", "{}", "{}", "{}", &buffers).unwrap()
+    assert(sess.decode(&bad_hdr_json).is_err())
+
+    // P1.17: Duplicate JSON keys in signed frame rejected by strict JSON parser; empty msg_id/msg_type rejected;
+    // AND malformed authenticated frames do NOT consume replay history entries!
+    let dup_key_msg = sess.encode_raw(&idents, good_h, "{}", "{}", "{\"a\":1,\"a\":2}", &buffers).unwrap()
+    match sess.decode(&dup_key_msg):
+        Err(WireError.InvalidJson(_, _)) => ()
+        _ => assert(false)
+    let empty_mid = sess.encode_raw(&idents, "{\"msg_id\":\"\",\"msg_type\":\"x\"}", "{}", "{}", "{}", &buffers).unwrap()
+    match sess.decode(&empty_mid):
+        Err(WireError.InvalidHeader(_)) => ()
+        _ => assert(false)
+    let empty_mtype = sess.encode_raw(&idents, "{\"msg_id\":\"m1\",\"msg_type\":\"\"}", "{}", "{}", "{}", &buffers).unwrap()
+    match sess.decode(&empty_mtype):
+        Err(WireError.InvalidHeader(_)) => ()
+        _ => assert(false)
+    assert(sess.history_len() == 0)
+
+    let bad_parent_json = sess.encode_raw(&idents, good_h, "[1,2]", "{}", "{}", &buffers).unwrap()
+    assert(sess.decode(&bad_parent_json).is_err())
+    let bad_meta_json = sess.encode_raw(&idents, good_h, "{}", "123", "{}", &buffers).unwrap()
+    assert(sess.decode(&bad_meta_json).is_err())
+    let bad_content_json = sess.encode_raw(&idents, good_h, "{}", "{}", "\"not-an-obj\"", &buffers).unwrap()
+    assert(sess.decode(&bad_content_json).is_err())
+
+    // W13: Invalid UTF-8 in signed JSON frame rejected cleanly.
+    var bad_utf8 = List[u8].new()
+    bad_utf8.push('{')
+    bad_utf8.push(0xffu8)
+    bad_utf8.push('}')
+    let h_b = bytes_from_str(good_h)
+    let empty_obj = bytes_from_str("{}")
+    let sig_u = sess.sign_parts(h_b[0..h_b.len()], empty_obj[0..empty_obj.len()], empty_obj[0..empty_obj.len()], bad_utf8[0..bad_utf8.len()])
+    var bad_utf8_frames: List[List[u8]] = []
+    bad_utf8_frames.push(bytes_from_str("<IDS|MSG>"))
+    bad_utf8_frames.push(bytes_from_str(sig_u))
+    bad_utf8_frames.push(h_b)
+    bad_utf8_frames.push(empty_obj)
+    bad_utf8_frames.push(empty_obj)
+    bad_utf8_frames.push(bad_utf8)
+    match sess.decode(&bad_utf8_frames):
+        Err(WireError.InvalidUtf8(_)) => ()
+        _ => assert(false)
+
+    // W12 + W14: Valid message with multi-ident, unknown msg_type, and unknown fields succeeds after malformed traffic.
+    var multi_idents: List[List[u8]] = []
+    multi_idents.push(bytes_from_str("hop1"))
+    multi_idents.push(bytes_from_str("hop2"))
+    let future_msg = sess.encode_raw(&multi_idents, good_h, "{}", "{\"m_extra\":true}", "{\"c_extra\":99}", &buffers).unwrap()
+    let dec = sess.decode(&future_msg).unwrap()
+    assert(dec.idents.len() == 2 and str_from_bytes(&dec.idents[0]) == "hop1" and str_from_bytes(&dec.idents[1]) == "hop2")
+    assert(dec.header.msg_type == "custom_future_type")
+
+    // W11: encode_reply copies complete original header including unknown_hdr: 42 into parent_header.
+    let rep_frames = sess.encode_reply(&dec, "custom_future_reply", "{}", "{\"status\":\"ok\"}", &buffers).unwrap()
+    let rep_dec = sess.decode(&rep_frames).unwrap()
+    match rep_dec.parent_header_json:
+        Json.Object(map) =>
+            assert(map.contains("unknown_hdr") and map.contains("msg_id"))
+        _ => assert(false)
+
+fn test_w7_w10_w15_headers_and_concurrent_replay():
+    // P2.5 + P2: Strict RFC 3339 UTC timestamp validation (rejects space separator, trailing dot, non-leap Feb 29).
+    assert(is_valid_iso8601_utc("2026-12-30T12:34:56Z"))
+    assert(is_valid_iso8601_utc("2026-12-30T12:34:56.123456Z"))
+    assert(is_valid_iso8601_utc("2024-02-29T23:59:59.999999Z"))
+    assert(not is_valid_iso8601_utc("2026-12-30 12:34:56Z"))
+    assert(not is_valid_iso8601_utc("2026-12-30T12:34:56.Z"))
+    assert(not is_valid_iso8601_utc("2026-02-29T00:00:00Z"))
+    assert(not is_valid_iso8601_utc("9999-99-99T99:99:99Z"))
+    assert(not is_valid_iso8601_utc("2026-12-30T12:34:56+00:00"))
+    assert(not is_valid_iso8601_utc("not-a-dateZ"))
+    assert(is_valid_rfc3339_timestamp("2026-12-30T12:34:56+00:00"))
+    assert(not is_valid_rfc3339_timestamp("2026-12-30 12:34:56Z"))
+
+    let sess = WireSession.new("k-conc", "sess-conc", "eric")
+    let sess_dup_id = WireSession.new("k-conc", "sess-conc", "eric")
+    // P2: Encoder rejects empty msg_type (matches decoder).
+    assert(sess.new_header("").is_err())
+    var empty_ids: List[List[u8]] = []
+    var empty_bs: List[List[u8]] = []
+    assert(sess.encode_msg(&empty_ids, "", "{}", "{}", "{}", &empty_bs).is_err())
+
+    // Incoming header with invalid space-separated date or explicit empty "" date rejected; omitted date & RFC 3339 offset accepted.
+    let bad_date_hdr = "{\"date\":\"2026-12-30 12:34:56Z\",\"msg_id\":\"m-baddate\",\"msg_type\":\"ping\",\"session\":\"s\",\"username\":\"u\",\"version\":\"5.3\"}"
+    let bad_date_frames = sess.encode_raw(&empty_ids, bad_date_hdr, "{}", "{}", "{}", &empty_bs).unwrap()
+    assert(sess.decode(&bad_date_frames).is_err())
+    let empty_date_hdr = "{\"date\":\"\",\"msg_id\":\"m-emptydate\",\"msg_type\":\"ping\",\"session\":\"s\",\"username\":\"u\",\"version\":\"5.3\"}"
+    let empty_date_frames = sess.encode_raw(&empty_ids, empty_date_hdr, "{}", "{}", "{}", &empty_bs).unwrap()
+    assert(sess.decode(&empty_date_frames).is_err())
+    let no_date_hdr = "{\"msg_id\":\"m-nodate\",\"msg_type\":\"ping\",\"session\":\"s\",\"username\":\"u\",\"version\":\"5.3\"}"
+    let no_date_frames = sess.encode_raw(&empty_ids, no_date_hdr, "{}", "{}", "{}", &empty_bs).unwrap()
+    assert(sess.decode(&no_date_frames).is_ok())
+    let off_date_hdr = "{\"date\":\"2026-12-30T12:34:56+00:00\",\"msg_id\":\"m-offdate\",\"msg_type\":\"ping\",\"session\":\"s\",\"username\":\"u\",\"version\":\"5.3\"}"
+    let off_date_frames = sess.encode_raw(&empty_ids, off_date_hdr, "{}", "{}", "{}", &empty_bs).unwrap()
+    assert(sess.decode(&off_date_frames).is_ok())
+
+    let h1 = sess.new_header("execute_request").unwrap()
+    let h2 = sess.new_header("execute_request").unwrap()
+    let h_other = sess_dup_id.new_header("execute_request").unwrap()
+    assert(h1.msg_id != h2.msg_id)
+    assert(h1.msg_id != h_other.msg_id)
+    assert(h1.session == "sess-conc" and h1.username == "eric" and h1.version == "5.3")
+    assert(is_valid_iso8601_utc(&h1.date))
+
+    // W10 + W15: Start-barrier synchronized 8-thread concurrent replay AND full uniqueness check across all generated msg_ids!
+    var idents: List[List[u8]] = []
+    var buffers: List[List[u8]] = []
+    let same_msg = sess.encode_msg(&idents, "shutdown_request", "{}", "{}", "{\"restart\":false}", &buffers).unwrap()
+
+    let shared_ptr = &raw const sess as i64
+    let msg_ptr = &raw const same_msg as i64
+    var ready_barrier = atomic_new(0)
+    var go_flag = atomic_new(0)
+    var accepted = atomic_new(0)
+    var rejected = atomic_new(0)
+    var id_lock = atomic_new(0)
+    var collected_ids: List[str] = []
+    let ready_ptr = &raw mut ready_barrier as i64
+    let go_ptr = &raw mut go_flag as i64
+    let acc_ptr = &raw mut accepted as i64
+    let rej_ptr = &raw mut rejected as i64
+    let id_lock_ptr = &raw mut id_lock as i64
+    let ids_ptr = &raw mut collected_ids as i64
+
+    var handles: List[JoinHandle] = []
+    for _ in 0..8:
+        handles.push(spawn_os(move () =>
+            let s = unsafe { (shared_ptr as *const WireSession) as &WireSession }
+            let m = unsafe { (msg_ptr as *const List[List[u8]]) as &List[List[u8]] }
+            let rb = ready_ptr as *mut AtomicI64
+            let gf = go_ptr as *mut AtomicI64
+            let a = acc_ptr as *mut AtomicI64
+            let r = rej_ptr as *mut AtomicI64
+            let lk = id_lock_ptr as *mut AtomicI64
+            let idl = ids_ptr as *mut List[str]
+            let _ = unsafe { (*rb).fetch_add(1, .SeqCst) }
+            while (unsafe { (*gf).load(.SeqCst) }) == 0: ()
+            var local_ids: List[str] = []
+            for _ in 0..4:
+                let hdr = s.new_header("ping").unwrap()
+                local_ids.push(hdr.msg_id)
+            unsafe:
+                while (*lk).swap(1, .Acquire) != 0: ()
+                for id_s in local_ids:
+                    (*idl).push(id_s)
+                (*lk).store(0, .Release)
+            match s.decode(m):
+                Ok(_) =>
+                    let _ = unsafe { (*a).fetch_add(1, .SeqCst) }
+                    1
+                Err(WireError.DuplicateSignature) =>
+                    let _ = unsafe { (*r).fetch_add(1, .SeqCst) }
+                    0
+                Err(_) => -1
+        ))
+    let b_dl = now_ns() + 3000000000
+    while ready_barrier.load(.SeqCst) < 8 and now_ns() < b_dl: ()
+    assert(ready_barrier.load(.SeqCst) == 8)
+    go_flag.store(1, .SeqCst)
+
+    var total_rc = 0
+    for h in handles:
+        let rc = join(h)
+        assert(rc >= 0)
+        total_rc = total_rc + rc
+    assert(total_rc == 1)
+    assert(accepted.load(.SeqCst) == 1)
+    assert(rejected.load(.SeqCst) == 7)
+    assert(collected_ids.len() == 32)
+    var uniq: HashMap[str, i64] = HashMap.new()
+    for mid in collected_ids:
+        uniq.insert(mid, 1)
+    assert(uniq.len() == 32)
+
+fn test_w8_live_signed_roundtrip_over_zmtp():
+    let client_sess = WireSession.new("live-wire-key", "client-sess", "eric")
+    let server_sess = WireSession.new("live-wire-key", "kernel-sess", "kernel")
+
+    var router = ZmtpRouter.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let cid = bytes_from_str("jupyter-shell-1")
+    var dealer = ZmtpDealer.connect_begin("127.0.0.1", router.port(), cid[0..cid.len()]).unwrap()
+    let dl = now_ns() + 2000000000
+    while router.active_identity_count() < 1 and now_ns() < dl:
+        let _p = router.poll_once(10)
+    assert(dealer.finish_handshake(2000).is_ok())
+
+    var empty_idents: List[List[u8]] = []
+    var empty_bufs: List[List[u8]] = []
+    let req_wire = client_sess.encode_msg(&empty_idents, "kernel_info_request", "{}", "{}", "{}", &empty_bufs).unwrap()
+    assert(dealer.send_msg(&req_wire).is_ok())
+
+    let frames = router.recv_msg(2000).unwrap().unwrap()
+    let dec = server_sess.decode(&frames).unwrap()
+    assert(dec.header.msg_type == "kernel_info_request")
+    assert(dec.idents.len() == 1 and bytes_eq(&dec.idents[0], &cid))
+    let rep = server_sess.encode_reply(&dec, "kernel_info_reply", "{}", "{\"status\":\"ok\",\"protocol_version\":\"5.3\"}", &empty_bufs).unwrap()
+    assert(router.send_msg(&rep).unwrap())
+
+    let rep_wire = dealer.recv_msg(2000).unwrap().unwrap()
+    let rep_dec = client_sess.decode(&rep_wire).unwrap()
+    assert(rep_dec.header.msg_type == "kernel_info_reply" and rep_dec.header.version == "5.3")
+
+    dealer.close()
+    router.close()
+
+fn main:
+    test_w1_frozen_reference_vectors_and_buffers()
+    test_w2_unsigned_mode()
+    test_w3_auth_failures_and_no_history_pollution()
+    test_w4_w9_w16_replay_fifo_eviction_and_compaction()
+    test_w5_w11_w12_w13_w14_malformed_and_compatibility()
+    test_w7_w10_w15_headers_and_concurrent_replay()
+    test_w8_live_signed_roundtrip_over_zmtp()
+    print("ok")

@@ -1,0 +1,1149 @@
+//! expect-stdout: ok
+
+use std.net
+use std.thread
+use std.time
+use compiler.kernel.Zmtp
+
+fn bytes_from_str(s: &str) -> List[u8]:
+    var out = List[u8].with_capacity(s.len())
+    var i: isize = 0
+    while i < s.len():
+        out.push(s[i])
+        i = i + 1
+    out
+
+fn bytes_eq(a: &List[u8], b: &List[u8]) -> bool:
+    if a.len() != b.len():
+        return false
+    var i: isize = 0
+    while i < a.len():
+        if a[i] != b[i]:
+            return false
+        i = i + 1
+    true
+
+fn str_from_bytes(b: &List[u8]) -> str:
+    match str.from_utf8(b):
+        Ok(s) => s
+        Err(_) => ""
+
+fn pump_router_until(mut router: ZmtpRouter, want_peers: i64, timeout_ms: i64):
+    let start = now_ns()
+    let limit = timeout_ms * 1000000
+    while now_ns() - start < limit:
+        let _p = router.poll_once(10)
+        if router.active_identity_count() >= want_peers:
+            return
+
+fn pump_pub_until_peers(mut pub_sock: ZmtpPub, want_peers: i64, timeout_ms: i64):
+    let start = now_ns()
+    let limit = timeout_ms * 1000000
+    while now_ns() - start < limit:
+        let _p = pub_sock.poll_once(10)
+        if pub_sock.ready_peer_count() >= want_peers:
+            return
+
+fn test_z1_z2_greeting():
+    let g = zmtp_encode_greeting()
+    assert(g.len() == 64)
+    assert(g[0] == 0xffu8)
+    assert(g[9] == 0x7fu8)
+    assert(g[10] == 3u8)
+    assert(g[11] == 0u8)
+    assert(g[12] == 'N' and g[13] == 'U' and g[14] == 'L' and g[15] == 'L')
+    assert(g[32] == 0u8)
+
+    match zmtp_decode_greeting(g[0..g.len()]):
+        Ok((maj, min)) =>
+            assert(maj == 3u8 and min == 0u8)
+        Err(_) => assert(false)
+
+    // Z1: Accept arbitrary 8-byte signature padding (libzmq 4.3.5) and minor 3.1.
+    var g31 = zmtp_encode_greeting()
+    g31[1] = 0x11u8
+    g31[8] = 0x05u8
+    g31[11] = 1u8
+    match zmtp_decode_greeting(g31[0..g31.len()]):
+        Ok((maj, min)) =>
+            assert(maj == 3u8 and min == 1u8)
+        Err(_) => assert(false)
+
+    // Z2: Rejections.
+    assert(zmtp_decode_greeting(g[0..63]).is_err())
+    var bad_sig = zmtp_encode_greeting()
+    bad_sig[0] = 0x00u8
+    assert(zmtp_decode_greeting(bad_sig[0..bad_sig.len()]).is_err())
+    var bad_sig2 = zmtp_encode_greeting()
+    bad_sig2[9] = 0x7eu8
+    assert(zmtp_decode_greeting(bad_sig2[0..bad_sig2.len()]).is_err())
+    var old_ver = zmtp_encode_greeting()
+    old_ver[10] = 2u8
+    assert(zmtp_decode_greeting(old_ver[0..old_ver.len()]).is_err())
+    var plain = zmtp_encode_greeting()
+    plain[12] = 'P'
+    plain[13] = 'L'
+    plain[14] = 'A'
+    plain[15] = 'I'
+    plain[16] = 'N'
+    assert(zmtp_decode_greeting(plain[0..plain.len()]).is_err())
+    var curve = zmtp_encode_greeting()
+    curve[12] = 'C'
+    curve[13] = 'U'
+    curve[14] = 'R'
+    curve[15] = 'V'
+    curve[16] = 'E'
+    assert(zmtp_decode_greeting(curve[0..curve.len()]).is_err())
+    var bad_srv = zmtp_encode_greeting()
+    bad_srv[32] = 1u8
+    assert(zmtp_decode_greeting(bad_srv[0..bad_srv.len()]).is_err())
+
+fn test_z3_frame_codec():
+    let f0 = zmtp_encode_frame([], false, false)
+    assert(f0.len() == 2 and f0[0] == 0u8 and f0[1] == 0u8)
+
+    var b255 = List[u8].with_capacity(255)
+    for i in 0..255: b255.push((i & 0xff) as u8)
+    let f255 = zmtp_encode_frame(b255[0..b255.len()], false, false)
+    assert(f255.len() == 2 + 255 and f255[0] == 0x00u8 and f255[1] == 255u8)
+
+    var b256 = List[u8].with_capacity(256)
+    for i in 0..256: b256.push((i & 0xff) as u8)
+    let f256 = zmtp_encode_frame(b256[0..b256.len()], false, false)
+    assert(f256.len() == 9 + 256 and f256[0] == 0x02u8 and f256[7] == 0x01u8 and f256[8] == 0x00u8)
+
+    // Valid long-form encoding of short body.
+    let hi = bytes_from_str("hi")
+    let flong = zmtp_encode_frame_long(hi[0..hi.len()], false, false)
+    assert(flong.len() == 11 and flong[0] == 0x02u8 and flong[8] == 2u8)
+    var dec = ZmtpDecoder.new(ZmtpLimits {})
+    dec.feed(flong[0..flong.len()])
+    match dec.next_item():
+        Ok(Some(ZmtpFrameItem.Message(parts))) =>
+            assert(parts.len() == 1 and str_from_bytes(&parts[0]) == "hi")
+        _ => assert(false)
+
+    // Reject COMMAND+MORE, reserved bits, non-alpha command name, and oversized frames before payload arrives.
+    var dec_bad1 = ZmtpDecoder.new(ZmtpLimits {})
+    let bad_cm: [u8; 3] = [0x05u8, 1u8, 0u8]
+    dec_bad1.feed(bad_cm[0..3])
+    assert(dec_bad1.next_item().is_err())
+
+    var dec_bad2 = ZmtpDecoder.new(ZmtpLimits {})
+    let bad_res: [u8; 2] = [0x08u8, 0u8]
+    dec_bad2.feed(bad_res[0..2])
+    assert(dec_bad2.next_item().is_err())
+
+    var dec_bad_cmd = ZmtpDecoder.new(ZmtpLimits {})
+    let bad_cname = zmtp_encode_frame([3u8, '1', '2', '3'], false, true)
+    dec_bad_cmd.feed(bad_cname[0..bad_cname.len()])
+    assert(dec_bad_cmd.next_item().is_err())
+
+    let tight = ZmtpLimits { max_frame_bytes: 16, max_msg_frames: 4, max_msg_bytes: 20 }
+    var dec_cap = ZmtpDecoder.new(tight)
+    let huge: [u8; 9] = [0x02u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8]
+    dec_cap.feed(huge[0..9])
+    assert(dec_cap.next_item().is_err())
+
+    // Early aggregate-bytes rejection on header BEFORE 2nd frame payload arrives!
+    var dec_early = ZmtpDecoder.new(tight)
+    let first12 = zmtp_encode_frame(bytes_from_str("0123456789ab")[0..12], true, false)
+    dec_early.feed(first12[0..first12.len()])
+    let second_hdr_only: [u8; 2] = [0x00u8, 10u8]
+    dec_early.feed(second_hdr_only[0..2])
+    assert(dec_early.next_item().is_err())
+
+fn test_z4_ready_metadata_roles_and_coalesced_data():
+    // Binary 255-byte non-NUL-prefixed Identity + extra unknown property + coalesced application message!
+    var id255 = List[u8].with_capacity(255)
+    for i in 0..255:
+        let b = ((i + 1) & 0xff) as u8
+        id255.push(if b == 0u8: 1u8 else: b)
+    var extra: List[(str, List[u8])] = []
+    extra.push(("X-Custom-Meta", bytes_from_str("ignored")))
+    let ready_frame = zmtp_encode_ready(ZmtpRole.Dealer, id255[0..id255.len()], &extra).unwrap()
+    var app_msg: List[List[u8]] = []
+    app_msg.push(bytes_from_str("coalesced-data"))
+    let app_wire = zmtp_encode_message(&app_msg)
+    var combined = List[u8].new()
+    for b in ready_frame: combined.push(b)
+    for b in app_wire: combined.push(b)
+
+    var dec = ZmtpDecoder.new(ZmtpLimits {})
+    dec.feed(combined[0..combined.len()])
+    match dec.next_item():
+        Ok(Some(ZmtpFrameItem.Command(name, body))) =>
+            assert(name == "READY")
+            let info = zmtp_decode_ready(body[0..body.len()]).unwrap()
+            assert(info.role == ZmtpRole.Dealer)
+            assert(bytes_eq(&info.identity, &id255))
+        _ => assert(false)
+    // Trailing application message coalesced in the same read survives intact!
+    match dec.next_item():
+        Ok(Some(ZmtpFrameItem.Message(parts))) =>
+            assert(parts.len() == 1 and str_from_bytes(&parts[0]) == "coalesced-data")
+        _ => assert(false)
+
+    // P1.2: Reserved NUL-leading explicit Identity rejected on BOTH encode AND decode!
+    let nul_id: [u8; 3] = [0u8, 1u8, 2u8]
+    var no_extra: List[(str, List[u8])] = []
+    assert(zmtp_encode_ready(ZmtpRole.Dealer, nul_id[0..3], &no_extra).is_err())
+    var dup_meta: List[(str, List[u8])] = []
+    dup_meta.push(("socket-type", bytes_from_str("REQ")))
+    assert(zmtp_encode_ready(ZmtpRole.Dealer, [], &dup_meta).is_err())
+
+    // Hand-built READY with lowercase "socket-type" and reserved NUL Identity rejected on decode.
+    var raw_ready_body = List[u8].new()
+    let k1 = bytes_from_str("socket-type")
+    raw_ready_body.push(k1.len() as u8)
+    for b in k1: raw_ready_body.push(b)
+    raw_ready_body.push(0u8)
+    raw_ready_body.push(0u8)
+    raw_ready_body.push(0u8)
+    raw_ready_body.push(3u8)
+    raw_ready_body.push('R')
+    raw_ready_body.push('E')
+    raw_ready_body.push('Q')
+    let info_req = zmtp_decode_ready(raw_ready_body[0..raw_ready_body.len()]).unwrap()
+    assert(info_req.role == ZmtpRole.Req and info_req.identity.len() == 0)
+
+    var nul_id_body = List[u8].new()
+    for b in raw_ready_body: nul_id_body.push(b)
+    let ik = bytes_from_str("Identity")
+    nul_id_body.push(ik.len() as u8)
+    for b in ik: nul_id_body.push(b)
+    nul_id_body.push(0u8)
+    nul_id_body.push(0u8)
+    nul_id_body.push(0u8)
+    nul_id_body.push(2u8)
+    nul_id_body.push(0u8)
+    nul_id_body.push(9u8)
+    assert(zmtp_decode_ready(nul_id_body[0..nul_id_body.len()]).is_err())
+
+    // Duplicate Socket-Type & truncated READY rejected.
+    var dup_body = List[u8].new()
+    for b in raw_ready_body: dup_body.push(b)
+    for b in raw_ready_body: dup_body.push(b)
+    assert(zmtp_decode_ready(dup_body[0..dup_body.len()]).is_err())
+    assert(zmtp_decode_ready(raw_ready_body[0..raw_ready_body.len() - 1]).is_err())
+
+    // PING context > 16 bytes rejected!
+    var ctx17 = List[u8].with_capacity(17)
+    for _ in 0..17: ctx17.push('a')
+    assert(zmtp_encode_ping(10u16, ctx17[0..17]).is_err())
+    assert(zmtp_encode_pong(ctx17[0..17]).is_err())
+
+    // Compatibility matrix & ERROR reason round-trip.
+    assert(zmtp_roles_compatible(ZmtpRole.Router, ZmtpRole.Dealer))
+    assert(zmtp_roles_compatible(ZmtpRole.Router, ZmtpRole.Req))
+    assert(zmtp_roles_compatible(ZmtpRole.Pub, ZmtpRole.Sub))
+    assert(zmtp_roles_compatible(ZmtpRole.XPub, ZmtpRole.Sub))
+    assert(not zmtp_roles_compatible(ZmtpRole.Router, ZmtpRole.Sub))
+    assert(not zmtp_roles_compatible(ZmtpRole.Pub, ZmtpRole.Dealer))
+
+    let err_cmd = zmtp_encode_error("bad role")
+    var dec_err = ZmtpDecoder.new(ZmtpLimits {})
+    dec_err.feed(err_cmd[0..err_cmd.len()])
+    match dec_err.next_item():
+        Ok(Some(ZmtpFrameItem.Command(name, body))) =>
+            assert(name == "ERROR" and zmtp_decode_error_reason(body[0..body.len()]) == "bad role")
+        _ => assert(false)
+
+fn test_z5_z14_z15_z18_incremental_decoder():
+    var m1: List[List[u8]] = []
+    m1.push(bytes_from_str("part1"))
+    m1.push(bytes_from_str("part2"))
+    var m2: List[List[u8]] = []
+    var big = List[u8].with_capacity(300)
+    for i in 0..300: big.push((i % 251) as u8)
+    m2.push(big)
+
+    let wire1 = zmtp_encode_message(&m1)
+    let wire2 = zmtp_encode_message(&m2)
+    var stream = List[u8].new()
+    for b in wire1: stream.push(b)
+    for b in wire2: stream.push(b)
+    let partial_f1 = zmtp_encode_frame(bytes_from_str("incomplete")[0..10], true, false)
+    for b in partial_f1: stream.push(b)
+    stream.push(0x00u8)
+
+    var dec1 = ZmtpDecoder.new(ZmtpLimits {})
+    var got: List[List[List[u8]]] = []
+    var i: isize = 0
+    while i < stream.len():
+        let one: [u8; 1] = [stream[i]]
+        dec1.feed(one[0..1])
+        loop:
+            match dec1.next_item():
+                Ok(Some(ZmtpFrameItem.Message(parts))) => got.push(parts)
+                Ok(None) => break
+                _ => assert(false)
+        i = i + 1
+    assert(got.len() == 2)
+    assert(got[0].len() == 2 and str_from_bytes(&got[0][0]) == "part1" and str_from_bytes(&got[0][1]) == "part2")
+    assert(got[1].len() == 1 and got[1][0].len() == 300)
+    assert(dec1.has_partial_message())
+
+    let tight = ZmtpLimits { max_frame_bytes: 20, max_msg_frames: 2, max_msg_bytes: 15 }
+    var dec_cnt = ZmtpDecoder.new(tight)
+    var m3: List[List[u8]] = []
+    m3.push(bytes_from_str("a"))
+    m3.push(bytes_from_str("b"))
+    m3.push(bytes_from_str("c"))
+    let w3 = zmtp_encode_message(&m3)
+    dec_cnt.feed(w3[0..w3.len()])
+    assert(dec_cnt.next_item().is_err())
+
+    var cut: isize = 0
+    while cut < wire1.len():
+        var dcut = ZmtpDecoder.new(ZmtpLimits {})
+        if cut > 0:
+            dcut.feed(wire1[0..cut])
+        match dcut.next_item():
+            Ok(None) => ()
+            _ => assert(false)
+        cut = cut + 1
+
+fn test_z13_resumable_out_queue():
+    var q = ZmtpOutQueue.new(64)
+    let payload = bytes_from_str("0123456789")
+    assert(q.push(payload))
+    assert(q.pending_bytes() == 10)
+    var too_big = List[u8].with_capacity(60)
+    for _ in 0..60: too_big.push('x')
+    assert(not q.push(too_big))
+    assert(q.pending_bytes() == 10)
+
+    var sent_bytes = List[u8].new()
+    var step = 0
+    let r1 = q.flush_with((chunk: []u8) => {
+        if step == 0:
+            step = 1
+            for i in 0..3: sent_bytes.push(chunk[i])
+            return NetOutcome.Ok(3)
+        NetOutcome.WouldBlock
+    })
+    match r1:
+        NetOutcome.WouldBlock => ()
+        _ => assert(false)
+    assert(q.pending_bytes() == 7)
+    assert(sent_bytes.len() == 3)
+
+    let r2 = q.flush_with((chunk: []u8) => {
+        let take = if chunk.len() > 4: 4 else: chunk.len()
+        for i in 0..take: sent_bytes.push(chunk[i])
+        NetOutcome.Ok(take)
+    })
+    match r2:
+        NetOutcome.Ok(_) => ()
+        _ => assert(false)
+    assert(q.is_empty())
+    assert(str_from_bytes(&sent_bytes) == "0123456789")
+
+fn test_z6_z7_z16_router_dealer_req_and_handover():
+    var router = ZmtpRouter.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let port = router.port()
+    assert(port > 0)
+
+    let id_a = bytes_from_str("client-A")
+    var d1 = ZmtpDealer.connect_begin("127.0.0.1", port, id_a[0..id_a.len()]).unwrap()
+    // P1.6: recv_msg before finish_handshake MUST fail with InvalidState!
+    assert(d1.recv_msg(10).is_err())
+    var d2 = ZmtpDealer.connect_begin("127.0.0.1", port, []).unwrap()
+    pump_router_until(router, 2, 2000)
+    assert(d1.finish_handshake(2000).is_ok())
+    assert(d2.finish_handshake(2000).is_ok())
+
+    // P1.5: Empty frame list rejected on DEALER.
+    let empty_list: List[List[u8]] = []
+    assert(d1.send_msg(&empty_list).is_err())
+
+    var bin = List[u8].with_capacity(300)
+    bin.push(0u8)
+    bin.push(0xffu8)
+    for i in 2..300: bin.push((i & 0xff) as u8)
+    var msg1: List[List[u8]] = []
+    msg1.push(bytes_from_str("from-A"))
+    msg1.push(bin)
+    assert(d1.send_msg(&msg1).is_ok())
+
+    var msg2: List[List[u8]] = []
+    msg2.push(bytes_from_str("from-anon"))
+    assert(d2.send_msg(&msg2).is_ok())
+
+    var got_a: List[List[u8]] = []
+    var got_anon: List[List[u8]] = []
+    let deadline = now_ns() + 2000000000
+    while (got_a.len() == 0 or got_anon.len() == 0) and now_ns() < deadline:
+        match router.recv_msg(25):
+            Ok(Some(frames)) =>
+                assert(frames.len() >= 2)
+                if str_from_bytes(&frames[1]) == "from-A":
+                    got_a = frames
+                else if str_from_bytes(&frames[1]) == "from-anon":
+                    got_anon = frames
+            Ok(None) => ()
+            Err(_) => assert(false)
+    assert(got_a.len() == 3 and bytes_eq(&got_a[0], &id_a))
+    assert(got_anon.len() == 2 and got_anon[0].len() > 0 and got_anon[0][0] == 0u8)
+
+    var rep_a: List[List[u8]] = []
+    rep_a.push(got_a[0])
+    rep_a.push(bytes_from_str("reply-for-A"))
+    assert(router.send_msg(&rep_a).unwrap())
+
+    var rep_b: List[List[u8]] = []
+    rep_b.push(got_anon[0])
+    rep_b.push(bytes_from_str("reply-for-anon"))
+    assert(router.send_msg(&rep_b).unwrap())
+
+    let ra = d1.recv_msg(2000).unwrap().unwrap()
+    assert(ra.len() == 1 and str_from_bytes(&ra[0]) == "reply-for-A")
+    let rb = d2.recv_msg(2000).unwrap().unwrap()
+    assert(rb.len() == 1 and str_from_bytes(&rb[0]) == "reply-for-anon")
+
+    // P1.1 / Z16: ROUTER_HANDOVER WITHOUT closing old d1!
+    // Replacement d1_new connects with SAME identity "client-A"; router MUST atomically retire old d1!
+    var d1_new = ZmtpDealer.connect_begin("127.0.0.1", port, id_a[0..id_a.len()]).unwrap()
+    let hs_deadline = now_ns() + 2000000000
+    var hs_done = false
+    while not hs_done and now_ns() < hs_deadline:
+        let _p = router.poll_once(10)
+        if d1_new.finish_handshake(20).is_ok():
+            hs_done = true
+    assert(hs_done)
+    // Old d1 MUST be closed by the router (not kept alive alongside d1_new)!
+    assert(router.peer_count() == 2)
+    // Any stale send from old d1 must NOT arrive as "client-A"; d1_new receives replies cleanly.
+    var stale_msg: List[List[u8]] = []
+    stale_msg.push(bytes_from_str("stale-from-old-d1"))
+    let _st = d1.send_msg(&stale_msg)
+    var fresh_msg: List[List[u8]] = []
+    fresh_msg.push(bytes_from_str("fresh-from-new-d1"))
+    assert(d1_new.send_msg(&fresh_msg).is_ok())
+
+    let rec_after = router.recv_msg(2000).unwrap().unwrap()
+    assert(rec_after.len() == 2 and bytes_eq(&rec_after[0], &id_a) and str_from_bytes(&rec_after[1]) == "fresh-from-new-d1")
+    d1.close()
+
+    var rep_new: List[List[u8]] = []
+    rep_new.push(id_a)
+    rep_new.push(bytes_from_str("routed-after-handover"))
+    assert(router.send_msg(&rep_new).unwrap())
+    let rnew = d1_new.recv_msg(2000).unwrap().unwrap()
+    assert(rnew.len() == 1 and str_from_bytes(&rnew[0]) == "routed-after-handover")
+
+    // P1.5 / Z7: REQ state machine (recv before send rejected, double-send rejected, empty frames rejected, empty payload works).
+    var req = ZmtpReq.connect_begin("127.0.0.1", port, []).unwrap()
+    pump_router_until(router, 3, 2000)
+    assert(req.finish_handshake(2000).is_ok())
+    assert(req.recv_msg(10).is_err())
+    assert(req.send_msg(&empty_list).is_err())
+
+    var req_empty: List[List[u8]] = []
+    req_empty.push(List[u8].new())
+    assert(req.send_msg(&req_empty).is_ok())
+    // Second send before reply MUST fail with InvalidState!
+    assert(req.send_msg(&req_empty).is_err())
+    // Timeout on recv_msg preserves AwaitingReply state (still cannot double-send!).
+    assert(req.recv_msg(0).unwrap().is_none())
+    assert(req.send_msg(&req_empty).is_err())
+
+    let req_frames = router.recv_msg(2000).unwrap().unwrap()
+    assert(req_frames.len() == 3 and req_frames[1].len() == 0 and req_frames[2].len() == 0)
+    assert(router.send_msg(&req_frames).unwrap())
+    let req_echo = req.recv_msg(2000).unwrap().unwrap()
+    assert(req_echo.len() == 1 and req_echo[0].len() == 0)
+
+    req.close()
+    d1_new.close()
+    d2.close()
+    router.close()
+    assert(router.inbound_bytes() == 0)
+    assert(router.pop_inbound().is_none())
+
+fn test_z8_z17_pub_sub():
+    let limits = ZmtpLimits { max_out_queue_bytes: 2048, max_subs_per_peer: 8 }
+    var pub_sock = ZmtpPub.bind("127.0.0.1", 0, limits).unwrap()
+    let port = pub_sock.port()
+
+    var s_all = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    var s_pref = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    var s_cancel = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    pump_pub_until_peers(pub_sock, 3, 2000)
+    assert(s_all.finish_handshake(2000).is_ok())
+    assert(s_pref.finish_handshake(2000).is_ok())
+    assert(s_cancel.finish_handshake(2000).is_ok())
+
+    assert(s_all.subscribe([]).is_ok())
+    let p_k = bytes_from_str("k.")
+    let p_ka = bytes_from_str("k.a")
+    assert(s_pref.subscribe(p_k[0..p_k.len()]).is_ok())
+    assert(s_pref.subscribe(p_ka[0..p_ka.len()]).is_ok())
+    let p_tmp = bytes_from_str("tmp.")
+    assert(s_cancel.subscribe(p_tmp[0..p_tmp.len()]).is_ok())
+    assert(s_cancel.subscribe_v31(p_tmp[0..p_tmp.len()]).is_ok())
+    assert(pub_sock.wait_for_subscription_events(5, 3000))
+
+    assert(s_cancel.unsubscribe(p_tmp[0..p_tmp.len()]).is_ok())
+    assert(pub_sock.wait_for_subscription_events(6, 3000))
+    var m_tmp1: List[List[u8]] = []
+    m_tmp1.push(bytes_from_str("tmp.1"))
+    m_tmp1.push(bytes_from_str("body1"))
+    assert(pub_sock.publish(&m_tmp1).is_ok())
+    assert(str_from_bytes(&s_cancel.recv_msg(2000).unwrap().unwrap()[0]) == "tmp.1")
+    let _d1 = s_all.recv_msg(2000).unwrap().unwrap()
+
+    assert(s_cancel.unsubscribe_v31(p_tmp[0..p_tmp.len()]).is_ok())
+    let p_done = bytes_from_str("done.")
+    assert(s_cancel.subscribe(p_done[0..p_done.len()]).is_ok())
+    assert(s_pref.subscribe(p_done[0..p_done.len()]).is_ok())
+    assert(pub_sock.wait_for_subscription_events(9, 3000))
+
+    var m_tmp2: List[List[u8]] = []
+    m_tmp2.push(bytes_from_str("tmp.2"))
+    var m_ka: List[List[u8]] = []
+    m_ka.push(bytes_from_str("k.alpha"))
+    m_ka.push(bytes_from_str("payload"))
+    var m_done: List[List[u8]] = []
+    m_done.push(bytes_from_str("done.now"))
+
+    assert(pub_sock.publish(&m_tmp2).is_ok())
+    assert(pub_sock.publish(&m_ka).is_ok())
+    assert(pub_sock.publish(&m_done).is_ok())
+
+    assert(str_from_bytes(&s_all.recv_msg(2000).unwrap().unwrap()[0]) == "tmp.2")
+    assert(str_from_bytes(&s_all.recv_msg(2000).unwrap().unwrap()[0]) == "k.alpha")
+    assert(str_from_bytes(&s_all.recv_msg(2000).unwrap().unwrap()[0]) == "done.now")
+    assert(str_from_bytes(&s_pref.recv_msg(2000).unwrap().unwrap()[0]) == "k.alpha")
+    assert(str_from_bytes(&s_pref.recv_msg(2000).unwrap().unwrap()[0]) == "done.now")
+    assert(str_from_bytes(&s_cancel.recv_msg(2000).unwrap().unwrap()[0]) == "done.now")
+
+    // P0.5: Subscription cap disconnects flooding subscriber cleanly while healthy subscribers continue.
+    var s_flood = ZmtpSub.connect_begin("127.0.0.1", port).unwrap()
+    pump_pub_until_peers(pub_sock, 4, 2000)
+    assert(s_flood.finish_handshake(2000).is_ok())
+    for k in 0..10:
+        let pf = bytes_from_str(f"flood.{k}.")
+        let _sf = s_flood.subscribe(pf[0..pf.len()])
+    let flood_dl = now_ns() + 2000000000
+    while pub_sock.peer_count() > 3 and now_ns() < flood_dl:
+        let _p = pub_sock.poll_once(10)
+    assert(pub_sock.peer_count() == 3)
+    s_flood.close()
+
+    s_cancel.close()
+    s_pref.close()
+    s_all.close()
+    pub_sock.close()
+
+fn test_z9_z10_z11_z12_ping_pong_expiry_and_staged_greeting():
+    // P1.8: Strict ZMTP 3.0/3.1 metadata property-name grammar ([A-Za-z0-9\-_.+]).
+    var ok_extra: List[(str, List[u8])] = []
+    ok_extra.push(("a_b.c+1", bytes_from_str("v")))
+    let ok_ready = zmtp_encode_ready(ZmtpRole.Dealer, [], &ok_extra).unwrap()
+    var ok_dec = ZmtpDecoder.new(ZmtpLimits {})
+    ok_dec.feed(ok_ready[0..ok_ready.len()])
+    match ok_dec.next_item().unwrap().unwrap():
+        ZmtpFrameItem.Command(n, b) =>
+            assert(n == "READY" and zmtp_decode_ready(b[0..b.len()]).is_ok())
+        _ => assert(false)
+    var bad_extra: List[(str, List[u8])] = []
+    bad_extra.push(("bad:key", bytes_from_str("v")))
+    assert(zmtp_encode_ready(ZmtpRole.Dealer, [], &bad_extra).is_err())
+    var bad_slash: List[(str, List[u8])] = []
+    bad_slash.push(("bad/key", bytes_from_str("v")))
+    assert(zmtp_encode_ready(ZmtpRole.Dealer, [], &bad_slash).is_err())
+
+    // P1.3: Short handshake timeout on BOTH ROUTER and PUB (including infinite poll_once(-1) clipping!).
+    let exp_limits = ZmtpLimits { handshake_timeout_ms: 120 }
+    var pub_exp = ZmtpPub.bind("127.0.0.1", 0, exp_limits).unwrap()
+    let stalled_pub = tcp_connect("127.0.0.1", pub_exp.port())
+    assert(stalled_pub >= 0)
+    let g = zmtp_encode_greeting()
+    assert(send_all(stalled_pub, g[0..10]) == NetOutcome.Ok(10))
+    let p_dl = now_ns() + 2000000000
+    var saw_accept = false
+    while now_ns() < p_dl:
+        let _p = pub_exp.poll_once(20)
+        if pub_exp.peer_count() == 1: saw_accept = true
+        if saw_accept and pub_exp.peer_count() == 0: break
+    assert(saw_accept and pub_exp.peer_count() == 0)
+    let _cp = socket_close(stalled_pub)
+    pub_exp.close()
+
+    // P1.3: ROUTER handshake expiry + infinite-wait poll_once(-1) clipping to handshake_timeout_ms!
+    var router_exp = ZmtpRouter.bind("127.0.0.1", 0, exp_limits).unwrap()
+    let stalled_rtr = tcp_connect("127.0.0.1", router_exp.port())
+    assert(stalled_rtr >= 0)
+    assert(send_all(stalled_rtr, g[0..10]) == NetOutcome.Ok(10))
+    let acc_dl = now_ns() + 2000000000
+    while router_exp.peer_count() < 1 and now_ns() < acc_dl:
+        let _p = router_exp.poll_once(10)
+    assert(router_exp.peer_count() == 1)
+    let inf_start = now_ns()
+    while router_exp.peer_count() > 0 and now_ns() - inf_start < 2000000000:
+        let _p = router_exp.poll_once(-1)
+    let inf_elapsed_ms = (now_ns() - inf_start) / 1000000
+    assert(router_exp.peer_count() == 0 and inf_elapsed_ms < 1000)
+    let _cr = socket_close(stalled_rtr)
+    router_exp.close()
+
+    // P0.5: Global max_inbound_bytes ceiling + oversize single-message rejection + sustained 2-peer fairness!
+    let tight_limits = ZmtpLimits { max_inbound_bytes: 512, max_inbound_msgs_per_peer: 64 }
+    var fair_router = ZmtpRouter.bind("127.0.0.1", 0, tight_limits).unwrap()
+    let fport = fair_router.port()
+
+    // Oversize single message (> max_inbound_bytes) disconnects offending peer cleanly.
+    let id_big = bytes_from_str("big")
+    var d_big = ZmtpDealer.connect_begin("127.0.0.1", fport, id_big[0..id_big.len()]).unwrap()
+    pump_router_until(fair_router, 1, 2000)
+    assert(d_big.finish_handshake(2000).is_ok())
+    var huge_payload = List[u8].with_capacity(600)
+    for _ in 0..600:
+        huge_payload.push('X')
+    var huge_msg: List[List[u8]] = []
+    huge_msg.push(huge_payload)
+    let _sb = d_big.send_msg(&huge_msg)
+    let big_dl = now_ns() + 2000000000
+    while fair_router.peer_count() > 0 and now_ns() < big_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.peer_count() == 0 and fair_router.inbound_bytes() == 0)
+    d_big.close()
+
+    // Sustained 2-peer fairness under tight 512-byte global budget.
+    let id_a = bytes_from_str("peerA")
+    let id_b = bytes_from_str("peerB")
+    var da = ZmtpDealer.connect_begin("127.0.0.1", fport, id_a[0..id_a.len()]).unwrap()
+    var db = ZmtpDealer.connect_begin("127.0.0.1", fport, id_b[0..id_b.len()]).unwrap()
+    pump_router_until(fair_router, 2, 2000)
+    assert(da.finish_handshake(2000).is_ok())
+    assert(db.finish_handshake(2000).is_ok())
+    var chunk160 = List[u8].with_capacity(160)
+    for _ in 0..160:
+        chunk160.push('A')
+    for k in 0..10:
+        var ma: List[List[u8]] = []
+        ma.push(bytes_from_str(f"A{k}:"))
+        ma.push(chunk160)
+        assert(da.send_msg(&ma).is_ok())
+        var mb: List[List[u8]] = []
+        mb.push(bytes_from_str(f"B{k}:"))
+        mb.push(chunk160)
+        assert(db.send_msg(&mb).is_ok())
+    var got_a = 0
+    var got_b = 0
+    var early_a = 0
+    var early_b = 0
+    var total_got = 0
+    let fair_dl = now_ns() + 5000000000
+    while total_got < 20 and now_ns() < fair_dl:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.inbound_bytes() <= 512)
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                let who = str_from_bytes(&msg[0])
+                if who == "peerA":
+                    got_a = got_a + 1
+                    if total_got < 10: early_a = early_a + 1
+                else if who == "peerB":
+                    got_b = got_b + 1
+                    if total_got < 10: early_b = early_b + 1
+                total_got = total_got + 1
+            None => ()
+    assert(got_a == 10 and got_b == 10)
+    assert(early_a >= 3 and early_b >= 3)
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 0)
+
+    // P0.5: Deadlock-freedom + STRICT buffered_inbound_bytes <= 512 with two simultaneous 300B messages!
+    var payload300 = List[u8].with_capacity(300)
+    for _ in 0..300:
+        payload300.push('Z')
+    var big_a: List[List[u8]] = []
+    big_a.push(payload300)
+    var big_b: List[List[u8]] = []
+    big_b.push(payload300)
+    assert(da.send_msg(&big_a).is_ok())
+    assert(db.send_msg(&big_b).is_ok())
+    var got_big = 0
+    let dl_300 = now_ns() + 3000000000
+    while got_big < 2 and now_ns() < dl_300:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.inbound_bytes() <= 512)
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                assert(msg.len() == 2 and msg[1].len() == 300)
+                got_big = got_big + 1
+            None => ()
+    assert(got_big == 2)
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 0)
+
+    // P0.5: Boundary test — 500B payload (509B wire <= 512, 505B routed <= 512) succeeds!
+    var payload500 = List[u8].with_capacity(500)
+    for _ in 0..500:
+        payload500.push('M')
+    var msg500: List[List[u8]] = []
+    msg500.push(payload500)
+    assert(da.send_msg(&msg500).is_ok())
+    let dl_500 = now_ns() + 2000000000
+    var got500 = false
+    while not got500 and now_ns() < dl_500:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(msg.len() == 2 and msg[1].len() == 500)
+                got500 = true
+            None => ()
+    assert(got500)
+
+    // P0.5: Boundary test — 507B payload (516B long-frame wire > 512) cleanly disconnects peer without stalling!
+    var payload507 = List[u8].with_capacity(507)
+    for _ in 0..507:
+        payload507.push('O')
+    var msg507: List[List[u8]] = []
+    msg507.push(payload507)
+    let _s507 = db.send_msg(&msg507)
+    let dl_507 = now_ns() + 2000000000
+    while fair_router.peer_count() > 1 and now_ns() < dl_507:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+    assert(fair_router.peer_count() == 1 and fair_router.buffered_inbound_bytes() == 0)
+
+    // P0.5: Two simultaneous 254B MORE + 1B final AND 254B MORE + 0B empty final under 512B ceiling (zero deadlock, zero overflow)!
+    let id_b2 = bytes_from_str("peerB")
+    var db2 = ZmtpDealer.connect_begin("127.0.0.1", fport, id_b2[0..id_b2.len()]).unwrap()
+    pump_router_until(fair_router, 2, 2000)
+    assert(db2.finish_handshake(2000).is_ok())
+    var part254 = List[u8].with_capacity(254)
+    for _ in 0..254:
+        part254.push('P')
+    var mp1_a: List[List[u8]] = []
+    mp1_a.push(part254)
+    mp1_a.push(bytes_from_str("x"))
+    var mp1_b: List[List[u8]] = []
+    mp1_b.push(part254)
+    mp1_b.push(bytes_from_str("y"))
+    assert(da.send_msg(&mp1_a).is_ok())
+    assert(db2.send_msg(&mp1_b).is_ok())
+    var mp0_a: List[List[u8]] = []
+    mp0_a.push(part254)
+    mp0_a.push(List[u8].new())
+    var mp0_b: List[List[u8]] = []
+    mp0_b.push(part254)
+    mp0_b.push(List[u8].new())
+    assert(da.send_msg(&mp0_a).is_ok())
+    assert(db2.send_msg(&mp0_b).is_ok())
+    var got_mp = 0
+    let dl_mp = now_ns() + 3000000000
+    while got_mp < 4 and now_ns() < dl_mp:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.inbound_bytes() <= 512)
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                assert(msg.len() == 3 and msg[1].len() == 254)
+                got_mp = got_mp + 1
+            None => ()
+    assert(got_mp == 4 and fair_router.buffered_inbound_bytes() == 0)
+
+    // P0.5: Coalesced greeting + READY + two 300B messages in ONE write never bypasses 512B ceiling!
+    let coal_fd = tcp_connect("127.0.0.1", fport)
+    assert(coal_fd >= 0)
+    var coal_blob = zmtp_encode_greeting()
+    var coal_ex: List[(str, List[u8])] = []
+    let coal_id = bytes_from_str("coalX")
+    let coal_ready = zmtp_encode_ready(ZmtpRole.Dealer, coal_id[0..coal_id.len()], &coal_ex).unwrap()
+    for b in coal_ready: coal_blob.push(b)
+    var coal_frames: List[List[u8]] = []
+    coal_frames.push(payload300)
+    let coal_msg_wire = zmtp_encode_message(&coal_frames)
+    for b in coal_msg_wire: coal_blob.push(b)
+    for b in coal_msg_wire: coal_blob.push(b)
+    assert(send_all(coal_fd, coal_blob[0..coal_blob.len()]) == NetOutcome.Ok(coal_blob.len()))
+    var got_coal = 0
+    let dl_coal = now_ns() + 3000000000
+    while got_coal < 2 and now_ns() < dl_coal:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.inbound_bytes() <= 512)
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                assert(str_from_bytes(&msg[0]) == "coalX" and msg[1].len() == 300)
+                got_coal = got_coal + 1
+            None => ()
+    assert(got_coal == 2 and fair_router.buffered_inbound_bytes() == 0)
+    let _cc = socket_close(coal_fd)
+
+    // P0.5: Deterministic fragmented-read regressions for BOTH multipart-reservation interleaving AND 501B+empty-frame admission!
+    let frag_a = tcp_connect("127.0.0.1", fport)
+    let frag_b = tcp_connect("127.0.0.1", fport)
+    assert(frag_a >= 0 and frag_b >= 0)
+    var fex: List[(str, List[u8])] = []
+    let fa_id = bytes_from_str("fragA")
+    let fb_id = bytes_from_str("fragB")
+    let fa_rdy = zmtp_encode_ready(ZmtpRole.Dealer, fa_id[0..fa_id.len()], &fex).unwrap()
+    let fb_rdy = zmtp_encode_ready(ZmtpRole.Dealer, fb_id[0..fb_id.len()], &fex).unwrap()
+    assert(send_all(frag_a, g[0..64]) == NetOutcome.Ok(64))
+    assert(send_all(frag_a, fa_rdy[0..fa_rdy.len()]) == NetOutcome.Ok(fa_rdy.len()))
+    assert(send_all(frag_b, g[0..64]) == NetOutcome.Ok(64))
+    assert(send_all(frag_b, fb_rdy[0..fb_rdy.len()]) == NetOutcome.Ok(fb_rdy.len()))
+    let hs_frag_dl = now_ns() + 2000000000
+    while fair_router.ready_peer_count() < 4 and now_ns() < hs_frag_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.ready_peer_count() >= 4)
+
+    // Regression 1: A sends only 100 bytes of a 254B MORE frame (reserving it) and stalls; B sends full 254B MORE + 1B final.
+    let fa_mp_wire = zmtp_encode_message(&mp1_a)
+    let fb_mp_wire = zmtp_encode_message(&mp1_b)
+    assert(send_all(frag_a, fa_mp_wire[0..100]) == NetOutcome.Ok(100))
+    let r1_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 100 and now_ns() < r1_dl:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+    assert(fair_router.buffered_inbound_bytes() == 100)
+    assert(send_all(frag_b, fb_mp_wire[0..fb_mp_wire.len()]) == NetOutcome.Ok(fb_mp_wire.len()))
+    for _ in 0..5:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() == 100)
+    // Now A sends the rest of its 254B MORE + 1B final; both A and B must complete cleanly with buffered <= 512!
+    assert(send_all(frag_a, fa_mp_wire[100..fa_mp_wire.len()]) == NetOutcome.Ok(fa_mp_wire.len() - 100))
+    var got_frag_mp = 0
+    let r1_fin_dl = now_ns() + 3000000000
+    while got_frag_mp < 2 and now_ns() < r1_fin_dl:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                assert(msg.len() == 3 and msg[1].len() == 254)
+                got_frag_mp = got_frag_mp + 1
+            None => ()
+    assert(got_frag_mp == 2 and fair_router.buffered_inbound_bytes() == 0)
+
+    // Regression 2: Exact 512B multipart ceiling (254B MORE + 253B final + 5B rid = 512B) while B sends MORE!
+    var part253 = List[u8].with_capacity(253)
+    for _ in 0..253:
+        part253.push('R')
+    var mp_exact: List[List[u8]] = []
+    mp_exact.push(part254)
+    mp_exact.push(part253)
+    let wire_exact = zmtp_encode_message(&mp_exact)
+    assert(wire_exact.len() == 511)
+    assert(send_all(frag_a, wire_exact[0..256]) == NetOutcome.Ok(256))
+    let r_ex_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 254 and now_ns() < r_ex_dl:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+    assert(fair_router.buffered_inbound_bytes() == 254)
+    assert(send_all(frag_b, fb_mp_wire[0..fb_mp_wire.len()]) == NetOutcome.Ok(fb_mp_wire.len()))
+    for _ in 0..5:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() == 254)
+    assert(send_all(frag_a, wire_exact[256..511]) == NetOutcome.Ok(255))
+    var got_ex = 0
+    var saw_exact_512 = false
+    let r_ex_fin = now_ns() + 3000000000
+    while got_ex < 2 and now_ns() < r_ex_fin:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                if msg.len() == 3 and msg[1].len() == 254 and msg[2].len() == 253:
+                    saw_exact_512 = true
+                got_ex = got_ex + 1
+            None => ()
+    assert(got_ex == 2 and saw_exact_512 and fair_router.buffered_inbound_bytes() == 0)
+
+    // Regression 3: Competing fragmented 1-byte MORE header on A + EXACT 512B ceiling multipart on BOTH A and B -> A claims multipart_owner_cid at byte 0, B stays at 0B until A finishes, then B completes!
+    assert(send_all(frag_a, wire_exact[0..1]) == NetOutcome.Ok(1))
+    let r3_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 1 and now_ns() < r3_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.buffered_inbound_bytes() == 1)
+    assert(send_all(frag_b, wire_exact[0..511]) == NetOutcome.Ok(511))
+    for _ in 0..5:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() == 1)
+    assert(send_all(frag_a, wire_exact[1..511]) == NetOutcome.Ok(510))
+    var got_r3 = 0
+    var saw_r3_a = false
+    var saw_r3_b = false
+    let r3_fin = now_ns() + 3000000000
+    while got_r3 < 2 and now_ns() < r3_fin:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                assert(msg.len() == 3 and msg[1].len() == 254 and msg[2].len() == 253)
+                if str_from_bytes(&msg[0]) == "fragA": saw_r3_a = true
+                else if str_from_bytes(&msg[0]) == "fragB": saw_r3_b = true
+                got_r3 = got_r3 + 1
+            None => ()
+    assert(got_r3 == 2 and saw_r3_a and saw_r3_b and fair_router.buffered_inbound_bytes() == 0)
+
+    // Regression 6: Reservation release via PING (no disconnect, no inbound msg): A partially sends PING (reserving its payload), B sends empty MORE [0x01,0x00] + "tail" (blocked at FrameReady), then A completes PING -> B immediately delivers!
+    let ping_ctx = bytes_from_str("ok")
+    let ping_cmd = zmtp_encode_ping(100u16, ping_ctx[0..2]).unwrap()
+    assert(ping_cmd.len() == 11)
+    assert(send_all(frag_a, ping_cmd[0..6]) == NetOutcome.Ok(6))
+    let r6a_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 6 and now_ns() < r6a_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.buffered_inbound_bytes() == 6)
+    var em6_f: List[List[u8]] = []
+    em6_f.push(List[u8].new())
+    em6_f.push(bytes_from_str("after-ping"))
+    let wire_em6 = zmtp_encode_message(&em6_f)
+    assert(send_all(frag_b, wire_em6[0..wire_em6.len()]) == NetOutcome.Ok(wire_em6.len()))
+    let r6b_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 8 and now_ns() < r6b_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 8)
+    assert(send_all(frag_a, ping_cmd[6..11]) == NetOutcome.Ok(5))
+    let r6_msg = fair_router.recv_msg(2000).unwrap().unwrap()
+    assert(str_from_bytes(&r6_msg[0]) == "fragB" and r6_msg.len() == 3 and r6_msg[1].len() == 0 and str_from_bytes(&r6_msg[2]) == "after-ping")
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 0)
+
+    // Regression 7: Combined Reg 3 + Reg 6 — A sends remaining 5 PING bytes COALESCED with exact-512B multipart while B is blocked at empty MORE -> waiting B is retried & completes BEFORE A claims multipart, then A completes exact-512B!
+    assert(send_all(frag_a, ping_cmd[0..6]) == NetOutcome.Ok(6))
+    let r7a_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 6 and now_ns() < r7a_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.buffered_inbound_bytes() == 6)
+    assert(send_all(frag_b, wire_em6[0..wire_em6.len()]) == NetOutcome.Ok(wire_em6.len()))
+    let r7b_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 8 and now_ns() < r7b_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 8)
+    var ping_tail_plus_512 = List[u8].with_capacity(5 + 511)
+    for k in 6..11: ping_tail_plus_512.push(ping_cmd[k])
+    for b in wire_exact: ping_tail_plus_512.push(b)
+    assert(send_all(frag_a, ping_tail_plus_512[0..ping_tail_plus_512.len()]) == NetOutcome.Ok(ping_tail_plus_512.len()))
+    var got_r7 = 0
+    var saw_r7_b = false
+    var saw_r7_a512 = false
+    let r7_fin = now_ns() + 3000000000
+    while got_r7 < 2 and now_ns() < r7_fin:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                if str_from_bytes(&msg[0]) == "fragB" and msg.len() == 3 and msg[1].len() == 0 and str_from_bytes(&msg[2]) == "after-ping":
+                    saw_r7_b = true
+                else if str_from_bytes(&msg[0]) == "fragA" and msg.len() == 3 and msg[1].len() == 254 and msg[2].len() == 253:
+                    saw_r7_a512 = true
+                got_r7 = got_r7 + 1
+            None => ()
+    assert(got_r7 == 2 and saw_r7_b and saw_r7_a512 and fair_router.buffered_inbound_bytes() == 0)
+
+    // Regression 4: A holds 501B reservation (11B buffered, 499B reserved), B sends empty MORE [0x01,0x00] + "tail" (blocked at buffered==13, inbound==0) -> A finishes 501B, then B finishes empty MORE + "tail"!
+    var payload501 = List[u8].with_capacity(501)
+    for _ in 0..501:
+        payload501.push('Q')
+    var msg501_f: List[List[u8]] = []
+    msg501_f.push(payload501)
+    let wire501 = zmtp_encode_message(&msg501_f)
+    assert(wire501.len() == 510)
+    assert(send_all(frag_a, wire501[0..11]) == NetOutcome.Ok(11))
+    let r4a_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 11 and now_ns() < r4a_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.buffered_inbound_bytes() == 11)
+    var empty_more_f: List[List[u8]] = []
+    empty_more_f.push(List[u8].new())
+    empty_more_f.push(bytes_from_str("tail"))
+    let wire_empty_more = zmtp_encode_message(&empty_more_f)
+    assert(send_all(frag_b, wire_empty_more[0..wire_empty_more.len()]) == NetOutcome.Ok(wire_empty_more.len()))
+    let r4b_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 13 and now_ns() < r4b_dl:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+    // Explicitly establish B's empty MORE frame arrived and stayed blocked (buffered == 13, inbound == 0, did NOT steal multipart_owner_cid)!
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 13)
+    assert(send_all(frag_a, wire501[11..510]) == NetOutcome.Ok(499))
+    var got_r4 = 0
+    var saw_501 = false
+    var saw_em = false
+    let r4_fin = now_ns() + 3000000000
+    while got_r4 < 2 and now_ns() < r4_fin:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.inbound_bytes() <= 512)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+        match fair_router.pop_inbound():
+            Some(msg) =>
+                assert(fair_router.buffered_inbound_bytes() <= 512)
+                if msg.len() == 2 and msg[1].len() == 501: saw_501 = true
+                else if msg.len() == 3 and msg[1].len() == 0 and str_from_bytes(&msg[2]) == "tail": saw_em = true
+                got_r4 = got_r4 + 1
+            None => ()
+    assert(got_r4 == 2 and saw_501 and saw_em and fair_router.buffered_inbound_bytes() == 0)
+
+    // Regression 5: A reserves 499B (buffered == 11), B sends 2B empty standalone frame [0x00,0x00] (blocked at inbound == 0, buffered == 13), then A DISCONNECTS -> B's empty frame is immediately admitted!
+    assert(send_all(frag_a, wire501[0..11]) == NetOutcome.Ok(11))
+    let r5a_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 11 and now_ns() < r5a_dl:
+        let _p = fair_router.poll_once(10)
+    assert(fair_router.buffered_inbound_bytes() == 11)
+    var empty_f: List[List[u8]] = []
+    empty_f.push(List[u8].new())
+    let wire_empty = zmtp_encode_message(&empty_f)
+    assert(wire_empty.len() == 2)
+    assert(send_all(frag_b, wire_empty[0..2]) == NetOutcome.Ok(2))
+    let r5b_dl = now_ns() + 2000000000
+    while fair_router.buffered_inbound_bytes() < 13 and now_ns() < r5b_dl:
+        let _p = fair_router.poll_once(10)
+        assert(fair_router.buffered_inbound_bytes() <= 512)
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 13)
+    let _cfa = socket_close(frag_a)
+    let stranded_msg = fair_router.recv_msg(2000).unwrap().unwrap()
+    assert(str_from_bytes(&stranded_msg[0]) == "fragB" and stranded_msg[1].len() == 0)
+    assert(fair_router.inbound_bytes() == 0 and fair_router.buffered_inbound_bytes() == 0)
+    let _cfb = socket_close(frag_b)
+    da.close()
+    db.close()
+    db2.close()
+    fair_router.close()
+
+    // P1.5: Malformed REQ reply (missing empty delimiter frame) is rejected cleanly.
+    var bad_req_router = ZmtpRouter.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let id_rq = bytes_from_str("req-bad-rep")
+    var rq = ZmtpReq.connect_begin("127.0.0.1", bad_req_router.port(), id_rq[0..id_rq.len()]).unwrap()
+    pump_router_until(bad_req_router, 1, 2000)
+    assert(rq.finish_handshake(2000).is_ok())
+    var qmsg: List[List[u8]] = []
+    qmsg.push(bytes_from_str("hello"))
+    assert(rq.send_msg(&qmsg).is_ok())
+    let qgot = bad_req_router.recv_msg(2000).unwrap().unwrap()
+    assert(qgot.len() == 3)
+    var malformed_rep: List[List[u8]] = []
+    malformed_rep.push(qgot[0])
+    malformed_rep.push(bytes_from_str("missing-empty-delimiter"))
+    assert(bad_req_router.send_msg(&malformed_rep).unwrap())
+    assert(rq.recv_msg(2000).is_err())
+    rq.close()
+    bad_req_router.close()
+
+    // P1.7: Client recv_msg(0) does not block on PING reply and PONG flush failure propagates error!
+    var ping_srv = ZmtpRouter.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let id_pc = bytes_from_str("ping-cli")
+    var dc = ZmtpDealer.connect_begin("127.0.0.1", ping_srv.port(), id_pc[0..id_pc.len()]).unwrap()
+    pump_router_until(ping_srv, 1, 2000)
+    assert(dc.finish_handshake(2000).is_ok())
+    let z0_start = now_ns()
+    assert(dc.recv_msg(0).unwrap().is_none())
+    let z0_ms = (now_ns() - z0_start) / 1000000
+    assert(z0_ms < 25)
+    dc.close()
+    ping_srv.close()
+
+    // P1.7: Direct raw peer sends PING + queued trailing data then closes; PONG failure stops loop instead of returning trailing data.
+    let raw_lfd = tcp_listen_loopback(0)
+    assert(raw_lfd >= 0)
+    let raw_port = sock_port(raw_lfd)
+    var dc_err = ZmtpDealer.connect_begin("127.0.0.1", raw_port, []).unwrap()
+    let raw_peer = tcp_accept(raw_lfd)
+    assert(raw_peer >= 0)
+    assert(send_all(raw_peer, g[0..64]) == NetOutcome.Ok(64))
+    var empty_ex: List[(str, List[u8])] = []
+    let srv_ready = zmtp_encode_ready(ZmtpRole.Router, [], &empty_ex).unwrap()
+    assert(send_all(raw_peer, srv_ready[0..srv_ready.len()]) == NetOutcome.Ok(srv_ready.len()))
+    assert(dc_err.finish_handshake(2000).is_ok())
+    let bad_ping = zmtp_encode_ping(100u16, bytes_from_str("ctx")[0..3]).unwrap()
+    assert(send_all(raw_peer, bad_ping[0..bad_ping.len()]) == NetOutcome.Ok(bad_ping.len()))
+    let _crp = socket_close(raw_peer)
+    let _crl = socket_close(raw_lfd)
+    let cerr_dl = now_ns() + 2000000000
+    var saw_client_err = false
+    while not saw_client_err and now_ns() < cerr_dl:
+        match dc_err.recv_msg(20):
+            Err(_) => saw_client_err = true
+            Ok(Some(_)) => assert(false)
+            Ok(None) => ()
+    assert(saw_client_err)
+    dc_err.close()
+
+    var router = ZmtpRouter.bind("127.0.0.1", 0, ZmtpLimits {}).unwrap()
+    let port = router.port()
+
+    // Z11: Staged 10-byte libzmq greeting gets server's 64-byte greeting immediately without deadlock.
+    let staged_fd = tcp_connect("127.0.0.1", port)
+    assert(staged_fd >= 0)
+    assert(set_timeout(staged_fd, 2000) == 0)
+    assert(send_all(staged_fd, g[0..10]) == NetOutcome.Ok(10))
+
+    var srv_g = List[u8].new()
+    let g_dl = now_ns() + 2000000000
+    while srv_g.len() < 64 and now_ns() < g_dl:
+        let _p = router.poll_once(10)
+        let rr = recv_checked(staged_fd, 64 - srv_g.len())
+        match rr.outcome:
+            NetOutcome.Ok(_) =>
+                for b in rr.bytes: srv_g.push(b)
+            _ => ()
+    assert(srv_g.len() == 64 and zmtp_decode_greeting(srv_g[0..64]).is_ok())
+
+    // Z10: Rogue HTTP client rejected cleanly.
+    let rogue_fd = tcp_connect("127.0.0.1", port)
+    assert(rogue_fd >= 0)
+    let junk = bytes_from_str("GET / HTTP/1.1\r\n\r\n")
+    let _sj = send_all(rogue_fd, junk[0..junk.len()])
+    let _cj = socket_close(rogue_fd)
+
+    // Z9 + Z12: Healthy DEALER sends PING("pingctx") and we assert the ACTUAL PONG context via recv_raw_item!
+    let id_ok = bytes_from_str("healthy")
+    var d = ZmtpDealer.connect_begin("127.0.0.1", port, id_ok[0..id_ok.len()]).unwrap()
+    pump_router_until(router, 1, 2000)
+    assert(d.finish_handshake(2000).is_ok())
+
+    let ctx = bytes_from_str("pingctx")
+    let ping_wire = zmtp_encode_ping(100u16, ctx[0..ctx.len()]).unwrap()
+    assert(d.send_raw(ping_wire[0..ping_wire.len()]).is_ok())
+    var data_msg: List[List[u8]] = []
+    data_msg.push(bytes_from_str("after-ping"))
+    assert(d.send_msg(&data_msg).is_ok())
+
+    let got_frames = router.recv_msg(2000).unwrap().unwrap()
+    assert(got_frames.len() == 2 and str_from_bytes(&got_frames[1]) == "after-ping")
+    assert(router.send_msg(&got_frames).unwrap())
+
+    // Verify exact PONG command with matching "pingctx" arrived BEFORE "after-ping"!
+    match d.recv_raw_item(2000).unwrap().unwrap():
+        ZmtpFrameItem.Command(cname, cbody) =>
+            assert(cname == "PONG" and str_from_bytes(&cbody) == "pingctx")
+        _ => assert(false)
+    let back = d.recv_msg(2000).unwrap().unwrap()
+    assert(back.len() == 1 and str_from_bytes(&back[0]) == "after-ping")
+
+    let _cs = socket_close(staged_fd)
+    d.close()
+    router.close()
+
+fn main:
+    test_z1_z2_greeting()
+    test_z3_frame_codec()
+    test_z4_ready_metadata_roles_and_coalesced_data()
+    test_z5_z14_z15_z18_incremental_decoder()
+    test_z13_resumable_out_queue()
+    test_z6_z7_z16_router_dealer_req_and_handover()
+    test_z8_z17_pub_sub()
+    test_z9_z10_z11_z12_ping_pong_expiry_and_staged_greeting()
+    print("ok")
