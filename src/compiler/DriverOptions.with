@@ -479,6 +479,13 @@ fn parse_build_command_options(argc: i32) -> BuildCommandParseResult:
     let emit_shared = driver_has_flag(argc, "--emit-shared")
     let emit_session_rt = driver_has_flag(argc, "--emit-session-rt")
     let emit_modes = (emit_c as i32) + (emit_obj as i32) + (emit_shared as i32) + (emit_session_rt as i32)
+    if emit_c and emit_obj and not emit_shared and not emit_session_rt:
+        return BuildCommandParseResult {
+            ok: false,
+            error_msg: "--emit-c and --emit-obj are mutually exclusive",
+            build,
+            graph,
+        }
     if emit_modes > 1:
         return BuildCommandParseResult {
             ok: false,

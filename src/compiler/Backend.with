@@ -16,7 +16,7 @@ use AnalysisTypes
 use InternPool
 use std.string.StringBuilder
 
-extern fn wl_set_active_reloc_mode(mode: i32) -> Unit
+extern fn wl_set_active_reloc_mode(mode: i32)
 
 fn backend_debug_pool_flow_enabled() -> bool:
     let raw = runtime_getenv("WITH_DEBUG_POOL_FLOW")

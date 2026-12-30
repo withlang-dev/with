@@ -677,7 +677,7 @@ impl Compilation:
                 continue
             let name = embedded_bundle_name(bi)
             bundle_interfaces_record_embedded_providers(name, embedded_bundle_interface_text(bi))
-            if (emit_c_in_unit or config.shared_runtime_path.len() > 0) and name != "rt":
+            if emit_c_in_unit and name != "rt":
                 continue
             if name == "rt":
                 rt_registered = true
