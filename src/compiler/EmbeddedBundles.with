@@ -129,6 +129,6 @@ fn bundle_provided_contract(provides: &List[str], symbol: &str) -> str:
 fn bundle_manifest_is_runtime(manifest: &str) -> bool:
     let paths = bundle_manifest_paths(manifest)
     for path in paths:
-        if path.starts_with("<embedded-rt>/"):
+        if path.starts_with("<embedded-rt>/") or path.starts_with("rt/"):
             return true
     false

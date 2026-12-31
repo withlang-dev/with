@@ -1,4 +1,5 @@
 use compiler.EmbeddedRuntimeData
+use compiler.RuntimeArtifact
 use TargetSpec
 
 fn EMBEDDED_RT_PREFIX: "<embedded-rt>/"
@@ -15,24 +16,17 @@ fn embedded_rt_list_modules():
 fn embedded_rt_display_path(rel_path: &str):
     EMBEDDED_RT_PREFIX() ++ rel_path
 
+fn embedded_rt_inventory_row() -> RtInventoryLookup:
+    let parsed = rt_inventory_parse(embedded_rt_modules_tsv_data())
+    rt_inventory_lookup(parsed, target_spec_resolved_name())
+
 fn embedded_rt_platform_file() -> str:
-    var kind = target_spec_active_kind()
-    if kind == 0:
-        kind = target_spec_host_kind()
-    if kind == 1: return "rt/linux_x86_64.with"
-    if kind == 2: return "rt/linux_aarch64.with"
-    if kind == 4: return "rt/darwin_aarch64.with"
-    if kind == 5: return "rt/windows_x86_64.with"
-    if kind == 6: return "rt/windows_aarch64.with"
-    if kind == 7 or kind == 8: return "rt/wasm.with"
-    ""
+    let row = embedded_rt_inventory_row()
+    if row.found: row.platform_module else: ""
 
 fn embedded_rt_fiber_core_file() -> str:
-    let platform = embedded_rt_platform_file()
-    if platform.len() == 0:
-        return ""
-    if platform == "rt/wasm.with": return "rt/fiber_stubs.with"
-    if platform.starts_with("rt/windows"): "rt/fiber_core_windows.with" else: "rt/fiber_core_darwin.with"
+    let row = embedded_rt_inventory_row()
+    if row.found: row.fiber_core_module else: ""
 
 fn embedded_rt_real_path(rel_path: &str) -> str:
     if rel_path == "rt/platform.with": return embedded_rt_platform_file()
@@ -42,18 +36,12 @@ fn embedded_rt_real_path(rel_path: &str) -> str:
     rel_path ++ ""
 
 fn embedded_rt_unit_files() -> List[str]:
-    let files: List[str] = []
-    let platform = embedded_rt_platform_file()
-    if platform.len() == 0:
+    let row = embedded_rt_inventory_row()
+    var files = List[str].with_capacity(row.modules.len())
+    if not row.found:
         return files
-    files.push("rt/rt_core.with")
-    files.push(platform ++ "")
-    files.push("rt/panic_runtime.with")
-    if platform != "rt/wasm.with":
-        files.push("rt/channel_runtime.with")
-        files.push("rt/fiber_runtime.with")
-    files.push(embedded_rt_fiber_core_file())
-    files.push("rt/compat_runtime.with")
+    for stem in row.modules:
+        files.push("rt/" ++ stem ++ ".with")
     files
 
 fn embedded_rt_resolve_path(rel_path: &str) -> str:

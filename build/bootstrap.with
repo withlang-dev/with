@@ -7,6 +7,7 @@ use build.compiler
 use build.compiler_layers
 use build.corpora
 use build.retention
+use build.runtime
 use build.seed
 use build.budget
 
@@ -747,10 +748,12 @@ fn bs_seed_compile_stage0_rt(ctx: &ActionCtx, driver_cmd: &str, work_dir: &str, 
     if fs.write_text(bs_join(stage_root, "seed.lock"), "# ephemeral stage0 marker\n") != 0:
         return bs_fail(ctx, "could not write stage0 marker")
     let plat = bs_host_target_tag()
-    let fiber_core = if os() == "Windows": "fiber_core_windows" else: "fiber_core_darwin"
-    let mods = ["rt_core", plat, "panic_runtime", "channel_runtime", "fiber_runtime", fiber_core]
+    let mods_csv = br_rt_modules_for_target(fs, plat)
+    if mods_csv.len() == 0:
+        return bs_fail(ctx, "missing runtime inventory entry for host '" ++ plat ++ "' in rt/modules.tsv")
     var root_src = ""
-    for m in mods:
+    for m in mods_csv.split(","):
+        if m == "compat_runtime": continue
         let src_path = "rt/" ++ m ++ ".with"
         var text = fs.read_text(src_path)
         if text.len() == 0:

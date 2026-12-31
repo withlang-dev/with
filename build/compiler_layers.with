@@ -68,7 +68,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "base-core",
         "src",
-        "Diagnostic.with,DiagnosticRender.with,FnAbi.with,InternPool.with,MathBuiltins.with,SemaTypes.with,Source.with,Span.with,TargetSpec.with,Token.with,compiler/AbiStamp.with,compiler/BundleInterfaces.with,compiler/CNameEscape.with,compiler/LibcSymbols.with,compiler/Runtime.with,compiler/SourceExt.with,compiler/foundation/Ids.with,compiler/foundation/Types.with,compiler/foundation/Values.with",
+        "Diagnostic.with,DiagnosticRender.with,FnAbi.with,InternPool.with,MathBuiltins.with,SemaTypes.with,Source.with,Span.with,TargetSpec.with,Token.with,compiler/AbiStamp.with,compiler/BundleInterfaces.with,compiler/CNameEscape.with,compiler/LibcSymbols.with,compiler/Runtime.with,compiler/RuntimeArtifact.with,compiler/SourceExt.with,compiler/foundation/Ids.with,compiler/foundation/Types.with,compiler/foundation/Values.with",
         "",
     ))
     // Wave 1 (parallel): ast-parse || go-migrate || embedded-std || base-bridges
