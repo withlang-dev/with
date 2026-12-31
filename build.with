@@ -76,30 +76,18 @@ fn runtime_producer_target(name: &str, compiler: &str, dir: &str, object_targets
 // unit, in full, by `compiler` into <dir>/rt.{o,wi,manifest}; a compiler of
 // the next generation embeds it, and rt-bundle-fixpoint proves the embedded
 // bytes are the in-unit result.
-fn rt_module_stem(path: &str) -> str: path.slice(3, path.len() - 5)
-
-fn rt_bundle_modules(host_runtime: &HostRuntimeSpec) -> str:
-    "rt_core," ++ rt_module_stem(host_runtime.platform_source) ++ ",panic_runtime,channel_runtime,fiber_runtime," ++ rt_module_stem(host_runtime.fiber_core_source) ++ ",compat_runtime"
-
 fn rt_bundle_root_target(host_runtime: &HostRuntimeSpec) -> Target:
-    rt_bundle_root_target_named("rt-bundle-root", "out/gen/rt_bundle.with", rt_bundle_modules(host_runtime))
+    rt_bundle_root_target_named("rt-bundle-root", "out/gen/rt_bundle.with", wo_host_target())
 
-fn rt_bundle_root_target_named(name: &str, output: &str, modules: &str) -> Target:
+fn rt_bundle_root_target_named(name: &str, output: &str, target_tag: &str) -> Target:
     var target = target_new(.Action, build_owned_text(name), "").output(build_owned_text(output))
     target.action = run_rt_bundle_root_action
-    target = target.arg("modules=" ++ modules)
+    target = target.arg("target=" ++ target_tag)
+    target = target.input("rt/modules.tsv")
     target = target.input("build/rt_bundle.with")
     target.write_scope("out/gen")
 
-// A cross tag's runtime module set: the tag's platform module and its
-// fiber core (fiber_core_darwin serves every POSIX target), the rest shared
-// — the set the compiler's own in-unit parse uses for that target
-// (EmbeddedRuntime.embedded_rt_platform_file / embedded_rt_fiber_core_file).
-fn cross_rt_bundle_modules(tag: &str) -> str:
-    let fiber_core = if tag.starts_with("windows"): "fiber_core_windows" else: "fiber_core_darwin"
-    "rt_core," ++ tag ++ ",panic_runtime,channel_runtime,fiber_runtime," ++ fiber_core ++ ",compat_runtime"
-
-fn rt_bundle_target(name: &str, compiler: &str, dir: &str, dep: &str, host_runtime: &HostRuntimeSpec) -> Target:
+fn rt_bundle_target(name: &str, compiler: &str, dir: &str, dep: &str, ctx: &BuildCtx) -> Target:
     var target = target_new(.Action, build_owned_text(name), "").output(dir ++ "/rt.o")
     target.action = run_rt_bundle_build_action
     target = target.compiler(compiler)
@@ -109,13 +97,7 @@ fn rt_bundle_target(name: &str, compiler: &str, dir: &str, dep: &str, host_runti
     target = target.arg("root=out/gen/rt_bundle.with")
     target = target.input("out/gen/rt_bundle.with")
     target = target.dep("rt-bundle-root")
-    target = target.input("rt/rt_core.with")
-    target = target.input(build_owned_text(host_runtime.platform_source))
-    target = target.input("rt/panic_runtime.with")
-    target = target.input("rt/channel_runtime.with")
-    target = target.input("rt/fiber_runtime.with")
-    target = target.input(build_owned_text(host_runtime.fiber_core_source))
-    target = target.input("rt/compat_runtime.with")
+    target = target_with_embedded_runtime_inputs(target, ctx)
     target = target.extra_output(dir ++ "/rt.wi")
     target = target.extra_output(dir ++ "/rt.manifest")
     target = target.extra_output(dir ++ "/rt.fp")
@@ -272,9 +254,6 @@ fn target_with_rt_bundle_blobs_as(target: Target, dir: &str, dep: &str, symbol: 
 // corpus bundles' imports are checked against (D138), and the next stage
 // embeds it in its `rt@wasm32` slot, so a `--target wasm32` link of a unit
 // compiled against the runtime interface finds the runtime of its target.
-fn wasm32_rt_bundle_modules() -> str:
-    "rt_core,wasm,panic_runtime,fiber_stubs,compat_runtime"
-
 // Every target beside the host whose runtime bundle each stage builds and
 // the next stage embeds as its `rt@<tag>` slot: a `--target <tag>` check or
 // link of a unit compiled against the runtime interface needs the runtime
@@ -296,18 +275,13 @@ fn carried_bundle_tags() -> List[str]:
         if tag != wo_host_target(): tags.push(build_owned_text(tag))
     tags
 
-fn tag_rt_bundle_modules(tag: &str) -> str:
-    if tag == "wasm32": wasm32_rt_bundle_modules() else: cross_rt_bundle_modules(tag)
-
-// The tag's runtime bundle root a stage compiles (its own file: the cross
-// compilers' roots, `<p>rt-bundle-root`, are the release's).
 fn tag_rt_bundle_root(tag: &str) -> str:
     "out/gen/rt_bundle_" ++ tag ++ "_stage.with"
 
 fn tag_rt_bundle_root_target(tag: &str) -> Target:
-    rt_bundle_root_target_named("rt-bundle-root-" ++ tag, tag_rt_bundle_root(tag), tag_rt_bundle_modules(tag))
+    rt_bundle_root_target_named("rt-bundle-root-" ++ tag, tag_rt_bundle_root(tag), tag)
 
-fn tag_rt_bundle_target(tag: &str, name: &str, compiler: &str, dir: &str, dep: &str) -> Target:
+fn tag_rt_bundle_target(tag: &str, name: &str, compiler: &str, dir: &str, dep: &str, ctx: &BuildCtx) -> Target:
     let root = tag_rt_bundle_root(tag)
     var target = target_new(.Action, build_owned_text(name), "").output(dir ++ "/rt.o")
     target.action = run_rt_bundle_build_action
@@ -319,8 +293,7 @@ fn tag_rt_bundle_target(tag: &str, name: &str, compiler: &str, dir: &str, dep: &
     target = target.arg("target=" ++ cross_triple(tag))
     target = target.input(build_owned_text(root))
     target = target.dep("rt-bundle-root-" ++ tag)
-    for stem in tag_rt_bundle_modules(tag).split(","):
-        target = target.input("rt/" ++ stem ++ ".with")
+    target = target_with_embedded_runtime_inputs(target, ctx)
     target = target.extra_output(dir ++ "/rt.wi")
     target = target.extra_output(dir ++ "/rt.manifest")
     target = target.extra_output(dir ++ "/rt.fp")
@@ -627,7 +600,7 @@ fn add_cross_rt_targets(out0: Build, ctx: &BuildCtx, tag: &str, p: &str, group_n
 // stage1's runtime objects and corpus bundles compile after stage1-rt-bundle:
 // their std imports read the runtime's interface from it (D30 step 3), the
 // bundle being the one unit that reads the runtime's source.
-fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundles: &List[TargetBundles]):
+fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundles: &List[TargetBundles], ctx: &BuildCtx):
     var out = out0
     let corpus_plans = bundles_for(bundles, wo_host_target())
     let dir = "out/bootstrap/lib"
@@ -637,10 +610,10 @@ fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundl
     objects.push("stage1-cimport-stubs-object")
     out = out.add_target(target_new(.CompileAsmObject, "stage1-fiber-asm-object", build_owned_text(host_runtime.fiber_asm_source)).output(dir ++ "/fiber_asm.o"))
     objects.push("stage1-fiber-asm-object")
-    out = out.add_target(rt_bundle_target("stage1-rt-bundle", stage1, dir, "stage1", host_runtime))
+    out = out.add_target(rt_bundle_target("stage1-rt-bundle", stage1, dir, "stage1", ctx))
     objects.push("stage1-rt-bundle")
     for tag in stage_rt_bundle_tags():
-        out = out.add_target(tag_rt_bundle_target(tag, "stage1-rt-bundle-" ++ tag, stage1, dir ++ "/cross/" ++ tag, "stage1"))
+        out = out.add_target(tag_rt_bundle_target(tag, "stage1-rt-bundle-" ++ tag, stage1, dir ++ "/cross/" ++ tag, "stage1", ctx))
         objects.push("stage1-rt-bundle-" ++ tag)
     out = out.add_target(with_object_target("stage1-llvm-bridge-object", stage1, "src/compiler/LlvmBridge.with", dir ++ "/llvm_bridge.o", "-O1", "stage1-rt-bundle"))
     objects.push("stage1-llvm-bridge-object")
@@ -1107,7 +1080,7 @@ fn target_with_embedded_runtime_inputs(target: Target, ctx: &BuildCtx) -> Target
     let files = ctx.fs().list_files("rt")
     for i in 0..files.len():
         let path = files[i]
-        if path.ends_with(".with"):
+        if path.ends_with(".with") or path == "rt/modules.tsv":
             out = out.input(build_owned_text(path))
     out
 
@@ -1167,7 +1140,7 @@ fn target_with_generation_inputs(target: Target, ctx: &BuildCtx) -> Target:
     for di in 0..dirs.len():
         let files = ctx.fs().list_files(dirs[di])
         for fi in 0..files.len():
-            if files[fi].ends_with(".with"):
+            if compiler_generation_is_source_file(files[fi]):
                 out = out.input(build_owned_text(files[fi]))
     out
 
@@ -4311,6 +4284,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     stage1 = stage1.arg("runtime-root=out/bootstrap-lib")
     stage1 = stage1.arg("runtime-producer=out/bootstrap-lib/.producer")
     stage1 = stage1.input("out/bootstrap-lib/.producer")
+    stage1 = target_with_generation_inputs(stage1, &ctx)
     stage1 = stage1.dep("bootstrap-runtime-producer")
     out = out.add_target(stage1)
 
@@ -4318,7 +4292,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     // out/bootstrap/lib beside it. stage2 links them (stage1 compiled its
     // code), stage2 and stage3 embed them, and stage1 run by hand finds them
     // as <compiler_dir>/../lib — its own embedded runtime is the seed's.
-    out = add_stage1_runtime_targets(out, host_runtime, bundles)
+    out = add_stage1_runtime_targets(out, host_runtime, bundles, &ctx)
     out = add_wo_targets(out, ctx, bundles)
 
     // Dev tier (D14): the sanctioned iterate loop. One self-compile —
@@ -4381,6 +4355,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     stage2 = stage2.arg("runtime-root=out/bootstrap/lib")
     stage2 = stage2.arg("runtime-producer=out/bootstrap/lib/.producer")
     stage2 = stage2.input("out/bootstrap/lib/.producer")
+    stage2 = target_with_generation_inputs(stage2, &ctx)
     stage2 = stage2.dep("stage1-runtime")
     // stage1's compile of the compiler, unit by unit (see fixpoint-compare).
     stage2 = stage2.arg("unit-digests=" ++ FIXPOINT_STAGE2_UNITS).extra_output(FIXPOINT_STAGE2_UNITS)
@@ -4416,6 +4391,7 @@ pub fn build(ctx: BuildCtx) -> Build:
     stage3 = stage3.arg("runtime-producer=out/bootstrap/lib/.producer")
     stage3 = stage3.input("out/bootstrap/lib/.producer")
     stage3 = stage3.input("out/lib/.producer")
+    stage3 = target_with_generation_inputs(stage3, &ctx)
     stage3 = stage3.dep("runtime")
     stage3 = stage3.dep("llvm-link-metadata")
     out = out.add_target(stage3)
@@ -4583,10 +4559,10 @@ pub fn build(ctx: BuildCtx) -> Build:
     fiber_asm = fiber_asm.dep("stage1")
     out = out.add_target(fiber_asm)
     out = out.add_target(rt_bundle_root_target(&host_runtime))
-    out = out.add_target(rt_bundle_target("rt-bundle", stage_compiler_bin("with-stage2"), "out/lib", "stage2", host_runtime))
+    out = out.add_target(rt_bundle_target("rt-bundle", stage_compiler_bin("with-stage2"), "out/lib", "stage2", &ctx))
     for tag in stage_rt_bundle_tags():
         out = out.add_target(tag_rt_bundle_root_target(tag))
-        out = out.add_target(tag_rt_bundle_target(tag, "rt-bundle-" ++ tag, stage_compiler_bin("with-stage2"), "out/lib/cross/" ++ tag, "stage2"))
+        out = out.add_target(tag_rt_bundle_target(tag, "rt-bundle-" ++ tag, stage_compiler_bin("with-stage2"), "out/lib/cross/" ++ tag, "stage2", &ctx))
 
     var embedded_objects = target_new(.EmbedObjectFiles, "embedded-objects-asm", "").output("out/lib/embedded_objects.s")
     embedded_objects = embedded_objects.input("out/lib/cimport_stubs.o")

@@ -1,0 +1,182 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+use std.crypto.sha256
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    let temp = env("TEMP")
+    if temp.len() > 0: return temp
+    "/tmp"
+
+fn parent_dir(path: &str) -> str:
+    var i = path.len() - 1
+    while i > 0:
+        if path[i] == '/' or path[i] == '\\': return path.slice(0, i)
+        i -= 1
+    "."
+
+fn copy_rt_dir(src_lib: &str, dst: &str, gen: &str):
+    let _c = remove_tree(dst)
+    assert(mkdir_p(dst).is_ok())
+    assert(write_file(dst ++ "/.producer", gen ++ "\n").is_ok())
+    for name in ["rt.o", "rt.wi", "rt.manifest", "cimport_stubs.o", "fiber_asm.o"]:
+        let from = if file_exists(src_lib ++ "/" ++ name): src_lib ++ "/" ++ name else: "out/lib/" ++ name
+        assert(file_exists(from), "missing runtime artifact source: " ++ from)
+        let bytes = read_bytes(from).unwrap()
+        assert(write_bytes(dst ++ "/" ++ name, &bytes).is_ok())
+
+fn sha256_file_hex(path: &str) -> str:
+    let raw = read_bytes(path).unwrap()
+    var s = ""
+    for b in raw:
+        s = s ++ str_from_byte(b as i32)
+    var digest: [32]u8 = [0 as u8; 32]
+    sha256_hash_str(&s, &raw mut digest[0] as *mut u8)
+    sha256_hex(&digest[0] as *const u8)
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let base = temp_root() ++ f"/with-behav-rt-art-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let gen_run = run_to_files(&[compiler, "version", "--generation"], base ++ "/gen.out", base ++ "/gen.err", 20000)
+    assert(gen_run.code == 0)
+    let gen = (read_file(base ++ "/gen.out") ?? "").trim()
+    let src_lib = parent_dir(parent_dir(compiler)) ++ "/lib"
+
+    let prog = base ++ "/hello.with"
+    assert(write_file(prog, "fn main:\n    print(\"ok-rt\")\n").is_ok())
+    let prev_root = env("WITH_RUNTIME_ROOT")
+
+    let good_root = base ++ "/good-root"
+    copy_rt_dir(src_lib, good_root, gen)
+    set_env("WITH_RUNTIME_ROOT", good_root)
+    let good_bin = base ++ "/hello_good"
+    let r_good = run_to_files(&[compiler, "build", prog, "-O1", "-o", good_bin], base ++ "/g.out", base ++ "/g.err", 60000)
+    let g_err = read_file(base ++ "/g.err") ?? ""
+    assert(r_good.code == 0, f"positive control WITH_RUNTIME_ROOT failed: {g_err}")
+
+    let bad_obj_root = base ++ "/bad-obj-root"
+    copy_rt_dir(src_lib, bad_obj_root, gen)
+    var obj_bytes = read_bytes(bad_obj_root ++ "/rt.o").unwrap()
+    assert(obj_bytes.len() > 32)
+    obj_bytes[obj_bytes.len() - 1] = obj_bytes[obj_bytes.len() - 1] ^ (1 as u8)
+    assert(write_bytes(bad_obj_root ++ "/rt.o", &obj_bytes).is_ok())
+    set_env("WITH_RUNTIME_ROOT", bad_obj_root)
+    let bad_obj_bin = base ++ "/hello_bad_obj"
+    let r_bad_obj = run_to_files(&[compiler, "build", prog, "-O1", "-o", bad_obj_bin], base ++ "/bo.out", base ++ "/bo.err", 60000)
+    let bo_err = read_file(base ++ "/bo.err") ?? ""
+    assert(r_bad_obj.code != 0 and not file_exists(bad_obj_bin), "tampered rt.o unexpectedly linked!")
+    assert(bo_err.contains("object-sha") or bo_err.contains("object digest"), "tampered rt.o missing diagnostic: " ++ bo_err)
+
+    let bad_wi_root = base ++ "/bad-wi-root"
+    copy_rt_dir(src_lib, bad_wi_root, gen)
+    let wi_orig = read_file(bad_wi_root ++ "/rt.wi") ?? ""
+    assert(write_file(bad_wi_root ++ "/rt.wi", wi_orig ++ "\n// tampered\n").is_ok())
+    set_env("WITH_RUNTIME_ROOT", bad_wi_root)
+    let bad_wi_bin = base ++ "/hello_bad_wi"
+    let r_bad_wi = run_to_files(&[compiler, "build", prog, "-O1", "-o", bad_wi_bin], base ++ "/bw.out", base ++ "/bw.err", 60000)
+    let bw_err = read_file(base ++ "/bw.err") ?? ""
+    assert(r_bad_wi.code != 0 and not file_exists(bad_wi_bin), "tampered rt.wi unexpectedly linked!")
+    assert(bw_err.contains("interface"), "tampered rt.wi missing diagnostic: " ++ bw_err)
+
+    let bad_prof_root = base ++ "/bad-prof-root"
+    copy_rt_dir(src_lib, bad_prof_root, gen)
+    let m_orig = read_file(bad_prof_root ++ "/rt.manifest") ?? ""
+    assert(m_orig.contains("profile hosted-runtime"), "rt.manifest missing profile field")
+    assert(m_orig.contains("object-sha "), "rt.manifest missing object-sha field")
+    assert(m_orig.contains("pic "), "rt.manifest missing pic field")
+    assert(write_file(bad_prof_root ++ "/rt.manifest", m_orig.replace("profile hosted-runtime", "profile freestanding")).is_ok())
+    set_env("WITH_RUNTIME_ROOT", bad_prof_root)
+    let bad_prof_bin = base ++ "/hello_bad_prof"
+    let r_bad_prof = run_to_files(&[compiler, "build", prog, "-O1", "-o", bad_prof_bin], base ++ "/bp.out", base ++ "/bp.err", 60000)
+    let bp_err = read_file(base ++ "/bp.err") ?? ""
+    assert(r_bad_prof.code != 0 and not file_exists(bad_prof_bin), "wrong profile rt.manifest unexpectedly linked!")
+    assert(bp_err.contains("profile"), "wrong profile missing diagnostic: " ++ bp_err)
+
+    let partial_root = base ++ "/partial-root"
+    copy_rt_dir(src_lib, partial_root, gen)
+    let _rm = remove_file(partial_root ++ "/rt.o")
+    set_env("WITH_RUNTIME_ROOT", partial_root)
+    let partial_bin = base ++ "/hello_partial"
+    let r_partial = run_to_files(&[compiler, "build", prog, "-O1", "-o", partial_bin], base ++ "/pt.out", base ++ "/pt.err", 60000)
+    assert(r_partial.code != 0 and not file_exists(partial_bin), "partial runtime root unexpectedly linked!")
+
+    set_env("WITH_RUNTIME_ROOT", prev_root)
+
+    let r_rt_override = run_to_files(&[compiler, "check", prog, "--link-bundle", good_root ++ "/rt"], base ++ "/ov.out", base ++ "/ov.err", 60000)
+    let ov_err = read_file(base ++ "/ov.err") ?? ""
+    assert(r_rt_override.code != 0 and ov_err.contains("cannot override the compiler runtime bundle"), "explicit --link-bundle runtime override was not refused: " ++ ov_err)
+
+    let host = os()
+    if host == "Macos":
+        let srt_dir = base ++ "/session-rt"
+        let r_emit = run_to_files(&[compiler, "build", "--emit-session-rt", "-O1", "-o", srt_dir], base ++ "/sr.out", base ++ "/sr.err", 120000)
+        let sr_err = read_file(base ++ "/sr.err") ?? ""
+        assert(r_emit.code == 0, f"--emit-session-rt failed: {sr_err}")
+        let meta = read_file(srt_dir ++ "/with_session_rt.meta") ?? ""
+        assert(meta.contains("profile hosted-runtime"))
+        assert(meta.contains("rt-obj-sha "))
+        assert(meta.contains("fiber-asm-sha "))
+        assert(meta.contains("dylib-sha "))
+
+        let cell_src = base ++ "/cell.with"
+        assert(write_file(cell_src, "@[c_export(\"with_art_cell\")]\nfn val() -> i64: 7\n").is_ok())
+        let dylib_path = srt_dir ++ "/libwith_session_rt.dylib"
+        let cell_ok = base ++ "/cell_ok.dylib"
+        let r_cell_ok = run_to_files(&[compiler, "build", cell_src, "--emit-shared", "--shared-runtime", dylib_path, "-O1", "-o", cell_ok], base ++ "/co.out", base ++ "/co.err", 120000)
+        assert(r_cell_ok.code == 0, "positive shared cell build failed: " ++ (read_file(base ++ "/co.err") ?? ""))
+
+        let orig_dylib = read_bytes(dylib_path).unwrap()
+        var tampered = read_bytes(dylib_path).unwrap()
+        tampered[tampered.len() - 1] = tampered[tampered.len() - 1] ^ (1 as u8)
+        assert(write_bytes(dylib_path, &tampered).is_ok())
+        let cell_tamp = base ++ "/cell_tamp.dylib"
+        let r_tamp = run_to_files(&[compiler, "build", cell_src, "--emit-shared", "--shared-runtime", dylib_path, "-O1", "-o", cell_tamp], base ++ "/ct.out", base ++ "/ct.err", 120000)
+        let ct_err = read_file(base ++ "/ct.err") ?? ""
+        assert(r_tamp.code != 0 and not file_exists(cell_tamp), "tampered session dylib linked!")
+        assert(ct_err.contains("dylib-sha"), "tampered session dylib missing dylib-sha diagnostic: " ++ ct_err)
+
+        var exec_hdr = read_bytes(dylib_path).unwrap()
+        exec_hdr = orig_dylib
+        exec_hdr[12] = 2 as u8
+        exec_hdr[13] = 0 as u8
+        exec_hdr[14] = 0 as u8
+        exec_hdr[15] = 0 as u8
+        assert(write_bytes(dylib_path, &exec_hdr).is_ok())
+        let new_sha = sha256_file_hex(dylib_path)
+        var new_meta = ""
+        for ln in meta.split("\n"):
+            if ln.starts_with("dylib-sha "):
+                new_meta = new_meta ++ "dylib-sha " ++ new_sha ++ "\n"
+            else if ln.len() > 0:
+                new_meta = new_meta ++ ln ++ "\n"
+        assert(write_file(srt_dir ++ "/with_session_rt.meta", new_meta).is_ok())
+        let cell_exec = base ++ "/cell_exec.dylib"
+        let r_exec = run_to_files(&[compiler, "build", cell_src, "--emit-shared", "--shared-runtime", dylib_path, "-O1", "-o", cell_exec], base ++ "/ce.out", base ++ "/ce.err", 120000)
+        let ce_err = read_file(base ++ "/ce.err") ?? ""
+        assert(r_exec.code != 0 and not file_exists(cell_exec), "MH_EXECUTE session runtime with matching sha linked!")
+        assert(ce_err.contains("MH_DYLIB") or ce_err.contains("Mach-O"), "MH_EXECUTE missing diagnostic: " ++ ce_err)
+
+        assert(write_bytes(dylib_path, &orig_dylib).is_ok())
+        var bad_prov_meta = ""
+        for ln in meta.split("\n"):
+            if ln.starts_with("rt-obj-sha "):
+                bad_prov_meta = bad_prov_meta ++ "rt-obj-sha 0000000000000000000000000000000000000000000000000000000000000000\n"
+            else if ln.len() > 0:
+                bad_prov_meta = bad_prov_meta ++ ln ++ "\n"
+        assert(write_file(srt_dir ++ "/with_session_rt.meta", bad_prov_meta).is_ok())
+        let cell_prov = base ++ "/cell_prov.dylib"
+        let r_prov = run_to_files(&[compiler, "build", cell_src, "--emit-shared", "--shared-runtime", dylib_path, "-O1", "-o", cell_prov], base ++ "/cp.out", base ++ "/cp.err", 120000)
+        let cp_err = read_file(base ++ "/cp.err") ?? ""
+        assert(r_prov.code != 0 and not file_exists(cell_prov), "session runtime with mismatched rt-obj-sha linked!")
+        assert(cp_err.contains("rt-obj-sha"), "mismatched rt-obj-sha missing diagnostic: " ++ cp_err)
+
+    let _done = remove_tree(base)
+    print("ok")

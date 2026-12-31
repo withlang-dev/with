@@ -2786,21 +2786,77 @@ pub fn compiler_tree_sha(fs: &ToolFs, dir: &str) -> str:
     compiler_sha256_text(fs, combined)
 
 // #1815 (D30): the generation of the compiler this tree builds — its src/
-// (how code compiles) and rt/ (the runtime it compiles). stage1, stage2 and
-// the release of one tree are one generation; the seed that built stage1 is
-// another. Stamped into every compiler binary and recorded beside every
-// runtime object set, so a link can refuse objects of another generation.
-pub fn compiler_generation(fs: &ToolFs) -> str:
+// (how code compiles), rt/ (the runtime + rt/modules.tsv), runtime/*.s (the
+// target assembly), and the target-to-assembly/backend/profile config.
+// stage1, stage2 and the release of one tree are one generation; the seed
+// that built stage1 is another. Stamped into every compiler binary and
+// recorded beside every runtime object set, so a link can refuse objects of
+// another generation.
+pub fn compiler_generation_is_source_file(path: &str) -> bool:
+    let norm = path.replace("\\", "/")
+    if norm.starts_with("src/") and norm.ends_with(".with"):
+        return true
+    if norm.starts_with("rt/") and (norm.ends_with(".with") or norm == "rt/modules.tsv"):
+        return true
+    if norm.starts_with("runtime/") and norm.ends_with(".s"):
+        return true
+    false
+
+pub fn compiler_generation_config_record() -> str:
+    "asm-map darwin_aarch64=runtime/fiber_asm_aarch64.s\n" ++
+    "asm-map linux_x86_64=runtime/fiber_asm_linux_x86_64.s\n" ++
+    "asm-map linux_aarch64=runtime/fiber_asm_linux_aarch64.s\n" ++
+    "asm-map windows_x86_64=runtime/fiber_asm_windows_x86_64.s\n" ++
+    "asm-map windows_aarch64=runtime/fiber_asm_windows_aarch64.s\n" ++
+    "asm-map wasm32=none\n" ++
+    "asm-map wasm64=none\n" ++
+    "profiles freestanding,core-alloc,hosted-no-runtime,hosted-runtime,wasm-minimal\n" ++
+    "backends llvm-o1,c\n"
+
+fn compiler_generation_files_at(fs: &ToolFs, base_prefix: &str, dir: &str) -> List[str]:
+    let scan_dir = if base_prefix.len() > 0: base_prefix ++ "/" ++ dir else: compiler_owned_text(dir)
+    let strip_prefix = if base_prefix.len() > 0: base_prefix ++ "/" else: ""
+    let listing = fs.list_files(scan_dir)
+    var out = []
+    for entry in listing:
+        let full = entry.replace("\\", "/")
+        let rel = if strip_prefix.len() > 0 and full.starts_with(strip_prefix): full.slice(strip_prefix.len(), full.len()) else: full
+        if compiler_generation_is_source_file(rel):
+            out.push(compiler_owned_text(rel))
+    comp_sort_strings(out)
+
+fn compiler_generation_tree_sha_at(fs: &ToolFs, base_prefix: &str, dir: &str) -> str:
+    let files = compiler_generation_files_at(fs, base_prefix, dir)
+    if files.len() == 0:
+        return ""
+    var combined = ""
+    for f in files:
+        let full = if base_prefix.len() > 0: base_prefix ++ "/" ++ f else: f
+        let digest = fs.sha256_file(full)
+        if digest.len() != 64:
+            return ""
+        combined = combined ++ f ++ ":" ++ digest ++ "\n"
+    compiler_sha256_text(fs, combined)
+
+pub fn compiler_generation_at(fs: &ToolFs, base_prefix: &str) -> str:
     let dirs = compiler_generation_dirs()
     var record = ""
-    for di in 0..dirs.len():
-        record = record ++ dirs[di] ++ " " ++ compiler_tree_sha(fs, dirs[di]) ++ "\n"
+    for d in dirs:
+        let tree_sha = compiler_generation_tree_sha_at(fs, base_prefix, d)
+        if tree_sha.len() != 64:
+            return ""
+        record = record ++ d ++ " " ++ tree_sha ++ "\n"
+    record = record ++ "config " ++ compiler_sha256_text(fs, compiler_generation_config_record()) ++ "\n"
     compiler_sha256_text(fs, record)
+
+pub fn compiler_generation(fs: &ToolFs) -> str:
+    compiler_generation_at(fs, "")
 
 pub fn compiler_generation_dirs() -> List[str]:
     let dirs: List[str] = List.new()
     dirs.push("src")
     dirs.push("rt")
+    dirs.push("runtime")
     dirs
 
 type CompStampPatch { off: i64, rep: str }

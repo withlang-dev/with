@@ -1,0 +1,393 @@
+//! expect-stdout: ok
+
+use std.fs
+use TargetSpec
+use compiler.BundleInterfaces
+use compiler.EmbeddedRuntime
+use compiler.RuntimeArtifact
+
+fn push_u16_le(mut buf: List[u8], v: i64):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+
+fn push_u32_le(mut buf: List[u8], v: i64):
+    buf.push((v & 0xff) as u8)
+    buf.push(((v >> 8) & 0xff) as u8)
+    buf.push(((v >> 16) & 0xff) as u8)
+    buf.push(((v >> 24) & 0xff) as u8)
+
+fn push_u64_le(mut buf: List[u8], v: i64):
+    push_u32_le(buf, v & 0xffffffff)
+    push_u32_le(buf, (v >> 32) & 0xffffffff)
+
+fn push_str_bytes(mut buf: List[u8], s: &str):
+    for b in s.bytes():
+        buf.push(b)
+
+fn push_zeros(mut buf: List[u8], n: i64):
+    var i: i64 = 0
+    while i < n:
+        buf.push(0 as u8)
+        i += 1
+
+fn bytes_to_str(bytes: &List[u8]) -> str:
+    var out = ""
+    for b in bytes:
+        out = out ++ str_from_byte(b as i32)
+    out
+
+fn make_macho64(cputype: i64, filetype: i64) -> str:
+    var buf: List[u8] = []
+    push_u32_le(buf, 0xfeedfacf)
+    push_u32_le(buf, cputype)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, filetype)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 0)
+    bytes_to_str(&buf)
+
+fn make_elf64(e_type: i64, e_machine: i64, with_interp: bool, with_df1_pie: bool, header_only: bool) -> str:
+    var buf: List[u8] = []
+    buf.push(0x7f as u8)
+    buf.push('E' as u8)
+    buf.push('L' as u8)
+    buf.push('F' as u8)
+    buf.push(2 as u8)
+    buf.push(1 as u8)
+    buf.push(1 as u8)
+    push_zeros(buf, 9)
+    push_u16_le(buf, e_type)
+    push_u16_le(buf, e_machine)
+    push_u32_le(buf, 1)
+    push_u64_le(buf, 0)
+    let phnum: i64 = if header_only: 0 else: 1 + (if with_interp: 1 else: 0) + (if with_df1_pie: 1 else: 0)
+    let phoff: i64 = if phnum > 0: 64 else: 0
+    push_u64_le(buf, phoff)
+    push_u64_le(buf, 0)
+    push_u32_le(buf, 0)
+    push_u16_le(buf, 64)
+    push_u16_le(buf, 56)
+    push_u16_le(buf, phnum)
+    push_u16_le(buf, 0)
+    push_u16_le(buf, 0)
+    push_u16_le(buf, 0)
+    let dyn_off: i64 = 64 + phnum * 56
+    if not header_only:
+        push_u32_le(buf, 1)
+        push_u32_le(buf, 5)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 64)
+        push_u64_le(buf, 64)
+        push_u64_le(buf, 4096)
+    if with_interp:
+        push_u32_le(buf, 3)
+        push_u32_le(buf, 4)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 8)
+    if with_df1_pie:
+        push_u32_le(buf, 2)
+        push_u32_le(buf, 6)
+        push_u64_le(buf, dyn_off)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 32)
+        push_u64_le(buf, 32)
+        push_u64_le(buf, 8)
+        push_u64_le(buf, 0x6ffffffb)
+        push_u64_le(buf, 0x08000000)
+        push_u64_le(buf, 0)
+        push_u64_le(buf, 0)
+    bytes_to_str(&buf)
+
+fn make_pe_dll(machine: i64, characteristics: i64, opt_magic: i64) -> str:
+    var buf: List[u8] = []
+    buf.push('M' as u8)
+    buf.push('Z' as u8)
+    push_zeros(buf, 58)
+    push_u32_le(buf, 64)
+    buf.push('P' as u8)
+    buf.push('E' as u8)
+    buf.push(0 as u8)
+    buf.push(0 as u8)
+    push_u16_le(buf, machine)
+    push_u16_le(buf, 0)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 0)
+    push_u32_le(buf, 0)
+    push_u16_le(buf, 240)
+    push_u16_le(buf, characteristics)
+    push_u16_le(buf, opt_magic)
+    push_zeros(buf, 238)
+    bytes_to_str(&buf)
+
+fn make_ar_member(name: &str, body: &List[u8]) -> List[u8]:
+    var out: List[u8] = []
+    var i: i64 = 0
+    while i < 16:
+        out.push(if i < name.len(): name[i] else: ' ' as u8)
+        i += 1
+    let mid = "0           0     0     100644  "
+    push_str_bytes(out, mid)
+    let sz_s = f"{body.len()}"
+    var si: i64 = 0
+    while si < 10:
+        out.push(if si < sz_s.len(): sz_s[si] else: ' ' as u8)
+        si += 1
+    out.push('`' as u8)
+    out.push('\n' as u8)
+    for b in body:
+        out.push(b)
+    if (body.len() & 1) == 1:
+        out.push('\n' as u8)
+    out
+
+fn make_coff_import_lib(machine: i64, dll_name: &str, is_import: bool) -> str:
+    var ar: List[u8] = []
+    push_str_bytes(ar, "!<arch>\n")
+    var member: List[u8] = []
+    if is_import:
+        push_u16_le(member, 0)
+        push_u16_le(member, 0xffff)
+        push_u16_le(member, 0)
+        push_u16_le(member, machine)
+        push_u32_le(member, 0)
+        let sym = "with_alloc"
+        let payload_len = sym.len() + 1 + dll_name.len() + 1
+        push_u32_le(member, payload_len)
+        push_u16_le(member, 0)
+        push_u16_le(member, 0)
+        push_str_bytes(member, sym)
+        member.push(0 as u8)
+        push_str_bytes(member, dll_name)
+        member.push(0 as u8)
+    else:
+        push_u16_le(member, machine)
+        push_u16_le(member, 0)
+        push_zeros(member, 16)
+    let framed = make_ar_member("with_rt.dll/", &member)
+    for b in framed:
+        ar.push(b)
+    bytes_to_str(&ar)
+
+fn test_inventory_parse_and_embedded_parity():
+    let tsv = read_file("rt/modules.tsv").unwrap()
+    let parsed_lf = rt_inventory_parse(tsv)
+    assert(parsed_lf.ok, "rt/modules.tsv failed parse: " ++ parsed_lf.error)
+    let parsed_crlf = rt_inventory_parse(tsv.replace("\n", "\r\n"))
+    assert(parsed_crlf.ok, "CRLF rt/modules.tsv failed parse: " ++ parsed_crlf.error)
+    assert(parsed_lf.rows.len() == parsed_crlf.rows.len())
+
+    let expected_tags = [
+        ("linux_x86_64", 1, "rt/linux_x86_64.with", "rt/fiber_core_darwin.with", 7),
+        ("linux_aarch64", 2, "rt/linux_aarch64.with", "rt/fiber_core_darwin.with", 7),
+        ("darwin_aarch64", 4, "rt/darwin_aarch64.with", "rt/fiber_core_darwin.with", 7),
+        ("windows_x86_64", 5, "rt/windows_x86_64.with", "rt/fiber_core_windows.with", 7),
+        ("windows_aarch64", 6, "rt/windows_aarch64.with", "rt/fiber_core_windows.with", 7),
+        ("wasm32", 7, "rt/wasm.with", "rt/fiber_stubs.with", 5),
+        ("wasm64", 8, "rt/wasm.with", "rt/fiber_stubs.with", 5),
+    ]
+    let saved_kind = target_spec_active_kind()
+    for (tag, kind, plat, fc, mod_count) in expected_tags:
+        let row = rt_inventory_lookup(&parsed_lf, tag)
+        assert(row.found, "missing inventory row for " ++ tag)
+        assert(row.platform_module == plat)
+        assert(row.fiber_core_module == fc)
+        assert(row.modules.len() == mod_count)
+        assert(row.modules[0] == "rt_core")
+        assert(row.modules[mod_count - 1] == "compat_runtime")
+        target_spec_set_active(kind)
+        assert(embedded_rt_platform_file() == plat)
+        assert(embedded_rt_fiber_core_file() == fc)
+        let ufiles = embedded_rt_unit_files()
+        assert(ufiles.len() == mod_count)
+        for mi in 0..mod_count:
+            assert(ufiles[mi] == "rt/" ++ row.modules[mi] ++ ".with")
+        if tag == "wasm32":
+            assert(embedded_rt_real_path("rt/fiber_core.with") == "rt/fiber_stubs.with")
+            assert(embedded_rt_real_path("rt/fiber_runtime.with") == "rt/fiber_stubs.with")
+            assert(embedded_rt_real_path("rt/channel_runtime.with") == "rt/fiber_stubs.with")
+    target_spec_set_active(3)
+    assert(embedded_rt_platform_file() == "")
+    assert(embedded_rt_unit_files().len() == 0)
+    target_spec_set_active(saved_kind)
+
+    assert(not rt_inventory_lookup(&parsed_lf, "darwin_x86_64").found)
+    assert(not rt_inventory_lookup(&parsed_lf, "avr").found)
+
+    let bad_cols = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\n"
+    assert(not rt_inventory_parse(bad_cols).ok)
+    let dup_tag = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\ndarwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    assert(not rt_inventory_parse(dup_tag).ok)
+    let bad_stem = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,../evil,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    assert(not rt_inventory_parse(bad_stem).ok)
+    let missing_role = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    assert(not rt_inventory_parse(missing_role).ok)
+    let missing_core = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\tdarwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    assert(not rt_inventory_parse(missing_core).ok)
+
+fn make_valid_manifest(target: &str, profile: &str, abi: &str, gen: &str, wi_sha: &str, obj_sha: &str, pic: &str) -> str:
+    "abi-sha " ++ abi ++ "\ntarget " ++ target ++ "\nprofile " ++ profile ++ "\ngeneration " ++ gen ++ "\nobject rt.o\nobject-sha " ++ obj_sha ++ "\npic " ++ pic ++ "\ninterface-sha " ++ wi_sha ++ "\n"
+
+fn test_runtime_artifact_validation():
+    let wi_text = "module <embedded-rt>/rt/rt_core.with\n"
+    let obj_bytes = "ELF_OR_MACHO_OBJECT_BYTES"
+    let wi_sha = bundle_text_sha256(wi_text)
+    let obj_sha = bundle_text_sha256(obj_bytes)
+    let abi = "1111111111111111111111111111111111111111111111111111111111111111"
+    let gen = "2222222222222222222222222222222222222222222222222222222222222222"
+    let good = make_valid_manifest("darwin_aarch64", "hosted-runtime", abi, gen, wi_sha, obj_sha, "1")
+
+    let ok_art = runtime_artifact_validate_bundle("test", "disk", good, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, true)
+    assert(ok_art.ok, "expected valid artifact: " ++ ok_art.error)
+    assert(ok_art.target == "darwin_aarch64")
+    assert(ok_art.profile == "hosted-runtime")
+    assert(ok_art.wi_sha == wi_sha)
+    assert(ok_art.rt_obj_sha == obj_sha)
+    assert(ok_art.pic)
+
+    assert(not runtime_artifact_validate_bundle("test", "disk", "", wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+    assert(not runtime_artifact_validate_bundle("test", "disk", good, "", obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+    assert(not runtime_artifact_validate_bundle("test", "disk", good, wi_text, "", "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let bad_target = make_valid_manifest("linux_x86_64", "hosted-runtime", abi, gen, wi_sha, obj_sha, "1")
+    assert(not runtime_artifact_validate_bundle("test", "disk", bad_target, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let bad_prof = make_valid_manifest("darwin_aarch64", "freestanding", abi, gen, wi_sha, obj_sha, "1")
+    assert(not runtime_artifact_validate_bundle("test", "disk", bad_prof, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let bad_abi = make_valid_manifest("darwin_aarch64", "hosted-runtime", "deadbeef", gen, wi_sha, obj_sha, "1")
+    assert(not runtime_artifact_validate_bundle("test", "disk", bad_abi, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let bad_gen = make_valid_manifest("darwin_aarch64", "hosted-runtime", abi, "3333333333333333333333333333333333333333333333333333333333333333", wi_sha, obj_sha, "1")
+    assert(not runtime_artifact_validate_bundle("test", "disk", bad_gen, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+    assert(runtime_artifact_validate_bundle("test", "disk", bad_gen, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, "", false, false).ok)
+
+    assert(not runtime_artifact_validate_bundle("test", "disk", good, wi_text ++ " ", obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+    assert(not runtime_artifact_validate_bundle("test", "disk", good, wi_text, obj_bytes ++ "x", "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let dup_obj = good ++ "object-sha " ++ obj_sha ++ "\n"
+    assert(not runtime_artifact_validate_bundle("test", "disk", dup_obj, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let no_pic = make_valid_manifest("darwin_aarch64", "hosted-runtime", abi, gen, wi_sha, obj_sha, "0")
+    assert(runtime_artifact_validate_bundle("test", "disk", no_pic, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+    assert(not runtime_artifact_validate_bundle("test", "disk", no_pic, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, true).ok)
+
+    let bad_pic = make_valid_manifest("darwin_aarch64", "hosted-runtime", abi, gen, wi_sha, obj_sha, "yes")
+    assert(not runtime_artifact_validate_bundle("test", "disk", bad_pic, wi_text, obj_bytes, "darwin_aarch64", "hosted-runtime", abi, gen, true, false).ok)
+
+    let ar_obj = "!<arch>\nfake-archive"
+    let ar_manifest = make_valid_manifest("darwin_aarch64", "hosted-runtime", abi, gen, wi_sha, bundle_text_sha256(ar_obj), "1")
+    assert(not runtime_artifact_validate_bundle("test", "disk", ar_manifest, wi_text, ar_obj, "darwin_aarch64", "hosted-runtime", abi, gen, true, true).ok)
+
+fn make_session_meta(target: &str, profile: &str, abi: &str, gen: &str, pic: &str, rt_sha: &str, fa_sha: &str, dylib_sha: &str, dll_sha: &str) -> str:
+    var out = "target " ++ target ++ "\nprofile " ++ profile ++ "\nabi-sha " ++ abi ++ "\ngeneration " ++ gen ++ "\npic " ++ pic ++ "\nrt-obj-sha " ++ rt_sha ++ "\nfiber-asm-sha " ++ fa_sha ++ "\ndylib-sha " ++ dylib_sha ++ "\n"
+    if dll_sha.len() > 0:
+        out = out ++ "dll-sha " ++ dll_sha ++ "\n"
+    out
+
+fn test_session_rt_binary_and_meta_validation():
+    let abi = "1111111111111111111111111111111111111111111111111111111111111111"
+    let gen = "2222222222222222222222222222222222222222222222222222222222222222"
+    let rt_sha = "3333333333333333333333333333333333333333333333333333333333333333"
+    let fa_sha = "4444444444444444444444444444444444444444444444444444444444444444"
+
+    let mac_arm = make_macho64(0x0100000c, 6)
+    let mac_meta = make_session_meta("darwin_aarch64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(mac_arm), "")
+    assert(runtime_artifact_validate_session_meta(mac_meta, "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, mac_arm, "", "Macos", "aarch64") == "")
+    assert(runtime_artifact_validate_session_meta(mac_meta, "darwin_aarch64", "hosted-runtime", abi, gen, "5555555555555555555555555555555555555555555555555555555555555555", fa_sha, mac_arm, "", "Macos", "aarch64").contains("rt-obj-sha"))
+    assert(runtime_artifact_validate_session_meta(mac_meta, "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, "5555555555555555555555555555555555555555555555555555555555555555", mac_arm, "", "Macos", "aarch64").contains("fiber-asm-sha"))
+    assert(runtime_artifact_validate_session_meta(mac_meta, "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, mac_arm ++ "!", "", "Macos", "aarch64").len() > 0)
+    assert(runtime_artifact_validate_session_meta(mac_meta ++ "target darwin_aarch64\n", "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, mac_arm, "", "Macos", "aarch64").len() > 0)
+
+    let mac_trunc = mac_arm.slice(0, 28)
+    let mac_trunc_meta = make_session_meta("darwin_aarch64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(mac_trunc), "")
+    assert(runtime_artifact_validate_session_meta(mac_trunc_meta, "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, mac_trunc, "", "Macos", "aarch64").contains("truncated"))
+
+    let mac_exec = make_macho64(0x0100000c, 2)
+    let mac_exec_meta = make_session_meta("darwin_aarch64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(mac_exec), "")
+    assert(runtime_artifact_validate_session_meta(mac_exec_meta, "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, mac_exec, "", "Macos", "aarch64").len() > 0)
+
+    let mac_x64 = make_macho64(0x01000007, 6)
+    let mac_x64_meta = make_session_meta("darwin_aarch64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(mac_x64), "")
+    assert(runtime_artifact_validate_session_meta(mac_x64_meta, "darwin_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, mac_x64, "", "Macos", "aarch64").len() > 0)
+
+    let elf_x64 = make_elf64(3, 62, false, false, false)
+    let elf_x64_meta = make_session_meta("linux_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(elf_x64), "")
+    assert(runtime_artifact_validate_session_meta(elf_x64_meta, "linux_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, elf_x64, "", "Linux", "x86_64") == "")
+
+    let elf_hdr_only = make_elf64(3, 62, false, false, true)
+    let elf_ho_meta = make_session_meta("linux_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(elf_hdr_only), "")
+    assert(runtime_artifact_validate_session_meta(elf_ho_meta, "linux_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, elf_hdr_only, "", "Linux", "x86_64").contains("no program headers"))
+
+    let elf_arm = make_elf64(3, 183, false, false, false)
+    let elf_arm_meta = make_session_meta("linux_aarch64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(elf_arm), "")
+    assert(runtime_artifact_validate_session_meta(elf_arm_meta, "linux_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, elf_arm, "", "Linux", "aarch64") == "")
+
+    let elf_pie_interp = make_elf64(3, 62, true, false, false)
+    let elf_pie_meta = make_session_meta("linux_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(elf_pie_interp), "")
+    assert(runtime_artifact_validate_session_meta(elf_pie_meta, "linux_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, elf_pie_interp, "", "Linux", "x86_64").len() > 0)
+
+    let elf_pie_flags = make_elf64(3, 62, false, true, false)
+    let elf_pie2_meta = make_session_meta("linux_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(elf_pie_flags), "")
+    assert(runtime_artifact_validate_session_meta(elf_pie2_meta, "linux_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, elf_pie_flags, "", "Linux", "x86_64").len() > 0)
+
+    let elf_exec = make_elf64(2, 62, false, false, false)
+    let elf_exec_meta = make_session_meta("linux_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(elf_exec), "")
+    assert(runtime_artifact_validate_session_meta(elf_exec_meta, "linux_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, elf_exec, "", "Linux", "x86_64").len() > 0)
+
+    let win_lib_x64 = make_coff_import_lib(0x8664, "WITH_SESSION_RT.DLL", true)
+    let win_dll_x64 = make_pe_dll(0x8664, 0x2002, 0x20b)
+    let win_meta_x64 = make_session_meta("windows_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(win_lib_x64), bundle_text_sha256(win_dll_x64))
+    assert(runtime_artifact_validate_session_meta(win_meta_x64, "windows_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, win_lib_x64, win_dll_x64, "Windows", "x86_64") == "")
+
+    let win_lib_arm = make_coff_import_lib(0xaa64, "with_session_rt.dll", true)
+    let win_dll_arm = make_pe_dll(0xaa64, 0x2002, 0x20b)
+    let win_meta_arm = make_session_meta("windows_aarch64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(win_lib_arm), bundle_text_sha256(win_dll_arm))
+    assert(runtime_artifact_validate_session_meta(win_meta_arm, "windows_aarch64", "hosted-runtime", abi, gen, rt_sha, fa_sha, win_lib_arm, win_dll_arm, "Windows", "aarch64") == "")
+
+    let win_static = make_coff_import_lib(0x8664, "with_session_rt.dll", false)
+    let win_static_meta = make_session_meta("windows_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(win_static), bundle_text_sha256(win_dll_x64))
+    assert(runtime_artifact_validate_session_meta(win_static_meta, "windows_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, win_static, win_dll_x64, "Windows", "x86_64").len() > 0)
+
+    let win_wrong_dll = make_coff_import_lib(0x8664, "other.dll", true)
+    let win_wrong_dll_meta = make_session_meta("windows_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(win_wrong_dll), bundle_text_sha256(win_dll_x64))
+    assert(runtime_artifact_validate_session_meta(win_wrong_dll_meta, "windows_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, win_wrong_dll, win_dll_x64, "Windows", "x86_64").len() > 0)
+
+    let win_exe_pe = make_pe_dll(0x8664, 0x0002, 0x20b)
+    let win_exe_meta = make_session_meta("windows_x86_64", "hosted-runtime", abi, gen, "1", rt_sha, fa_sha, bundle_text_sha256(win_lib_x64), bundle_text_sha256(win_exe_pe))
+    assert(runtime_artifact_validate_session_meta(win_exe_meta, "windows_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, win_lib_x64, win_exe_pe, "Windows", "x86_64").len() > 0)
+
+    assert(runtime_artifact_validate_session_meta(win_meta_x64, "windows_x86_64", "hosted-runtime", abi, gen, rt_sha, fa_sha, win_lib_x64, win_dll_x64 ++ "!", "Windows", "x86_64").len() > 0)
+
+fn test_archive_single_object_and_bsd_ext_names():
+    let obj = "OBJ_PAYLOAD_BYTES_12345"
+    var bsd_body: List[u8] = []
+    push_str_bytes(bsd_body, "cimport_stubs.o")
+    push_zeros(bsd_body, 5)
+    push_str_bytes(bsd_body, obj)
+    var ar_bsd: List[u8] = []
+    push_str_bytes(ar_bsd, "!<arch>\n")
+    let m1 = make_ar_member("#1/20", &bsd_body)
+    for b in m1: ar_bsd.push(b)
+    assert(rt_archive_is_exact_single_object(bytes_to_str(&ar_bsd), obj))
+
+    var extra_body: List[u8] = []
+    push_str_bytes(extra_body, "POISON")
+    let m2 = make_ar_member("poison.o", &extra_body)
+    for b in m2: ar_bsd.push(b)
+    assert(not rt_archive_is_exact_single_object(bytes_to_str(&ar_bsd), obj))
+
+fn main:
+    test_inventory_parse_and_embedded_parity()
+    test_runtime_artifact_validation()
+    test_session_rt_binary_and_meta_validation()
+    test_archive_single_object_and_bsd_ext_names()
+    print("ok")

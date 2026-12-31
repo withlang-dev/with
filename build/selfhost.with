@@ -501,6 +501,96 @@ pub fn run_runtime_generation_regression_action(ctx: ActionCtx) -> i32:
         return bs_fail(ctx, "a root of another generation whose rt.o is not this compiler's linked (exit 0)")
     if not differs.stderr.contains("would mix compiler generations"):
         return bs_fail(ctx, "a root of another generation whose rt.o is not this compiler's failed without saying why: " ++ differs.stderr)
+
+    // Next-seed bootstrap simulation: a same-generation WITH_RUNTIME_ROOT
+    // carrying only .producer and auxiliary objects (no rt.o/rt.wi/rt.manifest,
+    // matching out/bootstrap-lib) must cleanly use the compiler's own embedded rt.
+    let aux_only_root = bs_join(output_dir, "aux-only-root")
+    if fs.mkdir_all(aux_only_root) != 0 or fs.write_text(bs_join(aux_only_root, ".producer"), generation ++ "\n") != 0:
+        return bs_fail(ctx, "could not write " ++ aux_only_root ++ "/.producer")
+    for aux_name in ["cimport_stubs.o", "fiber_asm.o"]:
+        if fs.exists(bs_join("out/lib", aux_name)) and fs.copy_file(bs_join("out/lib", aux_name), bs_join(aux_only_root, aux_name)) != 0:
+            return bs_fail(ctx, "could not copy " ++ aux_name ++ " into " ++ aux_only_root)
+    let aux_bin = bs_join(output_dir, "aux-only")
+    var aux_args = [
+        bs_abs(root, compiler),
+        "build",
+        bs_abs(root, source_path),
+        "-o",
+        bs_abs(root, aux_bin),
+    ]
+    let aux_env = process_env().set("WITH_RUNTIME_ROOT", bs_abs(root, aux_only_root))
+    let aux_res = ctx.process_runner().run_capture_with_env(aux_args, bs_abs(root, bs_join(output_dir, "aux.stdout")), bs_abs(root, bs_join(output_dir, "aux.stderr")), BS_HANG_GUARD_MS, aux_env)
+    if aux_res.rc != 0:
+        return bs_fail(ctx, f"same-generation aux-only WITH_RUNTIME_ROOT (bootstrap-lib shape) failed (exit {aux_res.rc}): " ++ aux_res.stderr)
+
+    // D132 complete-root witness: a foreign-generation complete rt.{o,wi,manifest}
+    // whose object bytes match the compiler's embedded runtime still links.
+    let complete_d132_root = bs_join(output_dir, "complete-d132-root")
+    if fs.mkdir_all(complete_d132_root) != 0 or fs.write_text(bs_join(complete_d132_root, ".producer"), "foreign:complete-d132\n") != 0:
+        return bs_fail(ctx, "could not write " ++ complete_d132_root)
+    for cname in ["rt.o", "rt.wi", "cimport_stubs.o", "fiber_asm.o"]:
+        if fs.exists(bs_join("out/lib", cname)) and fs.copy_file(bs_join("out/lib", cname), bs_join(complete_d132_root, cname)) != 0:
+            return bs_fail(ctx, "could not copy " ++ cname ++ " into " ++ complete_d132_root)
+    let orig_m = fs.read_text("out/lib/rt.manifest")
+    if fs.write_text(bs_join(complete_d132_root, "rt.manifest"), orig_m.replace("generation " ++ generation, "generation foreign_gen_0000000000000000000000000000000000000000000000000000")) != 0:
+        return bs_fail(ctx, "could not write foreign rt.manifest in " ++ complete_d132_root)
+    let cd132_bin = bs_join(output_dir, "complete-d132")
+    var cd132_args = [
+        bs_abs(root, compiler),
+        "build",
+        bs_abs(root, source_path),
+        "-o",
+        bs_abs(root, cd132_bin),
+    ]
+    let cd132_env = process_env().set("WITH_RUNTIME_ROOT", bs_abs(root, complete_d132_root))
+    let cd132_res = ctx.process_runner().run_capture_with_env(cd132_args, bs_abs(root, bs_join(output_dir, "cd132.stdout")), bs_abs(root, bs_join(output_dir, "cd132.stderr")), BS_HANG_GUARD_MS, cd132_env)
+    if cd132_res.rc != 0:
+        return bs_fail(ctx, f"complete D132 byte-identical foreign root was refused (exit {cd132_res.rc}): " ++ cd132_res.stderr)
+
+    // Verify compiler_generation_at reacts to host and non-host runtime/*.s
+    // edits, .s additions/deletions, and rt/modules.tsv edits, while ignoring
+    // runtime/*.h and keeping compiler_tree_sha (D282 corpus keys) invariant.
+    let gtree = bs_join(output_dir, "gen-tree")
+    if fs.mkdir_all(bs_join(gtree, "src")) != 0 or fs.mkdir_all(bs_join(gtree, "rt")) != 0 or fs.mkdir_all(bs_join(gtree, "runtime")) != 0:
+        return bs_fail(ctx, "could not create gen-tree dirs")
+    if fs.write_text(bs_join(gtree, "src/a.with"), "fn a(): 1\n") != 0 or fs.write_text(bs_join(gtree, "rt/rt_core.with"), "fn r(): 2\n") != 0 or fs.write_text(bs_join(gtree, "rt/modules.tsv"), "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n") != 0 or fs.write_text(bs_join(gtree, "runtime/fiber_asm_aarch64.s"), "nop\n") != 0 or fs.write_text(bs_join(gtree, "runtime/fiber_asm_linux_x86_64.s"), "nop\n") != 0 or fs.write_text(bs_join(gtree, "runtime/with_runtime.h"), "// hdr v1\n") != 0:
+        return bs_fail(ctx, "could not seed gen-tree files")
+    let g0 = compiler_generation_at(fs, gtree)
+    let csha0 = compiler_tree_sha(fs, bs_join(gtree, "src"))
+    if g0.len() != 64:
+        return bs_fail(ctx, "compiler_generation_at returned invalid digest: " ++ g0)
+    if fs.write_text(bs_join(gtree, "runtime/with_runtime.h"), "// hdr v2\n") != 0:
+        return bs_fail(ctx, "could not update header")
+    if compiler_generation_at(fs, gtree) != g0:
+        return bs_fail(ctx, "runtime/*.h edit unexpectedly changed native compiler_generation")
+    if fs.write_text(bs_join(gtree, "runtime/fiber_asm_aarch64.s"), "nop\nnop\n") != 0:
+        return bs_fail(ctx, "could not mutate host asm")
+    let g_host_asm = compiler_generation_at(fs, gtree)
+    if g_host_asm.len() != 64 or g_host_asm == g0:
+        return bs_fail(ctx, "host runtime/*.s edit did not change compiler_generation")
+    if fs.write_text(bs_join(gtree, "runtime/fiber_asm_linux_x86_64.s"), "ret\n") != 0:
+        return bs_fail(ctx, "could not mutate non-host asm")
+    let g_nonhost_asm = compiler_generation_at(fs, gtree)
+    if g_nonhost_asm.len() != 64 or g_nonhost_asm == g_host_asm:
+        return bs_fail(ctx, "non-host runtime/*.s edit did not change compiler_generation")
+    if fs.write_text(bs_join(gtree, "runtime/extra.s"), "nop\n") != 0:
+        return bs_fail(ctx, "could not add extra.s")
+    let g_added = compiler_generation_at(fs, gtree)
+    if g_added.len() != 64 or g_added == g_nonhost_asm:
+        return bs_fail(ctx, "adding runtime/*.s did not change compiler_generation")
+    fs.remove_file(bs_join(gtree, "runtime/extra.s"))
+    if compiler_generation_at(fs, gtree) != g_nonhost_asm:
+        return bs_fail(ctx, "deleting runtime/*.s did not restore compiler_generation")
+    if fs.write_text(bs_join(gtree, "rt/modules.tsv"), "# changed\ndarwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n") != 0:
+        return bs_fail(ctx, "could not mutate rt/modules.tsv")
+    let g_tsv = compiler_generation_at(fs, gtree)
+    if g_tsv.len() != 64 or g_tsv == g_nonhost_asm:
+        return bs_fail(ctx, "rt/modules.tsv edit did not change compiler_generation")
+    if fs.write_text(bs_join(gtree, "src/ignored.s"), "nop\n") != 0:
+        return bs_fail(ctx, "could not write src/ignored.s")
+    if compiler_tree_sha(fs, bs_join(gtree, "src")) != csha0:
+        return bs_fail(ctx, "compiler_tree_sha was affected by non-.with file (D282 corpus key hazard)")
     0
 
 fn bs_run_cli_expect_success(ctx: &ActionCtx, compiler_path: &str, label: &str, args: &List[str]) -> SelfhostRunResult:

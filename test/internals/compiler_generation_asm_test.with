@@ -1,0 +1,39 @@
+//! expect-stdout: ok
+
+use std.fs
+use compiler.RuntimeArtifact
+
+fn main:
+    let comp_src = read_file("build/compiler.with").unwrap()
+    assert(comp_src.contains("compiler_generation_is_source_file"), "build/compiler.with must define compiler_generation_is_source_file")
+    assert(comp_src.contains("dirs.push(\"runtime\")"), "compiler_generation_dirs must include runtime")
+    assert(comp_src.contains("compiler_generation_config_record"), "compiler_generation must hash target-asm/backend/profile config")
+    assert(comp_src.contains("modules.tsv"), "compiler_generation must include rt/modules.tsv")
+
+    // Enforce exact parity between build/compiler.with's compiler_generation_config_record()
+    // and src/compiler/RuntimeArtifact.with's rt_generation_config_record().
+    let rec = rt_generation_config_record()
+    assert(rec.len() > 0)
+    for line in rec.split("\n"):
+        if line.len() == 0:
+            continue
+        assert(comp_src.contains("\"" ++ line ++ "\\n\""), "build/compiler.with config record drifted on: " ++ line)
+
+    assert(rt_generation_is_source_file("src/main.with"))
+    assert(rt_generation_is_source_file("rt/rt_core.with"))
+    assert(rt_generation_is_source_file("rt/modules.tsv"))
+    assert(rt_generation_is_source_file("runtime/fiber_asm_aarch64.s"))
+    assert(rt_generation_is_source_file("runtime/fiber_asm_linux_x86_64.s"))
+    assert(not rt_generation_is_source_file("runtime/with_runtime.h"))
+    assert(not rt_generation_is_source_file("rt/README.md"))
+
+    let build_src = read_file("build.with").unwrap()
+    assert(build_src.contains("compiler_generation_is_source_file"), "build.with target_with_generation_inputs must use compiler_generation_is_source_file")
+
+    let rt_tsv = read_file("rt/modules.tsv") ?? ""
+    assert(rt_tsv.len() > 0, "rt/modules.tsv must exist")
+    assert(rt_tsv.contains("darwin_aarch64\t"))
+    assert(rt_tsv.contains("linux_x86_64\t"))
+    assert(rt_tsv.contains("windows_x86_64\t"))
+    assert(rt_tsv.contains("wasm32\t"))
+    print("ok")

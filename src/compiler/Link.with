@@ -1,6 +1,7 @@
 use Archive
 use std.collections.HashMap
 use compiler.Runtime
+use compiler.RuntimeArtifact
 use compiler.LinkCommand
 use compiler.LinkDiagnostics
 use compiler.HostLibs
@@ -1778,37 +1779,177 @@ fn link_stage_bundle_provided_explicitly(manifest: &str) -> bool:
     true
 
 fn link_stage_runtime_root_bundle_dir() -> str:
-    let candidates: List[str] = []
-    let explicit = runtime_getenv("WITH_RUNTIME_ROOT") ++ ""
-    if explicit.len() > 0:
-        candidates.push(explicit)
-    candidates.push(link_stage_artifact_root() ++ "/lib")
-    candidates.push(link_stage_artifact_root() ++ "/bootstrap-lib")
-    let compiler_dir = link_stage_compiler_dir()
-    candidates.push(compiler_dir ++ "/runtime")
-    candidates.push(compiler_dir ++ "/../lib")
-    for candidate in candidates:
-        let dir = if target_spec_is_native(): with_str_clone_ref(candidate) else: candidate ++ "/cross/" ++ target_spec_name()
-        let manifest = runtime_read_file(dir ++ "/rt.manifest")
-        if manifest.len() == 0:
-            continue
-        if link_stage_bundle_manifest_field(manifest, "target") != target_spec_resolved_name():
-            continue
-        if compiler_generation_is_stamped() and link_stage_bundle_manifest_field(manifest, "generation") != compiler_generation():
-            continue
-        return dir
+    let art = link_stage_resolve_runtime_artifact("", false, false)
+    if art.ok and art.rt_obj_path.len() > 0:
+        return link_stage_dirname(art.rt_obj_path)
     ""
 
-fn link_stage_runtime_manifest_text() -> str:
+fn link_stage_embedded_rt_slot_index() -> i32:
     for bi in 0..embedded_bundle_count():
-        if embedded_bundle_name(bi) != "rt" or not embedded_bundle_present(bi) or not embedded_bundle_for_this_target(bi):
+        if embedded_bundle_name(bi) == "rt" and embedded_bundle_present(bi) and embedded_bundle_for_this_target(bi):
+            return bi as i32
+    -1
+
+fn link_stage_has_corrupt_embedded_rt() -> bool:
+    let bi = link_stage_embedded_rt_slot_index()
+    if bi < 0 or not link_stage_embedded_runtime_is_this_generation():
+        return false
+    let target = target_spec_resolved_name()
+    let profile = runtime_artifact_default_profile_for_target(target)
+    let want_abi = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
+    let want_gen = if compiler_generation_is_stamped(): compiler_generation() else: ""
+    let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
+    let wi_text = embedded_bundle_interface_text(bi)
+    let rt_data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+    not runtime_artifact_validate_bundle("embedded runtime bundle", "embedded", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, compiler_generation_is_stamped(), false).ok
+
+fn link_stage_attach_aux_objects(mut art: RuntimeArtifact, variant_dir: &str, extract_embedded: bool) -> RuntimeArtifact:
+    if not art.ok or target_spec_is_wasm():
+        return art
+    if variant_dir.len() > 0:
+        let fa_disk = variant_dir ++ "/fiber_asm.o"
+        let fa_bytes = runtime_read_file(fa_disk)
+        if fa_bytes.len() > 0:
+            art.fiber_asm_path = fa_disk
+            art.fiber_asm_sha = bundle_text_sha256(fa_bytes)
+        let cs_disk = variant_dir ++ "/cimport_stubs.o"
+        let cs_bytes = runtime_read_file(cs_disk)
+        if cs_bytes.len() > 0:
+            art.cimport_stubs_path = cs_disk
+            art.cimport_stubs_sha = bundle_text_sha256(cs_bytes)
+    if extract_embedded and target_spec_is_native() and link_stage_embedded_runtime_is_this_generation():
+        let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
+        let generation = compiler_generation()
+        let generation_key = if generation.len() > 16: generation.slice(0, 16) else: generation
+        if art.fiber_asm_path.len() == 0:
+            let fa_emb = link_stage_embedded_runtime_object("fiber_asm.o")
+            if fa_emb.len() > 0 and runtime_mkdir_p(tmp_dir) == 0:
+                let fa_tmp = tmp_dir ++ "/" ++ generation_key ++ "_fiber_asm.o"
+                if link_stage_extract_blob(fa_emb, fa_tmp) == false:
+                    art.fiber_asm_path = fa_tmp
+                    art.fiber_asm_sha = bundle_text_sha256(fa_emb)
+        if art.cimport_stubs_path.len() == 0:
+            let cs_emb = link_stage_embedded_runtime_object("cimport_stubs.o")
+            if cs_emb.len() > 0 and runtime_mkdir_p(tmp_dir) == 0:
+                let cs_tmp = tmp_dir ++ "/" ++ generation_key ++ "_cimport_stubs.o"
+                if link_stage_extract_blob(cs_emb, cs_tmp) == false:
+                    art.cimport_stubs_path = cs_tmp
+                    art.cimport_stubs_sha = bundle_text_sha256(cs_emb)
+    art
+
+fn link_stage_resolve_runtime_artifact(want_profile: &str, extract_obj: bool, require_pic: bool) -> RuntimeArtifact:
+    let target = target_spec_resolved_name()
+    let profile = if want_profile.len() > 0: want_profile.to_owned() else: runtime_artifact_default_profile_for_target(target)
+    let want_abi = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
+    let want_gen = if compiler_generation_is_stamped(): compiler_generation() else: ""
+    let enforce_gen = compiler_generation_is_stamped()
+
+    let explicit = runtime_getenv("WITH_RUNTIME_ROOT") ++ ""
+    if explicit.len() > 0:
+        let variant_dir = if target_spec_is_native(): with_str_clone_ref(explicit) else: explicit ++ "/cross/" ++ target_spec_name()
+        let manifest = runtime_read_file(variant_dir ++ "/rt.manifest")
+        let wi_text = runtime_read_file(variant_dir ++ "/rt.wi")
+        let rt_data = runtime_read_file(variant_dir ++ "/rt.o")
+        if manifest.len() > 0 or wi_text.len() > 0:
+            var art = runtime_artifact_validate_bundle("WITH_RUNTIME_ROOT=" ++ variant_dir, "disk", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, enforce_gen, require_pic)
+            if not art.ok:
+                if art.error.contains("generation mismatch"):
+                    if target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_matches_embedded(variant_dir):
+                        let bi = link_stage_embedded_rt_slot_index()
+                        if bi >= 0:
+                            let emb_manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
+                            let emb_wi = embedded_bundle_interface_text(bi)
+                            let emb_obj = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+                            var d132_art = runtime_artifact_validate_bundle("D132 witness " ++ variant_dir, "d132-disk-witness", emb_manifest, emb_wi, emb_obj, target, profile, want_abi, want_gen, enforce_gen, require_pic)
+                            if not d132_art.ok:
+                                return d132_art
+                            d132_art.rt_obj_path = variant_dir ++ "/rt.o"
+                            return link_stage_attach_aux_objects(d132_art, variant_dir, extract_obj)
+                    art.error = art.error ++ " (would mix compiler generations)"
+                return art
+            art.rt_obj_path = variant_dir ++ "/rt.o"
+            return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
+        if rt_data.len() == 0 and target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_producer(explicit) == compiler_generation():
+            let bi = link_stage_embedded_rt_slot_index()
+            if bi >= 0:
+                let emb_manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
+                let emb_wi = embedded_bundle_interface_text(bi)
+                let emb_obj = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+                var art = runtime_artifact_validate_bundle("embedded runtime (WITH_RUNTIME_ROOT=" ++ variant_dir ++ ")", "embedded-with-root-aux", emb_manifest, emb_wi, emb_obj, target, profile, want_abi, want_gen, enforce_gen, require_pic)
+                if not art.ok:
+                    return art
+                if extract_obj:
+                    let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
+                    let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, "rt", target, art.wi_sha, emb_obj)
+                    if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(emb_obj, obj_path):
+                        return runtime_artifact_fail("could not extract embedded runtime bundle to " ++ obj_path)
+                    art.rt_obj_path = obj_path
+                return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
+        if target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_matches_embedded(variant_dir):
+            let bi = link_stage_embedded_rt_slot_index()
+            if bi >= 0:
+                let emb_manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
+                let emb_wi = embedded_bundle_interface_text(bi)
+                let emb_obj = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
+                var art = runtime_artifact_validate_bundle("D132 witness " ++ variant_dir, "d132-disk-witness", emb_manifest, emb_wi, emb_obj, target, profile, want_abi, want_gen, enforce_gen, require_pic)
+                if not art.ok:
+                    return art
+                art.rt_obj_path = variant_dir ++ "/rt.o"
+                return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
+        return runtime_artifact_fail(link_stage_runtime_generation_refusal())
+
+    let emb_bi = link_stage_embedded_rt_slot_index()
+    if emb_bi >= 0 and link_stage_embedded_runtime_is_this_generation():
+        let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(emb_bi) as *const u8, embedded_bundle_manifest_end(emb_bi) as *const u8)
+        let wi_text = embedded_bundle_interface_text(emb_bi)
+        let rt_data = link_stage_embedded_obj_slice(embedded_bundle_object_start(emb_bi) as *const u8, embedded_bundle_object_end(emb_bi) as *const u8)
+        var art = runtime_artifact_validate_bundle("embedded runtime bundle", "embedded", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, enforce_gen, require_pic)
+        if not art.ok:
+            return art
+        if extract_obj:
+            let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
+            let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, "rt", target, art.wi_sha, rt_data)
+            if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(rt_data, obj_path):
+                return runtime_artifact_fail("could not extract embedded runtime bundle to " ++ obj_path)
+            art.rt_obj_path = obj_path
+        return link_stage_attach_aux_objects(art, "", extract_obj)
+
+    let compiler_dir = link_stage_compiler_dir()
+    var candidates = [
+        compiler_dir ++ "/../lib",
+        compiler_dir ++ "/runtime",
+        link_stage_artifact_root() ++ "/lib",
+        link_stage_artifact_root() ++ "/bootstrap-lib",
+    ]
+    var corrupt_match_err = ""
+    for candidate in candidates:
+        let variant_dir = if target_spec_is_native(): with_str_clone_ref(candidate) else: candidate ++ "/cross/" ++ target_spec_name()
+        let manifest = runtime_read_file(variant_dir ++ "/rt.manifest")
+        if manifest.len() == 0:
             continue
-        if link_stage_embedded_runtime_is_this_generation():
-            return embedded_bundle_manifest_text(bi)
-    let dir = link_stage_runtime_root_bundle_dir()
-    if dir.len() > 0:
-        return runtime_read_file(dir ++ "/rt.manifest")
-    ""
+        let f_target = rt_manifest_single_field(manifest, "target")
+        if not f_target.present or f_target.value != target:
+            continue
+        if enforce_gen:
+            let f_gen = rt_manifest_single_field(manifest, "generation")
+            if not f_gen.present or f_gen.value != want_gen:
+                continue
+        let wi_text = runtime_read_file(variant_dir ++ "/rt.wi")
+        let rt_data = runtime_read_file(variant_dir ++ "/rt.o")
+        var art = runtime_artifact_validate_bundle("runtime root " ++ variant_dir, "disk", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, enforce_gen, require_pic)
+        if not art.ok:
+            if corrupt_match_err.len() == 0:
+                corrupt_match_err = art.error
+            continue
+        art.rt_obj_path = variant_dir ++ "/rt.o"
+        return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
+    if corrupt_match_err.len() > 0:
+        return runtime_artifact_fail(corrupt_match_err)
+    runtime_artifact_fail(link_stage_runtime_generation_refusal())
+
+fn link_stage_runtime_manifest_text() -> str:
+    let art = link_stage_resolve_runtime_artifact("", false, false)
+    if art.ok: art.manifest_text else: ""
 
 fn link_stage_bundle_import_drift(name: &str, manifest: &str) -> str:
     let imports = bundle_manifest_rows(manifest, "import")
@@ -1846,92 +1987,87 @@ fn link_stage_extracted_bundle_obj_path(tmp_dir: &str, name: &str, bundle_target
     let sha_tag = if manifest_wi_sha.len() > 16: manifest_wi_sha.slice(0, 16) else: manifest_wi_sha
     tmp_dir ++ "/wo_" ++ name ++ "_" ++ bundle_target ++ "_" ++ sha_tag ++ f"_{data.len()}_{with_str_hash(data)}.o"
 
-fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> List[str]:
+type LinkBundleSelection {
+    ok: bool,
+    objects: List[str],
+    has_rt: bool,
+    rt_art: RuntimeArtifact,
+}
+
+fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> LinkBundleSelection:
     let out: List[str] = []
     let count = embedded_bundle_count()
-    if count == 0:
-        return out
     let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
     let selected = []
     for _ in 0..count:
         selected.push(false)
     var all_undef = with_str_clone_ref(undef)
     var need_rt = needs_runtime
+    var rt_selected = false
+    var resolved_rt = runtime_artifact_fail("")
     var changed = true
     while changed:
         changed = false
+        if need_rt and not rt_selected:
+            let rt_art = link_stage_resolve_runtime_artifact("", true, false)
+            if not rt_art.ok:
+                with_eprint("error: " ++ rt_art.error)
+                return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art }
+            if not link_stage_bundle_provided_explicitly(rt_art.manifest_text):
+                out.push(rt_art.rt_obj_path)
+            resolved_rt = rt_art
+            rt_selected = true
+            changed = true
         for bi in 0..count:
             if selected[bi]:
                 continue
             if not embedded_bundle_for_this_target(bi):
                 selected[bi] = true
                 continue
+            if embedded_bundle_name(bi) == "rt":
+                selected[bi] = true
+                continue
             if not embedded_bundle_present(bi):
-                if embedded_bundle_name(bi) == "rt" and need_rt:
-                    let from_root = link_stage_runtime_root_bundle_object()
-                    if from_root.len() > 0:
-                        out.push(from_root)
-                        selected[bi] = true
-                        changed = true
                 continue
             let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
             let name = embedded_bundle_name(bi)
-            if name == "rt":
-                if not need_rt or link_stage_bundle_provided_explicitly(manifest):
-                    continue
-                if not link_stage_embedded_runtime_is_this_generation():
-                    with_eprint(link_stage_runtime_generation_refusal())
-                    let failed: List[str] = []
-                    failed.push(LINK_BUNDLE_FAILED())
-                    return failed
-            else if link_stage_bundle_provided_explicitly(manifest) or not link_stage_bundle_needed(manifest, all_undef):
+            if link_stage_bundle_provided_explicitly(manifest) or not link_stage_bundle_needed(manifest, all_undef):
                 continue
             let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
             if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
                 with_eprint("error: embedded bundle '" ++ name ++ "' was built for ABI " ++ bundle_abi ++ " but this compiler is " ++ compiler_abi_sha() ++ " (a .wo never links across ABI identities; rebuild the bundle)")
-                let failed: List[str] = []
-                failed.push(LINK_BUNDLE_FAILED())
-                return failed
+                return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             let bundle_target = link_stage_bundle_manifest_field(manifest, "target")
             if bundle_target != target_spec_resolved_name():
                 with_eprint("error: embedded bundle '" ++ name ++ "' was built for target " ++ bundle_target ++ " but this link targets " ++ target_spec_resolved_name() ++ " (this compiler embeds no " ++ name ++ " bundle for that target)")
-                let failed: List[str] = []
-                failed.push(LINK_BUNDLE_FAILED())
-                return failed
+                return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             let drift = link_stage_bundle_import_drift(name, manifest)
             if drift.len() > 0:
                 with_eprint(drift)
-                let failed: List[str] = []
-                failed.push(LINK_BUNDLE_FAILED())
-                return failed
+                return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
             let embedded_wi_sha = bundle_text_sha256(embedded_bundle_interface_text(bi))
             if manifest_wi_sha.len() == 0 or embedded_wi_sha != manifest_wi_sha:
                 with_eprint("error: embedded bundle '" ++ name ++ "': its interface (sha256 " ++ embedded_wi_sha ++ ") is not the one its manifest was built with (" ++ manifest_wi_sha ++ "); this compiler's embedded bundles are corrupt")
-                let failed: List[str] = []
-                failed.push(LINK_BUNDLE_FAILED())
-                return failed
+                return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
             let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, name, bundle_target, manifest_wi_sha, data)
             if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(data, obj_path):
                 with_eprint("error: could not extract embedded bundle '" ++ name ++ "' to " ++ obj_path)
-                let failed: List[str] = []
-                failed.push(LINK_BUNDLE_FAILED())
-                return failed
+                return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             out.push(obj_path)
             selected[bi] = true
             changed = true
-            if name != "rt":
-                let bundle_undef = link_stage_undefined_symbols_for_object(obj_path)
-                if bundle_undef == "<probe-failed>":
-                    all_undef = "<probe-failed>"
+            let bundle_undef = link_stage_undefined_symbols_for_object(obj_path)
+            if bundle_undef == "<probe-failed>":
+                all_undef = "<probe-failed>"
+                need_rt = true
+            else:
+                if all_undef != "<probe-failed>":
+                    all_undef = all_undef ++ bundle_undef
+                if not need_rt and link_stage_undefined_symbols_need_helpers_runtime(bundle_undef):
                     need_rt = true
-                else:
-                    if all_undef != "<probe-failed>":
-                        all_undef = all_undef ++ bundle_undef
-                    if not need_rt and link_stage_undefined_symbols_need_helpers_runtime(bundle_undef):
-                        need_rt = true
-    out
+    LinkBundleSelection { ok: true, objects: out, has_rt: rt_selected, rt_art: resolved_rt }
 
 fn link_stage_compiler_dir() -> str:
     let exe = with_self_exe()
@@ -2066,11 +2202,28 @@ fn link_stage_find_runtime_object_path(name: &str) -> str:
         with_eprint(link_stage_runtime_generation_refusal())
         return ""
     if not target_spec_is_native():
-        let cross_path = root ++ "/cross/" ++ target_spec_name() ++ "/" ++ name
-        if runtime_read_file(cross_path).len() > 0:
-            return cross_path
-        with_eprint("error: missing " ++ target_spec_name() ++ " runtime object: " ++ cross_path ++ " (a " ++ target_spec_name() ++ " link needs the target's runtime objects: build them in a source checkout with `with build :cross-rt` for linux_x86_64, `:cross-rt-arm`, `:cross-rt-windows` or `:cross-rt-wasm`; a compiler does not carry them yet, #1915)")
-        return ""
+        let cross_dir = root ++ "/cross/" ++ target_spec_name()
+        let cross_path = cross_dir ++ "/" ++ name
+        if runtime_read_file(cross_path).len() == 0:
+            with_eprint("error: missing " ++ target_spec_name() ++ " runtime object: " ++ cross_path ++ " (a " ++ target_spec_name() ++ " link needs the target's runtime objects: build them in a source checkout with `with build :cross-rt` for linux_x86_64, `:cross-rt-arm`, `:cross-rt-windows` or `:cross-rt-wasm`; a compiler does not carry them yet, #1915)")
+            return ""
+        let cross_manifest = runtime_read_file(cross_dir ++ "/rt.manifest")
+        let cross_prod = link_stage_runtime_dir_producer(cross_dir)
+        if cross_manifest.len() > 0:
+            let f_t = rt_manifest_single_field(cross_manifest, "target")
+            if not f_t.present or f_t.value != target_spec_resolved_name():
+                with_eprint("error: cross runtime directory " ++ cross_dir ++ " target mismatch")
+                return ""
+            if compiler_generation_is_stamped():
+                let f_g = rt_manifest_single_field(cross_manifest, "generation")
+                if not f_g.present or f_g.value != compiler_generation():
+                    with_eprint("error: cross runtime directory " ++ cross_dir ++ " generation mismatch (would mix compiler generations)")
+                    return ""
+        else if compiler_generation_is_stamped():
+            if cross_prod != compiler_generation():
+                with_eprint("error: cross runtime directory " ++ cross_dir ++ " has no validated rt.manifest or matching .producer (would mix compiler generations)")
+                return ""
+        return cross_path
     let p = root ++ "/" ++ name
     if link_stage_runtime_dir_is_this_generation(root) and runtime_read_file(p).len() > 0:
         return p
@@ -2090,9 +2243,12 @@ fn link_stage_find_runtime_object_path(name: &str) -> str:
 fn link_stage_make_archive(obj_path: &str) -> str:
     if runtime_sysinfo_os() == "Windows" or target_spec_active_kind() == 5 or target_spec_active_kind() == 6 or target_spec_is_wasm():
         return with_str_clone_ref(obj_path)
-    let ar_path = obj_path ++ ".ar-" ++ bundle_text_sha256(runtime_read_file(obj_path)).slice(0, 16) ++ ".a"
+    let obj_bytes = runtime_read_file(obj_path)
+    let ar_path = obj_path ++ ".ar-" ++ bundle_text_sha256(obj_bytes).slice(0, 16) ++ ".a"
     if runtime_file_exists(ar_path) != 0:
-        return ar_path
+        let cached = runtime_read_file(ar_path)
+        if rt_archive_is_exact_single_object(cached, obj_bytes):
+            return ar_path
     let tmp_path = obj_path ++ f".{runtime_getpid()}.{runtime_clock_nanos()}.a"
     let made = link_stage_make_archive_to_path(obj_path, tmp_path)
     if made.len() == 0:
@@ -2205,24 +2361,20 @@ fn link_stage_link_object_to_binary_plan_with_units(obj_path: &str, extra_object
     var needs_fiber_runtime = if needs_async_runtime: 1 else: link_stage_undefined_symbols_need_fiber_runtime(undef)
     if target_spec_is_wasm():
         needs_fiber_runtime = 0
-    let bundle_objects = link_stage_select_embedded_bundles(undef, link_stage_undefined_symbols_need_helpers_runtime(undef))
-    if bundle_objects.len() == 1 and bundle_objects[0] == LINK_BUNDLE_FAILED():
+    let bundle_sel = link_stage_select_embedded_bundles(undef, link_stage_undefined_symbols_need_helpers_runtime(undef))
+    if not bundle_sel.ok:
         return link_stage_plan_fail()
-    var rt_bundle_joined = false
-    for bundle_object in bundle_objects:
-        let bundle_name = link_stage_basename(bundle_object)
-        if (bundle_name.starts_with("wo_rt_") and bundle_name.ends_with(".o")) or bundle_name == "rt.o":
-            rt_bundle_joined = true
+    for bundle_object in bundle_sel.objects:
         extras.push(with_str_clone_ref(bundle_object))
-    if needs_fiber_runtime != 0 or (rt_bundle_joined and not target_spec_is_wasm()):
-        let fa_path = link_stage_find_runtime_object_path("fiber_asm.o")
+    if needs_fiber_runtime != 0 or (bundle_sel.has_rt and not target_spec_is_wasm()):
+        let fa_path = if bundle_sel.has_rt and bundle_sel.rt_art.fiber_asm_path.len() > 0: with_str_clone_ref(bundle_sel.rt_art.fiber_asm_path) else: link_stage_find_runtime_object_path("fiber_asm.o")
         if fa_path.len() == 0:
             with_eprint("error: missing runtime/fiber_asm.o")
             return link_stage_plan_fail()
         extras.push(fa_path)
 
     if link_stage_undefined_symbols_need_helpers_runtime(undef) and not link_stage_should_use_rt_core_from_undef(undef):
-        let stubs_path = link_stage_find_runtime_object_path("cimport_stubs.o")
+        let stubs_path = if bundle_sel.has_rt and bundle_sel.rt_art.cimport_stubs_path.len() > 0: with_str_clone_ref(bundle_sel.rt_art.cimport_stubs_path) else: link_stage_find_runtime_object_path("cimport_stubs.o")
         if stubs_path.len() > 0:
             let stubs_ar = link_stage_make_archive(stubs_path)
             extras.push(if stubs_ar.len() > 0: stubs_ar else: stubs_path)
@@ -2701,23 +2853,6 @@ fn link_stage_make_shared_rt_worker_command_for(
         return LinkStageCommand { linker: with_str_clone_ref(linker), args, cwd: "", env, inputs, outputs, cleanup_files: cleanup }
     link_stage_empty_command()
 
-fn link_stage_validate_session_rt_meta(meta_text: &str, want_target: &str, want_abi: &str, want_gen: &str) -> str:
-    if meta_text.len() == 0:
-        return "missing or empty session runtime metadata (with_session_rt.meta)"
-    let target = link_stage_bundle_manifest_field(meta_text, "target")
-    if target != want_target:
-        return "session runtime target mismatch: got '" ++ target ++ "', expected '" ++ want_target ++ "'"
-    let abi = link_stage_bundle_manifest_field(meta_text, "abi-sha")
-    if want_abi.len() > 0 and abi != want_abi:
-        return "session runtime ABI mismatch: got '" ++ abi ++ "', expected '" ++ want_abi ++ "'"
-    let gen = link_stage_bundle_manifest_field(meta_text, "generation")
-    if want_gen.len() > 0 and gen != want_gen:
-        return "session runtime compiler generation mismatch: got '" ++ gen ++ "', expected '" ++ want_gen ++ "'"
-    let pic = link_stage_bundle_manifest_field(meta_text, "pic")
-    if pic != "1":
-        return "session runtime was not built with PIC enabled"
-    ""
-
 fn link_stage_session_rt_expected_abi() -> str:
     if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
 
@@ -2726,6 +2861,7 @@ fn link_stage_session_rt_expected_gen() -> str:
 
 fn link_stage_validate_shared_rt_dir(shared_rt_path: &str) -> bool:
     let target_os = target_spec_os()
+    let target_arch = target_spec_arch()
     let expected_name = if target_os == "Windows": "with_session_rt.lib" else: link_stage_session_rt_filename(target_os)
     if link_stage_basename(shared_rt_path) != expected_name:
         with_eprint("error: shared session runtime path " ++ shared_rt_path ++ " must name " ++ expected_name)
@@ -2737,26 +2873,26 @@ fn link_stage_validate_shared_rt_dir(shared_rt_path: &str) -> bool:
     if bin_data.len() < 4:
         with_eprint("error: shared session runtime is empty or unreadable: " ++ shared_rt_path)
         return false
-    if target_os == "Macos":
-        if link_stage_read_u32_le(bin_data, 0) != 0xfeedfacf:
-            with_eprint("error: shared session runtime is not a 64-bit Mach-O dylib: " ++ shared_rt_path)
-            return false
-    else if target_os == "Linux":
-        if bin_data[0] != 0x7f or bin_data[1] != 'E' or bin_data[2] != 'L' or bin_data[3] != 'F':
-            with_eprint("error: shared session runtime is not an ELF shared library: " ++ shared_rt_path)
-            return false
-    else if target_os == "Windows":
-        if not bin_data.starts_with("!<arch>\n"):
-            with_eprint("error: Windows shared session runtime link input must be a COFF import library (.lib): " ++ shared_rt_path)
-            return false
     let dir = link_stage_dirname(shared_rt_path)
+    let dll_data = if target_os == "Windows": runtime_read_file(dir ++ "/with_session_rt.dll") else: ""
     let meta_path = dir ++ "/with_session_rt.meta"
     let meta_text = runtime_read_file(meta_path)
-    let problem = link_stage_validate_session_rt_meta(
+    let target = target_spec_resolved_name()
+    let cur_art = link_stage_resolve_runtime_artifact("", true, false)
+    let want_rt_sha = if cur_art.ok: cur_art.rt_obj_sha else: ""
+    let want_fa_sha = if cur_art.ok: cur_art.fiber_asm_sha else: ""
+    let problem = runtime_artifact_validate_session_meta(
         meta_text,
-        target_spec_resolved_name(),
+        target,
+        runtime_artifact_default_profile_for_target(target),
         link_stage_session_rt_expected_abi(),
         link_stage_session_rt_expected_gen(),
+        want_rt_sha,
+        want_fa_sha,
+        bin_data,
+        dll_data,
+        target_os,
+        target_arch,
     )
     if problem.len() > 0:
         with_eprint("error: shared session runtime validation failed for " ++ shared_rt_path ++ ": " ++ problem)
@@ -2766,81 +2902,21 @@ fn link_stage_validate_shared_rt_dir(shared_rt_path: &str) -> bool:
 type SessionRtObjects {
     ok: bool,
     rt_obj: str,
+    rt_obj_sha: str,
     fiber_obj: str,
+    fiber_asm_sha: str,
+    profile: str,
 }
 
-fn link_stage_validate_rt_bundle_metadata(label: &str, manifest: &str, wi_text: &str) -> bool:
-    let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
-    if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
-        with_eprint("error: " ++ label ++ " ABI mismatch (" ++ bundle_abi ++ " vs " ++ compiler_abi_sha() ++ ")")
-        return false
-    let bundle_target = link_stage_bundle_manifest_field(manifest, "target")
-    if bundle_target != target_spec_resolved_name():
-        with_eprint("error: " ++ label ++ " target mismatch (" ++ bundle_target ++ " vs " ++ target_spec_resolved_name() ++ ")")
-        return false
-    if compiler_generation_is_stamped():
-        let gen = link_stage_bundle_manifest_field(manifest, "generation")
-        if gen != compiler_generation():
-            with_eprint("error: " ++ label ++ " generation mismatch (" ++ gen ++ " vs " ++ compiler_generation() ++ ")")
-            return false
-    let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
-    let actual_wi_sha = bundle_text_sha256(wi_text)
-    if manifest_wi_sha.len() == 0 or actual_wi_sha != manifest_wi_sha:
-        with_eprint("error: " ++ label ++ " interface digest mismatch")
-        return false
-    true
-
 fn link_stage_find_session_rt_objects() -> SessionRtObjects:
-    let root_dir = link_stage_runtime_root_bundle_dir()
-    if root_dir.len() > 0:
-        let rt_path = root_dir ++ "/rt.o"
-        let manifest = runtime_read_file(root_dir ++ "/rt.manifest")
-        let wi_text = runtime_read_file(root_dir ++ "/rt.wi")
-        let rt_data = runtime_read_file(rt_path)
-        if rt_data.len() > 0 and manifest.len() > 0 and wi_text.len() > 0:
-            if not link_stage_validate_rt_bundle_metadata("runtime root " ++ root_dir, manifest, wi_text):
-                return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-            if rt_data.starts_with("!<arch>\n"):
-                with_eprint("error: session runtime requires a single PIC relocatable rt.o, but " ++ rt_path ++ " is a static archive")
-                return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-            let fiber_in_root = root_dir ++ "/fiber_asm.o"
-            let fiber_obj = if link_stage_runtime_dir_is_this_generation(root_dir) and runtime_read_file(fiber_in_root).len() > 0: fiber_in_root else: link_stage_find_runtime_object_path("fiber_asm.o")
-            if fiber_obj.len() == 0:
-                with_eprint("error: could not locate fiber_asm.o matching runtime root " ++ root_dir)
-                return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-            return SessionRtObjects { ok: true, rt_obj: rt_path, fiber_obj }
-
-    let count = embedded_bundle_count()
-    let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
-    for bi in 0..count:
-        if embedded_bundle_name(bi) != "rt" or not embedded_bundle_for_this_target(bi):
-            continue
-        if not embedded_bundle_present(bi):
-            continue
-        if not link_stage_embedded_runtime_is_this_generation():
-            with_eprint(link_stage_runtime_generation_refusal())
-            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-        let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
-        let wi_text = embedded_bundle_interface_text(bi)
-        if not link_stage_validate_rt_bundle_metadata("embedded runtime bundle", manifest, wi_text):
-            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-        let data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
-        if data.starts_with("!<arch>\n"):
-            with_eprint("error: embedded rt.o is a static archive; rebuild runtime with single-unit PIC")
-            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-        let bundle_target = link_stage_bundle_manifest_field(manifest, "target")
-        let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
-        let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, "rt", bundle_target, manifest_wi_sha, data)
-        if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(data, obj_path):
-            with_eprint("error: could not extract embedded runtime bundle to " ++ obj_path)
-            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-        let fiber_obj = link_stage_find_runtime_object_path("fiber_asm.o")
-        if fiber_obj.len() == 0:
-            with_eprint("error: could not locate fiber_asm.o matching embedded runtime bundle")
-            return SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
-        return SessionRtObjects { ok: true, rt_obj: obj_path, fiber_obj }
-    with_eprint("error: could not locate validated runtime object (rt.o) for session runtime")
-    SessionRtObjects { ok: false, rt_obj: "", fiber_obj: "" }
+    let art = link_stage_resolve_runtime_artifact("", true, true)
+    if not art.ok:
+        with_eprint("error: " ++ art.error)
+        return SessionRtObjects { ok: false, rt_obj: "", rt_obj_sha: "", fiber_obj: "", fiber_asm_sha: "", profile: "" }
+    if art.fiber_asm_path.len() == 0 or art.fiber_asm_sha.len() != 64:
+        with_eprint("error: could not locate validated fiber_asm.o matching runtime artifact (" ++ art.origin ++ ")")
+        return SessionRtObjects { ok: false, rt_obj: "", rt_obj_sha: "", fiber_obj: "", fiber_asm_sha: "", profile: "" }
+    SessionRtObjects { ok: true, rt_obj: art.rt_obj_path, rt_obj_sha: art.rt_obj_sha, fiber_obj: art.fiber_asm_path, fiber_asm_sha: art.fiber_asm_sha, profile: art.profile }
 
 fn link_stage_wrap_self_lld(target_os: &str, sysroot: &str, command: LinkStageCommand) -> LinkStagePlan:
     let self_exe = with_self_exe()
@@ -2922,9 +2998,22 @@ fn link_stage_emit_session_runtime(out_dir: &str) -> bool:
     let res = link_stage_result_for_plan(plan)
     if not res.ok:
         return false
+    let link_input_path = if target_os == "Windows": implib_path else: out_path
+    let link_bytes = runtime_read_file(link_input_path)
+    let dll_bytes = if target_os == "Windows": runtime_read_file(out_path) else: ""
+    let bin_err = runtime_artifact_validate_session_binary(target_os, target_arch, link_bytes, dll_bytes)
+    if bin_err.len() > 0:
+        with_eprint("error: emitted session runtime failed post-link verification: " ++ bin_err)
+        runtime_remove_file(out_path)
+        if implib_path.len() > 0:
+            runtime_remove_file(implib_path)
+        return false
     let abi_text = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: "unstamped"
     let gen_text = if compiler_generation_is_stamped(): compiler_generation() else: "unstamped"
-    let meta = "target " ++ target_spec_resolved_name() ++ "\nabi-sha " ++ abi_text ++ "\ngeneration " ++ gen_text ++ "\npic 1\n"
+    let dylib_sha = bundle_text_sha256(link_bytes)
+    var meta = "target " ++ target_spec_resolved_name() ++ "\nprofile " ++ objs.profile ++ "\nabi-sha " ++ abi_text ++ "\ngeneration " ++ gen_text ++ "\npic 1\nrt-obj-sha " ++ objs.rt_obj_sha ++ "\nfiber-asm-sha " ++ objs.fiber_asm_sha ++ "\ndylib-sha " ++ dylib_sha ++ "\n"
+    if target_os == "Windows":
+        meta = meta ++ "dll-sha " ++ bundle_text_sha256(dll_bytes) ++ "\n"
     if runtime_write_file(out_dir ++ "/with_session_rt.meta", meta) != 0:
         with_eprint("error: could not write session runtime metadata in " ++ out_dir)
         return false

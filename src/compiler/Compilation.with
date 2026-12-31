@@ -33,6 +33,7 @@ use compiler.BundleFingerprint
 use compiler.PackageBundles
 use compiler.EmbeddedBundles
 use compiler.EmbeddedRuntime
+use compiler.RuntimeArtifact
 use FnAbi
 use compiler.Zcu
 use compiler.Runtime
@@ -521,11 +522,17 @@ impl Compilation:
         if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
             with_eprint("error: --link-bundle: " ++ manifest_path ++ " was built for ABI " ++ bundle_abi ++ " but this compiler is " ++ compiler_abi_sha() ++ " (a .wo never links across ABI identities; rebuild the bundle)")
             return false
-        if not bundle_manifest_is_runtime(manifest):
-            let drift = link_stage_bundle_import_drift(prefix_path, manifest)
-            if drift.len() > 0:
-                with_eprint(drift)
-                return false
+        if bundle_manifest_is_runtime(manifest):
+            with_eprint("error: --link-bundle: cannot override the compiler runtime bundle via --link-bundle (" ++ prefix_path ++ "); use WITH_RUNTIME_ROOT")
+            return false
+        let bundle_target = link_stage_bundle_manifest_field(manifest, "target")
+        if bundle_target.len() > 0 and bundle_target != target_spec_resolved_name():
+            with_eprint("error: --link-bundle: " ++ manifest_path ++ " was built for target " ++ bundle_target ++ " but this build targets " ++ target_spec_resolved_name())
+            return false
+        let drift = link_stage_bundle_import_drift(prefix_path, manifest)
+        if drift.len() > 0:
+            with_eprint(drift)
+            return false
         let prefixes = bundle_manifest_prefixes(manifest)
         if prefixes.len() == 0:
             with_eprint("error: --link-bundle: no `prefix` lines in " ++ manifest_path)
@@ -646,24 +653,20 @@ impl Compilation:
     fn register_embedded_bundle_interfaces(entry_path: &str) -> bool:
         let entry_canonical = if entry_path.len() > 0: bundle_canonical_module_path(resolve_canonical_module_key(entry_path)) else: ""
         let entry_has_bundle_tree = entry_path.len() > 0 and runtime_file_exists(frontend_dirname(entry_path) ++ "/bundle.with") != 0
-        var rt_registered = false
         let missing: List[str] = []
         for bi in 0..embedded_bundle_count():
             if not embedded_bundle_for_this_target(bi):
                 continue
-            if not embedded_bundle_present(bi):
-                if embedded_bundle_name(bi) != "rt": missing.push(embedded_bundle_name(bi))
-                continue
             let name = embedded_bundle_name(bi)
-            bundle_interfaces_record_embedded_providers(name, embedded_bundle_interface_text(bi))
-            if emit_c_in_unit and name != "rt":
-                continue
             if name == "rt":
-                rt_registered = true
+                continue
+            if not embedded_bundle_present(bi):
+                missing.push(name)
+                continue
             let manifest = embedded_bundle_manifest_text(bi)
             if bundle_corpus.len() > 0 and manifest_lies_under_bundle_corpus(manifest):
                 continue
-            if name != "rt" and entry_has_bundle_tree and entry_canonical.len() > 0 and manifest_contains_path(manifest, entry_canonical):
+            if entry_has_bundle_tree and entry_canonical.len() > 0 and manifest_contains_path(manifest, entry_canonical):
                 continue
             let wi_text = embedded_bundle_interface_text(bi)
             let manifest_wi_sha = link_stage_bundle_manifest_field(manifest, "interface-sha")
@@ -671,21 +674,22 @@ impl Compilation:
             if manifest_wi_sha.len() == 0 or embedded_wi_sha != manifest_wi_sha:
                 with_eprint("error: embedded bundle '" ++ name ++ "': its interface (sha256 " ++ embedded_wi_sha ++ ") is not the one its manifest was built with (" ++ manifest_wi_sha ++ "); this compiler's embedded bundles are corrupt")
                 return false
+            bundle_interfaces_record_embedded_providers(name, wi_text)
+            if emit_c_in_unit:
+                continue
             if bundle_interfaces_register_embedded_wi(wi_text) == 0:
                 with_eprint("error: embedded bundle '" ++ name ++ "': no `module <path>` sections in its interface")
                 return false
-        if not rt_registered and bundle_corpus != "rt":
-            let root = link_stage_runtime_root_bundle_dir()
-            if root.len() > 0:
-                let wi_text = runtime_read_file(root ++ "/rt.wi")
-                let manifest = runtime_read_file(root ++ "/rt.manifest")
-                if wi_text.len() > 0:
-                    if bundle_text_sha256(wi_text) != link_stage_bundle_manifest_field(manifest, "interface-sha"):
-                        with_eprint("error: runtime root " ++ root ++ ": rt.wi (sha256 " ++ bundle_text_sha256(wi_text) ++ ") is not the one rt.manifest was built with; rebuild the root (`with build :dev`)")
-                        return false
-                    if bundle_interfaces_register_embedded_wi(wi_text) == 0:
-                        with_eprint("error: runtime root " ++ root ++ ": rt.wi has no `module <path>` sections")
-                        return false
+        if bundle_corpus != "rt":
+            let rt_art = link_stage_resolve_runtime_artifact("", false, false)
+            if rt_art.ok:
+                bundle_interfaces_record_embedded_providers("rt", rt_art.wi_text)
+                if bundle_interfaces_register_embedded_wi(rt_art.wi_text) == 0:
+                    with_eprint("error: runtime artifact (" ++ rt_art.origin ++ "): rt.wi has no `module <path>` sections")
+                    return false
+            else if runtime_getenv("WITH_RUNTIME_ROOT").len() > 0 or link_stage_has_corrupt_embedded_rt():
+                with_eprint("error: " ++ rt_art.error)
+                return false
         if missing.len() > 0 and not emit_c_in_unit and bundle_corpus.len() == 0:
             runtime_eprint("note: this compiler carries no bundle for " ++ missing.join(", ") ++ "; those modules compile from source")
         true
@@ -1467,9 +1471,20 @@ impl Compilation:
         let omitted = &model.omitted
         var text = "abi-sha " ++ compiler_abi_sha() ++ "\n"
         text = text ++ "target " ++ target_spec_resolved_name() ++ "\n"
+        if bundle_corpus == "rt":
+            let rt_profile = runtime_artifact_default_profile_for_target(target_spec_resolved_name())
+            if rt_profile.len() > 0:
+                text = text ++ "profile " ++ rt_profile ++ "\n"
         if compiler_generation_is_stamped():
             text = text ++ "generation " ++ compiler_generation() ++ "\n"
         text = text ++ "object " ++ link_stage_basename(obj_path) ++ "\n"
+        if bundle_corpus == "rt":
+            let obj_bytes = runtime_read_file(obj_path)
+            if obj_bytes.len() == 0:
+                with_eprint("error: --emit-bundle-manifest: unreadable runtime object " ++ obj_path)
+                return false
+            text = text ++ "object-sha " ++ bundle_text_sha256(obj_bytes) ++ "\n"
+            text = text ++ "pic " ++ (if zcu.last_emit_pic: "1" else: "0") ++ "\n"
         if bundle_corpus_is_pkg(bundle_corpus):
             text = text ++ "package " ++ bundle_corpus_pkg_name(bundle_corpus) ++ "\n"
         else if bundle_corpus_is_tree(bundle_corpus) and not bundle_corpus_is_stdpkg(bundle_corpus) and not bundle_corpus_is_named_tree(bundle_corpus):

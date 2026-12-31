@@ -1,0 +1,643 @@
+use TargetSpec
+use compiler.AbiStamp
+use compiler.BundleInterfaces
+use std.collections.HashMap
+
+type RtInventoryRow {
+    target_tag: str,
+    platform_module: str,
+    fiber_core_module: str,
+    modules: List[str],
+}
+
+type RtInventoryParse {
+    ok: bool,
+    error: str,
+    rows: List[RtInventoryRow],
+}
+
+type RtInventoryLookup {
+    found: bool,
+    target_tag: str,
+    platform_module: str,
+    fiber_core_module: str,
+    modules: List[str],
+}
+
+type RtFieldLookup {
+    present: bool,
+    duplicate: bool,
+    value: str,
+}
+
+type RuntimeArtifact {
+    ok: bool,
+    error: str,
+    target: str,
+    profile: str,
+    abi_sha: str,
+    generation: str,
+    wi_sha: str,
+    rt_obj_sha: str,
+    fiber_asm_sha: str,
+    cimport_stubs_sha: str,
+    pic: bool,
+    origin: str,
+    rt_obj_path: str,
+    fiber_asm_path: str,
+    cimport_stubs_path: str,
+    wi_text: str,
+    manifest_text: str,
+}
+
+fn rt_strip_cr(line: &str) -> str:
+    if line.len() > 0 and line[line.len() - 1] == '\r':
+        return line.slice(0, line.len() - 1)
+    line.to_owned()
+
+fn rt_is_valid_stem(stem: &str) -> bool:
+    if stem.len() == 0:
+        return false
+    for b in stem.bytes():
+        let ok = (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
+        if not ok:
+            return false
+    true
+
+fn rt_is_valid_module_path(path: &str) -> str:
+    if not path.starts_with("rt/") or not path.ends_with(".with"):
+        return ""
+    let stem = path.slice(3, path.len() - 5)
+    if not rt_is_valid_stem(stem):
+        return ""
+    stem
+
+fn rt_str_list_contains(items: &List[str], want: &str) -> bool:
+    for item in items:
+        if item == want:
+            return true
+    false
+
+fn rt_inventory_fail(msg: &str) -> RtInventoryParse:
+    RtInventoryParse { ok: false, error: msg.to_owned(), rows: List[RtInventoryRow].with_capacity(0) }
+
+fn rt_inventory_parse(tsv_text: &str) -> RtInventoryParse:
+    var rows = List[RtInventoryRow].with_capacity(0)
+    var seen_tags: HashMap[str, i32] = HashMap.new()
+    var line_no = 0
+    for raw_line in tsv_text.split("\n"):
+        line_no += 1
+        let line = rt_strip_cr(raw_line)
+        let trimmed = line.trim()
+        if trimmed.len() == 0 or trimmed.starts_with("#"):
+            continue
+        let cols = line.split("\t")
+        if cols.len() != 4:
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: expected 4 tab-separated columns, got {cols.len()}")
+        let tag = cols[0].trim()
+        let plat = cols[1].trim()
+        let fc = cols[2].trim()
+        let mods_csv = cols[3].trim()
+        if not rt_is_valid_stem(tag):
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid target tag '{tag}'")
+        if seen_tags.contains(tag):
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: duplicate target tag '{tag}'")
+        seen_tags.insert(tag.to_owned(), 1)
+        let plat_stem = rt_is_valid_module_path(plat)
+        if plat_stem.len() == 0:
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid platform module '{plat}'")
+        let fc_stem = rt_is_valid_module_path(fc)
+        if fc_stem.len() == 0:
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid fiber_core module '{fc}'")
+        var mods = List[str].with_capacity(0)
+        var seen_mods: HashMap[str, i32] = HashMap.new()
+        for raw_m in mods_csv.split(","):
+            let m = raw_m.trim()
+            if not rt_is_valid_stem(m):
+                return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid module stem '{m}'")
+            if seen_mods.contains(m):
+                return rt_inventory_fail(f"rt/modules.tsv:{line_no}: duplicate module stem '{m}'")
+            seen_mods.insert(m.to_owned(), 1)
+            mods.push(m.to_owned())
+        if not rt_str_list_contains(mods, "rt_core") or not rt_str_list_contains(mods, "panic_runtime") or not rt_str_list_contains(mods, "compat_runtime"):
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' must include rt_core, panic_runtime, and compat_runtime")
+        if not rt_str_list_contains(mods, plat_stem):
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' platform '{plat_stem}' missing from modules list")
+        if not rt_str_list_contains(mods, fc_stem):
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' fiber_core '{fc_stem}' missing from modules list")
+        rows.push(RtInventoryRow {
+            target_tag: tag.to_owned(),
+            platform_module: plat.to_owned(),
+            fiber_core_module: fc.to_owned(),
+            modules: mods,
+        })
+    if rows.len() == 0:
+        return rt_inventory_fail("rt/modules.tsv: empty inventory")
+    RtInventoryParse { ok: true, error: "", rows }
+
+fn rt_inventory_lookup(parsed: &RtInventoryParse, target_tag: &str) -> RtInventoryLookup:
+    if parsed.ok:
+        for row in parsed.rows:
+            if row.target_tag == target_tag:
+                var mods = List[str].with_capacity(row.modules.len())
+                for m in row.modules:
+                    mods.push(m.to_owned())
+                return RtInventoryLookup {
+                    found: true,
+                    target_tag: row.target_tag.to_owned(),
+                    platform_module: row.platform_module.to_owned(),
+                    fiber_core_module: row.fiber_core_module.to_owned(),
+                    modules: mods,
+                }
+    RtInventoryLookup {
+        found: false,
+        target_tag: "",
+        platform_module: "",
+        fiber_core_module: "",
+        modules: List[str].with_capacity(0),
+    }
+
+fn rt_generation_is_source_file(path: &str) -> bool:
+    let norm = path.replace("\\", "/")
+    if norm.starts_with("src/") and norm.ends_with(".with"):
+        return true
+    if norm.starts_with("rt/") and (norm.ends_with(".with") or norm == "rt/modules.tsv"):
+        return true
+    if norm.starts_with("runtime/") and norm.ends_with(".s"):
+        return true
+    false
+
+fn rt_generation_config_record() -> str:
+    "asm-map darwin_aarch64=runtime/fiber_asm_aarch64.s\n" ++
+    "asm-map linux_x86_64=runtime/fiber_asm_linux_x86_64.s\n" ++
+    "asm-map linux_aarch64=runtime/fiber_asm_linux_aarch64.s\n" ++
+    "asm-map windows_x86_64=runtime/fiber_asm_windows_x86_64.s\n" ++
+    "asm-map windows_aarch64=runtime/fiber_asm_windows_aarch64.s\n" ++
+    "asm-map wasm32=none\n" ++
+    "asm-map wasm64=none\n" ++
+    "profiles freestanding,core-alloc,hosted-no-runtime,hosted-runtime,wasm-minimal\n" ++
+    "backends llvm-o1,c\n"
+
+fn runtime_artifact_default_profile_for_target(target_name: &str) -> str:
+    if target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64" or target_name == "windows_x86_64" or target_name == "windows_aarch64":
+        return "hosted-runtime"
+    if target_name == "wasm32":
+        return "wasm-minimal"
+    ""
+
+fn rt_manifest_single_field(text: &str, key: &str) -> RtFieldLookup:
+    let prefix = key ++ " "
+    var found = false
+    var dup = false
+    var val = ""
+    for raw_line in text.split("\n"):
+        let line = rt_strip_cr(raw_line)
+        if line.starts_with(prefix):
+            if found:
+                dup = true
+            else:
+                found = true
+                val = line.slice(prefix.len(), line.len()).trim().to_owned()
+    RtFieldLookup { present: found, duplicate: dup, value: val }
+
+fn runtime_artifact_fail(msg: &str) -> RuntimeArtifact:
+    RuntimeArtifact {
+        ok: false,
+        error: msg.to_owned(),
+        target: "",
+        profile: "",
+        abi_sha: "",
+        generation: "",
+        wi_sha: "",
+        rt_obj_sha: "",
+        fiber_asm_sha: "",
+        cimport_stubs_sha: "",
+        pic: false,
+        origin: "",
+        rt_obj_path: "",
+        fiber_asm_path: "",
+        cimport_stubs_path: "",
+        wi_text: "",
+        manifest_text: "",
+    }
+
+fn runtime_artifact_validate_bundle(
+    label: &str,
+    origin: &str,
+    manifest: &str,
+    wi_text: &str,
+    rt_obj_bytes: &str,
+    want_target: &str,
+    want_profile: &str,
+    want_abi: &str,
+    want_gen: &str,
+    enforce_gen: bool,
+    require_pic: bool,
+) -> RuntimeArtifact:
+    if manifest.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or empty rt.manifest")
+    if wi_text.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or empty rt.wi")
+    if rt_obj_bytes.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or empty rt.o")
+
+    let f_target = rt_manifest_single_field(manifest, "target")
+    if not f_target.present or f_target.duplicate or f_target.value.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or duplicate 'target' field in rt.manifest")
+    if f_target.value != want_target:
+        return runtime_artifact_fail(label ++ ": target mismatch ('" ++ f_target.value ++ "' vs '" ++ want_target ++ "')")
+
+    let f_profile = rt_manifest_single_field(manifest, "profile")
+    if not f_profile.present or f_profile.duplicate or f_profile.value.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or duplicate 'profile' field in rt.manifest")
+    if want_profile.len() > 0 and f_profile.value != want_profile:
+        return runtime_artifact_fail(label ++ ": profile mismatch ('" ++ f_profile.value ++ "' vs '" ++ want_profile ++ "')")
+
+    let f_abi = rt_manifest_single_field(manifest, "abi-sha")
+    if not f_abi.present or f_abi.duplicate or f_abi.value.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or duplicate 'abi-sha' field in rt.manifest")
+    if want_abi.len() > 0 and abi_identity_refuses_bundle(want_abi, f_abi.value):
+        return runtime_artifact_fail(label ++ ": ABI mismatch ('" ++ f_abi.value ++ "' vs '" ++ want_abi ++ "')")
+
+    let f_wi = rt_manifest_single_field(manifest, "interface-sha")
+    if not f_wi.present or f_wi.duplicate or f_wi.value.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or duplicate 'interface-sha' field in rt.manifest")
+    let actual_wi_sha = bundle_text_sha256(wi_text)
+    if actual_wi_sha != f_wi.value:
+        return runtime_artifact_fail(label ++ ": interface-sha mismatch (actual " ++ actual_wi_sha ++ " vs manifest " ++ f_wi.value ++ ")")
+
+    let f_obj = rt_manifest_single_field(manifest, "object-sha")
+    if not f_obj.present or f_obj.duplicate or f_obj.value.len() == 0:
+        return runtime_artifact_fail(label ++ ": missing or duplicate 'object-sha' field in rt.manifest")
+    let actual_obj_sha = bundle_text_sha256(rt_obj_bytes)
+    if actual_obj_sha != f_obj.value:
+        return runtime_artifact_fail(label ++ ": object-sha mismatch (actual " ++ actual_obj_sha ++ " vs manifest " ++ f_obj.value ++ ")")
+
+    let f_pic = rt_manifest_single_field(manifest, "pic")
+    if not f_pic.present or f_pic.duplicate or (f_pic.value != "0" and f_pic.value != "1"):
+        return runtime_artifact_fail(label ++ ": missing, duplicate, or invalid 'pic' field in rt.manifest")
+    let is_pic = f_pic.value == "1"
+    if require_pic:
+        if not is_pic:
+            return runtime_artifact_fail(label ++ ": session runtime requires PIC rt.o, but rt.manifest records pic 0")
+        if rt_obj_bytes.starts_with("!<arch>\n"):
+            return runtime_artifact_fail(label ++ ": session runtime requires a single PIC relocatable rt.o, not a static archive")
+
+    let f_gen = rt_manifest_single_field(manifest, "generation")
+    if f_gen.duplicate:
+        return runtime_artifact_fail(label ++ ": duplicate 'generation' field in rt.manifest")
+    if enforce_gen:
+        if not f_gen.present or f_gen.value.len() == 0 or f_gen.value != want_gen:
+            return runtime_artifact_fail(label ++ ": generation mismatch ('" ++ f_gen.value ++ "' vs '" ++ want_gen ++ "')")
+
+    RuntimeArtifact {
+        ok: true,
+        error: "",
+        target: f_target.value,
+        profile: f_profile.value,
+        abi_sha: f_abi.value,
+        generation: f_gen.value,
+        wi_sha: actual_wi_sha,
+        rt_obj_sha: actual_obj_sha,
+        fiber_asm_sha: "",
+        cimport_stubs_sha: "",
+        pic: is_pic,
+        origin: origin.to_owned(),
+        rt_obj_path: "",
+        fiber_asm_path: "",
+        cimport_stubs_path: "",
+        wi_text: wi_text.to_owned(),
+        manifest_text: manifest.to_owned(),
+    }
+
+fn rt_read_u16_le(data: &str, off: i64) -> i64:
+    (data[off] as i64) | ((data[off + 1] as i64) << 8)
+
+fn rt_read_u32_le(data: &str, off: i64) -> i64:
+    (data[off] as i64) | ((data[off + 1] as i64) << 8) | ((data[off + 2] as i64) << 16) | ((data[off + 3] as i64) << 24)
+
+fn rt_read_u64_le(data: &str, off: i64) -> i64:
+    let lo = rt_read_u32_le(data, off)
+    let hi = rt_read_u32_le(data, off + 4)
+    lo | (hi << 32)
+
+fn rt_bytes_eq_at(hay: &str, start: i64, expected: &str) -> bool:
+    if start < 0 or expected.len() > hay.len() or start > hay.len() - expected.len():
+        return false
+    var i = 0
+    while i < expected.len():
+        if hay[start + i] != expected[i]:
+            return false
+        i += 1
+    true
+
+fn rt_bytes_eq_ascii_lower(hay: &str, start: i64, end: i64, lower_expected: &str) -> bool:
+    if start < 0 or end < start or end > hay.len():
+        return false
+    if end - start != lower_expected.len():
+        return false
+    var i = 0
+    while i < lower_expected.len():
+        let b = hay[start + i]
+        let lb = if b >= 'A' and b <= 'Z': (b as i32) + 32 else: b as i32
+        if lb != (lower_expected[i] as i32):
+            return false
+        i += 1
+    true
+
+fn rt_parse_ar_decimal(data: &str, start: i64, width: i64) -> i64:
+    var val = 0
+    var saw = false
+    var ended = false
+    var i = start
+    while i < start + width:
+        let b = data[i]
+        if b == ' ' or b == '\0':
+            if saw:
+                ended = true
+        else if b >= '0' and b <= '9':
+            if ended:
+                return -1
+            if val > 100000000:
+                return -1
+            saw = true
+            val = val * 10 + (b - '0') as i64
+        else:
+            return -1
+        i += 1
+    if not saw: return -1
+    val
+
+fn rt_validate_macho_dylib(data: &str, target_arch: &str) -> str:
+    if data.len() < 32:
+        return "Mach-O session runtime truncated (< 32 bytes)"
+    if rt_read_u32_le(data, 0) != 0xfeedfacf:
+        return "session runtime is not a 64-bit Mach-O binary"
+    let want_cpu = if target_arch == "aarch64": 0x0100000c else if target_arch == "x86_64": 0x01000007 else: -1
+    if want_cpu < 0:
+        return "unsupported Mach-O architecture '" ++ target_arch ++ "'"
+    let cpu = rt_read_u32_le(data, 4)
+    if cpu != want_cpu:
+        return f"Mach-O cputype mismatch (got {cpu}, expected {want_cpu} for {target_arch})"
+    let filetype = rt_read_u32_le(data, 12)
+    if filetype != 6:
+        return f"Mach-O filetype must be MH_DYLIB (6), got {filetype}"
+    ""
+
+fn rt_validate_elf_shared(data: &str, target_arch: &str) -> str:
+    let n = data.len()
+    if n < 64:
+        return "ELF session runtime truncated (< 64 bytes)"
+    if data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F':
+        return "session runtime is not an ELF binary"
+    if data[4] != 2 or data[5] != 1:
+        return "ELF session runtime must be 64-bit little-endian (ELFCLASS64/ELFDATA2LSB)"
+    let e_type = rt_read_u16_le(data, 16)
+    if e_type != 3:
+        return f"ELF e_type must be ET_DYN (3), got {e_type}"
+    let want_machine = if target_arch == "x86_64": 62 else if target_arch == "aarch64": 183 else: -1
+    if want_machine < 0:
+        return "unsupported ELF architecture '" ++ target_arch ++ "'"
+    let e_machine = rt_read_u16_le(data, 18)
+    if e_machine != want_machine:
+        return f"ELF e_machine mismatch (got {e_machine}, expected {want_machine} for {target_arch})"
+    let e_phoff = rt_read_u64_le(data, 32)
+    let e_phentsize = rt_read_u16_le(data, 54)
+    let e_phnum = rt_read_u16_le(data, 56)
+    if e_phnum <= 0:
+        return "ELF shared library has no program headers"
+    if e_phentsize < 56 or e_phoff < 64 or e_phoff > n or e_phnum > (n - e_phoff) / e_phentsize:
+        return "ELF program header table out of bounds"
+    var pi = 0
+    while pi < e_phnum:
+        let ph = e_phoff + pi * e_phentsize
+        let p_type = rt_read_u32_le(data, ph)
+        if p_type == 3:
+            return "ELF image carries PT_INTERP (PIE executable, not a shared library)"
+        if p_type == 2:
+            let p_off = rt_read_u64_le(data, ph + 8)
+            let p_filesz = rt_read_u64_le(data, ph + 32)
+            if p_off < 0 or p_filesz < 0 or p_off > n or p_filesz > n - p_off:
+                return "ELF PT_DYNAMIC segment out of bounds"
+            var doff = p_off
+            let dend = p_off + p_filesz
+            while dend - doff >= 16:
+                let d_tag = rt_read_u64_le(data, doff)
+                let d_val = rt_read_u64_le(data, doff + 8)
+                if d_tag == 0:
+                    break
+                if d_tag == 0x6ffffffb and (d_val & 0x08000000) != 0:
+                    return "ELF image carries DF_1_PIE (PIE executable, not a shared library)"
+                doff += 16
+        pi += 1
+    ""
+
+fn rt_validate_windows_pe_dll(dll_bytes: &str, target_arch: &str) -> str:
+    let n = dll_bytes.len()
+    if n < 64 or dll_bytes[0] != 'M' or dll_bytes[1] != 'Z':
+        return "Windows session runtime DLL is missing MZ header"
+    let pe_off = rt_read_u32_le(dll_bytes, 60)
+    if pe_off < 64 or pe_off > n or n - pe_off < 24:
+        return "Windows session runtime DLL PE header out of bounds"
+    if dll_bytes[pe_off] != 'P' or dll_bytes[pe_off + 1] != 'E' or dll_bytes[pe_off + 2] != 0 or dll_bytes[pe_off + 3] != 0:
+        return "Windows session runtime DLL missing PE signature"
+    let want_machine = if target_arch == "x86_64": 0x8664 else if target_arch == "aarch64": 0xaa64 else: -1
+    if want_machine < 0:
+        return "unsupported Windows PE architecture '" ++ target_arch ++ "'"
+    let machine = rt_read_u16_le(dll_bytes, pe_off + 4)
+    if machine != want_machine:
+        return f"Windows PE machine mismatch (got {machine}, expected {want_machine} for {target_arch})"
+    let opt_sz = rt_read_u16_le(dll_bytes, pe_off + 20)
+    let chars = rt_read_u16_le(dll_bytes, pe_off + 22)
+    if (chars & 0x2000) == 0:
+        return "Windows PE image missing IMAGE_FILE_DLL characteristic"
+    if opt_sz < 112 or opt_sz > n - (pe_off + 24):
+        return "Windows PE optional header truncated or out of bounds"
+    let opt_magic = rt_read_u16_le(dll_bytes, pe_off + 24)
+    if opt_magic != 0x020b:
+        return f"Windows PE optional header must be PE32+ (0x20b), got {opt_magic}"
+    ""
+
+fn rt_ar_member_is_meta(data: &str, name_off: i64) -> bool:
+    if data[name_off] == '/':
+        let b1 = data[name_off + 1]
+        if b1 == ' ' or b1 == '\0':
+            return true
+        if b1 == '/' and (data[name_off + 2] == ' ' or data[name_off + 2] == '\0'):
+            return true
+    if rt_bytes_eq_at(data, name_off, "__.SYMDEF"):
+        return true
+    false
+
+fn rt_validate_windows_import_lib(lib_bytes: &str, target_arch: &str) -> str:
+    let n = lib_bytes.len()
+    if not lib_bytes.starts_with("!<arch>\n"):
+        return "Windows shared session runtime link input must be a COFF import library (.lib)"
+    let want_machine = if target_arch == "x86_64": 0x8664 else if target_arch == "aarch64": 0xaa64 else: -1
+    if want_machine < 0:
+        return "unsupported Windows COFF architecture '" ++ target_arch ++ "'"
+    var off = 8
+    var found_import = false
+    while off < n:
+        if n - off < 60:
+            return "Windows COFF import archive truncated member header"
+        if lib_bytes[off + 58] != '`' or lib_bytes[off + 59] != '\n':
+            return "Windows COFF import archive malformed member header"
+        let sz = rt_parse_ar_decimal(lib_bytes, off + 48, 10)
+        if sz < 0 or sz > n - (off + 60):
+            return "Windows COFF import archive member size out of bounds"
+        let m = off + 60
+        let is_meta = rt_ar_member_is_meta(lib_bytes, off)
+        if not is_meta:
+            if sz >= 20 and rt_read_u16_le(lib_bytes, m) == 0 and rt_read_u16_le(lib_bytes, m + 2) == 0xffff:
+                let ver = rt_read_u16_le(lib_bytes, m + 4)
+                if ver != 0:
+                    return f"Windows COFF short-import unsupported version {ver}"
+                let machine = rt_read_u16_le(lib_bytes, m + 6)
+                if machine != want_machine:
+                    return f"Windows COFF import member machine mismatch (got {machine}, expected {want_machine} for {target_arch})"
+                let payload_sz = rt_read_u32_le(lib_bytes, m + 12)
+                if payload_sz < 4 or payload_sz > sz - 20:
+                    return "Windows COFF import member SizeOfData out of bounds"
+                let pend = m + 20 + payload_sz
+                var sym_end = m + 20
+                while sym_end < pend and lib_bytes[sym_end] != 0:
+                    sym_end += 1
+                if sym_end == m + 20 or sym_end >= pend:
+                    return "Windows COFF import member missing or empty symbol name"
+                let dll_start = sym_end + 1
+                var dll_end = dll_start
+                while dll_end < pend and lib_bytes[dll_end] != 0:
+                    dll_end += 1
+                if dll_end >= pend or not rt_bytes_eq_ascii_lower(lib_bytes, dll_start, dll_end, "with_session_rt.dll"):
+                    return "Windows COFF import library targets unexpected DLL (expected 'with_session_rt.dll')"
+                found_import = true
+            else if sz >= 20:
+                let obj_machine = rt_read_u16_le(lib_bytes, m)
+                if obj_machine != want_machine:
+                    return f"Windows COFF archive member machine mismatch (got {obj_machine}, expected {want_machine} for {target_arch})"
+        let next_off = m + sz
+        if (sz & 1) == 1:
+            if next_off >= n or lib_bytes[next_off] != '\n':
+                return "Windows COFF import archive missing odd-size padding newline"
+            off = next_off + 1
+        else:
+            off = next_off
+    if not found_import:
+        return "Windows COFF archive contains no import member for with_session_rt.dll (static library rejected)"
+    ""
+
+fn runtime_artifact_validate_session_binary(target_os: &str, target_arch: &str, bin_bytes: &str, extra_dll_bytes: &str) -> str:
+    if target_os == "Macos":
+        return rt_validate_macho_dylib(bin_bytes, target_arch)
+    if target_os == "Linux":
+        return rt_validate_elf_shared(bin_bytes, target_arch)
+    if target_os == "Windows":
+        let lib_err = rt_validate_windows_import_lib(bin_bytes, target_arch)
+        if lib_err.len() > 0:
+            return lib_err
+        return rt_validate_windows_pe_dll(extra_dll_bytes, target_arch)
+    "unsupported session runtime OS '" ++ target_os ++ "'"
+
+fn runtime_artifact_validate_session_meta(
+    meta_text: &str,
+    want_target: &str,
+    want_profile: &str,
+    want_abi: &str,
+    want_gen: &str,
+    want_rt_sha: &str,
+    want_fa_sha: &str,
+    bin_bytes: &str,
+    extra_dll_bytes: &str,
+    target_os: &str,
+    target_arch: &str,
+) -> str:
+    if meta_text.len() == 0:
+        return "missing or empty session runtime metadata (with_session_rt.meta)"
+    let f_target = rt_manifest_single_field(meta_text, "target")
+    if not f_target.present or f_target.duplicate or f_target.value != want_target:
+        return "session runtime target mismatch: got '" ++ f_target.value ++ "', expected '" ++ want_target ++ "'"
+    let f_prof = rt_manifest_single_field(meta_text, "profile")
+    if not f_prof.present or f_prof.duplicate or f_prof.value.len() == 0 or (want_profile.len() > 0 and f_prof.value != want_profile):
+        return "session runtime profile mismatch: got '" ++ f_prof.value ++ "', expected '" ++ want_profile ++ "'"
+    let f_abi = rt_manifest_single_field(meta_text, "abi-sha")
+    if not f_abi.present or f_abi.duplicate or f_abi.value.len() == 0 or (want_abi.len() > 0 and f_abi.value != want_abi):
+        return "session runtime ABI mismatch: got '" ++ f_abi.value ++ "', expected '" ++ want_abi ++ "'"
+    let f_gen = rt_manifest_single_field(meta_text, "generation")
+    if not f_gen.present or f_gen.duplicate or f_gen.value.len() == 0 or (want_gen.len() > 0 and f_gen.value != want_gen):
+        return "session runtime compiler generation mismatch: got '" ++ f_gen.value ++ "', expected '" ++ want_gen ++ "'"
+    let f_pic = rt_manifest_single_field(meta_text, "pic")
+    if not f_pic.present or f_pic.duplicate or f_pic.value != "1":
+        return "session runtime was not built with PIC enabled"
+    let f_rt = rt_manifest_single_field(meta_text, "rt-obj-sha")
+    if not f_rt.present or f_rt.duplicate or f_rt.value.len() != 64:
+        return "session runtime metadata missing or invalid rt-obj-sha"
+    if want_rt_sha.len() > 0 and f_rt.value != want_rt_sha:
+        return "session runtime rt-obj-sha mismatch (metadata " ++ f_rt.value ++ " vs current runtime " ++ want_rt_sha ++ ")"
+    let f_fa = rt_manifest_single_field(meta_text, "fiber-asm-sha")
+    if not f_fa.present or f_fa.duplicate or f_fa.value.len() != 64:
+        return "session runtime metadata missing or invalid fiber-asm-sha"
+    if want_fa_sha.len() > 0 and f_fa.value != want_fa_sha:
+        return "session runtime fiber-asm-sha mismatch (metadata " ++ f_fa.value ++ " vs current runtime " ++ want_fa_sha ++ ")"
+    let f_dy = rt_manifest_single_field(meta_text, "dylib-sha")
+    if not f_dy.present or f_dy.duplicate or f_dy.value.len() != 64:
+        return "session runtime metadata missing or invalid dylib-sha"
+    let bin_err = runtime_artifact_validate_session_binary(target_os, target_arch, bin_bytes, extra_dll_bytes)
+    if bin_err.len() > 0:
+        return bin_err
+    let actual_dy = bundle_text_sha256(bin_bytes)
+    if actual_dy != f_dy.value:
+        return "session runtime dylib-sha mismatch (actual " ++ actual_dy ++ " vs metadata " ++ f_dy.value ++ ")"
+    if target_os == "Windows":
+        let f_dll = rt_manifest_single_field(meta_text, "dll-sha")
+        if not f_dll.present or f_dll.duplicate or f_dll.value.len() != 64:
+            return "session runtime metadata missing or invalid dll-sha"
+        let actual_dll = bundle_text_sha256(extra_dll_bytes)
+        if actual_dll != f_dll.value:
+            return "session runtime dll-sha mismatch (actual " ++ actual_dll ++ " vs metadata " ++ f_dll.value ++ ")"
+    ""
+
+fn rt_archive_is_exact_single_object(ar_bytes: &str, expected_obj: &str) -> bool:
+    let n = ar_bytes.len()
+    if expected_obj.len() == 0 or not ar_bytes.starts_with("!<arch>\n"):
+        return false
+    var off = 8
+    var obj_members = 0
+    var matched_obj = false
+    while off < n:
+        if n - off < 60:
+            return false
+        if ar_bytes[off + 58] != '`' or ar_bytes[off + 59] != '\n':
+            return false
+        let sz = rt_parse_ar_decimal(ar_bytes, off + 48, 10)
+        if sz < 0 or sz > n - (off + 60):
+            return false
+        let m = off + 60
+        var payload_start = m
+        var payload_len = sz
+        var is_symtab = rt_ar_member_is_meta(ar_bytes, off)
+        if not is_symtab and rt_bytes_eq_at(ar_bytes, off, "#1/"):
+            let ext_len = rt_parse_ar_decimal(ar_bytes, off + 3, 13)
+            if ext_len <= 0 or ext_len > sz:
+                return false
+            if rt_bytes_eq_at(ar_bytes, m, "__.SYMDEF"):
+                is_symtab = true
+            else:
+                payload_start = m + ext_len
+                payload_len = sz - ext_len
+        if not is_symtab:
+            obj_members += 1
+            if obj_members > 1:
+                return false
+            if payload_len == expected_obj.len() and rt_bytes_eq_at(ar_bytes, payload_start, expected_obj):
+                matched_obj = true
+            else:
+                return false
+        let next_off = m + sz
+        if (sz & 1) == 1:
+            if next_off >= n or ar_bytes[next_off] != '\n':
+                return false
+            off = next_off + 1
+        else:
+            off = next_off
+    obj_members == 1 and matched_obj

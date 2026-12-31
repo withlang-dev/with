@@ -2,6 +2,8 @@
 
 use compiler.Link
 use compiler.LinkCommand
+use compiler.RuntimeArtifact
+use compiler.BundleInterfaces
 
 fn has_arg(command: &LinkStageCommand, needle: &str) -> bool:
     for arg in command.args:
@@ -231,11 +233,28 @@ fn main:
         assert(has_arg(&win_worker, "/out/with_session_rt.lib"))
         assert(not has_any_static_runtime(&win_worker))
 
-    let good_meta = "target darwin_aarch64\nabi-sha abc123\ngeneration gen42\npic 1\n"
-    assert(link_stage_validate_session_rt_meta(good_meta, "darwin_aarch64", "abc123", "gen42") == "")
-    assert(link_stage_validate_session_rt_meta(good_meta, "linux_x86_64", "abc123", "gen42").len() > 0)
-    assert(link_stage_validate_session_rt_meta(good_meta, "darwin_aarch64", "wrong_abi", "gen42").len() > 0)
-    assert(link_stage_validate_session_rt_meta(good_meta, "darwin_aarch64", "abc123", "wrong_gen").len() > 0)
-    assert(link_stage_validate_session_rt_meta("target darwin_aarch64\nabi-sha abc123\ngeneration gen42\npic 0\n", "darwin_aarch64", "abc123", "gen42").len() > 0)
+    var mac_buf: List[u8] = []
+    push_u32_le(mac_buf, 0xfeedfacf)
+    push_u32_le(mac_buf, 0x0100000c)
+    push_u32_le(mac_buf, 0)
+    push_u32_le(mac_buf, 6)
+    push_u32_le(mac_buf, 0)
+    push_u32_le(mac_buf, 0)
+    push_u32_le(mac_buf, 0)
+    push_u32_le(mac_buf, 0)
+    let mac_bin = bytes_to_str(&mac_buf)
+    let dy_sha = bundle_text_sha256(mac_bin)
+    let h64 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let good_meta = "target darwin_aarch64\nprofile hosted-runtime\nabi-sha " ++ h64 ++ "\ngeneration " ++ h64 ++ "\npic 1\nrt-obj-sha " ++ h64 ++ "\nfiber-asm-sha " ++ h64 ++ "\ndylib-sha " ++ dy_sha ++ "\n"
+    assert(runtime_artifact_validate_session_meta(good_meta, "darwin_aarch64", "hosted-runtime", h64, h64, h64, h64, mac_bin, "", "Macos", "aarch64") == "")
+    assert(runtime_artifact_validate_session_meta(good_meta, "linux_x86_64", "hosted-runtime", h64, h64, h64, h64, mac_bin, "", "Macos", "aarch64").contains("target mismatch"))
+    assert(runtime_artifact_validate_session_meta(good_meta.replace("hosted-runtime", "freestanding"), "darwin_aarch64", "hosted-runtime", h64, h64, h64, h64, mac_bin, "", "Macos", "aarch64").contains("profile mismatch"))
+    assert(runtime_artifact_validate_session_meta(good_meta, "darwin_aarch64", "hosted-runtime", "wrong_abi", h64, h64, h64, mac_bin, "", "Macos", "aarch64").contains("ABI mismatch"))
+    assert(runtime_artifact_validate_session_meta(good_meta, "darwin_aarch64", "hosted-runtime", h64, "wrong_gen", h64, h64, mac_bin, "", "Macos", "aarch64").contains("generation mismatch"))
+    assert(runtime_artifact_validate_session_meta(good_meta.replace("pic 1", "pic 0"), "darwin_aarch64", "hosted-runtime", h64, h64, h64, h64, mac_bin, "", "Macos", "aarch64").contains("PIC"))
+    assert(runtime_artifact_validate_session_meta(good_meta, "darwin_aarch64", "hosted-runtime", h64, h64, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", h64, mac_bin, "", "Macos", "aarch64").contains("rt-obj-sha"))
+    assert(runtime_artifact_validate_session_meta(good_meta, "darwin_aarch64", "hosted-runtime", h64, h64, h64, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", mac_bin, "", "Macos", "aarch64").contains("fiber-asm-sha"))
+    assert(runtime_artifact_validate_session_meta(good_meta.replace("dylib-sha " ++ dy_sha ++ "\n", ""), "darwin_aarch64", "hosted-runtime", h64, h64, h64, h64, mac_bin, "", "Macos", "aarch64").contains("dylib-sha"))
+    assert(runtime_artifact_validate_session_meta(good_meta ++ "target darwin_aarch64\n", "darwin_aarch64", "hosted-runtime", h64, h64, h64, h64, mac_bin, "", "Macos", "aarch64").contains("target mismatch"))
 
     print("ok")
