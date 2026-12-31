@@ -3,7 +3,7 @@ use compiler.GoAst
 use compiler.GoAnalyze
 use std.collections.HashMap
 
-pub enum GoFnRetMode: i32:
+enum GoFnRetMode: i32:
     KeepTuple = 0
     ResultMessageError = 1
     ResultPreservePartial = 2
@@ -11,14 +11,14 @@ pub enum GoFnRetMode: i32:
     OptionSomeNone = 4
     OptionPreserveBool = 5
 
-pub enum GoRecvMode: i32:
+enum GoRecvMode: i32:
     NotMethod = 0
     ImplRead = 1
     ImplMut = 2
     ImplErrorDisplay = 3
     PreserveExplicit = 4
 
-pub type GoTier2Plan {
+type GoTier2Plan {
     enabled: bool,
     ident_binding: HashMap[isize, isize],
     binding_emitted_name: HashMap[isize, str],
@@ -53,7 +53,7 @@ pub type GoTier2Plan {
     needs_message_error: bool,
 }
 
-pub fn GoTier2Plan.disabled() -> GoTier2Plan:
+fn GoTier2Plan.disabled() -> GoTier2Plan:
     GoTier2Plan {
         enabled: false,
         ident_binding: HashMap.new(),
@@ -89,7 +89,7 @@ pub fn GoTier2Plan.disabled() -> GoTier2Plan:
         needs_message_error: false,
     }
 
-pub fn go_is_exported(name: &str) -> bool:
+fn go_is_exported(name: &str) -> bool:
     if name.len() == 0: return false
     let b0 = name[0]
     if b0 >= 'A' and b0 <= 'Z': return true
@@ -99,10 +99,10 @@ pub fn go_is_exported(name: &str) -> bool:
             return true
     false
 
-pub fn go_is_with_keyword(s: &str) -> bool:
+fn go_is_with_keyword(s: &str) -> bool:
     s == "fn" or s == "let" or s == "match" or s == "in" or s == "while" or s == "loop" or s == "with" or s == "as" or s == "mut" or s == "trait" or s == "impl" or s == "use" or s == "pub" or s == "async" or s == "await" or s == "unsafe" or s == "comptime" or s == "yield" or s == "extern" or s == "not" or s == "and" or s == "or" or s == "it" or s == "errdefer" or s == "move" or s == "null" or s == "enum" or s == "asm" or s == "copy" or s == "do" or s == "no_suspend"
 
-pub fn go_escape_ident(name: &str) -> str:
+fn go_escape_ident(name: &str) -> str:
     if go_is_with_keyword(name):
         return name ++ "_"
     name.to_owned()
@@ -116,10 +116,10 @@ fn is_ascii_lower(b: u8) -> bool:
 fn is_ascii_digit(b: u8) -> bool:
     b >= '0' and b <= '9'
 
-pub fn go_to_snake_case(name: &str) -> str:
+fn go_to_snake_case(name: &str) -> str:
     if name.len() == 0 or name == "_": return name.to_owned()
     let sb = StringBuilder.new()
-    var i: isize = 0
+    var i = 0
     let n = name.len()
     while i < n:
         let b = name[i]
@@ -172,7 +172,7 @@ fn expand_result_type_nodes(ast: &GoAstPool, fn_node: isize) -> List[isize]:
     let p_c = ast.extra_at(ex + 2)
     let r_c = ast.extra_at(ex + 3)
     let res_start = ex + 4 + tp_c + p_c
-    var ri: isize = 0
+    var ri = 0
     while ri < r_c:
         let fld = ast.extra_at(res_start + ri)
         let ty = ast.d0(fld)
@@ -180,7 +180,7 @@ fn expand_result_type_nodes(ast: &GoAstPool, fn_node: isize) -> List[isize]:
         if nc <= 1:
             out.push(ty)
         else:
-            var ni: isize = 0
+            var ni = 0
             while ni < nc:
                 out.push(ty)
                 ni += 1
@@ -193,7 +193,7 @@ fn fn_has_named_results(ast: &GoAstPool, fn_node: isize) -> bool:
     let p_c = ast.extra_at(ex + 2)
     let r_c = ast.extra_at(ex + 3)
     let res_start = ex + 4 + tp_c + p_c
-    var ri: isize = 0
+    var ri = 0
     while ri < r_c:
         if ast.field_name_count(ast.extra_at(res_start + ri)) > 0:
             return true
@@ -289,7 +289,7 @@ impl ScopeResolver:
         if k == GoNodeKind.GNK_SLICE:
             has_slice_alias = true
             walk_node(ast, ast.d0(id))
-            var i: isize = 0
+            var i = 0
             while i < 3:
                 walk_node(ast, ast.extra_at(ast.d1(id) + i))
                 i += 1
@@ -299,7 +299,7 @@ impl ScopeResolver:
             let body = ast.d1(id)
             let pc = ast.d1(fty)
             let rc = ast.d2(fty)
-            var pi: isize = 0
+            var pi = 0
             while pi < pc + rc:
                 walk_node(ast, ast.d0(ast.extra_at(ast.d0(fty) + pi)))
                 pi += 1
@@ -307,7 +307,7 @@ impl ScopeResolver:
             pi = 0
             while pi < pc + rc:
                 let fld = ast.extra_at(ast.d0(fty) + pi)
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.field_name_count(fld):
                     declare_local(ast.field_name(fld, ni))
                     ni += 1
@@ -317,7 +317,7 @@ impl ScopeResolver:
             return
         if k == GoNodeKind.GNK_BLOCK:
             push_scope()
-            var i: isize = 0
+            var i = 0
             while i < ast.d1(id):
                 walk_node(ast, ast.extra_at(ast.d0(id) + i))
                 i += 1
@@ -369,15 +369,15 @@ impl ScopeResolver:
             push_scope()
             walk_node(ast, ast.d0(id))
             walk_node(ast, ast.d1(id))
-            var i: isize = 0
+            var i = 0
             while i < ast.d3(id):
                 let cl = ast.extra_at(ast.d2(id) + i)
-                var ei: isize = 0
+                var ei = 0
                 while ei < ast.d2(cl):
                     walk_node(ast, ast.extra_at(ast.d1(cl) + ei))
                     ei += 1
                 push_scope()
-                var si: isize = 0
+                var si = 0
                 while si < ast.d3(cl):
                     walk_node(ast, ast.extra_at(ast.d1(cl) + ast.d2(cl) + si))
                     si += 1
@@ -386,12 +386,12 @@ impl ScopeResolver:
             pop_scope()
             return
         if k == GoNodeKind.GNK_SELECT_STMT:
-            var i: isize = 0
+            var i = 0
             while i < ast.d1(id):
                 let cl = ast.extra_at(ast.d0(id) + i)
                 push_scope()
                 walk_node(ast, ast.d1(cl))
-                var si: isize = 0
+                var si = 0
                 while si < ast.d3(cl):
                     walk_node(ast, ast.extra_at(ast.d2(cl) + si))
                     si += 1
@@ -402,11 +402,11 @@ impl ScopeResolver:
             let ex = ast.d1(id)
             let lc = ast.d2(id)
             let rc = ast.d3(id)
-            var ri: isize = 0
+            var ri = 0
             while ri < rc:
                 walk_node(ast, ast.extra_at(ex + lc + ri))
                 ri += 1
-            var li: isize = 0
+            var li = 0
             while li < lc:
                 let lhs = ast.extra_at(ex + li)
                 if ast.kind(lhs) == GoNodeKind.GNK_IDENT:
@@ -450,11 +450,11 @@ impl ScopeResolver:
             let ex = ast.d1(id)
             let lc = ast.d2(id)
             let rc = ast.d3(id)
-            var i: isize = 0
+            var i = 0
             while i < lc + rc:
                 walk_node(ast, ast.extra_at(ex + i))
                 i += 1
-            var li: isize = 0
+            var li = 0
             while li < lc:
                 let lhs = unwrap_parens(ast, ast.extra_at(ex + li))
                 if ast.kind(lhs) == GoNodeKind.GNK_IDENT:
@@ -467,16 +467,16 @@ impl ScopeResolver:
             let d = ast.d0(id)
             let dk = ast.kind(d)
             if dk == GoNodeKind.GNK_CONST_DECL or dk == GoNodeKind.GNK_VAR_DECL:
-                var si: isize = 0
+                var si = 0
                 while si < ast.d1(d):
                     let sp = ast.extra_at(ast.d0(d) + si)
                     let ty = ast.const_spec_type(sp)
                     walk_node(ast, ty)
-                    var vi: isize = 0
+                    var vi = 0
                     while vi < ast.d3(sp):
                         walk_node(ast, ast.var_spec_value(sp, vi))
                         vi += 1
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < ast.d1(sp):
                         let vnm = ast.var_spec_name(sp, ni)
                         let bid = declare_local(vnm)
@@ -492,7 +492,7 @@ impl ScopeResolver:
                     si += 1
                 return
             if dk == GoNodeKind.GNK_TYPE_DECL:
-                var si: isize = 0
+                var si = 0
                 while si < ast.d1(d):
                     let sp = ast.extra_at(ast.d0(d) + si)
                     declare_local(ast.slice_text(ast.d0(sp), ast.d1(sp)))
@@ -563,7 +563,7 @@ fn subtree_mutates_binding(ast: &GoAstPool, ident_binding: &HashMap[isize, isize
         if cur <= 0: continue
         let k = ast.kind(cur)
         if k == GoNodeKind.GNK_ASSIGN_STMT:
-            var li: isize = 0
+            var li = 0
             while li < ast.d2(cur):
                 let lhs = unwrap_parens(ast, ast.extra_at(ast.d1(cur) + li))
                 if ast.kind(lhs) == GoNodeKind.GNK_IDENT and (ident_binding.get(lhs) ?? 0) == bid:
@@ -693,7 +693,7 @@ fn fn_uses_receiver_unsafely(ast: &GoAstPool, ident_binding: &HashMap[isize, isi
             if (ident_binding.get(inner) ?? 0) == recv_bid:
                 return true
         else if k == GoNodeKind.GNK_ASSIGN_STMT:
-            var li: isize = 0
+            var li = 0
             while li < ast.d2(cur):
                 let lhs = unwrap_parens(ast, ast.extra_at(ast.d1(cur) + li))
                 if (ident_binding.get(lhs) ?? 0) == recv_bid:
@@ -713,7 +713,7 @@ fn fn_uses_receiver_unsafely(ast: &GoAstPool, ident_binding: &HashMap[isize, isi
 
 fn collect_method_expr_targets(ast: &GoAstPool) -> HashMap[str, i32]:
     var out: HashMap[str, i32] = HashMap.new()
-    var di: isize = 0
+    var di = 0
     while di < ast.decl_count():
         var stack = [ast.decl_at(di)]
         while stack.len() > 0:
@@ -802,12 +802,12 @@ impl GoTier2Plan:
             let bty = type_base_ident(ast, ast.d0(recv))
             if defined_struct_names.contains(bty) and rbid > 0:
                 res.binding_struct_type.insert(rbid, bty)
-        var pi: isize = 0
+        var pi = 0
         while pi < p_c:
             let fld = ast.extra_at(ex + 4 + tp_c + pi)
             let fty = ast.d0(fld)
             let bty = type_base_ident(ast, fty)
-            var ni: isize = 0
+            var ni = 0
             while ni < ast.field_name_count(fld):
                 let pn = ast.field_name(fld, ni)
                 let pbid = res.declare_local(pn)
@@ -819,10 +819,10 @@ impl GoTier2Plan:
                         res.binding_struct_type.insert(pbid, bty)
                 ni += 1
             pi += 1
-        var ri: isize = 0
+        var ri = 0
         while ri < r_c:
             let fld = ast.extra_at(ex + 4 + tp_c + p_c + ri)
-            var ni: isize = 0
+            var ni = 0
             while ni < ast.field_name_count(fld):
                 let rn = ast.field_name(fld, ni)
                 let rbid = res.declare_local(rn)
@@ -916,7 +916,7 @@ impl GoTier2Plan:
                         let cname = ast.node_text(callee)
                         match fn_chan_param_dirs.get(cname):
                             Some(dirs) =>
-                                var ai: isize = 0
+                                var ai = 0
                                 while ai < ast.d2(cur) and ai < dirs.len():
                                     let arg = ast.extra_at(ast.d1(cur) + ai)
                                     let ab = ident_binding.get(arg) ?? 0
@@ -993,7 +993,7 @@ impl GoTier2Plan:
         if blk <= 0: return
         if ast.kind(blk) == GoNodeKind.GNK_BLOCK:
             let sc = ast.d1(blk)
-            var i: isize = 0
+            var i = 0
             while i < sc:
                 let st = ast.extra_at(ast.d0(blk) + i)
                 if i + 1 < sc and ast.kind(st) == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(st) == GoTokenKind.GTK_DEFINE and ast.d2(st) == 2 and ast.d3(st) == 1:
@@ -1003,7 +1003,7 @@ impl GoTier2Plan:
                     if ast.kind(lhs0) == GoNodeKind.GNK_IDENT and ast.kind(lhs1) == GoNodeKind.GNK_IDENT and ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and not ident_binding.contains(ast.d0(rhs0)):
                         let callee_name = ast.node_text(ast.d0(rhs0))
                         var callee_is_result = false
-                        var fi: isize = 0
+                        var fi = 0
                         while fi < analysis.fn_bare_names.len():
                             if analysis.fn_bare_names[fi] == callee_name and analysis.fn_display_names[fi] == callee_name:
                                 let mode = fn_ret_mode.get(analysis.fn_node_ids[fi]) ?? GoFnRetMode.KeepTuple
@@ -1024,7 +1024,7 @@ impl GoTier2Plan:
             scan_block_for_propagations(ast, c, analysis)
 
 fn file_caller_vetoes_option(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], fn_name: &str) -> bool:
-    var di: isize = 0
+    var di = 0
     while di < ast.decl_count():
         let dn = ast.decl_at(di)
         if ast.kind(dn) == GoNodeKind.GNK_FUNC_DECL and ast.fn_body(dn) > 0:
@@ -1042,7 +1042,7 @@ fn file_caller_vetoes_option(ast: &GoAstPool, ident_binding: &HashMap[isize, isi
     false
 
 fn file_caller_vetoes_result(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, defined_structs: &HashMap[str, i32], fn_name: &str, fn_ret_mode: &HashMap[isize, i32]) -> bool:
-    var di: isize = 0
+    var di = 0
     while di < ast.decl_count():
         let dn = ast.decl_at(di)
         if ast.kind(dn) == GoNodeKind.GNK_FUNC_DECL and ast.fn_body(dn) > 0:
@@ -1054,7 +1054,7 @@ fn file_caller_vetoes_result(ast: &GoAstPool, ident_binding: &HashMap[isize, isi
                 if cur <= 0: continue
                 if ast.kind(cur) == GoNodeKind.GNK_BLOCK:
                     let sc = ast.d1(cur)
-                    var i: isize = 0
+                    var i = 0
                     while i < sc:
                         let st = ast.extra_at(ast.d0(cur) + i)
                         if ast.kind(st) == GoNodeKind.GNK_ASSIGN_STMT and ast.d2(st) == 2 and ast.d3(st) == 1:
@@ -1087,15 +1087,15 @@ fn file_caller_vetoes_result(ast: &GoAstPool, ident_binding: &HashMap[isize, isi
         di += 1
     false
 
-pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
+fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
     var plan = GoTier2Plan.disabled()
     plan.enabled = true
 
-    var di: isize = 0
+    var di = 0
     while di < ast.decl_count():
         let dn = ast.decl_at(di)
         if ast.kind(dn) == GoNodeKind.GNK_TYPE_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
@@ -1107,7 +1107,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
                 if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT and ast.d2(sp) == 0:
                     plan.defined_struct_names.insert(tname, 1)
                     var used_fields: HashMap[str, i32] = HashMap.new()
-                    var fi: isize = 0
+                    var fi = 0
                     while fi < ast.d1(ty):
                         let fld = ast.extra_at(ast.d0(ty) + fi)
                         let nc = ast.field_name_count(fld)
@@ -1120,7 +1120,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
                             if ety.len() > 0:
                                 plan.struct_field_renames.insert(tname ++ "." ++ ety, ename)
                         else:
-                            var ni: isize = 0
+                            var ni = 0
                             while ni < nc:
                                 let fnm = ast.field_name(fld, ni)
                                 if fnm != "_":
@@ -1133,7 +1133,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
                 si += 1
         di += 1
 
-    var fi: isize = 0
+    var fi = 0
     while fi < analysis.fn_node_ids.len():
         let fn_node = analysis.fn_node_ids[fi]
         let bare = ast.fn_name(fn_node)
@@ -1143,14 +1143,14 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
         let p_c = ast.extra_at(ex + 2)
         if recv == 0:
             var dirs = []
-            var pi: isize = 0
+            var pi = 0
             while pi < p_c:
                 let fld = ast.extra_at(ex + 4 + tp_c + pi)
                 let fty = ast.d0(fld)
-                let d: i32 = if ast.kind(fty) == GoNodeKind.GNK_TYPE_CHAN: ast.d0(fty) as i32 else: 0
+                let d = if ast.kind(fty) == GoNodeKind.GNK_TYPE_CHAN: ast.d0(fty) as i32 else: 0
                 let nc = ast.field_name_count(fld)
                 let rep = if nc > 0: nc else: 1
-                var r: isize = 0
+                var r = 0
                 while r < rep:
                     dirs.push(d)
                     r += 1
@@ -1158,7 +1158,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
             plan.fn_chan_param_dirs.insert(bare, dirs)
         fi += 1
 
-    var next_bid: isize = 1
+    var next_bid = 1
     fi = 0
     while fi < analysis.fn_node_ids.len():
         let fn_node = analysis.fn_node_ids[fi]
@@ -1167,7 +1167,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
 
     let meth_exprs = collect_method_expr_targets(ast)
     var has_real_main = false
-    var init_total: isize = 0
+    var init_total = 0
     fi = 0
     while fi < analysis.fn_node_ids.len():
         let fn_node = analysis.fn_node_ids[fi]
@@ -1184,7 +1184,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
     if has_real_main:
         used_top_fns.insert("main", 1)
     var used_methods_by_type: HashMap[str, i32] = HashMap.new()
-    var init_seen: isize = 0
+    var init_seen = 0
     fi = 0
     while fi < analysis.fn_node_ids.len():
         let fn_node = analysis.fn_node_ids[fi]
@@ -1204,7 +1204,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
             else:
                 var cand = go_to_snake_case(bare)
                 var collided = false
-                var suffix: isize = 2
+                var suffix = 2
                 let orig_cand = cand.to_owned()
                 while used_top_fns.contains(cand) or (cand != bare and plan.all_local_names.contains(cand)):
                     collided = true
@@ -1243,7 +1243,7 @@ pub fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Pla
             else:
                 var mname = go_to_snake_case(bare)
                 var mcoll = false
-                var msuf: isize = 2
+                var msuf = 2
                 let orig_m = mname.to_owned()
                 while used_methods_by_type.contains(bty ++ "." ++ mname):
                     mcoll = true

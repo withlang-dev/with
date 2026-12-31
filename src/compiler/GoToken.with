@@ -1,7 +1,7 @@
 use Span
 use compiler.foundation.Ids.FileId
 
-pub enum GoTokenKind: i32:
+enum GoTokenKind: i32:
     GTK_INVALID = 0
     GTK_EOF = 1
     GTK_SEMI = 2
@@ -93,7 +93,7 @@ pub enum GoTokenKind: i32:
     GTK_COLON = 95
     GTK_TILDE = 96
 
-pub fn go_keyword_kind(word: &str) -> i32:
+fn go_keyword_kind(word: &str) -> i32:
     if word == "break": return GoTokenKind.GTK_KW_BREAK
     if word == "case": return GoTokenKind.GTK_KW_CASE
     if word == "chan": return GoTokenKind.GTK_KW_CHAN
@@ -121,7 +121,7 @@ pub fn go_keyword_kind(word: &str) -> i32:
     if word == "var": return GoTokenKind.GTK_KW_VAR
     GoTokenKind.GTK_IDENT
 
-pub fn go_tok_triggers_asi(kind: i32) -> bool:
+fn go_tok_triggers_asi(kind: i32) -> bool:
     if kind == GoTokenKind.GTK_IDENT: return true
     if kind == GoTokenKind.GTK_INT_LIT: return true
     if kind == GoTokenKind.GTK_FLOAT_LIT: return true
@@ -139,7 +139,7 @@ pub fn go_tok_triggers_asi(kind: i32) -> bool:
     if kind == GoTokenKind.GTK_RBRACE: return true
     false
 
-pub fn go_binary_prec(kind: i32) -> i32:
+fn go_binary_prec(kind: i32) -> i32:
     if kind == GoTokenKind.GTK_STAR or kind == GoTokenKind.GTK_SLASH or kind == GoTokenKind.GTK_PERCENT or kind == GoTokenKind.GTK_SHL or kind == GoTokenKind.GTK_SHR or kind == GoTokenKind.GTK_AMP or kind == GoTokenKind.GTK_AND_NOT:
         return 5
     if kind == GoTokenKind.GTK_PLUS or kind == GoTokenKind.GTK_MINUS or kind == GoTokenKind.GTK_PIPE or kind == GoTokenKind.GTK_CARET:
@@ -152,12 +152,12 @@ pub fn go_binary_prec(kind: i32) -> i32:
         return 1
     0
 
-pub fn go_is_assign_op(kind: i32) -> bool:
+fn go_is_assign_op(kind: i32) -> bool:
     if kind == GoTokenKind.GTK_EQ or kind == GoTokenKind.GTK_DEFINE: return true
     if kind >= GoTokenKind.GTK_PLUS_EQ and kind <= GoTokenKind.GTK_AND_NOT_EQ: return true
     false
 
-pub type GoTokenList {
+type GoTokenList {
     file_id: FileId,
     tags: List[i32],
     starts: List[isize],
@@ -169,7 +169,7 @@ pub type GoTokenList {
     dir_before_tok: List[isize],
 }
 
-pub fn GoTokenList.new(file_id: FileId) -> GoTokenList:
+fn GoTokenList.new(file_id: FileId) -> GoTokenList:
     GoTokenList {
         file_id,
         tags: [],
@@ -183,65 +183,65 @@ pub fn GoTokenList.new(file_id: FileId) -> GoTokenList:
     }
 
 impl GoTokenList:
-    pub mut fn push(tag: i32, start: isize, end: isize, line: isize):
+    mut fn push(tag: i32, start: isize, end: isize, line: isize):
         tags.push(tag)
         starts.push(start)
         ends.push(end)
         tok_lines.push(line)
 
-    pub mut fn push_directive(start: isize, end: isize, line: isize, before_tok: isize):
+    mut fn push_directive(start: isize, end: isize, line: isize, before_tok: isize):
         dir_starts.push(start)
         dir_ends.push(end)
         dir_lines.push(line)
         dir_before_tok.push(before_tok)
 
-    pub fn len() -> isize:
+    fn len() -> isize:
         tags.len()
 
-    pub fn get_tag(i: isize) -> i32:
+    fn get_tag(i: isize) -> i32:
         if i < 0 or i >= tags.len(): return GoTokenKind.GTK_EOF
         tags[i]
 
-    pub fn get_start(i: isize) -> isize:
+    fn get_start(i: isize) -> isize:
         if i < 0 or i >= starts.len(): return 0
         starts[i]
 
-    pub fn get_end(i: isize) -> isize:
+    fn get_end(i: isize) -> isize:
         if i < 0 or i >= ends.len(): return 0
         ends[i]
 
-    pub fn get_line(i: isize) -> isize:
+    fn get_line(i: isize) -> isize:
         if i < 0 or i >= tok_lines.len(): return 0
         tok_lines[i]
 
-    pub fn is_synthetic_semi(i: isize) -> bool:
+    fn is_synthetic_semi(i: isize) -> bool:
         get_tag(i) == GoTokenKind.GTK_SEMI and get_start(i) == get_end(i)
 
-    pub fn get_span(i: isize) -> Span:
+    fn get_span(i: isize) -> Span:
         Span { file: file_id, start: get_start(i) as i32, end: get_end(i) as i32 }
 
-    pub fn token_text(source: &str, i: isize) -> str:
+    fn token_text(source: &str, i: isize) -> str:
         let s = get_start(i)
         let e = get_end(i)
         if s < 0 or e < s or e > source.len(): return ""
         source.slice(s, e)
 
-    pub fn directive_count() -> isize:
+    fn directive_count() -> isize:
         dir_starts.len()
 
-    pub fn directive_start(i: isize) -> isize:
+    fn directive_start(i: isize) -> isize:
         dir_starts[i]
 
-    pub fn directive_end(i: isize) -> isize:
+    fn directive_end(i: isize) -> isize:
         dir_ends[i]
 
-    pub fn directive_line(i: isize) -> isize:
+    fn directive_line(i: isize) -> isize:
         dir_lines[i]
 
-    pub fn directive_before_tok(i: isize) -> isize:
+    fn directive_before_tok(i: isize) -> isize:
         dir_before_tok[i]
 
-    pub fn directive_text(source: &str, i: isize) -> str:
+    fn directive_text(source: &str, i: isize) -> str:
         let s = dir_starts[i]
         let e = dir_ends[i]
         if s < 0 or e < s or e > source.len(): return ""

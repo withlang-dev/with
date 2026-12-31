@@ -2,13 +2,13 @@ use rt.rt_core
 use compiler.Runtime
 use compiler.GoEmit
 
-pub enum MigrateLang: i32:
+enum MigrateLang: i32:
     Rust = 0
     Zig = 1
     Swift = 2
     Go = 3
 
-pub enum MigrateMode: i32:
+enum MigrateMode: i32:
     Write = 0
     Check = 1
     Diff = 2
@@ -19,13 +19,13 @@ fn is_c_migrate_value_flag(arg: &str) -> bool:
 fn is_go_only_flag(arg: &str) -> bool:
     arg == "--fn" or arg.starts_with("--fn=") or arg == "--with-deps" or arg == "--list" or arg == "--raw"
 
-pub fn migrate_should_dispatch_go(args: &List[str]) -> bool:
+fn migrate_should_dispatch_go(args: &List[str]) -> bool:
     if args.len() == 0:
         return false
     if args[0] == "go":
         if with_fs_is_dir("go") == 0:
             return true
-        var ai: isize = 1
+        var ai = 1
         while ai < args.len():
             let a = args[ai]
             if is_c_migrate_value_flag(a):
@@ -39,7 +39,7 @@ pub fn migrate_should_dispatch_go(args: &List[str]) -> bool:
         return false
     var saw_go_flag = false
     var saw_non_go_pos = false
-    var ai: isize = 0
+    var ai = 0
     while ai < args.len():
         let a = args[ai]
         if is_c_migrate_value_flag(a):
@@ -69,8 +69,8 @@ fn go_default_output_path(input_path: &str) -> str:
     input_path ++ ".with"
 
 fn path_dirname(path: &str) -> str:
-    var last_sep: isize = -1
-    var i: isize = 0
+    var last_sep = -1
+    var i = 0
     while i < path.len():
         if path[i] == '/' or path[i] == '\\':
             last_sep = i
@@ -86,7 +86,7 @@ fn path_is_abs(path: &str) -> bool:
 
 fn follow_symlinks_canonical(path: &str) -> str:
     var cur = path.to_owned()
-    var hops: isize = 0
+    var hops = 0
     while hops < 16:
         let link = with_fs_readlink(cur)
         if link.len() == 0:
@@ -117,7 +117,7 @@ fn go_output_aliases_input(input_path: &str, out_path: &str, input_source: &str)
         let in_stamp = with_fs_file_stamp(in_canon)
         let out_stamp = with_fs_file_stamp(out_canon)
         if in_stamp.len() > 0 and in_stamp == out_stamp:
-            var st: i32 = 0
+            var st = 0
             let out_content = with_fs_read_file_status(out_canon, &raw mut st)
             if st == 0 and out_content == input_source:
                 return true
@@ -128,7 +128,7 @@ fn go_write_stdout_checked(s: &str) -> bool:
     if total == 0: return true
     unsafe:
         let base = *(s as *const str as *const *const u8) as i64
-        var written: isize = 0
+        var written = 0
         while written < total:
             let rem = total - written
             let r = with_libc_write(1, (base + (written as i64)) as *const u8, rem as u64)
@@ -137,8 +137,8 @@ fn go_write_stdout_checked(s: &str) -> bool:
             written += r as isize
     true
 
-pub fn migrate_run_go_cli(args: &List[str]) -> i32:
-    var ai: isize = 0
+fn migrate_run_go_cli(args: &List[str]) -> i32:
+    var ai = 0
     if args.len() > 0 and args[0] == "go":
         ai = 1
     var opts = GoEmitOptions.default()
@@ -230,7 +230,7 @@ pub fn migrate_run_go_cli(args: &List[str]) -> i32:
         with_eprint("error: Go source file not found: '" ++ input_path ++ "'")
         return 1
 
-    var read_status: i32 = 0
+    var read_status = 0
     let source = with_fs_read_file_status(input_path, &raw mut read_status)
     if read_status != 0:
         with_eprint("error: could not read Go source file '" ++ input_path ++ "'")
@@ -265,7 +265,7 @@ pub fn migrate_run_go_cli(args: &List[str]) -> i32:
         with_eprint(go_format_stats(res.stats))
     0
 
-pub fn run(lang: &str, path: &str, mode: i32) -> i32:
+fn run(lang: &str, path: &str, mode: i32) -> i32:
     if lang == "go":
         var args = ["go", path.to_owned()]
         if mode == MigrateMode.Diff:

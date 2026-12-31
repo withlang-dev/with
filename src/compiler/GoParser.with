@@ -5,7 +5,7 @@ use compiler.foundation.Ids.FileId
 
 const GO_MAX_PARSE_DEPTH: isize = 256
 
-pub type GoParser {
+type GoParser {
     tokens: GoTokenList,
     pos: isize,
     expr_lev: isize,
@@ -14,10 +14,10 @@ pub type GoParser {
     ast: GoAstPool,
 }
 
-pub fn GoParser.init(source: &str, tokens: GoTokenList) -> GoParser:
+fn GoParser.init(source: &str, tokens: GoTokenList) -> GoParser:
     let fid = tokens.file_id
     var ast = GoAstPool.new(fid, source)
-    var di: isize = 0
+    var di = 0
     while di < tokens.directive_count():
         ast.dir_starts.push(tokens.directive_start(di))
         ast.dir_ends.push(tokens.directive_end(di))
@@ -34,7 +34,7 @@ pub fn GoParser.init(source: &str, tokens: GoTokenList) -> GoParser:
         ast,
     }
 
-pub fn go_parse_source(source: &str, file_id: FileId) -> GoAstPool:
+fn go_parse_source(source: &str, file_id: FileId) -> GoAstPool:
     var lexer = GoLexer.init(source, file_id)
     let tokens = lexer.tokenize()
     var parser = GoParser.init(source, tokens)
@@ -101,7 +101,7 @@ impl GoParser:
         let t1 = peek_tag(1)
         if t1 == GoTokenKind.GTK_RBRACKET or t1 == GoTokenKind.GTK_ELLIPSIS: return false
         var scan = pos + 1
-        var depth_br: isize = 1
+        var depth_br = 1
         while scan < tokens.len() and depth_br > 0:
             let tk = tokens.get_tag(scan)
             if tk == GoTokenKind.GTK_LBRACKET: depth_br += 1
@@ -122,7 +122,7 @@ impl GoParser:
             return true
         if t2 == GoTokenKind.GTK_STAR:
             var scan = pos + 2
-            var depth_br: isize = 1
+            var depth_br = 1
             while scan < tokens.len() and depth_br > 0:
                 let tk = tokens.get_tag(scan)
                 if tk == GoTokenKind.GTK_LBRACKET: depth_br += 1
@@ -135,9 +135,9 @@ impl GoParser:
         let s = tokens.get_start(start_tok)
         let l = tokens.get_line(start_tok)
         ast.add_error("unsupported declaration")
-        var paren: isize = 0
-        var brack: isize = 0
-        var brace: isize = 0
+        var paren = 0
+        var brack = 0
+        var brace = 0
         var scan = start_tok
         while scan < pos:
             let tk = tokens.get_tag(scan)
@@ -183,9 +183,9 @@ impl GoParser:
         let s = tokens.get_start(start_tok)
         let l = tokens.get_line(start_tok)
         ast.add_error("unsupported statement")
-        var paren: isize = 0
-        var brack: isize = 0
-        var brace: isize = 0
+        var paren = 0
+        var brack = 0
+        var brace = 0
         var scan = start_tok
         while scan < pos:
             let tk = tokens.get_tag(scan)
@@ -229,9 +229,9 @@ impl GoParser:
         let s = tokens.get_start(start_tok)
         let l = tokens.get_line(start_tok)
         ast.add_error("unsupported expression")
-        var paren: isize = 0
-        var brack: isize = 0
-        var brace: isize = 0
+        var paren = 0
+        var brack = 0
+        var brace = 0
         var scan = start_tok
         while scan < pos:
             let tk = tokens.get_tag(scan)
@@ -318,8 +318,8 @@ impl GoParser:
             if eat(GoTokenKind.GTK_RBRACKET):
                 let elem = parse_type()
                 return ast.add_node(GoNodeKind.GNK_TYPE_SLICE, s, ast.end(elem), l, ast.end_line(elem), elem, 0, 0, 0)
-            var is_ellipsis: isize = 0
-            var len_expr: isize = 0
+            var is_ellipsis = 0
+            var len_expr = 0
             if eat(GoTokenKind.GTK_ELLIPSIS):
                 is_ellipsis = 1
             else:
@@ -339,7 +339,7 @@ impl GoParser:
             return ast.add_node(GoNodeKind.GNK_TYPE_MAP, s, ast.end(val_ty), l, ast.end_line(val_ty), key_ty, val_ty, 0, 0)
         if t == GoTokenKind.GTK_KW_CHAN:
             advance()
-            var dir: isize = 0
+            var dir = 0
             if eat(GoTokenKind.GTK_ARROW):
                 dir = 1
             let elem = parse_type()
@@ -360,7 +360,7 @@ impl GoParser:
             let id_tok = advance()
             let ns = tokens.get_start(id_tok)
             let ne = tokens.get_end(id_tok)
-            var ty: isize = 0
+            var ty = 0
             if eat(GoTokenKind.GTK_DOT) and cur_tag() == GoTokenKind.GTK_IDENT:
                 let sel_tok = advance()
                 ty = ast.add_node(GoNodeKind.GNK_TYPE_QUALIFIED, ns, tokens.get_end(sel_tok), l, tokens.get_line(sel_tok), ns, ne, tokens.get_start(sel_tok), tokens.get_end(sel_tok))
@@ -405,7 +405,7 @@ impl GoParser:
                 break
             let item_start_pos = pos
             let first = parse_type_inner(allow_union)
-            var second: isize = 0
+            var second = 0
             if ast.kind(first) == GoNodeKind.GNK_TYPE_IDENT and cur_tag() != GoTokenKind.GTK_COMMA and cur_tag() != close_tok and cur_tag() != GoTokenKind.GTK_SEMI:
                 second = parse_type_inner(allow_union)
                 any_named = true
@@ -424,9 +424,9 @@ impl GoParser:
             return fields
         var pending_ns = []
         var pending_ne = []
-        var pending_start: isize = -1
-        var pending_line: isize = 1
-        var idx: isize = 0
+        var pending_start = -1
+        var pending_line = 1
+        var idx = 0
         while idx < raw_first.len():
             let f0 = raw_first[idx]
             let s0 = raw_second[idx]
@@ -443,7 +443,7 @@ impl GoParser:
                 pending_ns.push(ast.start(f0))
                 pending_ne.push(ast.end(f0))
                 var ex_items = [-1]
-                var ni: isize = 0
+                var ni = 0
                 while ni < pending_ns.len():
                     ex_items.push(pending_ns[ni])
                     ex_items.push(pending_ne[ni])
@@ -455,7 +455,7 @@ impl GoParser:
                 pending_start = -1
             idx += 1
         if pending_ns.len() > 0:
-            var pi: isize = 0
+            var pi = 0
             while pi < pending_ns.len():
                 let ns = pending_ns[pi]
                 let ne = pending_ne[pi]
@@ -490,7 +490,7 @@ impl GoParser:
                 let loop_pos = pos
                 var names_s = []
                 var names_e = []
-                var ftype: isize = 0
+                var ftype = 0
                 if cur_tag() == GoTokenKind.GTK_STAR:
                     ftype = parse_type()
                 else if cur_tag() == GoTokenKind.GTK_IDENT:
@@ -519,7 +519,7 @@ impl GoParser:
                             let br_s = cur_start()
                             let br_l = cur_line()
                             advance()
-                            var is_el: isize = 0
+                            var is_el = 0
                             var len_or_args = []
                             if eat(GoTokenKind.GTK_ELLIPSIS):
                                 is_el = 1
@@ -549,14 +549,14 @@ impl GoParser:
                         ftype = parse_type()
                 else:
                     ftype = parse_type()
-                var tag_s: isize = -1
-                var tag_e: isize = -1
+                var tag_s = -1
+                var tag_e = -1
                 if cur_tag() == GoTokenKind.GTK_STRING_LIT:
                     let tt = advance()
                     tag_s = tokens.get_start(tt)
                     tag_e = tokens.get_end(tt)
                 var ex_items = [tag_e]
-                var ni: isize = 0
+                var ni = 0
                 while ni < names_s.len():
                     ex_items.push(names_s[ni])
                     ex_items.push(names_e[ni])
@@ -626,7 +626,7 @@ impl GoParser:
     mut fn parse_composite_elem() -> isize:
         let s = cur_start()
         let l = cur_line()
-        var first: isize = 0
+        var first = 0
         if cur_tag() == GoTokenKind.GTK_LBRACE:
             let sub = parse_composite_lit_elems()
             let estart = ast.append_extra(sub)
@@ -634,7 +634,7 @@ impl GoParser:
         else:
             first = parse_expr()
         if eat(GoTokenKind.GTK_COLON):
-            var val: isize = 0
+            var val = 0
             if cur_tag() == GoTokenKind.GTK_LBRACE:
                 let vs = cur_start()
                 let vl = cur_line()
@@ -681,7 +681,7 @@ impl GoParser:
             advance()
             let prev_lev = expr_lev
             expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
-            var inner: isize = 0
+            var inner = 0
             let next_t = cur_tag()
             let is_ptr_type_only = next_t == GoTokenKind.GTK_STAR and (is_type_only_start(peek_tag(1)) or (peek_tag(1) == GoTokenKind.GTK_ARROW and peek_tag(2) == GoTokenKind.GTK_KW_CHAN) or peek_tag(1) == GoTokenKind.GTK_KW_FUNC)
             let is_recv_chan = next_t == GoTokenKind.GTK_ARROW and peek_tag(1) == GoTokenKind.GTK_KW_CHAN
@@ -719,8 +719,8 @@ impl GoParser:
                 if eat(GoTokenKind.GTK_LPAREN):
                     let prev_lev = expr_lev
                     expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
-                    var is_kw: isize = 0
-                    var asserted: isize = 0
+                    var is_kw = 0
+                    var asserted = 0
                     if eat(GoTokenKind.GTK_KW_TYPE):
                         is_kw = 1
                     else:
@@ -738,7 +738,7 @@ impl GoParser:
                 let prev_lev = expr_lev
                 expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
                 var args = []
-                var has_ellipsis: isize = 0
+                var has_ellipsis = 0
                 while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
                     let loop_pos = pos
                     args.push(parse_expr())
@@ -759,9 +759,9 @@ impl GoParser:
                 let prev_lev = expr_lev
                 expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
                 if eat(GoTokenKind.GTK_COLON):
-                    var high: isize = 0
-                    var max_e: isize = 0
-                    var three: isize = 0
+                    var high = 0
+                    var max_e = 0
+                    var three = 0
                     if cur_tag() != GoTokenKind.GTK_COLON and cur_tag() != GoTokenKind.GTK_RBRACKET:
                         high = parse_expr()
                     if eat(GoTokenKind.GTK_COLON):
@@ -779,9 +779,9 @@ impl GoParser:
                 else:
                     let first = parse_expr()
                     if eat(GoTokenKind.GTK_COLON):
-                        var high: isize = 0
-                        var max_e: isize = 0
-                        var three: isize = 0
+                        var high = 0
+                        var max_e = 0
+                        var three = 0
                         if cur_tag() != GoTokenKind.GTK_COLON and cur_tag() != GoTokenKind.GTK_RBRACKET:
                             high = parse_expr()
                         if eat(GoTokenKind.GTK_COLON):
@@ -951,8 +951,8 @@ impl GoParser:
         advance()
         let prev_lev = expr_lev
         expr_lev = -1
-        var init_stmt: isize = 0
-        var cond_expr: isize = 0
+        var init_stmt = 0
+        var cond_expr = 0
         if eat(GoTokenKind.GTK_SEMI):
             init_stmt = ast.add_node(GoNodeKind.GNK_EMPTY_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
             cond_expr = parse_expr()
@@ -965,7 +965,7 @@ impl GoParser:
                 cond_expr = if ast.kind(first) == GoNodeKind.GNK_EXPR_STMT: ast.d0(first) else: first
         expr_lev = prev_lev
         let then_block = parse_block()
-        var else_node: isize = 0
+        var else_node = 0
         if eat(GoTokenKind.GTK_KW_ELSE):
             if cur_tag() == GoTokenKind.GTK_KW_IF:
                 else_node = parse_if_stmt()
@@ -980,8 +980,8 @@ impl GoParser:
         advance()
         let prev_lev = expr_lev
         expr_lev = -1
-        var init_stmt: isize = 0
-        var header_stmt: isize = 0
+        var init_stmt = 0
+        var header_stmt = 0
         if cur_tag() != GoTokenKind.GTK_LBRACE:
             if eat(GoTokenKind.GTK_SEMI):
                 if cur_tag() != GoTokenKind.GTK_LBRACE:
@@ -1005,7 +1005,7 @@ impl GoParser:
                     break
                 let cs = cur_start()
                 let cl = cur_line()
-                var is_def: isize = 0
+                var is_def = 0
                 var exprs = []
                 if eat(GoTokenKind.GTK_KW_DEFAULT):
                     is_def = 1
@@ -1062,8 +1062,8 @@ impl GoParser:
                     break
                 let cs = cur_start()
                 let cl = cur_line()
-                var is_def: isize = 0
-                var comm: isize = 0
+                var is_def = 0
+                var comm = 0
                 if eat(GoTokenKind.GTK_KW_DEFAULT):
                     is_def = 1
                 else if eat(GoTokenKind.GTK_KW_CASE):
@@ -1108,9 +1108,9 @@ impl GoParser:
             let body = parse_block()
             let ex = ast.append_extra([0, 0, iter])
             return ast.add_node(GoNodeKind.GNK_RANGE_STMT, s, ast.end(body), l, ast.end_line(body), 0, ex, body, 0)
-        var init_stmt: isize = 0
-        var cond_expr: isize = 0
-        var post_stmt: isize = 0
+        var init_stmt = 0
+        var cond_expr = 0
+        var post_stmt = 0
         if cur_tag() != GoTokenKind.GTK_SEMI:
             let first = parse_simple_stmt_inner(true)
             if ast.kind(first) == GoNodeKind.GNK_RANGE_STMT:
@@ -1147,7 +1147,7 @@ impl GoParser:
         let s = cur_start()
         let l = cur_line()
         let t = cur_tag()
-        var res: isize = 0
+        var res = 0
         if t == GoTokenKind.GTK_SEMI:
             advance()
             res = ast.add_node(GoNodeKind.GNK_EMPTY_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
@@ -1193,8 +1193,8 @@ impl GoParser:
             res = ast.add_node(GoNodeKind.GNK_RETURN_STMT, s, prev_end(), l, prev_line(), vstart, vals.len(), 0, 0)
         else if t == GoTokenKind.GTK_KW_BREAK or t == GoTokenKind.GTK_KW_CONTINUE or t == GoTokenKind.GTK_KW_GOTO or t == GoTokenKind.GTK_KW_FALLTHROUGH:
             advance()
-            var ls: isize = -1
-            var le: isize = -1
+            var ls = -1
+            var le = -1
             if t != GoTokenKind.GTK_KW_FALLTHROUGH and cur_tag() == GoTokenKind.GTK_IDENT:
                 let lt = advance()
                 ls = tokens.get_start(lt)
@@ -1204,7 +1204,7 @@ impl GoParser:
         else if t == GoTokenKind.GTK_IDENT and peek_tag(1) == GoTokenKind.GTK_COLON:
             let lt = advance()
             advance()
-            var inner: isize = 0
+            var inner = 0
             if cur_tag() == GoTokenKind.GTK_RBRACE or cur_tag() == GoTokenKind.GTK_KW_CASE or cur_tag() == GoTokenKind.GTK_KW_DEFAULT or at_eof():
                 inner = ast.add_node(GoNodeKind.GNK_EMPTY_STMT, cur_start(), cur_start(), cur_line(), cur_line(), 0, 0, 0, 0)
             else:
@@ -1225,8 +1225,8 @@ impl GoParser:
     mut fn parse_import_spec() -> isize:
         let s = cur_start()
         let l = cur_line()
-        var alias_s: isize = -1
-        var alias_e: isize = -1
+        var alias_s = -1
+        var alias_e = -1
         if cur_tag() == GoTokenKind.GTK_IDENT or cur_tag() == GoTokenKind.GTK_DOT:
             let at = advance()
             alias_s = tokens.get_start(at)
@@ -1244,7 +1244,7 @@ impl GoParser:
         let l = cur_line()
         advance()
         var specs = []
-        var grouped: isize = 0
+        var grouped = 0
         if eat(GoTokenKind.GTK_LPAREN):
             grouped = 1
             while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
@@ -1268,10 +1268,10 @@ impl GoParser:
         let l = cur_line()
         advance()
         var specs = []
-        var grouped: isize = 0
-        var iota_val: isize = 0
-        var prev_type: isize = 0
-        var prev_spec: isize = 0
+        var grouped = 0
+        var iota_val = 0
+        var prev_type = 0
+        var prev_spec = 0
         if eat(GoTokenKind.GTK_LPAREN):
             grouped = 1
             while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
@@ -1291,11 +1291,11 @@ impl GoParser:
                         let mt = advance()
                         names_s.push(tokens.get_start(mt))
                         names_e.push(tokens.get_end(mt))
-                var ty: isize = 0
+                var ty = 0
                 if cur_tag() != GoTokenKind.GTK_EQ and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RPAREN:
                     ty = parse_type()
                 var vals = []
-                var inherited: isize = 0
+                var inherited = 0
                 var has_eq = false
                 if eat(GoTokenKind.GTK_EQ):
                     has_eq = true
@@ -1306,12 +1306,12 @@ impl GoParser:
                     inherited = 1
                     ty = prev_type
                     if prev_spec > 0:
-                        var vi: isize = 0
+                        var vi = 0
                         while vi < ast.const_spec_value_count(prev_spec):
                             vals.push(ast.var_spec_value(prev_spec, vi))
                             vi += 1
                 var ex_items = [ty, inherited]
-                var ni: isize = 0
+                var ni = 0
                 while ni < names_s.len():
                     ex_items.push(names_s[ni])
                     ex_items.push(names_e[ni])
@@ -1341,12 +1341,12 @@ impl GoParser:
                     let mt = advance()
                     names_s.push(tokens.get_start(mt))
                     names_e.push(tokens.get_end(mt))
-            var ty: isize = 0
+            var ty = 0
             if cur_tag() != GoTokenKind.GTK_EQ and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RBRACE and not at_eof():
                 ty = parse_type()
             let vals = if eat(GoTokenKind.GTK_EQ): parse_expr_list() else: []
             var ex_items = [ty, 0]
-            var ni: isize = 0
+            var ni = 0
             while ni < names_s.len():
                 ex_items.push(names_s[ni])
                 ex_items.push(names_e[ni])
@@ -1372,12 +1372,12 @@ impl GoParser:
                 let mt = advance()
                 names_s.push(tokens.get_start(mt))
                 names_e.push(tokens.get_end(mt))
-        var ty: isize = 0
+        var ty = 0
         if cur_tag() != GoTokenKind.GTK_EQ and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RPAREN and cur_tag() != GoTokenKind.GTK_RBRACE and not at_eof():
             ty = parse_type()
         let vals = if eat(GoTokenKind.GTK_EQ): parse_expr_list() else: []
         var ex_items = [ty, 0]
-        var ni: isize = 0
+        var ni = 0
         while ni < names_s.len():
             ex_items.push(names_s[ni])
             ex_items.push(names_e[ni])
@@ -1392,7 +1392,7 @@ impl GoParser:
         let l = cur_line()
         advance()
         var specs = []
-        var grouped: isize = 0
+        var grouped = 0
         if eat(GoTokenKind.GTK_LPAREN):
             grouped = 1
             while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
@@ -1421,7 +1421,7 @@ impl GoParser:
             ns = tokens.get_start(nt)
             ne = tokens.get_end(nt)
         let tparams = if is_type_param_list_start(): parse_param_list(GoTokenKind.GTK_LBRACKET, GoTokenKind.GTK_RBRACKET, true) else: []
-        var is_alias: isize = 0
+        var is_alias = 0
         if eat(GoTokenKind.GTK_EQ):
             is_alias = 1
         let ty = parse_type()
@@ -1436,7 +1436,7 @@ impl GoParser:
         let l = cur_line()
         advance()
         var specs = []
-        var grouped: isize = 0
+        var grouped = 0
         if eat(GoTokenKind.GTK_LPAREN):
             grouped = 1
             while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
@@ -1460,7 +1460,7 @@ impl GoParser:
         let s = cur_start()
         let l = cur_line()
         advance()
-        var recv: isize = 0
+        var recv = 0
         if cur_tag() == GoTokenKind.GTK_LPAREN:
             let rlist = parse_param_list(GoTokenKind.GTK_LPAREN, GoTokenKind.GTK_RPAREN, false)
             if rlist.len() > 0:
@@ -1478,7 +1478,7 @@ impl GoParser:
         if tokens.get_tag(pos - 1) != GoTokenKind.GTK_RPAREN and pos > param_open:
             return recover_decl(start_tok)
         let results = parse_result_list()
-        var body: isize = 0
+        var body = 0
         if cur_tag() == GoTokenKind.GTK_LBRACE:
             body = parse_block()
         else if cur_tag() != GoTokenKind.GTK_SEMI and not at_eof():
@@ -1494,9 +1494,9 @@ impl GoParser:
         let ex = ast.append_extra(ex_items)
         ast.add_node(GoNodeKind.GNK_FUNC_DECL, s, prev_end(), l, prev_line(), ns, ne, body, ex)
 
-    pub move fn parse_file() -> GoAstPool:
+    move fn parse_file() -> GoAstPool:
         let total_dirs = ast.directive_count()
-        var next_dir: isize = 0
+        var next_dir = 0
         skip_semis()
         ast.file_dir_start = 0
         while next_dir < total_dirs and ast.dir_before_tok[next_dir] <= pos:
@@ -1535,7 +1535,7 @@ impl GoParser:
                 ast.dir_owner_decl[ai] = decl_idx
                 ai += 1
             let t = cur_tag()
-            var decl_id: isize = 0
+            var decl_id = 0
             if t == GoTokenKind.GTK_KW_IMPORT:
                 decl_id = parse_import_decl()
             else if t == GoTokenKind.GTK_KW_CONST:

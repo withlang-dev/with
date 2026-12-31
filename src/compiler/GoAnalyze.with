@@ -2,7 +2,7 @@ use compiler.GoToken
 use compiler.GoAst
 use std.collections.HashMap
 
-pub type GoHazardFlags {
+type GoHazardFlags {
     portability: bool,
     has_unsafe: bool,
     runtime_gc: bool,
@@ -10,7 +10,7 @@ pub type GoHazardFlags {
     unbuffered_chan: bool,
 }
 
-pub type GoAnalysis {
+type GoAnalysis {
     import_aliases: HashMap[str, str],
     uintptr_types: HashMap[str, i32],
     atomic_uintptr_fields: HashMap[str, i32],
@@ -27,7 +27,7 @@ pub type GoAnalysis {
     fn_unambiguous_selectors: List[str],
 }
 
-pub type GoFnLookup {
+type GoFnLookup {
     ok: bool,
     fn_index: isize,
     error_msg: str,
@@ -39,8 +39,8 @@ fn strip_go_quotes(raw: &str) -> str:
     raw.to_owned()
 
 fn import_default_alias(path: &str) -> str:
-    var last_slash: isize = -1
-    var i: isize = 0
+    var last_slash = -1
+    var i = 0
     while i < path.len():
         if path[i] == '/':
             last_slash = i
@@ -89,7 +89,7 @@ fn append_reason(cur: &str, item: &str) -> str:
     if cur.contains(item): return cur.to_owned()
     cur ++ ", " ++ item
 
-pub fn go_collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
+fn go_collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
     collect_decl_children(ast, id)
 
 fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
@@ -97,7 +97,7 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
     if id <= 0: return out
     let k = ast.kind(id)
     if k == GoNodeKind.GNK_IMPORT_DECL or k == GoNodeKind.GNK_CONST_DECL or k == GoNodeKind.GNK_VAR_DECL or k == GoNodeKind.GNK_TYPE_DECL or k == GoNodeKind.GNK_BLOCK or k == GoNodeKind.GNK_RETURN_STMT or k == GoNodeKind.GNK_SELECT_STMT or k == GoNodeKind.GNK_TYPE_STRUCT or k == GoNodeKind.GNK_TYPE_INTERFACE:
-        var i: isize = 0
+        var i = 0
         while i < ast.d1(id):
             let c = ast.extra_at(ast.d0(id) + i)
             if c > 0: out.push(c)
@@ -106,7 +106,7 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
         let ty = ast.extra_at(ast.d0(id))
         if ty > 0: out.push(ty)
         let val_base = ast.d0(id) + 2 + ast.d1(id) * 2
-        var i: isize = 0
+        var i = 0
         while i < ast.d3(id):
             let c = ast.extra_at(val_base + i)
             if c > 0: out.push(c)
@@ -116,7 +116,7 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
         let ty = ast.extra_at(ex)
         if ty > 0: out.push(ty)
         let tp_count = ast.extra_at(ex + 1)
-        var i: isize = 0
+        var i = 0
         while i < tp_count:
             let c = ast.extra_at(ex + 2 + i)
             if c > 0: out.push(c)
@@ -128,7 +128,7 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
         let recv = ast.extra_at(ex)
         if recv > 0: out.push(recv)
         let total = ast.extra_at(ex + 1) + ast.extra_at(ex + 2) + ast.extra_at(ex + 3)
-        var i: isize = 0
+        var i = 0
         while i < total:
             let c = ast.extra_at(ex + 4 + i)
             if c > 0: out.push(c)
@@ -145,28 +145,28 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
         if ast.d2(id) > 0: out.push(ast.d2(id))
     else if k == GoNodeKind.GNK_TYPE_FUNC:
         let total = ast.d1(id) + ast.d2(id)
-        var i: isize = 0
+        var i = 0
         while i < total:
             let c = ast.extra_at(ast.d0(id) + i)
             if c > 0: out.push(c)
             i += 1
     else if k == GoNodeKind.GNK_TYPE_INDEX or k == GoNodeKind.GNK_INDEX or k == GoNodeKind.GNK_CALL or k == GoNodeKind.GNK_COMPOSITE_LIT:
         if ast.d0(id) > 0: out.push(ast.d0(id))
-        var i: isize = 0
+        var i = 0
         while i < ast.d2(id):
             let c = ast.extra_at(ast.d1(id) + i)
             if c > 0: out.push(c)
             i += 1
     else if k == GoNodeKind.GNK_SLICE:
         if ast.d0(id) > 0: out.push(ast.d0(id))
-        var i: isize = 0
+        var i = 0
         while i < 3:
             let c = ast.extra_at(ast.d1(id) + i)
             if c > 0: out.push(c)
             i += 1
     else if k == GoNodeKind.GNK_ASSIGN_STMT:
         let total = ast.d2(id) + ast.d3(id)
-        var i: isize = 0
+        var i = 0
         while i < total:
             let c = ast.extra_at(ast.d1(id) + i)
             if c > 0: out.push(c)
@@ -181,39 +181,39 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
     else if k == GoNodeKind.GNK_SWITCH_STMT or k == GoNodeKind.GNK_TYPE_SWITCH_STMT:
         if ast.d0(id) > 0: out.push(ast.d0(id))
         if ast.d1(id) > 0: out.push(ast.d1(id))
-        var i: isize = 0
+        var i = 0
         while i < ast.d3(id):
             let c = ast.extra_at(ast.d2(id) + i)
             if c > 0: out.push(c)
             i += 1
     else if k == GoNodeKind.GNK_CASE_CLAUSE:
         let total = ast.d2(id) + ast.d3(id)
-        var i: isize = 0
+        var i = 0
         while i < total:
             let c = ast.extra_at(ast.d1(id) + i)
             if c > 0: out.push(c)
             i += 1
     else if k == GoNodeKind.GNK_COMM_CLAUSE:
         if ast.d1(id) > 0: out.push(ast.d1(id))
-        var i: isize = 0
+        var i = 0
         while i < ast.d3(id):
             let c = ast.extra_at(ast.d2(id) + i)
             if c > 0: out.push(c)
             i += 1
     else if k == GoNodeKind.GNK_RANGE_STMT:
         if ast.d2(id) > 0: out.push(ast.d2(id))
-        var i: isize = 0
+        var i = 0
         while i < 3:
             let c = ast.extra_at(ast.d1(id) + i)
             if c > 0: out.push(c)
             i += 1
     out
 
-pub fn go_is_zero_int_lit(ast: &GoAstPool, id: isize) -> bool:
+fn go_is_zero_int_lit(ast: &GoAstPool, id: isize) -> bool:
     if id <= 0 or ast.kind(id) != GoNodeKind.GNK_INT_LIT: return false
     let t = ast.node_text(id)
     if t.len() == 0: return false
-    var i: isize = 0
+    var i = 0
     if t.len() >= 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X' or t[1] == 'b' or t[1] == 'B' or t[1] == 'o' or t[1] == 'O'):
         i = 2
     var saw_digit = false
@@ -343,21 +343,21 @@ fn scan_decl_hazards(ast: &GoAstPool, root: isize, aliases: &HashMap[str, str], 
         if recv > 0:
             st.scan_subtree(ast, recv, aliases, umap, afields, empty_shadow)
         let p_total = ast.extra_at(ex + 1) + ast.extra_at(ex + 2) + ast.extra_at(ex + 3)
-        var pi: isize = 0
+        var pi = 0
         while pi < p_total:
             let fld = ast.extra_at(ex + 4 + pi)
             st.scan_subtree(ast, fld, aliases, umap, afields, empty_shadow)
             pi += 1
         var shadowed: HashMap[str, i32] = HashMap.new()
         if recv > 0:
-            var ri: isize = 0
+            var ri = 0
             while ri < ast.field_name_count(recv):
                 shadowed.insert(ast.field_name(recv, ri), 1)
                 ri += 1
         pi = 0
         while pi < p_total:
             let fld = ast.extra_at(ex + 4 + pi)
-            var ni: isize = 0
+            var ni = 0
             while ni < ast.field_name_count(fld):
                 shadowed.insert(ast.field_name(fld, ni), 1)
                 ni += 1
@@ -369,7 +369,7 @@ fn scan_decl_hazards(ast: &GoAstPool, root: isize, aliases: &HashMap[str, str], 
     st.scan_subtree(ast, root, aliases, umap, afields, empty_shadow)
     (st.flags, st.reasons)
 
-pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
+fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
     var import_aliases: HashMap[str, str] = HashMap.new()
     var uintptr_types: HashMap[str, i32] = HashMap.new()
     var atomic_uintptr_fields: HashMap[str, i32] = HashMap.new()
@@ -382,12 +382,12 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
     var fn_decl_indices = []
     var fn_node_ids = []
 
-    var di: isize = 0
+    var di = 0
     while di < ast.decl_count():
         let dn = ast.decl_at(di)
         let k = ast.kind(dn)
         if k == GoNodeKind.GNK_IMPORT_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 let path = strip_go_quotes(ast.slice_text(ast.d2(sp), ast.d3(sp)))
@@ -398,7 +398,7 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
                     import_aliases.insert(alias, path)
                 si += 1
         else if k == GoNodeKind.GNK_TYPE_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
@@ -406,10 +406,10 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
                     file_type_names.insert(tname, di)
                 si += 1
         else if k == GoNodeKind.GNK_CONST_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.d1(sp):
                     let cname = ast.var_spec_name(sp, ni)
                     if cname.len() > 0 and cname != "_":
@@ -417,10 +417,10 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
                     ni += 1
                 si += 1
         else if k == GoNodeKind.GNK_VAR_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.d1(sp):
                     let vname = ast.var_spec_name(sp, ni)
                     if vname.len() > 0 and vname != "_":
@@ -440,11 +440,11 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
     var changed = true
     while changed:
         changed = false
-        var ti: isize = 0
+        var ti = 0
         while ti < ast.decl_count():
             let dn = ast.decl_at(ti)
             if ast.kind(dn) == GoNodeKind.GNK_TYPE_DECL:
-                var si: isize = 0
+                var si = 0
                 while si < ast.d1(dn):
                     let sp = ast.extra_at(ast.d0(dn) + si)
                     let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
@@ -453,11 +453,11 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
                         uintptr_types.insert(tname, 1)
                         changed = true
                     if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT:
-                        var fi: isize = 0
+                        var fi = 0
                         while fi < ast.d1(ty):
                             let fld = ast.extra_at(ast.d0(ty) + fi)
                             if type_is_atomic_uintptr(ast, ast.d0(fld), import_aliases, uintptr_types):
-                                var ni: isize = 0
+                                var ni = 0
                                 while ni < ast.field_name_count(fld):
                                     let fnm = ast.field_name(fld, ni)
                                     if fnm.len() > 0 and fnm != "_" and not atomic_uintptr_fields.contains(fnm):
@@ -470,7 +470,7 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
 
     var display_totals: HashMap[str, isize] = HashMap.new()
     var bare_totals: HashMap[str, isize] = HashMap.new()
-    var fi: isize = 0
+    var fi = 0
     while fi < fn_display_names.len():
         let dn = fn_display_names[fi]
         let bn = fn_bare_names[fi]
@@ -524,18 +524,18 @@ pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
 
 fn parse_pos_int(s: &str) -> isize:
     if s.len() == 0 or s.len() > 15: return -1
-    var v: isize = 0
+    var v = 0
     for b in s.bytes():
         if b < '0' or b > '9': return -1
         v = v * 10 + (b - '0') as isize
     v
 
-pub fn go_resolve_fn_selector(ast: &GoAstPool, analysis: &GoAnalysis, selector: &str) -> GoFnLookup:
+fn go_resolve_fn_selector(ast: &GoAstPool, analysis: &GoAnalysis, selector: &str) -> GoFnLookup:
     if selector.len() == 0:
         return GoFnLookup { ok: false, fn_index: -1, error_msg: "empty --fn selector" }
-    var hash_pos: isize = -1
-    var at_pos: isize = -1
-    var i: isize = 0
+    var hash_pos = -1
+    var at_pos = -1
+    var i = 0
     while i < selector.len():
         if selector[i] == '#': hash_pos = i
         if selector[i] == '@': at_pos = i
@@ -546,7 +546,7 @@ pub fn go_resolve_fn_selector(ast: &GoAstPool, analysis: &GoAnalysis, selector: 
         if ord <= 0:
             return GoFnLookup { ok: false, fn_index: -1, error_msg: f"invalid ordinal in --fn selector '{selector}'" }
         var matches = []
-        var fi: isize = 0
+        var fi = 0
         while fi < analysis.fn_display_names.len():
             if analysis.fn_display_names[fi] == base:
                 matches.push(fi)
@@ -567,7 +567,7 @@ pub fn go_resolve_fn_selector(ast: &GoAstPool, analysis: &GoAnalysis, selector: 
         if line_want <= 0:
             return GoFnLookup { ok: false, fn_index: -1, error_msg: f"invalid line in --fn selector '{selector}'" }
         var matches = []
-        var fi: isize = 0
+        var fi = 0
         while fi < analysis.fn_display_names.len():
             let fn_node = analysis.fn_node_ids[fi]
             if ast.line(fn_node) == line_want and (analysis.fn_display_names[fi] == base or analysis.fn_bare_names[fi] == base):
@@ -585,7 +585,7 @@ pub fn go_resolve_fn_selector(ast: &GoAstPool, analysis: &GoAnalysis, selector: 
 
     let is_qualified = selector.contains(".") or selector.contains("(")
     var matches = []
-    var fi: isize = 0
+    var fi = 0
     while fi < analysis.fn_display_names.len():
         if is_qualified:
             if analysis.fn_display_names[fi] == selector:
@@ -648,31 +648,31 @@ impl ScopedRefCollector:
             let p_c = ast.extra_at(ex + 2)
             let r_c = ast.extra_at(ex + 3)
             push_scope()
-            var ti: isize = 0
+            var ti = 0
             while ti < tp_c:
                 let fld = ast.extra_at(ex + 4 + ti)
                 walk(ast, ast.d0(fld))
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.field_name_count(fld):
                     bind(ast.field_name(fld, ni))
                     ni += 1
                 ti += 1
             if recv > 0:
                 walk(ast, ast.d0(recv))
-            var pi: isize = 0
+            var pi = 0
             while pi < p_c + r_c:
                 let fld = ast.extra_at(ex + 4 + tp_c + pi)
                 walk(ast, ast.d0(fld))
                 pi += 1
             if recv > 0:
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.field_name_count(recv):
                     bind(ast.field_name(recv, ni))
                     ni += 1
             pi = 0
             while pi < p_c + r_c:
                 let fld = ast.extra_at(ex + 4 + tp_c + pi)
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.field_name_count(fld):
                     bind(ast.field_name(fld, ni))
                     ni += 1
@@ -687,7 +687,7 @@ impl ScopedRefCollector:
             let body = ast.d1(id)
             let pc = ast.d1(fty)
             let rc = ast.d2(fty)
-            var pi: isize = 0
+            var pi = 0
             while pi < pc + rc:
                 walk(ast, ast.d0(ast.extra_at(ast.d0(fty) + pi)))
                 pi += 1
@@ -695,7 +695,7 @@ impl ScopedRefCollector:
             pi = 0
             while pi < pc + rc:
                 let fld = ast.extra_at(ast.d0(fty) + pi)
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.field_name_count(fld):
                     bind(ast.field_name(fld, ni))
                     ni += 1
@@ -705,7 +705,7 @@ impl ScopedRefCollector:
             return
         if k == GoNodeKind.GNK_BLOCK:
             push_scope()
-            var i: isize = 0
+            var i = 0
             while i < ast.d1(id):
                 walk(ast, ast.extra_at(ast.d0(id) + i))
                 i += 1
@@ -748,15 +748,15 @@ impl ScopedRefCollector:
             push_scope()
             walk(ast, ast.d0(id))
             walk(ast, ast.d1(id))
-            var i: isize = 0
+            var i = 0
             while i < ast.d3(id):
                 let cl = ast.extra_at(ast.d2(id) + i)
-                var ei: isize = 0
+                var ei = 0
                 while ei < ast.d2(cl):
                     walk(ast, ast.extra_at(ast.d1(cl) + ei))
                     ei += 1
                 push_scope()
-                var si: isize = 0
+                var si = 0
                 while si < ast.d3(cl):
                     walk(ast, ast.extra_at(ast.d1(cl) + ast.d2(cl) + si))
                     si += 1
@@ -765,12 +765,12 @@ impl ScopedRefCollector:
             pop_scope()
             return
         if k == GoNodeKind.GNK_SELECT_STMT:
-            var i: isize = 0
+            var i = 0
             while i < ast.d1(id):
                 let cl = ast.extra_at(ast.d0(id) + i)
                 push_scope()
                 walk(ast, ast.d1(cl))
-                var si: isize = 0
+                var si = 0
                 while si < ast.d3(cl):
                     walk(ast, ast.extra_at(ast.d2(cl) + si))
                     si += 1
@@ -781,11 +781,11 @@ impl ScopedRefCollector:
             let ex = ast.d1(id)
             let lc = ast.d2(id)
             let rc = ast.d3(id)
-            var ri: isize = 0
+            var ri = 0
             while ri < rc:
                 walk(ast, ast.extra_at(ex + lc + ri))
                 ri += 1
-            var li: isize = 0
+            var li = 0
             while li < lc:
                 let lhs = ast.extra_at(ex + li)
                 if ast.kind(lhs) == GoNodeKind.GNK_IDENT:
@@ -796,22 +796,22 @@ impl ScopedRefCollector:
             let d = ast.d0(id)
             let dk = ast.kind(d)
             if dk == GoNodeKind.GNK_CONST_DECL or dk == GoNodeKind.GNK_VAR_DECL:
-                var si: isize = 0
+                var si = 0
                 while si < ast.d1(d):
                     let sp = ast.extra_at(ast.d0(d) + si)
                     walk(ast, ast.const_spec_type(sp))
-                    var vi: isize = 0
+                    var vi = 0
                     while vi < ast.d3(sp):
                         walk(ast, ast.var_spec_value(sp, vi))
                         vi += 1
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < ast.d1(sp):
                         bind(ast.var_spec_name(sp, ni))
                         ni += 1
                     si += 1
                 return
             if dk == GoNodeKind.GNK_TYPE_DECL:
-                var si: isize = 0
+                var si = 0
                 while si < ast.d1(d):
                     let sp = ast.extra_at(ast.d0(d) + si)
                     bind(ast.slice_text(ast.d0(sp), ast.d1(sp)))
@@ -821,10 +821,10 @@ impl ScopedRefCollector:
         for c in collect_decl_children(ast, id):
             walk(ast, c)
 
-pub fn go_collect_with_deps(ast: &GoAstPool, analysis: &GoAnalysis, target_decl_idx: isize) -> List[isize]:
+fn go_collect_with_deps(ast: &GoAstPool, analysis: &GoAnalysis, target_decl_idx: isize) -> List[isize]:
     var included: HashMap[isize, i32] = HashMap.new()
     var queue = [target_decl_idx]
-    var q_pos: isize = 0
+    var q_pos = 0
     while q_pos < queue.len():
         let di = queue[q_pos]
         q_pos += 1
@@ -843,7 +843,7 @@ pub fn go_collect_with_deps(ast: &GoAstPool, analysis: &GoAnalysis, target_decl_
                     included.insert(dep_di, 1)
                     queue.push(dep_di)
     var sorted = []
-    var di: isize = 0
+    var di = 0
     while di < ast.decl_count():
         if included.contains(di):
             sorted.push(di)

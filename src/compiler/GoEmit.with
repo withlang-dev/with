@@ -6,7 +6,7 @@ use compiler.GoTier2
 use compiler.foundation.Ids.FileId
 use std.collections.HashMap
 
-pub type GoEmitOptions {
+type GoEmitOptions {
     raw: bool,
     fn_selector: str,
     with_deps: bool,
@@ -16,7 +16,7 @@ pub type GoEmitOptions {
     source_name: str,
 }
 
-pub fn GoEmitOptions.default() -> GoEmitOptions:
+fn GoEmitOptions.default() -> GoEmitOptions:
     GoEmitOptions {
         raw: false,
         fn_selector: "",
@@ -27,7 +27,7 @@ pub fn GoEmitOptions.default() -> GoEmitOptions:
         source_name: "<input>.go",
     }
 
-pub fn GoEmitOptions.default_raw() -> GoEmitOptions:
+fn GoEmitOptions.default_raw() -> GoEmitOptions:
     GoEmitOptions {
         raw: true,
         fn_selector: "",
@@ -38,7 +38,7 @@ pub fn GoEmitOptions.default_raw() -> GoEmitOptions:
         source_name: "<input>.go",
     }
 
-pub type GoEmitStats {
+type GoEmitStats {
     decls: isize,
     stmts: isize,
     exprs: isize,
@@ -48,14 +48,14 @@ pub type GoEmitStats {
     portability_markers: isize,
 }
 
-pub type GoEmitResult {
+type GoEmitResult {
     ok: bool,
     output: str,
     error_msg: str,
     stats: GoEmitStats,
 }
 
-pub fn go_format_stats(stats: &GoEmitStats) -> str:
+fn go_format_stats(stats: &GoEmitStats) -> str:
     f"go-migrate stats: decls={stats.decls} stmts={stats.stmts} exprs={stats.exprs} unsupported={stats.unsupported} markers={stats.markers} directives={stats.directives} portability={stats.portability_markers}"
 
 fn go_builtin_type_map(name: &str) -> str:
@@ -118,7 +118,7 @@ fn go_is_bitwise_or_shift(op: i32) -> bool:
 
 fn go_indent_str(level: isize) -> str:
     var out = ""
-    var i: isize = 0
+    var i = 0
     while i < level:
         out = out ++ "    "
         i += 1
@@ -142,9 +142,9 @@ fn try_format_go_fmt_string(fmt_raw: &str, args: &List[str]) -> str:
         return ""
     let sb = StringBuilder.new()
     sb.push_str("f\"")
-    var i: isize = 1
+    var i = 1
     let end = fmt_raw.len() - 1
-    var ai: isize = 0
+    var ai = 0
     while i < end:
         let b = fmt_raw[i]
         if b == '\\' and i + 1 < end:
@@ -420,7 +420,7 @@ impl GoEmitter:
             return format_type_with_iota(ast.d0(ty), iota_val) ++ " | " ++ format_type_with_iota(ast.d1(ty), iota_val)
         if k == GoNodeKind.GNK_TYPE_INDEX:
             var out_s = format_type_with_iota(ast.d0(ty), iota_val) ++ "["
-            var i: isize = 0
+            var i = 0
             while i < ast.d2(ty):
                 if i > 0: out_s = out_s ++ ", "
                 out_s = out_s ++ format_type_with_iota(ast.extra_at(ast.d1(ty) + i), iota_val)
@@ -430,8 +430,8 @@ impl GoEmitter:
             var out_s = "fn("
             let pc = ast.d1(ty)
             let rc = ast.d2(ty)
-            var pi: isize = 0
-            var emitted_p: isize = 0
+            var pi = 0
+            var emitted_p = 0
             while pi < pc:
                 let fld = ast.extra_at(ast.d0(ty) + pi)
                 let fty = format_type_with_iota(ast.d0(fld), iota_val)
@@ -441,7 +441,7 @@ impl GoEmitter:
                     out_s = out_s ++ fty
                     emitted_p += 1
                 else:
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < nc:
                         if emitted_p > 0: out_s = out_s ++ ", "
                         out_s = out_s ++ ast.field_name(fld, ni) ++ ": " ++ fty
@@ -455,7 +455,7 @@ impl GoEmitter:
         if k == GoNodeKind.GNK_TYPE_STRUCT:
             if ast.d1(ty) == 0: return "Unit"
             var out_s = "struct { "
-            var fi: isize = 0
+            var fi = 0
             while fi < ast.d1(ty):
                 if fi > 0: out_s = out_s ++ ", "
                 let fld = ast.extra_at(ast.d0(ty) + fi)
@@ -464,7 +464,7 @@ impl GoEmitter:
                 if nc == 0:
                     out_s = out_s ++ fty
                 else:
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < nc:
                         if ni > 0: out_s = out_s ++ ", "
                         out_s = out_s ++ ast.field_name(fld, ni) ++ ": " ++ fty
@@ -482,7 +482,7 @@ impl GoEmitter:
         if types.len() == 0: return ""
         if types.len() == 1: return types[0].to_owned()
         var res = "("
-        var ti: isize = 0
+        var ti = 0
         while ti < types.len():
             if ti > 0: res = res ++ ", "
             res = res ++ types[ti]
@@ -491,7 +491,7 @@ impl GoEmitter:
 
     mut fn format_result_tuple(start_idx: isize, count: isize) -> str:
         var types = []
-        var i: isize = 0
+        var i = 0
         while i < count:
             let fld = ast.extra_at(start_idx + i)
             let fty = format_type(ast.d0(fld))
@@ -499,7 +499,7 @@ impl GoEmitter:
             if nc <= 1:
                 types.push(fty)
             else:
-                var ni: isize = 0
+                var ni = 0
                 while ni < nc:
                     types.push(fty.to_owned())
                     ni += 1
@@ -656,7 +656,7 @@ impl GoEmitter:
                     stats.markers += 1
                     return b_s ++ ".get(" ++ k_s ++ ") /* @migrate(map-borrow): HashMap.get returns Option[&V] */"
             var out_s = format_expr(base_id, iota_val) ++ "["
-            var i: isize = 0
+            var i = 0
             while i < ast.d2(id):
                 if i > 0: out_s = out_s ++ ", "
                 out_s = out_s ++ format_expr(ast.extra_at(ast.d1(id) + i), iota_val)
@@ -748,7 +748,7 @@ impl GoEmitter:
                             let fmt_id = ast.extra_at(ast.d1(id))
                             if ast.kind(fmt_id) == GoNodeKind.GNK_STRING_LIT:
                                 var fargs = []
-                                var fi2: isize = 1
+                                var fi2 = 1
                                 while fi2 < ac:
                                     fargs.push(format_expr(ast.extra_at(ast.d1(id) + fi2), iota_val))
                                     fi2 += 1
@@ -809,21 +809,21 @@ impl GoEmitter:
                         if not go_is_zero_int_lit(ast, len_id):
                             stats.markers += 1
                             var m_out = "make(" ++ format_expr(a0, iota_val)
-                            var mi2: isize = 1
+                            var mi2 = 1
                             while mi2 < ac:
                                 m_out = m_out ++ ", " ++ format_expr(ast.extra_at(ast.d1(id) + mi2), iota_val)
                                 mi2 += 1
                             return m_out ++ ") /* @migrate(slice-init): Go nonzero-length slice zero-initializes elements */"
             let raw_cname = if ast.kind(callee) == GoNodeKind.GNK_IDENT and t2_binding(callee) == 0: ast.node_text(callee) else: ""
             var out_s = format_expr(callee, iota_val) ++ "("
-            var i: isize = 0
+            var i = 0
             while i < ac:
                 if i > 0: out_s = out_s ++ ", "
                 let arg_id = ast.extra_at(ast.d1(id) + i)
                 var arg_emitted = ""
                 if tier2.enabled and raw_cname.len() > 0 and ast.kind(arg_id) == GoNodeKind.GNK_IDENT:
                     let cb = t2_binding(arg_id)
-                    var arg_dir: i32 = 0
+                    var arg_dir = 0
                     match tier2.fn_chan_param_dirs.get(raw_cname):
                         Some(dirs) =>
                             if i < dirs.len():
@@ -851,7 +851,7 @@ impl GoEmitter:
                     struct_lit_type = ast.node_text(ty_id)
                 prefix = format_expr(ty_id, iota_val) ++ " "
             var out_s = prefix ++ "{ "
-            var i: isize = 0
+            var i = 0
             while i < ast.d2(id):
                 if i > 0: out_s = out_s ++ ", "
                 let elem = ast.extra_at(ast.d1(id) + i)
@@ -881,8 +881,8 @@ impl GoEmitter:
             let pc = ast.d1(fty)
             let rc = ast.d2(fty)
             var p_str = "("
-            var pi: isize = 0
-            var emitted_p: isize = 0
+            var pi = 0
+            var emitted_p = 0
             while pi < pc:
                 let fld = ast.extra_at(ast.d0(fty) + pi)
                 let ty_s = format_type(ast.d0(fld))
@@ -892,7 +892,7 @@ impl GoEmitter:
                     p_str = p_str ++ f"_p{emitted_p}: {ty_s}"
                     emitted_p += 1
                 else:
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < nc:
                         let pn = ast.field_name(fld, ni)
                         bind_local(pn)
@@ -904,7 +904,7 @@ impl GoEmitter:
             p_str = p_str ++ ")"
             var res_types = []
             var named_ret_decls = []
-            var ri: isize = 0
+            var ri = 0
             while ri < rc:
                 let fld = ast.extra_at(ast.d0(fty) + pc + ri)
                 let rty_s = format_type(ast.d0(fld))
@@ -912,7 +912,7 @@ impl GoEmitter:
                 if nc == 0:
                     res_types.push(rty_s)
                 else:
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < nc:
                         res_types.push(rty_s.to_owned())
                         let raw_rn = ast.field_name(fld, ni)
@@ -968,7 +968,7 @@ impl GoEmitter:
             if outer_label.len() == 0: return false
             return stmt_contains_continue_inner(ast.d2(id), outer_label, true)
         if k == GoNodeKind.GNK_BLOCK:
-            var i: isize = 0
+            var i = 0
             while i < ast.d1(id):
                 if stmt_contains_continue_inner(ast.extra_at(ast.d0(id) + i), outer_label, in_nested_loop):
                     return true
@@ -979,11 +979,11 @@ impl GoEmitter:
             if stmt_contains_continue_inner(ast.d3(id), outer_label, in_nested_loop): return true
             return false
         if k == GoNodeKind.GNK_SWITCH_STMT or k == GoNodeKind.GNK_TYPE_SWITCH_STMT:
-            var i: isize = 0
+            var i = 0
             while i < ast.d3(id):
                 let cl = ast.extra_at(ast.d2(id) + i)
                 let sb = ast.d1(cl) + ast.d2(cl)
-                var si: isize = 0
+                var si = 0
                 while si < ast.d3(cl):
                     if stmt_contains_continue_inner(ast.extra_at(sb + si), outer_label, in_nested_loop):
                         return true
@@ -991,10 +991,10 @@ impl GoEmitter:
                 i += 1
             return false
         if k == GoNodeKind.GNK_SELECT_STMT:
-            var i: isize = 0
+            var i = 0
             while i < ast.d1(id):
                 let cl = ast.extra_at(ast.d0(id) + i)
-                var si: isize = 0
+                var si = 0
                 while si < ast.d3(cl):
                     if stmt_contains_continue_inner(ast.extra_at(ast.d2(cl) + si), outer_label, in_nested_loop):
                         return true
@@ -1157,13 +1157,13 @@ impl GoEmitter:
                 return
             if op == GoTokenKind.GTK_DEFINE:
                 var rhs_vals = []
-                var ri: isize = 0
+                var ri = 0
                 while ri < rc:
                     rhs_vals.push(format_expr(ast.extra_at(ex + lc + ri), -1))
                     ri += 1
                 var has_redecl = false
                 var lhs_names = []
-                var li: isize = 0
+                var li = 0
                 while li < lc:
                     let lid = ast.extra_at(ex + li)
                     let raw_l = if ast.kind(lid) == GoNodeKind.GNK_IDENT: ast.node_text(lid) else: format_expr(lid, -1)
@@ -1181,7 +1181,7 @@ impl GoEmitter:
                     write_line(indent, "var " ++ lhs_names[0] ++ " = " ++ rhs_vals[0])
                     return
                 var l_str = "("
-                var j: isize = 0
+                var j = 0
                 while j < lhs_names.len():
                     if j > 0: l_str = l_str ++ ", "
                     l_str = l_str ++ lhs_names[j]
@@ -1191,7 +1191,7 @@ impl GoEmitter:
                     write_line(indent, "var " ++ l_str ++ " = " ++ rhs_vals[0])
                     return
                 var r_str = "("
-                var k2: isize = 0
+                var k2 = 0
                 while k2 < rhs_vals.len():
                     if k2 > 0: r_str = r_str ++ ", "
                     r_str = r_str ++ rhs_vals[k2]
@@ -1205,7 +1205,7 @@ impl GoEmitter:
                 write_line(indent, ls ++ " " ++ go_assign_op_str(op) ++ " " ++ rs)
                 return
             var l_str = "("
-            var li: isize = 0
+            var li = 0
             while li < lc:
                 if li > 0: l_str = l_str ++ ", "
                 l_str = l_str ++ format_expr(ast.extra_at(ex + li), -1)
@@ -1216,7 +1216,7 @@ impl GoEmitter:
                 r_str = format_expr(ast.extra_at(ex + lc), -1)
             else:
                 r_str = "("
-                var ri: isize = 0
+                var ri = 0
                 while ri < rc:
                     if ri > 0: r_str = r_str ++ ", "
                     r_str = r_str ++ format_expr(ast.extra_at(ex + lc + ri), -1)
@@ -1297,7 +1297,7 @@ impl GoEmitter:
                 write_line(indent, "return " ++ format_expr(ast.extra_at(ast.d0(id)), -1))
                 return
             var rs = "return ("
-            var ri: isize = 0
+            var ri = 0
             while ri < rc:
                 if ri > 0: rs = rs ++ ", "
                 rs = rs ++ format_expr(ast.extra_at(ast.d0(id) + ri), -1)
@@ -1423,8 +1423,8 @@ impl GoEmitter:
         if is_type_sw:
             emit_marker_line(indent, "type-switch", "Go runtime type switch requires explicit enum or trait dispatch")
         var ordered = []
-        var default_cl: isize = 0
-        var ci: isize = 0
+        var default_cl = 0
+        var ci = 0
         while ci < ccount:
             let cl = ast.extra_at(cstart + ci)
             if ast.d0(cl) == 1:
@@ -1446,7 +1446,7 @@ impl GoEmitter:
                     write_line(indent, if first_branch: "if true:" else: "else:")
                 else:
                     var cond_s = ""
-                    var ei: isize = 0
+                    var ei = 0
                     while ei < ec:
                         if ei > 0: cond_s = cond_s ++ " or "
                         cond_s = cond_s ++ format_expr(ast.extra_at(cex + ei), -1)
@@ -1458,7 +1458,7 @@ impl GoEmitter:
                 if sc == 0:
                     write_line(indent + 1, "pass")
                 else:
-                    var si: isize = 0
+                    var si = 0
                     while si < sc:
                         emit_stmt(ast.extra_at(cex + ec + si), indent + 1)
                         si += 1
@@ -1477,7 +1477,7 @@ impl GoEmitter:
                 write_line(indent + 1, "_ =>")
             else:
                 var pat = ""
-                var ei: isize = 0
+                var ei = 0
                 while ei < ec:
                     if ei > 0: pat = pat ++ " | "
                     let item = ast.extra_at(cex + ei)
@@ -1489,7 +1489,7 @@ impl GoEmitter:
             if sc == 0:
                 write_line(indent + 2, "pass")
             else:
-                var si: isize = 0
+                var si = 0
                 while si < sc:
                     emit_stmt(ast.extra_at(cex + ec + si), indent + 2)
                     si += 1
@@ -1502,7 +1502,7 @@ impl GoEmitter:
         write_line(indent, "select await:")
         let cstart = ast.d0(id)
         let ccount = ast.d1(id)
-        var ci: isize = 0
+        var ci = 0
         while ci < ccount:
             let cl = ast.extra_at(cstart + ci)
             let is_def = ast.d0(cl) == 1
@@ -1518,7 +1518,7 @@ impl GoEmitter:
             if sc == 0:
                 write_line(indent + 2, "pass")
             else:
-                var si: isize = 0
+                var si = 0
                 while si < sc:
                     emit_stmt(ast.extra_at(sstart + si), indent + 2)
                     si += 1
@@ -1538,7 +1538,7 @@ impl GoEmitter:
                 if ast.kind(t) == GoNodeKind.GNK_IDENT and ast.node_text(t) == name:
                     return true
             else if k == GoNodeKind.GNK_ASSIGN_STMT:
-                var li: isize = 0
+                var li = 0
                 while li < ast.d2(cur):
                     let t = ast.extra_at(ast.d1(cur) + li)
                     if ast.kind(t) == GoNodeKind.GNK_IDENT and ast.node_text(t) == name:
@@ -1554,7 +1554,7 @@ impl GoEmitter:
                 if (k_e > 0 and ast.kind(k_e) == GoNodeKind.GNK_IDENT and ast.node_text(k_e) == name) or (v_e > 0 and ast.kind(v_e) == GoNodeKind.GNK_IDENT and ast.node_text(v_e) == name):
                     return true
             if k == GoNodeKind.GNK_BLOCK:
-                var i: isize = 0
+                var i = 0
                 while i < ast.d1(cur):
                     stack.push(ast.extra_at(ast.d0(cur) + i))
                     i += 1
@@ -1565,21 +1565,21 @@ impl GoEmitter:
                 if ast.d3(cur) > 0: stack.push(ast.d3(cur))
             else if k == GoNodeKind.GNK_SWITCH_STMT or k == GoNodeKind.GNK_TYPE_SWITCH_STMT:
                 if ast.d0(cur) > 0: stack.push(ast.d0(cur))
-                var i: isize = 0
+                var i = 0
                 while i < ast.d3(cur):
                     let cl = ast.extra_at(ast.d2(cur) + i)
                     let sb = ast.d1(cl) + ast.d2(cl)
-                    var si: isize = 0
+                    var si = 0
                     while si < ast.d3(cl):
                         stack.push(ast.extra_at(sb + si))
                         si += 1
                     i += 1
             else if k == GoNodeKind.GNK_SELECT_STMT:
-                var i: isize = 0
+                var i = 0
                 while i < ast.d1(cur):
                     let cl = ast.extra_at(ast.d0(cur) + i)
                     if ast.d1(cl) > 0: stack.push(ast.d1(cl))
-                    var si: isize = 0
+                    var si = 0
                     while si < ast.d3(cl):
                         stack.push(ast.extra_at(ast.d2(cl) + si))
                         si += 1
@@ -1592,7 +1592,7 @@ impl GoEmitter:
                 if ast.d0(cur) > 0: stack.push(ast.d0(cur))
             else if k == GoNodeKind.GNK_CALL:
                 if ast.d0(cur) > 0: stack.push(ast.d0(cur))
-                var i: isize = 0
+                var i = 0
                 while i < ast.d2(cur):
                     stack.push(ast.extra_at(ast.d1(cur) + i))
                     i += 1
@@ -1727,7 +1727,7 @@ impl GoEmitter:
         if sc == 0:
             write_line(indent, "pass")
             return
-        var si: isize = 0
+        var si = 0
         while si < sc:
             emit_stmt(ast.extra_at(ast.d0(block_id) + si), indent)
             si += 1
@@ -1739,7 +1739,7 @@ impl GoEmitter:
             emit_unsupported_comment(indent, ast.node_text(dn))
             return
         if k == GoNodeKind.GNK_IMPORT_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 let path = ast.slice_text(ast.d2(sp), ast.d3(sp))
@@ -1752,7 +1752,7 @@ impl GoEmitter:
                 si += 1
             return
         if k == GoNodeKind.GNK_CONST_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 if ast.subtree_unsupported_count(sp) > 0:
@@ -1765,7 +1765,7 @@ impl GoEmitter:
                 let nc = ast.d1(sp)
                 let vc = ast.const_spec_value_count(sp)
                 var vals = []
-                var ni: isize = 0
+                var ni = 0
                 while ni < nc:
                     let val_s = if ni < vc: format_expr(ast.var_spec_value(sp, ni), iota_val) else: f"{iota_val}"
                     vals.push(val_s)
@@ -1786,7 +1786,7 @@ impl GoEmitter:
                 si += 1
             return
         if k == GoNodeKind.GNK_VAR_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 if ast.subtree_unsupported_count(sp) > 0:
@@ -1798,7 +1798,7 @@ impl GoEmitter:
                 let nc = ast.d1(sp)
                 let vc = ast.d3(sp)
                 if vc == 0:
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < nc:
                         let vname = ast.var_spec_name(sp, ni)
                         bind_local(vname)
@@ -1810,13 +1810,13 @@ impl GoEmitter:
                         ni += 1
                 else:
                     var vals = []
-                    var vi: isize = 0
+                    var vi = 0
                     while vi < vc:
                         vals.push(format_expr(ast.var_spec_value(sp, vi), -1))
                         vi += 1
                     var names = []
                     var raw_first = ""
-                    var ni: isize = 0
+                    var ni = 0
                     while ni < nc:
                         let vname = ast.var_spec_name(sp, ni)
                         if ni == 0: raw_first = vname.to_owned()
@@ -1850,7 +1850,7 @@ impl GoEmitter:
                 si += 1
             return
         if k == GoNodeKind.GNK_TYPE_DECL:
-            var si: isize = 0
+            var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
                 let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
@@ -1861,12 +1861,12 @@ impl GoEmitter:
                 var tp_s = ""
                 if tp_count > 0:
                     tp_s = "["
-                    var ti: isize = 0
-                    var emitted_tp: isize = 0
+                    var ti = 0
+                    var emitted_tp = 0
                     while ti < tp_count:
                         let fld = ast.extra_at(ex + 2 + ti)
                         let nc = ast.field_name_count(fld)
-                        var ni: isize = 0
+                        var ni = 0
                         while ni < nc:
                             if emitted_tp > 0: tp_s = tp_s ++ ", "
                             tp_s = tp_s ++ ast.field_name(fld, ni)
@@ -1877,7 +1877,7 @@ impl GoEmitter:
                 if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT and not is_alias:
                     let vis_t = if tier2.enabled and indent == 0 and go_is_exported(tname): "pub " else: ""
                     write_line(indent, vis_t ++ "type " ++ tname ++ tp_s ++ " {")
-                    var fi: isize = 0
+                    var fi = 0
                     while fi < ast.d1(ty):
                         let fld = ast.extra_at(ast.d0(ty) + fi)
                         let fty_s = format_type(ast.d0(fld))
@@ -1894,7 +1894,7 @@ impl GoEmitter:
                             else:
                                 write_line(indent + 1, "// @migrate(embedded): " ++ fty_s ++ tag_s)
                         else:
-                            var ni: isize = 0
+                            var ni = 0
                             while ni < nc:
                                 let fnm = ast.field_name(fld, ni)
                                 if fnm == "_":
@@ -1916,7 +1916,7 @@ impl GoEmitter:
                     if ast.d1(ty) == 0:
                         write_line(indent + 1, "pass")
                     else:
-                        var ei: isize = 0
+                        var ei = 0
                         while ei < ast.d1(ty):
                             let fld = ast.extra_at(ast.d0(ty) + ei)
                             if ast.field_name_count(fld) == 1:
@@ -2012,11 +2012,11 @@ impl GoEmitter:
         var tp_s = ""
         if tp_count > 0:
             tp_s = "["
-            var ti: isize = 0
-            var em: isize = 0
+            var ti = 0
+            var em = 0
             while ti < tp_count:
                 let fld = ast.extra_at(ex + 4 + ti)
-                var ni: isize = 0
+                var ni = 0
                 while ni < ast.field_name_count(fld):
                     if em > 0: tp_s = tp_s ++ ", "
                     tp_s = tp_s ++ ast.field_name(fld, ni)
@@ -2025,8 +2025,8 @@ impl GoEmitter:
                 ti += 1
             tp_s = tp_s ++ "]"
 
-        var pi: isize = 0
-        var unnamed_idx: isize = 0
+        var pi = 0
+        var unnamed_idx = 0
         while pi < p_count:
             let fld = ast.extra_at(ex + 4 + tp_count + pi)
             let pty_node = ast.d0(fld)
@@ -2038,7 +2038,7 @@ impl GoEmitter:
                 param_parts.push(f"_arg{unnamed_idx}: {pty_s}")
                 unnamed_idx += 1
             else:
-                var ni: isize = 0
+                var ni = 0
                 while ni < nc:
                     let pn = ast.field_name(fld, ni)
                     let pbid = t2_decl_binding(fld * 1024 + ni)
@@ -2054,7 +2054,7 @@ impl GoEmitter:
         in_loop_depth = 0
         push_break_frame()
         push_named_returns()
-        var ri: isize = 0
+        var ri = 0
         while ri < r_count:
             let fld = ast.extra_at(res_start + ri)
             let rty_s = format_type(ast.d0(fld))
@@ -2062,7 +2062,7 @@ impl GoEmitter:
             if nc == 0:
                 res_types.push(rty_s)
             else:
-                var ni: isize = 0
+                var ni = 0
                 while ni < nc:
                     res_types.push(rty_s.to_owned())
                     let raw_rn = ast.field_name(fld, ni)
@@ -2088,7 +2088,7 @@ impl GoEmitter:
                 ret_s = " -> Option[" ++ res_types[0] ++ "]"
 
         var params_joined = ""
-        var pj: isize = 0
+        var pj = 0
         while pj < param_parts.len():
             if pj > 0: params_joined = params_joined ++ ", "
             params_joined = params_joined ++ param_parts[pj]
@@ -2169,7 +2169,7 @@ impl GoEmitter:
             out.push_str("\n")
         emit_message_error_prelude()
         var next_standalone = ast.file_dir_end
-        var decl_idx: isize = 0
+        var decl_idx = 0
         while decl_idx < ast.decl_count():
             let d_start = ast.decl_dirs_start(decl_idx)
             while next_standalone < d_start:
@@ -2203,7 +2203,7 @@ fn fn_body_all_stmts_unsupported(ast: &GoAstPool, fn_node: isize) -> bool:
     let sc = ast.d1(body)
     if sc == 0:
         return false
-    var i: isize = 0
+    var i = 0
     while i < sc:
         let st = ast.extra_at(ast.d0(body) + i)
         if ast.subtree_unsupported_count(st) == 0:
@@ -2219,14 +2219,14 @@ fn directive_targets_fn(dir_text: &str, bare_name: &str) -> bool:
         return true
     false
 
-pub fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
+fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
     let ast = go_parse_source(source, FileId(0))
     let analysis = go_analyze(ast)
     let empty_stats = GoEmitStats { decls: 0, stmts: 0, exprs: 0, unsupported: 0, markers: 0, directives: 0, portability_markers: 0 }
 
     if opts.list_only:
         let sb = StringBuilder.new()
-        var fi: isize = 0
+        var fi = 0
         while fi < analysis.fn_node_ids.len():
             let fn_node = analysis.fn_node_ids[fi]
             let sel = analysis.fn_unambiguous_selectors[fi]
@@ -2277,7 +2277,7 @@ pub fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
             em.emit_message_error_prelude()
         for dep_di in deps:
             em.emit_top_decl_with_meta(dep_di)
-        var di: isize = 0
+        var di = 0
         while di < em.ast.directive_count():
             let own = em.ast.directive_owner(di)
             if (own == GO_DIR_STANDALONE or own == GO_DIR_EOF) and directive_targets_fn(em.ast.directive_text(di), target_bare):

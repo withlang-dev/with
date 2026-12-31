@@ -58,7 +58,7 @@ fn go_ident_char_step(source: &str, at: isize, allow_digit: bool) -> isize:
         return step
     0
 
-pub type GoLexer {
+type GoLexer {
     source: str,
     pos: isize,
     line: isize,
@@ -67,8 +67,8 @@ pub type GoLexer {
     tokens: GoTokenList,
 }
 
-pub fn GoLexer.init(source: &str, file_id: FileId) -> GoLexer:
-    let bom_len: isize = if source.len() >= 3 and source[0] == 239 and source[1] == 187 and source[2] == 191: 3 else: 0
+fn GoLexer.init(source: &str, file_id: FileId) -> GoLexer:
+    let bom_len = if source.len() >= 3 and source[0] == 239 and source[1] == 187 and source[2] == 191: 3 else: 0
     GoLexer {
         source: source.to_owned(),
         pos: bom_len,
@@ -366,7 +366,7 @@ impl GoLexer:
         if b == '~': return advance_emit(1, GoTokenKind.GTK_TILDE, start, tok_line)
         advance_emit(go_utf8_step(source, pos), GoTokenKind.GTK_INVALID, start, tok_line)
 
-    pub move fn tokenize() -> GoTokenList:
+    move fn tokenize() -> GoTokenList:
         let n = source.len()
         while pos < n:
             skip_ws_and_comments()
