@@ -1,0 +1,293 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoAst
+use compiler.GoParser
+use compiler.GoAnalyze
+use compiler.GoEmit
+use Migrate
+use compiler.foundation.Ids.FileId
+
+fn emit_raw(src: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default_raw()
+    opts.source_name = "fixture.go"
+    go_emit_source(src, opts)
+
+fn emit_fn(src: &str, selector: &str, with_deps: bool) -> GoEmitResult:
+    var opts = GoEmitOptions.default_raw()
+    opts.source_name = "fixture.go"
+    opts.fn_selector = selector.to_owned()
+    opts.with_deps = with_deps
+    go_emit_source(src, opts)
+
+fn test_precedence_and_operators():
+    let src = "package p\nfunc f(sourceBits, a, b, c, k int, p unsafe.Pointer, xs []uint32) int {\n\tx := 1<<sourceBits - 1\n\ty := a & b == c\n\tz := a | b + c\n\tw := a &^ b\n\tu := ^a\n\txs[next()] &^= mask()\n\ta, b = b, a\n\t_ = (*[8]uint8)(p)\n\t_ = y\n\t_ = z\n\t_ = w\n\t_ = u\n\treturn x\n}\n"
+    let r = emit_raw(src)
+    assert(r.ok)
+    assert(r.output.contains("(1 << sourceBits) - 1"))
+    assert(r.output.contains("(a & b) == c"))
+    assert(r.output.contains("(a | b) + c"))
+    assert(r.output.contains("a & (~(b))") or r.output.contains("a & (~b)"))
+    assert(r.output.contains("~a"))
+    assert(r.output.contains("@migrate(and-not-assign)"))
+    assert(r.output.contains("as *mut [8]u8"))
+
+fn test_iota_shared_ast_and_const_expansion():
+    let src = "package p\nconst (\n\t_ uint8 = iota\n\tA\n\tB = 1 << iota\n\tC\n\tD, E = iota, iota + 1\n\tF, G\n)\nconst (\n\tReset = iota\n)\n"
+    let r = emit_raw(src)
+    assert(r.ok)
+    assert(r.output.contains("const A: u8 = 1"))
+    assert(r.output.contains("const B = 1 << 2"))
+    assert(r.output.contains("const C = 1 << 3"))
+    assert(r.output.contains("const F = 5"))
+    assert(r.output.contains("const G = 5 + 1"))
+    assert(r.output.contains("const Reset = 0"))
+
+fn test_scoped_shadowing_and_fn_ptr_call():
+    let src = "package p\nimport at \"internal/runtime/atomic\"\nfunc f(int32 int, unsafe int, g func(int) int, fp *func(int) int) int {\n\ta := int32(1)\n\tb := (*fp)(2)\n\tvar c at.Uint64\n\t_ = c\n\t_ = unsafe\n\t_ = g\n\treturn a + b\n}\n"
+    let r = emit_raw(src)
+    assert(r.ok)
+    assert(r.output.contains("int32(1)"))
+    assert(not r.output.contains("1 as i32"))
+    assert(r.output.contains("(*fp)(2)"))
+    assert(not r.output.contains("2 as *mut fp"))
+    assert(r.output.contains("@migrate(portability)"))
+
+fn test_control_flow_closures_and_named_returns():
+    let src = "package p\nfunc f(x int, ch chan int) (n int, err error) {\n\tif x == 0 {\n\t\treturn\n\t}\n\tdefer func() {\n\t\tn = 1\n\t\treturn\n\t}()\n\tfor i := 0; i < x; i++ {\n\t\tdefer cleanup()\n\t\tswitch i {\n\t\tdefault:\n\t\t\tfallthrough\n\t\tcase 1:\n\t\t\tbreak\n\t\t}\n\t}\n\tfor j := 0; j < x; j += 2 {\n\t\tif j == 2 {\n\t\t\tcontinue\n\t\t}\n\t}\n\tfor tries := range 20 {\n\t\t_ = tries\n\t}\n\tif a := init1(); a > 0 {\n\t\treturn 1, nil\n\t} else if b := init2(); b > 0 {\n\t\treturn 2, nil\n\t}\n\t_ = make(chan int)\n\t_ = make(chan int, 0)\n\treturn\n}\n"
+    let r = emit_raw(src)
+    assert(r.ok)
+    assert(r.output.contains("@migrate(named-return)"))
+    assert(r.output.contains("return (n, err)"))
+    assert(r.output.contains("for i in 0..x:"))
+    assert(r.output.contains("@migrate(for-continue)"))
+    assert(r.output.contains("for tries in 0..20:"))
+    assert(r.output.contains("@migrate(defer-in-loop)"))
+    assert(r.output.contains("@migrate(fallthrough)"))
+    assert(r.output.contains("@migrate(switch-break)"))
+    assert(r.output.contains("@migrate(unbuffered-chan)"))
+    assert(r.output.contains("else:"))
+    assert(r.output.contains("var b = init2()"))
+
+fn test_portability_propagation_and_section_6_markers():
+    let src = "package runtime\nimport \"unsafe\"\ntype guintptr uintptr\ntype pollDesc struct {\n\trg atomic.Uintptr\n}\ntype overlapped struct {\n\t_ windows.Overlapped\n\tk uintptr\n}\nfunc check(pd *pollDesc, c *hchan, v any) {\n\tgpp := &pd.rg\n\t_ = gpp.CompareAndSwap(0, 1)\n\t_ = c.sortkey()\n\t_ = unsafe.Pointer(uintptr(1))\n\t_ = mmap(nil, 4096)\n\tKeepAlive(pd)\n\t_ = v.(int)\n\tswitch v.(type) {\n\tcase int:\n\t}\n\t_ = recover()\n}\n"
+    let r = emit_raw(src)
+    assert(r.ok)
+    assert(r.output.contains("@migrate(portability)"))
+    assert(r.output.contains("@migrate(unsafe)"))
+    assert(r.output.contains("@migrate(runtime-gc)"))
+    assert(r.output.contains("@migrate(type-assert)"))
+    assert(r.output.contains("@migrate(type-switch)"))
+    assert(r.output.contains("@migrate(recover)"))
+    assert(r.output.contains("@migrate(blank-field)"))
+    assert(r.output.contains("windows.Overlapped"))
+
+fn test_directives_bodyless_unnamed_recv_and_multiline_unsupported():
+    let src = "//go:build darwin\n\npackage runtime\n\n//go:linkname standalone other.sym\n\n//go:wasmimport wasi_snapshot_preview1 proc_exit\n//go:noescape\nfunc exit(code int32)\n\nfunc (*noCopy) Lock() {}\n\nfunc hasBad() int {\n\t@@@ bad (\n\t\tline2\n\t)\n\treturn 42\n}\n\n//go:cgo_import_dynamic libc_sig \"sig\"\"\"\n"
+    let r = emit_raw(src)
+    assert(r.ok)
+    assert(r.output.contains("// @migrate(directive): //go:build darwin"))
+    assert(r.output.contains("// @migrate(directive): //go:linkname standalone other.sym"))
+    assert(r.output.contains("// @migrate(directive): //go:wasmimport wasi_snapshot_preview1 proc_exit"))
+    assert(r.output.contains("// @migrate(bodyless-decl)"))
+    assert(r.output.contains("extern fn exit(code: i32)"))
+    assert(r.output.contains("fn noCopy_Lock(_recv: *mut noCopy):"))
+    assert(r.output.contains("// @migrate(directive): //go:cgo_import_dynamic libc_sig \"sig\"\"\""))
+    assert(r.output.contains("return 42"))
+    let r_line2 = r.output.find("line2")
+    assert(r_line2 >= 0)
+    for line in r.output.split("\n"):
+        if line.contains("line2"):
+            assert(line.trim().starts_with("//"))
+
+fn test_fn_lookup_ambiguity_with_deps_list_stats_diff():
+    let src = "package p\nconst (\n\tbase = iota\n\tflag\n)\ntype node struct {\n\tnext *node\n\tval int\n}\ntype unusedType struct { x int }\nfunc F() int { return flag }\nfunc (n *node) F() int { return n.val }\nfunc init() {}\nfunc init() {}\nfunc badWhole() {\n\t@@@ broken\n}\n"
+
+    var lopts = GoEmitOptions.default_raw()
+    lopts.list_only = true
+    let lr = go_emit_source(src, lopts)
+    assert(lr.ok)
+    assert(lr.output.contains("(*node).F\t"))
+    assert(lr.output.contains("init#1\t"))
+    assert(lr.output.contains("init#2\t"))
+
+    let amb_f = emit_fn(src, "F", false)
+    assert(not amb_f.ok)
+    assert(amb_f.error_msg.contains("ambiguous"))
+    assert(amb_f.error_msg.contains("(*node).F"))
+
+    let amb_init = emit_fn(src, "init", false)
+    assert(not amb_init.ok)
+    assert(amb_init.error_msg.contains("init#1"))
+    assert(amb_init.error_msg.contains("init#2"))
+
+    let bad_ord = emit_fn(src, "init#0", false)
+    assert(not bad_ord.ok)
+    let bad_ord2 = emit_fn(src, "init#99", false)
+    assert(not bad_ord2.ok)
+
+    let ok_i1 = emit_fn(src, "init#1", false)
+    assert(ok_i1.ok)
+    let ok_i2 = emit_fn(src, "init#2", false)
+    assert(ok_i2.ok)
+
+    let ok_m = emit_fn(src, "(*node).F", true)
+    assert(ok_m.ok)
+    assert(ok_m.output.contains("type node"))
+    assert(not ok_m.output.contains("unusedType"))
+    assert(ok_m.stats.decls == 2)
+
+    let ok_free = emit_fn(src, "F#1", true)
+    assert(ok_free.ok)
+    assert(ok_free.output.contains("const base = 0"))
+    assert(ok_free.output.contains("const flag = 1"))
+    assert(not ok_free.output.contains("unusedType"))
+
+    let fail_whole = emit_fn(src, "badWhole", false)
+    assert(not fail_whole.ok)
+    assert(fail_whole.error_msg.contains("unsupported"))
+
+    var dopts = GoEmitOptions.default_raw()
+    dopts.fn_selector = "(*node).F"
+    dopts.show_diff = true
+    let dr = go_emit_source(src, dopts)
+    assert(dr.ok)
+    assert(dr.output.contains("--- "))
+    assert(dr.output.contains("+++ "))
+
+fn test_cli_dispatch_predicate():
+    assert(migrate_should_dispatch_go(["go", "foo.go"]))
+    assert(migrate_should_dispatch_go(["foo.go"]))
+    assert(migrate_should_dispatch_go(["foo.go", "--fn", "bar"]))
+    assert(not migrate_should_dispatch_go(["foo.c"]))
+    assert(not migrate_should_dispatch_go(["foo.c", "-o", "out.go"]))
+    assert(not migrate_should_dispatch_go(["foo.c", "--exclude", "x.go"]))
+    assert(not migrate_should_dispatch_go(["foo.c", "--exclude=x.go"]))
+    assert(not migrate_should_dispatch_go(["foo.c", "--emit-contracts", "out.go"]))
+    assert(not migrate_should_dispatch_go(["foo.c", "--shared-defs", "x.go"]))
+    assert(not migrate_should_dispatch_go(["foo.c", "--contract", "go", "--gir", "a.go"]))
+    assert(migrate_should_dispatch_go(["--list", "foo.go"]))
+
+fn test_codex_m2_regressions():
+    let sw_src = "package p\nfunc pref(l int) bool {\n\tswitch l {\n\tdefault:\n\t\treturn false\n\tcase 42:\n\t\treturn true\n\t}\n}\nfunc tagless(x int) int {\n\tswitch {\n\tdefault:\n\t\treturn 0\n\tcase x > 1:\n\t\treturn 1\n\t}\n}\n"
+    let sw = emit_raw(sw_src)
+    assert(sw.ok)
+    assert(sw.output.find("42 =>") >= 0 and sw.output.find("_ =>") > sw.output.find("42 =>"))
+    assert(sw.output.find("if x > 1:") >= 0 and sw.output.find("else:") > sw.output.find("if x > 1:"))
+
+    let brk_src = "package p\nfunc f(x int) int {\n\tswitch x {\n\tcase 0:\n\t\tfor {\n\t\t\tx++\n\t\t\tbreak\n\t\t}\n\t}\n\treturn x\n}\n"
+    let brk = emit_raw(brk_src)
+    assert(brk.ok)
+    assert(brk.output.contains("break"))
+    assert(not brk.output.contains("@migrate(switch-break)"))
+
+    let conv_src = "package p\nfunc f(x, y int, u uint32) int {\n\ta := int32(x + y)\n\tb := int(u >> 16)\n\tc := 0644\n\treturn int(a) + b + c\n}\n"
+    let conv = emit_raw(conv_src)
+    assert(conv.ok)
+    assert(conv.output.contains("((x + y) as i32)"))
+    assert(conv.output.contains("((u >> 16) as isize)"))
+    assert(conv.output.contains("0o644"))
+
+    let loop_src = "package p\nfunc f(n int) {\n\tfor i := 0; i < n; i++ {\n\t\tn--\n\t}\n\tfor i := 0; i < limit(); i++ {\n\t}\n\tfor i := 0; i < n; i += 2 {\n\t\tselect {\n\t\tdefault:\n\t\t\tcontinue\n\t\t}\n\t}\nOuter:\n\tfor i := 0; i < n; i += 2 {\n\t\tfor {\n\t\t\tcontinue Outer\n\t\t}\n\t}\n}\n"
+    let lp = emit_raw(loop_src)
+    assert(lp.ok)
+    assert(not lp.output.contains("for i in 0..n:"))
+    assert(not lp.output.contains("for i in 0..limit():"))
+    assert(lp.output.contains("@migrate(for-continue)"))
+    assert(lp.output.find("var i = 0") >= 0 and lp.output.find("'Outer:") > lp.output.find("var i = 0"))
+    assert(lp.output.contains("continue 'Outer"))
+
+    let par_src = "package p\nfunc f() int {\n\tx := 37\n\t{\n\t\tx, y := 1, x\n\t\treturn x + y\n\t}\n}\nfunc g(x int) int {\n\tint32 := int32(x)\n\treturn int32\n}\n"
+    let par = emit_raw(par_src)
+    assert(par.ok)
+    assert(par.output.contains("var (x, y) = (1, x)"))
+    assert(par.output.contains("var int32 = (x as i32)"))
+
+    let cls_src = "package p\nfunc f() (_ int, x int) {\n\tg := func() (v int) {\n\t\tv = 7\n\t\treturn\n\t}\n\tx = g()\n\treturn\n}\n"
+    let cls = emit_raw(cls_src)
+    assert(cls.ok)
+    assert(cls.output.contains("fn() -> isize {"))
+    assert(cls.output.contains("return v"))
+    assert(cls.output.contains("return (_ret_0, x)"))
+    assert(not cls.output.contains("return (_, x)"))
+
+    let rng_src = "package p\nfunc f(n int, xs []string) {\n\tfor range n {}\n\tfor i := range xs {\n\t\t_ = xs[i]\n\t}\n}\n"
+    let rng = emit_raw(rng_src)
+    assert(rng.ok)
+    assert(rng.output.contains("@migrate(range-int)"))
+    assert(rng.output.contains("@migrate(range-index)"))
+
+    let sh_src = "package p\nfunc int32(x int) int { return x + 1 }\ntype int64 uint32\nfunc f() int64 {\n\tconst iota = 7\n\tconst n = iota\n\treturn int32(n)\n}\nconst (\n\tA = len([iota+1]int{})\n\tB\n)\n"
+    let sh = emit_raw(sh_src)
+    assert(sh.ok)
+    assert(sh.output.contains("return int32(n)"))
+    assert(not sh.output.contains("as i32"))
+    assert(sh.output.contains("-> int64:"))
+    assert(sh.output.contains("const n = iota"))
+    assert(sh.output.contains("[0 + 1]isize"))
+    assert(sh.output.contains("[1 + 1]isize"))
+
+    let sl_src = "package p\nfunc f(m map[int]string, s chan<- int, r <-chan int) []int {\n\t_ = m\n\t_ = s\n\t_ = r\n\t_ = make(chan int, 0x0)\n\treturn get()[1:]\n}\n"
+    let sl = emit_raw(sl_src)
+    assert(sl.ok)
+    assert(sl.output.contains("Map[isize, str]"))
+    assert(not sl.output.contains("HashMap["))
+    assert(sl.output.contains("ChanSend[isize]"))
+    assert(sl.output.contains("ChanRecv[isize]"))
+    assert(sl.output.contains("@migrate(unbuffered-chan)"))
+    assert(sl.output.contains("get()[1..]"))
+
+    let dep_src = "package p\nconst N = 5\nconst K = 8\ntype T [K]int\nfunc f1() int {\n\tx := N\n\t{\n\t\tconst N = 17\n\t\tx += N\n\t}\n\treturn x\n}\nfunc f2() int {\n\tN := 3\n\treturn N\n}\nfunc f3(T T) int {\n\treturn T[0]\n}\n"
+    let d1 = emit_fn(dep_src, "f1", true)
+    assert(d1.ok and d1.output.contains("const N = 5"))
+    let d2 = emit_fn(dep_src, "f2", true)
+    assert(d2.ok and not d2.output.contains("const N = 5"))
+    let d3 = emit_fn(dep_src, "f3", true)
+    assert(d3.ok and d3.output.contains("type T") and d3.output.contains("const K = 8"))
+
+    let ovf = emit_fn("package p\nfunc f() {}\n", "f@9223372036854775808", false)
+    assert(not ovf.ok)
+    let ovf2 = emit_fn("package p\nfunc f() {}\n", "f#9223372036854775808", false)
+    assert(not ovf2.ok)
+
+    let chain_src = "package p\ntype A B\ntype B C\ntype C D\ntype D uintptr\nfunc h(x A) A { return x & 31 }\n"
+    let ch_r = emit_fn(chain_src, "h", false)
+    assert(ch_r.ok and ch_r.output.contains("@migrate(portability)"))
+
+    let ucast = emit_fn("package p\nfunc u(x uint64) uintptr { return uintptr(x) }\n", "u", false)
+    assert(ucast.ok and ucast.output.contains("@migrate(unsafe)") and ucast.output.contains("@migrate(portability)"))
+
+    let usig = emit_fn("package p\nimport \"unsafe\"\nfunc s(unsafe unsafe.Pointer) bool { return unsafe == nil }\n", "s", false)
+    assert(usig.ok and usig.output.contains("@migrate(unsafe)") and usig.output.contains("@migrate(portability)"))
+
+    let bad_ret = emit_fn("package p\nfunc b() int { return @@@(bad) }\n", "b", false)
+    assert(not bad_ret.ok)
+
+    let lnk_src = "package p\n\n//go:linkname ext other.ext\n\nfunc ext()\n"
+    let lnk = emit_fn(lnk_src, "ext", false)
+    assert(lnk.ok and lnk.output.contains("//go:linkname ext other.ext"))
+
+    let ml_src = "package p\nconst _ = `lineA\nlineB`\ntype S struct {\n\tx int `tag1\ntag2`\n}\n"
+    let ml = emit_raw(ml_src)
+    assert(ml.ok)
+    assert(ml.output.contains("lineB"))
+    for line in ml.output.split("\n"):
+        if line.contains("lineB"):
+            assert(line.trim().starts_with("//"))
+        if line.contains("tag2"):
+            assert(line.contains("// @migrate(struct-tag):"))
+
+    let st_any = emit_fn("package p\nfunc g() any { return nil }\n", "g", false)
+    assert(st_any.ok and st_any.stats.markers == 2)
+
+fn main:
+    test_precedence_and_operators()
+    test_iota_shared_ast_and_const_expansion()
+    test_scoped_shadowing_and_fn_ptr_call()
+    test_control_flow_closures_and_named_returns()
+    test_portability_propagation_and_section_6_markers()
+    test_directives_bodyless_unnamed_recv_and_multiline_unsupported()
+    test_fn_lookup_ambiguity_with_deps_list_stats_diff()
+    test_cli_dispatch_predicate()
+    test_codex_m2_regressions()
+    print("ok")

@@ -3,6 +3,7 @@ use std.os
 use std.collections.HashMap
 use compiler.GoAst
 use compiler.GoParser
+use compiler.GoEmit
 use compiler.foundation.Ids.FileId
 
 fn parse_isize_field(s: &str) -> isize:
@@ -59,6 +60,7 @@ fn main:
     var total_bodyless: isize = 0
     var total_dirs: isize = 0
     var total_unsupported: isize = 0
+    var total_extracted: isize = 0
     var checked_files: isize = 0
 
     for row in rows:
@@ -124,6 +126,23 @@ fn main:
                         found_sigtable = true
                 di += 1
             assert(found_sigtable)
+            var wopts = GoEmitOptions.default_raw()
+            wopts.source_name = rel.to_owned()
+            let wr = go_emit_source(src, wopts)
+            assert(wr.ok)
+            assert(wr.stats.unsupported == 0)
+            assert(wr.output.contains("var sigtable"))
+            assert(wr.output.contains("SIGHUP"))
+            assert(wr.output.contains("SIGSEGV"))
+            assert(wr.output.contains("SIGSYS"))
+            if rel == "runtime/signal_darwin.go":
+                assert(wr.output.contains("SIGINFO"))
+                assert(wr.output.contains("SIGUSR2"))
+                assert(wr.output.split("_Sig").len() > 25)
+            if rel == "runtime/sigtab_linux_generic.go":
+                assert(wr.output.contains("SIGPWR"))
+                assert(wr.output.contains("signal 64"))
+                assert(wr.output.split("_Sig").len() > 50)
         else:
             for k in key_csv.split(","):
                 let kt = k.trim()
@@ -132,6 +151,92 @@ fn main:
                     assert(cnt >= 1)
                     if rel == "runtime/proc.go" and kt == "init":
                         assert(cnt == 2)
+            var lopts = GoEmitOptions.default_raw()
+            lopts.list_only = true
+            lopts.source_name = rel.to_owned()
+            let lr = go_emit_source(src, lopts)
+            assert(lr.ok)
+            var listed: isize = 0
+            for raw_l in lr.output.split("\n"):
+                let line = raw_l.trim()
+                if line.len() == 0:
+                    continue
+                let lcols = line.split("\t")
+                assert(lcols.len() == 3)
+                let sel = lcols[0]
+                let fstatus = lcols[2]
+                var fopts = GoEmitOptions.default_raw()
+                fopts.source_name = rel.to_owned()
+                fopts.fn_selector = sel.to_owned()
+                let fr = go_emit_source(src, fopts)
+                if not fr.ok:
+                    eprint(f"error: failed extracting {rel} --fn {sel}: {fr.error_msg}")
+                    exit(1)
+                assert(fr.output.len() > 0)
+                assert(fr.stats.unsupported == 0)
+                if fstatus == "bodyless":
+                    assert(fr.output.contains("@migrate(bodyless-decl)"))
+                    assert(fr.output.contains("extern fn "))
+                else:
+                    assert(fr.output.contains("fn "))
+                listed += 1
+                total_extracted += 1
+            assert(listed == exp_funcs)
+
+            if rel == "runtime/netpoll_windows.go":
+                var nopts = GoEmitOptions.default_raw()
+                nopts.source_name = rel.to_owned()
+                let nr = go_emit_source(src, nopts)
+                assert(nr.ok)
+                assert(nr.output.contains("@migrate(portability)"))
+                assert(nr.output.contains("(1 << sourceBits) - 1"))
+                assert(nr.output.contains("@migrate(blank-field)"))
+            if rel == "runtime/chan.go":
+                var copts = GoEmitOptions.default_raw()
+                copts.source_name = rel.to_owned()
+                copts.fn_selector = "chansend"
+                copts.with_deps = true
+                let cr = go_emit_source(src, copts)
+                assert(cr.ok)
+                assert(cr.output.contains("type hchan"))
+                assert(cr.output.contains("@migrate(portability)"))
+            if rel == "runtime/proc.go":
+                var amb = GoEmitOptions.default_raw()
+                amb.fn_selector = "init"
+                let ar = go_emit_source(src, amb)
+                assert(not ar.ok)
+                assert(ar.error_msg.contains("init#1"))
+                assert(ar.error_msg.contains("init#2"))
+            if rel == "runtime/runtime2.go":
+                var ropts = GoEmitOptions.default_raw()
+                ropts.source_name = rel.to_owned()
+                let rr = go_emit_source(src, ropts)
+                assert(rr.ok)
+                assert(rr.output.contains("goarmsoftfp"))
+                assert(rr.output.contains("@migrate(portability)"))
+            if rel == "runtime/os_wasip1.go":
+                var wopts = GoEmitOptions.default_raw()
+                wopts.source_name = rel.to_owned()
+                let wr = go_emit_source(src, wopts)
+                assert(wr.ok)
+                assert(wr.output.contains("//go:wasmimport"))
+                assert(wr.output.contains("extern fn "))
+            if rel == "runtime/netpoll_wasip1.go":
+                var sopts = GoEmitOptions.default_raw()
+                sopts.source_name = rel.to_owned()
+                sopts.fn_selector = "swapsub"
+                let sr = go_emit_source(src, sopts)
+                assert(sr.ok)
+                assert(sr.stats.portability_markers >= 1)
+                assert(sr.output.contains("((pd.user >> 16) as isize)"))
+            if rel == "runtime/lock_spinbit.go":
+                var lock_opts = GoEmitOptions.default_raw()
+                lock_opts.source_name = rel.to_owned()
+                lock_opts.fn_selector = "mutexPreferLowLatency"
+                let lr2 = go_emit_source(src, lock_opts)
+                assert(lr2.ok)
+                assert(lr2.output.find("&sched.lock =>") >= 0)
+                assert(lr2.output.find("_ =>") > lr2.output.find("&sched.lock =>"))
 
         if checked_files < 5:
             let ast2 = go_parse_source(src, FileId(checked_files as i32))
@@ -147,7 +252,8 @@ fn main:
 
     assert(checked_files == 63)
     assert(total_funcs == 1367)
+    assert(total_extracted == 1367)
     assert(total_bodyless == 119)
     assert(total_dirs == 654)
     assert(total_unsupported == 0)
-    print(f"ok: verified {checked_files} Go files ({total_funcs} callables, {total_bodyless} bodyless, {total_dirs} directives, 0 unsupported)")
+    print(f"ok: verified {checked_files} Go files ({total_funcs} callables parsed & extracted, {total_bodyless} bodyless, {total_dirs} directives, 0 unsupported)")

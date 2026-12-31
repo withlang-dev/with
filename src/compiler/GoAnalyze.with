@@ -1,0 +1,845 @@
+use compiler.GoToken
+use compiler.GoAst
+use std.collections.HashMap
+
+pub type GoHazardFlags {
+    portability: bool,
+    has_unsafe: bool,
+    runtime_gc: bool,
+    tier3: bool,
+    unbuffered_chan: bool,
+}
+
+pub type GoAnalysis {
+    import_aliases: HashMap[str, str],
+    uintptr_types: HashMap[str, i32],
+    atomic_uintptr_fields: HashMap[str, i32],
+    file_type_names: HashMap[str, isize],
+    file_const_names: HashMap[str, isize],
+    file_var_names: HashMap[str, isize],
+    file_func_names: HashMap[str, isize],
+    decl_hazards: List[GoHazardFlags],
+    decl_hazard_reasons: List[str],
+    fn_display_names: List[str],
+    fn_bare_names: List[str],
+    fn_decl_indices: List[isize],
+    fn_node_ids: List[isize],
+    fn_unambiguous_selectors: List[str],
+}
+
+pub type GoFnLookup {
+    ok: bool,
+    fn_index: isize,
+    error_msg: str,
+}
+
+fn strip_go_quotes(raw: &str) -> str:
+    if raw.len() >= 2 and ((raw[0] == '"' and raw[raw.len() - 1] == '"') or (raw[0] == '`' and raw[raw.len() - 1] == '`')):
+        return raw.slice(1, raw.len() - 1)
+    raw.to_owned()
+
+fn import_default_alias(path: &str) -> str:
+    var last_slash: isize = -1
+    var i: isize = 0
+    while i < path.len():
+        if path[i] == '/':
+            last_slash = i
+        i += 1
+    if last_slash >= 0 and last_slash + 1 < path.len():
+        return path.slice(last_slash + 1, path.len())
+    path.to_owned()
+
+fn is_portability_ident(name: &str) -> bool:
+    name == "uintptr" or name == "uintptr32" or name == "sortkey" or name == "packNetpollKey" or name == "unpackNetpollSource" or name == "overlappedEntry" or name == "pollOperationFromOverlappedEntry" or name == "mmap" or name == "munmap" or name == "mprotect" or name == "madvise" or name == "sigaltstack" or name == "VirtualAlloc" or name == "VirtualFree" or name == "rt_sigaction"
+
+fn is_64bit_atomic_name(name: &str) -> bool:
+    name == "Uint64" or name == "Int64" or name == "Uintptr" or name == "Pointer" or name == "Load64" or name == "Store64" or name == "Cas64" or name == "Xadd64" or name == "Xchg64" or name == "And64" or name == "Or64" or name == "Loaduintptr" or name == "Storeuintptr" or name == "Casuintptr" or name == "Xadduintptr" or name == "Xchguintptr"
+
+fn is_runtime_gc_ident(name: &str) -> bool:
+    name == "KeepAlive" or name == "goyield" or name == "mcall" or name == "systemstack" or name == "gcWriteBarrier" or name == "writeBarrier" or name == "mWeakPointer" or name == "newMWeakPointer"
+
+fn type_is_uintptr_like(ast: &GoAstPool, ty: isize, umap: &HashMap[str, i32]) -> bool:
+    if ty <= 0: return false
+    let k = ast.kind(ty)
+    if k == GoNodeKind.GNK_TYPE_IDENT:
+        let nm = ast.node_text(ty)
+        return nm == "uintptr" or nm == "uintptr32" or umap.contains(nm)
+    if k == GoNodeKind.GNK_TYPE_PAREN:
+        return type_is_uintptr_like(ast, ast.d0(ty), umap)
+    false
+
+fn type_is_atomic_uintptr(ast: &GoAstPool, ty: isize, aliases: &HashMap[str, str], umap: &HashMap[str, i32]) -> bool:
+    if ty <= 0: return false
+    if type_is_uintptr_like(ast, ty, umap): return true
+    let k = ast.kind(ty)
+    if k == GoNodeKind.GNK_TYPE_QUALIFIED:
+        let pkg = ast.slice_text(ast.d0(ty), ast.d1(ty))
+        let nm = ast.slice_text(ast.d2(ty), ast.d3(ty))
+        let imp = aliases.get(pkg) ?? pkg
+        if (imp == "atomic" or imp.ends_with("/atomic")) and (nm == "Uintptr" or nm == "Pointer" or nm == "Uint64" or nm == "Int64"):
+            return true
+    if k == GoNodeKind.GNK_TYPE_INDEX:
+        return type_is_atomic_uintptr(ast, ast.d0(ty), aliases, umap)
+    if k == GoNodeKind.GNK_TYPE_PTR:
+        return type_is_atomic_uintptr(ast, ast.d0(ty), aliases, umap)
+    false
+
+fn append_reason(cur: &str, item: &str) -> str:
+    if cur.len() == 0: return item.to_owned()
+    if cur.contains(item): return cur.to_owned()
+    cur ++ ", " ++ item
+
+fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
+    var out = []
+    if id <= 0: return out
+    let k = ast.kind(id)
+    if k == GoNodeKind.GNK_IMPORT_DECL or k == GoNodeKind.GNK_CONST_DECL or k == GoNodeKind.GNK_VAR_DECL or k == GoNodeKind.GNK_TYPE_DECL or k == GoNodeKind.GNK_BLOCK or k == GoNodeKind.GNK_RETURN_STMT or k == GoNodeKind.GNK_SELECT_STMT or k == GoNodeKind.GNK_TYPE_STRUCT or k == GoNodeKind.GNK_TYPE_INTERFACE:
+        var i: isize = 0
+        while i < ast.d1(id):
+            let c = ast.extra_at(ast.d0(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_VALUE_SPEC:
+        let ty = ast.extra_at(ast.d0(id))
+        if ty > 0: out.push(ty)
+        let val_base = ast.d0(id) + 2 + ast.d1(id) * 2
+        var i: isize = 0
+        while i < ast.d3(id):
+            let c = ast.extra_at(val_base + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_TYPE_SPEC:
+        let ex = ast.d3(id)
+        let ty = ast.extra_at(ex)
+        if ty > 0: out.push(ty)
+        let tp_count = ast.extra_at(ex + 1)
+        var i: isize = 0
+        while i < tp_count:
+            let c = ast.extra_at(ex + 2 + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_FUNC_DECL:
+        let body = ast.d2(id)
+        if body > 0: out.push(body)
+        let ex = ast.d3(id)
+        let recv = ast.extra_at(ex)
+        if recv > 0: out.push(recv)
+        let total = ast.extra_at(ex + 1) + ast.extra_at(ex + 2) + ast.extra_at(ex + 3)
+        var i: isize = 0
+        while i < total:
+            let c = ast.extra_at(ex + 4 + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_FIELD or k == GoNodeKind.GNK_TYPE_PTR or k == GoNodeKind.GNK_TYPE_SLICE or k == GoNodeKind.GNK_TYPE_ELLIPSIS or k == GoNodeKind.GNK_TYPE_PAREN or k == GoNodeKind.GNK_TYPE_TILDE or k == GoNodeKind.GNK_EXPR_STMT or k == GoNodeKind.GNK_GO_STMT or k == GoNodeKind.GNK_DEFER_STMT or k == GoNodeKind.GNK_DECL_STMT or k == GoNodeKind.GNK_PAREN or k == GoNodeKind.GNK_SELECTOR or k == GoNodeKind.GNK_TYPE_EXPR:
+        if ast.d0(id) > 0: out.push(ast.d0(id))
+    else if k == GoNodeKind.GNK_TYPE_ARRAY or k == GoNodeKind.GNK_TYPE_MAP or k == GoNodeKind.GNK_TYPE_UNION or k == GoNodeKind.GNK_SEND_STMT or k == GoNodeKind.GNK_FUNC_LIT or k == GoNodeKind.GNK_KEY_VALUE or k == GoNodeKind.GNK_TYPE_ASSERT:
+        if ast.d0(id) > 0: out.push(ast.d0(id))
+        if ast.d1(id) > 0: out.push(ast.d1(id))
+    else if k == GoNodeKind.GNK_TYPE_CHAN or k == GoNodeKind.GNK_INC_DEC_STMT or k == GoNodeKind.GNK_UNARY:
+        if ast.d1(id) > 0: out.push(ast.d1(id))
+    else if k == GoNodeKind.GNK_BINARY:
+        if ast.d1(id) > 0: out.push(ast.d1(id))
+        if ast.d2(id) > 0: out.push(ast.d2(id))
+    else if k == GoNodeKind.GNK_TYPE_FUNC:
+        let total = ast.d1(id) + ast.d2(id)
+        var i: isize = 0
+        while i < total:
+            let c = ast.extra_at(ast.d0(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_TYPE_INDEX or k == GoNodeKind.GNK_INDEX or k == GoNodeKind.GNK_CALL or k == GoNodeKind.GNK_COMPOSITE_LIT:
+        if ast.d0(id) > 0: out.push(ast.d0(id))
+        var i: isize = 0
+        while i < ast.d2(id):
+            let c = ast.extra_at(ast.d1(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_SLICE:
+        if ast.d0(id) > 0: out.push(ast.d0(id))
+        var i: isize = 0
+        while i < 3:
+            let c = ast.extra_at(ast.d1(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_ASSIGN_STMT:
+        let total = ast.d2(id) + ast.d3(id)
+        var i: isize = 0
+        while i < total:
+            let c = ast.extra_at(ast.d1(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_LABELED_STMT:
+        if ast.d2(id) > 0: out.push(ast.d2(id))
+    else if k == GoNodeKind.GNK_IF_STMT or k == GoNodeKind.GNK_FOR_STMT:
+        if ast.d0(id) > 0: out.push(ast.d0(id))
+        if ast.d1(id) > 0: out.push(ast.d1(id))
+        if ast.d2(id) > 0: out.push(ast.d2(id))
+        if ast.d3(id) > 0: out.push(ast.d3(id))
+    else if k == GoNodeKind.GNK_SWITCH_STMT or k == GoNodeKind.GNK_TYPE_SWITCH_STMT:
+        if ast.d0(id) > 0: out.push(ast.d0(id))
+        if ast.d1(id) > 0: out.push(ast.d1(id))
+        var i: isize = 0
+        while i < ast.d3(id):
+            let c = ast.extra_at(ast.d2(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_CASE_CLAUSE:
+        let total = ast.d2(id) + ast.d3(id)
+        var i: isize = 0
+        while i < total:
+            let c = ast.extra_at(ast.d1(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_COMM_CLAUSE:
+        if ast.d1(id) > 0: out.push(ast.d1(id))
+        var i: isize = 0
+        while i < ast.d3(id):
+            let c = ast.extra_at(ast.d2(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    else if k == GoNodeKind.GNK_RANGE_STMT:
+        if ast.d2(id) > 0: out.push(ast.d2(id))
+        var i: isize = 0
+        while i < 3:
+            let c = ast.extra_at(ast.d1(id) + i)
+            if c > 0: out.push(c)
+            i += 1
+    out
+
+pub fn go_is_zero_int_lit(ast: &GoAstPool, id: isize) -> bool:
+    if id <= 0 or ast.kind(id) != GoNodeKind.GNK_INT_LIT: return false
+    let t = ast.node_text(id)
+    if t.len() == 0: return false
+    var i: isize = 0
+    if t.len() >= 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X' or t[1] == 'b' or t[1] == 'B' or t[1] == 'o' or t[1] == 'O'):
+        i = 2
+    var saw_digit = false
+    while i < t.len():
+        let c = t[i]
+        if c == '_':
+            i += 1
+            continue
+        if c != '0':
+            return false
+        saw_digit = true
+        i += 1
+    saw_digit
+
+fn is_bitpack_shift_or_mask(ast: &GoAstPool, id: isize) -> bool:
+    if ast.kind(id) != GoNodeKind.GNK_BINARY: return false
+    let op = ast.d0(id)
+    let rhs = ast.d2(id)
+    if rhs <= 0 or ast.kind(rhs) != GoNodeKind.GNK_INT_LIT: return false
+    let rtxt = ast.node_text(rhs)
+    if op == GoTokenKind.GTK_SHL or op == GoTokenKind.GTK_SHR:
+        return rtxt == "16" or rtxt == "32" or rtxt == "48"
+    if op == GoTokenKind.GTK_AMP:
+        return rtxt == "0xFFFF" or rtxt == "0xffff" or rtxt == "0xFFFFFFFF" or rtxt == "0xffffffff"
+    false
+
+type HazardScanState {
+    flags: GoHazardFlags,
+    reasons: str,
+}
+
+impl HazardScanState:
+    mut fn scan_subtree(ast: &GoAstPool, root: isize, aliases: &HashMap[str, str], umap: &HashMap[str, i32], afields: &HashMap[str, i32], shadowed: &HashMap[str, i32]):
+        var stack = [root]
+        while stack.len() > 0:
+            let id = stack.pop() ?? 0
+            if id <= 0: continue
+            let k = ast.kind(id)
+            if k == GoNodeKind.GNK_TYPE_IDENT or k == GoNodeKind.GNK_IDENT:
+                let nm = ast.node_text(id)
+                if not shadowed.contains(nm):
+                    if nm == "uintptr" or nm == "uintptr32" or umap.contains(nm) or is_portability_ident(nm):
+                        flags.portability = true
+                        reasons = append_reason(reasons, nm)
+                    if is_runtime_gc_ident(nm):
+                        flags.runtime_gc = true
+                        reasons = append_reason(reasons, nm)
+                    if nm == "recover" or nm == "any":
+                        flags.tier3 = true
+                        reasons = append_reason(reasons, nm)
+            else if k == GoNodeKind.GNK_TYPE_QUALIFIED:
+                let pkg = ast.slice_text(ast.d0(id), ast.d1(id))
+                let nm = ast.slice_text(ast.d2(id), ast.d3(id))
+                let imp = aliases.get(pkg) ?? pkg
+                if not shadowed.contains(pkg):
+                    if imp == "unsafe":
+                        flags.has_unsafe = true
+                        flags.portability = true
+                        reasons = append_reason(reasons, "unsafe." ++ nm)
+                    if (imp == "atomic" or imp.ends_with("/atomic")) and is_64bit_atomic_name(nm):
+                        flags.portability = true
+                        reasons = append_reason(reasons, "atomic." ++ nm)
+                    if imp == "reflect":
+                        flags.tier3 = true
+                        reasons = append_reason(reasons, "reflect." ++ nm)
+            else if k == GoNodeKind.GNK_SELECTOR:
+                let sel = ast.slice_text(ast.d1(id), ast.d2(id))
+                let base = ast.d0(id)
+                if ast.kind(base) == GoNodeKind.GNK_IDENT:
+                    let bname = ast.node_text(base)
+                    if not shadowed.contains(bname):
+                        let imp = aliases.get(bname) ?? bname
+                        if imp == "unsafe":
+                            flags.has_unsafe = true
+                            flags.portability = true
+                            reasons = append_reason(reasons, "unsafe." ++ sel)
+                        if (imp == "atomic" or imp.ends_with("/atomic")) and is_64bit_atomic_name(sel):
+                            flags.portability = true
+                            reasons = append_reason(reasons, "atomic." ++ sel)
+                        if imp == "reflect":
+                            flags.tier3 = true
+                            reasons = append_reason(reasons, "reflect." ++ sel)
+                if sel == "sortkey" or sel == "CompareAndSwap" or afields.contains(sel):
+                    flags.portability = true
+                    reasons = append_reason(reasons, "." ++ sel)
+                if is_runtime_gc_ident(sel):
+                    flags.runtime_gc = true
+                    reasons = append_reason(reasons, sel)
+            else if k == GoNodeKind.GNK_TYPE_INTERFACE and ast.d1(id) == 0:
+                flags.tier3 = true
+                reasons = append_reason(reasons, "interface{}")
+            else if k == GoNodeKind.GNK_BINARY and is_bitpack_shift_or_mask(ast, id):
+                flags.portability = true
+                reasons = append_reason(reasons, "bit-packing")
+            else if k == GoNodeKind.GNK_CALL:
+                let callee = ast.d0(id)
+                if ast.kind(callee) == GoNodeKind.GNK_IDENT:
+                    let cname = ast.node_text(callee)
+                    if not shadowed.contains(cname):
+                        if cname == "uintptr" or cname == "uintptr32" or umap.contains(cname):
+                            flags.has_unsafe = true
+                            flags.portability = true
+                            reasons = append_reason(reasons, cname ++ "(...)")
+                        if cname == "make":
+                            let ac = ast.d2(id)
+                            if ac >= 1:
+                                let arg0 = ast.extra_at(ast.d1(id))
+                                if ast.kind(arg0) == GoNodeKind.GNK_TYPE_EXPR and ast.kind(ast.d0(arg0)) == GoNodeKind.GNK_TYPE_CHAN:
+                                    if ac == 1 or (ac >= 2 and go_is_zero_int_lit(ast, ast.extra_at(ast.d1(id) + 1))):
+                                        flags.unbuffered_chan = true
+                                        reasons = append_reason(reasons, "unbuffered-chan")
+            for c in collect_decl_children(ast, id):
+                stack.push(c)
+
+fn scan_decl_hazards(ast: &GoAstPool, root: isize, aliases: &HashMap[str, str], umap: &HashMap[str, i32], afields: &HashMap[str, i32]) -> (GoHazardFlags, str):
+    var st = HazardScanState {
+        flags: GoHazardFlags { portability: false, has_unsafe: false, runtime_gc: false, tier3: false, unbuffered_chan: false },
+        reasons: "",
+    }
+    let empty_shadow: HashMap[str, i32] = HashMap.new()
+    if ast.kind(root) == GoNodeKind.GNK_FUNC_DECL:
+        let ex = ast.d3(root)
+        let recv = ast.extra_at(ex)
+        if recv > 0:
+            st.scan_subtree(ast, recv, aliases, umap, afields, empty_shadow)
+        let p_total = ast.extra_at(ex + 1) + ast.extra_at(ex + 2) + ast.extra_at(ex + 3)
+        var pi: isize = 0
+        while pi < p_total:
+            let fld = ast.extra_at(ex + 4 + pi)
+            st.scan_subtree(ast, fld, aliases, umap, afields, empty_shadow)
+            pi += 1
+        var shadowed: HashMap[str, i32] = HashMap.new()
+        if recv > 0:
+            var ri: isize = 0
+            while ri < ast.field_name_count(recv):
+                shadowed.insert(ast.field_name(recv, ri), 1)
+                ri += 1
+        pi = 0
+        while pi < p_total:
+            let fld = ast.extra_at(ex + 4 + pi)
+            var ni: isize = 0
+            while ni < ast.field_name_count(fld):
+                shadowed.insert(ast.field_name(fld, ni), 1)
+                ni += 1
+            pi += 1
+        let body = ast.fn_body(root)
+        if body > 0:
+            st.scan_subtree(ast, body, aliases, umap, afields, shadowed)
+        return (st.flags, st.reasons)
+    st.scan_subtree(ast, root, aliases, umap, afields, empty_shadow)
+    (st.flags, st.reasons)
+
+pub fn go_analyze(ast: &GoAstPool) -> GoAnalysis:
+    var import_aliases: HashMap[str, str] = HashMap.new()
+    var uintptr_types: HashMap[str, i32] = HashMap.new()
+    var atomic_uintptr_fields: HashMap[str, i32] = HashMap.new()
+    var file_type_names: HashMap[str, isize] = HashMap.new()
+    var file_const_names: HashMap[str, isize] = HashMap.new()
+    var file_var_names: HashMap[str, isize] = HashMap.new()
+    var file_func_names: HashMap[str, isize] = HashMap.new()
+    var fn_display_names = []
+    var fn_bare_names = []
+    var fn_decl_indices = []
+    var fn_node_ids = []
+
+    var di: isize = 0
+    while di < ast.decl_count():
+        let dn = ast.decl_at(di)
+        let k = ast.kind(dn)
+        if k == GoNodeKind.GNK_IMPORT_DECL:
+            var si: isize = 0
+            while si < ast.d1(dn):
+                let sp = ast.extra_at(ast.d0(dn) + si)
+                let path = strip_go_quotes(ast.slice_text(ast.d2(sp), ast.d3(sp)))
+                var alias = import_default_alias(path)
+                if ast.d0(sp) >= 0:
+                    alias = ast.slice_text(ast.d0(sp), ast.d1(sp))
+                if alias != "_" and alias != ".":
+                    import_aliases.insert(alias, path)
+                si += 1
+        else if k == GoNodeKind.GNK_TYPE_DECL:
+            var si: isize = 0
+            while si < ast.d1(dn):
+                let sp = ast.extra_at(ast.d0(dn) + si)
+                let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
+                if tname.len() > 0 and tname != "_":
+                    file_type_names.insert(tname, di)
+                si += 1
+        else if k == GoNodeKind.GNK_CONST_DECL:
+            var si: isize = 0
+            while si < ast.d1(dn):
+                let sp = ast.extra_at(ast.d0(dn) + si)
+                var ni: isize = 0
+                while ni < ast.d1(sp):
+                    let cname = ast.var_spec_name(sp, ni)
+                    if cname.len() > 0 and cname != "_":
+                        file_const_names.insert(cname, di)
+                    ni += 1
+                si += 1
+        else if k == GoNodeKind.GNK_VAR_DECL:
+            var si: isize = 0
+            while si < ast.d1(dn):
+                let sp = ast.extra_at(ast.d0(dn) + si)
+                var ni: isize = 0
+                while ni < ast.d1(sp):
+                    let vname = ast.var_spec_name(sp, ni)
+                    if vname.len() > 0 and vname != "_":
+                        file_var_names.insert(vname, di)
+                    ni += 1
+                si += 1
+        else if k == GoNodeKind.GNK_FUNC_DECL:
+            let bare = ast.fn_name(dn)
+            if ast.extra_at(ast.d3(dn)) == 0 and bare.len() > 0 and bare != "_" and bare != "init":
+                file_func_names.insert(bare, di)
+            fn_display_names.push(ast.fn_display_name(dn))
+            fn_bare_names.push(bare)
+            fn_decl_indices.push(di)
+            fn_node_ids.push(dn)
+        di += 1
+
+    var changed = true
+    while changed:
+        changed = false
+        var ti: isize = 0
+        while ti < ast.decl_count():
+            let dn = ast.decl_at(ti)
+            if ast.kind(dn) == GoNodeKind.GNK_TYPE_DECL:
+                var si: isize = 0
+                while si < ast.d1(dn):
+                    let sp = ast.extra_at(ast.d0(dn) + si)
+                    let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
+                    let ty = ast.extra_at(ast.d3(sp))
+                    if not uintptr_types.contains(tname) and type_is_uintptr_like(ast, ty, uintptr_types):
+                        uintptr_types.insert(tname, 1)
+                        changed = true
+                    if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT:
+                        var fi: isize = 0
+                        while fi < ast.d1(ty):
+                            let fld = ast.extra_at(ast.d0(ty) + fi)
+                            if type_is_atomic_uintptr(ast, ast.d0(fld), import_aliases, uintptr_types):
+                                var ni: isize = 0
+                                while ni < ast.field_name_count(fld):
+                                    let fnm = ast.field_name(fld, ni)
+                                    if fnm.len() > 0 and fnm != "_" and not atomic_uintptr_fields.contains(fnm):
+                                        atomic_uintptr_fields.insert(fnm, 1)
+                                        changed = true
+                                    ni += 1
+                            fi += 1
+                    si += 1
+            ti += 1
+
+    var display_totals: HashMap[str, isize] = HashMap.new()
+    var bare_totals: HashMap[str, isize] = HashMap.new()
+    var fi: isize = 0
+    while fi < fn_display_names.len():
+        let dn = fn_display_names[fi]
+        let bn = fn_bare_names[fi]
+        display_totals.insert(dn, (display_totals.get(dn) ?? 0) + 1)
+        bare_totals.insert(bn, (bare_totals.get(bn) ?? 0) + 1)
+        fi += 1
+
+    var display_seen: HashMap[str, isize] = HashMap.new()
+    var fn_unambiguous_selectors = []
+    fi = 0
+    while fi < fn_display_names.len():
+        let dn = fn_display_names[fi]
+        let bn = fn_bare_names[fi]
+        let occ = (display_seen.get(dn) ?? 0) + 1
+        display_seen.insert(dn, occ)
+        let d_tot = display_totals.get(dn) ?? 0
+        let b_tot = bare_totals.get(bn) ?? 0
+        if d_tot > 1:
+            fn_unambiguous_selectors.push(f"{dn}#{occ}")
+        else if dn == bn and b_tot > 1:
+            fn_unambiguous_selectors.push(f"{dn}#1")
+        else:
+            fn_unambiguous_selectors.push(dn.to_owned())
+        fi += 1
+
+    var decl_hazards = []
+    var decl_hazard_reasons = []
+    di = 0
+    while di < ast.decl_count():
+        let res = scan_decl_hazards(ast, ast.decl_at(di), import_aliases, uintptr_types, atomic_uintptr_fields)
+        decl_hazards.push(res.0)
+        decl_hazard_reasons.push(res.1)
+        di += 1
+
+    GoAnalysis {
+        import_aliases,
+        uintptr_types,
+        atomic_uintptr_fields,
+        file_type_names,
+        file_const_names,
+        file_var_names,
+        file_func_names,
+        decl_hazards,
+        decl_hazard_reasons,
+        fn_display_names,
+        fn_bare_names,
+        fn_decl_indices,
+        fn_node_ids,
+        fn_unambiguous_selectors,
+    }
+
+fn parse_pos_int(s: &str) -> isize:
+    if s.len() == 0 or s.len() > 15: return -1
+    var v: isize = 0
+    for b in s.bytes():
+        if b < '0' or b > '9': return -1
+        v = v * 10 + (b - '0') as isize
+    v
+
+pub fn go_resolve_fn_selector(ast: &GoAstPool, analysis: &GoAnalysis, selector: &str) -> GoFnLookup:
+    if selector.len() == 0:
+        return GoFnLookup { ok: false, fn_index: -1, error_msg: "empty --fn selector" }
+    var hash_pos: isize = -1
+    var at_pos: isize = -1
+    var i: isize = 0
+    while i < selector.len():
+        if selector[i] == '#': hash_pos = i
+        if selector[i] == '@': at_pos = i
+        i += 1
+    if hash_pos > 0:
+        let base = selector.slice(0, hash_pos)
+        let ord = parse_pos_int(selector.slice(hash_pos + 1, selector.len()))
+        if ord <= 0:
+            return GoFnLookup { ok: false, fn_index: -1, error_msg: f"invalid ordinal in --fn selector '{selector}'" }
+        var matches = []
+        var fi: isize = 0
+        while fi < analysis.fn_display_names.len():
+            if analysis.fn_display_names[fi] == base:
+                matches.push(fi)
+            fi += 1
+        if matches.len() == 0 and not base.contains(".") and not base.contains("("):
+            fi = 0
+            while fi < analysis.fn_bare_names.len():
+                if analysis.fn_bare_names[fi] == base:
+                    matches.push(fi)
+                fi += 1
+        if ord > matches.len():
+            return GoFnLookup { ok: false, fn_index: -1, error_msg: f"--fn selector '{selector}' out of range (found {matches.len()} matching '{base}')" }
+        return GoFnLookup { ok: true, fn_index: matches[ord - 1], error_msg: "" }
+
+    if at_pos > 0:
+        let base = selector.slice(0, at_pos)
+        let line_want = parse_pos_int(selector.slice(at_pos + 1, selector.len()))
+        if line_want <= 0:
+            return GoFnLookup { ok: false, fn_index: -1, error_msg: f"invalid line in --fn selector '{selector}'" }
+        var matches = []
+        var fi: isize = 0
+        while fi < analysis.fn_display_names.len():
+            let fn_node = analysis.fn_node_ids[fi]
+            if ast.line(fn_node) == line_want and (analysis.fn_display_names[fi] == base or analysis.fn_bare_names[fi] == base):
+                matches.push(fi)
+            fi += 1
+        if matches.len() == 1:
+            return GoFnLookup { ok: true, fn_index: matches[0], error_msg: "" }
+        if matches.len() > 1:
+            var cands = ""
+            for m in matches:
+                if cands.len() > 0: cands = cands ++ ", "
+                cands = cands ++ analysis.fn_unambiguous_selectors[m]
+            return GoFnLookup { ok: false, fn_index: -1, error_msg: f"ambiguous --fn '{selector}' (multiple functions on line {line_want}); use one of: {cands}" }
+        return GoFnLookup { ok: false, fn_index: -1, error_msg: f"function '{selector}' not found" }
+
+    let is_qualified = selector.contains(".") or selector.contains("(")
+    var matches = []
+    var fi: isize = 0
+    while fi < analysis.fn_display_names.len():
+        if is_qualified:
+            if analysis.fn_display_names[fi] == selector:
+                matches.push(fi)
+        else:
+            if analysis.fn_bare_names[fi] == selector:
+                matches.push(fi)
+        fi += 1
+    if matches.len() == 1:
+        return GoFnLookup { ok: true, fn_index: matches[0], error_msg: "" }
+    if matches.len() == 0:
+        return GoFnLookup { ok: false, fn_index: -1, error_msg: f"function '{selector}' not found" }
+    var cands = ""
+    for m in matches:
+        if cands.len() > 0: cands = cands ++ ", "
+        let ln = ast.line(analysis.fn_node_ids[m])
+        cands = cands ++ f"{analysis.fn_unambiguous_selectors[m]} (@{ln})"
+    GoFnLookup { ok: false, fn_index: -1, error_msg: f"ambiguous --fn '{selector}'; candidates: {cands}" }
+
+type ScopedRefCollector {
+    scope_names: List[str],
+    scope_marks: List[isize],
+    seen: HashMap[str, i32],
+    refs: List[str],
+}
+
+impl ScopedRefCollector:
+    mut fn push_scope():
+        scope_marks.push(scope_names.len())
+
+    mut fn pop_scope():
+        let m = scope_marks.pop() ?? 0
+        while scope_names.len() > m:
+            scope_names.pop()
+
+    mut fn bind(name: &str):
+        if name.len() > 0 and name != "_":
+            scope_names.push(name.to_owned())
+
+    fn is_bound(name: &str) -> bool:
+        for s in scope_names:
+            if s == name: return true
+        false
+
+    mut fn record(name: &str):
+        if name.len() > 0 and name != "_" and not is_bound(name) and not seen.contains(name):
+            seen.insert(name.to_owned(), 1)
+            refs.push(name.to_owned())
+
+    mut fn walk(ast: &GoAstPool, id: isize):
+        if id <= 0: return
+        let k = ast.kind(id)
+        if k == GoNodeKind.GNK_IDENT or k == GoNodeKind.GNK_TYPE_IDENT:
+            record(ast.node_text(id))
+            return
+        if k == GoNodeKind.GNK_FUNC_DECL:
+            let ex = ast.d3(id)
+            let recv = ast.extra_at(ex)
+            let tp_c = ast.extra_at(ex + 1)
+            let p_c = ast.extra_at(ex + 2)
+            let r_c = ast.extra_at(ex + 3)
+            push_scope()
+            var ti: isize = 0
+            while ti < tp_c:
+                let fld = ast.extra_at(ex + 4 + ti)
+                walk(ast, ast.d0(fld))
+                var ni: isize = 0
+                while ni < ast.field_name_count(fld):
+                    bind(ast.field_name(fld, ni))
+                    ni += 1
+                ti += 1
+            if recv > 0:
+                walk(ast, ast.d0(recv))
+            var pi: isize = 0
+            while pi < p_c + r_c:
+                let fld = ast.extra_at(ex + 4 + tp_c + pi)
+                walk(ast, ast.d0(fld))
+                pi += 1
+            if recv > 0:
+                var ni: isize = 0
+                while ni < ast.field_name_count(recv):
+                    bind(ast.field_name(recv, ni))
+                    ni += 1
+            pi = 0
+            while pi < p_c + r_c:
+                let fld = ast.extra_at(ex + 4 + tp_c + pi)
+                var ni: isize = 0
+                while ni < ast.field_name_count(fld):
+                    bind(ast.field_name(fld, ni))
+                    ni += 1
+                pi += 1
+            let body = ast.fn_body(id)
+            if body > 0:
+                walk(ast, body)
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_FUNC_LIT:
+            let fty = ast.d0(id)
+            let body = ast.d1(id)
+            let pc = ast.d1(fty)
+            let rc = ast.d2(fty)
+            var pi: isize = 0
+            while pi < pc + rc:
+                walk(ast, ast.d0(ast.extra_at(ast.d0(fty) + pi)))
+                pi += 1
+            push_scope()
+            pi = 0
+            while pi < pc + rc:
+                let fld = ast.extra_at(ast.d0(fty) + pi)
+                var ni: isize = 0
+                while ni < ast.field_name_count(fld):
+                    bind(ast.field_name(fld, ni))
+                    ni += 1
+                pi += 1
+            walk(ast, body)
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_BLOCK:
+            push_scope()
+            var i: isize = 0
+            while i < ast.d1(id):
+                walk(ast, ast.extra_at(ast.d0(id) + i))
+                i += 1
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_IF_STMT:
+            push_scope()
+            walk(ast, ast.d0(id))
+            walk(ast, ast.d1(id))
+            walk(ast, ast.d2(id))
+            walk(ast, ast.d3(id))
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_FOR_STMT:
+            push_scope()
+            walk(ast, ast.d0(id))
+            walk(ast, ast.d1(id))
+            walk(ast, ast.d2(id))
+            walk(ast, ast.d3(id))
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_RANGE_STMT:
+            let op = ast.d0(id)
+            let ex = ast.d1(id)
+            let key_e = ast.extra_at(ex)
+            let val_e = ast.extra_at(ex + 1)
+            let iter_e = ast.extra_at(ex + 2)
+            walk(ast, iter_e)
+            push_scope()
+            if op == GoTokenKind.GTK_DEFINE:
+                if key_e > 0 and ast.kind(key_e) == GoNodeKind.GNK_IDENT: bind(ast.node_text(key_e))
+                if val_e > 0 and ast.kind(val_e) == GoNodeKind.GNK_IDENT: bind(ast.node_text(val_e))
+            else:
+                walk(ast, key_e)
+                walk(ast, val_e)
+            walk(ast, ast.d2(id))
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_SWITCH_STMT or k == GoNodeKind.GNK_TYPE_SWITCH_STMT:
+            push_scope()
+            walk(ast, ast.d0(id))
+            walk(ast, ast.d1(id))
+            var i: isize = 0
+            while i < ast.d3(id):
+                let cl = ast.extra_at(ast.d2(id) + i)
+                var ei: isize = 0
+                while ei < ast.d2(cl):
+                    walk(ast, ast.extra_at(ast.d1(cl) + ei))
+                    ei += 1
+                push_scope()
+                var si: isize = 0
+                while si < ast.d3(cl):
+                    walk(ast, ast.extra_at(ast.d1(cl) + ast.d2(cl) + si))
+                    si += 1
+                pop_scope()
+                i += 1
+            pop_scope()
+            return
+        if k == GoNodeKind.GNK_SELECT_STMT:
+            var i: isize = 0
+            while i < ast.d1(id):
+                let cl = ast.extra_at(ast.d0(id) + i)
+                push_scope()
+                walk(ast, ast.d1(cl))
+                var si: isize = 0
+                while si < ast.d3(cl):
+                    walk(ast, ast.extra_at(ast.d2(cl) + si))
+                    si += 1
+                pop_scope()
+                i += 1
+            return
+        if k == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(id) == GoTokenKind.GTK_DEFINE:
+            let ex = ast.d1(id)
+            let lc = ast.d2(id)
+            let rc = ast.d3(id)
+            var ri: isize = 0
+            while ri < rc:
+                walk(ast, ast.extra_at(ex + lc + ri))
+                ri += 1
+            var li: isize = 0
+            while li < lc:
+                let lhs = ast.extra_at(ex + li)
+                if ast.kind(lhs) == GoNodeKind.GNK_IDENT:
+                    bind(ast.node_text(lhs))
+                li += 1
+            return
+        if k == GoNodeKind.GNK_DECL_STMT:
+            let d = ast.d0(id)
+            let dk = ast.kind(d)
+            if dk == GoNodeKind.GNK_CONST_DECL or dk == GoNodeKind.GNK_VAR_DECL:
+                var si: isize = 0
+                while si < ast.d1(d):
+                    let sp = ast.extra_at(ast.d0(d) + si)
+                    walk(ast, ast.const_spec_type(sp))
+                    var vi: isize = 0
+                    while vi < ast.d3(sp):
+                        walk(ast, ast.var_spec_value(sp, vi))
+                        vi += 1
+                    var ni: isize = 0
+                    while ni < ast.d1(sp):
+                        bind(ast.var_spec_name(sp, ni))
+                        ni += 1
+                    si += 1
+                return
+            if dk == GoNodeKind.GNK_TYPE_DECL:
+                var si: isize = 0
+                while si < ast.d1(d):
+                    let sp = ast.extra_at(ast.d0(d) + si)
+                    bind(ast.slice_text(ast.d0(sp), ast.d1(sp)))
+                    walk(ast, ast.extra_at(ast.d3(sp)))
+                    si += 1
+                return
+        for c in collect_decl_children(ast, id):
+            walk(ast, c)
+
+pub fn go_collect_with_deps(ast: &GoAstPool, analysis: &GoAnalysis, target_decl_idx: isize) -> List[isize]:
+    var included: HashMap[isize, i32] = HashMap.new()
+    var queue = [target_decl_idx]
+    var q_pos: isize = 0
+    while q_pos < queue.len():
+        let di = queue[q_pos]
+        q_pos += 1
+        let dn = ast.decl_at(di)
+        var collector = ScopedRefCollector { scope_names: [], scope_marks: [], seen: HashMap.new(), refs: [] }
+        collector.walk(ast, dn)
+        for nm in collector.refs:
+            if analysis.file_type_names.contains(nm):
+                let dep_di = analysis.file_type_names.get(nm).unwrap()
+                if dep_di != target_decl_idx and not included.contains(dep_di):
+                    included.insert(dep_di, 1)
+                    queue.push(dep_di)
+            if analysis.file_const_names.contains(nm):
+                let dep_di = analysis.file_const_names.get(nm).unwrap()
+                if dep_di != target_decl_idx and not included.contains(dep_di):
+                    included.insert(dep_di, 1)
+                    queue.push(dep_di)
+    var sorted = []
+    var di: isize = 0
+    while di < ast.decl_count():
+        if included.contains(di):
+            sorted.push(di)
+        di += 1
+    sorted
