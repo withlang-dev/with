@@ -55,6 +55,14 @@ impl Checks:
         verify(not shadow_type.contains("-> Option"), "predeclared type shadowed by type parameter")
 
     mut fn bindings(raw: bool):
+        let discard = draft("func f(){ _, _ = pair(); _ = call() }", raw, "")
+        verify(discard.contains("\n    let _ = pair()\n    let _ = call()\n") and discard.split("pair()").len() == 2, "discarded calls")
+        let values = draft("func f(n int){ _ = n & 1; _, _ = (pair()); _, _ = n, side() }", raw, "")
+        verify(values.contains("let _ = n & 1") and values.contains("let _ = (pair())") and values.contains("let _ = (n, side())"), "discarded values")
+        let receive = draft("func f(ch chan int){ _, _ = <-ch }", raw, "")
+        verify(receive.contains("@migrate(chan-recv-ok)") and not receive.contains(".unwrap()"), "discarded channel receive")
+        let redecl = draft("func f(){ a:=1; a:=2 }", raw, "")
+        verify(redecl.contains("\n    let _go_") and redecl.contains(" = 2\n    a = _go_"), "scalar redeclaration temporary")
         let named = draft("func f()(a int){ a,b := 3,4; _ = b; return }", raw, "")
         verify(named.contains("\n    a = ") and named.contains("var b = ") and named.contains("return a\n") and not named.contains("a_"), "named return mixed declaration")
         let init = draft("func f(x int) int { if x:=x+1; x>4 {return x}; for x:=1; x<4; x+=2 {print(x)}; switch x:=2; x {case 2:print(x)}; return x }", raw, "")
@@ -78,6 +86,8 @@ impl Checks:
         verify(closure.contains("\n            return ") and (closure.contains("fn(x_: isize)") == closure.contains("return x_ + 1")), "closure indentation and parameter binding")
 
     mut fn tier2():
+        let discard = draft("import \"fmt\"\nfunc f(){ _, _ = (fmt.Println(3)) }", false, "")
+        verify(discard.contains("let _ = (print(3))") and not discard.contains("@migrate(stdlib-result)"), "parenthesized discarded call")
         let body = draft("type S struct{X int}\nfunc f(){ a:=make([]S,0); a=append(a,S{X:1}); p:=&((a[0]).X); a=append(a,S{}); print(p,a[0].X) }", false, "")
         verify(body.contains("@migrate(slice-aliasing)") and not body.contains(".push(") and body.contains("a[0].x"), "aliased indexed field")
         let fields = draft("type S struct{X int}\nfunc f(){ s:=&S{X:1}; print(s.X);print(load().X) }", false, "")
@@ -96,7 +106,43 @@ impl Checks:
         let mixed = draft("func f(a int) int { a,b := get(); print(b); return a }", false, "")
         verify(mixed.split("get()").len() == 2 and mixed.contains("\n    a = ") and mixed.contains("\n    var b = "), "single-evaluation mixed short assignment")
 
+    mut fn type_names(raw: bool):
+        let name = if raw: "match" else: "match_"
+        let named = draft("type match struct{ X int }\nfunc f(m match) match { return m }\nfunc (m match) Value() int { return m.X }", raw, "")
+        verify(named.contains(f"type {name} {{") and named.contains(f"fn f(m: {name}) -> {name}:"), "declared keyword type")
+        verify(raw or named.contains("impl match_:"), "keyword receiver")
+        let cast = draft("type match struct{ X int }\nfunc cast(p int) *match { return (*match)(p) }", raw, "cast")
+        verify(cast.contains(f"-> *mut {name}:") and cast.contains(f"(p as *mut {name})"), "declared pointer conversion")
+        let generic = draft("func g[match any](x match) match {return x}\ntype Box[match any] struct{ v match }", raw, "")
+        verify(generic.contains(f"fn g[{name}](x: {name}) -> {name}:"), "function type parameter")
+        verify(generic.contains(f"type Box[{name}] {{") and generic.contains(f"v: {name},"), "struct type parameter")
+        let other = if raw: "match_" else: "match__"
+        let collision = draft("func g[match,match_ any](x match) match_ {panic(x)}\ntype Box[match,match_ any] struct{ a match; b match_ }", raw, "")
+        verify(collision.contains(f"fn g[{name}, {other}](x: {name}) -> {other}:"), "function parameter collision")
+        verify(collision.contains(f"type Box[{name}, {other}] {{") and collision.contains(f"a: {name},") and collision.contains(f"b: {other},"), "struct parameter collision")
+
+    mut fn portability(raw: bool):
+        for stmt in ["_=x & 1", "_=x >> 1", "_=x << 1", "_=x &^ 0xFF", "x >>= (15)", "x <<= 0b1111", "x &= 0377", "x &^= 0x_FF", "_=(x) << 8"]:
+            let s = draft("func f(x int){" ++ stmt ++ "}", raw, "")
+            verify(not s.contains("@migrate(portability)"), stmt)
+        for stmt in ["_=x << 16", "_=x >> n", "_=x << (n+1)", "_=x & 256", "_=x &^ mask", "_=x & (1<<3-1)", "x <<= 0x10", "x >>= 020", "x &= 0b1_0000_0000", "x &^= mask()", "_=x & 0xffffffffffffffffffffffffffffffff"]:
+            let s = draft("func f(x,n int){" ++ stmt ++ "}", raw, "")
+            verify(s.contains("@migrate(portability)") and s.contains("bit-packing"), stmt)
+        for stmt in ["_=p & 1", "p >>= 1", "_=uintptr(x) << 1", "_=(*q) & 1"]:
+            let s = draft("func f(p uintptr, q *uintptr, x int){" ++ stmt ++ "}", raw, "")
+            verify(s.contains("bit-packing"), stmt)
+        for src in ["type addr uintptr\nvar p addr\nfunc f(){p &^= 3}", "func f(){var p uintptr; _=p << 1}", "func f(b []byte) int{return int(b[0])<<8 + int(b[1])}"]:
+            verify(draft(src, raw, "f").contains("bit-packing"), src)
+        for src in ["var p unsafe.Pointer", "var v atomic.Uint64", "func f(){_=unsafe.Sizeof(x)}", "func f(){_=atomic.LoadUint64(p)}", "type S struct{v atomic.Uint64}\nfunc f(s S){print(s.v)}"]:
+            let s = draft(src, raw, "")
+            verify(not s.contains("@migrate(portability)") and not s.contains("@migrate(unsafe)"), src)
+        let aliases = draft("import u \"unsafe\"\nimport a \"sync/atomic\"\nvar p u.Pointer\nfunc f(){_=a.LoadUint64(p)}", raw, "")
+        verify(aliases.split("@migrate(portability)").len() == 3 and aliases.contains("@migrate(unsafe)"), "import aliases")
+
     mut fn diagnostics(raw: bool):
+        for bad in ["if x := 1; a. { println(x) }", "switch y := 2; a. { case 1: println(y) }"]:
+            let s = draft("func f(){ " ++ bad ++ "; next() }", raw, "")
+            verify(s.contains("\n    // @migrate(unsupported): " ++ bad) and not s.contains("if true:") and s.contains("\n    next()"), bad)
         for expr in ["goarch.PtrSize == 8", "unsafe.Sizeof(x) == 4", "atomic.LoadUint64(p)", "atomic.StoreUint64(p,x)", "atomic.AddUint64(p,x)", "atomic.SwapUint64(p,x)", "atomic.CompareAndSwapUint64(p,x,y)", "atomic.Uint64{}", "atomic.Int64{}", "x << 63", "x & 0x12345"]:
             let s = draft("import \"sync/atomic\"\nimport \"unsafe\"\nimport \"internal/goarch\"\nfunc f(){_ = " ++ expr ++ "}", raw, "f")
             verify(s.contains("@migrate(portability)"), expr)
@@ -122,6 +168,8 @@ fn main:
     for raw in [false, true]:
         tests.predeclared(raw)
         tests.bindings(raw)
+        tests.type_names(raw)
+        tests.portability(raw)
         tests.diagnostics(raw)
     assert(tests.failures == 0)
     print("ok")
