@@ -2203,6 +2203,10 @@ fn link_stage_find_runtime_object_path(name: &str) -> str:
         return ""
     if not target_spec_is_native():
         let cross_dir = root ++ "/cross/" ++ target_spec_name()
+        let cross_path = cross_dir ++ "/" ++ name
+        if runtime_read_file(cross_path).len() == 0:
+            with_eprint("error: missing " ++ target_spec_name() ++ " runtime object: " ++ cross_path ++ " (a " ++ target_spec_name() ++ " link needs the target's runtime objects: build them in a source checkout with `with build :cross-rt` for linux_x86_64, `:cross-rt-arm`, `:cross-rt-windows` or `:cross-rt-wasm`; a compiler does not carry them yet, #1915)")
+            return ""
         let cross_manifest = runtime_read_file(cross_dir ++ "/rt.manifest")
         let cross_prod = link_stage_runtime_dir_producer(cross_dir)
         if cross_manifest.len() > 0:
@@ -2219,11 +2223,7 @@ fn link_stage_find_runtime_object_path(name: &str) -> str:
             if cross_prod != compiler_generation():
                 with_eprint("error: cross runtime directory " ++ cross_dir ++ " has no validated rt.manifest or matching .producer (would mix compiler generations)")
                 return ""
-        let cross_path = cross_dir ++ "/" ++ name
-        if runtime_read_file(cross_path).len() > 0:
-            return cross_path
-        with_eprint("error: missing " ++ target_spec_name() ++ " runtime object: " ++ cross_path ++ " (a " ++ target_spec_name() ++ " link needs the target's runtime objects: build them in a source checkout with `with build :cross-rt` for linux_x86_64, `:cross-rt-arm`, `:cross-rt-windows` or `:cross-rt-wasm`; a compiler does not carry them yet, #1915)")
-        return ""
+        return cross_path
     let p = root ++ "/" ++ name
     if link_stage_runtime_dir_is_this_generation(root) and runtime_read_file(p).len() > 0:
         return p

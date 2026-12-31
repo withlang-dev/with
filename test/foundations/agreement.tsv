@@ -2115,6 +2115,7 @@ test/behavior/behav_reverse_dispatch.with	*	evaluator
 test/behavior/behav_rotate.with	*	evaluator
 test/behavior/behav_run_absolute_source_leaves_no_path.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_run_concurrent_same_program.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_runtime_artifact_negative_controls.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_s13_3_constructors.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_s13_3_consumers.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_s13_3_lazy_adapters.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
