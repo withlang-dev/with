@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.116
+# The With Programming Language — Specification v7.117
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,14 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.117** — [D281](../meetings/2026-12-11-D281-what-as-converts.md),
+ruled by Eric 2026-12-11, §4.2.6 words blessed 2026-12-31 (#3910).
+[§4.2.6](004_types.md#426-implicit-widening): exhaustive allow-list of
+conversions performed by `as` (`ptr as Box[T]` requires `unsafe`, `Box[T]`
+gives up its cell via `into_raw()`, `bool`/number casts, payloadless enum
+casts, `str` to raw pointer, `&T` to `&dyn Trait`, and refusal of
+value-to-own-address/view casts). Implemented (#3915).
 
 **Changelog v7.116** — [D299](../meetings/2026-12-28-D299-a-cell-is-always-an-implicit-main.md),
 ruled by Eric 2026-12-28.

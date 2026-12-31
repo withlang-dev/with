@@ -588,7 +588,48 @@ the conversion of §15.5, and the one cast that can fail: text that spells
 no value of the type is a panic. Raw byte sequences (`[]u8`, `[]mut u8`,
 `List[u8]`, `[u8; N]`) carry no UTF-8 guarantee and do not convert to `str`
 with `as` (§15.6, D204); decode explicitly with `str.from_utf8`,
-`str.from_utf8_view`, or `str.from_utf8_lossy`. Every other cast is unchanged.
+`str.from_utf8_view`, or `str.from_utf8_lossy`.
+
+**`as` performs these conversions and no others.** A cast between any
+other two types is an error.
+
+1. A number to a number, as above. `c_char` is an integer type in this
+   list (§16.1).
+2. A `bool` to an integer: 0 or 1. A number to a `bool`: whether it is
+   not zero. A float zero and negative zero are false; every other float
+   is true, NaN included. A `bool` does not cast to a float.
+3. An enum none of whose variants carries a payload to an integer: the
+   variant's declared value, or its position counted from 0 where none is
+   declared. A value that does not fit the target converts as item 1
+   converts a number of the enum's representation type: its low bits are
+   kept. To a float it is that integer converted, in one cast.
+4. A bit-packed value to its backing integer, and back (§4.3).
+5. A value into or out of its distinct type, and between two distinct
+   types over one representation. A cast whose target is a view of the
+   other type (`n as &str`, where `n` is a distinct type over `str`)
+   borrows `n` and is that view (§4.5).
+6. Text to a type that implements `Parse` (§15.5); a `str` to `[]u8`
+   (§15.2).
+7. A vector, lane by lane (§4.3d).
+8. A view of a value to a view of a trait object, where the value's type
+   implements the trait (§11).
+9. Raw pointers (§16). In safe code: a raw pointer to a raw pointer; a
+   raw pointer to an integer, and an integer to a raw pointer; a function
+   to an integer, and a function to a raw pointer; a view (`&x`) to a raw
+   pointer; a `str` to a raw pointer, which is the address of its first
+   byte, is not NUL-terminated, and is valid while the text is. In
+   `unsafe`: a raw pointer to a view (`p as &T`) or to a slice; a raw
+   pointer, an integer, or a function of another signature to a function
+   type; a raw pointer to `Box[T]`, which takes the cell back as its one
+   owner. A cast to an `unsafe fn` type is safe: calling it is what
+   requires `unsafe` (D198).
+
+A value does not cast to its own address or to a view of itself: those
+are written `&raw mut x`, `&raw const x` and `&x`. A `Box[T]` does not
+cast to a raw pointer: `into_raw()` gives its cell up. A value does not
+cast to an enum (§4.4a: `from_int`), to a collection, a tuple, an array or
+a struct. A cast written on a type parameter is held to this list at each
+instantiation.
 
 #### 4.2.7 Comparison Operators and Chaining
 
