@@ -577,9 +577,13 @@ impl Sema:
             let resolved = resolve_alias(value.type_id as TypeId)
             if get_type_kind(resolved) != TypeKind.TY_STRUCT:
                 return 0
-            let name_sym = intern.intern(pool_resolve(get_type_d0(resolved)))
-            let te_start = get_type_d1(resolved)
-            let field_count = get_type_d2(resolved)
+            let is_distinct = type_is_distinct(resolved as i32)
+            let struct_ty = if is_distinct: resolve_alias(distinct_underlying(resolved as i32) as TypeId) else: resolved
+            if get_type_kind(struct_ty) != TypeKind.TY_STRUCT:
+                return 0
+            let name_sym = intern.intern(pool_resolve(get_type_d0(struct_ty)))
+            let te_start = get_type_d1(struct_ty)
+            let field_count = get_type_d2(struct_ty)
             let field_syms: List[i32] = []
             let field_nodes: List[i32] = []
             for fi in 0..field_count:
@@ -590,7 +594,12 @@ impl Sema:
                     return 0
                 field_syms.push(field_sym)
                 field_nodes.push(field_node)
-            return pool.ct_build_struct_lit(node, name_sym, field_syms, field_nodes)
+            let lit = pool.ct_build_struct_lit(node, name_sym, field_syms, field_nodes)
+            if not is_distinct:
+                return lit
+            let distinct_name = intern.intern(pool_resolve(get_type_d0(resolved)))
+            let distinct_ty_node = pool.add_node(NodeKind.NK_TYPE_NAMED, pool.get_start(node as NodeId), pool.get_end(node as NodeId), distinct_name, 0, 0) as i32
+            return pool.add_node(NodeKind.NK_CAST, pool.get_start(node as NodeId), pool.get_end(node as NodeId), lit, distinct_ty_node, 0) as i32
         if value.kind == ComptimeValueKind.CV_LIST or value.kind == ComptimeValueKind.CV_MAP or value.kind == ComptimeValueKind.CV_SET:
             let coll_kind = if value.kind == ComptimeValueKind.CV_MAP: 1 else if value.kind == ComptimeValueKind.CV_SET: 2 else: 0
             return ct_build_collection_value_tree(pool, intern, value, node, extras, coll_kind)

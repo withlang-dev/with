@@ -1,4 +1,4 @@
-# The With Programming Language — Specification v7.117
+# The With Programming Language — Specification v7.118
 
 **Author:** Eric Hartford
 **Status:** Reference specification for prototype implementation
@@ -8,6 +8,14 @@ amend, narrow, or override it. Any D22 omission or conflict here is a
 specification defect to repair in favor of the ruling.
 **D22 implementation status: implemented (2026-10-18).** The D22 rules are
 normative, and the compiler conforms to them.
+
+**Changelog v7.118** — [D301](../meetings/2026-12-31-D301-literals-at-a-distinct-demand.md),
+ruled by Eric 2026-12-31 (extends D153 and D284).
+[§4.5](004_types.md#45-distinct-types): any literal (string, bool, numeric,
+or shape brace literal) whose underlying type matches a demanded distinct
+type takes that distinct type directly without an explicit `as` cast; an
+already-typed value still crosses the wrapper boundary only by explicit `as`.
+Implemented.
 
 **Changelog v7.117** — [D281](../meetings/2026-12-11-D281-what-as-converts.md),
 ruled by Eric 2026-12-11, §4.2.6 words blessed 2026-12-31 (#3910).

@@ -15124,7 +15124,8 @@ impl MirBuilder:
             return lower_int_lit_node(node, lit_ty)
 
         if kind == NodeKind.NK_BOOL_LIT:
-            return lower_bool_lit(ast.get_data0(node as NodeId))
+            let lit_ty = expr_type(node)
+            return const_operand(ConstKind.CK_BOOL, ast.get_data0(node as NodeId), if lit_ty != 0: lit_ty else: sema.ty_bool as i32)
 
         if kind == NodeKind.NK_REGEX_LIT:
             return lower_regex_literal(node)
