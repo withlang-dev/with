@@ -1,0 +1,186 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let base = temp_root() ++ f"/with-behav-prof-a-{pid()}"
+    let _c = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    // Build a tiny HAL helper with dynamic runtime inputs so LLVM cannot constant-fold away
+    // bounds checks, array indexing, or panic-handler dispatch.
+    let hal_c = base ++ "/hal.c"
+    let hal_o = base ++ "/hal.o"
+    assert(write_file(hal_c,
+        "#include <stdlib.h>\n" ++
+        "int with_hal_poke(int x) { return x + 5; }\n" ++
+        "long with_hal_idx(void) { return 1; }\n" ++
+        "long with_hal_oob_idx(void) { return 99; }\n" ++
+        "void with_hal_exit(int code) { _Exit(code); }\n"
+    ).is_ok())
+    let r_cc = run_to_files(&[compiler, "cc", "-c", "-O1", hal_c, "-o", hal_o], base ++ "/cc.out", base ++ "/cc.err", 60000)
+    assert(r_cc.code == 0, "compiling hal.c failed")
+
+    // 1. Positive freestanding program with @[entry], @[panic_handler], unannotated arrays
+    // (including both slice demand AND indexed numeric demand as in spec_ss18_7_core_pointers_slices),
+    // dynamic runtime indexing, raw pointers, Option.unwrap(), and a HAL `with_*` symbol.
+    // Must emit ZERO with_panic_ref, ZERO with_vec_*, ZERO with_runtime_*, ZERO with_fiber_*, ZERO with_alloc*.
+    let src =
+        "extern fn with_hal_poke(x: i32) -> i32\n" ++
+        "extern fn with_hal_idx() -> isize\n" ++
+        "extern fn with_hal_exit(code: i32) -> Never\n\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never:\n" ++
+        "    with_hal_exit(91)\n\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    let a = [10, 20, 30, 40]\n" ++
+        "    let s: []i32 = a[1..3]\n" ++
+        "    var sum: i32 = 0\n" ++
+        "    for x in s:\n" ++
+        "        sum = sum + x\n" ++
+        "    var m = [1, 2, 3]\n" ++
+        "    let p = &raw mut m[0]\n" ++
+        "    let addr = p as usize\n" ++
+        "    let q = addr as *mut i32\n" ++
+        "    unsafe:\n" ++
+        "        *q = 99\n" ++
+        "    let idx = with_hal_idx()\n" ++
+        "    let opt: Option[i32] = Some(s[idx] + m[0] + with_hal_poke(37))\n" ++
+        "    let v = opt.unwrap()\n" ++
+        "    if sum == 50 and v == (30 + 99 + 42): 0 else: 1\n"
+    let prog = base ++ "/free.with"
+    let obj = base ++ "/free.o"
+    let bin = base ++ "/free_bin"
+    assert(write_file(prog, src).is_ok())
+
+    let r_obj = run_to_files(&[compiler, "build", "--freestanding", "--emit-obj", "-O1", prog, "-o", obj], base ++ "/obj.out", base ++ "/obj.err", 60000)
+    let obj_err = read_file(base ++ "/obj.err") ?? ""
+    assert(r_obj.code == 0, f"freestanding --emit-obj failed: {obj_err}")
+
+    let r_nm = run_to_files(&["nm", "-u", obj], base ++ "/nm.out", base ++ "/nm.err", 20000)
+    assert(r_nm.code == 0)
+    let undef = read_file(base ++ "/nm.out") ?? ""
+    assert(not undef.contains("with_panic_ref"), f"freestanding object leaked with_panic_ref:\n{undef}")
+    assert(not undef.contains("with_panic"), f"freestanding object leaked with_panic:\n{undef}")
+    assert(not undef.contains("with_vec_"), f"freestanding object leaked with_vec_*:\n{undef}")
+    assert(not undef.contains("with_runtime_"), f"freestanding object leaked with_runtime_*:\n{undef}")
+    assert(not undef.contains("with_fiber_"), f"freestanding object leaked with_fiber_*:\n{undef}")
+    assert(not undef.contains("with_alloc"), f"freestanding object leaked with_alloc*:\n{undef}")
+    assert(undef.contains("with_hal_poke"), f"expected HAL symbol in freestanding object:\n{undef}")
+
+    // Link & execute the freestanding image on host with HAL object (legitimate `with_*` HAL must NOT pull rt.o).
+    let r_bin = run_to_files(&[compiler, "build", "--freestanding", "-O1", "--link-object", hal_o, prog, "-o", bin], base ++ "/bin.out", base ++ "/bin.err", 60000)
+    let bin_err = read_file(base ++ "/bin.err") ?? ""
+    assert(r_bin.code == 0, f"freestanding link failed: {bin_err}")
+    let r_run = run_to_files(&[bin], base ++ "/run.out", base ++ "/run.err", 20000)
+    assert(r_run.code == 0, f"freestanding binary exited {r_run.code}")
+
+    let r_nm_bin = run_to_files(&["nm", bin], base ++ "/nm_bin.out", base ++ "/nm_bin.err", 20000)
+    assert(r_nm_bin.code == 0)
+    let bin_syms = read_file(base ++ "/nm_bin.out") ?? ""
+    assert(not bin_syms.contains("with_panic_ref"), "linked freestanding binary pulled in with_panic_ref")
+    assert(not bin_syms.contains("with_runtime_init"), "linked freestanding binary pulled in with_runtime_init")
+    assert(not bin_syms.contains("with_fiber_switch"), "linked freestanding binary pulled in fiber_asm.o")
+
+    // 2. Real runtime @[panic_handler] dispatch with 1-param `msg: &str`:
+    // triggers a genuine dynamic out-of-bounds panic and verifies non-empty message is passed (never null!).
+    let panic_prog = base ++ "/panic_dispatch.with"
+    let panic_bin = base ++ "/panic_dispatch_bin"
+    assert(write_file(panic_prog,
+        "extern fn with_hal_oob_idx() -> isize\n" ++
+        "extern fn with_hal_exit(code: i32) -> Never\n\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic(msg: &str) -> Never:\n" ++
+        "    if msg.len() > 0:\n" ++
+        "        with_hal_exit(77)\n" ++
+        "    with_hal_exit(78)\n\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    let a = [10i32, 20, 30]\n" ++
+        "    let s: []i32 = a[0..3]\n" ++
+        "    let idx = with_hal_oob_idx()\n" ++
+        "    s[idx]\n"
+    ).is_ok())
+    let r_pb = run_to_files(&[compiler, "build", "--freestanding", "-O1", "--link-object", hal_o, panic_prog, "-o", panic_bin], base ++ "/pb.out", base ++ "/pb.err", 60000)
+    let pb_err = read_file(base ++ "/pb.err") ?? ""
+    assert(r_pb.code == 0, f"freestanding panic_dispatch build failed: {pb_err}")
+    let r_pr = run_to_files(&[panic_bin], base ++ "/pr.out", base ++ "/pr.err", 20000)
+    assert(r_pr.code == 77, f"expected freestanding panic handler exit 77 (non-empty &str msg), got {r_pr.code}")
+
+    // Also compile, link, and execute a real freestanding panic dispatch via --emit-c!
+    let panic_c_prog = base ++ "/panic_dispatch_c.with"
+    assert(write_file(panic_c_prog,
+        "extern fn with_hal_oob_idx() -> isize\n" ++
+        "extern fn with_hal_exit(code: i32) -> Never\n\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic(msg: &str) -> Never:\n" ++
+        "    if msg.len() > 0:\n" ++
+        "        with_hal_exit(77)\n" ++
+        "    with_hal_exit(78)\n\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    let opt: Option[i32] = if with_hal_oob_idx() > 0: None else: Some(1)\n" ++
+        "    opt.unwrap()\n"
+    ).is_ok())
+    let panic_c = base ++ "/panic_dispatch.c"
+    let panic_c_bin = base ++ "/panic_dispatch_c_bin"
+    let r_pec = run_to_files(&[compiler, "build", "--freestanding", "--emit-c", panic_c_prog, "-o", panic_c], base ++ "/pec.out", base ++ "/pec.err", 60000)
+    let pec_err = read_file(base ++ "/pec.err") ?? ""
+    assert(r_pec.code == 0, f"freestanding panic_dispatch --emit-c failed: {pec_err}")
+    let panic_c_text = read_file(panic_c) ?? ""
+    assert(not panic_c_text.contains("with_runtime_init"), "freestanding --emit-c emitted with_runtime_init")
+    assert(not panic_c_text.contains("with_panic_ref"), "freestanding --emit-c emitted with_panic_ref")
+    let r_pcc = run_to_files(&[compiler, "cc", "-O1", "-I", "runtime", panic_c, hal_o, "-o", panic_c_bin], base ++ "/pcc.out", base ++ "/pcc.err", 60000)
+    let pcc_err = read_file(base ++ "/pcc.err") ?? ""
+    assert(r_pcc.code == 0, f"freestanding --emit-c compile+link failed: {pcc_err}")
+    let r_pcr = run_to_files(&[panic_c_bin], base ++ "/pcr.out", base ++ "/pcr.err", 20000)
+    assert(r_pcr.code == 77, f"expected freestanding C panic handler exit 77, got {r_pcr.code}")
+
+    // 3. Negative controls for @[panic_handler] Sema validation:
+    // (a) duplicate @[panic_handler] rejected
+    let dup_ph = base ++ "/dup_ph.with"
+    assert(write_file(dup_ph, "@[panic_handler]\nfn p1 -> Never: loop {}\n@[panic_handler]\nfn p2 -> Never: loop {}\n@[entry]\nfn start -> i32: 0\n").is_ok())
+    let r_dup = run_to_files(&[compiler, "check", "--freestanding", dup_ph], base ++ "/dup.out", base ++ "/dup.err", 30000)
+    assert(r_dup.code != 0 and (read_file(base ++ "/dup.err") ?? "").contains("duplicate @[panic_handler]"))
+    // (b) unsupported @[panic_handler] parameter type rejected loudly (no fabricated null!)
+    let bad_ph = base ++ "/bad_ph.with"
+    assert(write_file(bad_ph, "@[panic_handler]\nfn p(x: i32) -> Never: loop {}\n@[entry]\nfn start -> i32: 0\n").is_ok())
+    let r_bph = run_to_files(&[compiler, "check", "--freestanding", bad_ph], base ++ "/bph.out", base ++ "/bph.err", 30000)
+    assert(r_bph.code != 0 and (read_file(base ++ "/bph.err") ?? "").contains("@[panic_handler] must take"))
+
+    // 4. Negative control: broken external WITH_RUNTIME_ROOT must NOT break freestanding check!
+    let prev_rt_root = env("WITH_RUNTIME_ROOT")
+    let _se1 = set_env("WITH_RUNTIME_ROOT", base ++ "/does-not-exist")
+    let r_env = run_to_files(&[compiler, "check", "--freestanding", prog], base ++ "/env.out", base ++ "/env.err", 30000)
+    let _se2 = set_env("WITH_RUNTIME_ROOT", prev_rt_root)
+    let env_err = read_file(base ++ "/env.err") ?? ""
+    assert(r_env.code == 0, f"freestanding check depended on WITH_RUNTIME_ROOT: {env_err}")
+
+    // 5. Negative control: unrecognized object format (fake ELF32) under --freestanding
+    // must fail loudly with the exact unrecognized-object diagnostic, NEVER falling back.
+    let bad_obj = base ++ "/fake_elf32.o"
+    var elf32: List[u8] = [0x7f as u8, 'E' as u8, 'L' as u8, 'F' as u8, 1 as u8, 1 as u8, 1 as u8]
+    var zi = 0
+    while zi < 57:
+        elf32.push(0 as u8)
+        zi += 1
+    assert(write_bytes(bad_obj, &elf32).is_ok())
+    let bad_bin = base ++ "/bad_bin"
+    let r_bad = run_to_files(&[compiler, "build", "--freestanding", "-O1", "--link-object", bad_obj, prog, "-o", bad_bin], base ++ "/bad.out", base ++ "/bad.err", 60000)
+    let bad_err = read_file(base ++ "/bad.err") ?? ""
+    assert(r_bad.code != 0, "unrecognized ELF32 object linked under --freestanding")
+    assert(bad_err.contains("unrecognized object format"), f"expected explicit unrecognized-object diagnostic:\n{bad_err}")
+    assert(not bad_err.contains("linking every embedded bundle"), f"freestanding fell back to linking every embedded bundle:\n{bad_err}")
+
+    let _cleanup = remove_tree(base)
+    print("ok")

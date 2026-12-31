@@ -2397,9 +2397,11 @@ impl ComptimeEvaluator:
             let ptr = arena_text_pointer(value, 0, node)
             if ptr.kind != ComptimeControlKind.CTL_VALUE: return false
             let width = target_spec_ptr_bytes()
+            let len_off = target_spec_str_len_offset()
+            let len_bytes = target_spec_str_len_bytes()
             arena_write_le(idx, offset, ptr.value.data0, width)
             arena_set_reloc(idx, offset, width, ptr.value)
-            arena_write_le(idx, offset + 8, value.text.len(), 8)
+            arena_write_le(idx, offset + len_off, value.text.len(), len_bytes)
             return true
         if tk == TypeKind.TY_INT or tk == TypeKind.TY_BOOL or (tk == TypeKind.TY_ENUM and sema.enum_repr_type(resolved as i32) != 0 and not sema.disc_has_payload.contains(resolved as i32)):
             arena_write_le(idx, offset, value.data0, size)
@@ -2555,7 +2557,7 @@ impl ComptimeEvaluator:
         if tk == TypeKind.TY_STR:
             if runtime_mode == EvaluatorMode.Test:
                 let width = target_spec_ptr_bytes()
-                let count = arena_read_le(idx, offset + 8, 8, false)
+                let count = arena_read_le(idx, offset + target_spec_str_len_offset(), target_spec_str_len_bytes(), false)
                 if count < 0: return fail(node, "negative string length in test memory")
                 if count == 0: return comptime_control_value(comptime_value_str(""))
                 if ri < 0 or arena_allocs[idx].relocs[ri].size != width:
@@ -10486,6 +10488,10 @@ impl ComptimeEvaluator:
                 else:
                     with_str_ends_with_ref(with_str_clone_ref(text.text), with_str_clone_ref(needle.text))
             return comptime_control_value(comptime_value_bool(result != 0))
+        if fn_name == "with_runtime_has_fibers":
+            if arg_values.len() != 0:
+                return fail(node, "with_runtime_has_fibers takes no arguments")
+            return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), sema.has_fiber_runtime() as i64))
         if runtime_mode == EvaluatorMode.Test and fn_name != "with_sysinfo_os" and fn_name != "with_sysinfo_arch":
             return fail(node, "test requires native capability " ++ fn_name)
         if fn_name == "with_getpid":
@@ -10651,6 +10657,10 @@ impl ComptimeEvaluator:
             if (dst.kind != ComptimeValueKind.CV_PTR and not comptime_value_is_intlike(dst)) or not comptime_value_is_intlike(bval) or not comptime_value_is_intlike(cnt):
                 return fail(node, "with_memset expects (ptr, byte, size) arguments in comptime")
             return arena_memset(dst, comptime_value_intlike(bval), comptime_value_intlike(cnt), node)
+        if fn_name == "with_runtime_has_fibers":
+            if arg_values.len() != 0:
+                return fail(node, "with_runtime_has_fibers takes no arguments")
+            return comptime_control_value(comptime_value_int(node_type_or(node, sema.ty_i32 as i32), sema.has_fiber_runtime() as i64))
         if fn_name == "parallel":
             if runtime_mode == EvaluatorMode.Test: return fail(node, "test requires parallel workers")
             return eval_parallel_workspaces_call(arg_values, node)

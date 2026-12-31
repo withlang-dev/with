@@ -1,0 +1,101 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn path_parent(path: &str) -> str:
+    var cut = -1
+    var i = 0
+    for b in path.bytes():
+        if b == '/' or b == '\\':
+            cut = i
+        i += 1
+    if cut <= 0: return "."
+    path.slice(0, cut)
+
+fn find_runtime_lib_dir(compiler: &str) -> str:
+    let c1 = path_parent(path_parent(compiler)) ++ "/lib"
+    if file_exists(c1 ++ "/rt.o") and file_exists(c1 ++ "/fiber_asm.o"):
+        return c1
+    if file_exists("out/bootstrap/lib/rt.o") and file_exists("out/bootstrap/lib/fiber_asm.o"):
+        return "out/bootstrap/lib"
+    if file_exists("out/lib/rt.o") and file_exists("out/lib/fiber_asm.o"):
+        return "out/lib"
+    ""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let base = temp_root() ++ f"/with-behav-cc-clclone-{pid()}"
+    let _c = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    // Owned heap-cell closures capturing BOTH >7-byte Copy state AND a real heap-allocated
+    // owning `str`, cloned, invoked independently, and dropped in both orders under WITH_DEBUG_ALLOC=1.
+    let src =
+        "fn make_adder(a: i64, b: i64) -> fn(i64) -> i64:\n" ++
+        "    move (x: i64) => a + b + x\n\n" ++
+        "fn make_greeter(prefix: str, n: i64) -> fn(str) -> str:\n" ++
+        "    move (who: str) => f\"{prefix}:{who}:{n}\"\n\n" ++
+        "fn drop_orig_first(seed: str):\n" ++
+        "    let f = make_greeter(\"orig-\" ++ seed, 10)\n" ++
+        "    let g = f.clone()\n" ++
+        "    assert(f(\"a\") == \"orig-one:a:10\")\n" ++
+        "    drop(f)\n" ++
+        "    assert(g(\"b\") == \"orig-one:b:10\")\n\n" ++
+        "fn drop_clone_first(seed: str):\n" ++
+        "    let f = make_greeter(\"keep-\" ++ seed, 20)\n" ++
+        "    let g = f.clone()\n" ++
+        "    assert(g(\"c\") == \"keep-two:c:20\")\n" ++
+        "    drop(g)\n" ++
+        "    assert(f(\"d\") == \"keep-two:d:20\")\n\n" ++
+        "fn main:\n" ++
+        "    let a1 = make_adder(100, 200)\n" ++
+        "    let a2 = a1.clone()\n" ++
+        "    assert(a1(5) == 305)\n" ++
+        "    assert(a2(7) == 307)\n" ++
+        "    drop_orig_first(\"one\")\n" ++
+        "    drop_clone_first(\"two\")\n" ++
+        "    print(\"clclone=ok\")\n"
+    let prog = base ++ "/clclone.with"
+    let c_out = base ++ "/clclone.c"
+    assert(write_file(prog, src).is_ok())
+
+    let r_ec = run_to_files(&[compiler, "build", "--emit-c", prog, "-o", c_out], base ++ "/ec.out", base ++ "/ec.err", 60000)
+    let ec_err = read_file(base ++ "/ec.err") ?? ""
+    assert(r_ec.code == 0, f"--emit-c failed: {ec_err}")
+    let c_text = read_file(c_out) ?? ""
+    assert(not c_text.contains("owning closure's clone is not modeled"), "C backend still aborts on owned closure clone")
+    assert(c_text.contains("WithClosureCellHeader"), "C backend missing typed WithClosureCellHeader")
+
+    // Compile emitted C strictly, link against runtime, and execute under WITH_DEBUG_ALLOC=1 (0 leaks!).
+    let obj_out = base ++ "/clclone.o"
+    let r_cc = run_to_files(&[compiler, "cc", "-c", "-O1", "-Werror=implicit-function-declaration", "-I", "runtime", c_out, "-o", obj_out], base ++ "/cc.out", base ++ "/cc.err", 60000)
+    let cc_err = read_file(base ++ "/cc.err") ?? ""
+    assert(r_cc.code == 0, f"compiling emitted C failed: {cc_err}")
+
+    let lib_dir = find_runtime_lib_dir(compiler)
+    assert(lib_dir.len() > 0, "could not locate rt.o and fiber_asm.o")
+    let bin_out = base ++ "/clclone_bin"
+    let r_link = run_to_files(&[compiler, "cc", "-O1", obj_out, lib_dir ++ "/rt.o", lib_dir ++ "/fiber_asm.o", "-lm", "-o", bin_out], base ++ "/link.out", base ++ "/link.err", 60000)
+    let link_err = read_file(base ++ "/link.err") ?? ""
+    assert(r_link.code == 0, f"linking emitted C failed: {link_err}")
+
+    let prev_dbg = env("WITH_DEBUG_ALLOC")
+    let _sd1 = set_env("WITH_DEBUG_ALLOC", "1")
+    let r_run = run_to_files(&[bin_out], base ++ "/run.out", base ++ "/run.err", 20000)
+    let _sd2 = set_env("WITH_DEBUG_ALLOC", prev_dbg)
+    let run_out = read_file(base ++ "/run.out") ?? ""
+    let run_err = read_file(base ++ "/run.err") ?? ""
+    assert(r_run.code == 0, f"emitted C binary exited {r_run.code}: {run_err}")
+    assert(run_out.trim() == "clclone=ok", f"unexpected output: {run_out}")
+    assert(run_err.contains("leak count=0"), f"debug allocator reported leak or did not run:\n{run_err}")
+
+    let _cleanup = remove_tree(base)
+    print("ok")

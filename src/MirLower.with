@@ -431,6 +431,8 @@ impl MirBuilder:
             clear_settled_moved_fields_after_call(d1)
 
     fn call_may_cancel_return(callee_op: i32, call_id: i32) -> bool:
+        if not sema.has_fiber_runtime():
+            return false
         let intrinsic = body.call_intrinsic(call_id)
         if intrinsic != MirIntrinsic.NONE and intrinsic != MirIntrinsic.GENERIC_CALL and intrinsic != MirIntrinsic.DYN_CALL:
             return false
@@ -18303,7 +18305,8 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         let meta = ast_pool.find_fn_meta(decl)
         var root = sema.fn_decl_is_main(decl as i32) or sema.fn_sym_is_codegen_named(fn_sym) or (flags / FnFlags.ENTRY) % 2 == 1 or (flags / FnFlags.TEST) % 2 == 1 or (flags / FnFlags.BENCH) % 2 == 1 or (flags / FnFlags.BEFORE) % 2 == 1 or (flags / FnFlags.AFTER) % 2 == 1 or (flags / FnFlags.PANIC_HANDLER) % 2 == 1 or (meta >= 0 and ast_pool.fn_meta_tp_count(meta) == 0 and ast_pool.fn_meta_tp_start(meta) != 0)
         var s = 0
-        while not root and s + 2 < impl_spans.len():
+        let skip_fiber_prelude_root = not sema.has_fiber_runtime() and sema.decl_requires_fiber_runtime(di)
+        while not root and not skip_fiber_prelude_root and s + 2 < impl_spans.len():
             root = impl_spans[s] == ast_pool.state.files[decl] and ast_pool.get_start(decl) >= impl_spans[s + 1] and ast_pool.get_end(decl) <= impl_spans[s + 2]
             s = s + 3
         if root: pending.push(body_sym) else: unreached.insert(body_sym, 1)

@@ -1,0 +1,162 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn path_parent(path: &str) -> str:
+    var cut = -1
+    var i = 0
+    for b in path.bytes():
+        if b == '/' or b == '\\':
+            cut = i
+        i += 1
+    if cut <= 0: return "."
+    path.slice(0, cut)
+
+fn find_runtime_lib_dir(compiler: &str) -> str:
+    let c1 = path_parent(path_parent(compiler)) ++ "/lib"
+    if file_exists(c1 ++ "/rt.o") and file_exists(c1 ++ "/fiber_asm.o"):
+        return c1
+    if file_exists("out/bootstrap/lib/rt.o") and file_exists("out/bootstrap/lib/fiber_asm.o"):
+        return "out/bootstrap/lib"
+    if file_exists("out/lib/rt.o") and file_exists("out/lib/fiber_asm.o"):
+        return "out/lib"
+    ""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let base = temp_root() ++ f"/with-behav-prof-b2-{pid()}"
+    let _c = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    // 1. Positive --no-runtime program exercising OS thread scope + spawn + join +
+    // std.sync.Mutex + std.sync.RwLock + args + print.
+    let src =
+        "use std.process\n" ++
+        "use std.sync.{Mutex, RwLock}\n\n" ++
+        "fn main:\n" ++
+        "    let m = Mutex.new(10i32)\n" ++
+        "    with m.lock() as mut v:\n" ++
+        "        v += 12\n" ++
+        "    let mv = with m.lock() as v: *v\n" ++
+        "    let rw = RwLock.new(5i32)\n" ++
+        "    with rw.write() as mut r:\n" ++
+        "        r += 15\n" ++
+        "    let rv = with rw.read() as r: *r\n" ++
+        "    let a = scope s =>:\n" ++
+        "        let h1 = s.spawn(() => mv + rv)\n" ++
+        "        h1.join()\n" ++
+        "    let argv = args()\n" ++
+        "    assert(a == 42)\n" ++
+        "    assert(argv.len() >= 1)\n" ++
+        "    print(f\"b2={a}\")\n"
+    let prog = base ++ "/b2.with"
+    let obj = base ++ "/b2.o"
+    let bin = base ++ "/b2_bin"
+    assert(write_file(prog, src).is_ok())
+
+    // Verify user LLVM object has ZERO fiber/scheduler references (including from std.sync!).
+    // Note: dedicated fiber-less D30 hosted-no-runtime rt.o bundle arrives in Bundle 0B-2;
+    // Bundle 0B-1 enforces user-object, C-output, and Sema isolation.
+    let r_obj = run_to_files(&[compiler, "build", "--no-runtime", "--emit-obj", "-O1", prog, "-o", obj], base ++ "/obj.out", base ++ "/obj.err", 60000)
+    let obj_err = read_file(base ++ "/obj.err") ?? ""
+    assert(r_obj.code == 0, f"--no-runtime --emit-obj failed: {obj_err}")
+    let r_nm = run_to_files(&["nm", "-u", obj], base ++ "/nm.out", base ++ "/nm.err", 20000)
+    assert(r_nm.code == 0)
+    let undef = read_file(base ++ "/nm.out") ?? ""
+    assert(not undef.contains("with_runtime_init"), f"--no-runtime object emitted with_runtime_init:\n{undef}")
+    assert(not undef.contains("with_runtime_run"), f"--no-runtime object emitted with_runtime_run:\n{undef}")
+    assert(not undef.contains("with_runtime_shutdown"), f"--no-runtime object emitted with_runtime_shutdown:\n{undef}")
+    assert(not undef.contains("with_runtime_configure_fibers"), f"--no-runtime object emitted with_runtime_configure_fibers:\n{undef}")
+    assert(not undef.contains("with_runtime_has_fibers"), f"--no-runtime object emitted with_runtime_has_fibers:\n{undef}")
+    assert(not undef.contains("with_fiber_"), f"--no-runtime object emitted with_fiber_*:\n{undef}")
+    assert(not undef.contains("with_channel_"), f"--no-runtime object emitted with_channel_*:\n{undef}")
+
+    // Build & execute LLVM --no-runtime binary.
+    let r_bin = run_to_files(&[compiler, "build", "--no-runtime", "-O1", prog, "-o", bin], base ++ "/bin.out", base ++ "/bin.err", 60000)
+    let bin_err = read_file(base ++ "/bin.err") ?? ""
+    assert(r_bin.code == 0, f"--no-runtime link failed: {bin_err}")
+    let r_run = run_to_files(&[bin], base ++ "/run.out", base ++ "/run.err", 20000)
+    assert(r_run.code == 0)
+    assert((read_file(base ++ "/run.out") ?? "").trim() == "b2=42")
+
+    // 2. Verify --emit-c --no-runtime compiles cleanly with -Werror=implicit-function-declaration,
+    // links, and executes with expected output and ZERO with_runtime_init/shutdown.
+    let c_out = base ++ "/b2.c"
+    let r_ec = run_to_files(&[compiler, "build", "--no-runtime", "--emit-c", prog, "-o", c_out], base ++ "/ec.out", base ++ "/ec.err", 60000)
+    let ec_err = read_file(base ++ "/ec.err") ?? ""
+    assert(r_ec.code == 0, f"--no-runtime --emit-c failed: {ec_err}")
+    let c_text = read_file(c_out) ?? ""
+    assert(not c_text.contains("with_runtime_init("), "--no-runtime --emit-c emitted with_runtime_init")
+    assert(not c_text.contains("with_runtime_shutdown("), "--no-runtime --emit-c emitted with_runtime_shutdown")
+    assert(c_text.contains("with_thread_scope_create"), "--no-runtime --emit-c missing thread scope lowering")
+
+    let c_obj = base ++ "/b2_c.o"
+    let r_cc = run_to_files(&[compiler, "cc", "-c", "-O1", "-Werror=implicit-function-declaration", "-I", "runtime", c_out, "-o", c_obj], base ++ "/cc.out", base ++ "/cc.err", 60000)
+    let cc_err = read_file(base ++ "/cc.err") ?? ""
+    assert(r_cc.code == 0, f"--no-runtime emitted C failed strict compile: {cc_err}")
+    let r_cnm = run_to_files(&["nm", "-u", c_obj], base ++ "/cnm.out", base ++ "/cnm.err", 20000)
+    assert(r_cnm.code == 0)
+    let c_undef = read_file(base ++ "/cnm.out") ?? ""
+    assert(not c_undef.contains("with_fiber_"), f"--no-runtime C object referenced with_fiber_*:\n{c_undef}")
+    assert(not c_undef.contains("with_runtime_init"), f"--no-runtime C object referenced with_runtime_init:\n{c_undef}")
+    assert(not c_undef.contains("with_runtime_run"), f"--no-runtime C object referenced with_runtime_run:\n{c_undef}")
+    assert(not c_undef.contains("with_runtime_shutdown"), f"--no-runtime C object referenced with_runtime_shutdown:\n{c_undef}")
+    assert(not c_undef.contains("with_runtime_has_fibers"), f"--no-runtime C object referenced with_runtime_has_fibers:\n{c_undef}")
+
+    let lib_dir = find_runtime_lib_dir(compiler)
+    assert(lib_dir.len() > 0, "could not locate rt.o and fiber_asm.o for C link test")
+    let c_bin = base ++ "/b2_c_bin"
+    let r_clink = run_to_files(&[compiler, "cc", "-O1", c_obj, lib_dir ++ "/rt.o", lib_dir ++ "/fiber_asm.o", "-lm", "-o", c_bin], base ++ "/clink.out", base ++ "/clink.err", 60000)
+    let clink_err = read_file(base ++ "/clink.err") ?? ""
+    assert(r_clink.code == 0, f"--no-runtime emitted C link failed: {clink_err}")
+    let r_crun = run_to_files(&[c_bin], base ++ "/crun.out", base ++ "/crun.err", 20000)
+    assert(r_crun.code == 0, f"--no-runtime C binary exited {r_crun.code}")
+    assert((read_file(base ++ "/crun.out") ?? "").trim() == "b2=42")
+
+    // 3. Same-cache alternating Profile C / Profile B2 prelude snapshot isolation check.
+    let snap_dir = base ++ "/snap-cache"
+    let async_ok = base ++ "/async_ok.with"
+    assert(write_file(async_ok, "async fn f -> i32: 1\nfn main:\n    let _ = f().await\n").is_ok())
+    let prev_snap = env("WITH_PRELUDE_SNAPSHOT_DIR")
+    let _ss1 = set_env("WITH_PRELUDE_SNAPSHOT_DIR", snap_dir)
+    let s1 = run_to_files(&[compiler, "check", async_ok], base ++ "/s1.out", base ++ "/s1.err", 30000)
+    assert(s1.code == 0, "Profile C check failed with snapshot cache")
+    let s2 = run_to_files(&[compiler, "check", "--no-runtime", async_ok], base ++ "/s2.out", base ++ "/s2.err", 30000)
+    assert(s2.code != 0, "Profile B2 check must reject async even after Profile C warmed snapshot cache")
+    let s3 = run_to_files(&[compiler, "check", async_ok], base ++ "/s3.out", base ++ "/s3.err", 30000)
+    let _ss2 = set_env("WITH_PRELUDE_SNAPSHOT_DIR", prev_snap)
+    assert(s3.code == 0, "Profile C check regressed after Profile B2 snapshot entry")
+
+    // 4. Negative control A: async fn rejected under --no-runtime.
+    let bad_async = base ++ "/bad_async.with"
+    assert(write_file(bad_async, "async fn f -> i32: 1\nfn main: {}\n").is_ok())
+    let r_ba = run_to_files(&[compiler, "check", "--no-runtime", bad_async], base ++ "/ba.out", base ++ "/ba.err", 30000)
+    assert(r_ba.code != 0, "async fn accepted under --no-runtime")
+
+    // 5. Negative control B: @[ffi_stack] rejected under --no-runtime.
+    let bad_ffi = base ++ "/bad_ffi.with"
+    assert(write_file(bad_ffi, "@[ffi_stack]\nfn f -> i32: 1\nfn main:\n    let _ = f()\n").is_ok())
+    let r_bf = run_to_files(&[compiler, "check", "--no-runtime", bad_ffi], base ++ "/bf.out", base ++ "/bf.err", 30000)
+    assert(r_bf.code != 0, "@[ffi_stack] accepted under --no-runtime")
+
+    // 6. Negative control C: secondary object referencing with_runtime_run_one_step rejected under --no-runtime.
+    let fib_c = base ++ "/fib_ref.c"
+    let fib_o = base ++ "/fib_ref.o"
+    assert(write_file(fib_c, "extern void with_runtime_run_one_step(void);\nvoid touch_fib(void) { with_runtime_run_one_step(); }\n").is_ok())
+    let r_fc = run_to_files(&[compiler, "cc", "-c", "-O1", fib_c, "-o", fib_o], base ++ "/fc.out", base ++ "/fc.err", 60000)
+    assert(r_fc.code == 0)
+    let r_fl = run_to_files(&[compiler, "build", "--no-runtime", "-O1", "--link-object", fib_o, prog, "-o", base ++ "/fib_bin"], base ++ "/fl.out", base ++ "/fl.err", 60000)
+    let fl_err = read_file(base ++ "/fl.err") ?? ""
+    assert(r_fl.code != 0, "secondary object referencing with_runtime_run_one_step linked under --no-runtime")
+    assert(fl_err.contains("with_runtime_run_one_step"), f"missing exact offending symbol in diagnostic:\n{fl_err}")
+
+    let _cleanup = remove_tree(base)
+    print("ok")

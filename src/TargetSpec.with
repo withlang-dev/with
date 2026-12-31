@@ -21,10 +21,13 @@ fn target_spec_is_wasm() -> bool:
     k == 7 or k == 8
 
 fn target_spec_ptr_bytes() -> i64:
-    if target_spec_resolved_kind() == 7: 4 else: 8
+    target_abi_active().data_ptr_bytes
 
 fn target_spec_size_bytes() -> i64:
-    if target_spec_resolved_kind() == 7: 4 else: 8
+    target_abi_active().size_bytes
+
+fn target_spec_ptrdiff_bytes() -> i64:
+    target_abi_active().ptrdiff_bytes
 
 fn target_spec_host_kind() -> i32:
     let os = with_sysinfo_os()
@@ -180,3 +183,667 @@ fn target_spec_kind_name(kind: i32) -> str:
 
 fn target_spec_cross_supported(kind: i32) -> bool:
     kind == 1 or kind == 2 or kind == 5 or kind == 6 or kind == 7
+
+enum RuntimeProfile:
+    Freestanding
+    CoreAlloc
+    HostedNoRuntime
+    HostedRuntime
+
+impl Copy for RuntimeProfile
+
+enum TargetStatus:
+    Supported
+    Reserved
+    Unavailable
+
+impl Copy for TargetStatus
+
+enum StartupModel:
+    Crt
+    WasiStart
+    BareEntry
+
+impl Copy for StartupModel
+
+enum TlsModel:
+    Native
+    PthreadKey
+    SingleCore
+    None
+
+impl Copy for TlsModel
+
+fn RT_PROFILE_FREESTANDING -> i32: RuntimeProfile.Freestanding as i32
+fn RT_PROFILE_CORE_ALLOC -> i32: RuntimeProfile.CoreAlloc as i32
+fn RT_PROFILE_HOSTED_NO_RUNTIME -> i32: RuntimeProfile.HostedNoRuntime as i32
+fn RT_PROFILE_HOSTED_RUNTIME -> i32: RuntimeProfile.HostedRuntime as i32
+
+fn TARGET_STATUS_SUPPORTED -> i32: TargetStatus.Supported as i32
+fn TARGET_STATUS_RESERVED -> i32: TargetStatus.Reserved as i32
+fn TARGET_STATUS_UNAVAILABLE -> i32: TargetStatus.Unavailable as i32
+
+fn ATOMIC_CAP_W8 -> i32: 1
+fn ATOMIC_CAP_W16 -> i32: 2
+fn ATOMIC_CAP_W32 -> i32: 4
+fn ATOMIC_CAP_W64 -> i32: 8
+fn ATOMIC_CAP_PTR -> i32: 16
+
+fn STARTUP_MODEL_CRT -> i32: StartupModel.Crt as i32
+fn STARTUP_MODEL_WASI_START -> i32: StartupModel.WasiStart as i32
+fn STARTUP_MODEL_BARE_ENTRY -> i32: StartupModel.BareEntry as i32
+
+fn TLS_MODEL_NATIVE -> i32: TlsModel.Native as i32
+fn TLS_MODEL_PTHREAD_KEY -> i32: TlsModel.PthreadKey as i32
+fn TLS_MODEL_SINGLE_CORE -> i32: TlsModel.SingleCore as i32
+fn TLS_MODEL_NONE -> i32: TlsModel.None as i32
+
+fn HELPER_LIBCALL_NONE -> i32: 0
+fn HELPER_LIBCALL_MEM -> i32: 1
+fn HELPER_LIBCALL_I128 -> i32: 2
+fn HELPER_LIBCALL_SOFT_FLOAT -> i32: 4
+
+type TargetAbi {
+    status: i32,
+    data_ptr_bytes: i64,
+    data_ptr_align: i64,
+    data_addr_space: i32,
+    code_ptr_bytes: i64,
+    code_ptr_align: i64,
+    code_addr_space: i32,
+    flash_ptr_bytes: i64,
+    flash_addr_space: i32,
+    size_bytes: i64,
+    ptrdiff_bytes: i64,
+    str_size: i64,
+    str_align: i64,
+    str_len_offset: i64,
+    str_len_bytes: i64,
+    fn_size: i64,
+    fn_align: i64,
+    has_capability_pointers: bool,
+    tag_preserving_copy: bool,
+    supports_pointer_bit_tagging: bool,
+    is_harvard: bool,
+    little_endian: bool,
+    atomic_load_mask: i32,
+    atomic_rmw_mask: i32,
+    atomic_cas_mask: i32,
+    has_mmu: bool,
+    has_threads: bool,
+    has_fibers: bool,
+    has_signals: bool,
+    has_process: bool,
+    single_core_only: bool,
+    startup_model: i32,
+    tls_model: i32,
+    compiler_helpers_mask: i32,
+    budget_slab_bytes: i64,
+    budget_large_cache_bytes: i64,
+    budget_pthread_stack_bytes: i64,
+    budget_gsignal_stack_bytes: i64,
+    budget_fiber_stack_bytes: i64,
+    budget_sema_table_buckets: i64,
+}
+
+fn runtime_profile_resolve(no_std: bool, alloc_mode: bool, runtime_available: bool) -> i32:
+    if no_std:
+        if alloc_mode: return RT_PROFILE_CORE_ALLOC()
+        return RT_PROFILE_FREESTANDING()
+    if runtime_available: RT_PROFILE_HOSTED_RUNTIME() else: RT_PROFILE_HOSTED_NO_RUNTIME()
+
+fn runtime_profile_name(profile: i32) -> str:
+    if profile == RT_PROFILE_FREESTANDING(): return "freestanding"
+    if profile == RT_PROFILE_CORE_ALLOC(): return "core-alloc"
+    if profile == RT_PROFILE_HOSTED_NO_RUNTIME(): return "hosted-no-runtime"
+    if profile == RT_PROFILE_HOSTED_RUNTIME(): return "hosted-runtime"
+    "unknown"
+
+fn runtime_profile_allows_rt_bundle(profile: i32) -> bool:
+    profile == RT_PROFILE_CORE_ALLOC() or profile == RT_PROFILE_HOSTED_NO_RUNTIME() or profile == RT_PROFILE_HOSTED_RUNTIME()
+
+fn runtime_profile_allows_fibers(profile: i32) -> bool:
+    profile == RT_PROFILE_HOSTED_RUNTIME()
+
+fn runtime_profile_is_restricted(profile: i32) -> bool:
+    profile == RT_PROFILE_FREESTANDING() or profile == RT_PROFILE_CORE_ALLOC() or profile == RT_PROFILE_HOSTED_NO_RUNTIME()
+
+fn target_abi_atomic_bit(bytes: i64) -> i32:
+    if bytes == 1: return ATOMIC_CAP_W8()
+    if bytes == 2: return ATOMIC_CAP_W16()
+    if bytes == 4: return ATOMIC_CAP_W32()
+    if bytes == 8: return ATOMIC_CAP_W64()
+    0
+
+fn target_abi_has_atomic_load(abi: &TargetAbi, bytes: i64) -> bool:
+    let bit = target_abi_atomic_bit(bytes)
+    bit != 0 and (abi.atomic_load_mask & bit) != 0
+
+fn target_abi_has_atomic_rmw(abi: &TargetAbi, bytes: i64) -> bool:
+    let bit = target_abi_atomic_bit(bytes)
+    bit != 0 and (abi.atomic_rmw_mask & bit) != 0
+
+fn target_abi_has_atomic_cas(abi: &TargetAbi, bytes: i64) -> bool:
+    let bit = target_abi_atomic_bit(bytes)
+    bit != 0 and (abi.atomic_cas_mask & bit) != 0
+
+fn target_abi_has_atomic_ptr_load(abi: &TargetAbi) -> bool:
+    (abi.atomic_load_mask & ATOMIC_CAP_PTR()) != 0
+
+fn target_abi_has_atomic_ptr_rmw(abi: &TargetAbi) -> bool:
+    (abi.atomic_rmw_mask & ATOMIC_CAP_PTR()) != 0
+
+fn target_abi_has_atomic_ptr_cas(abi: &TargetAbi) -> bool:
+    (abi.atomic_cas_mask & ATOMIC_CAP_PTR()) != 0
+
+fn target_abi_uses_flat64_spinbit(abi: &TargetAbi) -> bool:
+    abi.data_ptr_bytes == 8 and not abi.has_capability_pointers and abi.supports_pointer_bit_tagging and target_abi_has_atomic_cas(abi, 8) and target_abi_has_atomic_rmw(abi, 1) and target_abi_has_atomic_ptr_cas(abi)
+
+fn target_abi_allows_single_core_critical_section(abi: &TargetAbi) -> bool:
+    abi.single_core_only and not abi.has_threads
+
+fn target_abi_hosted64(status: i32, tls_model: i32) -> TargetAbi:
+    let full_atomics = ATOMIC_CAP_W8() | ATOMIC_CAP_W16() | ATOMIC_CAP_W32() | ATOMIC_CAP_W64() | ATOMIC_CAP_PTR()
+    TargetAbi {
+        status,
+        data_ptr_bytes: 8,
+        data_ptr_align: 8,
+        data_addr_space: 0,
+        code_ptr_bytes: 8,
+        code_ptr_align: 8,
+        code_addr_space: 0,
+        flash_ptr_bytes: 8,
+        flash_addr_space: 0,
+        size_bytes: 8,
+        ptrdiff_bytes: 8,
+        str_size: 16,
+        str_align: 8,
+        str_len_offset: 8,
+        str_len_bytes: 8,
+        fn_size: 16,
+        fn_align: 8,
+        has_capability_pointers: false,
+        tag_preserving_copy: false,
+        supports_pointer_bit_tagging: true,
+        is_harvard: false,
+        little_endian: true,
+        atomic_load_mask: full_atomics,
+        atomic_rmw_mask: full_atomics,
+        atomic_cas_mask: full_atomics,
+        has_mmu: true,
+        has_threads: true,
+        has_fibers: true,
+        has_signals: true,
+        has_process: true,
+        single_core_only: false,
+        startup_model: STARTUP_MODEL_CRT(),
+        tls_model,
+        compiler_helpers_mask: HELPER_LIBCALL_NONE(),
+        budget_slab_bytes: 65536,
+        budget_large_cache_bytes: 100663296,
+        budget_pthread_stack_bytes: 16777216,
+        budget_gsignal_stack_bytes: 32768,
+        budget_fiber_stack_bytes: 131072,
+        budget_sema_table_buckets: 256,
+    }
+
+fn target_abi_unavailable() -> TargetAbi:
+    TargetAbi {
+        status: TARGET_STATUS_UNAVAILABLE(),
+        data_ptr_bytes: 0,
+        data_ptr_align: 1,
+        data_addr_space: 0,
+        code_ptr_bytes: 0,
+        code_ptr_align: 1,
+        code_addr_space: 0,
+        flash_ptr_bytes: 0,
+        flash_addr_space: 0,
+        size_bytes: 0,
+        ptrdiff_bytes: 0,
+        str_size: 0,
+        str_align: 1,
+        str_len_offset: 0,
+        str_len_bytes: 0,
+        fn_size: 0,
+        fn_align: 1,
+        has_capability_pointers: false,
+        tag_preserving_copy: false,
+        supports_pointer_bit_tagging: false,
+        is_harvard: false,
+        little_endian: true,
+        atomic_load_mask: 0,
+        atomic_rmw_mask: 0,
+        atomic_cas_mask: 0,
+        has_mmu: false,
+        has_threads: false,
+        has_fibers: false,
+        has_signals: false,
+        has_process: false,
+        single_core_only: false,
+        startup_model: STARTUP_MODEL_BARE_ENTRY(),
+        tls_model: TLS_MODEL_NONE(),
+        compiler_helpers_mask: HELPER_LIBCALL_NONE(),
+        budget_slab_bytes: 0,
+        budget_large_cache_bytes: 0,
+        budget_pthread_stack_bytes: 0,
+        budget_gsignal_stack_bytes: 0,
+        budget_fiber_stack_bytes: 0,
+        budget_sema_table_buckets: 0,
+    }
+
+fn target_abi_for_kind(kind: i32) -> TargetAbi:
+    let resolved = if kind == 0: target_spec_host_kind() else: kind
+    if resolved == 1 or resolved == 2:
+        return target_abi_hosted64(TARGET_STATUS_SUPPORTED(), TLS_MODEL_NATIVE())
+    if resolved == 3:
+        return target_abi_hosted64(TARGET_STATUS_RESERVED(), TLS_MODEL_PTHREAD_KEY())
+    if resolved == 4:
+        return target_abi_hosted64(TARGET_STATUS_SUPPORTED(), TLS_MODEL_PTHREAD_KEY())
+    if resolved == 5 or resolved == 6:
+        return target_abi_hosted64(TARGET_STATUS_SUPPORTED(), TLS_MODEL_NATIVE())
+    if resolved == 7:
+        return TargetAbi {
+            status: TARGET_STATUS_SUPPORTED(),
+            data_ptr_bytes: 4,
+            data_ptr_align: 4,
+            data_addr_space: 0,
+            code_ptr_bytes: 4,
+            code_ptr_align: 4,
+            code_addr_space: 0,
+            flash_ptr_bytes: 4,
+            flash_addr_space: 0,
+            size_bytes: 4,
+            ptrdiff_bytes: 4,
+            str_size: 16,
+            str_align: 8,
+            str_len_offset: 8,
+            str_len_bytes: 8,
+            fn_size: 8,
+            fn_align: 4,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: true,
+            atomic_load_mask: 0,
+            atomic_rmw_mask: 0,
+            atomic_cas_mask: 0,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: true,
+            startup_model: STARTUP_MODEL_WASI_START(),
+            tls_model: TLS_MODEL_SINGLE_CORE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    if resolved == 8:
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 8,
+            data_ptr_align: 8,
+            data_addr_space: 0,
+            code_ptr_bytes: 8,
+            code_ptr_align: 8,
+            code_addr_space: 0,
+            flash_ptr_bytes: 8,
+            flash_addr_space: 0,
+            size_bytes: 8,
+            ptrdiff_bytes: 8,
+            str_size: 16,
+            str_align: 8,
+            str_len_offset: 8,
+            str_len_bytes: 8,
+            fn_size: 16,
+            fn_align: 8,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: true,
+            atomic_load_mask: 0,
+            atomic_rmw_mask: 0,
+            atomic_cas_mask: 0,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: true,
+            startup_model: STARTUP_MODEL_WASI_START(),
+            tls_model: TLS_MODEL_SINGLE_CORE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    target_abi_unavailable()
+
+fn target_abi_synthetic(name: &str) -> TargetAbi:
+    if name == "avr_8bit":
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 2,
+            data_ptr_align: 1,
+            data_addr_space: 0,
+            code_ptr_bytes: 2,
+            code_ptr_align: 1,
+            code_addr_space: 1,
+            flash_ptr_bytes: 3,
+            flash_addr_space: 2,
+            size_bytes: 2,
+            ptrdiff_bytes: 2,
+            str_size: 4,
+            str_align: 1,
+            str_len_offset: 2,
+            str_len_bytes: 2,
+            fn_size: 4,
+            fn_align: 1,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: true,
+            little_endian: true,
+            atomic_load_mask: 0,
+            atomic_rmw_mask: 0,
+            atomic_cas_mask: 0,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: true,
+            startup_model: STARTUP_MODEL_BARE_ENTRY(),
+            tls_model: TLS_MODEL_NONE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128() | HELPER_LIBCALL_SOFT_FLOAT(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    if name == "msp430_16bit":
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 2,
+            data_ptr_align: 2,
+            data_addr_space: 0,
+            code_ptr_bytes: 2,
+            code_ptr_align: 2,
+            code_addr_space: 0,
+            flash_ptr_bytes: 2,
+            flash_addr_space: 0,
+            size_bytes: 2,
+            ptrdiff_bytes: 2,
+            str_size: 4,
+            str_align: 2,
+            str_len_offset: 2,
+            str_len_bytes: 2,
+            fn_size: 4,
+            fn_align: 2,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: true,
+            atomic_load_mask: 0,
+            atomic_rmw_mask: 0,
+            atomic_cas_mask: 0,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: true,
+            startup_model: STARTUP_MODEL_BARE_ENTRY(),
+            tls_model: TLS_MODEL_NONE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128() | HELPER_LIBCALL_SOFT_FLOAT(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    if name == "rv32imc_32bit":
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 4,
+            data_ptr_align: 4,
+            data_addr_space: 0,
+            code_ptr_bytes: 4,
+            code_ptr_align: 4,
+            code_addr_space: 0,
+            flash_ptr_bytes: 4,
+            flash_addr_space: 0,
+            size_bytes: 4,
+            ptrdiff_bytes: 4,
+            str_size: 8,
+            str_align: 4,
+            str_len_offset: 4,
+            str_len_bytes: 4,
+            fn_size: 8,
+            fn_align: 4,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: true,
+            atomic_load_mask: 0,
+            atomic_rmw_mask: 0,
+            atomic_cas_mask: 0,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: true,
+            startup_model: STARTUP_MODEL_BARE_ENTRY(),
+            tls_model: TLS_MODEL_SINGLE_CORE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128() | HELPER_LIBCALL_SOFT_FLOAT(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    if name == "rv32imac_32bit":
+        let a32 = ATOMIC_CAP_W8() | ATOMIC_CAP_W16() | ATOMIC_CAP_W32() | ATOMIC_CAP_PTR()
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 4,
+            data_ptr_align: 4,
+            data_addr_space: 0,
+            code_ptr_bytes: 4,
+            code_ptr_align: 4,
+            code_addr_space: 0,
+            flash_ptr_bytes: 4,
+            flash_addr_space: 0,
+            size_bytes: 4,
+            ptrdiff_bytes: 4,
+            str_size: 8,
+            str_align: 4,
+            str_len_offset: 4,
+            str_len_bytes: 4,
+            fn_size: 8,
+            fn_align: 4,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: true,
+            atomic_load_mask: a32,
+            atomic_rmw_mask: a32,
+            atomic_cas_mask: a32,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: false,
+            startup_model: STARTUP_MODEL_BARE_ENTRY(),
+            tls_model: TLS_MODEL_SINGLE_CORE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128() | HELPER_LIBCALL_SOFT_FLOAT(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    if name == "cheri_128bit":
+        let full_atomics = ATOMIC_CAP_W8() | ATOMIC_CAP_W16() | ATOMIC_CAP_W32() | ATOMIC_CAP_W64() | ATOMIC_CAP_PTR()
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 16,
+            data_ptr_align: 16,
+            data_addr_space: 200,
+            code_ptr_bytes: 16,
+            code_ptr_align: 16,
+            code_addr_space: 200,
+            flash_ptr_bytes: 16,
+            flash_addr_space: 200,
+            size_bytes: 8,
+            ptrdiff_bytes: 8,
+            str_size: 32,
+            str_align: 16,
+            str_len_offset: 16,
+            str_len_bytes: 8,
+            fn_size: 32,
+            fn_align: 16,
+            has_capability_pointers: true,
+            tag_preserving_copy: true,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: true,
+            atomic_load_mask: full_atomics,
+            atomic_rmw_mask: full_atomics,
+            atomic_cas_mask: full_atomics,
+            has_mmu: true,
+            has_threads: true,
+            has_fibers: true,
+            has_signals: true,
+            has_process: true,
+            single_core_only: false,
+            startup_model: STARTUP_MODEL_CRT(),
+            tls_model: TLS_MODEL_NATIVE(),
+            compiler_helpers_mask: HELPER_LIBCALL_NONE(),
+            budget_slab_bytes: 65536,
+            budget_large_cache_bytes: 100663296,
+            budget_pthread_stack_bytes: 16777216,
+            budget_gsignal_stack_bytes: 32768,
+            budget_fiber_stack_bytes: 131072,
+            budget_sema_table_buckets: 256,
+        }
+    if name == "m68k_32bit_be":
+        let a32 = ATOMIC_CAP_W8() | ATOMIC_CAP_W16() | ATOMIC_CAP_W32() | ATOMIC_CAP_PTR()
+        return TargetAbi {
+            status: TARGET_STATUS_RESERVED(),
+            data_ptr_bytes: 4,
+            data_ptr_align: 2,
+            data_addr_space: 0,
+            code_ptr_bytes: 4,
+            code_ptr_align: 2,
+            code_addr_space: 0,
+            flash_ptr_bytes: 4,
+            flash_addr_space: 0,
+            size_bytes: 4,
+            ptrdiff_bytes: 4,
+            str_size: 8,
+            str_align: 4,
+            str_len_offset: 4,
+            str_len_bytes: 4,
+            fn_size: 8,
+            fn_align: 2,
+            has_capability_pointers: false,
+            tag_preserving_copy: false,
+            supports_pointer_bit_tagging: false,
+            is_harvard: false,
+            little_endian: false,
+            atomic_load_mask: a32,
+            atomic_rmw_mask: a32,
+            atomic_cas_mask: a32,
+            has_mmu: false,
+            has_threads: false,
+            has_fibers: false,
+            has_signals: false,
+            has_process: false,
+            single_core_only: true,
+            startup_model: STARTUP_MODEL_BARE_ENTRY(),
+            tls_model: TLS_MODEL_NONE(),
+            compiler_helpers_mask: HELPER_LIBCALL_MEM() | HELPER_LIBCALL_I128(),
+            budget_slab_bytes: 0,
+            budget_large_cache_bytes: 0,
+            budget_pthread_stack_bytes: 0,
+            budget_gsignal_stack_bytes: 0,
+            budget_fiber_stack_bytes: 0,
+            budget_sema_table_buckets: 0,
+        }
+    target_abi_unavailable()
+
+fn target_abi_active() -> TargetAbi:
+    target_abi_for_kind(target_spec_active)
+
+fn target_spec_supports_pointer_bit_tagging() -> bool:
+    target_abi_active().supports_pointer_bit_tagging
+
+fn target_spec_has_capability_pointers() -> bool:
+    target_abi_active().has_capability_pointers
+
+fn target_spec_has_fibers() -> bool:
+    target_abi_active().has_fibers
+
+fn target_spec_has_threads() -> bool:
+    target_abi_active().has_threads
+
+fn target_spec_has_mmu() -> bool:
+    target_abi_active().has_mmu
+
+fn target_spec_has_signals() -> bool:
+    target_abi_active().has_signals
+
+fn target_spec_has_process() -> bool:
+    target_abi_active().has_process
+
+fn target_spec_status() -> i32:
+    target_abi_active().status
+
+fn target_spec_str_len_offset() -> i64:
+    target_abi_active().str_len_offset
+
+fn target_spec_str_len_bytes() -> i64:
+    target_abi_active().str_len_bytes
+
+fn target_spec_str_size() -> i64:
+    target_abi_active().str_size
+
+fn target_spec_str_align() -> i64:
+    target_abi_active().str_align
+
+fn target_spec_code_ptr_bytes() -> i64:
+    target_abi_active().code_ptr_bytes
+
+fn target_spec_code_ptr_align() -> i64:
+    target_abi_active().code_ptr_align
+
+fn target_spec_fn_size() -> i64:
+    target_abi_active().fn_size
+
+fn target_spec_fn_align() -> i64:
+    target_abi_active().fn_align
+
+fn target_spec_supports_atomic_cas(bytes: i64) -> bool:
+    let abi = target_abi_active()
+    target_abi_has_atomic_cas(abi, bytes)

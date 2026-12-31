@@ -3283,11 +3283,11 @@ impl Codegen:
         let pointer_compare = op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ or op == BinaryOp.OP_LT or op == BinaryOp.OP_GT or op == BinaryOp.OP_LTE or op == BinaryOp.OP_GTE
         if pointer_compare and lk == wl_pointer_type_kind() and rk == wl_pointer_type_kind() and mir_sema_type_is_raw_pointer_or_ref(lhs_sema) and mir_sema_type_is_raw_pointer_or_ref(rhs_sema):
             binop_route = "pointer-address"
-            let i64_ty = wl_i64_type(context)
-            let l_addr = wl_build_ptr_to_int(builder, lhs, i64_ty)
-            let r_addr = wl_build_ptr_to_int(builder, rhs, i64_ty)
-            if op == BinaryOp.OP_EQ: return wl_build_icmp(builder, wl_int_eq(), l_addr, r_addr)
-            if op == BinaryOp.OP_NEQ: return wl_build_icmp(builder, wl_int_ne(), l_addr, r_addr)
+            if op == BinaryOp.OP_EQ: return wl_build_icmp(builder, wl_int_eq(), lhs, rhs)
+            if op == BinaryOp.OP_NEQ: return wl_build_icmp(builder, wl_int_ne(), lhs, rhs)
+            let addr_ty = target_intptr_llvm_type()
+            let l_addr = wl_build_ptr_to_int(builder, lhs, addr_ty)
+            let r_addr = wl_build_ptr_to_int(builder, rhs, addr_ty)
             if op == BinaryOp.OP_LT: return wl_build_icmp(builder, wl_int_ult(), l_addr, r_addr)
             if op == BinaryOp.OP_GT: return wl_build_icmp(builder, wl_int_ugt(), l_addr, r_addr)
             if op == BinaryOp.OP_LTE: return wl_build_icmp(builder, wl_int_ule(), l_addr, r_addr)
@@ -4281,10 +4281,12 @@ impl Codegen:
             let rhs_llvm_tk = wl_get_type_kind(wl_type_of(rhs))
             if d0 == BinaryOp.OP_ADD or d0 == BinaryOp.OP_SUB:
                 if d0 == BinaryOp.OP_SUB and (lhs_tk == TypeKind.TY_PTR or lhs_tk == TypeKind.TY_REF) and (rhs_tk == TypeKind.TY_PTR or rhs_tk == TypeKind.TY_REF) and lhs_llvm_tk == wl_pointer_type_kind() and rhs_llvm_tk == wl_pointer_type_kind():
-                    let i64_ty = wl_i64_type(context)
-                    let lhs_i = wl_build_ptr_to_int(builder, lhs, i64_ty)
-                    let rhs_i = wl_build_ptr_to_int(builder, rhs, i64_ty)
-                    return wl_build_sub(builder, lhs_i, rhs_i)
+                    let addr_ty = target_intptr_llvm_type()
+                    let lhs_i = wl_build_ptr_to_int(builder, lhs, addr_ty)
+                    let rhs_i = wl_build_ptr_to_int(builder, rhs, addr_ty)
+                    let diff = wl_build_sub(builder, lhs_i, rhs_i)
+                    let size_ty = wl_int_type_n(context, (target_spec_size_bytes() * 8) as i32)
+                    return if addr_ty == size_ty: diff else: coerce_int(diff, size_ty)
                 if (lhs_tk == TypeKind.TY_PTR or lhs_tk == TypeKind.TY_REF) and lhs_llvm_tk == wl_pointer_type_kind() and rhs_llvm_tk == wl_integer_type_kind():
                     let elem_ty = mir_pointer_elem_llvm_type(lhs_sema)
                     let indices: List[i64] = []
@@ -10684,23 +10686,36 @@ impl Codegen:
 
     mut fn mir_emit_closure_clone(body: &MirBody, args_id: i32) -> i64:
         let ptr_ty = wl_ptr_type(context)
-        let i64_ty = wl_i64_type(context)
+        let intptr_ty = target_intptr_llvm_type()
         let pair_ty = closure_pair_llvm_type()
         let recv_ptr = mir_intrinsic_recv_ptr(body, args_id)
         let result_slot = create_entry_alloca(pair_ty)
         wl_build_store(builder, wl_build_load(builder, pair_ty, recv_ptr), result_slot)
         let ctx_slot = wl_build_struct_gep(builder, pair_ty, result_slot, 1)
         let ctx = wl_build_load(builder, ptr_ty, ctx_slot)
-        let bits = wl_build_ptr_to_int(builder, ctx, i64_ty)
-        let tag = wl_build_and(builder, bits, wl_const_int(i64_ty, closure_ctx_tag_mask(), 0))
-        let owned = wl_build_icmp(builder, wl_int_eq(), tag, wl_const_int(i64_ty, closure_ctx_tag_owned(), 0))
+        let tagged_env = target_spec_supports_pointer_bit_tagging()
         let owned_bb = wl_append_bb(context, current_function, "closure.clone.owned")
         let can_bb = wl_append_bb(context, current_function, "closure.clone.cell")
         let cannot_bb = wl_append_bb(context, current_function, "closure.clone.unclonable")
         let done_bb = wl_append_bb(context, current_function, "closure.clone.done")
-        wl_build_cond_br(builder, owned, owned_bb, done_bb)
-        wl_position_at_end(builder, owned_bb)
-        let cell = wl_build_int_to_ptr(builder, wl_build_sub(builder, bits, wl_const_int(i64_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
+        var cell = ctx
+        if tagged_env:
+            let bits = wl_build_ptr_to_int(builder, ctx, intptr_ty)
+            let tag = wl_build_and(builder, bits, wl_const_int(intptr_ty, closure_ctx_tag_mask(), 0))
+            let owned = wl_build_icmp(builder, wl_int_eq(), tag, wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0))
+            wl_build_cond_br(builder, owned, owned_bb, done_bb)
+            wl_position_at_end(builder, owned_bb)
+            cell = wl_build_int_to_ptr(builder, wl_build_sub(builder, bits, wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
+        else:
+            let nonnull_bb = wl_append_bb(context, current_function, "closure.clone.nonnull")
+            let is_nonnull = wl_build_icmp(builder, wl_int_ne(), ctx, wl_const_null(ptr_ty))
+            wl_build_cond_br(builder, is_nonnull, nonnull_bb, done_bb)
+            wl_position_at_end(builder, nonnull_bb)
+            let drop_fn = wl_build_load(builder, ptr_ty, ctx)
+            let is_owned = wl_build_icmp(builder, wl_int_ne(), drop_fn, wl_const_null(ptr_ty))
+            wl_build_cond_br(builder, is_owned, owned_bb, done_bb)
+            wl_position_at_end(builder, owned_bb)
+            cell = ctx
         let clone_fn = wl_build_load(builder, ptr_ty, wl_build_struct_gep(builder, pair_ty, cell, 1))
         let has_clone = wl_build_icmp(builder, wl_int_ne(), clone_fn, wl_const_null(ptr_ty))
         wl_build_cond_br(builder, has_clone, can_bb, cannot_bb)
@@ -10713,8 +10728,11 @@ impl Codegen:
         let args: List[i64] = []
         args.push(cell)
         let new_cell = wl_build_call(builder, clone_ft, clone_fn, list_data_i64(args), 1)
-        let tagged = wl_build_or(builder, wl_build_ptr_to_int(builder, new_cell, i64_ty), wl_const_int(i64_ty, closure_ctx_tag_owned(), 0))
-        wl_build_store(builder, wl_build_int_to_ptr(builder, tagged, ptr_ty), ctx_slot)
+        let new_ctx = if tagged_env:
+            wl_build_int_to_ptr(builder, wl_build_or(builder, wl_build_ptr_to_int(builder, new_cell, intptr_ty), wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
+        else:
+            new_cell
+        wl_build_store(builder, new_ctx, ctx_slot)
         wl_build_br(builder, done_bb)
         wl_position_at_end(builder, done_bb)
         wl_build_load(builder, pair_ty, result_slot)
@@ -11981,6 +11999,15 @@ impl Codegen:
                 return true
         if mir_intrinsic != MirIntrinsic.NONE:
             return mir_emit_intrinsic_call(body, mir_intrinsic, args_id, dest_place, next_bb)
+        if sema.no_std != 0 and callee_operand >= 0 and callee_operand < body.operand_kinds.len():
+            let ns_k = body.operand_kinds[callee_operand]
+            let ns_d = body.operand_d0[callee_operand]
+            if ns_k == OperandKind.OK_CONSTANT and ns_d >= 0 and ns_d < body.const_kinds.len() and body.const_kinds[ns_d] == ConstKind.CK_FN:
+                let ns_name = sema_symbol_text(body.const_d0[ns_d])
+                if ns_name == "with_panic_ref" or ns_name == "with_panic":
+                    let msg_val = if body.call_arg_counts[args_id] >= 1: mir_eval_operand(body, body.call_arg_operands[body.call_arg_starts[args_id]], 0) else: 0
+                    emit_no_std_panic_handler(msg_val)
+                    return true
         let callee = mir_eval_operand(body, callee_operand, 0)
         if debug_mir_codegen_enabled():
             let co_k = body.operand_kinds[callee_operand]
@@ -13532,10 +13559,14 @@ impl Codegen:
                 return mir_body_at(body_idx)
         sema_phase_bug(f"BUG: anonymous expression lacks MIR constant: node={node} parent={parent.fn_sym}")
 
+    fn target_intptr_llvm_type() -> i64:
+        wl_int_type_n(context, (target_spec_ptr_bytes() * 8) as i32)
+
     fn closure_ctx_tag_mask() -> i64: 3
     fn closure_ctx_tag_inline() -> i64: 1
     fn closure_ctx_tag_owned() -> i64: 2
-    fn closure_inline_env_max_bytes() -> i64: 7
+    fn closure_inline_env_max_bytes() -> i64:
+        if target_spec_supports_pointer_bit_tagging(): 7 else: 0
 
     fn closure_pair_llvm_type() -> i64:
         let ptr_ty = wl_ptr_type(context)
@@ -13573,19 +13604,32 @@ impl Codegen:
 
     fn mir_emit_closure_drop_ptr(pair_ptr: i64):
         let ptr_ty = wl_ptr_type(context)
-        let i64_ty = wl_i64_type(context)
+        let intptr_ty = target_intptr_llvm_type()
         let pair_ty = closure_pair_llvm_type()
         let ctx_slot = wl_build_struct_gep(builder, pair_ty, pair_ptr, 1)
         let ctx = wl_build_load(builder, ptr_ty, ctx_slot)
-        let bits = wl_build_ptr_to_int(builder, ctx, i64_ty)
-        let tag = wl_build_and(builder, bits, wl_const_int(i64_ty, closure_ctx_tag_mask(), 0))
-        let owned = wl_build_icmp(builder, wl_int_eq(), tag, wl_const_int(i64_ty, closure_ctx_tag_owned(), 0))
         let live_bb = wl_append_bb(context, current_function, "closure.drop.owned")
         let done_bb = wl_append_bb(context, current_function, "closure.drop.done")
-        wl_build_cond_br(builder, owned, live_bb, done_bb)
-        wl_position_at_end(builder, live_bb)
-        let cell = wl_build_int_to_ptr(builder, wl_build_sub(builder, bits, wl_const_int(i64_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
-        let drop_fn = wl_build_load(builder, ptr_ty, cell)
+        var cell = ctx
+        var drop_fn = 0i64
+        if target_spec_supports_pointer_bit_tagging():
+            let bits = wl_build_ptr_to_int(builder, ctx, intptr_ty)
+            let tag = wl_build_and(builder, bits, wl_const_int(intptr_ty, closure_ctx_tag_mask(), 0))
+            let owned = wl_build_icmp(builder, wl_int_eq(), tag, wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0))
+            wl_build_cond_br(builder, owned, live_bb, done_bb)
+            wl_position_at_end(builder, live_bb)
+            cell = wl_build_int_to_ptr(builder, wl_build_sub(builder, bits, wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
+            drop_fn = wl_build_load(builder, ptr_ty, cell)
+        else:
+            let nonnull_bb = wl_append_bb(context, current_function, "closure.drop.nonnull")
+            let is_nonnull = wl_build_icmp(builder, wl_int_ne(), ctx, wl_const_null(ptr_ty))
+            wl_build_cond_br(builder, is_nonnull, nonnull_bb, done_bb)
+            wl_position_at_end(builder, nonnull_bb)
+            drop_fn = wl_build_load(builder, ptr_ty, ctx)
+            let has_drop = wl_build_icmp(builder, wl_int_ne(), drop_fn, wl_const_null(ptr_ty))
+            wl_build_cond_br(builder, has_drop, live_bb, done_bb)
+            wl_position_at_end(builder, live_bb)
+            cell = ctx
         let params: List[i64] = []
         params.push(ptr_ty)
         let drop_ft = wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0)
@@ -13803,23 +13847,27 @@ impl Codegen:
             if sema.is_copy_frozen(cap_sema_types[ci] as TypeId) == 0:
                 env_all_copy = false
         let env_size = if capture_count > 0: abi_size_of(cap_struct_type) else: 0
+        let tagged_env = target_spec_supports_pointer_bit_tagging()
         let owned_inline = owned_env and env_all_copy and env_size <= closure_inline_env_max_bytes()
         let owned_cell = owned_env and not owned_inline
-        let cell_ty = if owned_cell: closure_cell_llvm_type(cap_struct_type) else: 0
+        let cell_ty = if not is_extern_closure and capture_count > 0 and (owned_cell or not tagged_env): closure_cell_llvm_type(cap_struct_type) else: 0
         let i64_ty = wl_i64_type(context)
+        let intptr_ty = target_intptr_llvm_type()
 
         if not is_extern_closure and capture_count > 0:
             let raw_ctx = wl_get_param(closure_fn, 0)
             var cap_ptr = raw_ctx
             if owned_inline:
-                let raw_bits = wl_build_ptr_to_int(builder, raw_ctx, i64_ty)
-                let payload = wl_build_lshr(builder, raw_bits, wl_const_int(i64_ty, 2, 0))
-                let inline_slot = create_entry_alloca(i64_ty)
+                let raw_bits = wl_build_ptr_to_int(builder, raw_ctx, intptr_ty)
+                let payload = wl_build_lshr(builder, raw_bits, wl_const_int(intptr_ty, 2, 0))
+                let inline_slot = create_entry_alloca(intptr_ty)
                 wl_build_store(builder, payload, inline_slot)
                 cap_ptr = inline_slot
+            else if not tagged_env:
+                cap_ptr = tuple_elem_ptr(cell_ty, raw_ctx, 2)
             else if owned_cell:
-                let raw_bits = wl_build_ptr_to_int(builder, raw_ctx, i64_ty)
-                let cell = wl_build_int_to_ptr(builder, wl_build_sub(builder, raw_bits, wl_const_int(i64_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
+                let raw_bits = wl_build_ptr_to_int(builder, raw_ctx, intptr_ty)
+                let cell = wl_build_int_to_ptr(builder, wl_build_sub(builder, raw_bits, wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
                 cap_ptr = tuple_elem_ptr(cell_ty, cell, 2)
             for ci in 0..capture_count:
                 let sym = captures[ci]
@@ -13995,12 +14043,18 @@ impl Codegen:
 
         var ctx_ptr = wl_const_null(ptr_ty)
         if not is_extern_closure and capture_count > 0:
-            let cap_alloca = if (in_loop or closure_created_in_loop(parent, node)) and not owned_env:
-                let loop_slot = wl_build_alloca(builder, cap_struct_type)
-                wl_set_alignment(loop_slot, declared_align_of(cap_struct_type))
+            let untagged_borrowed = not tagged_env and not owned_env
+            let alloc_ty = if untagged_borrowed: cell_ty else: cap_struct_type
+            let alloc_slot = if (in_loop or closure_created_in_loop(parent, node)) and not owned_env:
+                let loop_slot = wl_build_alloca(builder, alloc_ty)
+                wl_set_alignment(loop_slot, declared_align_of(alloc_ty))
                 loop_slot
             else:
-                create_entry_alloca(cap_struct_type)
+                create_entry_alloca(alloc_ty)
+            if untagged_borrowed:
+                wl_build_store(builder, wl_const_null(ptr_ty), tuple_elem_ptr(cell_ty, alloc_slot, 0))
+                wl_build_store(builder, wl_const_null(ptr_ty), tuple_elem_ptr(cell_ty, alloc_slot, 1))
+            let cap_alloca = if untagged_borrowed: tuple_elem_ptr(cell_ty, alloc_slot, 2) else: alloc_slot
             for ci in 0..capture_count:
                 let cap_ty = cap_types[ci]
                 let alloca = mir_capture_source_ptr(parent, closure_body.anonymous_capture_sources[ci])
@@ -14015,13 +14069,13 @@ impl Codegen:
                         wl_build_store(builder, val, gep)
                         if owned_env and sema.type_needs_drop_frozen(cap_sema_types[ci]) != 0:
                             emit_memset_zero(alloca, abi_size_of(cap_ty))
-            ctx_ptr = cap_alloca
+            ctx_ptr = alloc_slot
             if owned_inline:
-                let word_slot = create_entry_alloca(i64_ty)
-                wl_build_store(builder, wl_const_int(i64_ty, 0, 0), word_slot)
+                let word_slot = create_entry_alloca(intptr_ty)
+                wl_build_store(builder, wl_const_int(intptr_ty, 0, 0), word_slot)
                 emit_llvm_memcpy(word_slot, cap_alloca, env_size)
-                let word = wl_build_load(builder, i64_ty, word_slot)
-                let tagged = wl_build_or(builder, wl_build_shl(builder, word, wl_const_int(i64_ty, 2, 0)), wl_const_int(i64_ty, closure_ctx_tag_inline(), 0))
+                let word = wl_build_load(builder, intptr_ty, word_slot)
+                let tagged = wl_build_or(builder, wl_build_shl(builder, word, wl_const_int(intptr_ty, 2, 0)), wl_const_int(intptr_ty, closure_ctx_tag_inline(), 0))
                 ctx_ptr = wl_build_int_to_ptr(builder, tagged, ptr_ty)
             else if owned_cell:
                 let env_drop_fn = gen_closure_env_drop_fn(cell_ty, cap_struct_type, cap_sema_types, cap_orig_types)
@@ -14032,8 +14086,10 @@ impl Codegen:
                 wl_build_store(builder, env_drop_fn, tuple_elem_ptr(cell_ty, cell, 0))
                 wl_build_store(builder, if env_clone_fn != 0: env_clone_fn else: wl_const_null(ptr_ty), tuple_elem_ptr(cell_ty, cell, 1))
                 emit_llvm_memcpy(tuple_elem_ptr(cell_ty, cell, 2), cap_alloca, env_size)
-                let tagged = wl_build_or(builder, wl_build_ptr_to_int(builder, cell, i64_ty), wl_const_int(i64_ty, closure_ctx_tag_owned(), 0))
-                ctx_ptr = wl_build_int_to_ptr(builder, tagged, ptr_ty)
+                ctx_ptr = if tagged_env:
+                    wl_build_int_to_ptr(builder, wl_build_or(builder, wl_build_ptr_to_int(builder, cell, intptr_ty), wl_const_int(intptr_ty, closure_ctx_tag_owned(), 0)), ptr_ty)
+                else:
+                    cell
 
         if is_extern_closure:
             return closure_fn
@@ -14515,10 +14571,61 @@ impl Codegen:
             sema_phase_bug(f"BUG: runtime helper '{name}' declared with {param_count} parameters; its prototype has {params.len()}")
         wl_function_type(ret_ty, list_data_i64(params), params.len(), 0)
 
+    mut fn resolve_sema_panic_handler_fn() -> i64:
+        let sym = sema.panic_handler_fn_sym
+        if sym == 0:
+            return 0
+        let fv = fn_values.get(sym)
+        if fv.is_some():
+            return fv.unwrap()
+        wl_get_named_function(llmod, function_symbol_name(sym))
+
+    mut fn emit_llvm_trap_and_unreachable():
+        var trap_fn = wl_get_named_function(llmod, "llvm.trap")
+        if trap_fn == 0:
+            let trap_ft = wl_function_type(wl_void_type(context), 0, 0, 0)
+            trap_fn = wl_add_function(llmod, "llvm.trap", trap_ft)
+        wl_build_call(builder, wl_global_get_value_type(trap_fn), trap_fn, 0, 0)
+        wl_build_unreachable(builder)
+
+    mut fn emit_no_std_panic_handler(msg_val: i64):
+        let handler = resolve_sema_panic_handler_fn()
+        let active_fn = wl_get_insert_function(builder)
+        if handler != 0 and active_fn != handler:
+            let ft = wl_global_get_value_type(handler)
+            if sema.panic_handler_param_count == 0:
+                let call = wl_build_call(builder, ft, handler, 0, 0)
+                if sema.panic_handler_returns_never:
+                    wl_add_call_attr(context, call, "noreturn")
+                    wl_build_unreachable(builder)
+                    return
+                emit_llvm_trap_and_unreachable()
+                return
+            if sema.panic_handler_param_count == 1:
+                let pty = wl_get_fn_param_type(ft, 0)
+                let src_msg = if msg_val != 0: msg_val else: gen_string_literal_raw("panic")
+                let arg = if wl_get_type_kind(pty) == wl_pointer_type_kind(): str_view_arg(src_msg) else: src_msg
+                let args = [arg]
+                let call = wl_build_call(builder, ft, handler, list_data_i64(args), 1)
+                if sema.panic_handler_returns_never:
+                    wl_add_call_attr(context, call, "noreturn")
+                    wl_build_unreachable(builder)
+                    return
+                emit_llvm_trap_and_unreachable()
+                return
+        emit_llvm_trap_and_unreachable()
+
     mut fn emit_runtime_panic(msg: &str) -> Unit:
+        if sema.no_std != 0:
+            let msg_val = if sema.panic_handler_param_count == 1: gen_string_literal_raw(msg) else: 0
+            emit_no_std_panic_handler(msg_val)
+            return
         emit_runtime_panic_value(gen_string_literal_raw(msg), gen_string_literal_raw(""))
 
     mut fn emit_runtime_panic_value(msg: i64, loc: i64) -> Unit:
+        if sema.no_std != 0:
+            emit_no_std_panic_handler(msg)
+            return
         let str_ty = str_llvm_type()
         let saved_fn = current_function
         current_function = wl_get_insert_function(builder)

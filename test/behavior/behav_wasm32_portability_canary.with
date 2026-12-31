@@ -1,0 +1,130 @@
+//! expect-stdout: ok
+
+use pre_d_build_runner
+use std.fs
+use std.os
+use std.process
+
+fn main:
+    let root = p7_repo_root()
+    let tool = p7_join(root, "tools/wasm2c.with")
+    let case_dir = p7_prepare_case("wasm32_portability_canary_0b", "wasm32_portability")
+
+    // 1. Build tools/wasm2c.with.
+    let tool_bin = p7_join(case_dir, if os() == "Windows": "wasm2c.exe" else: "wasm2c")
+    let built_tool = p7_run(case_dir, "build_wasm2c", "build\0" ++ tool ++ "\0-o\0" ++ tool_bin ++ "\0")
+    p7_assert_success(built_tool, "build tools/wasm2c.with")
+
+    // 2. Live wasm32 program covering:
+    //    - 3-byte, 4-byte high-bit (0x7123_4567 and -1), 7-byte, and 8-byte move closures
+    //    - escaping closures, closure cloning & repeated invocation & drop
+    //    - Box/List/str/slice allocation and 128-bit arithmetic
+    let prog_src =
+        "use std.box.Box\n\n" ++
+        "type ThreeBytes { a: u8, b: u8, c: u8 }\n" ++
+        "type SevenBytes { d: [u8; 7] }\n\n" ++
+        "fn make_c3(t: ThreeBytes) -> fn(u32) -> u32:\n" ++
+        "    move (d: u32) => (t.a as u32) + ((t.b as u32) << 8) + ((t.c as u32) << 16) + d\n\n" ++
+        "fn make_c4_high(x: u32) -> fn(u32) -> u32:\n" ++
+        "    move (d: u32) => x ^ d\n\n" ++
+        "fn make_c4_neg(x: i32) -> fn(i32) -> i32:\n" ++
+        "    move (d: i32) => x + d\n\n" ++
+        "fn make_c7(t: SevenBytes) -> fn(u32) -> u32:\n" ++
+        "    move (d: u32) => (t.d[0] as u32) + ((t.d[3] as u32) << 8) + ((t.d[6] as u32) << 16) + d\n\n" ++
+        "fn make_c8(x: u64) -> fn(u64) -> u64:\n" ++
+        "    move (d: u64) => x + d\n\n" ++
+        "fn apply_borrowed(f: fn(u32) -> u32, x: u32) -> u32: f(x)\n\n" ++
+        "fn main:\n" ++
+        "    assert(sizeof[SevenBytes]() == 7)\n" ++
+        "    var base: u32 = 100\n" ++
+        "    let borrowed = (x: u32) => base + x\n" ++
+        "    assert(apply_borrowed(borrowed, 23) == 123)\n" ++
+        "    let c3 = make_c3(ThreeBytes { a: 0x11, b: 0x22, c: 0xAB })\n" ++
+        "    assert(c3(1) == 0x00AB2212)\n" ++
+        "    let c4h = make_c4_high(0x7123_4567)\n" ++
+        "    let c4h_copy = c4h.clone()\n" ++
+        "    assert(c4h(0) == 0x7123_4567)\n" ++
+        "    assert(c4h_copy(0x0000_FFFF) == 0x7123_BA98)\n" ++
+        "    let c4n = make_c4_neg(-1)\n" ++
+        "    assert(c4n(10) == 9)\n" ++
+        "    let c7 = make_c7(SevenBytes { d: [0x01u8, 0, 0, 0x02u8, 0, 0, 0x80u8] })\n" ++
+        "    assert(c7(3) == 0x00800204)\n" ++
+        "    let c8 = make_c8(0x1234_5678_9ABC_DEF0)\n" ++
+        "    let c8_copy = c8.clone()\n" ++
+        "    assert(c8(1) == 0x1234_5678_9ABC_DEF1)\n" ++
+        "    assert(c8_copy(2) == 0x1234_5678_9ABC_DEF2)\n" ++
+        "    let b = Box.new(42i64)\n" ++
+        "    assert(b.into_inner() == 42i64)\n" ++
+        "    var xs = [10, 20, 30]\n" ++
+        "    xs.push(40)\n" ++
+        "    let s = \"hello\" ++ \"-wasm32\"\n" ++
+        "    assert(s == \"hello-wasm32\")\n" ++
+        "    let arr = [3i32, 6, 9]\n" ++
+        "    let sl = unsafe { slice(&raw const arr[0], 3) }\n" ++
+        "    assert(sl[0] + sl[1] + sl[2] == 18)\n" ++
+        "    let big: u128 = (1u128 << 80) + 12345u128\n" ++
+        "    let q = big / 17u128\n" ++
+        "    let r = big % 17u128\n" ++
+        "    assert(q * 17u128 + r == big)\n" ++
+        "    print(f\"canary=ok len={xs.len()} hi={c4h(0)}\")\n"
+    let prog_path = p7_join(case_dir, "canary.with")
+    let wasm_path = p7_join(case_dir, "canary.wasm")
+    let c_path = p7_join(case_dir, "canary.c")
+    assert(write_file(prog_path, prog_src).is_ok())
+
+    let built_wasm = p7_run(case_dir, "build_canary_wasm", "build\0--target=wasm32\0-O1\0" ++ prog_path ++ "\0-o\0" ++ wasm_path ++ "\0")
+    p7_assert_success(built_wasm, "compile canary.with for wasm32")
+
+    // 3. audit:codegen on wasm32 must report 0 violations AND IR must emit ZERO pointer bit-tagging on closures.
+    let audit_res = p7_run(case_dir, "audit_wasm32", "analyze\0--target=wasm32\0" ++ prog_path ++ "\0audit:codegen\0")
+    p7_assert_success(audit_res, "analyze --target=wasm32 audit:codegen")
+    let ir_res = p7_run(case_dir, "ir_wasm32", "ir\0--target=wasm32\0" ++ prog_path ++ "\0")
+    p7_assert_success(ir_res, "ir --target=wasm32 canary.with")
+    assert(ir_res.stdout.contains("closure.drop.nonnull"), "wasm32 IR missing untagged closure.drop.nonnull path")
+    assert(ir_res.stdout.contains("closure.clone.nonnull"), "wasm32 IR missing untagged closure.clone.nonnull path")
+    let c4_pos = ir_res.stdout.find("@make_c4_high(")
+    assert(c4_pos >= 0, "wasm32 IR missing make_c4_high")
+    let c4_tail = ir_res.stdout.slice(c4_pos, ir_res.stdout.len())
+    let c4_rel_end = c4_tail.find("\n}\n")
+    let c4_body = if c4_rel_end >= 0: c4_tail.slice(0, c4_rel_end) else: c4_tail
+    assert(not c4_body.contains("inttoptr") and not c4_body.contains("or i32") and not c4_body.contains("or disjoint i32"), f"wasm32 make_c4_high still emitted pointer bit-tagging:\n{c4_body}")
+
+    // 4. Translate & execute natively via wasm2c --standalone.
+    let tr = run_to_files_in(case_dir, &[tool_bin, wasm_path, c_path, "--standalone"], p7_join(case_dir, "tr.out"), p7_join(case_dir, "tr.err"))
+    assert(tr.code == 0)
+    let native_bin = p7_join(case_dir, if os() == "Windows": "canary_native.exe" else: "canary_native")
+    let cc_args = if os() == "Windows":
+        "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0-o\0" ++ native_bin ++ "\0"
+    else:
+        "cc\0-O1\0-std=c99\0-Wno-unused-label\0" ++ c_path ++ "\0-lm\0-o\0" ++ native_bin ++ "\0"
+    let cc_res = p7_run(case_dir, "compile_canary_c", cc_args)
+    p7_assert_success(cc_res, "compile standalone canary.c")
+    let ran = run_to_files_in(case_dir, &[native_bin], p7_join(case_dir, "run.out"), p7_join(case_dir, "run.err"))
+    assert(ran.code == 0, f"wasm32 canary exited {ran.code}: " ++ (read_file(p7_join(case_dir, "run.err")) ?? ""))
+    let out_text = read_file(p7_join(case_dir, "run.out")) ?? ""
+    assert(out_text.contains("canary=ok len=4 hi=1898136935\n"), f"unexpected wasm32 canary output: {out_text}")
+
+    // 5. Negative controls: unavailable capabilities rejected at compile time on wasm32.
+    let w_async = p7_join(case_dir, "w_async.with")
+    assert(write_file(w_async, "async fn f -> i32: 1\nfn main: {}\n").is_ok())
+    p7_assert_failure_contains(p7_run(case_dir, "reject_wasm_async", "check\0--target=wasm32\0" ++ w_async ++ "\0"), "fiber", "wasm32 rejects async fn")
+
+    let w_chan = p7_join(case_dir, "w_chan.with")
+    assert(write_file(w_chan, "fn main:\n    let (tx, rx) = chan[i32](1)\n    let _ = (tx, rx)\n").is_ok())
+    p7_assert_failure_contains(p7_run(case_dir, "reject_wasm_chan", "check\0--target=wasm32\0" ++ w_chan ++ "\0"), "fiber", "wasm32 rejects chan")
+
+    let w_thread = p7_join(case_dir, "w_os_spawn.with")
+    assert(write_file(w_thread, "use std.thread\nfn main:\n    let h = spawn_os(() => 1)\n    let _ = join(h)\n").is_ok())
+    p7_assert_failure_contains(p7_run(case_dir, "reject_wasm_thread", "check\0--target=wasm32\0" ++ w_thread ++ "\0"), "requires OS threads, which are unavailable on target wasm32", "wasm32 rejects spawn_os")
+
+    let w_scope = p7_join(case_dir, "w_os_scope.with")
+    assert(write_file(w_scope, "fn main:\n    let _ = scope s =>:\n        let h = s.spawn(() => 1)\n        h.join()\n").is_ok())
+    p7_assert_failure_contains(p7_run(case_dir, "reject_wasm_scope", "check\0--target=wasm32\0" ++ w_scope ++ "\0"), "requires OS threads, which are unavailable on target wasm32", "wasm32 rejects OS thread scope")
+
+    // 6. Negative controls: reserved targets rejected loudly before runtime/corpus discovery.
+    let triv = p7_join(case_dir, "triv.with")
+    assert(write_file(triv, "fn main: {}\n").is_ok())
+    p7_assert_failure_contains(p7_run(case_dir, "reject_wasm64", "build\0--target=wasm64\0" ++ triv ++ "\0-o\0" ++ p7_join(case_dir, "w64.wasm") ++ "\0"), "reserved", "wasm64 rejected as reserved")
+    p7_assert_failure_contains(p7_run(case_dir, "reject_darwin_x86_64", "build\0--target=darwin_x86_64\0" ++ triv ++ "\0-o\0" ++ p7_join(case_dir, "dx64") ++ "\0"), "reserved", "darwin_x86_64 rejected as reserved")
+
+    print("ok")

@@ -3476,7 +3476,10 @@ fn build_command_validate_target(options: &BuildCommandOptions, cfg: &ProjectCon
         with_eprint("error: invalid with.toml: unsupported target.default '" ++ cfg.target_default ++ "'")
         return 1
     if not build_graph_target_is_host(options.target_kind) and not target_spec_cross_supported(options.target_kind):
-        with_eprint("error: cross-target build for '" ++ build_graph_target_name(options.target_kind) ++ "' is not implemented yet; host is " ++ build_graph_target_name(build_graph_host_target_kind()))
+        if target_abi_for_kind(options.target_kind).status == TARGET_STATUS_RESERVED():
+            with_eprint("error: target '" ++ build_graph_target_name(options.target_kind) ++ "' is reserved (no runtime bundle is implemented yet); host is " ++ build_graph_target_name(build_graph_host_target_kind()))
+        else:
+            with_eprint("error: cross-target build for '" ++ build_graph_target_name(options.target_kind) ++ "' is not implemented yet; host is " ++ build_graph_target_name(build_graph_host_target_kind()))
         return 1
     0
 
@@ -3874,7 +3877,10 @@ fn cli_apply_platform_target(argc: i32) -> i32:
         with_eprint(parsed.error_msg)
         return 1
     if not build_graph_target_is_host(parsed.kind) and not target_spec_cross_supported(parsed.kind):
-        with_eprint("error: cross-target build for '" ++ build_graph_target_name(parsed.kind) ++ "' is not implemented yet; host is " ++ build_graph_target_name(build_graph_host_target_kind()))
+        if target_abi_for_kind(parsed.kind).status == TARGET_STATUS_RESERVED():
+            with_eprint("error: target '" ++ build_graph_target_name(parsed.kind) ++ "' is reserved (no runtime bundle is implemented yet); host is " ++ build_graph_target_name(build_graph_host_target_kind()))
+        else:
+            with_eprint("error: cross-target build for '" ++ build_graph_target_name(parsed.kind) ++ "' is not implemented yet; host is " ++ build_graph_target_name(build_graph_host_target_kind()))
         return 1
     cli_platform_target_kind = parsed.kind
     0

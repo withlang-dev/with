@@ -53,9 +53,21 @@ impl Sema:
         if no_std != 0:
             emit_error(feature ++ " requires std/fiber runtime", node)
             return
+        if not target_spec_has_fibers():
+            emit_error(feature ++ " requires the fiber runtime, which is unavailable on target " ++ target_spec_resolved_name(), node)
+            return
         if runtime_available != 0:
             return
         emit_error(feature ++ " requires the fiber runtime", node)
+
+    mut fn require_thread_runtime(node: i32, feature: &str):
+        if current_module_is_std_implementation():
+            return
+        if no_std != 0:
+            emit_error(feature ++ " requires hosted OS threads", node)
+            return
+        if not target_spec_has_threads():
+            emit_error(feature ++ " requires OS threads, which are unavailable on target " ++ target_spec_resolved_name(), node)
 
 type SemaDynTraitMethodInfo {
     ok: i32,
@@ -2857,7 +2869,29 @@ impl Sema:
                 continue
             let flags = ast.get_data2(decl)
             if (flags / FnFlags.PANIC_HANDLER) % 2 == 1:
-                has_panic_handler = 1
+                has_panic_handler = has_panic_handler + 1
+                if has_panic_handler > 1:
+                    emit_error("duplicate @[panic_handler]; only one panic handler is allowed in no_std", decl)
+                else:
+                    let ph_sym = fn_decl_semantic_symbol_at(decl as i32, ast.get_data0(decl), di)
+                    let ph_sig = get_sig(ph_sym)
+                    if ph_sig >= 0:
+                        let pc = sig_get_param_count(ph_sig)
+                        var sig_ok = false
+                        if pc == 0:
+                            sig_ok = true
+                        else if pc == 1:
+                            let p0 = resolve_alias(sig_param_type(ph_sig, 0) as TypeId)
+                            let p0k = get_type_kind(p0)
+                            if p0k == TypeKind.TY_STR or (p0k == TypeKind.TY_REF and get_type_kind(resolve_alias(get_type_d0(p0) as TypeId)) == TypeKind.TY_STR):
+                                sig_ok = true
+                        if not sig_ok:
+                            emit_error("@[panic_handler] must take 0 parameters or `msg: &str`", decl)
+                        else:
+                            panic_handler_fn_sym = ph_sym
+                            panic_handler_param_count = pc
+                            let ret_r = resolve_alias(sig_return_type(ph_sig) as TypeId)
+                            panic_handler_returns_never = get_type_kind(ret_r) == TypeKind.TY_NEVER
             if (flags / FnFlags.ENTRY) % 2 == 1:
                 has_entry = 1
             if (flags / FnFlags.NO_MAIN) % 2 == 1:
@@ -5799,6 +5833,7 @@ impl Sema:
             validate_c_export_signature(node, sig_idx, fn_name)
             check_c_export_against_declarations(node, sig_idx, fn_name)
         if ast.is_ffi_stack_fn_node(node as NodeId):
+            require_async_runtime(node, "@[ffi_stack]")
             if task_fns.contains(fn_name):
                 emit_error("@[ffi_stack] cannot be applied to an async function; stack switching does not permit fiber suspension (§14.19, #583)", node)
             let ffi_body = ast.get_data1(node as NodeId)
@@ -12130,6 +12165,7 @@ impl Sema:
             return typed_as(node, result)
 
         if kind == NodeKind.NK_SCOPE:
+            require_thread_runtime(node, "scope")
             let body = ast.get_data1(node as NodeId)
             let name = ast.get_data0(node as NodeId)
             push_scope()
@@ -16664,6 +16700,27 @@ impl Sema:
         if not names_global_place(sym): return 0
         module_literal_lets.get((local_file_id as i64) * 4294967296 + sym as i64) ?? 0
 
+    mut fn sequence_type_for_elem_in_decl(decl: i32, elem: i32) -> i32:
+        if core_without_alloc() and not current_module_is_std_implementation():
+            let cur_ty = typed_binding_types.get(decl) ?? 0
+            let cur_r = if cur_ty != 0: resolve_alias(cur_ty as TypeId) else: 0
+            if cur_r != 0 and get_type_kind(cur_r as TypeId) == TypeKind.TY_ARRAY:
+                return ensure_exact_type(TypeKind.TY_ARRAY, elem, get_type_d1(cur_r as TypeId), 0) as i32
+            let init = ast.get_data1(decl as NodeId)
+            let init_ty = if init != 0: typed_expr_types.get(init) ?? 0 else: 0
+            let init_r = if init_ty != 0: resolve_alias(init_ty as TypeId) else: 0
+            if init_r != 0 and get_type_kind(init_r as TypeId) == TypeKind.TY_ARRAY:
+                return ensure_exact_type(TypeKind.TY_ARRAY, elem, get_type_d1(init_r as TypeId), 0) as i32
+            if init != 0 and ast.kind(init as NodeId) == NodeKind.NK_ARRAY_LIT:
+                let fill_node = ast.get_data2(init as NodeId)
+                let arr_len = if fill_node != 0: array_fill_count(init, fill_node) else: ast.get_data1(init as NodeId)
+                if arr_len >= 0:
+                    return ensure_exact_type(TypeKind.TY_ARRAY, elem, arr_len, 0) as i32
+            return 0
+        let elem_args: List[i32] = []
+        elem_args.push(elem)
+        ensure_generic_inst_type(syms.list, elem_args, 1) as i32
+
     mut fn note_literal_demand(expr: i32, demanded: i32, use_node: i32):
         let let_node = literal_binding_let(expr)
         if let_node == 0 or demanded == 0:
@@ -16676,14 +16733,16 @@ impl Sema:
             if base != syms.list and base != syms.hashset and base != syms.btreeset:
                 return
         else if kind == TypeKind.TY_SLICE:
-            let elem_args: List[i32] = []
-            elem_args.push(get_type_d0(want as TypeId))
-            decided = ensure_generic_inst_type(syms.list, elem_args, 1) as i32
+            decided = sequence_type_for_elem_in_decl(let_node, get_type_d0(want as TypeId))
+            if decided == 0:
+                return
         else if kind != TypeKind.TY_ARRAY:
             return
         record_literal_demand(let_node, decided, if kind == TypeKind.TY_SLICE: -use_node else: use_node)
 
     mut fn note_literal_method_demand(recv_expr: i32, recv_ty: i32, field: i32, first_arg_ty: i32, use_node: i32):
+        if core_without_alloc() and not current_module_is_std_implementation():
+            return
         let let_node = literal_binding_let(recv_expr)
         if let_node == 0:
             return
@@ -22649,16 +22708,28 @@ impl Sema:
                 else if target_base == syms.hashmap or target_base == syms.btreemap:
                     emit_error("sequence literal cannot target a map; use [key: value] form", node)
                     return 0
+        var default_fixed_array = false
         if target_ty == 0 and expected_elem == 0 and collection_literal_hints.contains(node):
             target_base = collection_literal_hints.get(node).unwrap()
         if target_ty == 0 and target_base == 0:
-            target_base = syms.list
+            if core_without_alloc() and not current_module_is_std_implementation():
+                default_fixed_array = true
+            else:
+                target_base = syms.list
         if elem_count == 0:
             if target_ty == 0 and expected_elem != 0:
-                let empty_args: List[i32] = []
-                empty_args.push(expected_elem)
-                target_ty = ensure_generic_inst_type(target_base, empty_args, 1) as i32
+                if default_fixed_array:
+                    target_ty = ensure_exact_type(TypeKind.TY_ARRAY, expected_elem, 0, 0) as i32
+                else:
+                    let empty_args: List[i32] = []
+                    empty_args.push(expected_elem)
+                    target_ty = ensure_generic_inst_type(target_base, empty_args, 1) as i32
             if target_ty != 0:
+                if get_type_kind(resolve_alias(target_ty as TypeId)) == TypeKind.TY_ARRAY:
+                    let expected_len = get_type_d1(resolve_alias(target_ty as TypeId))
+                    if expected_len != 0:
+                        emit_error(f"array literal has 0 elements, but `" ++ type_name(target_ty) ++ f"` holds {expected_len} (§4.3a)", node)
+                        return 0
                 typed_expr_types.insert(node, target_ty)
                 return target_ty
             if has_expected_type != 0 and expected_expr_type != 0:
@@ -22720,6 +22791,8 @@ impl Sema:
                 return 0
         let result: TypeId = if target_ty != 0:
             target_ty as TypeId
+        else if default_fixed_array:
+            ensure_exact_type(TypeKind.TY_ARRAY, elem_type, array_len, 0)
         else:
             let hinted_args: List[i32] = []
             hinted_args.push(elem_type)
@@ -28298,6 +28371,7 @@ impl Sema:
         false
 
     mut fn chan_return_type(callee: i32) -> i32:
+        require_async_runtime(callee, "chan")
         var type_arg_node = ast.get_data1(callee as NodeId)
         if ast.kind(callee as NodeId) == NodeKind.NK_TYPE_GENERIC:
             let type_arg_start = ast.get_data1(callee as NodeId)
@@ -29559,6 +29633,7 @@ impl Sema:
         if check_comptime_call_restriction(fn_sym, node):
             return 0
         if fn_symbol_is_std_thread_spawn_os(fn_sym):
+            require_thread_runtime(node, "std.thread.spawn_os")
             record_global_concurrency_evidence(node, "std.thread.spawn_os")
         let raw_c_call = ast.kind((ast.get_data0(node as NodeId)) as NodeId) == NodeKind.NK_IDENT and raw_c_name_nodes.contains(ast.get_data0(node as NodeId))
         if not raw_c_call and callable_value_tid == 0 and fn_sym != 0 and facade_resources.len() > 0 and not current_file_is_generated("<facade ") and not current_file_is_generated("<c_import "):
@@ -30513,9 +30588,8 @@ impl Sema:
         let positions = iter_binding_positions_in(expr, decl)
         if positions.len() == 0:
             if not is_plain_numeric_type(want) or not list_literal_untyped_at(decl, -1): return 0
-            let whole_args: List[i32] = []
-            whole_args.push(want)
-            let whole = ensure_generic_inst_type(syms.list, whole_args, 1) as i32
+            let whole = sequence_type_for_elem_in_decl(decl, want)
+            if whole == 0: return 0
             let current_whole = if int_local_decisions.contains(decl): (int_local_decisions.get(decl).unwrap() / 4294967296) as i32 else: 0
             if current_whole != 0 and types_identical(whole, current_whole): return 0
             return whole
@@ -30526,15 +30600,16 @@ impl Sema:
             if not list_literal_untyped_at(decl, pos): continue
             if pos >= 0:
                 let cur_r = resolve_alias(current as TypeId)
-                if get_type_kind(cur_r) != TypeKind.TY_GENERIC_INST: continue
-                let tuple = resolve_alias(get_generic_inst_arg(cur_r as i32, 0) as TypeId)
+                let cur_k = get_type_kind(cur_r)
+                let cur_elem = if cur_k == TypeKind.TY_GENERIC_INST: get_generic_inst_arg(cur_r as i32, 0) else if cur_k == TypeKind.TY_ARRAY: get_type_d0(cur_r) else: 0
+                if cur_elem == 0: continue
+                let tuple = resolve_alias(cur_elem as TypeId)
                 if get_type_kind(tuple) != TypeKind.TY_TUPLE or pos >= get_type_d1(tuple): continue
                 let elems: List[i32] = []
                 for ei in 0..get_type_d1(tuple): elems.push(if ei == pos: want else: type_extra[get_type_d0(tuple) + ei])
                 elem = ensure_tuple_type(elems, elems.len()) as i32
-            let args: List[i32] = []
-            args.push(elem)
-            let decided = ensure_generic_inst_type(syms.list, args, 1) as i32
+            let decided = sequence_type_for_elem_in_decl(decl, elem)
+            if decided == 0: continue
             if int_local_decisions.contains(decl) and types_identical(decided, current): continue
             return decided
         0
@@ -30597,11 +30672,12 @@ impl Sema:
         let kind = ast.kind(node as NodeId)
         if kind == NodeKind.NK_INDEX:
             let base = ast.get_data0(node as NodeId)
-            if literal_binding_let(base) != 0 and ast.kind(base as NodeId) == NodeKind.NK_IDENT:
-                let elem_args: List[i32] = []
-                elem_args.push(expected)
-                note_literal_demand(base, ensure_generic_inst_type(syms.list, elem_args, 1) as i32, node)
-                return 1
+            let base_let = literal_binding_let(base)
+            if base_let != 0 and ast.kind(base as NodeId) == NodeKind.NK_IDENT:
+                let seq_ty = sequence_type_for_elem_in_decl(base_let, expected)
+                if seq_ty != 0:
+                    note_literal_demand(base, seq_ty, node)
+                    return 1
             return 0
         if kind == NodeKind.NK_GROUPED: return note_index_literal_demands(ast.get_data0(node as NodeId), expected)
         if kind == NodeKind.NK_BLOCK and ast.get_data2(node as NodeId) != 0: return note_index_literal_demands(ast.get_data2(node as NodeId), expected)
@@ -32230,6 +32306,14 @@ impl Sema:
         0
 
     fn fn_decl_is_main(decl: i32) -> bool: pool_resolve(ast.get_data0(decl as NodeId)) == "main"
+
+    fn has_fiber_runtime() -> bool: no_std == 0 and runtime_available != 0 and target_spec_has_fibers()
+
+    fn decl_requires_fiber_runtime(di: isize) -> bool:
+        if di < 0 or di >= decl_source_paths.len():
+            return false
+        let path = decl_source_paths[di]
+        sema_tier_path_is_std_implementation(path) and (path.ends_with("/std/task.with") or path.ends_with("\\std\\task.with") or path.ends_with("/std/channel.with") or path.ends_with("\\std\\channel.with"))
 
     fn sym_is_program_main(sym: i32) -> bool: sym != 0 and sym == pool_lookup_symbol("main")
 
@@ -39379,6 +39463,7 @@ impl Sema:
         if builtin != CallBuiltin.None:
             call_builtins.insert(node, builtin as i32)
         if fn_sym == syms.channel:
+            require_async_runtime(node, "Channel()")
             if arg_count > 1:
                 emit_error("Channel() expects zero or one capacity argument", node)
                 return 0

@@ -574,7 +574,8 @@ impl Zcu:
         out.resolve_receiver_field_names(self.pool, decl_is_c_import, [], file_package_ids())
         let is_no_std = prelude_mode != PRELUDE_FULL()
         let is_alloc = prelude_mode == PRELUDE_ALLOC()
-        let has_rt = prelude_mode == PRELUDE_FULL()
+        let has_rt = not is_no_std and project_config.runtime_available
+        let eff_profile = runtime_profile_resolve(is_no_std, is_alloc, has_rt)
         if out.has_comptime_nodes() or out.has_type_derives() or out.has_error_type_decls() or self.pool.lookup_symbol("JsonWriter") as i32 != 0:
             var pre_sema = Sema.init(self.pool, move self.diagnostics, out)
             pre_sema.decl_source_paths = sema_clone_str_list(decl_source_paths)
@@ -585,6 +586,7 @@ impl Zcu:
             pre_sema.source_text_names = sema_clone_str_list(source_text_names)
             pre_sema.source_texts = sema_clone_str_list(source_texts)
             pre_sema.runtime_available = has_rt as i32
+            pre_sema.runtime_profile = eff_profile
             if is_no_std:
                 pre_sema.no_std = 1
             if is_alloc:
@@ -625,6 +627,7 @@ impl Zcu:
             cap_sema.source_text_names = sema_clone_str_list(source_text_names)
             cap_sema.source_texts = sema_clone_str_list(source_texts)
             cap_sema.runtime_available = has_rt as i32
+            cap_sema.runtime_profile = eff_profile
             if is_no_std:
                 cap_sema.no_std = 1
             if is_alloc:
@@ -675,6 +678,7 @@ impl Zcu:
         sema.ci_omitted_symbols = sema_clone_str_str_hashmap(c_import_omitted_symbols)
         sema.tool_mode_entry_path = frontend_owned_text(tool_mode_entry_path)
         sema.runtime_available = (project_config.runtime_available) as i32
+        sema.runtime_profile = project_config_runtime_profile(project_config)
         sema.runtime_fiber_stack_size = project_config.runtime_fiber_stack_size
         sema.runtime_fiber_pool_size = project_config.runtime_fiber_pool_size
         sema.runtime_fiber_worker_count = project_config.runtime_fiber_worker_count
@@ -719,7 +723,8 @@ impl Zcu:
             let can_canonical_prefix = self.pool.symbol_count() == 0 and self.pool.type_count() == 0 and self.pool.value_count() == 0 and not module_source_has_override() and not bundle_corpus_affects_prelude(bundle_corpus) and not interface_eager
             let snap_eligible = not prelude_snapshot_disabled() and can_canonical_prefix
             let snap_dir = if snap_eligible: prelude_snapshot_dir(project_config.root_dir) else: ""
-            let snap_fp = if snap_dir.len() > 0: prelude_snapshot_fingerprint(prelude_mode, include_rt) else: ""
+            let snap_profile = project_config_runtime_profile(project_config)
+            let snap_fp = if snap_dir.len() > 0: prelude_snapshot_fingerprint(prelude_mode, include_rt, snap_profile) else: ""
             let snap_path = prelude_snapshot_path(snap_dir, snap_fp)
             var loaded_from_snap = false
             let t_snap = if do_profile: runtime_clock_nanos() else: 0
@@ -927,6 +932,7 @@ impl Zcu:
             pre_sema.ci_omitted_symbols = sema_clone_str_str_hashmap(c_import_omitted_symbols)
             pre_sema.tool_mode_entry_path = frontend_owned_text(tool_mode_entry_path)
             pre_sema.runtime_available = (project_config.runtime_available) as i32
+            pre_sema.runtime_profile = project_config_runtime_profile(project_config)
             if project_config.no_std:
                 pre_sema.no_std = 1
             if project_config.alloc_mode:
