@@ -1,0 +1,127 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoEmit
+
+fn draft(src: &str, raw: bool, selector: str) -> str:
+    var opts = GoEmitOptions.default()
+    opts.raw = raw
+    opts.fn_selector = selector
+    let result = go_emit_source("package p\n" ++ src ++ "\n", opts)
+    assert(result.ok)
+    result.output
+
+type Checks { failures: isize }
+
+impl Checks:
+    mut fn verify(ok: bool, label: &str):
+        if not ok:
+            eprint("failed: " ++ label)
+            failures += 1
+
+    mut fn predeclared(raw: bool):
+        let src = "func f(m map[int]int) int { delete(m,3); return len(m)+recover(side()) }\nvar delete = func(m map[int]int,i int){ m[i]=5 }\nvar len = func(m map[int]int) int { return 42 }\nfunc recover(x int) int { return x }"
+        let s = draft(src, raw, "f")
+        verify(s.contains("delete(m, 3)") and s.contains("len(m)") and s.contains("recover(side())"), "package shadowing during extraction")
+        let local = draft("func g(len func(int) int) int { recover := len; return recover(len(4)) }", raw, "")
+        verify(local.contains("recover(len(4))"), "parameter and local shadowing")
+        let pkg = draft("var f = func(recover func(int) int) int { return recover(side()) }\nfunc h(ch chan int){ close(ch) }\nvar close = func(c chan int){}", raw, "")
+        verify(pkg.contains("return recover(side())") and not pkg.contains("@migrate(recover)") and pkg.contains("close(ch)"), "package initializer closure")
+        let scoped = draft("func f(ch chan func(int) int){ select{ case recover := <-ch: _ = recover(side()) }; _ = recover() }", raw, "")
+        verify(scoped.contains("recover(side())") and scoped.split("@migrate(recover)").len() == 2, "select shadow lifetime")
+        let shadows = draft("const true = false\ntype int32 int\nfunc f(x bool) (int,bool) { if x { return int32(1), true }; return 0,false }", raw, "")
+        verify(shadows.contains("return (int32(1), true)") and not shadows.contains("-> Option"), "constant and type shadowing")
+        let fp = draft("type S struct { Fn *func(int) int }\nvar s S\nfunc f() int { return (*s.Fn)(4) }", raw, "f")
+        verify(fp.contains(")(4)") and not fp.contains(" as "), "function pointer call")
+        let ptr = draft("import p2 \"example.org/p2\"\nfunc f(v int) { _ = (*p2.T)(v); _ = (*unresolved)(v) }", raw, "")
+        verify(ptr.contains("as *mut p2.T") and ptr.contains("(*unresolved)(v)") and ptr.contains("@migrate(call-or-cast)"), "qualified and ambiguous pointer conversions")
+        let imports = draft("import pkg \"example.org/pkg\"\nfunc f(pkg S){_ = (*pkg.Fn)(side())}", raw, "")
+        verify(imports.contains("(*pkg.Fn)(side())") and not imports.contains(" as "), "shadowed import")
+
+    mut fn tuples():
+        let s = draft("func f(x bool)(int,bool){ if x { return side(), ((true)) }; return 0,(false) }\nfunc g(x int)(int,error){return x,(nil)}", false, "")
+        verify(s.contains("return Some(side())") and s.contains("return None") and s.contains("return Ok(x)"), "planned returns")
+        for use_site in ["var f = get", "var a,b = get(true)", "func use(){ f := get; _,_ = f(true) }", "func use(){ _ = func(){ x, ok := get(true); print(x,ok) } }"]:
+            let out = draft("func get(b bool)(int,bool){ if b{return 1,true};return 0,false }\n" ++ use_site, false, "get")
+            verify(out.contains("@migrate(tuple-bool)") and not out.contains("-> Option"), use_site)
+        for use_site in ["var f = read", "var a,b = read()", "func use(){ call(read) }", "func use(){ a,e := (read)(); print(a,e) }"]:
+            let out = draft("func read()(int,error){return 1,nil}\n" ++ use_site, false, "read")
+            verify(out.contains("@migrate(result-tuple)") and not out.contains("-> Result"), use_site)
+        let methods = draft("type Thing struct{}\nfunc (t Thing) Lookup(x bool)(int,bool){if x{return 1,true};return 0,false}\nfunc (t Thing) Name()(int,error){return 2,nil}\nfunc f(t Thing){v,ok:=t.Lookup(true);print(v,ok)}\nvar fn = Thing.Name", false, "")
+        verify(not methods.contains("-> Option") and not methods.contains("-> Result") and methods.contains("@migrate(receiver)"), "method caller and expression")
+        let unresolved = draft("type Thing struct{}\nfunc (t Thing) Try()(int,error){return 1,nil}\nfunc f(){x,e:=other().Try();print(x,e)}", false, "Thing.Try")
+        verify(unresolved.contains("@migrate(receiver)") and unresolved.contains("@migrate(result-tuple)"), "unresolved method receiver")
+        let shadow_type = draft("func f[bool any](v bool)(int,bool){if cond{return 7,true};return 0,false}", false, "")
+        verify(not shadow_type.contains("-> Option"), "predeclared type shadowed by type parameter")
+
+    mut fn bindings(raw: bool):
+        let named = draft("func f()(a int){ a,b := 3,4; _ = b; return }", raw, "")
+        verify(named.contains("\n    a = ") and named.contains("var b = ") and named.contains("return a\n") and not named.contains("a_"), "named return mixed declaration")
+        let init = draft("func f(x int) int { if x:=x+1; x>4 {return x}; for x:=1; x<4; x+=2 {print(x)}; switch x:=2; x {case 2:print(x)}; return x }", raw, "")
+        verify(not init.contains("\n    var x = ") and init.contains("\n    return x\n"), "initializer scope")
+        let loops = draft("func f(n int){p:=&n; for i:=0;i<n;i++{*p=0}; for j:=0;j<limit;j++{work()} }\nvar limit int", raw, "")
+        verify(loops.contains("while i < n:") and loops.contains("while j < limit:"), "unstable loop bounds")
+        let captured = draft("func f(n int){ set := func(){ n=0 }; for i:=0; i<n; i++ { set() } }", raw, "")
+        verify(captured.contains("while i < n:"), "captured loop bound")
+        let ranges = draft("func f(ss []int, a [3]int, m map[int]int){for _,o:=range ss{print(o)};for i,s:=range a{print(i,s)};for k,v:=range m{print(k,v)};for j,t:=range other(){print(j,t)}}", raw, "")
+        verify(ranges.contains("for o in ss:") and ranges.contains("for (i, s) in a.enumerate():") and ranges.contains("for (k, v) in m:") and ranges.contains("@migrate(range-kind)"), "slice array map and unknown ranges")
+        let stmt = draft("func f(xs []int,m map[int]int,b,c,d bool){ xs[next()] &^= mask(); m[3] &^= 4; _ = b == c == d; if b { defer cleanup() }; { defer done() }; switch {case b: if c {break}; work();fallthrough;default:other()} }", raw, "")
+        verify(stmt.split("next()").len() == 2 and stmt.contains("m[3] &^= 4") and stmt.contains("(b == c) == d"), "single evaluation and grouping")
+        verify(stmt.contains("defer:") and stmt.split("@migrate(defer-scope)").len() == 3 and stmt.contains("\n        fallthrough") and stmt.contains("\n            break"), "nested defer and switch transfers")
+        let channels = draft("func f(ch chan int){ v,ok := <-ch; print(v,ok); _ = make(<-chan <-chan int); _ = make(chan int,(0)) }", raw, "")
+        verify(channels.contains("@migrate(chan-recv-ok)") and not channels.contains(".unwrap()") and channels.contains("@migrate(unbuffered-chan)") and not channels.contains("].recv()"), "channel receive, direction and capacity")
+        let nested = if raw: "ChanRecv[ChanRecv[isize]]" else: "Receiver[Receiver[isize]]"
+        verify(channels.contains(nested), "nested receive-only channel")
+        let received = draft("func f(ch chan int){ var v,ok = <-ch; v,ok = (<-ch); print(v,ok) }", raw, "")
+        verify(not received.contains(".unwrap()") and received.split("@migrate(chan-recv-ok)").len() == 3, "receive declaration and assignment")
+        let closure = draft("func f(x int){ if x>0 { consume(func(x int) int { return x+1 }) } }", raw, "")
+        verify(closure.contains("\n            return ") and (closure.contains("fn(x_: isize)") == closure.contains("return x_ + 1")), "closure indentation and parameter binding")
+
+    mut fn tier2():
+        let body = draft("type S struct{X int}\nfunc f(){ a:=make([]S,0); a=append(a,S{X:1}); p:=&((a[0]).X); a=append(a,S{}); print(p,a[0].X) }", false, "")
+        verify(body.contains("@migrate(slice-aliasing)") and not body.contains(".push(") and body.contains("a[0].x"), "aliased indexed field")
+        let fields = draft("type S struct{X int}\nfunc f(){ s:=&S{X:1}; print(s.X);print(load().X) }", false, "")
+        verify(fields.contains("print(s.x)") and fields.contains("@migrate(field-name)"), "known and unresolved field access")
+        let boolean = draft("func f(m map[int]bool,a int) bool {return !m[a]}", false, "")
+        verify(boolean.contains("not (m.get(a) ?? false)"), "boolean map lookup precedence")
+        for src in ["type bool int\nfunc f(m map[int]bool) bool { return m[3] }", "func f[bool any](m map[int]bool) bool { return m[3] }"]:
+            let custom = draft(src, false, "")
+            verify(custom.contains("@migrate(map-borrow)") and not custom.contains("?? false"), src)
+        let method = draft("type string int\ntype E struct{}\nfunc (e E) Error() string { return 5 }", false, "")
+        verify(not method.contains("impl Error for E") and method.contains("-> string:"), "shadowed display result type")
+        let stdlib = draft("import \"fmt\"\nimport \"os\"\nimport \"errors\"\nfunc f(p string)(int,error){b,e:=os.ReadFile(p);print(b,e);return fmt.Println(3)}\nfunc g() error{return errors.New(\"a\")}", false, "")
+        verify(stdlib.contains("os.ReadFile(p)") and stdlib.contains("return fmt.Println(3)") and stdlib.contains("type MessageError {") and stdlib.contains("return MessageError {"), "stdlib result contexts and helper")
+        let collision = draft("import \"errors\"\ntype MessageError struct{}\nfunc f() error{return errors.New(\"x\")}", false, "f")
+        verify(collision.contains("type MessageError_") and collision.contains("return MessageError_"), "helper collision")
+        let mixed = draft("func f(a int) int { a,b := get(); print(b); return a }", false, "")
+        verify(mixed.split("get()").len() == 2 and mixed.contains("\n    a = ") and mixed.contains("\n    var b = "), "single-evaluation mixed short assignment")
+
+    mut fn diagnostics(raw: bool):
+        for expr in ["goarch.PtrSize == 8", "unsafe.Sizeof(x) == 4", "atomic.LoadUint64(p)", "atomic.StoreUint64(p,x)", "atomic.AddUint64(p,x)", "atomic.SwapUint64(p,x)", "atomic.CompareAndSwapUint64(p,x,y)", "atomic.Uint64{}", "atomic.Int64{}", "x << 63", "x & 0x12345"]:
+            let s = draft("import \"sync/atomic\"\nimport \"unsafe\"\nimport \"internal/goarch\"\nfunc f(){_ = " ++ expr ++ "}", raw, "f")
+            verify(s.contains("@migrate(portability)"), expr)
+        let directive = draft("//go:noescape\n// assembly entry\nfunc sigaltstack(p *int)", raw, "sigaltstack")
+        verify(directive.contains("@migrate(portability)") and directive.contains("//go:noescape"), "bodyless hazard and directive")
+        let generic = draft("func f[T ~int | ~uint](x T) T{return x}\ntype Pair[A,B any] struct{}\nfunc (p Pair[A,B]) Swap(){}", raw, "")
+        verify(generic.contains("@migrate(generic-constraint)") and generic.contains("~int | ~uint") and not generic.contains("Pair_A,B_"), "generic constraints and receiver")
+        for bad in ["switch a {bad stuff\ncase 10: return a}", "return a.", "return (a", "return h(a", "select {bad stuff\ncase <-ch: return a}"]:
+            var opts = GoEmitOptions.default()
+            opts.raw = raw
+            let r = go_emit_source("package p\nfunc f(a int) int {\n" ++ bad ++ "\n}\nfunc next(){}\n", opts)
+            verify(r.ok and r.stats.unsupported > 0 and r.output.contains("@migrate(unsupported)") and r.output.contains(bad.split("\n")[0].split("{").last().unwrap()) and r.output.contains("fn next("), bad)
+        var list = GoEmitOptions.default()
+        list.list_only = true
+        let u = go_emit_source("package p\nfunc שלום() {}\nfunc next(){}\n", list)
+        verify(not u.ok or u.output.contains("שלום"), "Unicode listing")
+        verify(not go_emit_source("# unrelated document\n", list).ok, "missing package")
+
+fn main:
+    var tests = Checks { failures: 0 }
+    tests.tuples()
+    tests.tier2()
+    for raw in [false, true]:
+        tests.predeclared(raw)
+        tests.bindings(raw)
+        tests.diagnostics(raw)
+    assert(tests.failures == 0)
+    print("ok")

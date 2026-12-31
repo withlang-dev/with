@@ -1,0 +1,15 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.process
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let path = f"out/go-options-{pid()}"
+    write_file(path ++ ".go", "package p\nfunc a(){}\nfunc b(){}\n").unwrap()
+    for flags in [["--fn", "a", "--fn", "b"], ["--fn=a", "--fn=b"], ["-o", path ++ ".one", "-o", path ++ ".two"], ["--list", "--stats"]]:
+        var argv = [compiler, "migrate", "go", path ++ ".go"]
+        for flag in flags: argv.push(flag)
+        let result = run_to_files(argv, path ++ ".out", path ++ ".err", 120000)
+        assert(result.code == 2 and read_file(path ++ ".err").unwrap().contains("error:"))
+    print("ok")
