@@ -125,16 +125,6 @@ fn go_indent_str(level: isize) -> str:
         i += 1
     out
 
-fn go_normalize_int_lit(raw: &str) -> str:
-    if raw.len() >= 2 and raw[0] == '0':
-        let c1 = raw[1]
-        if (c1 >= '0' and c1 <= '7') or c1 == '_':
-            var rest = raw.slice(1, raw.len())
-            if rest.len() > 0 and rest[0] == '_':
-                rest = rest.slice(1, rest.len())
-            return "0o" ++ rest
-    raw.to_owned()
-
 fn go_sanitize_inline_comment(text: &str) -> str:
     text.replace("\n", " ").replace("*/", "* /")
 
@@ -314,7 +304,7 @@ impl GoEmitter:
                 write_line(indent, "//   " ++ raw_line)
 
     mut fn emit_decl_hazards(indent: isize, decl_idx: isize):
-        let (flags, reasons) = scan_decl_hazards(ast, ast.decl_at(decl_idx), analysis, tier2.ident_binding)
+        let (flags, reasons) = scan_decl_hazards(ast, ast.decl_at(decl_idx), analysis, tier2.ident_binding, tier2.binding_type)
         if flags.has_unsafe:
             emit_marker_line(indent, "unsafe", "verify alignment & lifetime (" ++ reasons ++ ")")
         if flags.portability:
@@ -333,8 +323,7 @@ impl GoEmitter:
         if k == GoNodeKind.GNK_TYPE_IDENT:
             let nm = ast.node_text(ty)
             if t2_binding(ty) > 0: return t2_name_for_bid(t2_binding(ty), nm)
-            if analysis.declares(nm):
-                return nm
+            if analysis.declares(nm): return t2_ident_name(nm)
             if tier2.enabled and nm == "error":
                 if tier2.has_user_error_type:
                     stats.markers += 1
@@ -459,16 +448,9 @@ impl GoEmitter:
         stats.unsupported += 1
         "/* @migrate(unsupported): " ++ go_sanitize_inline_comment(ast.node_text(ty)) ++ " */"
 
-    fn join_result_types(types: &List[str]) -> str:
-        if types.len() == 0: return ""
-        if types.len() == 1: return types[0].to_owned()
-        var res = "("
-        var ti = 0
-        while ti < types.len():
-            if ti > 0: res = res ++ ", "
-            res = res ++ types[ti]
-            ti += 1
-        res ++ ")"
+    fn tuple_or_single(parts: &List[str]):
+        let joined = parts.join(", ")
+        if parts.len() <= 1: joined else: "(" ++ joined ++ ")"
 
     mut fn format_result_tuple(start_idx: isize, count: isize) -> str:
         var types = []
@@ -485,7 +467,7 @@ impl GoEmitter:
                     types.push(fty.to_owned())
                     ni += 1
             i += 1
-        join_result_types(types)
+        tuple_or_single(types)
 
     fn needs_parens(parent_op: i32, child: isize, is_rhs: bool) -> bool:
         if is_bool_lookup(child): return true
@@ -530,7 +512,7 @@ impl GoEmitter:
                     let nm = ast.node_text(pointee)
                     if t2_binding(pointee) > 0 or analysis.file_func_names.contains(nm) or analysis.file_var_names.contains(nm) or analysis.file_const_names.contains(nm) or analysis.import_aliases.contains(nm):
                         return ""
-                    if analysis.file_type_names.contains(nm): return "*mut " ++ nm
+                    if analysis.file_type_names.contains(nm): return "*mut " ++ t2_ident_name(nm)
                     let mapped = go_builtin_type_map(nm)
                     if mapped.len() > 0: return "*mut " ++ mapped
                     return ""
@@ -570,7 +552,7 @@ impl GoEmitter:
         if k == GoNodeKind.GNK_FLOAT_LIT or k == GoNodeKind.GNK_IMAG_LIT or k == GoNodeKind.GNK_RUNE_LIT or k == GoNodeKind.GNK_STRING_LIT:
             return ast.node_text(id)
         if k == GoNodeKind.GNK_PAREN:
-            return "(" ++ format_expr(ast.d0(id), iota_val) ++ ")"
+            return "(" ++ format_expr_in(ast.d0(id), iota_val, discarded) ++ ")"
         if k == GoNodeKind.GNK_TYPE_EXPR:
             return format_type_with_iota(ast.d0(id), iota_val)
         if k == GoNodeKind.GNK_UNARY:
@@ -916,7 +898,7 @@ impl GoEmitter:
                         named_ret_decls.push("var " ++ rn ++ ": " ++ rty_s ++ " // @migrate(zero-init): Go named return")
                         ni += 1
                 ri += 1
-            let ret_s = if res_types.len() > 0: " -> " ++ join_result_types(res_types) else: ""
+            let ret_s = if res_types.len() > 0: " -> " ++ tuple_or_single(res_types) else: ""
             let saved_out = out.to_str()
             out = StringBuilder.new()
             if active_named_return_count() > 0:
@@ -1047,14 +1029,16 @@ impl GoEmitter:
             let ex = ast.d1(id)
             let lc = ast.d2(id)
             let rc = ast.d3(id)
-            if rc == 1 and lc > 0 and op == GoTokenKind.GTK_EQ:
+            if op == GoTokenKind.GTK_EQ and lc > 0 and rc > 0:
                 var blanks = true
-                var bi = 0
-                while bi < lc:
-                    if ast.node_text(ast.extra_at(ex + bi)) != "_": blanks = false
-                    bi += 1
-                if blanks and ast.kind(ast.extra_at(ex + lc)) == GoNodeKind.GNK_CALL:
-                    write_line(indent, "_ = " ++ format_expr_in(ast.extra_at(ex + lc), -1, true))
+                for i in 0..lc:
+                    if ast.node_text(ast.extra_at(ex + i)) != "_":
+                        blanks = false
+                        break
+                if blanks and (lc == rc or (rc == 1 and ast.kind(unwrap_parens(ast, ast.extra_at(ex + lc))) == GoNodeKind.GNK_CALL)):
+                    var values = []
+                    for i in 0..rc: values.push(format_expr_in(ast.extra_at(ex + lc + i), -1, true))
+                    write_line(indent, "let _ = " ++ tuple_or_single(values))
                     return
             if lc == 2 and rc == 1:
                 let rhs = unwrap_parens(ast, ast.extra_at(ex + 2))
@@ -1190,8 +1174,7 @@ impl GoEmitter:
                         while tier2.all_local_names.contains(temp) or analysis.declares(temp): temp = temp ++ "_"
                         temps.push(temp)
                         ti += 1
-                    let rhs = if rc == 1: rhs_vals[0] else: "(" ++ rhs_vals.join(", ") ++ ")"
-                    write_line(indent, "let (" ++ temps.join(", ") ++ ") = " ++ rhs)
+                    write_line(indent, "let " ++ tuple_or_single(temps) ++ " = " ++ tuple_or_single(rhs_vals))
                     ti = 0
                     while ti < lc:
                         let lhs = ast.extra_at(ex + ti)
@@ -1287,12 +1270,14 @@ impl GoEmitter:
         if k == GoNodeKind.GNK_RETURN_STMT:
             let rc = ast.d1(id)
             if cur_fn_ret_mode == GoFnRetMode.ResultMessageError or cur_fn_ret_mode == GoFnRetMode.OptionSomeNone:
-                let decision = tier2.returns.get(id).unwrap()
-                let payload = decision.payload
-                let tag = decision.variant
-                let suffix = if payload > 0: "(" ++ format_expr(payload, -1) ++ ")" else: ""
-                write_line(indent, "return " ++ tag ++ suffix)
-                return
+                match tier2.returns.get(id):
+                    Some(decision) =>
+                        let payload = decision.payload
+                        let tag = decision.variant
+                        let suffix = if payload > 0: "(" ++ format_expr(payload, -1) ++ ")" else: ""
+                        write_line(indent, "return " ++ tag ++ suffix)
+                        return
+                    None => emit_marker_line(indent, "return-decision", "missing return rewrite, verify the original Go return against the signature")
             if rc == 0:
                 let base = named_ret_base()
                 let nrc = active_named_return_count()
@@ -1379,7 +1364,6 @@ impl GoEmitter:
         emit_simple_stmt(id, indent)
 
     mut fn emit_if_stmt(id: isize, outer: isize, is_else_if: bool):
-        let indent = init_indent(ast.d0(id), outer, is_else_if)
         if tier2.enabled and tier2.fn_elided_err_ifs.contains(id):
             return
         let init_st = ast.d0(id)
@@ -1387,8 +1371,9 @@ impl GoEmitter:
         let then_blk = ast.d2(id)
         let else_nd = ast.d3(id)
         if ast.subtree_unsupported_count(init_st) > 0 or ast.subtree_unsupported_count(cond) > 0:
-            emit_unsupported_comment(indent, ast.node_text(id))
+            emit_unsupported_comment(outer, ast.node_text(id))
             return
+        let indent = init_indent(init_st, outer, is_else_if)
         if is_else_if and init_st > 0 and ast.kind(init_st) != GoNodeKind.GNK_EMPTY_STMT:
             write_line(indent, "else:")
             emit_simple_stmt(init_st, indent + 1)
@@ -1414,15 +1399,15 @@ impl GoEmitter:
                 emit_block_body(else_nd, indent + 1)
 
     mut fn emit_switch_stmt(id: isize, outer: isize, pending_label: &str):
-        let indent = init_indent(ast.d0(id), outer, false)
         let is_type_sw = ast.kind(id) == GoNodeKind.GNK_TYPE_SWITCH_STMT
         let init_st = ast.d0(id)
         let tag_or_guard = ast.d1(id)
         let cstart = ast.d2(id)
         let ccount = ast.d3(id)
         if ast.subtree_unsupported_count(init_st) > 0 or ast.subtree_unsupported_count(tag_or_guard) > 0:
-            emit_unsupported_comment(indent, ast.node_text(id))
+            emit_unsupported_comment(outer, ast.node_text(id))
             return
+        let indent = init_indent(init_st, outer, false)
         if init_st > 0:
             emit_simple_stmt(init_st, indent)
         if pending_label.len() > 0:
@@ -1698,6 +1683,17 @@ impl GoEmitter:
             emit_stmt(ast.extra_at(ast.d0(block_id) + si), indent)
             si += 1
 
+    mut fn format_type_params(start: isize, count: isize, indent: isize):
+        if count == 0: return ""
+        var names = []
+        for i in 0..count:
+            let fld = ast.extra_at(start + i)
+            emit_marker_line(indent, "generic-constraint", ast.node_text(fld))
+            for ni in 0..ast.field_name_count(fld):
+                let bid = t2_decl_binding(declaration_key(ast, fld, ni))
+                names.push(t2_name_for_bid(bid, ast.field_name(fld, ni)))
+        "[" ++ names.join(", ") ++ "]"
+
     mut fn emit_decl_node(dn: isize, indent: isize):
         expr_indent = indent
         stats.decls += 1
@@ -1822,28 +1818,12 @@ impl GoEmitter:
             var si = 0
             while si < ast.d1(dn):
                 let sp = ast.extra_at(ast.d0(dn) + si)
-                let tname = t2_name_for_bid(t2_decl_binding(declaration_key(ast, sp, 0)), ast.slice_text(ast.d0(sp), ast.d1(sp)))
+                let raw_name = ast.slice_text(ast.d0(sp), ast.d1(sp))
+                let tname = t2_name_for_bid(t2_decl_binding(declaration_key(ast, sp, 0)), raw_name)
                 let is_alias = ast.d2(sp) == 1
                 let ex = ast.d3(sp)
                 let ty = ast.extra_at(ex)
-                let tp_count = ast.extra_at(ex + 1)
-                var tp_s = ""
-                if tp_count > 0:
-                    tp_s = "["
-                    var ti = 0
-                    var emitted_tp = 0
-                    while ti < tp_count:
-                        let fld = ast.extra_at(ex + 2 + ti)
-                        emit_marker_line(indent, "generic-constraint", ast.node_text(fld))
-                        let nc = ast.field_name_count(fld)
-                        var ni = 0
-                        while ni < nc:
-                            if emitted_tp > 0: tp_s = tp_s ++ ", "
-                            tp_s = tp_s ++ ast.field_name(fld, ni)
-                            emitted_tp += 1
-                            ni += 1
-                        ti += 1
-                    tp_s = tp_s ++ "]"
+                let tp_s = format_type_params(ex + 2, ast.extra_at(ex + 1), indent)
                 if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT and not is_alias:
                     let vis_t = if tier2.enabled and indent == 0 and go_is_exported(tname): "pub " else: ""
                     write_line(indent, vis_t ++ "type " ++ tname ++ tp_s ++ " {")
@@ -1874,7 +1854,7 @@ impl GoEmitter:
                                     write_line(indent + 1, f"_pad_{pad_idx}: {fty_s}, // @migrate(blank-field): layout padding" ++ tag_s)
                                 else:
                                     let vis_f = if tier2.enabled and go_is_exported(fnm): "pub " else: ""
-                                    let out_fnm = if tier2.enabled: (tier2.struct_field_renames.get(tname ++ "." ++ fnm) ?? go_to_snake_case(fnm)) else: fnm.to_owned()
+                                    let out_fnm = if tier2.enabled: (tier2.struct_field_renames.get(raw_name ++ "." ++ fnm) ?? go_to_snake_case(fnm)) else: fnm.to_owned()
                                     write_line(indent + 1, vis_f ++ out_fnm ++ ": " ++ fty_s ++ "," ++ tag_s)
                                 ni += 1
                         fi += 1
@@ -1956,7 +1936,7 @@ impl GoEmitter:
         if recv > 0:
             if is_impl_method:
                 cur_recv_var = tier2.fn_recv_var_name.get(dn) ?? ""
-                cur_recv_type = tier2.fn_recv_type_name.get(dn) ?? ""
+                cur_recv_type = t2_ident_name(tier2.fn_recv_type_name.get(dn) ?? "")
                 cur_recv_bid = tier2.fn_recv_binding_id.get(dn) ?? 0
             else:
                 cur_recv_var = ""
@@ -1980,22 +1960,7 @@ impl GoEmitter:
             cur_recv_type = ""
             cur_recv_bid = 0
 
-        var tp_s = ""
-        if tp_count > 0:
-            tp_s = "["
-            var ti = 0
-            var em = 0
-            while ti < tp_count:
-                let fld = ast.extra_at(ex + 4 + ti)
-                emit_marker_line(indent, "generic-constraint", ast.node_text(fld))
-                var ni = 0
-                while ni < ast.field_name_count(fld):
-                    if em > 0: tp_s = tp_s ++ ", "
-                    tp_s = tp_s ++ ast.field_name(fld, ni)
-                    em += 1
-                    ni += 1
-                ti += 1
-            tp_s = tp_s ++ "]"
+        let tp_s = format_type_params(ex + 4, tp_count, indent)
 
         var pi = 0
         var unnamed_idx = 0
@@ -2049,7 +2014,7 @@ impl GoEmitter:
                         named_ret_decls.push("var " ++ rn_em ++ ": " ++ rty_s ++ " // @migrate(zero-init): Go named return")
                     ni += 1
             ri += 1
-        var ret_s = if res_types.len() > 0: " -> " ++ join_result_types(res_types) else: ""
+        var ret_s = if res_types.len() > 0: " -> " ++ tuple_or_single(res_types) else: ""
         if tier2.enabled and res_types.len() == 2:
             if ret_mode == GoFnRetMode.ResultMessageError:
                 needs_message_error = true

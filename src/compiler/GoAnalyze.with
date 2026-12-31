@@ -29,6 +29,20 @@ impl GoAnalysis:
     fn declares(name: &str) -> bool:
         file_type_names.contains(name) or file_func_names.contains(name) or file_const_names.contains(name) or file_var_names.contains(name) or import_aliases.contains(name)
 
+    fn ident_type(ast: &GoAstPool, id: isize, bindings: &HashMap[isize, isize], types: &HashMap[isize, isize]) -> isize:
+        let bid = bindings.get(id) ?? 0
+        if bid > 0: return types.get(bid) ?? 0
+        let name = ast.node_text(id)
+        match file_var_names.get(name):
+            Some(di) =>
+                let decl = ast.decl_at(di)
+                for i in 0..ast.d1(decl):
+                    let sp = ast.extra_at(ast.d0(decl) + i)
+                    for n in 0..ast.d1(sp):
+                        if ast.var_spec_name(sp, n) == name: return ast.const_spec_type(sp)
+            None => ()
+        0
+
 type GoFnLookup {
     ok: bool,
     fn_index: isize,
@@ -79,7 +93,7 @@ fn type_is_atomic_uintptr(ast: &GoAstPool, ty: isize, aliases: &HashMap[str, str
     if k == GoNodeKind.GNK_TYPE_QUALIFIED:
         let pkg = ast.slice_text(ast.d0(ty), ast.d1(ty))
         let nm = ast.slice_text(ast.d2(ty), ast.d3(ty))
-        let imp = aliases.get(pkg) ?? pkg
+        let imp = aliases.get(pkg) ?? ""
         if (imp == "atomic" or imp.ends_with("/atomic")) and (nm == "Uintptr" or nm == "Pointer" or nm == "Uint64" or nm == "Int64"):
             return true
     if k == GoNodeKind.GNK_TYPE_INDEX:
@@ -213,32 +227,40 @@ fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
             i += 1
     out
 
-fn go_is_zero_int_lit(ast: &GoAstPool, id: isize) -> bool:
-    if id > 0 and ast.kind(id) == GoNodeKind.GNK_PAREN:
-        return go_is_zero_int_lit(ast, ast.d0(id))
-    if id <= 0 or ast.kind(id) != GoNodeKind.GNK_INT_LIT: return false
-    let t = ast.node_text(id)
-    if t.len() == 0: return false
-    var i = 0
-    if t.len() >= 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X' or t[1] == 'b' or t[1] == 'B' or t[1] == 'o' or t[1] == 'O'):
-        i = 2
-    var saw_digit = false
-    while i < t.len():
-        let c = t[i]
-        if c == '_':
-            i += 1
-            continue
-        if c != '0':
-            return false
-        saw_digit = true
-        i += 1
-    saw_digit
+fn unwrap_parens(ast: &GoAstPool, id: isize) -> isize:
+    var cur = id
+    while cur > 0 and ast.kind(cur) == GoNodeKind.GNK_PAREN:
+        cur = ast.d0(cur)
+    cur
 
-fn is_bitpack_shift_or_mask(ast: &GoAstPool, id: isize) -> bool:
+fn go_normalize_int_lit(raw: &str) -> str:
+    if raw.len() >= 2 and raw[0] == '0':
+        let c = raw[1]
+        if (c >= '0' and c <= '7') or c == '_':
+            return "0o" ++ raw.slice(if c == '_': 2 else: 1, raw.len())
+    raw.to_owned()
+
+fn go_int_literal(ast: &GoAstPool, id: isize) -> Option[i32]:
+    let expr = unwrap_parens(ast, id)
+    if expr <= 0 or ast.kind(expr) != GoNodeKind.GNK_INT_LIT: return None
+    go_normalize_int_lit(ast.node_text(expr)).replace("_", "").parse()
+
+fn go_is_zero_int_lit(ast: &GoAstPool, id: isize): (go_int_literal(ast, id) ?? -1) == 0
+
+fn is_bitpack_shift_or_mask(ast: &GoAstPool, id: isize, analysis: &GoAnalysis, bindings: &HashMap[isize, isize], types: &HashMap[isize, isize]) -> bool:
     let op = ast.d0(id)
-    if ast.kind(id) == GoNodeKind.GNK_ASSIGN_STMT:
-        return op == GoTokenKind.GTK_SHL_EQ or op == GoTokenKind.GTK_SHR_EQ or op == GoTokenKind.GTK_AMP_EQ or op == GoTokenKind.GTK_AND_NOT_EQ
-    op == GoTokenKind.GTK_SHL or op == GoTokenKind.GTK_SHR or op == GoTokenKind.GTK_AMP or op == GoTokenKind.GTK_AND_NOT
+    let shift = op == GoTokenKind.GTK_SHL or op == GoTokenKind.GTK_SHR or op == GoTokenKind.GTK_SHL_EQ or op == GoTokenKind.GTK_SHR_EQ
+    let mask = op == GoTokenKind.GTK_AMP or op == GoTokenKind.GTK_AND_NOT or op == GoTokenKind.GTK_AMP_EQ or op == GoTokenKind.GTK_AND_NOT_EQ
+    if not shift and not mask: return false
+    let assignment = ast.kind(id) == GoNodeKind.GNK_ASSIGN_STMT
+    if assignment and (ast.d2(id) != 1 or ast.d3(id) != 1): return true
+    let rhs = if assignment: ast.extra_at(ast.d1(id) + 1) else: ast.d2(id)
+    let limit = if shift: 16 else: 256
+    if (go_int_literal(ast, rhs) ?? limit) >= limit: return true
+    let lhs = unwrap_parens(ast, if assignment: ast.extra_at(ast.d1(id)) else: ast.d1(id))
+    if ast.kind(lhs) != GoNodeKind.GNK_IDENT: return ast.kind(lhs) != GoNodeKind.GNK_INT_LIT
+    let ty = analysis.ident_type(ast, lhs, bindings, types)
+    ast.kind(ty) == GoNodeKind.GNK_TYPE_PTR or type_is_uintptr_like(ast, ty, analysis.uintptr_types)
 
 type HazardScanState {
     flags: GoHazardFlags,
@@ -246,7 +268,7 @@ type HazardScanState {
 }
 
 impl HazardScanState:
-    mut fn scan_subtree(ast: &GoAstPool, root: isize, analysis: &GoAnalysis, bindings: &HashMap[isize, isize]):
+    mut fn scan_subtree(ast: &GoAstPool, root: isize, analysis: &GoAnalysis, bindings: &HashMap[isize, isize], types: &HashMap[isize, isize]):
         var stack = [root]
         while stack.len() > 0:
             let id = stack.pop() ?? 0
@@ -270,7 +292,7 @@ impl HazardScanState:
             else if k == GoNodeKind.GNK_TYPE_QUALIFIED:
                 let pkg = ast.slice_text(ast.d0(id), ast.d1(id))
                 let nm = ast.slice_text(ast.d2(id), ast.d3(id))
-                let imp = analysis.import_aliases.get(pkg) ?? pkg
+                let imp = analysis.import_aliases.get(pkg) ?? ""
                 if not bindings.contains(id):
                     if imp == "unsafe":
                         flags.has_unsafe = true
@@ -288,7 +310,7 @@ impl HazardScanState:
                 if ast.kind(base) == GoNodeKind.GNK_IDENT:
                     let bname = ast.node_text(base)
                     if not bindings.contains(base):
-                        let imp = analysis.import_aliases.get(bname) ?? bname
+                        let imp = analysis.import_aliases.get(bname) ?? ""
                         if sel == "PtrSize" or sel == "IntSize" or sel == "UintSize" or sel == "RegSize" or sel == "WordSize":
                             flags.portability = true
                             reasons = append_reason(reasons, bname ++ "." ++ sel)
@@ -314,7 +336,7 @@ impl HazardScanState:
             else if k == GoNodeKind.GNK_TYPE_INTERFACE and ast.d1(id) == 0:
                 flags.tier3 = true
                 reasons = append_reason(reasons, "interface{}")
-            else if (k == GoNodeKind.GNK_BINARY or k == GoNodeKind.GNK_ASSIGN_STMT) and is_bitpack_shift_or_mask(ast, id):
+            else if (k == GoNodeKind.GNK_BINARY or k == GoNodeKind.GNK_ASSIGN_STMT) and is_bitpack_shift_or_mask(ast, id, analysis, bindings, types):
                 flags.portability = true
                 reasons = append_reason(reasons, "bit-packing")
             else if k == GoNodeKind.GNK_CALL:
@@ -337,12 +359,12 @@ impl HazardScanState:
             for c in collect_decl_children(ast, id):
                 stack.push(c)
 
-fn scan_decl_hazards(ast: &GoAstPool, root: isize, analysis: &GoAnalysis, bindings: &HashMap[isize, isize]) -> (GoHazardFlags, str):
+fn scan_decl_hazards(ast: &GoAstPool, root: isize, analysis: &GoAnalysis, bindings: &HashMap[isize, isize], types: &HashMap[isize, isize]) -> (GoHazardFlags, str):
     var st = HazardScanState {
         flags: GoHazardFlags { portability: false, has_unsafe: false, runtime_gc: false, tier3: false, unbuffered_chan: false },
         reasons: "",
     }
-    st.scan_subtree(ast, root, analysis, bindings)
+    st.scan_subtree(ast, root, analysis, bindings, types)
     (st.flags, st.reasons)
 
 fn go_analyze(ast: &GoAstPool) -> GoAnalysis:

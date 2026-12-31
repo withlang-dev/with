@@ -8,18 +8,19 @@ fn main:
     let compiler = env("WITH_TEST_COMPILER")
     let path = f"out/go-execution-{pid()}"
     let src = "package p\nfunc find(b bool)(int,bool){if b{return side(),(true)};return 0,(false)}\nfunc read(x int)(int,error){return x,((nil))}\nfunc recover(x int) int{return x+1}\nfunc call() int{return recover(side())}\nfunc named()(a int){a,b:=3,4;return}\nfunc scope(x int) int {if x:=x+1;x>4{return x};return x}\n"
-    let draft = go_emit_source(src, GoEmitOptions.default())
+    let extra = "func pair()(int,int){return side(),0}\nfunc discard(){_,_=pair(); _=7&1; _,_=7,side()}\nfunc identity[match any](x match) match {return x}\n"
+    let draft = go_emit_source(src ++ extra, GoEmitOptions.default())
     assert(draft.ok)
     var opts = GoEmitOptions.default()
     opts.fn_selector = "caller"
     let calls = go_emit_source("package p\nfunc caller(m map[int]int) int {delete(m,3);return len(m)}\nvar len = func(m map[int]int) int{return 91}\nvar delete = func(m map[int]int,x int){m[x]=5}\n", opts)
     assert(calls.ok)
     let harness = "use std.collections.HashMap\nfn delete(m: &HashMap[isize, isize], k: isize): print(k)\nfn len(m: &HashMap[isize, isize]) -> isize: 91\nfn side() -> isize:\n    print(\"called\")\n    7\n"
-    let program = harness ++ draft.output ++ calls.output ++ "\nfn main:\n    print(find(true) ?? -1)\n    print(find(false) ?? -1)\n    print(read(42).unwrap())\n    print(call())\n    print(named())\n    print(scope(1))\n    print(caller(HashMap.new()))\n"
+    let program = harness ++ draft.output ++ calls.output ++ "\nfn main:\n    print(find(true) ?? -1)\n    print(find(false) ?? -1)\n    print(read(42).unwrap())\n    print(call())\n    print(named())\n    print(scope(1))\n    print(caller(HashMap.new()))\n    discard()\n    print(identity(42))\n"
     write_file(path ++ ".with", program).unwrap()
     let result = run_to_files([compiler, "run", path ++ ".with"], path ++ ".out", path ++ ".err", 120000)
     if result.code != 0:
         eprint(program ++ read_file(path ++ ".err").unwrap())
     assert(result.code == 0)
-    assert(read_file(path ++ ".out").unwrap().trim() == "called\n7\n-1\n42\ncalled\n8\n3\n1\n3\n91")
+    assert(read_file(path ++ ".out").unwrap().trim() == "called\n7\n-1\n42\ncalled\n8\n3\n1\n3\n91\ncalled\ncalled\n42")
     print("ok")

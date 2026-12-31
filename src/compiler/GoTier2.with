@@ -149,12 +149,6 @@ fn go_to_snake_case(name: &str) -> str:
         i += 1
     go_escape_ident(sb.to_str())
 
-fn unwrap_parens(ast: &GoAstPool, id: isize) -> isize:
-    var cur = id
-    while cur > 0 and ast.kind(cur) == GoNodeKind.GNK_PAREN:
-        cur = ast.d0(cur)
-    cur
-
 fn type_base_ident(ast: &GoAstPool, ty: isize) -> str:
     var cur = ty
     while cur > 0 and (ast.kind(cur) == GoNodeKind.GNK_TYPE_PAREN or ast.kind(cur) == GoNodeKind.GNK_TYPE_PTR):
@@ -314,6 +308,13 @@ impl ScopeResolver:
         if defined_structs.contains(bty):
             binding_struct_type.insert(bid, bty)
 
+    mut fn declare_type_params(ast: &GoAstPool, start: isize, count: isize):
+        for i in 0..count:
+            let field = ast.extra_at(start + i)
+            for ni in 0..ast.field_name_count(field):
+                let bid = declare_local(ast.field_name(field, ni))
+                decl_stmt_binding.insert(declaration_key(ast, field, ni), bid)
+
     mut fn walk_body(ast: &GoAstPool, body: isize):
         if body <= 0: return
         if ast.kind(body) != GoNodeKind.GNK_BLOCK:
@@ -327,6 +328,13 @@ impl ScopeResolver:
     mut fn walk_node(ast: &GoAstPool, id: isize):
         if id <= 0: return
         let k = ast.kind(id)
+        if k == GoNodeKind.GNK_TYPE_SPEC:
+            let ex = ast.d3(id)
+            push_scope()
+            declare_type_params(ast, ex + 2, ast.extra_at(ex + 1))
+            for c in go_collect_decl_children(ast, id): walk_node(ast, c)
+            pop_scope()
+            return
         if k == GoNodeKind.GNK_IDENT or k == GoNodeKind.GNK_TYPE_IDENT or k == GoNodeKind.GNK_TYPE_QUALIFIED:
             let nm = if k == GoNodeKind.GNK_TYPE_QUALIFIED: ast.slice_text(ast.d0(id), ast.d1(id)) else: ast.node_text(id)
             let bid = lookup(nm)
@@ -558,7 +566,7 @@ impl ScopeResolver:
                     let sp = ast.extra_at(ast.d0(d) + si)
                     let bid = declare_local(ast.slice_text(ast.d0(sp), ast.d1(sp)))
                     decl_stmt_binding.insert(declaration_key(ast, sp, 0), bid)
-                    walk_node(ast, ast.extra_at(ast.d3(sp)))
+                    walk_node(ast, sp)
                     si += 1
                 return
         for c in go_collect_decl_children(ast, id):
@@ -654,6 +662,9 @@ type ReturnScan {
 }
 
 impl ReturnScan:
+    fn unmodified_guard(ast: &GoAstPool, plan: &GoTier2Plan, root: isize, bid: isize):
+        if subtree_mutates_binding(ast, plan.ident_binding, root, bid): 0 else: bid
+
     mut fn scan(ast: &GoAstPool, plan: &GoTier2Plan, analysis: &GoAnalysis, id: isize, option: bool, non_nil_bid: isize):
         if id <= 0: return
         let k = ast.kind(id)
@@ -686,15 +697,16 @@ impl ReturnScan:
                 failure = true
             return
         if not option and k == GoNodeKind.GNK_IF_STMT:
+            let inherited = unmodified_guard(ast, plan, ast.d0(id), non_nil_bid)
             let guard = err_not_nil_cond_binding(ast, plan.ident_binding, analysis, ast.d1(id))
-            let active = if guard > 0: guard else: non_nil_bid
+            let active = if guard > 0: guard else: inherited
             let then_block = ast.d2(id)
-            let safe = not subtree_mutates_binding(ast, plan.ident_binding, then_block, active)
-            scan(ast, plan, analysis, then_block, false, if safe: active else: 0)
-            scan(ast, plan, analysis, ast.d3(id), false, non_nil_bid)
+            let else_block = ast.d3(id)
+            scan(ast, plan, analysis, then_block, false, unmodified_guard(ast, plan, then_block, active))
+            scan(ast, plan, analysis, else_block, false, unmodified_guard(ast, plan, else_block, inherited))
             return
         for c in go_collect_decl_children(ast, id):
-            scan(ast, plan, analysis, c, option, non_nil_bid)
+            scan(ast, plan, analysis, c, option, unmodified_guard(ast, plan, c, non_nil_bid))
 
 fn fn_uses_receiver_unsafely(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, body: isize, recv_bid: isize, allow_field_mut: bool) -> bool:
     if body <= 0 or recv_bid <= 0: return false
@@ -746,21 +758,7 @@ impl GoTier2Plan:
         let base = unwrap_parens(ast, id)
         if base <= 0: return 0
         if ast.kind(base) == GoNodeKind.GNK_IDENT:
-            let bid = ident_binding.get(base) ?? 0
-            if bid > 0: return binding_type.get(bid) ?? 0
-            let name = ast.node_text(base)
-            match analysis.file_var_names.get(name):
-                Some(di) =>
-                    let decl = ast.decl_at(di)
-                    var i = 0
-                    while i < ast.d1(decl):
-                        let sp = ast.extra_at(ast.d0(decl) + i)
-                        var n = 0
-                        while n < ast.d1(sp):
-                            if ast.var_spec_name(sp, n) == name: return ast.const_spec_type(sp)
-                            n += 1
-                        i += 1
-                None => ()
+            return analysis.ident_type(ast, base, ident_binding, binding_type)
         if ast.kind(base) == GoNodeKind.GNK_COMPOSITE_LIT:
             let ty = ast.d0(base)
             if ast.kind(ty) == GoNodeKind.GNK_TYPE_EXPR: return ast.d0(ty)
@@ -868,14 +866,7 @@ impl GoTier2Plan:
         let tp_c = if is_fn: ast.extra_at(ex + 1) else: 0
         let p_c = if is_fn: ast.extra_at(ex + 2) else: 0
         let r_c = if is_fn: ast.extra_at(ex + 3) else: 0
-        var ti = 0
-        while ti < tp_c:
-            let field = ast.extra_at(ex + 4 + ti)
-            var ni = 0
-            while ni < ast.field_name_count(field):
-                res.declare_local(ast.field_name(field, ni))
-                ni += 1
-            ti += 1
+        res.declare_type_params(ast, ex + 4, tp_c)
         var fi = 0
         while fi < p_c + r_c:
             res.walk_node(ast, ast.d0(ast.extra_at(ex + 4 + tp_c + fi)))
@@ -921,7 +912,7 @@ impl GoTier2Plan:
         for (k, v) in res.decl_stmt_binding:
             decl_stmt_binding.insert(k, v)
 
-        if enabled and body > 0:
+        if is_fn and enabled and body > 0:
             var allowed_list_id: HashMap[isize, i32] = HashMap.new()
             var allowed_chan_id: HashMap[isize, i32] = HashMap.new()
             var wstack = [body]

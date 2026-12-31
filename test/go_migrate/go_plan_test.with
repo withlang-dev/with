@@ -1,0 +1,64 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoAnalyze
+use compiler.GoAst
+use compiler.GoEmit
+use compiler.GoParser
+use compiler.GoTier2
+use compiler.foundation.Ids.FileId
+use std.collections.HashMap
+
+fn invalidates_guard(stmt: &str) -> bool:
+    let ast = go_parse_source("package p\nfunc f()(int,error){ _,e:=read(); " ++ stmt ++ " }\n", FileId(0))
+    assert(ast.unsupported_count() == 0)
+    let analysis = go_analyze(ast)
+    let plan = go_build_tier2_plan(ast, analysis, true)
+    let start = ast.d0(ast.fn_body(ast.decl_at(0)))
+    let err = ast.extra_at(ast.d1(ast.extra_at(start)) + 1)
+    let bid = plan.ident_binding.get(err).unwrap()
+    assert(plan.binding_err_source_fn.contains(bid))
+    var scan = ReturnScan { decisions: HashMap.new(), success: false, failure: false, partial: false, unknown: false, err_deps: [] }
+    scan.scan(ast, plan, analysis, ast.extra_at(start + 1), false, bid)
+    scan.unknown and scan.decisions.len() == 0
+
+fn initializer_scope() -> bool:
+    let src = "package p\nvar job = func(match int){ xs:=make([]int,0); xs=append(xs,match); c:=make(chan int,1); c<-match; close(c) }\n"
+    let ast = go_parse_source(src, FileId(0))
+    let plan = go_build_tier2_plan(ast, go_analyze(ast), true)
+    let draft = go_emit_source(src, GoEmitOptions.default())
+    assert(draft.ok and draft.output.contains("match_: isize") and draft.output.contains("append(xs, match_)"))
+    assert(not draft.output.contains(".push(") and not draft.output.contains("c_tx"))
+    plan.fn_has_slice_aliasing.len() == 0 and plan.fn_has_chan_ownership.len() == 0
+
+fn missing_return_decision():
+    let ast = go_parse_source("package p\nfunc f()(int,error){return side(),nil}\n", FileId(0))
+    let analysis = go_analyze(ast)
+    let node = ast.decl_at(0)
+    let stmt = ast.extra_at(ast.d0(ast.fn_body(node)))
+    var tier2 = go_build_tier2_plan(ast, analysis, true)
+    assert(tier2.returns.remove(stmt).is_some())
+    var em = GoEmitter {
+        ast, analysis, tier2, out: StringBuilder.new(),
+        stats: GoEmitStats { decls: 0, stmts: 0, exprs: 0, unsupported: 0, markers: 0, directives: 0, portability_markers: 0 },
+        expr_indent: 0, fn_indent: 0, needs_message_error: false, in_loop_depth: 0,
+        break_kind_stack: [], break_kind_marks: [], named_returns: [], named_ret_marks: [],
+        blank_field_counter: 0, blank_ret_counter: 0, cur_fn_node: node,
+        cur_fn_ret_mode: GoFnRetMode.ResultMessageError, cur_recv_var: "", cur_recv_type: "", cur_recv_bid: 0,
+    }
+    em.emit_stmt(stmt, 1)
+    let output = em.out.to_str()
+    assert(output.contains("@migrate(return-decision)") and output.contains("return (side(), null)"))
+
+fn main:
+    var failures = 0
+    for stmt in ["if touch(&e); cond {return 0,e}", "if cond {} else {touch(&e);return 0,e}", "for cond {touch(&e);return 0,e}"]:
+        if not invalidates_guard(stmt):
+            eprint("retained stale guard: " ++ stmt)
+            failures += 1
+    if not initializer_scope():
+        eprint("classified initializer as a function")
+        failures += 1
+    missing_return_decision()
+    assert(failures == 0)
+    print("ok")
