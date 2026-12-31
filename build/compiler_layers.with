@@ -71,11 +71,17 @@ pub fn compiler_layers() -> List[CompilerLayer]:
         "Diagnostic.with,DiagnosticRender.with,FnAbi.with,InternPool.with,MathBuiltins.with,SemaTypes.with,Source.with,Span.with,TargetSpec.with,Token.with,compiler/AbiStamp.with,compiler/BundleInterfaces.with,compiler/CNameEscape.with,compiler/LibcSymbols.with,compiler/Runtime.with,compiler/SourceExt.with,compiler/foundation/Ids.with,compiler/foundation/Types.with,compiler/foundation/Values.with",
         "",
     ))
-    // Wave 1 (parallel): ast-parse || embedded-std || base-bridges
+    // Wave 1 (parallel): ast-parse || go-migrate || embedded-std || base-bridges
     layers.push(cl_layer(
         "ast-parse",
         "src",
         "Ast.with,BorrowCfg.with,ContractRename.with,Fmt.with,Lexer.with,MirCore.with,Overflow.with,Parser.with,compiler/Compilation/Config.with,compiler/ContractProfile.with,compiler/ContractRender.with,compiler/LibcContract.with,compiler/PreludeSnapshot.with,render.with",
+        "base-core",
+    ))
+    layers.push(cl_layer(
+        "go-migrate",
+        "src",
+        "Migrate.with,compiler/GoAnalyze.with,compiler/GoAst.with,compiler/GoEmit.with,compiler/GoLexer.with,compiler/GoParser.with,compiler/GoTier2.with,compiler/GoToken.with",
         "base-core",
     ))
     layers.push(cl_layer(
@@ -158,7 +164,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
 // with1-wasm, standalone test/foundation modules). Verified unreachable from
 // `src/main.with` by `test/internals/compiler_layer_dag_test.with`.
 pub fn compiler_layer_non_driver_modules() -> List[str]:
-    cl_split_csv("Check.with,Diag.with,Migrate.with,MirOpt.with,MirValidationTests.with,Scaffold.with,Types.with,UnitReturnReview.with,bootstrap_main.with,compiler/BootstrapCompilation.with,compiler/foundation/Arena.with,compiler/foundation/Diagnostic.with,compiler/foundation/DiagnosticRender.with,compiler/foundation/Mod.with,compiler/foundation/Source.with,compiler/foundation/SourceMap.with,compiler/foundation/Span.with,compiler/kernel/Connection.with,compiler/kernel/Heartbeat.with,compiler/kernel/KernelSpec.with,compiler/kernel/Server.with,compiler/kernel/Wire.with,compiler/kernel/Zmtp.with")
+    cl_split_csv("Check.with,Diag.with,MirOpt.with,MirValidationTests.with,Scaffold.with,Types.with,UnitReturnReview.with,bootstrap_main.with,compiler/BootstrapCompilation.with,compiler/foundation/Arena.with,compiler/foundation/Diagnostic.with,compiler/foundation/DiagnosticRender.with,compiler/foundation/Mod.with,compiler/foundation/Source.with,compiler/foundation/SourceMap.with,compiler/foundation/Span.with,compiler/kernel/Connection.with,compiler/kernel/Heartbeat.with,compiler/kernel/KernelSpec.with,compiler/kernel/Server.with,compiler/kernel/Wire.with,compiler/kernel/Zmtp.with")
 
 pub fn compiler_layer_dir(stage_name: &str) -> str:
     if stage_name == "stage3": "out/stage/compiler-layers-stage3"

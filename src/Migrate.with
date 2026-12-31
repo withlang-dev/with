@@ -1,15 +1,275 @@
 use rt.rt_core
+use compiler.Runtime
+use compiler.GoEmit
 
 enum MigrateLang: i32:
     Rust = 0
     Zig = 1
     Swift = 2
+    Go = 3
 
 enum MigrateMode: i32:
     Write = 0
     Check = 1
     Diff = 2
 
+fn is_c_migrate_value_flag(arg: &str) -> bool:
+    arg == "-o" or arg == "--contract" or arg == "--emit-contracts" or arg == "--gir" or arg == "--facts" or arg == "--c-target" or arg == "--c-sysroot" or arg == "-I" or arg == "--macro-prefix-map" or arg == "-include" or arg == "-D" or arg == "--width-slice" or arg == "--shared-defs" or arg == "--migrate-one" or arg == "--shared-fragment" or arg == "--exclude"
+
+fn is_go_only_flag(arg: &str) -> bool:
+    arg == "--fn" or arg.starts_with("--fn=") or arg == "--with-deps" or arg == "--list" or arg == "--raw"
+
+fn migrate_should_dispatch_go(args: &List[str]) -> bool:
+    if args.len() == 0:
+        return false
+    if args[0] == "go":
+        if with_fs_is_dir("go") == 0:
+            return true
+        var ai = 1
+        while ai < args.len():
+            let a = args[ai]
+            if is_c_migrate_value_flag(a):
+                ai += 2
+                continue
+            if is_go_only_flag(a):
+                return true
+            if a.len() > 0 and a[0] != '-' and a.ends_with(".go"):
+                return true
+            ai += 1
+        return false
+    var saw_go_flag = false
+    var saw_non_go_pos = false
+    var ai = 0
+    while ai < args.len():
+        let a = args[ai]
+        if is_c_migrate_value_flag(a):
+            ai += 2
+            continue
+        if a == "--fn":
+            saw_go_flag = true
+            ai += 2
+            continue
+        if is_go_only_flag(a):
+            saw_go_flag = true
+            ai += 1
+            continue
+        if a.len() > 0 and a[0] != '-':
+            if a.ends_with(".go"):
+                return true
+            saw_non_go_pos = true
+        ai += 1
+    saw_go_flag and not saw_non_go_pos
+
+fn print_go_migrate_usage():
+    with_eprint("usage: with migrate go <file.go> [--raw] [--fn <selector>] [--with-deps] [--list] [-o <path>] [--stats] [--diff]")
+
+fn go_default_output_path(input_path: &str) -> str:
+    if input_path.ends_with(".go") and input_path.len() > 3:
+        return input_path.slice(0, input_path.len() - 3) ++ ".with"
+    input_path ++ ".with"
+
+fn path_dirname(path: &str) -> str:
+    var last_sep = -1
+    var i = 0
+    while i < path.len():
+        if path[i] == '/' or path[i] == '\\':
+            last_sep = i
+        i += 1
+    if last_sep < 0: return ""
+    if last_sep == 0: return "/"
+    path.slice(0, last_sep)
+
+fn path_is_abs(path: &str) -> bool:
+    if path.len() == 0: return false
+    if path[0] == '/' or path[0] == '\\': return true
+    path.len() >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')
+
+fn follow_symlinks_canonical(path: &str) -> str:
+    var cur = path.to_owned()
+    var hops = 0
+    while hops < 16:
+        let link = with_fs_readlink(cur)
+        if link.len() == 0:
+            break
+        if path_is_abs(link):
+            cur = link
+        else:
+            let dir = path_dirname(cur)
+            if dir.len() == 0:
+                cur = link
+            else if dir == "/":
+                cur = "/" ++ link
+            else:
+                cur = dir ++ "/" ++ link
+        hops += 1
+    let resolved = runtime_resolved_path(cur)
+    if resolved.len() > 0: return resolved
+    cur
+
+fn go_output_aliases_input(input_path: &str, out_path: &str, input_source: &str) -> bool:
+    if input_path == out_path:
+        return true
+    let in_canon = follow_symlinks_canonical(input_path)
+    let out_canon = follow_symlinks_canonical(out_path)
+    if in_canon.len() > 0 and out_canon.len() > 0 and in_canon == out_canon:
+        return true
+    if with_fs_file_exists(out_canon) != 0:
+        let in_stamp = with_fs_file_stamp(in_canon)
+        let out_stamp = with_fs_file_stamp(out_canon)
+        if in_stamp.len() > 0 and in_stamp == out_stamp:
+            var st = 0
+            let out_content = with_fs_read_file_status(out_canon, &raw mut st)
+            if st == 0 and out_content == input_source:
+                return true
+    false
+
+fn go_write_stdout_checked(s: &str) -> bool:
+    let total = s.len()
+    if total == 0: return true
+    unsafe:
+        let base = *(s as *const str as *const *const u8) as i64
+        var written = 0
+        while written < total:
+            let rem = total - written
+            let r = with_libc_write(1, (base + (written as i64)) as *const u8, rem as u64)
+            if r <= 0:
+                return false
+            written += r as isize
+    true
+
+fn migrate_run_go_cli(args: &List[str]) -> i32:
+    var ai = 0
+    if args.len() > 0 and args[0] == "go":
+        ai = 1
+    var opts = GoEmitOptions.default()
+    var input_path = ""
+    var out_path = ""
+    var has_out_flag = false
+    while ai < args.len():
+        let a = args[ai]
+        if a == "-h" or a == "--help":
+            print_go_migrate_usage()
+            return 0
+        if a == "--raw":
+            opts.raw = true
+            ai += 1
+            continue
+        if a == "--list":
+            opts.list_only = true
+            ai += 1
+            continue
+        if a == "--with-deps":
+            opts.with_deps = true
+            ai += 1
+            continue
+        if a == "--stats":
+            opts.show_stats = true
+            ai += 1
+            continue
+        if a == "--diff":
+            opts.show_diff = true
+            ai += 1
+            continue
+        if a == "--fn":
+            if ai + 1 >= args.len():
+                with_eprint("error: --fn requires a function selector")
+                return 2
+            let val = args[ai + 1]
+            if val.len() == 0 or val[0] == '-':
+                with_eprint("error: --fn requires a function selector")
+                return 2
+            opts.fn_selector = val.to_owned()
+            ai += 2
+            continue
+        if a.starts_with("--fn="):
+            let sel = a.slice(5, a.len())
+            if sel.len() == 0 or sel[0] == '-':
+                with_eprint("error: --fn requires a function selector")
+                return 2
+            opts.fn_selector = sel
+            ai += 1
+            continue
+        if a == "-o":
+            if ai + 1 >= args.len():
+                with_eprint("error: -o requires an output path")
+                return 2
+            let val = args[ai + 1]
+            if val.len() == 0 or val[0] == '-':
+                with_eprint("error: -o requires an output path")
+                return 2
+            out_path = val.to_owned()
+            has_out_flag = true
+            ai += 2
+            continue
+        if a.len() > 0 and a[0] == '-':
+            with_eprint("error: unknown option '" ++ a ++ "' for 'with migrate go'")
+            return 2
+        if input_path.len() > 0:
+            with_eprint("error: unexpected extra argument '" ++ a ++ "' for 'with migrate go'")
+            return 2
+        input_path = a.to_owned()
+        ai += 1
+
+    if input_path.len() == 0:
+        with_eprint("error: no Go source file specified")
+        print_go_migrate_usage()
+        return 2
+    if opts.list_only and opts.fn_selector.len() > 0:
+        with_eprint("error: --list and --fn cannot be combined")
+        return 2
+    if opts.with_deps and opts.fn_selector.len() == 0:
+        with_eprint("error: --with-deps requires --fn")
+        return 2
+    if opts.list_only and opts.show_diff:
+        with_eprint("error: --list and --diff cannot be combined")
+        return 2
+    if with_fs_is_dir(input_path) != 0:
+        with_eprint("error: '" ++ input_path ++ "' is a directory; 'with migrate go' takes a single .go file")
+        return 1
+    if with_fs_file_exists(input_path) == 0:
+        with_eprint("error: Go source file not found: '" ++ input_path ++ "'")
+        return 1
+
+    var read_status = 0
+    let source = with_fs_read_file_status(input_path, &raw mut read_status)
+    if read_status != 0:
+        with_eprint("error: could not read Go source file '" ++ input_path ++ "'")
+        return 1
+
+    let to_stdout = not has_out_flag and (opts.list_only or opts.fn_selector.len() > 0)
+    var dest_path = out_path
+    if not to_stdout and dest_path.len() == 0:
+        dest_path = go_default_output_path(input_path)
+    if not to_stdout and go_output_aliases_input(input_path, dest_path, source):
+        with_eprint("error: refusing to overwrite input file '" ++ input_path ++ "'")
+        return 1
+
+    opts.source_name = input_path.to_owned()
+    let res = go_emit_source(source, opts)
+    if not res.ok:
+        with_eprint("error: " ++ res.error_msg)
+        return 1
+
+    if to_stdout:
+        if not go_write_stdout_checked(res.output):
+            with_eprint("error: failed to write output to stdout")
+            return 1
+        if opts.show_stats:
+            with_eprint(go_format_stats(res.stats))
+        return 0
+
+    if with_fs_write_file(dest_path, res.output) != 0:
+        with_eprint("error: could not write output file '" ++ dest_path ++ "'")
+        return 1
+    if opts.show_stats:
+        with_eprint(go_format_stats(res.stats))
+    0
+
 fn run(lang: &str, path: &str, mode: i32) -> i32:
-    with_eprint("migrate: not yet implemented in self-hosted compiler")
+    if lang == "go":
+        var args = ["go", path.to_owned()]
+        if mode == MigrateMode.Diff:
+            args.push("--diff")
+        return migrate_run_go_cli(args)
+    with_eprint("migrate: unsupported language '" ++ lang ++ "'")
     1

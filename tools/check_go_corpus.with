@@ -1,0 +1,377 @@
+use std.fs
+use std.os
+use std.collections.HashMap
+use compiler.GoAst
+use compiler.GoParser
+use compiler.GoEmit
+use compiler.foundation.Ids.FileId
+
+fn parse_isize_field(s: &str) -> isize:
+    var v: isize = 0
+    for b in s.bytes():
+        assert(b >= '0' and b <= '9')
+        v = v * 10 + (b - '0') as isize
+    v
+
+fn read_git_head_sha(repo: &str) -> str:
+    let head = read_file(repo ++ "/.git/HEAD") ?? ""
+    let trimmed = head.trim()
+    if not trimmed.starts_with("ref: "):
+        return trimmed.to_owned()
+    let ref_name = trimmed.slice(5, trimmed.len()).trim()
+    let loose = read_file(repo ++ "/.git/" ++ ref_name) ?? ""
+    if loose.trim().len() >= 40:
+        return loose.trim().to_owned()
+    let packed = read_file(repo ++ "/.git/packed-refs") ?? ""
+    for raw in packed.split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#") or line.starts_with("^"):
+            continue
+        let parts = line.split(" ")
+        if parts.len() >= 2 and parts[1].trim() == ref_name:
+            return parts[0].trim().to_owned()
+    ""
+
+fn collect_pre_rewrite_markers(text: &str) -> List[str]:
+    var out = []
+    for line in text.split("\n"):
+        let t = line.trim()
+        if t.starts_with("// @migrate(portability):") or t.starts_with("// @migrate(unsafe):") or t.starts_with("// @migrate(runtime-gc):") or t.starts_with("// @migrate(tier3):") or t.starts_with("// @migrate(directive):"):
+            out.push(t.to_owned())
+        if t.contains("@migrate(unbuffered-chan)"):
+            out.push("inline:unbuffered-chan")
+        if t.contains("@migrate(recover)"):
+            out.push("inline:recover")
+        if t.contains("@migrate(tier3): any"):
+            out.push("inline:tier3-any")
+        if t.contains("@migrate(tier3): interface{}"):
+            out.push("inline:tier3-empty-iface")
+    out
+
+fn main:
+    var go_repo = ".reference/go"
+    let env_repo = env("WITH_GO_REFERENCE_REPO")
+    if env_repo.len() > 0:
+        go_repo = env_repo
+    let go_src = go_repo ++ "/src/"
+    if not path_exists(go_src ++ "runtime/proc.go"):
+        eprint("error: Go reference checkout missing at " ++ go_repo)
+        exit(1)
+
+    let rev = read_git_head_sha(go_repo)
+    if rev != "1c3a1bac8b14c866d70b330e0229e5555670f577":
+        eprint("error: Go reference pin mismatch: got " ++ rev)
+        exit(1)
+
+    let inv_text = read_file("test/go_migrate/inventory.tsv").unwrap()
+    var rows = []
+    for raw in inv_text.split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#"):
+            continue
+        rows.push(line.to_owned())
+    assert(rows.len() == 63)
+
+    var total_funcs: isize = 0
+    var total_bodyless: isize = 0
+    var total_dirs: isize = 0
+    var total_unsupported: isize = 0
+    var total_extracted: isize = 0
+    var total_extracted_t2: isize = 0
+    var checked_files: isize = 0
+
+    for row in rows:
+        let cols = row.split("\t")
+        assert(cols.len() == 8)
+        let rel = cols[0]
+        let kind = cols[1]
+        let exp_bytes = parse_isize_field(cols[3])
+        let exp_funcs = parse_isize_field(cols[4])
+        let exp_bodyless = parse_isize_field(cols[5])
+        let exp_dirs = parse_isize_field(cols[6])
+        let key_csv = cols[7]
+
+        let src = read_file(go_src ++ rel).unwrap()
+        assert(src.len() == exp_bytes)
+
+        let ast = go_parse_source(src, FileId(checked_files as i32))
+        assert(ast.unsupported_decl_count() == 0)
+        assert(ast.unsupported_count() == 0)
+        assert(ast.error_count() == 0)
+        assert(ast.directive_count() == exp_dirs)
+
+        if rel == "runtime/runtime2.go":
+            var saw_standalone_goarm = false
+            var di: isize = 0
+            while di < ast.directive_count():
+                if ast.directive_text(di).contains("goarmsoftfp"):
+                    assert(ast.directive_owner(di) == GO_DIR_STANDALONE)
+                    saw_standalone_goarm = true
+                di += 1
+            assert(saw_standalone_goarm)
+
+        let fns = ast.collect_func_decls()
+        assert(fns.len() == exp_funcs)
+        var bodyless: isize = 0
+        var seen: HashMap[str, i32] = HashMap.new()
+        for fn_node in fns:
+            if ast.fn_is_bodyless(fn_node):
+                bodyless += 1
+            else:
+                assert(not ast.fn_is_whole_body_unsupported(fn_node))
+            let dname = ast.fn_display_name(fn_node)
+            let prev = seen.get(dname) ?? 0
+            seen.insert(dname, prev + 1)
+        assert(bodyless == exp_bodyless)
+
+        if kind == "data-only":
+            assert(exp_funcs == 0)
+            var found_sigtable = false
+            var di: isize = 0
+            while di < ast.decl_count():
+                let dn = ast.decl_at(di)
+                if ast.kind(dn) == GoNodeKind.GNK_VAR_DECL:
+                    let spec = ast.extra_at(ast.d0(dn))
+                    if ast.var_spec_name(spec, 0) == "sigtable":
+                        let val = ast.var_spec_value(spec, 0)
+                        assert(val != 0 and ast.kind(val) == GoNodeKind.GNK_COMPOSITE_LIT)
+                        let elem_count = ast.d2(val)
+                        if rel == "runtime/signal_darwin.go":
+                            assert(elem_count == 32)
+                        if rel == "runtime/sigtab_linux_generic.go":
+                            assert(elem_count == 65)
+                        found_sigtable = true
+                di += 1
+            assert(found_sigtable)
+            var wopts = GoEmitOptions.default_raw()
+            wopts.source_name = rel.to_owned()
+            let wr = go_emit_source(src, wopts)
+            assert(wr.ok)
+            assert(wr.stats.unsupported == 0)
+            var t2opts = GoEmitOptions.default()
+            t2opts.source_name = rel.to_owned()
+            let wr_t2 = go_emit_source(src, t2opts)
+            assert(wr_t2.ok)
+            assert(wr_t2.stats.unsupported == 0)
+            let m_raw = collect_pre_rewrite_markers(wr.output)
+            let m_t2 = collect_pre_rewrite_markers(wr_t2.output)
+            assert(m_raw.len() == m_t2.len())
+            var mi: isize = 0
+            while mi < m_raw.len():
+                assert(m_raw[mi] == m_t2[mi])
+                mi += 1
+            assert(wr.output.contains("var sigtable"))
+            assert(wr.output.contains("SIGHUP"))
+            assert(wr.output.contains("SIGSEGV"))
+            assert(wr.output.contains("SIGSYS"))
+            if rel == "runtime/signal_darwin.go":
+                assert(wr.output.contains("SIGINFO"))
+                assert(wr.output.contains("SIGUSR2"))
+                assert(wr.output.split("_Sig").len() > 25)
+            if rel == "runtime/sigtab_linux_generic.go":
+                assert(wr.output.contains("SIGPWR"))
+                assert(wr.output.contains("signal 64"))
+                assert(wr.output.split("_Sig").len() > 50)
+        else:
+            for k in key_csv.split(","):
+                let kt = k.trim()
+                if kt.len() > 0:
+                    let cnt = seen.get(kt) ?? 0
+                    assert(cnt >= 1)
+                    if rel == "runtime/proc.go" and kt == "init":
+                        assert(cnt == 2)
+            var whole_raw_opts = GoEmitOptions.default_raw()
+            whole_raw_opts.source_name = rel.to_owned()
+            let whole_raw = go_emit_source(src, whole_raw_opts)
+            assert(whole_raw.ok)
+            assert(whole_raw.stats.unsupported == 0)
+            var whole_t2_opts = GoEmitOptions.default()
+            whole_t2_opts.source_name = rel.to_owned()
+            let whole_t2 = go_emit_source(src, whole_t2_opts)
+            assert(whole_t2.ok)
+            assert(whole_t2.stats.unsupported == 0)
+            let wm_raw = collect_pre_rewrite_markers(whole_raw.output)
+            let wm_t2 = collect_pre_rewrite_markers(whole_t2.output)
+            if wm_raw.len() != wm_t2.len():
+                eprint(f"error: hazard marker parity count mismatch in {rel}: raw={wm_raw.len()} tier2={wm_t2.len()}")
+                exit(1)
+            var wmi: isize = 0
+            while wmi < wm_raw.len():
+                if wm_raw[wmi] != wm_t2[wmi]:
+                    eprint(f"error: hazard marker parity mismatch in {rel} at {wmi}: raw='{wm_raw[wmi]}' tier2='{wm_t2[wmi]}'")
+                    exit(1)
+                wmi += 1
+
+            var lopts = GoEmitOptions.default_raw()
+            lopts.list_only = true
+            lopts.source_name = rel.to_owned()
+            let lr = go_emit_source(src, lopts)
+            assert(lr.ok)
+            var listed: isize = 0
+            for raw_l in lr.output.split("\n"):
+                let line = raw_l.trim()
+                if line.len() == 0:
+                    continue
+                let lcols = line.split("\t")
+                assert(lcols.len() == 3)
+                let sel = lcols[0]
+                let fstatus = lcols[2]
+                var fopts = GoEmitOptions.default_raw()
+                fopts.source_name = rel.to_owned()
+                fopts.fn_selector = sel.to_owned()
+                let fr = go_emit_source(src, fopts)
+                if not fr.ok:
+                    eprint(f"error: failed extracting {rel} --raw --fn {sel}: {fr.error_msg}")
+                    exit(1)
+                assert(fr.output.len() > 0)
+                assert(fr.stats.unsupported == 0)
+                if fstatus == "bodyless":
+                    assert(fr.output.contains("@migrate(bodyless-decl)"))
+                    assert(fr.output.contains("extern fn "))
+                else:
+                    assert(fr.output.contains("fn "))
+                var t2fopts = GoEmitOptions.default()
+                t2fopts.source_name = rel.to_owned()
+                t2fopts.fn_selector = sel.to_owned()
+                let fr_t2 = go_emit_source(src, t2fopts)
+                if not fr_t2.ok:
+                    eprint(f"error: failed extracting {rel} tier2 --fn {sel}: {fr_t2.error_msg}")
+                    exit(1)
+                assert(fr_t2.output.len() > 0)
+                assert(fr_t2.stats.unsupported == 0)
+                listed += 1
+                total_extracted += 1
+                total_extracted_t2 += 1
+            assert(listed == exp_funcs)
+
+            if rel == "runtime/netpoll_windows.go":
+                var nopts = GoEmitOptions.default_raw()
+                nopts.source_name = rel.to_owned()
+                let nr = go_emit_source(src, nopts)
+                assert(nr.ok)
+                assert(nr.output.contains("@migrate(portability)"))
+                assert(nr.output.contains("(1 << sourceBits) - 1"))
+                assert(nr.output.contains("@migrate(blank-field)"))
+            if rel == "runtime/chan.go":
+                var copts = GoEmitOptions.default_raw()
+                copts.source_name = rel.to_owned()
+                copts.fn_selector = "chansend"
+                copts.with_deps = true
+                let cr = go_emit_source(src, copts)
+                assert(cr.ok)
+                assert(cr.output.contains("type hchan"))
+                assert(cr.output.contains("@migrate(portability)"))
+            if rel == "runtime/proc.go":
+                var amb = GoEmitOptions.default_raw()
+                amb.fn_selector = "init"
+                let ar = go_emit_source(src, amb)
+                assert(not ar.ok)
+                assert(ar.error_msg.contains("init#1"))
+                assert(ar.error_msg.contains("init#2"))
+            if rel == "runtime/runtime2.go":
+                var ropts = GoEmitOptions.default_raw()
+                ropts.source_name = rel.to_owned()
+                let rr = go_emit_source(src, ropts)
+                assert(rr.ok)
+                assert(rr.output.contains("goarmsoftfp"))
+                assert(rr.output.contains("@migrate(portability)"))
+            if rel == "runtime/os_wasip1.go":
+                var wopts = GoEmitOptions.default_raw()
+                wopts.source_name = rel.to_owned()
+                let wr = go_emit_source(src, wopts)
+                assert(wr.ok)
+                assert(wr.output.contains("//go:wasmimport"))
+                assert(wr.output.contains("extern fn "))
+            if rel == "runtime/netpoll_wasip1.go":
+                var sopts = GoEmitOptions.default_raw()
+                sopts.source_name = rel.to_owned()
+                sopts.fn_selector = "swapsub"
+                let sr = go_emit_source(src, sopts)
+                assert(sr.ok)
+                assert(sr.stats.portability_markers >= 1)
+                assert(sr.output.contains("((pd.user >> 16) as isize)"))
+            if rel == "runtime/lock_spinbit.go":
+                var lock_opts = GoEmitOptions.default_raw()
+                lock_opts.source_name = rel.to_owned()
+                lock_opts.fn_selector = "mutexPreferLowLatency"
+                let lr2 = go_emit_source(src, lock_opts)
+                assert(lr2.ok)
+                assert(lr2.output.find("&sched.lock =>") >= 0)
+                assert(lr2.output.find("_ =>") > lr2.output.find("&sched.lock =>"))
+            if rel == "runtime/lock_sema.go":
+                var bi_opts = GoEmitOptions.default()
+                bi_opts.fn_selector = "beforeIdle"
+                let bi_r = go_emit_source(src, bi_opts)
+                assert(bi_r.ok)
+                assert(bi_r.output.contains("@migrate(tuple-bool)"))
+                assert(not bi_r.output.contains("-> Option["))
+            if rel == "runtime/proc.go":
+                var rq_opts = GoEmitOptions.default()
+                rq_opts.fn_selector = "runqget"
+                let rq_r = go_emit_source(src, rq_opts)
+                assert(rq_r.ok)
+                assert(rq_r.output.contains("@migrate(tuple-bool)"))
+                assert(not rq_r.output.contains("-> Option["))
+                var pm_opts = GoEmitOptions.default()
+                pm_opts.fn_selector = "pMask.read"
+                let pm_r = go_emit_source(src, pm_opts)
+                assert(pm_r.ok)
+                assert(pm_r.output.contains("@migrate(receiver)"))
+                assert(not pm_r.output.contains("impl pMask:"))
+            if rel == "runtime/chan.go":
+                var cr_opts = GoEmitOptions.default()
+                cr_opts.fn_selector = "chanrecv"
+                let cr_r = go_emit_source(src, cr_opts)
+                assert(cr_r.ok)
+                assert(cr_r.output.contains("@migrate(tuple-bool)"))
+                assert(not cr_r.output.contains("-> Option["))
+            if rel == "internal/poll/fd_unix.go":
+                var wr_opts = GoEmitOptions.default()
+                wr_opts.fn_selector = "(*FD).Write"
+                let wr_r = go_emit_source(src, wr_opts)
+                assert(wr_r.ok)
+                assert(wr_r.output.contains("@migrate(partial-result)"))
+                assert(not wr_r.output.contains("-> Result["))
+            if rel == "os/file_unix.go":
+                var cl_opts = GoEmitOptions.default()
+                cl_opts.fn_selector = "(*file).close"
+                let cl_r = go_emit_source(src, cl_opts)
+                assert(cl_r.ok)
+                assert(cl_r.output.contains("@migrate(receiver)"))
+                assert(not cl_r.output.contains("impl file:"))
+            if rel == "os/exec/exec.go":
+                var st_opts = GoEmitOptions.default()
+                st_opts.fn_selector = "(*Cmd).Start"
+                let st_r = go_emit_source(src, st_opts)
+                assert(st_r.ok)
+                assert(st_r.output.contains("@migrate(unbuffered-chan)"))
+                assert(st_r.output.contains("@migrate(chan-ownership)"))
+                assert(not st_r.output.contains("let (resultc_tx, resultc_rx)"))
+            if rel == "runtime/select.go":
+                var sg_opts = GoEmitOptions.default()
+                sg_opts.fn_selector = "selectgo"
+                let sg_r = go_emit_source(src, sg_opts)
+                assert(sg_r.ok)
+                assert(sg_r.output.contains("@migrate(slice-aliasing)"))
+                assert(sg_r.output.contains("@migrate(three-index-slice)"))
+
+        if checked_files < 5:
+            let ast2 = go_parse_source(src, FileId(checked_files as i32))
+            assert(ast2.node_count() == ast.node_count())
+            assert(ast2.decl_count() == ast.decl_count())
+            assert(ast2.directive_count() == ast.directive_count())
+
+        total_funcs += fns.len()
+        total_bodyless += bodyless
+        total_dirs += ast.directive_count()
+        total_unsupported += ast.unsupported_count()
+        checked_files += 1
+
+    assert(checked_files == 63)
+    assert(total_funcs == 1367)
+    assert(total_extracted == 1367)
+    assert(total_extracted_t2 == 1367)
+    assert(total_bodyless == 119)
+    assert(total_dirs == 654)
+    assert(total_unsupported == 0)
+    print(f"ok: verified {checked_files} Go files ({total_funcs} callables parsed & extracted in both --raw and Tier 2, {total_bodyless} bodyless, {total_dirs} directives, 0 unsupported, 0 lost hazard markers)")

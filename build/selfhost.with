@@ -11712,3 +11712,159 @@ fn bs_check_lsp_memory_flat(ctx: &ActionCtx, compiler_path: &str) -> i32:
     if after - before >= 1048576:
         return bs_fail(ctx, "lsp-memory-flat: the server's committed bytes grew " ++ f"{after - before}" ++ " over 50 edits (" ++ f"{before} -> {after}" ++ "); a reparse leaks")
     0
+
+pub fn run_cli_selfhost_go_migrate_action(ctx: ActionCtx) -> i32:
+    let inputs = ctx.inputs()
+    if inputs.len() == 0:
+        return bs_fail(ctx, "missing compiler input")
+    let fs = ctx.fs()
+    let output_dir = ctx.output()
+    if output_dir.len() == 0:
+        return bs_fail(ctx, "missing output directory")
+    if fs.exists(output_dir) and fs.remove_tree(output_dir) != 0:
+        return bs_fail(ctx, "could not remove previous output directory: " ++ output_dir)
+    if fs.mkdir_all(output_dir) != 0:
+        return bs_fail(ctx, "could not create output directory: " ++ output_dir)
+
+    let compiler_input = inputs[0]
+    if not fs.exists(compiler_input):
+        return bs_fail(ctx, "missing compiler: " ++ compiler_input)
+    let root = ctx.project_info().project_root()
+    let compiler_path = bs_abs(root, compiler_input)
+
+    let work = bs_join(output_dir, "work")
+    let sub = bs_join(work, "sub")
+    if fs.mkdir_all(sub) != 0:
+        return bs_fail(ctx, "could not create work directory")
+
+    let sample_src = "package demo\ntype Node struct {\n\tval int\n}\ntype Unused struct {\n\tx int\n}\nfunc add(a, b int) int {\n\treturn a + b\n}\nfunc (n *Node) Val() int {\n\treturn n.val\n}\nfunc init() {}\nfunc init() {}\n"
+    let sample_rel = bs_join(work, "sample.go")
+    if fs.write_text(sample_rel, sample_src) != 0:
+        return bs_fail(ctx, "could not write sample.go")
+
+    let r_list = bs_run_cli_capture_cwd(ctx, compiler_path, "go-list", ["migrate", "go", "sample.go", "--raw", "--list"], BS_HANG_GUARD_MS, work)
+    if r_list.rc != 0:
+        return bs_fail(ctx, "go-list failed: " ++ r_list.stderr)
+    if not r_list.stdout.contains("add\t") or not r_list.stdout.contains("(*Node).Val\t") or not r_list.stdout.contains("init#1\t") or not r_list.stdout.contains("init#2\t"):
+        return bs_fail(ctx, "go-list output mismatch: " ++ r_list.stdout)
+
+    let r_fn = bs_run_cli_capture_cwd(ctx, compiler_path, "go-fn-infer", ["migrate", "sample.go", "--raw", "--fn", "add", "--stats"], BS_HANG_GUARD_MS, work)
+    if r_fn.rc != 0:
+        return bs_fail(ctx, "go-fn-infer failed: " ++ r_fn.stderr)
+    if not r_fn.stdout.contains("fn add(a: isize, b: isize) -> isize:"):
+        return bs_fail(ctx, "go-fn-infer stdout mismatch: " ++ r_fn.stdout)
+    if r_fn.stdout.contains("go-migrate stats:") or not r_fn.stderr.contains("go-migrate stats:"):
+        return bs_fail(ctx, "go-fn-infer stats stream separation failed")
+
+    let r_amb = bs_run_cli_capture_cwd(ctx, compiler_path, "go-ambiguous", ["migrate", "go", "sample.go", "--raw", "--fn", "init"], BS_HANG_GUARD_MS, work)
+    if r_amb.rc == 0 or not r_amb.stderr.contains("init#1") or not r_amb.stderr.contains("init#2"):
+        return bs_fail(ctx, "go-ambiguous did not reject cleanly: " ++ r_amb.stderr)
+
+    let r_deps = bs_run_cli_capture_cwd(ctx, compiler_path, "go-with-deps", ["migrate", "go", "sample.go", "--raw", "--fn", "(*Node).Val", "--with-deps"], BS_HANG_GUARD_MS, work)
+    if r_deps.rc != 0:
+        return bs_fail(ctx, "go-with-deps failed: " ++ r_deps.stderr)
+    if not r_deps.stdout.contains("type Node") or r_deps.stdout.contains("Unused"):
+        return bs_fail(ctx, "go-with-deps output mismatch: " ++ r_deps.stdout)
+
+    let r_diff = bs_run_cli_capture_cwd(ctx, compiler_path, "go-diff", ["migrate", "go", "sample.go", "--raw", "--fn", "add", "--diff"], BS_HANG_GUARD_MS, work)
+    if r_diff.rc != 0 or not r_diff.stdout.contains("--- ") or not r_diff.stdout.contains("+++ "):
+        return bs_fail(ctx, "go-diff failed: " ++ r_diff.stderr)
+
+    let r_def = bs_run_cli_capture_cwd(ctx, compiler_path, "go-default-out", ["migrate", "go", "sample.go", "--raw"], BS_HANG_GUARD_MS, work)
+    if r_def.rc != 0:
+        return bs_fail(ctx, "go-default-out failed: " ++ r_def.stderr)
+    let def_with = bs_join(work, "sample.with")
+    if not fs.exists(def_with) or not fs.read_text(def_with).contains("fn add("):
+        return bs_fail(ctx, "go-default-out did not write sample.with")
+
+    let r_t2_fn = bs_run_cli_capture_cwd(ctx, compiler_path, "go-tier2-default-fn", ["migrate", "go", "sample.go", "--fn", "(*Node).Val"], BS_HANG_GUARD_MS, work)
+    if r_t2_fn.rc != 0 or not r_t2_fn.stdout.contains("impl Node:") or not r_t2_fn.stdout.contains("pub mut fn val() -> isize:") or not r_t2_fn.stdout.contains("return self.val"):
+        return bs_fail(ctx, "go-tier2-default-fn output mismatch: " ++ r_t2_fn.stdout ++ " err=" ++ r_t2_fn.stderr)
+
+    let micro_src = "package demo\nimport \"errors\"\ntype Point struct {\n\tX int\n\tY int\n}\nfunc (p Point) Sum() int {\n\treturn p.X + p.Y\n}\nfunc (p *Point) Shift(dx int) {\n\tp.X += dx\n}\nfunc runPoint() int {\n\tp := Point{X: 3, Y: 4}\n\tp.Shift(5)\n\treturn p.Sum()\n}\nfunc findPos(xs []int, want int) (int, bool) {\n\tfor i := 0; i < len(xs); i++ {\n\t\tif xs[i] == want {\n\t\t\treturn i, true\n\t\t}\n\t}\n\treturn 0, false\n}\nfunc parseVal(n int) (int, error) {\n\tif n < 0 {\n\t\treturn 0, errors.New(\"neg\")\n\t}\n\treturn n * 2, nil\n}\nfunc doubleParse(n int) (int, error) {\n\tv, err := parseVal(n)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\treturn v + 1, nil\n}\n"
+    let micro_go = bs_join(work, "micro.go")
+    if fs.write_text(micro_go, micro_src) != 0:
+        return bs_fail(ctx, "could not write micro.go")
+    let r_micro_gen = bs_run_cli_capture_cwd(ctx, compiler_path, "go-micro-gen", ["migrate", "go", "micro.go", "-o", "micro_gen.with"], BS_HANG_GUARD_MS, work)
+    if r_micro_gen.rc != 0:
+        return bs_fail(ctx, "go-micro-gen failed: " ++ r_micro_gen.stderr)
+    let micro_body = fs.read_text(bs_join(work, "micro_gen.with"))
+    let micro_run = micro_body ++ "\nfn main:\n    let s = run_point()\n    let nums = [10, 20, 30]\n    let idx = find_pos(nums, 20) ?? -1\n    let ok_v = match double_parse(4):\n        Ok(v) => v\n        Err(_) => -1\n    let err_s = match double_parse(-1):\n        Ok(_) => \"bad\"\n        Err(e) => e.display()\n    print(f\"{s},{idx},{ok_v},{err_s}\")\n"
+    if fs.write_text(bs_join(work, "micro_run.with"), micro_run) != 0:
+        return bs_fail(ctx, "could not write micro_run.with")
+    let r_micro_exec = bs_run_cli_capture_cwd(ctx, compiler_path, "go-micro-run", ["run", "micro_run.with"], BS_HANG_GUARD_MS, work)
+    if r_micro_exec.rc != 0 or r_micro_exec.stdout.trim() != "12,1,9,neg":
+        return bs_fail(ctx, "generated Tier 2 microfixture failed execution: rc=" ++ f"{r_micro_exec.rc} out='{r_micro_exec.stdout.trim()}' err=" ++ r_micro_exec.stderr ++ "\n" ++ micro_run)
+
+    let r_ov1 = bs_run_cli_capture_cwd(ctx, compiler_path, "go-overwrite-same", ["migrate", "go", "sample.go", "--raw", "-o", "sample.go"], BS_HANG_GUARD_MS, work)
+    if r_ov1.rc == 0 or not r_ov1.stderr.contains("refusing to overwrite"):
+        return bs_fail(ctx, "go-overwrite-same did not refuse")
+    let r_ov2 = bs_run_cli_capture_cwd(ctx, compiler_path, "go-overwrite-dotdot", ["migrate", "go", "sample.go", "--raw", "-o", "sub/../sample.go"], BS_HANG_GUARD_MS, work)
+    if r_ov2.rc == 0 or not r_ov2.stderr.contains("refusing to overwrite"):
+        return bs_fail(ctx, "go-overwrite-dotdot did not refuse")
+    if os() != "Windows":
+        let sym_rel = bs_join(work, "sym_sample.go")
+        if fs.symlink(sample_rel, sym_rel) == 0:
+            let r_ov3 = bs_run_cli_capture_cwd(ctx, compiler_path, "go-overwrite-symlink", ["migrate", "go", "sample.go", "--raw", "-o", "sym_sample.go"], BS_HANG_GUARD_MS, work)
+            if r_ov3.rc == 0 or not r_ov3.stderr.contains("refusing to overwrite"):
+                return bs_fail(ctx, "go-overwrite-symlink did not refuse")
+    if fs.read_text(sample_rel) != sample_src:
+        return bs_fail(ctx, "sample.go was modified by overwrite test")
+
+    let sentinel_rel = bs_join(work, "keep.with")
+    if fs.write_text(sentinel_rel, "SENTINEL_KEEP\n") != 0:
+        return bs_fail(ctx, "could not write keep.with")
+    let r_fail_out = bs_run_cli_capture_cwd(ctx, compiler_path, "go-fail-preserve-out", ["migrate", "go", "sample.go", "--raw", "--fn", "missingFn", "-o", "keep.with"], BS_HANG_GUARD_MS, work)
+    if r_fail_out.rc == 0:
+        return bs_fail(ctx, "go-fail-preserve-out unexpectedly succeeded")
+    if fs.read_text(sentinel_rel) != "SENTINEL_KEEP\n":
+        return bs_fail(ctx, "failed extraction clobbered -o file")
+
+    for bad_flag in ["-e", "-n", "-p", "--unknown"]:
+        let r_bad = bs_run_cli_capture_cwd(ctx, compiler_path, "go-bad-flag", ["migrate", "go", "sample.go", bad_flag], BS_HANG_GUARD_MS, work)
+        if r_bad.rc != 2 or not r_bad.stderr.contains("unknown option '" ++ bad_flag ++ "'"):
+            return bs_fail(ctx, "bad flag " ++ bad_flag ++ " not rejected with rc=2: rc=" ++ f"{r_bad.rc} err=" ++ r_bad.stderr)
+
+    let r_combo1 = bs_run_cli_capture_cwd(ctx, compiler_path, "go-list-fn", ["migrate", "go", "sample.go", "--list", "--fn", "add"], BS_HANG_GUARD_MS, work)
+    if r_combo1.rc != 2:
+        return bs_fail(ctx, "go-list-fn did not reject with rc=2")
+    let r_combo2 = bs_run_cli_capture_cwd(ctx, compiler_path, "go-deps-no-fn", ["migrate", "go", "sample.go", "--with-deps"], BS_HANG_GUARD_MS, work)
+    if r_combo2.rc != 2:
+        return bs_fail(ctx, "go-deps-no-fn did not reject with rc=2")
+    let r_missing_fn_val = bs_run_cli_capture_cwd(ctx, compiler_path, "go-fn-missing-val", ["migrate", "go", "sample.go", "--fn", "--stats"], BS_HANG_GUARD_MS, work)
+    if r_missing_fn_val.rc != 2:
+        return bs_fail(ctx, "go-fn-missing-val did not reject with rc=2: " ++ r_missing_fn_val.stderr)
+    let r_missing_o_val = bs_run_cli_capture_cwd(ctx, compiler_path, "go-o-missing-val", ["migrate", "go", "sample.go", "-o", "--raw"], BS_HANG_GUARD_MS, work)
+    if r_missing_o_val.rc != 2:
+        return bs_fail(ctx, "go-o-missing-val did not reject with rc=2: " ++ r_missing_o_val.stderr)
+    let r_prelude_bogus = bs_run_cli_capture_cwd(ctx, compiler_path, "go-prelude-bogus", ["migrate", "go", "sample.go", "--prelude=bogus"], BS_HANG_GUARD_MS, work)
+    if r_prelude_bogus.rc != 2 or not r_prelude_bogus.stderr.contains("unknown option '--prelude=bogus'"):
+        return bs_fail(ctx, "go-prelude-bogus did not reject cleanly with rc=2: " ++ r_prelude_bogus.stderr)
+    let r_overflow = bs_run_cli_capture_cwd(ctx, compiler_path, "go-overflow-sel", ["migrate", "go", "sample.go", "--raw", "--fn", "add@9223372036854775808"], BS_HANG_GUARD_MS, work)
+    if r_overflow.rc != 1 or not r_overflow.stderr.contains("invalid line"):
+        return bs_fail(ctx, "go-overflow-sel did not reject cleanly: rc=" ++ f"{r_overflow.rc} err=" ++ r_overflow.stderr)
+    let r_dir = bs_run_cli_capture_cwd(ctx, compiler_path, "go-dir-input", ["migrate", "go", "sub"], BS_HANG_GUARD_MS, work)
+    if r_dir.rc == 0 or not r_dir.stderr.contains("is a directory"):
+        return bs_fail(ctx, "go-dir-input did not reject directory")
+
+    let c_dir_go = bs_join(work, "go")
+    if fs.mkdir_all(c_dir_go) != 0:
+        return bs_fail(ctx, "could not create directory named go")
+    if fs.write_text(bs_join(c_dir_go, "m.c"), "int add_c(int a, int b) { return a + b; }\n") != 0:
+        return bs_fail(ctx, "could not write go/m.c")
+    let r_cdir = bs_run_cli_capture_cwd(ctx, compiler_path, "c-dir-named-go", ["migrate", "go", "-o", "out_c_dir"], BS_HANG_GUARD_MS, work)
+    if r_cdir.rc != 0 or r_cdir.stderr.contains("with migrate go"):
+        return bs_fail(ctx, "C directory named 'go' failed or was hijacked: rc=" ++ f"{r_cdir.rc} err=" ++ r_cdir.stderr)
+    let r_godir_still_go = bs_run_cli_capture_cwd(ctx, compiler_path, "go-with-dir-present", ["migrate", "go", "sample.go", "--raw", "--list"], BS_HANG_GUARD_MS, work)
+    if r_godir_still_go.rc != 0 or not r_godir_still_go.stdout.contains("add\t"):
+        return bs_fail(ctx, "explicit 'with migrate go sample.go' failed when dir named 'go' exists: " ++ r_godir_still_go.stderr)
+
+    let dbg_env = process_env().set("WITH_DEBUG_ALLOC", "1")
+    let r_dbg = bs_run_cli_capture_cwd_with_env(ctx, compiler_path, "go-debug-alloc", ["migrate", "go", "sample.go", "--raw", "--fn", "(*Node).Val", "--with-deps"], BS_HANG_GUARD_MS, work, &dbg_env)
+    if r_dbg.rc != 0:
+        return bs_fail(ctx, "go-debug-alloc failed: " ++ r_dbg.stderr)
+    if not r_dbg.stderr.contains("debug-alloc: peak live bytes="):
+        return bs_fail(ctx, "go-debug-alloc did not activate debug allocator: " ++ r_dbg.stderr)
+
+    print("GO-MIGRATE-CLI OK")
+    0

@@ -1,0 +1,330 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoToken
+use compiler.GoAst
+use compiler.GoParser
+use compiler.foundation.Ids.FileId
+
+fn parse(src: &str) -> GoAstPool:
+    go_parse_source(src, FileId(0))
+
+fn first_expr_in_fn(ast: &GoAstPool) -> isize:
+    let fns = ast.collect_func_decls()
+    assert(fns.len() >= 1)
+    let body = ast.fn_body(fns[0])
+    assert(body != 0)
+    assert(ast.kind(body) == GoNodeKind.GNK_BLOCK)
+    assert(ast.d1(body) >= 1)
+    let stmt = ast.extra_at(ast.d0(body))
+    assert(ast.kind(stmt) == GoNodeKind.GNK_RETURN_STMT)
+    assert(ast.d1(stmt) >= 1)
+    ast.extra_at(ast.d0(stmt))
+
+fn test_five_precedence_levels_and_tree_shapes():
+    let a = parse("package p\nfunc f() bool { return a & b == c }\n")
+    assert(a.unsupported_count() == 0)
+    let e1 = first_expr_in_fn(a)
+    assert(a.kind(e1) == GoNodeKind.GNK_BINARY)
+    assert(a.d0(e1) == GoTokenKind.GTK_EQ_EQ)
+    assert(a.kind(a.d1(e1)) == GoNodeKind.GNK_BINARY)
+    assert(a.d0(a.d1(e1)) == GoTokenKind.GTK_AMP)
+
+    let b = parse("package p\nfunc f() int { return old - 1<<k }\n")
+    assert(b.unsupported_count() == 0)
+    let e2 = first_expr_in_fn(b)
+    assert(b.d0(e2) == GoTokenKind.GTK_MINUS)
+    assert(b.kind(b.d2(e2)) == GoNodeKind.GNK_BINARY)
+    assert(b.d0(b.d2(e2)) == GoTokenKind.GTK_SHL)
+
+    let c = parse("package p\nfunc f() int { return 1<<n - 1 }\n")
+    assert(c.unsupported_count() == 0)
+    let e3 = first_expr_in_fn(c)
+    assert(c.d0(e3) == GoTokenKind.GTK_MINUS)
+    assert(c.d0(c.d1(e3)) == GoTokenKind.GTK_SHL)
+
+    let d = parse("package p\nfunc f() int { return a / b * c }\n")
+    assert(d.unsupported_count() == 0)
+    let e4 = first_expr_in_fn(d)
+    assert(d.d0(e4) == GoTokenKind.GTK_STAR)
+    assert(d.d0(d.d1(e4)) == GoTokenKind.GTK_SLASH)
+
+    let e = parse("package p\nfunc f() int { return a | b + c }\n")
+    assert(e.unsupported_count() == 0)
+    let e5 = first_expr_in_fn(e)
+    assert(e.d0(e5) == GoTokenKind.GTK_PLUS)
+    assert(e.d0(e.d1(e5)) == GoTokenKind.GTK_PIPE)
+
+    let f = parse("package p\nfunc f() int { return a &^ b | c }\n")
+    assert(f.unsupported_count() == 0)
+    let e6 = first_expr_in_fn(f)
+    assert(f.d0(e6) == GoTokenKind.GTK_PIPE)
+    assert(f.d0(f.d1(e6)) == GoTokenKind.GTK_AND_NOT)
+
+    let g = parse("package p\nfunc f() bool { return a || b && c }\n")
+    assert(g.unsupported_count() == 0)
+    let e7 = first_expr_in_fn(g)
+    assert(g.d0(e7) == GoTokenKind.GTK_LOR)
+    assert(g.d0(g.d2(e7)) == GoTokenKind.GTK_LAND)
+
+    let h = parse("package p\nfunc f(p unsafe.Pointer, i int) *uint8 { return &(*[8]uint8)(p)[i] }\n")
+    assert(h.unsupported_count() == 0)
+    let e8 = first_expr_in_fn(h)
+    assert(h.kind(e8) == GoNodeKind.GNK_UNARY)
+    assert(h.d0(e8) == GoTokenKind.GTK_AMP)
+    assert(h.kind(h.d1(e8)) == GoNodeKind.GNK_INDEX)
+    assert(h.kind(h.d0(h.d1(e8))) == GoNodeKind.GNK_CALL)
+
+    let recv_conv = parse("package p\nfunc f(c chan int) int { return <-chan int(c) }\n")
+    assert(recv_conv.unsupported_count() == 0)
+    let e9 = first_expr_in_fn(recv_conv)
+    assert(recv_conv.kind(e9) == GoNodeKind.GNK_UNARY)
+    assert(recv_conv.d0(e9) == GoTokenKind.GTK_ARROW)
+    assert(recv_conv.kind(recv_conv.d1(e9)) == GoNodeKind.GNK_CALL)
+
+    let paren_conv = parse("package p\nfunc f(c chan int) <-chan int { return (<-chan int)(c) }\n")
+    assert(paren_conv.unsupported_count() == 0)
+    let e10 = first_expr_in_fn(paren_conv)
+    assert(paren_conv.kind(e10) == GoNodeKind.GNK_CALL)
+    assert(paren_conv.kind(paren_conv.d0(e10)) == GoNodeKind.GNK_PAREN)
+    let inner_ty = paren_conv.d0(paren_conv.d0(paren_conv.d0(e10)))
+    assert(paren_conv.kind(inner_ty) == GoNodeKind.GNK_TYPE_CHAN)
+    assert(paren_conv.d0(inner_ty) == 2)
+
+fn test_nested_extra_staging_no_interleave():
+    let ast = parse("package p\nfunc f() int { return f(g(a, b), c) }\n")
+    assert(ast.unsupported_count() == 0)
+    let outer = first_expr_in_fn(ast)
+    assert(ast.kind(outer) == GoNodeKind.GNK_CALL)
+    assert(ast.d2(outer) == 2)
+    let arg0 = ast.extra_at(ast.d1(outer))
+    let arg1 = ast.extra_at(ast.d1(outer) + 1)
+    assert(ast.kind(arg0) == GoNodeKind.GNK_CALL)
+    assert(ast.kind(arg1) == GoNodeKind.GNK_IDENT)
+    assert(ast.node_text(arg1) == "c")
+    assert(ast.d2(arg0) == 2)
+    assert(ast.node_text(ast.extra_at(ast.d1(arg0))) == "a")
+    assert(ast.node_text(ast.extra_at(ast.d1(arg0) + 1)) == "b")
+
+fn test_iota_and_blank_typed_repeat():
+    let src = "package p\nconst (\n\t_ uint8 = iota\n\tA\n\tB = 1 << iota\n\tC\n\tD, E = iota, iota + 1\n\tF, G\n)\nconst (\n\tReset = iota\n)\n"
+    let ast = parse(src)
+    assert(ast.unsupported_count() == 0)
+    assert(ast.decl_count() == 2)
+    let c0 = ast.decl_at(0)
+    assert(ast.kind(c0) == GoNodeKind.GNK_CONST_DECL)
+    assert(ast.d1(c0) == 6)
+    let spec0 = ast.extra_at(ast.d0(c0))
+    let spec1 = ast.extra_at(ast.d0(c0) + 1)
+    let spec2 = ast.extra_at(ast.d0(c0) + 2)
+    let spec3 = ast.extra_at(ast.d0(c0) + 3)
+    let spec4 = ast.extra_at(ast.d0(c0) + 4)
+    let spec5 = ast.extra_at(ast.d0(c0) + 5)
+    assert(ast.d2(spec0) == 0)
+    assert(ast.d2(spec1) == 1)
+    assert(ast.d2(spec2) == 2)
+    assert(ast.d2(spec3) == 3)
+    assert(ast.d2(spec4) == 4)
+    assert(ast.d2(spec5) == 5)
+    assert(ast.var_spec_name(spec0, 0) == "_")
+    assert(ast.var_spec_name(spec1, 0) == "A")
+    assert(ast.const_spec_type(spec1) == ast.const_spec_type(spec0))
+    assert(ast.node_text(ast.const_spec_type(spec1)) == "uint8")
+    assert(ast.var_spec_value(spec1, 0) == ast.var_spec_value(spec0, 0))
+    assert(ast.const_spec_type(spec2) == 0)
+    assert(ast.const_spec_type(spec3) == 0)
+    assert(ast.var_spec_value(spec3, 0) == ast.var_spec_value(spec2, 0))
+    assert(ast.const_spec_value_count(spec5) == 2)
+    assert(ast.var_spec_value(spec5, 0) == ast.var_spec_value(spec4, 0))
+    assert(ast.var_spec_value(spec5, 1) == ast.var_spec_value(spec4, 1))
+    assert(ast.var_spec_name(spec5, 0) == "F")
+    assert(ast.var_spec_name(spec5, 1) == "G")
+
+    let c1 = ast.decl_at(1)
+    let rspec = ast.extra_at(ast.d0(c1))
+    assert(ast.d2(rspec) == 0)
+
+fn test_header_composite_literal_disambiguation_and_generics():
+    let src = "package p\ntype T[P *C,] struct{}\nfunc f(x Foo, a []int, v any) {\n\tif x == Foo {\n\t\tx = Foo{}\n\t}\n\tif a[i] {\n\t\treturn\n\t}\n\tif rt_sigaction(uintptr(sig), new, old, unsafe.Sizeof(sigactiont{}.sa_mask)) != 0 {\n\t\treturn\n\t}\n\tif (Foo{}) == x {\n\t\treturn\n\t}\n\tif ([]bool{true})[0] {\n\t\treturn\n\t}\n\tif ; true {\n\t\treturn\n\t}\n\tfor range []T{{}} {\n\t\treturn\n\t}\n\tif func() bool { y := Foo{}; return y == x }() {\n\t\treturn\n\t}\n\tswitch v.(type) {\n\tcase Box[int]:\n\t\t_ = []Box[int](nil)\n\t}\n}\n"
+    let ast = parse(src)
+    assert(ast.unsupported_count() == 0)
+    assert(ast.error_count() == 0)
+    let fns = ast.collect_func_decls()
+    assert(fns.len() == 1)
+    let body = ast.fn_body(fns[0])
+    assert(ast.d1(body) == 9)
+    let if_paren_slice = ast.extra_at(ast.d0(body) + 4)
+    assert(ast.kind(if_paren_slice) == GoNodeKind.GNK_IF_STMT)
+    let idx_cond = ast.d1(if_paren_slice)
+    assert(ast.kind(idx_cond) == GoNodeKind.GNK_INDEX)
+    assert(ast.kind(ast.d0(idx_cond)) == GoNodeKind.GNK_PAREN)
+    assert(ast.kind(ast.d0(ast.d0(idx_cond))) == GoNodeKind.GNK_COMPOSITE_LIT)
+    let if_empty_init = ast.extra_at(ast.d0(body) + 5)
+    assert(ast.kind(ast.d0(if_empty_init)) == GoNodeKind.GNK_EMPTY_STMT)
+
+fn test_slices_and_invalid_three_index():
+    let good = parse("package p\nfunc f(s []int) {\n\t_ = s[:]\n\t_ = s[1:]\n\t_ = s[:2:3]\n}\n")
+    assert(good.unsupported_count() == 0)
+    let body = good.fn_body(good.collect_func_decls()[0])
+    let st0 = good.extra_at(good.d0(body))
+    let sl0 = good.extra_at(good.d1(st0) + 1)
+    assert(good.kind(sl0) == GoNodeKind.GNK_SLICE)
+    assert(good.d2(sl0) == 0)
+    assert(good.extra_at(good.d1(sl0)) == 0)
+    assert(good.extra_at(good.d1(sl0) + 1) == 0)
+    let st1 = good.extra_at(good.d0(body) + 1)
+    let sl1 = good.extra_at(good.d1(st1) + 1)
+    assert(good.extra_at(good.d1(sl1)) != 0)
+    assert(good.extra_at(good.d1(sl1) + 1) == 0)
+    let st2 = good.extra_at(good.d0(body) + 2)
+    let sl2 = good.extra_at(good.d1(st2) + 1)
+    assert(good.d2(sl2) == 1)
+    assert(good.extra_at(good.d1(sl2)) == 0)
+    assert(good.extra_at(good.d1(sl2) + 1) != 0)
+    assert(good.extra_at(good.d1(sl2) + 2) != 0)
+
+    let bad1 = parse("package p\nfunc f(s []int) { _ = s[::3] }\n")
+    assert(bad1.unsupported_count() >= 1)
+    assert(bad1.error_count() >= 1)
+    let bad2 = parse("package p\nfunc f(s []int) { _ = s[1:2:] }\n")
+    assert(bad2.unsupported_count() >= 1)
+    assert(bad2.error_count() >= 1)
+
+fn test_section_5_2_runtime_constructs_and_directives():
+    let src = "//go:build darwin\n\npackage runtime\n\nimport (\n\t_ \"unsafe\"\n\t. \"fmt\"\n\tat \"internal/runtime/atomic\"\n)\n\ntype uintptr32 = uint32\ntype myInt int\n\ntype mPadded struct {\n\tm\n\t_ [(1 - goarch.IsWasm) * (2048 - unsafe.Sizeof(m{}))]byte\n\ttag int `json:\"tag\"`\n}\n\ntype Box[T any, U ~int | ~uint] struct {\n\tv *at.Pointer[T]\n\tinCh <-chan error\n\toutCh chan<- int\n\tbiCh chan struct{}\n}\n\nvar sigtable = [...]sigTabT{\n\t/* 0 */ {0, \"SIGNONE\"},\n\t/* 1 */ {_SigNotify + _SigKill, \"SIGHUP\"},\n}\n\n//go:linkname standaloneSym other.sym\n\n//go:wasmimport wasi_snapshot_preview1 proc_exit\n//go:noescape\nfunc exit(code int32)\n\nfunc (*noCopy) Lock() {}\n\nfunc (mp *m) becomeSpinning(cb func(int, ...any) error, extra ...any) (n int, err error) {\n\tdefer func() { _ = cb(1, extra...) }()\n\tgo func(x int) { outCh <- x }(1)\n\tcas1 := (*[1 << 16]scase)(unsafe.Pointer(cas0))\n\tscases := cas1[:ncases:ncases]\n\tlockorder := order1[ncases:][:ncases:ncases]\n\tfnRef := (*FD).Close\n\t_ = new(atomic.Pointer[m])\n\t_ = fnRef\n\t_ = scases\n\t_ = lockorder\n\ttype localStruct struct {\n\t\tembedded\n\t\tpad [1 + 2]byte\n\t}\n\tconst localC = 7\n\tif f, ok := c.Stdin.(*os.File); ok {\n\t\t_ = f\n\t}\n\tswitch sa := sa.(type) {\n\tcase *A, *B:\n\t\t_ = sa\n\tdefault:\n\t\treturn\n\t}\n\tswitch l {\n\tdefault:\n\t\tfallthrough\n\tcase &sched.lock:\n\t\tbreak\n\t}\n\tswitch {\n\tcase n < 0:\n\t\tn++\n\t}\n\tselect {\n\tcase v := <-inCh:\n\t\t_ = v\n\tcase v, ok := <-inCh:\n\t\t_, _ = v, ok\n\tcase outCh <- 1:\n\tdefault:\n\t}\nouter:\n\tfor i, j := 0, 10; i < j; i, j = i+1, j-1 {\n\t\tif i == 3 {\n\t\t\tcontinue outer\n\t\t}\n\t\tif i == 5 {\n\t\t\tgoto done\n\t\t}\n\t\tbreak outer\n\t}\n\tfor range 20 {\n\t}\n\tfor tries := range 20 {\n\t\t_ = tries\n\t}\n\tvar c byte\n\tfor _, c = range s {\n\t\t_ = c\n\t}\ndone:\n\treturn\n}\n\nfunc init() {}\nfunc init() {}\n\n//go:cgo_import_dynamic libc_kqueue kqueue \"/usr/lib/libSystem.B.dylib\"\n"
+    let ast = parse(src)
+    assert(ast.unsupported_count() == 0)
+    assert(ast.error_count() == 0)
+    assert(ast.package_name() == "runtime")
+    assert(ast.directive_count() == 5)
+    assert(ast.directive_owner(0) == GO_DIR_FILE)
+    assert(ast.directive_owner(1) == GO_DIR_STANDALONE)
+    assert(ast.directive_owner(2) >= 0)
+    assert(ast.directive_owner(3) == ast.directive_owner(2))
+    assert(ast.directive_owner(4) == GO_DIR_EOF)
+
+    let fns = ast.collect_func_decls()
+    assert(fns.len() == 5)
+    assert(ast.fn_display_name(fns[0]) == "exit")
+    assert(ast.fn_is_bodyless(fns[0]))
+    assert(ast.fn_display_name(fns[1]) == "(*noCopy).Lock")
+    assert(ast.field_name_count(ast.fn_recv_field(fns[1])) == 0)
+    assert(ast.fn_display_name(fns[2]) == "(*m).becomeSpinning")
+    assert(ast.field_name_count(ast.fn_recv_field(fns[2])) == 1)
+    assert(ast.field_name(ast.fn_recv_field(fns[2]), 0) == "mp")
+    assert(ast.fn_display_name(fns[3]) == "init")
+    assert(ast.fn_display_name(fns[4]) == "init")
+
+    let body = ast.fn_body(fns[2])
+    var saw_mid_default = false
+    var saw_outer_label = false
+    var saw_done_label = false
+    var saw_range_none = false
+    var saw_range_def = false
+    var saw_range_eq = false
+    for si in 0..ast.d1(body):
+        let st = ast.extra_at(ast.d0(body) + si)
+        if ast.kind(st) == GoNodeKind.GNK_SWITCH_STMT and ast.d3(st) == 2:
+            let cl0 = ast.extra_at(ast.d2(st))
+            let cl1 = ast.extra_at(ast.d2(st) + 1)
+            if ast.d0(cl0) == 1 and ast.d0(cl1) == 0:
+                saw_mid_default = true
+        if ast.kind(st) == GoNodeKind.GNK_LABELED_STMT:
+            if ast.label_name(st) == "outer": saw_outer_label = true
+            if ast.label_name(st) == "done": saw_done_label = true
+        if ast.kind(st) == GoNodeKind.GNK_RANGE_STMT:
+            if ast.d0(st) == 0: saw_range_none = true
+            if ast.d0(st) == GoTokenKind.GTK_DEFINE: saw_range_def = true
+            if ast.d0(st) == GoTokenKind.GTK_EQ: saw_range_eq = true
+    assert(saw_mid_default)
+    assert(saw_outer_label)
+    assert(saw_done_label)
+    assert(saw_range_none)
+    assert(saw_range_def)
+    assert(saw_range_eq)
+
+fn test_balanced_recovery_and_pathological_nesting():
+    let src = "package p\nfunc brokenDecl( {\n\tif a { b }\n}\nfunc afterBrokenDecl() int { return 1 }\nfunc brokenStmt() int {\n\t@@@ broken (a, {b}) [c]\n\treturn 2\n}\nfunc nestedPartial() int {\n\tf(a @ b; return 7; c)\n\treturn 9\n}\nfunc brokenSwitch(x int) int {\n\tswitch x {\n\tcase 1:\n\t\t@@@ bad\n\tcase 2:\n\t\treturn 2\n\tdefault:\n\t\treturn 3\n\t}\n}\nfunc strayCaseInBlock() int {\n\tcase 1:\n\treturn 4\n}\nfunc eofTrunc(x int) {"
+    let ast = parse(src)
+    assert(ast.error_count() >= 4)
+    let fns = ast.collect_func_decls()
+    var found_after_decl = false
+    var found_broken_stmt = false
+    var found_nested_partial = false
+    var found_broken_switch = false
+    var found_stray_case = false
+    var found_eof_trunc = false
+    for fn_node in fns:
+        let name = ast.fn_display_name(fn_node)
+        if name == "afterBrokenDecl":
+            found_after_decl = true
+            assert(ast.subtree_unsupported_count(fn_node) == 0)
+        if name == "brokenStmt":
+            found_broken_stmt = true
+            let b = ast.fn_body(fn_node)
+            assert(ast.d1(b) == 2)
+            assert(ast.node_is_unsupported(ast.extra_at(ast.d0(b))))
+            assert(ast.kind(ast.extra_at(ast.d0(b) + 1)) == GoNodeKind.GNK_RETURN_STMT)
+        if name == "nestedPartial":
+            found_nested_partial = true
+            let b = ast.fn_body(fn_node)
+            assert(ast.d1(b) == 2)
+            let bad_s = ast.extra_at(ast.d0(b))
+            assert(ast.node_is_unsupported(bad_s))
+            assert(ast.node_text(bad_s).contains("return 7"))
+            let good_ret = ast.extra_at(ast.d0(b) + 1)
+            assert(ast.kind(good_ret) == GoNodeKind.GNK_RETURN_STMT)
+        if name == "brokenSwitch":
+            found_broken_switch = true
+            let b = ast.fn_body(fn_node)
+            let sw = ast.extra_at(ast.d0(b))
+            assert(ast.kind(sw) == GoNodeKind.GNK_SWITCH_STMT)
+            assert(ast.d3(sw) == 3)
+        if name == "strayCaseInBlock":
+            found_stray_case = true
+            assert(ast.subtree_unsupported_count(fn_node) >= 1)
+        if name == "eofTrunc":
+            found_eof_trunc = true
+            assert(ast.fn_is_whole_body_unsupported(fn_node))
+    assert(found_after_decl)
+    assert(found_broken_stmt)
+    assert(found_nested_partial)
+    assert(found_broken_switch)
+    assert(found_stray_case)
+    assert(found_eof_trunc)
+
+    let only_bad = parse("package p\nfunc collapsed() {\n\t@@@ bad\n}\n")
+    let cfns = only_bad.collect_func_decls()
+    assert(cfns.len() == 1)
+    assert(only_bad.fn_is_whole_body_unsupported(cfns[0]))
+
+    var deep_paren = "package p\nfunc f() int { return "
+    for _ in 0..300:
+        deep_paren = deep_paren ++ "("
+    deep_paren = deep_paren ++ "1"
+    for _ in 0..300:
+        deep_paren = deep_paren ++ ")"
+    deep_paren = deep_paren ++ " }\n"
+    assert(parse(deep_paren).unsupported_count() >= 1)
+
+    var deep_tilde = "package p\ntype T interface { "
+    for _ in 0..300:
+        deep_tilde = deep_tilde ++ "~"
+    deep_tilde = deep_tilde ++ "int }\n"
+    assert(parse(deep_tilde).unsupported_count() >= 1)
+
+    var deep_else = "package p\nfunc f() {\n\tif a {}\n"
+    for _ in 0..300:
+        deep_else = deep_else ++ "\telse if a {}\n"
+    deep_else = deep_else ++ "}\n"
+    assert(parse(deep_else).unsupported_count() >= 1)
+
+fn main:
+    test_five_precedence_levels_and_tree_shapes()
+    test_nested_extra_staging_no_interleave()
+    test_iota_and_blank_typed_repeat()
+    test_header_composite_literal_disambiguation_and_generics()
+    test_slices_and_invalid_three_index()
+    test_section_5_2_runtime_constructs_and_directives()
+    test_balanced_recovery_and_pathological_nesting()
+    print("ok")

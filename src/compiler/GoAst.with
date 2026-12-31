@@ -1,0 +1,486 @@
+use compiler.foundation.Ids.FileId
+
+enum GoNodeKind: i32:
+    GNK_INVALID = 0
+
+    GNK_IMPORT_DECL = 1
+    GNK_IMPORT_SPEC = 2
+    GNK_CONST_DECL = 3
+    GNK_VAR_DECL = 4
+    GNK_VALUE_SPEC = 5
+    GNK_TYPE_DECL = 6
+    GNK_TYPE_SPEC = 7
+    GNK_FUNC_DECL = 8
+    GNK_FIELD = 9
+    GNK_UNSUPPORTED_DECL = 10
+
+    GNK_TYPE_IDENT = 20
+    GNK_TYPE_QUALIFIED = 21
+    GNK_TYPE_PTR = 22
+    GNK_TYPE_SLICE = 23
+    GNK_TYPE_ARRAY = 24
+    GNK_TYPE_MAP = 25
+    GNK_TYPE_CHAN = 26
+    GNK_TYPE_FUNC = 27
+    GNK_TYPE_STRUCT = 28
+    GNK_TYPE_INTERFACE = 29
+    GNK_TYPE_INDEX = 30
+    GNK_TYPE_ELLIPSIS = 31
+    GNK_TYPE_PAREN = 32
+    GNK_TYPE_TILDE = 33
+    GNK_TYPE_UNION = 34
+    GNK_UNSUPPORTED_TYPE = 35
+
+    GNK_BLOCK = 40
+    GNK_EXPR_STMT = 41
+    GNK_SEND_STMT = 42
+    GNK_INC_DEC_STMT = 43
+    GNK_ASSIGN_STMT = 44
+    GNK_GO_STMT = 45
+    GNK_DEFER_STMT = 46
+    GNK_RETURN_STMT = 47
+    GNK_BRANCH_STMT = 48
+    GNK_LABELED_STMT = 49
+    GNK_IF_STMT = 50
+    GNK_SWITCH_STMT = 51
+    GNK_TYPE_SWITCH_STMT = 52
+    GNK_CASE_CLAUSE = 53
+    GNK_SELECT_STMT = 54
+    GNK_COMM_CLAUSE = 55
+    GNK_FOR_STMT = 56
+    GNK_RANGE_STMT = 57
+    GNK_DECL_STMT = 58
+    GNK_EMPTY_STMT = 59
+    GNK_UNSUPPORTED_STMT = 60
+
+    GNK_IDENT = 70
+    GNK_INT_LIT = 71
+    GNK_FLOAT_LIT = 72
+    GNK_IMAG_LIT = 73
+    GNK_RUNE_LIT = 74
+    GNK_STRING_LIT = 75
+    GNK_BINARY = 76
+    GNK_UNARY = 77
+    GNK_PAREN = 78
+    GNK_SELECTOR = 79
+    GNK_INDEX = 80
+    GNK_SLICE = 81
+    GNK_TYPE_ASSERT = 82
+    GNK_CALL = 83
+    GNK_FUNC_LIT = 84
+    GNK_COMPOSITE_LIT = 85
+    GNK_KEY_VALUE = 86
+    GNK_TYPE_EXPR = 87
+    GNK_UNSUPPORTED_EXPR = 88
+
+const GO_DIR_STANDALONE: isize = -1
+const GO_DIR_FILE: isize = -2
+const GO_DIR_EOF: isize = -3
+
+type GoAstPool {
+    file_id: FileId,
+    source: str,
+    kinds: List[i32],
+    starts: List[isize],
+    ends: List[isize],
+    node_lines: List[isize],
+    end_lines: List[isize],
+    data0: List[isize],
+    data1: List[isize],
+    data2: List[isize],
+    data3: List[isize],
+    extra: List[isize],
+    package_start: isize,
+    package_end: isize,
+    decls: List[isize],
+    dir_starts: List[isize],
+    dir_ends: List[isize],
+    dir_lines: List[isize],
+    dir_before_tok: List[isize],
+    dir_owner_decl: List[isize],
+    file_dir_start: isize,
+    file_dir_end: isize,
+    eof_dir_start: isize,
+    eof_dir_end: isize,
+    decl_dir_starts: List[isize],
+    decl_dir_ends: List[isize],
+    errors: List[str],
+}
+
+fn GoAstPool.new(file_id: FileId, source: &str) -> GoAstPool:
+    var pool = GoAstPool {
+        file_id,
+        source: source.to_owned(),
+        kinds: [],
+        starts: [],
+        ends: [],
+        node_lines: [],
+        end_lines: [],
+        data0: [],
+        data1: [],
+        data2: [],
+        data3: [],
+        extra: [],
+        package_start: 0,
+        package_end: 0,
+        decls: [],
+        dir_starts: [],
+        dir_ends: [],
+        dir_lines: [],
+        dir_before_tok: [],
+        dir_owner_decl: [],
+        file_dir_start: 0,
+        file_dir_end: 0,
+        eof_dir_start: 0,
+        eof_dir_end: 0,
+        decl_dir_starts: [],
+        decl_dir_ends: [],
+        errors: [],
+    }
+    pool.add_node(GoNodeKind.GNK_INVALID, 0, 0, 0, 0, 0, 0, 0, 0)
+    pool
+
+impl GoAstPool:
+    mut fn add_node(k: i32, start: isize, end: isize, line: isize, end_line: isize, v0: isize, v1: isize, v2: isize, v3: isize) -> isize:
+        let id = kinds.len()
+        kinds.push(k)
+        starts.push(start)
+        ends.push(end)
+        node_lines.push(line)
+        end_lines.push(end_line)
+        data0.push(v0)
+        data1.push(v1)
+        data2.push(v2)
+        data3.push(v3)
+        id
+
+    mut fn push_extra(val: isize) -> isize:
+        let idx = extra.len()
+        extra.push(val)
+        idx
+
+    mut fn append_extra(items: &List[isize]) -> isize:
+        let start = extra.len()
+        for item in items:
+            extra.push(item)
+        start
+
+    mut fn push_decl(decl_node: isize, dir_start: isize, dir_end: isize):
+        decls.push(decl_node)
+        decl_dir_starts.push(dir_start)
+        decl_dir_ends.push(dir_end)
+
+    mut fn add_error(msg: &str):
+        errors.push(msg.to_owned())
+
+    fn node_count() -> isize:
+        kinds.len()
+
+    fn kind(id: isize) -> i32:
+        if id <= 0 or id >= kinds.len(): return GoNodeKind.GNK_INVALID
+        kinds[id]
+
+    fn start(id: isize) -> isize:
+        if id <= 0 or id >= starts.len(): return 0
+        starts[id]
+
+    fn end(id: isize) -> isize:
+        if id <= 0 or id >= ends.len(): return 0
+        ends[id]
+
+    fn line(id: isize) -> isize:
+        if id <= 0 or id >= node_lines.len(): return 0
+        node_lines[id]
+
+    fn end_line(id: isize) -> isize:
+        if id <= 0 or id >= end_lines.len(): return 0
+        end_lines[id]
+
+    fn d0(id: isize) -> isize:
+        if id <= 0 or id >= data0.len(): return 0
+        data0[id]
+
+    fn d1(id: isize) -> isize:
+        if id <= 0 or id >= data1.len(): return 0
+        data1[id]
+
+    fn d2(id: isize) -> isize:
+        if id <= 0 or id >= data2.len(): return 0
+        data2[id]
+
+    fn d3(id: isize) -> isize:
+        if id <= 0 or id >= data3.len(): return 0
+        data3[id]
+
+    fn extra_at(idx: isize) -> isize:
+        if idx < 0 or idx >= extra.len(): return 0
+        extra[idx]
+
+    fn slice_text(s: isize, e: isize) -> str:
+        if s < 0 or e < s or e > source.len(): return ""
+        source.slice(s, e)
+
+    fn node_text(id: isize) -> str:
+        slice_text(start(id), end(id))
+
+    fn package_name() -> str:
+        slice_text(package_start, package_end)
+
+    fn decl_count() -> isize:
+        decls.len()
+
+    fn decl_at(i: isize) -> isize:
+        decls[i]
+
+    fn decl_dirs_start(i: isize) -> isize:
+        decl_dir_starts[i]
+
+    fn decl_dirs_end(i: isize) -> isize:
+        decl_dir_ends[i]
+
+    fn directive_count() -> isize:
+        dir_starts.len()
+
+    fn directive_text(i: isize) -> str:
+        slice_text(dir_starts[i], dir_ends[i])
+
+    fn directive_line(i: isize) -> isize:
+        dir_lines[i]
+
+    fn directive_owner(i: isize) -> isize:
+        dir_owner_decl[i]
+
+    fn error_count() -> isize:
+        errors.len()
+
+    fn const_spec_type(spec_id: isize) -> isize:
+        extra_at(d0(spec_id))
+
+    fn const_spec_value_count(spec_id: isize) -> isize:
+        d3(spec_id)
+
+    fn var_spec_name(spec_id: isize, idx: isize) -> str:
+        if idx < 0 or idx >= d1(spec_id): return ""
+        let base = d0(spec_id) + 2 + idx * 2
+        slice_text(extra_at(base), extra_at(base + 1))
+
+    fn var_spec_value(spec_id: isize, idx: isize) -> isize:
+        let val_count = d3(spec_id)
+        if idx < 0 or idx >= val_count: return 0
+        let name_count = d1(spec_id)
+        extra_at(d0(spec_id) + 2 + name_count * 2 + idx)
+
+    fn field_name_count(field_id: isize) -> isize:
+        d2(field_id)
+
+    fn field_name(field_id: isize, idx: isize) -> str:
+        if idx < 0 or idx >= d2(field_id): return ""
+        let base = d1(field_id) + 1 + idx * 2
+        slice_text(extra_at(base), extra_at(base + 1))
+
+    fn branch_label(branch_id: isize) -> str:
+        if d1(branch_id) < 0: return ""
+        slice_text(d1(branch_id), d2(branch_id))
+
+    fn label_name(labeled_id: isize) -> str:
+        slice_text(d0(labeled_id), d1(labeled_id))
+
+    fn fn_name(fn_node: isize) -> str:
+        slice_text(d0(fn_node), d1(fn_node))
+
+    fn fn_body(fn_node: isize) -> isize:
+        d2(fn_node)
+
+    fn fn_is_bodyless(fn_node: isize) -> bool:
+        d2(fn_node) == 0
+
+    fn fn_recv_field(fn_node: isize) -> isize:
+        extra_at(d3(fn_node))
+
+    fn receiver_type_base_name(ty_node: isize) -> str:
+        let k = kind(ty_node)
+        if k == GoNodeKind.GNK_TYPE_IDENT:
+            return node_text(ty_node)
+        if k == GoNodeKind.GNK_TYPE_INDEX:
+            return receiver_type_base_name(d0(ty_node))
+        if k == GoNodeKind.GNK_TYPE_PAREN:
+            return receiver_type_base_name(d0(ty_node))
+        if k == GoNodeKind.GNK_TYPE_QUALIFIED:
+            return slice_text(d2(ty_node), d3(ty_node))
+        node_text(ty_node)
+
+    fn fn_display_name(fn_node: isize) -> str:
+        let name = fn_name(fn_node)
+        let recv = fn_recv_field(fn_node)
+        if recv == 0:
+            return name
+        var rty = d0(recv)
+        while kind(rty) == GoNodeKind.GNK_TYPE_PAREN:
+            rty = d0(rty)
+        if kind(rty) == GoNodeKind.GNK_TYPE_PTR:
+            let base = receiver_type_base_name(d0(rty))
+            return "(*" ++ base ++ ")." ++ name
+        receiver_type_base_name(rty) ++ "." ++ name
+
+    fn collect_func_decls() -> List[isize]:
+        var out = []
+        for dn in decls:
+            if kind(dn) == GoNodeKind.GNK_FUNC_DECL:
+                out.push(dn)
+        out
+
+    fn node_is_unsupported(id: isize) -> bool:
+        let k = kind(id)
+        k == GoNodeKind.GNK_UNSUPPORTED_DECL or k == GoNodeKind.GNK_UNSUPPORTED_STMT or k == GoNodeKind.GNK_UNSUPPORTED_EXPR or k == GoNodeKind.GNK_UNSUPPORTED_TYPE
+
+    fn unsupported_count() -> isize:
+        var count = 0
+        for k in kinds:
+            if k == GoNodeKind.GNK_UNSUPPORTED_DECL or k == GoNodeKind.GNK_UNSUPPORTED_STMT or k == GoNodeKind.GNK_UNSUPPORTED_EXPR or k == GoNodeKind.GNK_UNSUPPORTED_TYPE:
+                count += 1
+        count
+
+    fn unsupported_decl_count() -> isize:
+        var count = 0
+        for dn in decls:
+            if kind(dn) == GoNodeKind.GNK_UNSUPPORTED_DECL:
+                count += 1
+        count
+
+    fn subtree_unsupported_count(root: isize) -> isize:
+        if root <= 0: return 0
+        var stack = [root]
+        var count = 0
+        while stack.len() > 0:
+            let id = stack.pop() ?? 0
+            if id <= 0: continue
+            if node_is_unsupported(id):
+                count += 1
+                continue
+            let k = kind(id)
+            if k == GoNodeKind.GNK_IMPORT_DECL or k == GoNodeKind.GNK_CONST_DECL or k == GoNodeKind.GNK_VAR_DECL or k == GoNodeKind.GNK_TYPE_DECL or k == GoNodeKind.GNK_BLOCK or k == GoNodeKind.GNK_RETURN_STMT or k == GoNodeKind.GNK_SELECT_STMT or k == GoNodeKind.GNK_TYPE_STRUCT or k == GoNodeKind.GNK_TYPE_INTERFACE:
+                var i = 0
+                while i < d1(id):
+                    let c = extra_at(d0(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_VALUE_SPEC:
+                let ty = extra_at(d0(id))
+                if ty > 0: stack.push(ty)
+                let val_base = d0(id) + 2 + d1(id) * 2
+                var i = 0
+                while i < d3(id):
+                    let c = extra_at(val_base + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_TYPE_SPEC:
+                let ex = d3(id)
+                let ty = extra_at(ex)
+                if ty > 0: stack.push(ty)
+                let tp_count = extra_at(ex + 1)
+                var i = 0
+                while i < tp_count:
+                    let c = extra_at(ex + 2 + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_FUNC_DECL:
+                let body = d2(id)
+                if body > 0: stack.push(body)
+                let ex = d3(id)
+                let recv = extra_at(ex)
+                if recv > 0: stack.push(recv)
+                let total = extra_at(ex + 1) + extra_at(ex + 2) + extra_at(ex + 3)
+                var i = 0
+                while i < total:
+                    let c = extra_at(ex + 4 + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_FIELD or k == GoNodeKind.GNK_TYPE_PTR or k == GoNodeKind.GNK_TYPE_SLICE or k == GoNodeKind.GNK_TYPE_ELLIPSIS or k == GoNodeKind.GNK_TYPE_PAREN or k == GoNodeKind.GNK_TYPE_TILDE or k == GoNodeKind.GNK_EXPR_STMT or k == GoNodeKind.GNK_GO_STMT or k == GoNodeKind.GNK_DEFER_STMT or k == GoNodeKind.GNK_DECL_STMT or k == GoNodeKind.GNK_PAREN or k == GoNodeKind.GNK_SELECTOR or k == GoNodeKind.GNK_TYPE_EXPR:
+                if d0(id) > 0: stack.push(d0(id))
+            else if k == GoNodeKind.GNK_TYPE_ARRAY or k == GoNodeKind.GNK_TYPE_MAP or k == GoNodeKind.GNK_TYPE_UNION or k == GoNodeKind.GNK_SEND_STMT or k == GoNodeKind.GNK_FUNC_LIT or k == GoNodeKind.GNK_KEY_VALUE or k == GoNodeKind.GNK_TYPE_ASSERT:
+                if d0(id) > 0: stack.push(d0(id))
+                if d1(id) > 0: stack.push(d1(id))
+            else if k == GoNodeKind.GNK_TYPE_CHAN or k == GoNodeKind.GNK_INC_DEC_STMT or k == GoNodeKind.GNK_UNARY:
+                if d1(id) > 0: stack.push(d1(id))
+            else if k == GoNodeKind.GNK_BINARY:
+                if d1(id) > 0: stack.push(d1(id))
+                if d2(id) > 0: stack.push(d2(id))
+            else if k == GoNodeKind.GNK_TYPE_FUNC:
+                let total = d1(id) + d2(id)
+                var i = 0
+                while i < total:
+                    let c = extra_at(d0(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_TYPE_INDEX or k == GoNodeKind.GNK_INDEX or k == GoNodeKind.GNK_CALL or k == GoNodeKind.GNK_COMPOSITE_LIT:
+                if d0(id) > 0: stack.push(d0(id))
+                var i = 0
+                while i < d2(id):
+                    let c = extra_at(d1(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_SLICE:
+                if d0(id) > 0: stack.push(d0(id))
+                var i = 0
+                while i < 3:
+                    let c = extra_at(d1(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_ASSIGN_STMT:
+                let total = d2(id) + d3(id)
+                var i = 0
+                while i < total:
+                    let c = extra_at(d1(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_LABELED_STMT:
+                if d2(id) > 0: stack.push(d2(id))
+            else if k == GoNodeKind.GNK_IF_STMT or k == GoNodeKind.GNK_FOR_STMT:
+                if d0(id) > 0: stack.push(d0(id))
+                if d1(id) > 0: stack.push(d1(id))
+                if d2(id) > 0: stack.push(d2(id))
+                if d3(id) > 0: stack.push(d3(id))
+            else if k == GoNodeKind.GNK_SWITCH_STMT or k == GoNodeKind.GNK_TYPE_SWITCH_STMT:
+                if d0(id) > 0: stack.push(d0(id))
+                if d1(id) > 0: stack.push(d1(id))
+                var i = 0
+                while i < d3(id):
+                    let c = extra_at(d2(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_CASE_CLAUSE:
+                let total = d2(id) + d3(id)
+                var i = 0
+                while i < total:
+                    let c = extra_at(d1(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_COMM_CLAUSE:
+                if d1(id) > 0: stack.push(d1(id))
+                var i = 0
+                while i < d3(id):
+                    let c = extra_at(d2(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+            else if k == GoNodeKind.GNK_RANGE_STMT:
+                if d2(id) > 0: stack.push(d2(id))
+                var i = 0
+                while i < 3:
+                    let c = extra_at(d1(id) + i)
+                    if c > 0: stack.push(c)
+                    i += 1
+        count
+
+    fn fn_is_whole_body_unsupported(fn_node: isize) -> bool:
+        let body = fn_body(fn_node)
+        if body == 0: return false
+        if node_is_unsupported(body): return true
+        if kind(body) != GoNodeKind.GNK_BLOCK: return false
+        let stmt_count = d1(body)
+        if stmt_count == 0: return false
+        var i = 0
+        while i < stmt_count:
+            if not node_is_unsupported(extra_at(d0(body) + i)):
+                return false
+            i += 1
+        true

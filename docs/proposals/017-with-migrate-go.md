@@ -163,7 +163,7 @@ Every file and function below lives under `.reference/go/src/` pinned at Go comm
 | File (`.reference/go/src/...`) | In-Scope Functions / Types / Data | Explicitly Out of Scope |
 |---|---|---|
 | `runtime/os_windows.go` | `semacreate`, `semasleep`, `semawakeup`, `osinit`, `getCPUCount`, `getPageSize`, `newosproc`, `createThread`, `mpreinit`, `minit`, `unminit`, `mdestroy`, `exitThread`, `osRelax`, `createHighResTimer`, `initHighResTimer`, `stdcall_no_g`, `write1`, `open`, `closefd`, `read` | `writeConsole*`, `monitorSuspendResume`, `initLongPathSupport`, `goenvs`, `libpreinit` |
-| `runtime/os_windows_arm64.go` | Windows arm64 CPU-tick & stack-check helpers (`cputicks`, `checkASM`, etc.; note `nanotime1` is assembly in `runtime/sys_windows_arm64.s:149`) | — |
+| `runtime/os_windows_arm64.go` | Windows arm64 CPU-tick & stack-check helpers (`cputicks`, `stackcheck`; note `nanotime1` is assembly in `runtime/sys_windows_arm64.s:149`) | — |
 | `runtime/mem_windows.go` | `sysAllocOS`, `sysUnusedOS`, `sysUsedOS`, `sysFreeOS`, `sysFaultOS`, `sysReserveOS`, `sysMapOS`, `needZeroAfterSysUnusedOS` | `sysHugePage*` |
 | `runtime/signal_windows.go` | `initExceptionHandler`, `isAbort`, `isgoexception`, `sigFetchG`, `sigtrampgo`, `exceptionhandler`, `sehhandler`, `firstcontinuehandler`, `lastcontinuehandler`, `winthrow`, `initsig`, `sigenable`, `sigdisable`, `sigignore`, `signame`, `crash`, `dieFromException` | `sigpanic`, `preventErrorDialogs`, `enableWER` |
 | `runtime/signal_windows_amd64.go` | Windows x86_64 exception-context helpers *(register context struct defs live in companion `internal/runtime/syscall/windows/defs_windows_amd64.go:68`)* | — |
@@ -181,7 +181,7 @@ Every file and function below lives under `.reference/go/src/` pinned at Go comm
 | `runtime/os_wasip1.go` | WASI syscall wrappers (`exit`, `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_write`, `random_get`, `poll_oneoff`, `subscriptionUnion.*`, `write1`, `usleep`, `readRandom`, `walltime`, `nanotime1`) | `libpreinit`, `newosproc0` |
 | `runtime/os_wasm.go` | Wasm runtime lifecycle helpers (`osinit`, `minit`, `unminit`, `mpreinit`, `mdestroy`, `osyield`) | JS-bridge helpers |
 | `runtime/mem_wasip1.go` | `resetMemoryDataView` *(allocator also references companion `runtime/mem_sbrk.go:61`)* | — |
-| `runtime/mem_wasm.go` | `sysAllocOS`, `sysUnusedOS`, `sysUsedOS`, `sysFreeOS`, `sysFaultOS`, `sysReserveOS`, `sysMapOS`, bodyless assembly-backed `currentMemory`/`growMemory` (`runtime/sys_wasm.s:31,37`) | — |
+| `runtime/mem_wasm.go` | `sbrk`, bodyless assembly-backed `currentMemory`/`growMemory` (`runtime/sys_wasm.s:31,37`; `sys*OS` live in companion `runtime/mem_sbrk.go:197–250`) | — |
 | `runtime/netpoll_wasip1.go` | `netpollinit`, `netpollIsPollDescriptor`, `netpollopen`, `netpollarm`, `netpolldisarm`, `removesub`, `swapsub`, `netpollclose`, `netpollBreak`, `netpoll` | — |
 | `runtime/lock_wasip1.go` | `lockVerifyMSize`, `mutexContended`, `lock`, `lock2`, `unlock`, `unlock2`, `noteclear`, `notewakeup`, `notesleep`, `notetsleep`, `notetsleepg`, `sched_yield` | `beforeIdle`, `checkTimeouts` |
 

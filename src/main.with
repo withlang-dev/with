@@ -19,6 +19,7 @@ use Fmt
 use Lsp
 use CiPrint
 use CiMigrate
+use Migrate
 use CImport
 use BuildGraphKinds
 use BuildGraphModel
@@ -1108,6 +1109,8 @@ fn run_cli(full_argc: i32) -> i32:
         let members = ar_expand_response_args(named, with_sysinfo_os() == "Windows", 0)
         if not members.ok: return 1
         return append_static_archive(with_arg_at(3), members.args)
+    if cli_command(argc) == "migrate":
+        return run_migrate_command(argc)
     let opt_level = cli_opt_level(argc)
     let no_std = cli_has_flag(argc, "--no-std") or cli_has_flag(argc, "--freestanding")
     let alloc_mode = cli_has_flag(argc, "--alloc")
@@ -1396,8 +1399,6 @@ fn run_cli(full_argc: i32) -> i32:
         return run_update_command(argc)
     if cli_command(argc) == "lsp":
         return run_lsp()
-    if cli_command(argc) == "migrate":
-        return run_migrate_command(argc)
     if cli_command(argc) == "doc":
         if cli_has_flag(argc, "--help") or cli_has_flag(argc, "-h"):
             print_doc_usage()
@@ -5633,8 +5634,15 @@ fn migrate_apply_std_use_fixits(output_path: &str) -> i32:
 
 fn run_migrate_command(argc: i32) -> i32:
     if argc < 3:
-        eprint("usage: with migrate <file.c|dir/> [-o output] [-I include_dir] [-include header] [--exclude basename] [--c-export] [--c-target triple --c-sysroot dir] [--contract NAME [--gir FILE] [--facts FILE]]")
+        eprint("usage: with migrate <file.c|dir/|go file.go> [-o output] ...")
         return 1
+    var migrate_args = []
+    var mi = 2
+    while mi < argc:
+        migrate_args.push(with_arg_at(mi))
+        mi += 1
+    if migrate_should_dispatch_go(migrate_args):
+        return migrate_run_go_cli(migrate_args)
     migrate_parse_c_as_c_import()
 
     if with_arg_at(2) == "--ir-roundtrip":

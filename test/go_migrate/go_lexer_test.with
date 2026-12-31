@@ -1,0 +1,265 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoToken
+use compiler.GoLexer
+use compiler.foundation.Ids.FileId
+
+fn lex(src: &str) -> GoTokenList:
+    var l = GoLexer.init(src, FileId(0))
+    l.tokenize()
+
+fn assert_tags(src: &str, expected: &List[i32]):
+    let toks = lex(src)
+    assert(toks.len() == expected.len())
+    for i in 0..expected.len():
+        assert(toks.get_tag(i) == expected[i])
+
+fn test_keywords_and_predeclared():
+    let kws = "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"
+    let toks = lex(kws)
+    let expected = [
+        GoTokenKind.GTK_KW_BREAK, GoTokenKind.GTK_KW_CASE, GoTokenKind.GTK_KW_CHAN,
+        GoTokenKind.GTK_KW_CONST, GoTokenKind.GTK_KW_CONTINUE, GoTokenKind.GTK_KW_DEFAULT,
+        GoTokenKind.GTK_KW_DEFER, GoTokenKind.GTK_KW_ELSE, GoTokenKind.GTK_KW_FALLTHROUGH,
+        GoTokenKind.GTK_KW_FOR, GoTokenKind.GTK_KW_FUNC, GoTokenKind.GTK_KW_GO,
+        GoTokenKind.GTK_KW_GOTO, GoTokenKind.GTK_KW_IF, GoTokenKind.GTK_KW_IMPORT,
+        GoTokenKind.GTK_KW_INTERFACE, GoTokenKind.GTK_KW_MAP, GoTokenKind.GTK_KW_PACKAGE,
+        GoTokenKind.GTK_KW_RANGE, GoTokenKind.GTK_KW_RETURN, GoTokenKind.GTK_KW_SELECT,
+        GoTokenKind.GTK_KW_STRUCT, GoTokenKind.GTK_KW_SWITCH, GoTokenKind.GTK_KW_TYPE,
+        GoTokenKind.GTK_KW_VAR, GoTokenKind.GTK_EOF,
+    ]
+    assert(toks.len() == expected.len())
+    for i in 0..expected.len():
+        assert(toks.get_tag(i) == expected[i])
+
+    let predecl = "int uint uintptr byte rune string bool any comparable error nil true false iota len cap make new append copy delete close panic recover print println"
+    let pt = lex(predecl)
+    assert(pt.len() == 28)
+    for i in 0..26:
+        assert(pt.get_tag(i) == GoTokenKind.GTK_IDENT)
+    assert(pt.get_tag(26) == GoTokenKind.GTK_SEMI)
+    assert(pt.is_synthetic_semi(26))
+    assert(pt.get_tag(27) == GoTokenKind.GTK_EOF)
+
+fn test_all_48_operators_and_delimiters():
+    let src = "+ - * / % & | ^ << >> &^ += -= *= /= %= &= |= ^= <<= >>= &^= && || <- ++ -- == < > = ! != <= >= := ... ( [ { , . ) ] } ; : ~"
+    let expected = [
+        GoTokenKind.GTK_PLUS, GoTokenKind.GTK_MINUS, GoTokenKind.GTK_STAR, GoTokenKind.GTK_SLASH, GoTokenKind.GTK_PERCENT,
+        GoTokenKind.GTK_AMP, GoTokenKind.GTK_PIPE, GoTokenKind.GTK_CARET, GoTokenKind.GTK_SHL, GoTokenKind.GTK_SHR, GoTokenKind.GTK_AND_NOT,
+        GoTokenKind.GTK_PLUS_EQ, GoTokenKind.GTK_MINUS_EQ, GoTokenKind.GTK_STAR_EQ, GoTokenKind.GTK_SLASH_EQ, GoTokenKind.GTK_PERCENT_EQ,
+        GoTokenKind.GTK_AMP_EQ, GoTokenKind.GTK_PIPE_EQ, GoTokenKind.GTK_CARET_EQ, GoTokenKind.GTK_SHL_EQ, GoTokenKind.GTK_SHR_EQ, GoTokenKind.GTK_AND_NOT_EQ,
+        GoTokenKind.GTK_LAND, GoTokenKind.GTK_LOR, GoTokenKind.GTK_ARROW, GoTokenKind.GTK_INC, GoTokenKind.GTK_DEC,
+        GoTokenKind.GTK_EQ_EQ, GoTokenKind.GTK_LT, GoTokenKind.GTK_GT, GoTokenKind.GTK_EQ, GoTokenKind.GTK_BANG,
+        GoTokenKind.GTK_BANG_EQ, GoTokenKind.GTK_LT_EQ, GoTokenKind.GTK_GT_EQ, GoTokenKind.GTK_DEFINE, GoTokenKind.GTK_ELLIPSIS,
+        GoTokenKind.GTK_LPAREN, GoTokenKind.GTK_LBRACKET, GoTokenKind.GTK_LBRACE, GoTokenKind.GTK_COMMA, GoTokenKind.GTK_DOT,
+        GoTokenKind.GTK_RPAREN, GoTokenKind.GTK_RBRACKET, GoTokenKind.GTK_RBRACE, GoTokenKind.GTK_SEMI, GoTokenKind.GTK_COLON, GoTokenKind.GTK_TILDE,
+        GoTokenKind.GTK_EOF,
+    ]
+    assert(expected.len() == 49)
+    assert_tags(src, expected)
+    let toks = lex(src)
+    assert(not toks.is_synthetic_semi(45))
+
+fn test_asi_all_15_triggers_and_edges():
+    let triggers = [
+        ("x\ny", GoTokenKind.GTK_IDENT),
+        ("42\ny", GoTokenKind.GTK_INT_LIT),
+        ("3.14\ny", GoTokenKind.GTK_FLOAT_LIT),
+        ("2i\ny", GoTokenKind.GTK_IMAG_LIT),
+        ("'a'\ny", GoTokenKind.GTK_RUNE_LIT),
+        ("\"hi\"\ny", GoTokenKind.GTK_STRING_LIT),
+        ("break\ny", GoTokenKind.GTK_KW_BREAK),
+        ("continue\ny", GoTokenKind.GTK_KW_CONTINUE),
+        ("fallthrough\ny", GoTokenKind.GTK_KW_FALLTHROUGH),
+        ("return\ny", GoTokenKind.GTK_KW_RETURN),
+        ("++\ny", GoTokenKind.GTK_INC),
+        ("--\ny", GoTokenKind.GTK_DEC),
+        (")\ny", GoTokenKind.GTK_RPAREN),
+        ("]\ny", GoTokenKind.GTK_RBRACKET),
+        ("}\ny", GoTokenKind.GTK_RBRACE),
+    ]
+    for item in triggers:
+        let toks = lex(item.0)
+        assert(toks.len() == 5)
+        assert(toks.get_tag(0) == item.1)
+        assert(toks.get_tag(1) == GoTokenKind.GTK_SEMI)
+        assert(toks.is_synthetic_semi(1))
+        assert(toks.get_tag(2) == GoTokenKind.GTK_IDENT)
+        assert(toks.get_tag(3) == GoTokenKind.GTK_SEMI)
+        assert(toks.get_tag(4) == GoTokenKind.GTK_EOF)
+
+    let non_triggers = ["a +\nb", "a ,\nb", "(\nb", "{\nb", "a &&\nb", "a ||\nb", "a =\nb", "a :=\nb", "a.\nb", "ch <-\nb"]
+    for src in non_triggers:
+        let toks = lex(src)
+        var semi_count = 0
+        for i in 0..toks.len():
+            if toks.get_tag(i) == GoTokenKind.GTK_SEMI:
+                semi_count += 1
+        assert(semi_count == 1)
+
+    let bc_inline = lex("a /* inline */ + b")
+    assert(bc_inline.len() == 5)
+    assert(bc_inline.get_tag(0) == GoTokenKind.GTK_IDENT)
+    assert(bc_inline.get_tag(1) == GoTokenKind.GTK_PLUS)
+
+    let bc_nl_src = "return /* line1\nline2 */ x"
+    let bc_nl = lex(bc_nl_src)
+    assert(bc_nl.len() == 5)
+    assert(bc_nl.get_tag(0) == GoTokenKind.GTK_KW_RETURN)
+    assert(bc_nl.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(bc_nl.is_synthetic_semi(1))
+    assert(bc_nl.get_line(1) == 1)
+    assert(bc_nl.get_start(1) == 15)
+    assert(bc_nl.get_tag(2) == GoTokenKind.GTK_IDENT)
+    assert(bc_nl.get_line(2) == 2)
+
+    let eof_after_line_comment = lex("x // trailing comment without nl")
+    assert(eof_after_line_comment.len() == 3)
+    assert(eof_after_line_comment.get_tag(0) == GoTokenKind.GTK_IDENT)
+    assert(eof_after_line_comment.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(eof_after_line_comment.get_tag(2) == GoTokenKind.GTK_EOF)
+
+    let eof_after_block_comment = lex("x /* trailing block */")
+    assert(eof_after_block_comment.len() == 3)
+    assert(eof_after_block_comment.get_tag(0) == GoTokenKind.GTK_IDENT)
+    assert(eof_after_block_comment.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(eof_after_block_comment.get_tag(2) == GoTokenKind.GTK_EOF)
+
+    let explicit_dedup = lex("x;\ny")
+    assert(explicit_dedup.len() == 5)
+    assert(explicit_dedup.get_tag(0) == GoTokenKind.GTK_IDENT)
+    assert(explicit_dedup.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(not explicit_dedup.is_synthetic_semi(1))
+    assert(explicit_dedup.get_tag(2) == GoTokenKind.GTK_IDENT)
+
+    let crlf = lex("x\r\ny")
+    assert(crlf.len() == 5)
+    assert(crlf.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(crlf.get_tag(2) == GoTokenKind.GTK_IDENT)
+    assert(crlf.get_line(2) == 2)
+
+    let bare_cr = lex("x\ry")
+    assert(bare_cr.len() == 4)
+    assert(bare_cr.get_tag(0) == GoTokenKind.GTK_IDENT)
+    assert(bare_cr.get_tag(1) == GoTokenKind.GTK_IDENT)
+
+    let raw_multi = lex("`line1\nline2`\nx")
+    assert(raw_multi.len() == 5)
+    assert(raw_multi.get_tag(0) == GoTokenKind.GTK_STRING_LIT)
+    assert(raw_multi.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(raw_multi.get_tag(2) == GoTokenKind.GTK_IDENT)
+    assert(raw_multi.get_line(2) == 3)
+
+    let brace_else = lex("if a {\n}\nelse {\n}")
+    var saw_semi_before_else = false
+    for i in 1..brace_else.len():
+        if brace_else.get_tag(i) == GoTokenKind.GTK_KW_ELSE and brace_else.get_tag(i - 1) == GoTokenKind.GTK_SEMI:
+            saw_semi_before_else = true
+    assert(saw_semi_before_else)
+
+    let missing_comma = lex("f(a\nb)")
+    assert(missing_comma.len() == 8)
+    assert(missing_comma.get_tag(2) == GoTokenKind.GTK_IDENT)
+    assert(missing_comma.get_tag(3) == GoTokenKind.GTK_SEMI)
+    assert(missing_comma.is_synthetic_semi(3))
+    assert(missing_comma.get_tag(4) == GoTokenKind.GTK_IDENT)
+
+    let illegal_preserves_asi = lex("x @\ny")
+    assert(illegal_preserves_asi.len() == 6)
+    assert(illegal_preserves_asi.get_tag(0) == GoTokenKind.GTK_IDENT)
+    assert(illegal_preserves_asi.get_tag(1) == GoTokenKind.GTK_INVALID)
+    assert(illegal_preserves_asi.get_tag(2) == GoTokenKind.GTK_SEMI)
+    assert(illegal_preserves_asi.is_synthetic_semi(2))
+    assert(illegal_preserves_asi.get_tag(3) == GoTokenKind.GTK_IDENT)
+
+fn test_literals_bom_unicode_and_directives():
+    let nums = "0 42 1_000 0xFF 0X1_a 0b10_10 0o7_55 0755 1. .5 1e-5 0x1p-2 0x1.fp+3 1i 2.5i 0x1p2i"
+    let nt = lex(nums)
+    assert(nt.len() == 18)
+    assert(nt.get_tag(0) == GoTokenKind.GTK_INT_LIT)
+    assert(nt.get_tag(2) == GoTokenKind.GTK_INT_LIT)
+    assert(nt.get_tag(3) == GoTokenKind.GTK_INT_LIT)
+    assert(nt.get_tag(5) == GoTokenKind.GTK_INT_LIT)
+    assert(nt.get_tag(6) == GoTokenKind.GTK_INT_LIT)
+    assert(nt.get_tag(7) == GoTokenKind.GTK_INT_LIT)
+    assert(nt.get_tag(8) == GoTokenKind.GTK_FLOAT_LIT)
+    assert(nt.get_tag(9) == GoTokenKind.GTK_FLOAT_LIT)
+    assert(nt.get_tag(10) == GoTokenKind.GTK_FLOAT_LIT)
+    assert(nt.get_tag(11) == GoTokenKind.GTK_FLOAT_LIT)
+    assert(nt.get_tag(12) == GoTokenKind.GTK_FLOAT_LIT)
+    assert(nt.get_tag(13) == GoTokenKind.GTK_IMAG_LIT)
+    assert(nt.get_tag(14) == GoTokenKind.GTK_IMAG_LIT)
+    assert(nt.get_tag(15) == GoTokenKind.GTK_IMAG_LIT)
+
+    let runes = "'a' '\\n' '\\'' '\\x00' '\\u1234' '\\U0001F600' '\\377'"
+    let rt = lex(runes)
+    assert(rt.len() == 9)
+    for i in 0..7:
+        assert(rt.get_tag(i) == GoTokenKind.GTK_RUNE_LIT)
+
+    let bom_src = "\u{FEFF}package p\n"
+    let bt = lex(bom_src)
+    assert(bt.len() == 4)
+    assert(bt.get_tag(0) == GoTokenKind.GTK_KW_PACKAGE)
+    assert(bt.token_text(bom_src, 1) == "p")
+
+    let uni_src = "var π = 3.14\nvar Δx = π\n"
+    let ut = lex(uni_src)
+    assert(ut.get_tag(1) == GoTokenKind.GTK_IDENT)
+    assert(ut.token_text(uni_src, 1) == "π")
+    assert(ut.get_tag(6) == GoTokenKind.GTK_IDENT)
+    assert(ut.token_text(uni_src, 6) == "Δx")
+
+    let bad_uni = lex("“×😀")
+    assert(bad_uni.len() == 4)
+    assert(bad_uni.get_tag(0) == GoTokenKind.GTK_INVALID)
+    assert(bad_uni.get_tag(1) == GoTokenKind.GTK_INVALID)
+    assert(bad_uni.get_tag(2) == GoTokenKind.GTK_INVALID)
+    assert(bad_uni.get_tag(3) == GoTokenKind.GTK_EOF)
+
+    let bad_str = lex("\"unterminated\nx")
+    assert(bad_str.len() == 5)
+    assert(bad_str.get_tag(0) == GoTokenKind.GTK_STRING_LIT)
+    assert(bad_str.get_tag(1) == GoTokenKind.GTK_SEMI)
+    assert(bad_str.get_tag(2) == GoTokenKind.GTK_IDENT)
+
+    let dirs_src = "//go:build darwin\n\npackage runtime\n\n// go:notadirective\n//go:nosplit\nfunc f() {}\n\n//go:linkname a b\n\n//go:cgo_import_dynamic libc_kqueue kqueue \"/usr/lib/libSystem.B.dylib\"\n//go:cgo_import_dynamic libc_sig \"sig\"\"\"\n"
+    let dt = lex(dirs_src)
+    assert(dt.directive_count() == 5)
+    assert(dt.directive_text(dirs_src, 0) == "//go:build darwin")
+    assert(dt.directive_before_tok(0) == 0)
+    assert(dt.directive_text(dirs_src, 1) == "//go:nosplit")
+    assert(dt.directive_text(dirs_src, 2) == "//go:linkname a b")
+    assert(dt.directive_text(dirs_src, 3) == "//go:cgo_import_dynamic libc_kqueue kqueue \"/usr/lib/libSystem.B.dylib\"")
+    assert(dt.directive_text(dirs_src, 4) == "//go:cgo_import_dynamic libc_sig \"sig\"\"\"")
+    assert(dt.directive_before_tok(4) == dt.len() - 1)
+
+fn test_fuzz_determinism():
+    let cases = [
+        "",
+        "$@#",
+        "'",
+        "'\\x4",
+        "\"unterminated",
+        "`unterminated",
+        "/* unterminated",
+        "var π = 3.14\nvar Δx = π\n",
+    ]
+    for src in cases:
+        let a = lex(src)
+        let b = lex(src)
+        assert(a.len() == b.len())
+        assert(a.get_tag(a.len() - 1) == GoTokenKind.GTK_EOF)
+        for i in 0..a.len():
+            assert(a.get_tag(i) == b.get_tag(i))
+            assert(a.get_start(i) == b.get_start(i))
+            assert(a.get_end(i) == b.get_end(i))
+
+fn main:
+    test_keywords_and_predeclared()
+    test_all_48_operators_and_delimiters()
+    test_asi_all_15_triggers_and_edges()
+    test_literals_bom_unicode_and_directives()
+    test_fuzz_determinism()
+    print("ok")

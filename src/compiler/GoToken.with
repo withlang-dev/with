@@ -1,0 +1,248 @@
+use Span
+use compiler.foundation.Ids.FileId
+
+enum GoTokenKind: i32:
+    GTK_INVALID = 0
+    GTK_EOF = 1
+    GTK_SEMI = 2
+
+    GTK_IDENT = 10
+    GTK_INT_LIT = 11
+    GTK_FLOAT_LIT = 12
+    GTK_IMAG_LIT = 13
+    GTK_RUNE_LIT = 14
+    GTK_STRING_LIT = 15
+
+    GTK_KW_BREAK = 20
+    GTK_KW_CASE = 21
+    GTK_KW_CHAN = 22
+    GTK_KW_CONST = 23
+    GTK_KW_CONTINUE = 24
+    GTK_KW_DEFAULT = 25
+    GTK_KW_DEFER = 26
+    GTK_KW_ELSE = 27
+    GTK_KW_FALLTHROUGH = 28
+    GTK_KW_FOR = 29
+    GTK_KW_FUNC = 30
+    GTK_KW_GO = 31
+    GTK_KW_GOTO = 32
+    GTK_KW_IF = 33
+    GTK_KW_IMPORT = 34
+    GTK_KW_INTERFACE = 35
+    GTK_KW_MAP = 36
+    GTK_KW_PACKAGE = 37
+    GTK_KW_RANGE = 38
+    GTK_KW_RETURN = 39
+    GTK_KW_SELECT = 40
+    GTK_KW_STRUCT = 41
+    GTK_KW_SWITCH = 42
+    GTK_KW_TYPE = 43
+    GTK_KW_VAR = 44
+
+    GTK_PLUS = 50
+    GTK_MINUS = 51
+    GTK_STAR = 52
+    GTK_SLASH = 53
+    GTK_PERCENT = 54
+    GTK_AMP = 55
+    GTK_PIPE = 56
+    GTK_CARET = 57
+    GTK_SHL = 58
+    GTK_SHR = 59
+    GTK_AND_NOT = 60
+
+    GTK_PLUS_EQ = 61
+    GTK_MINUS_EQ = 62
+    GTK_STAR_EQ = 63
+    GTK_SLASH_EQ = 64
+    GTK_PERCENT_EQ = 65
+    GTK_AMP_EQ = 66
+    GTK_PIPE_EQ = 67
+    GTK_CARET_EQ = 68
+    GTK_SHL_EQ = 69
+    GTK_SHR_EQ = 70
+    GTK_AND_NOT_EQ = 71
+
+    GTK_LAND = 72
+    GTK_LOR = 73
+    GTK_ARROW = 74
+    GTK_INC = 75
+    GTK_DEC = 76
+
+    GTK_EQ_EQ = 77
+    GTK_LT = 78
+    GTK_GT = 79
+    GTK_EQ = 80
+    GTK_BANG = 81
+
+    GTK_BANG_EQ = 82
+    GTK_LT_EQ = 83
+    GTK_GT_EQ = 84
+    GTK_DEFINE = 85
+    GTK_ELLIPSIS = 86
+
+    GTK_LPAREN = 87
+    GTK_LBRACKET = 88
+    GTK_LBRACE = 89
+    GTK_COMMA = 90
+    GTK_DOT = 91
+
+    GTK_RPAREN = 92
+    GTK_RBRACKET = 93
+    GTK_RBRACE = 94
+    GTK_COLON = 95
+    GTK_TILDE = 96
+
+fn go_keyword_kind(word: &str) -> i32:
+    if word == "break": return GoTokenKind.GTK_KW_BREAK
+    if word == "case": return GoTokenKind.GTK_KW_CASE
+    if word == "chan": return GoTokenKind.GTK_KW_CHAN
+    if word == "const": return GoTokenKind.GTK_KW_CONST
+    if word == "continue": return GoTokenKind.GTK_KW_CONTINUE
+    if word == "default": return GoTokenKind.GTK_KW_DEFAULT
+    if word == "defer": return GoTokenKind.GTK_KW_DEFER
+    if word == "else": return GoTokenKind.GTK_KW_ELSE
+    if word == "fallthrough": return GoTokenKind.GTK_KW_FALLTHROUGH
+    if word == "for": return GoTokenKind.GTK_KW_FOR
+    if word == "func": return GoTokenKind.GTK_KW_FUNC
+    if word == "go": return GoTokenKind.GTK_KW_GO
+    if word == "goto": return GoTokenKind.GTK_KW_GOTO
+    if word == "if": return GoTokenKind.GTK_KW_IF
+    if word == "import": return GoTokenKind.GTK_KW_IMPORT
+    if word == "interface": return GoTokenKind.GTK_KW_INTERFACE
+    if word == "map": return GoTokenKind.GTK_KW_MAP
+    if word == "package": return GoTokenKind.GTK_KW_PACKAGE
+    if word == "range": return GoTokenKind.GTK_KW_RANGE
+    if word == "return": return GoTokenKind.GTK_KW_RETURN
+    if word == "select": return GoTokenKind.GTK_KW_SELECT
+    if word == "struct": return GoTokenKind.GTK_KW_STRUCT
+    if word == "switch": return GoTokenKind.GTK_KW_SWITCH
+    if word == "type": return GoTokenKind.GTK_KW_TYPE
+    if word == "var": return GoTokenKind.GTK_KW_VAR
+    GoTokenKind.GTK_IDENT
+
+fn go_tok_triggers_asi(kind: i32) -> bool:
+    if kind == GoTokenKind.GTK_IDENT: return true
+    if kind == GoTokenKind.GTK_INT_LIT: return true
+    if kind == GoTokenKind.GTK_FLOAT_LIT: return true
+    if kind == GoTokenKind.GTK_IMAG_LIT: return true
+    if kind == GoTokenKind.GTK_RUNE_LIT: return true
+    if kind == GoTokenKind.GTK_STRING_LIT: return true
+    if kind == GoTokenKind.GTK_KW_BREAK: return true
+    if kind == GoTokenKind.GTK_KW_CONTINUE: return true
+    if kind == GoTokenKind.GTK_KW_FALLTHROUGH: return true
+    if kind == GoTokenKind.GTK_KW_RETURN: return true
+    if kind == GoTokenKind.GTK_INC: return true
+    if kind == GoTokenKind.GTK_DEC: return true
+    if kind == GoTokenKind.GTK_RPAREN: return true
+    if kind == GoTokenKind.GTK_RBRACKET: return true
+    if kind == GoTokenKind.GTK_RBRACE: return true
+    false
+
+fn go_binary_prec(kind: i32) -> i32:
+    if kind == GoTokenKind.GTK_STAR or kind == GoTokenKind.GTK_SLASH or kind == GoTokenKind.GTK_PERCENT or kind == GoTokenKind.GTK_SHL or kind == GoTokenKind.GTK_SHR or kind == GoTokenKind.GTK_AMP or kind == GoTokenKind.GTK_AND_NOT:
+        return 5
+    if kind == GoTokenKind.GTK_PLUS or kind == GoTokenKind.GTK_MINUS or kind == GoTokenKind.GTK_PIPE or kind == GoTokenKind.GTK_CARET:
+        return 4
+    if kind == GoTokenKind.GTK_EQ_EQ or kind == GoTokenKind.GTK_BANG_EQ or kind == GoTokenKind.GTK_LT or kind == GoTokenKind.GTK_LT_EQ or kind == GoTokenKind.GTK_GT or kind == GoTokenKind.GTK_GT_EQ:
+        return 3
+    if kind == GoTokenKind.GTK_LAND:
+        return 2
+    if kind == GoTokenKind.GTK_LOR:
+        return 1
+    0
+
+fn go_is_assign_op(kind: i32) -> bool:
+    if kind == GoTokenKind.GTK_EQ or kind == GoTokenKind.GTK_DEFINE: return true
+    if kind >= GoTokenKind.GTK_PLUS_EQ and kind <= GoTokenKind.GTK_AND_NOT_EQ: return true
+    false
+
+type GoTokenList {
+    file_id: FileId,
+    tags: List[i32],
+    starts: List[isize],
+    ends: List[isize],
+    tok_lines: List[isize],
+    dir_starts: List[isize],
+    dir_ends: List[isize],
+    dir_lines: List[isize],
+    dir_before_tok: List[isize],
+}
+
+fn GoTokenList.new(file_id: FileId) -> GoTokenList:
+    GoTokenList {
+        file_id,
+        tags: [],
+        starts: [],
+        ends: [],
+        tok_lines: [],
+        dir_starts: [],
+        dir_ends: [],
+        dir_lines: [],
+        dir_before_tok: [],
+    }
+
+impl GoTokenList:
+    mut fn push(tag: i32, start: isize, end: isize, line: isize):
+        tags.push(tag)
+        starts.push(start)
+        ends.push(end)
+        tok_lines.push(line)
+
+    mut fn push_directive(start: isize, end: isize, line: isize, before_tok: isize):
+        dir_starts.push(start)
+        dir_ends.push(end)
+        dir_lines.push(line)
+        dir_before_tok.push(before_tok)
+
+    fn len() -> isize:
+        tags.len()
+
+    fn get_tag(i: isize) -> i32:
+        if i < 0 or i >= tags.len(): return GoTokenKind.GTK_EOF
+        tags[i]
+
+    fn get_start(i: isize) -> isize:
+        if i < 0 or i >= starts.len(): return 0
+        starts[i]
+
+    fn get_end(i: isize) -> isize:
+        if i < 0 or i >= ends.len(): return 0
+        ends[i]
+
+    fn get_line(i: isize) -> isize:
+        if i < 0 or i >= tok_lines.len(): return 0
+        tok_lines[i]
+
+    fn is_synthetic_semi(i: isize) -> bool:
+        get_tag(i) == GoTokenKind.GTK_SEMI and get_start(i) == get_end(i)
+
+    fn get_span(i: isize) -> Span:
+        Span { file: file_id, start: get_start(i) as i32, end: get_end(i) as i32 }
+
+    fn token_text(source: &str, i: isize) -> str:
+        let s = get_start(i)
+        let e = get_end(i)
+        if s < 0 or e < s or e > source.len(): return ""
+        source.slice(s, e)
+
+    fn directive_count() -> isize:
+        dir_starts.len()
+
+    fn directive_start(i: isize) -> isize:
+        dir_starts[i]
+
+    fn directive_end(i: isize) -> isize:
+        dir_ends[i]
+
+    fn directive_line(i: isize) -> isize:
+        dir_lines[i]
+
+    fn directive_before_tok(i: isize) -> isize:
+        dir_before_tok[i]
+
+    fn directive_text(source: &str, i: isize) -> str:
+        let s = dir_starts[i]
+        let e = dir_ends[i]
+        if s < 0 or e < s or e > source.len(): return ""
+        source.slice(s, e)

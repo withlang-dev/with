@@ -1,0 +1,151 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoEmit
+
+fn emit_t2(src: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default()
+    opts.source_name = "fixture.go"
+    go_emit_source(src, opts)
+
+fn emit_t2_fn(src: &str, sel: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default()
+    opts.source_name = "fixture.go"
+    opts.fn_selector = sel.to_owned()
+    go_emit_source(src, opts)
+
+fn test_result_positive_and_propagation():
+    let src = "package p\nimport \"errors\"\nfunc parseVal(x int) (int, error) {\n\tif x < 0 {\n\t\treturn 0, errors.New(\"neg\")\n\t}\n\treturn x * 2, nil\n}\nfunc doubleParse(x int) (int, error) {\n\tv, err := parseVal(x)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\treturn v + 1, nil\n}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("pub type MessageError { pub text: str }"))
+    assert(r.output.contains("fn parse_val(x: isize) -> Result[isize, MessageError]:"))
+    assert(r.output.contains("return Err(MessageError { text: \"neg\" })"))
+    assert(r.output.contains("return Ok(x * 2)"))
+    assert(r.output.contains("fn double_parse(x: isize) -> Result[isize, MessageError]:"))
+    assert(r.output.contains("var v = parse_val(x)?"))
+    assert(r.output.contains("return Ok(v + 1)"))
+    assert(not r.output.contains("Error.new("))
+
+fn test_result_negative_preservations():
+    let partial_src = "package p\nfunc writePartial(buf []byte) (int, error) {\n\tnn := 0\n\tfor nn < len(buf) {\n\t\tn, err := writeOne(buf[nn:])\n\t\tnn += n\n\t\tif err != nil {\n\t\t\treturn nn, err\n\t\t}\n\t}\n\treturn nn, nil\n}\n"
+    let pr = emit_t2(partial_src)
+    assert(pr.ok)
+    assert(pr.output.contains("@migrate(partial-result)"))
+    assert(pr.output.contains("-> (isize, Error):"))
+    assert(pr.output.contains("return (nn, err)"))
+    assert(not pr.output.contains("-> Result["))
+    assert(not pr.output.contains("return Err("))
+
+    let nullable_err_src = "package p\nfunc check(err error) (int, error) {\n\treturn 0, err\n}\n"
+    let nr = emit_t2(nullable_err_src)
+    assert(nr.ok)
+    assert(nr.output.contains("@migrate(result-tuple)"))
+    assert(not nr.output.contains("-> Result["))
+    assert(not nr.output.contains("return Err("))
+    assert(nr.output.contains("return (0, err)"))
+
+    let defer_mut_src = "package p\nfunc readDefer() (n int, err error) {\n\tdefer func() {\n\t\terr = flush()\n\t}()\n\treturn 10, nil\n}\n"
+    let dr = emit_t2(defer_mut_src)
+    assert(dr.ok)
+    assert(not dr.output.contains("-> Result["))
+    assert(dr.output.contains("return (10, null)"))
+
+    let wrap_src = "package p\nimport \"errors\"\nfunc callee(x int) (int, error) {\n\tif x < 0 { return 0, errors.New(\"bad\") }\n\treturn x, nil\n}\nfunc callerWrap(x int) (int, error) {\n\tv, err := callee(x)\n\tif err != nil {\n\t\tlogErr(err)\n\t\treturn 0, err\n\t}\n\treturn v, nil\n}\nfunc callerElse(x int) (int, error) {\n\tv, err := callee(x)\n\tif err != nil {\n\t\treturn 0, err\n\t} else {\n\t\tuseVal(v)\n\t}\n\treturn v, nil\n}\nfunc callerUnknown(x int) (int, error) {\n\tv, err := unknownRead(x)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\treturn v, nil\n}\n"
+    let wr = emit_t2(wrap_src)
+    assert(wr.ok)
+    assert(not wr.output.contains("var v = unknownRead(x)?"))
+    assert(not wr.output.contains("-> Result["))
+    assert(not wr.output.contains("return Err(err)"))
+    assert(wr.output.contains("logErr(err)"))
+    assert(wr.output.contains("useVal(v)"))
+
+fn test_option_positive_and_negatives():
+    let ok_src = "package p\ntype Ver struct { major int }\nfunc findIdx(xs []int, target int) (int, bool) {\n\tfor i := 0; i < len(xs); i++ {\n\t\tif xs[i] == target {\n\t\t\treturn i, true\n\t\t}\n\t}\n\treturn 0, false\n}\nfunc getVer(ok bool) (Ver, bool) {\n\tif !ok {\n\t\treturn Ver{}, false\n\t}\n\treturn Ver{major: 1}, true\n}\n"
+    let r = emit_t2(ok_src)
+    assert(r.ok)
+    assert(r.output.contains("fn find_idx("))
+    assert(r.output.contains("-> Option[isize]:"))
+    assert(r.output.contains("return Some(i)"))
+    assert(r.output.contains("return None"))
+    assert(r.output.contains("-> Option[Ver]:"))
+    assert(r.output.contains("return Some(Ver { major: 1 })"))
+
+    let before_idle = "package p\ntype g struct{}\nfunc beforeIdle(a, b int64) (*g, bool) {\n\treturn nil, false\n}\n"
+    let bi = emit_t2(before_idle)
+    assert(bi.ok)
+    assert(bi.output.contains("@migrate(tuple-bool)"))
+    assert(not bi.output.contains("-> Option["))
+    assert(bi.output.contains("return (null, false)"))
+
+    let runqget = "package p\ntype g struct{}\nfunc runqget(flag bool) (*g, bool) {\n\tvar gp *g\n\treturn gp, flag\n}\n"
+    let rq = emit_t2(runqget)
+    assert(rq.ok)
+    assert(rq.output.contains("@migrate(tuple-bool)"))
+    assert(not rq.output.contains("-> Option["))
+    assert(rq.output.contains("return (gp, flag)"))
+
+    let chanrecv = "package p\nfunc chanrecv() (selected, received bool) {\n\treturn true, false\n}\n"
+    let cr = emit_t2(chanrecv)
+    assert(cr.ok)
+    assert(cr.output.contains("@migrate(tuple-bool)"))
+    assert(not cr.output.contains("-> Option["))
+    assert(cr.output.contains("-> (bool, bool):"))
+
+    let nil_true = "package p\ntype g struct{}\nfunc maybeNil(ok bool) (*g, bool) {\n\tif ok {\n\t\treturn nil, true\n\t}\n\treturn nil, false\n}\n"
+    let nt = emit_t2(nil_true)
+    assert(nt.ok)
+    assert(nt.output.contains("return Some(null)") or not nt.output.contains("-> Option["))
+
+    let godebug = "package p\nfunc getEarly(ok bool) (string, bool) {\n\tif ok { return \"x\", true }\n\treturn \"\", false\n}\nfunc useEarly(ok bool) string {\n\ts, parsed := getEarly(ok)\n\tif parsed { return s }\n\treturn s\n}\n"
+    let gd = emit_t2(godebug)
+    assert(gd.ok)
+    assert(not gd.output.contains("-> Option[str]:"))
+    assert(gd.output.contains("@migrate(tuple-bool)"))
+
+fn test_concrete_go_error_collision():
+    let src = "package exec\ntype Error struct {\n\tName string\n\tErr error\n}\nfunc (e *Error) Error() string {\n\treturn e.Name\n}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("pub type Error {"))
+    assert(r.output.contains("dyn std.traits.Error"))
+    assert(r.output.contains("impl std.traits.Error for Error:"))
+    assert(r.output.contains("fn display() -> str:"))
+    assert(not r.output.contains("fn display(self: &Self)"))
+
+fn test_codex_m3_result_option_regressions():
+    let sh_nil_opt = "package p\nfunc f(nil int, ok bool) (int, bool) {\n\tif ok { return 3, true }\n\treturn nil, false\n}\n"
+    let r1 = emit_t2(sh_nil_opt)
+    assert(r1.ok and not r1.output.contains("-> Option[") and r1.output.contains("return (nil, false)"))
+
+    let sh_nil_res = "package p\nfunc f(e error) (int, error) {\n\tnil := e\n\treturn 7, nil\n}\n"
+    let r2 = emit_t2(sh_nil_res)
+    assert(r2.ok and not r2.output.contains("-> Result[") and r2.output.contains("var nil = e") and r2.output.contains("return (7, nil)"))
+
+    let reass_err = "package p\nfunc f(e error) (int, error) {\n\tif e != nil {\n\t\te = nil\n\t\treturn 0, e\n\t}\n\treturn 1, nil\n}\n"
+    let r3 = emit_t2(reass_err)
+    assert(r3.ok and not r3.output.contains("-> Result[") and r3.output.contains("@migrate(result-tuple)"))
+
+    let sh_callee = "package p\nimport \"errors\"\nfunc read() (int, error) {\n\treturn 0, errors.New(\"x\")\n}\nfunc f(read func() (int, error)) (int, error) {\n\tx, e := read()\n\tif e != nil { return 0, e }\n\treturn x, nil\n}\n"
+    let r4 = emit_t2(sh_callee)
+    assert(r4.ok and not r4.output.contains("var x = read()?"))
+
+    let named_res = "package p\nfunc f() (n int, e error) {\n\tn = 3\n\treturn n, nil\n}\n"
+    let r5 = emit_t2(named_res)
+    assert(r5.ok and not r5.output.contains("-> Result[") and r5.output.contains("var n: isize"))
+
+    let opt_caller = "package p\nfunc get(b bool) (int, bool) {\n\tif b { return 3, true }\n\treturn 0, false\n}\nfunc use(b bool) int {\n\tx, ok := get(b)\n\tif ok { return x }\n\treturn -1\n}\n"
+    let r6 = emit_t2(opt_caller)
+    assert(r6.ok and not r6.output.contains("-> Option["))
+
+    let if_init_res = "package p\nimport \"errors\"\nfunc get() (int, error) {\n\treturn 0, errors.New(\"x\")\n}\nfunc use() int {\n\tif x, err := get(); err == nil { return x }\n\treturn -1\n}\n"
+    let r7 = emit_t2(if_init_res)
+    assert(r7.ok and not r7.output.contains("-> Result["))
+
+fn main:
+    test_result_positive_and_propagation()
+    test_result_negative_preservations()
+    test_option_positive_and_negatives()
+    test_concrete_go_error_collision()
+    test_codex_m3_result_option_regressions()
+    print("ok")
