@@ -18,13 +18,22 @@ enum GoRecvMode: i32:
     ImplErrorDisplay = 3
     PreserveExplicit = 4
 
+type GoReturn {
+    variant: str,
+    payload: isize,
+}
+
 type GoTier2Plan {
     enabled: bool,
     ident_binding: HashMap[isize, isize],
+    returns: HashMap[isize, GoReturn],
+    reused_lhs: HashMap[isize, i32],
+    binding_type: HashMap[isize, isize],
+    escaped: HashMap[isize, i32],
+    safe_callees: HashMap[isize, i32],
     binding_emitted_name: HashMap[isize, str],
     binding_struct_type: HashMap[isize, str],
     binding_list_kind: HashMap[isize, i32],
-    binding_map_val_type: HashMap[isize, str],
     binding_split_tx: HashMap[isize, str],
     binding_split_rx: HashMap[isize, str],
     binding_err_source_fn: HashMap[isize, str],
@@ -34,6 +43,7 @@ type GoTier2Plan {
     fn_collision_notes: HashMap[isize, str],
     top_fn_renames: HashMap[str, str],
     struct_field_renames: HashMap[str, str],
+    renamed_fields: HashMap[str, i32],
     struct_method_renames: HashMap[str, str],
     struct_embed_field_names: HashMap[isize, str],
     fn_ret_mode: HashMap[isize, i32],
@@ -49,18 +59,21 @@ type GoTier2Plan {
     defined_struct_names: HashMap[str, i32],
     all_local_names: HashMap[str, i32],
     has_user_error_type: bool,
-    has_user_message_error: bool,
-    needs_message_error: bool,
+    message_error_name: str,
 }
 
 fn GoTier2Plan.disabled() -> GoTier2Plan:
     GoTier2Plan {
         enabled: false,
         ident_binding: HashMap.new(),
+        returns: HashMap.new(),
+        reused_lhs: HashMap.new(),
+        binding_type: HashMap.new(),
+        escaped: HashMap.new(),
+        safe_callees: HashMap.new(),
         binding_emitted_name: HashMap.new(),
         binding_struct_type: HashMap.new(),
         binding_list_kind: HashMap.new(),
-        binding_map_val_type: HashMap.new(),
         binding_split_tx: HashMap.new(),
         binding_split_rx: HashMap.new(),
         binding_err_source_fn: HashMap.new(),
@@ -70,6 +83,7 @@ fn GoTier2Plan.disabled() -> GoTier2Plan:
         fn_collision_notes: HashMap.new(),
         top_fn_renames: HashMap.new(),
         struct_field_renames: HashMap.new(),
+        renamed_fields: HashMap.new(),
         struct_method_renames: HashMap.new(),
         struct_embed_field_names: HashMap.new(),
         fn_ret_mode: HashMap.new(),
@@ -85,8 +99,7 @@ fn GoTier2Plan.disabled() -> GoTier2Plan:
         defined_struct_names: HashMap.new(),
         all_local_names: HashMap.new(),
         has_user_error_type: false,
-        has_user_message_error: false,
-        needs_message_error: false,
+        message_error_name: "MessageError",
     }
 
 fn go_is_exported(name: &str) -> bool:
@@ -159,12 +172,6 @@ fn is_ptr_type_node(ast: &GoAstPool, ty: isize) -> bool:
         cur = ast.d0(cur)
     cur > 0 and ast.kind(cur) == GoNodeKind.GNK_TYPE_PTR
 
-fn is_ident_type_named(ast: &GoAstPool, ty: isize, want: &str) -> bool:
-    var cur = ty
-    while cur > 0 and ast.kind(cur) == GoNodeKind.GNK_TYPE_PAREN:
-        cur = ast.d0(cur)
-    cur > 0 and ast.kind(cur) == GoNodeKind.GNK_TYPE_IDENT and ast.node_text(cur) == want
-
 fn expand_result_type_nodes(ast: &GoAstPool, fn_node: isize) -> List[isize]:
     var out = []
     let ex = ast.d3(fn_node)
@@ -214,6 +221,25 @@ fn fn_has_defer_or_naked_return(ast: &GoAstPool, body: isize) -> bool:
             stack.push(c)
     false
 
+fn declaration_key(ast: &GoAstPool, node: isize, index: isize) -> isize:
+    if ast.kind(node) == GoNodeKind.GNK_FIELD:
+        return ast.extra_at(ast.d1(node) + 1 + index * 2)
+    if ast.kind(node) == GoNodeKind.GNK_VALUE_SPEC:
+        return ast.extra_at(ast.d0(node) + 2 + index * 2)
+    ast.d0(node)
+
+fn place_root(ast: &GoAstPool, expr: isize) -> isize:
+    var cur = unwrap_parens(ast, expr)
+    while cur > 0:
+        let k = ast.kind(cur)
+        if k == GoNodeKind.GNK_SELECTOR or k == GoNodeKind.GNK_INDEX or k == GoNodeKind.GNK_SLICE:
+            cur = unwrap_parens(ast, ast.d0(cur))
+        else if k == GoNodeKind.GNK_UNARY and ast.d0(cur) == GoTokenKind.GTK_STAR:
+            cur = unwrap_parens(ast, ast.d1(cur))
+        else:
+            break
+    cur
+
 type ScopeResolver {
     next_bid: isize,
     scope_names: List[str],
@@ -221,9 +247,13 @@ type ScopeResolver {
     scope_marks: List[isize],
     used_emitted: HashMap[str, i32],
     ident_binding: HashMap[isize, isize],
+    reused_lhs: HashMap[isize, i32],
+    binding_type: HashMap[isize, isize],
+    escaped: HashMap[isize, i32],
+    closure_floor: isize,
+    has_user_make: bool,
     binding_emitted_name: HashMap[isize, str],
     binding_struct_type: HashMap[isize, str],
-    binding_map_val_type: HashMap[isize, str],
     binding_err_source_fn: HashMap[isize, str],
     binding_err_source_bad: HashMap[isize, i32],
     decl_stmt_binding: HashMap[isize, isize],
@@ -277,14 +307,37 @@ impl ScopeResolver:
         binding_emitted_name.insert(bid, em)
         bid
 
+    mut fn bind_type(ast: &GoAstPool, bid: isize, ty: isize):
+        if bid <= 0 or ty <= 0: return
+        binding_type.insert(bid, ty)
+        let bty = type_base_ident(ast, ty)
+        if defined_structs.contains(bty):
+            binding_struct_type.insert(bid, bty)
+
+    mut fn walk_body(ast: &GoAstPool, body: isize):
+        if body <= 0: return
+        if ast.kind(body) != GoNodeKind.GNK_BLOCK:
+            walk_node(ast, body)
+            return
+        var i = 0
+        while i < ast.d1(body):
+            walk_node(ast, ast.extra_at(ast.d0(body) + i))
+            i += 1
+
     mut fn walk_node(ast: &GoAstPool, id: isize):
         if id <= 0: return
         let k = ast.kind(id)
-        if k == GoNodeKind.GNK_IDENT:
-            let nm = ast.node_text(id)
+        if k == GoNodeKind.GNK_IDENT or k == GoNodeKind.GNK_TYPE_IDENT or k == GoNodeKind.GNK_TYPE_QUALIFIED:
+            let nm = if k == GoNodeKind.GNK_TYPE_QUALIFIED: ast.slice_text(ast.d0(id), ast.d1(id)) else: ast.node_text(id)
             let bid = lookup(nm)
             if bid > 0:
                 ident_binding.insert(id, bid)
+                if bid < closure_floor: escaped.insert(bid, 1)
+            return
+        if k == GoNodeKind.GNK_UNARY and ast.d0(id) == GoTokenKind.GTK_AMP:
+            walk_node(ast, ast.d1(id))
+            let bid = ident_binding.get(place_root(ast, ast.d1(id))) ?? 0
+            if bid > 0: escaped.insert(bid, 1)
             return
         if k == GoNodeKind.GNK_SLICE:
             has_slice_alias = true
@@ -303,24 +356,26 @@ impl ScopeResolver:
             while pi < pc + rc:
                 walk_node(ast, ast.d0(ast.extra_at(ast.d0(fty) + pi)))
                 pi += 1
+            let outer_floor = closure_floor
+            closure_floor = next_bid
             push_scope()
             pi = 0
             while pi < pc + rc:
                 let fld = ast.extra_at(ast.d0(fty) + pi)
                 var ni = 0
                 while ni < ast.field_name_count(fld):
-                    declare_local(ast.field_name(fld, ni))
+                    let bid = declare_local(ast.field_name(fld, ni))
+                    decl_stmt_binding.insert(declaration_key(ast, fld, ni), bid)
+                    bind_type(ast, bid, ast.d0(fld))
                     ni += 1
                 pi += 1
-            walk_node(ast, body)
+            walk_body(ast, body)
+            closure_floor = outer_floor
             pop_scope()
             return
         if k == GoNodeKind.GNK_BLOCK:
             push_scope()
-            var i = 0
-            while i < ast.d1(id):
-                walk_node(ast, ast.extra_at(ast.d0(id) + i))
-                i += 1
+            walk_body(ast, id)
             pop_scope()
             return
         if k == GoNodeKind.GNK_IF_STMT:
@@ -372,6 +427,9 @@ impl ScopeResolver:
             var i = 0
             while i < ast.d3(id):
                 let cl = ast.extra_at(ast.d2(id) + i)
+                if ast.kind(cl) != GoNodeKind.GNK_CASE_CLAUSE:
+                    i += 1
+                    continue
                 var ei = 0
                 while ei < ast.d2(cl):
                     walk_node(ast, ast.extra_at(ast.d1(cl) + ei))
@@ -389,6 +447,9 @@ impl ScopeResolver:
             var i = 0
             while i < ast.d1(id):
                 let cl = ast.extra_at(ast.d0(id) + i)
+                if ast.kind(cl) != GoNodeKind.GNK_COMM_CLAUSE:
+                    i += 1
+                    continue
                 push_scope()
                 walk_node(ast, ast.d1(cl))
                 var si = 0
@@ -416,23 +477,22 @@ impl ScopeResolver:
                         let bid = if cur_b > 0: cur_b else: declare_local(nm)
                         ident_binding.insert(lhs, bid)
                         if cur_b > 0:
+                            reused_lhs.insert(lhs, 1)
                             binding_err_source_bad.insert(bid, 1)
                         else if li == 1 and lc == 2 and rc == 1:
                             let rhs0 = ast.extra_at(ex + 2)
                             if ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and not ident_binding.contains(ast.d0(rhs0)):
                                 binding_err_source_fn.insert(bid, ast.node_text(ast.d0(rhs0)))
                         if lc == 1 and rc == 1 and cur_b == 0:
-                            decl_stmt_binding.insert(id, bid)
                             let rhs0 = ast.extra_at(ex + 1)
-                            if ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and ast.node_text(ast.d0(rhs0)) == "make" and not ident_binding.contains(ast.d0(rhs0)):
+                            if ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and ast.node_text(ast.d0(rhs0)) == "make" and not has_user_make and not ident_binding.contains(ast.d0(rhs0)):
                                 let ac = ast.d2(rhs0)
                                 if ac >= 1:
                                     let a0 = ast.extra_at(ast.d1(rhs0))
                                     if ast.kind(a0) == GoNodeKind.GNK_TYPE_EXPR:
                                         let mty = ast.d0(a0)
-                                        if ast.kind(mty) == GoNodeKind.GNK_TYPE_MAP and ac == 1:
-                                            binding_map_val_type.insert(bid, ast.node_text(ast.d1(mty)))
-                                        else if ast.kind(mty) == GoNodeKind.GNK_TYPE_SLICE and ac >= 2:
+                                        bind_type(ast, bid, mty)
+                                        if ast.kind(mty) == GoNodeKind.GNK_TYPE_SLICE and ac >= 2:
                                             if go_is_zero_int_lit(ast, ast.extra_at(ast.d1(rhs0) + 1)):
                                                 cand_list_bindings.insert(bid, if ac == 2: 1 else: 2)
                                         else if ast.kind(mty) == GoNodeKind.GNK_TYPE_CHAN:
@@ -440,9 +500,14 @@ impl ScopeResolver:
                                                 cand_chan_bindings.insert(bid, 1)
                                             else:
                                                 has_chan_own = true
-                            else if ast.kind(rhs0) == GoNodeKind.GNK_COMPOSITE_LIT:
-                                let cty = ast.d0(rhs0)
-                                if cty > 0 and ast.kind(cty) == GoNodeKind.GNK_IDENT and defined_structs.contains(ast.node_text(cty)):
+                            else:
+                                var init = unwrap_parens(ast, rhs0)
+                                if ast.kind(init) == GoNodeKind.GNK_UNARY and ast.d0(init) == GoTokenKind.GTK_AMP:
+                                    init = unwrap_parens(ast, ast.d1(init))
+                                let cty = if ast.kind(init) == GoNodeKind.GNK_COMPOSITE_LIT: ast.d0(init) else: 0
+                                if cty > 0 and ast.kind(cty) == GoNodeKind.GNK_TYPE_EXPR:
+                                    bind_type(ast, bid, ast.d0(cty))
+                                else if cty > 0 and ast.kind(cty) == GoNodeKind.GNK_IDENT and defined_structs.contains(ast.node_text(cty)):
                                     binding_struct_type.insert(bid, ast.node_text(cty))
                 li += 1
             return
@@ -481,13 +546,9 @@ impl ScopeResolver:
                         let vnm = ast.var_spec_name(sp, ni)
                         let bid = declare_local(vnm)
                         if bid > 0:
-                            decl_stmt_binding.insert(sp * 1024 + ni, bid)
+                            decl_stmt_binding.insert(declaration_key(ast, sp, ni), bid)
                             if dk == GoNodeKind.GNK_VAR_DECL and ty > 0:
-                                if ast.kind(ty) == GoNodeKind.GNK_TYPE_MAP:
-                                    binding_map_val_type.insert(bid, ast.node_text(ast.d1(ty)))
-                                let bty = type_base_ident(ast, ty)
-                                if defined_structs.contains(bty):
-                                    binding_struct_type.insert(bid, bty)
+                                bind_type(ast, bid, ty)
                         ni += 1
                     si += 1
                 return
@@ -495,7 +556,8 @@ impl ScopeResolver:
                 var si = 0
                 while si < ast.d1(d):
                     let sp = ast.extra_at(ast.d0(d) + si)
-                    declare_local(ast.slice_text(ast.d0(sp), ast.d1(sp)))
+                    let bid = declare_local(ast.slice_text(ast.d0(sp), ast.d1(sp)))
+                    decl_stmt_binding.insert(declaration_key(ast, sp, 0), bid)
                     walk_node(ast, ast.extra_at(ast.d3(sp)))
                     si += 1
                 return
@@ -506,7 +568,7 @@ fn is_unshadowed_ident(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], a
     if id <= 0 or ast.kind(id) != GoNodeKind.GNK_IDENT: return false
     if ast.node_text(id) != want: return false
     if ident_binding.contains(id): return false
-    not analysis.file_const_names.contains(want) and not analysis.file_var_names.contains(want) and not analysis.file_func_names.contains(want)
+    not analysis.declares(want)
 
 fn is_zero_value_expr(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, expr: isize, defined_structs: &HashMap[str, i32]) -> bool:
     let e = unwrap_parens(ast, expr)
@@ -569,6 +631,11 @@ fn subtree_mutates_binding(ast: &GoAstPool, ident_binding: &HashMap[isize, isize
                 if ast.kind(lhs) == GoNodeKind.GNK_IDENT and (ident_binding.get(lhs) ?? 0) == bid:
                     return true
                 li += 1
+        else if k == GoNodeKind.GNK_INC_DEC_STMT:
+            if (ident_binding.get(unwrap_parens(ast, ast.d1(cur))) ?? 0) == bid: return true
+        else if k == GoNodeKind.GNK_RANGE_STMT and ast.d0(cur) == GoTokenKind.GTK_EQ:
+            let ex = ast.d1(cur)
+            if (ident_binding.get(ast.extra_at(ex)) ?? 0) == bid or (ident_binding.get(ast.extra_at(ex + 1)) ?? 0) == bid: return true
         else if k == GoNodeKind.GNK_UNARY and ast.d0(cur) == GoTokenKind.GTK_AMP:
             let inner = unwrap_parens(ast, ast.d1(cur))
             if ast.kind(inner) == GoNodeKind.GNK_IDENT and (ident_binding.get(inner) ?? 0) == bid:
@@ -577,104 +644,57 @@ fn subtree_mutates_binding(ast: &GoAstPool, ident_binding: &HashMap[isize, isize
             stack.push(c)
     false
 
-type RetScanResult {
-    proven_ok: isize,
-    proven_err: isize,
-    partial_err: isize,
-    unknown: isize,
+type ReturnScan {
+    decisions: HashMap[isize, GoReturn],
+    success: bool,
+    failure: bool,
+    partial: bool,
+    unknown: bool,
     err_deps: List[str],
 }
 
-fn scan_result_returns(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], binding_err_source_fn: &HashMap[isize, str], analysis: &GoAnalysis, defined_structs: &HashMap[str, i32], id: isize, non_nil_bid: isize, out: &RetScanResult) -> RetScanResult:
-    var deps = []
-    for d in out.err_deps:
-        deps.push(d.to_owned())
-    var res = RetScanResult { proven_ok: out.proven_ok, proven_err: out.proven_err, partial_err: out.partial_err, unknown: out.unknown, err_deps: deps }
-    if id <= 0: return res
-    let k = ast.kind(id)
-    if k == GoNodeKind.GNK_FUNC_LIT: return res
-    if k == GoNodeKind.GNK_RETURN_STMT:
-        let rc = ast.d1(id)
-        if rc != 2:
-            res.unknown += 1
-            return res
-        let r0 = ast.extra_at(ast.d0(id))
-        let r1 = ast.extra_at(ast.d0(id) + 1)
-        if is_unshadowed_ident(ast, ident_binding, analysis, unwrap_parens(ast, r1), "nil"):
-            res.proven_ok += 1
-            return res
-        let r0_zero = is_zero_value_expr(ast, ident_binding, analysis, r0, defined_structs)
-        if is_errors_new_call(ast, ident_binding, analysis, r1):
-            if r0_zero:
-                res.proven_err += 1
+impl ReturnScan:
+    mut fn scan(ast: &GoAstPool, plan: &GoTier2Plan, analysis: &GoAnalysis, id: isize, option: bool, non_nil_bid: isize):
+        if id <= 0: return
+        let k = ast.kind(id)
+        if k == GoNodeKind.GNK_FUNC_LIT: return
+        if k == GoNodeKind.GNK_RETURN_STMT:
+            if ast.d1(id) != 2:
+                unknown = true
+                return
+            let value = ast.extra_at(ast.d0(id))
+            let second = ast.extra_at(ast.d0(id) + 1)
+            let tag = unwrap_parens(ast, second)
+            if is_unshadowed_ident(ast, plan.ident_binding, analysis, tag, if option: "true" else: "nil"):
+                decisions.insert(id, GoReturn { variant: if option: "Some" else: "Ok", payload: value })
+                success = true
+            else if not is_zero_value_expr(ast, plan.ident_binding, analysis, value, plan.defined_struct_names):
+                partial = true
+            else if option:
+                if is_unshadowed_ident(ast, plan.ident_binding, analysis, tag, "false"):
+                    decisions.insert(id, GoReturn { variant: "None", payload: 0 })
+                    failure = true
+                else:
+                    unknown = true
             else:
-                res.partial_err += 1
-            return res
-        let r1_u = unwrap_parens(ast, r1)
-        if non_nil_bid > 0 and ast.kind(r1_u) == GoNodeKind.GNK_IDENT and (ident_binding.get(r1_u) ?? 0) == non_nil_bid:
-            if not r0_zero:
-                res.partial_err += 1
-            else if binding_err_source_fn.contains(non_nil_bid):
-                res.proven_err += 1
-                res.err_deps.push(binding_err_source_fn.get(non_nil_bid).unwrap().to_owned())
-            else:
-                res.unknown += 1
-            return res
-        if not r0_zero:
-            res.partial_err += 1
-            return res
-        res.unknown += 1
-        return res
-    if k == GoNodeKind.GNK_IF_STMT:
-        let guard_bid = err_not_nil_cond_binding(ast, ident_binding, analysis, ast.d1(id))
-        let then_blk = ast.d2(id)
-        var active_bid = non_nil_bid
-        if guard_bid > 0 and not subtree_mutates_binding(ast, ident_binding, then_blk, guard_bid):
-            active_bid = guard_bid
-        else if active_bid > 0 and subtree_mutates_binding(ast, ident_binding, then_blk, active_bid):
-            active_bid = 0
-        res = scan_result_returns(ast, ident_binding, binding_err_source_fn, analysis, defined_structs, then_blk, active_bid, res)
-        if ast.d3(id) > 0:
-            let else_bid = if non_nil_bid > 0 and not subtree_mutates_binding(ast, ident_binding, ast.d3(id), non_nil_bid): non_nil_bid else: 0
-            res = scan_result_returns(ast, ident_binding, binding_err_source_fn, analysis, defined_structs, ast.d3(id), else_bid, res)
-        return res
-    for c in go_collect_decl_children(ast, id):
-        let next_bid = if non_nil_bid > 0 and not subtree_mutates_binding(ast, ident_binding, c, non_nil_bid): non_nil_bid else: 0
-        res = scan_result_returns(ast, ident_binding, binding_err_source_fn, analysis, defined_structs, c, next_bid, res)
-    res
-
-type OptScanResult {
-    proven_some: isize,
-    proven_none: isize,
-    invalid: isize,
-}
-
-fn scan_option_returns(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, defined_structs: &HashMap[str, i32], id: isize, out: &OptScanResult) -> OptScanResult:
-    var res = OptScanResult { proven_some: out.proven_some, proven_none: out.proven_none, invalid: out.invalid }
-    if id <= 0: return res
-    let k = ast.kind(id)
-    if k == GoNodeKind.GNK_FUNC_LIT: return res
-    if k == GoNodeKind.GNK_RETURN_STMT:
-        let rc = ast.d1(id)
-        if rc != 2:
-            res.invalid += 1
-            return res
-        let r0 = ast.extra_at(ast.d0(id))
-        let r1 = unwrap_parens(ast, ast.extra_at(ast.d0(id) + 1))
-        if is_unshadowed_ident(ast, ident_binding, analysis, r1, "true"):
-            res.proven_some += 1
-            return res
-        if is_unshadowed_ident(ast, ident_binding, analysis, r1, "false"):
-            if is_zero_value_expr(ast, ident_binding, analysis, r0, defined_structs):
-                res.proven_none += 1
-            else:
-                res.invalid += 1
-            return res
-        res.invalid += 1
-        return res
-    for c in go_collect_decl_children(ast, id):
-        res = scan_option_returns(ast, ident_binding, analysis, defined_structs, c, res)
-    res
+                if non_nil_bid > 0 and (plan.ident_binding.get(tag) ?? 0) == non_nil_bid and plan.binding_err_source_fn.contains(non_nil_bid):
+                    err_deps.push(plan.binding_err_source_fn.get(non_nil_bid).unwrap())
+                else if not is_errors_new_call(ast, plan.ident_binding, analysis, tag):
+                    unknown = true
+                    return
+                decisions.insert(id, GoReturn { variant: "Err", payload: second })
+                failure = true
+            return
+        if not option and k == GoNodeKind.GNK_IF_STMT:
+            let guard = err_not_nil_cond_binding(ast, plan.ident_binding, analysis, ast.d1(id))
+            let active = if guard > 0: guard else: non_nil_bid
+            let then_block = ast.d2(id)
+            let safe = not subtree_mutates_binding(ast, plan.ident_binding, then_block, active)
+            scan(ast, plan, analysis, then_block, false, if safe: active else: 0)
+            scan(ast, plan, analysis, ast.d3(id), false, non_nil_bid)
+            return
+        for c in go_collect_decl_children(ast, id):
+            scan(ast, plan, analysis, c, option, non_nil_bid)
 
 fn fn_uses_receiver_unsafely(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, body: isize, recv_bid: isize, allow_field_mut: bool) -> bool:
     if body <= 0 or recv_bid <= 0: return false
@@ -711,29 +731,78 @@ fn fn_uses_receiver_unsafely(ast: &GoAstPool, ident_binding: &HashMap[isize, isi
             stack.push(c)
     false
 
-fn collect_method_expr_targets(ast: &GoAstPool) -> HashMap[str, i32]:
-    var out: HashMap[str, i32] = HashMap.new()
-    var di = 0
-    while di < ast.decl_count():
-        var stack = [ast.decl_at(di)]
-        while stack.len() > 0:
-            let cur = stack.pop() ?? 0
-            if cur <= 0: continue
-            if ast.kind(cur) == GoNodeKind.GNK_SELECTOR:
-                let base = ast.d0(cur)
-                let sel = ast.slice_text(ast.d1(cur), ast.d2(cur))
-                if ast.kind(base) == GoNodeKind.GNK_PAREN:
-                    let inner = ast.d0(base)
-                    if ast.kind(inner) == GoNodeKind.GNK_UNARY and ast.d0(inner) == GoTokenKind.GTK_STAR and ast.kind(ast.d1(inner)) == GoNodeKind.GNK_IDENT:
-                        out.insert(ast.node_text(ast.d1(inner)) ++ "." ++ sel, 1)
-                    else if ast.kind(inner) == GoNodeKind.GNK_TYPE_EXPR:
-                        let bty = type_base_ident(ast, ast.d0(inner))
-                        if bty.len() > 0:
-                            out.insert(bty ++ "." ++ sel, 1)
-            for c in go_collect_decl_children(ast, cur):
-                stack.push(c)
-        di += 1
-    out
+impl GoTier2Plan:
+    fn is_builtin_type(ast: &GoAstPool, analysis: &GoAnalysis, ty: isize, want: &str) -> bool:
+        var cur = ty
+        while cur > 0 and ast.kind(cur) == GoNodeKind.GNK_TYPE_PAREN:
+            cur = ast.d0(cur)
+        cur > 0 and ast.kind(cur) == GoNodeKind.GNK_TYPE_IDENT and ast.node_text(cur) == want and not ident_binding.contains(cur) and not analysis.declares(want)
+
+    fn map_value_type(ast: &GoAstPool, bid: isize) -> isize:
+        let ty = binding_type.get(bid) ?? 0
+        if ty > 0 and ast.kind(ty) == GoNodeKind.GNK_TYPE_MAP: ast.d1(ty) else: 0
+
+    fn expr_type(ast: &GoAstPool, analysis: &GoAnalysis, id: isize) -> isize:
+        let base = unwrap_parens(ast, id)
+        if base <= 0: return 0
+        if ast.kind(base) == GoNodeKind.GNK_IDENT:
+            let bid = ident_binding.get(base) ?? 0
+            if bid > 0: return binding_type.get(bid) ?? 0
+            let name = ast.node_text(base)
+            match analysis.file_var_names.get(name):
+                Some(di) =>
+                    let decl = ast.decl_at(di)
+                    var i = 0
+                    while i < ast.d1(decl):
+                        let sp = ast.extra_at(ast.d0(decl) + i)
+                        var n = 0
+                        while n < ast.d1(sp):
+                            if ast.var_spec_name(sp, n) == name: return ast.const_spec_type(sp)
+                            n += 1
+                        i += 1
+                None => ()
+        if ast.kind(base) == GoNodeKind.GNK_COMPOSITE_LIT:
+            let ty = ast.d0(base)
+            if ast.kind(ty) == GoNodeKind.GNK_TYPE_EXPR: return ast.d0(ty)
+        if ast.kind(base) == GoNodeKind.GNK_INDEX:
+            let ty = expr_type(ast, analysis, ast.d0(base))
+            if ast.kind(ty) == GoNodeKind.GNK_TYPE_SLICE: return ast.d0(ty)
+            if ast.kind(ty) == GoNodeKind.GNK_TYPE_ARRAY or ast.kind(ty) == GoNodeKind.GNK_TYPE_MAP: return ast.d1(ty)
+        if ast.kind(base) == GoNodeKind.GNK_SLICE:
+            return expr_type(ast, analysis, ast.d0(base))
+        0
+
+    fn struct_name(ast: &GoAstPool, analysis: &GoAnalysis, id: isize) -> str:
+        let target = unwrap_parens(ast, id)
+        let bid = ident_binding.get(target) ?? 0
+        if bid > 0 and binding_struct_type.contains(bid): return binding_struct_type.get(bid).unwrap()
+        if ast.kind(target) == GoNodeKind.GNK_COMPOSITE_LIT and ast.kind(ast.d0(target)) == GoNodeKind.GNK_IDENT:
+            return ast.node_text(ast.d0(target))
+        if ast.kind(target) == GoNodeKind.GNK_UNARY and (ast.d0(target) == GoTokenKind.GTK_STAR or ast.d0(target) == GoTokenKind.GTK_AMP):
+            return struct_name(ast, analysis, ast.d1(target))
+        type_base_ident(ast, expr_type(ast, analysis, target))
+
+    fn method_vetoes(ast: &GoAstPool, analysis: &GoAnalysis) -> HashMap[str, i32]:
+        var vetoes: HashMap[str, i32] = HashMap.new()
+        var calls: HashMap[isize, i32] = HashMap.new()
+        for decl in ast.decls:
+            var stack = [decl]
+            while stack.len() > 0:
+                let cur = stack.pop() ?? 0
+                if cur <= 0: continue
+                if ast.kind(cur) == GoNodeKind.GNK_CALL:
+                    calls.insert(ast.d0(cur), 1)
+                if ast.kind(cur) == GoNodeKind.GNK_SELECTOR:
+                    let base = ast.d0(cur)
+                    let sel = ast.slice_text(ast.d1(cur), ast.d2(cur))
+                    let pkg = ast.kind(base) == GoNodeKind.GNK_IDENT and not ident_binding.contains(base) and analysis.import_aliases.contains(ast.node_text(base))
+                    if not pkg:
+                        let ty = struct_name(ast, analysis, base)
+                        if ty.len() == 0 or not calls.contains(cur):
+                            vetoes.insert(ty ++ "." ++ sel, 1)
+                for c in go_collect_decl_children(ast, cur):
+                    stack.push(c)
+        vetoes
 
 fn is_single_return_err_if(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, defined_structs: &HashMap[str, i32], if_id: isize, err_bid: isize) -> bool:
     if if_id <= 0 or err_bid <= 0 or ast.kind(if_id) != GoNodeKind.GNK_IF_STMT: return false
@@ -764,7 +833,8 @@ fn block_uses_binding_after(ast: &GoAstPool, ident_binding: &HashMap[isize, isiz
 
 impl GoTier2Plan:
     mut fn resolve_and_classify_fn(ast: &GoAstPool, analysis: &GoAnalysis, fn_node: isize, next_bid_start: isize) -> isize:
-        let body = ast.fn_body(fn_node)
+        let is_fn = ast.kind(fn_node) == GoNodeKind.GNK_FUNC_DECL
+        let body = if is_fn: ast.fn_body(fn_node) else: fn_node
         var res = ScopeResolver {
             next_bid: next_bid_start,
             scope_names: [],
@@ -772,9 +842,13 @@ impl GoTier2Plan:
             scope_marks: [],
             used_emitted: HashMap.new(),
             ident_binding: HashMap.new(),
+            reused_lhs: HashMap.new(),
+            binding_type: HashMap.new(),
+            escaped: HashMap.new(),
+            closure_floor: 0,
+            has_user_make: analysis.declares("make"),
             binding_emitted_name: HashMap.new(),
             binding_struct_type: HashMap.new(),
-            binding_map_val_type: HashMap.new(),
             binding_err_source_fn: HashMap.new(),
             binding_err_source_bad: HashMap.new(),
             decl_stmt_binding: HashMap.new(),
@@ -790,10 +864,22 @@ impl GoTier2Plan:
             res.defined_structs.insert(sn.to_owned(), sv)
         res.push_scope()
         let ex = ast.d3(fn_node)
-        let recv = ast.extra_at(ex)
-        let tp_c = ast.extra_at(ex + 1)
-        let p_c = ast.extra_at(ex + 2)
-        let r_c = ast.extra_at(ex + 3)
+        let recv = if is_fn: ast.extra_at(ex) else: 0
+        let tp_c = if is_fn: ast.extra_at(ex + 1) else: 0
+        let p_c = if is_fn: ast.extra_at(ex + 2) else: 0
+        let r_c = if is_fn: ast.extra_at(ex + 3) else: 0
+        var ti = 0
+        while ti < tp_c:
+            let field = ast.extra_at(ex + 4 + ti)
+            var ni = 0
+            while ni < ast.field_name_count(field):
+                res.declare_local(ast.field_name(field, ni))
+                ni += 1
+            ti += 1
+        var fi = 0
+        while fi < p_c + r_c:
+            res.walk_node(ast, ast.d0(ast.extra_at(ex + 4 + tp_c + fi)))
+            fi += 1
         if recv > 0 and ast.field_name_count(recv) > 0:
             let rn = ast.field_name(recv, 0)
             let rbid = res.declare_local(rn)
@@ -803,54 +889,39 @@ impl GoTier2Plan:
             if defined_struct_names.contains(bty) and rbid > 0:
                 res.binding_struct_type.insert(rbid, bty)
         var pi = 0
-        while pi < p_c:
+        while pi < p_c + r_c:
             let fld = ast.extra_at(ex + 4 + tp_c + pi)
-            let fty = ast.d0(fld)
-            let bty = type_base_ident(ast, fty)
             var ni = 0
             while ni < ast.field_name_count(fld):
-                let pn = ast.field_name(fld, ni)
-                let pbid = res.declare_local(pn)
-                if pbid > 0:
-                    res.decl_stmt_binding.insert(fld * 1024 + ni, pbid)
-                    if ast.kind(fty) == GoNodeKind.GNK_TYPE_MAP:
-                        res.binding_map_val_type.insert(pbid, ast.node_text(ast.d1(fty)))
-                    if defined_struct_names.contains(bty):
-                        res.binding_struct_type.insert(pbid, bty)
+                let bid = res.declare_local(ast.field_name(fld, ni))
+                res.decl_stmt_binding.insert(declaration_key(ast, fld, ni), bid)
+                res.bind_type(ast, bid, ast.d0(fld))
                 ni += 1
             pi += 1
-        var ri = 0
-        while ri < r_c:
-            let fld = ast.extra_at(ex + 4 + tp_c + p_c + ri)
-            var ni = 0
-            while ni < ast.field_name_count(fld):
-                let rn = ast.field_name(fld, ni)
-                let rbid = res.declare_local(rn)
-                if rbid > 0:
-                    res.decl_stmt_binding.insert(fld * 1024 + ni, rbid)
-                ni += 1
-            ri += 1
-        if body > 0:
-            res.walk_node(ast, body)
+        res.walk_body(ast, body)
         res.pop_scope()
 
         for (k, v) in res.all_local_names:
             all_local_names.insert(k.to_owned(), v)
         for (k, v) in res.ident_binding:
             ident_binding.insert(k, v)
+        for (k, v) in res.reused_lhs:
+            reused_lhs.insert(k, v)
+        for (k, v) in res.binding_type:
+            binding_type.insert(k, v)
+        for (k, v) in res.escaped:
+            escaped.insert(k, v)
         for (k, v) in res.binding_emitted_name:
             binding_emitted_name.insert(k, v.to_owned())
         for (k, v) in res.binding_struct_type:
             binding_struct_type.insert(k, v.to_owned())
-        for (k, v) in res.binding_map_val_type:
-            binding_map_val_type.insert(k, v.to_owned())
         for (k, v) in res.binding_err_source_fn:
             if not res.binding_err_source_bad.contains(k):
                 binding_err_source_fn.insert(k, v.to_owned())
         for (k, v) in res.decl_stmt_binding:
             decl_stmt_binding.insert(k, v)
 
-        if body > 0:
+        if enabled and body > 0:
             var allowed_list_id: HashMap[isize, i32] = HashMap.new()
             var allowed_chan_id: HashMap[isize, i32] = HashMap.new()
             var wstack = [body]
@@ -861,9 +932,9 @@ impl GoTier2Plan:
                 if k == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(cur) == GoTokenKind.GTK_DEFINE and ast.d2(cur) == 1 and ast.d3(cur) == 1:
                     let l0 = ast.extra_at(ast.d1(cur))
                     let lb = ident_binding.get(l0) ?? 0
-                    if res.cand_list_bindings.contains(lb) and (res.decl_stmt_binding.get(cur) ?? 0) == lb:
+                    if res.cand_list_bindings.contains(lb):
                         allowed_list_id.insert(l0, 1)
-                    if res.cand_chan_bindings.contains(lb) and (res.decl_stmt_binding.get(cur) ?? 0) == lb:
+                    if res.cand_chan_bindings.contains(lb):
                         allowed_chan_id.insert(l0, 1)
                 else if k == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(cur) == GoTokenKind.GTK_EQ and ast.d2(cur) == 1 and ast.d3(cur) == 1:
                     let l0 = ast.extra_at(ast.d1(cur))
@@ -879,12 +950,6 @@ impl GoTier2Plan:
                     let bb = ident_binding.get(b) ?? 0
                     if res.cand_list_bindings.contains(bb):
                         allowed_list_id.insert(b, 1)
-                else if k == GoNodeKind.GNK_UNARY and ast.d0(cur) == GoTokenKind.GTK_AMP:
-                    let inner = unwrap_parens(ast, ast.d1(cur))
-                    if ast.kind(inner) == GoNodeKind.GNK_INDEX:
-                        let b = ast.d0(inner)
-                        if allowed_list_id.contains(b):
-                            allowed_list_id.remove(b)
                 else if k == GoNodeKind.GNK_SEND_STMT:
                     let ch_id = ast.d0(cur)
                     let cb = ident_binding.get(ch_id) ?? 0
@@ -948,11 +1013,6 @@ impl GoTier2Plan:
                         for c in go_collect_decl_children(ast, s):
                             sub.push(c)
                     continue
-                if k == GoNodeKind.GNK_UNARY and ast.d0(cur) == GoTokenKind.GTK_AMP:
-                    let inner = unwrap_parens(ast, ast.d1(cur))
-                    if ast.kind(inner) == GoNodeKind.GNK_INDEX:
-                        let bb = ident_binding.get(ast.d0(inner)) ?? 0
-                        if res.cand_list_bindings.contains(bb): bad_list_b.insert(bb, 1)
                 if k == GoNodeKind.GNK_CALL and is_unshadowed_ident(ast, ident_binding, analysis, ast.d0(cur), "append") and ast.d2(cur) >= 1:
                     let a0 = ast.extra_at(ast.d1(cur))
                     if not allowed_list_id.contains(a0):
@@ -967,6 +1027,9 @@ impl GoTier2Plan:
                 for c in go_collect_decl_children(ast, cur):
                     cstack.push(c)
 
+            for (bid, _) in res.cand_list_bindings:
+                if escaped.contains(bid): bad_list_b.insert(bid, 1)
+            if bad_list_b.len() > 0: res.has_slice_alias = true
             if res.has_slice_alias:
                 fn_has_slice_aliasing.insert(fn_node, 1)
             if res.has_chan_own:
@@ -996,7 +1059,7 @@ impl GoTier2Plan:
             var i = 0
             while i < sc:
                 let st = ast.extra_at(ast.d0(blk) + i)
-                if i + 1 < sc and ast.kind(st) == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(st) == GoTokenKind.GTK_DEFINE and ast.d2(st) == 2 and ast.d3(st) == 1:
+                if i + 1 < sc and ast.kind(st) == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(st) == GoTokenKind.GTK_DEFINE and ast.d2(st) == 2 and ast.d3(st) == 1 and not reused_lhs.contains(ast.extra_at(ast.d1(st))) and not reused_lhs.contains(ast.extra_at(ast.d1(st) + 1)):
                     let lhs0 = ast.extra_at(ast.d1(st))
                     let lhs1 = ast.extra_at(ast.d1(st) + 1)
                     let rhs0 = ast.extra_at(ast.d1(st) + 2)
@@ -1013,6 +1076,7 @@ impl GoTier2Plan:
                         let next_st = ast.extra_at(ast.d0(blk) + i + 1)
                         let err_bid = ident_binding.get(lhs1) ?? 0
                         if callee_is_result and is_single_return_err_if(ast, ident_binding, analysis, defined_struct_names, next_st, err_bid) and not block_uses_binding_after(ast, ident_binding, blk, i + 2, err_bid):
+                            safe_callees.insert(ast.d0(rhs0), 1)
                             fn_prop_assigns.insert(st, 1)
                             fn_elided_err_ifs.insert(next_st, 1)
                 scan_block_for_propagations(ast, st, analysis)
@@ -1023,73 +1087,34 @@ impl GoTier2Plan:
         for c in go_collect_decl_children(ast, blk):
             scan_block_for_propagations(ast, c, analysis)
 
-fn file_caller_vetoes_option(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], fn_name: &str) -> bool:
-    var di = 0
-    while di < ast.decl_count():
-        let dn = ast.decl_at(di)
-        if ast.kind(dn) == GoNodeKind.GNK_FUNC_DECL and ast.fn_body(dn) > 0:
-            var stack = [ast.fn_body(dn)]
+    mut fn collect_propagations(ast: &GoAstPool, analysis: &GoAnalysis):
+        safe_callees = HashMap.new()
+        fn_prop_assigns = HashMap.new()
+        fn_elided_err_ifs = HashMap.new()
+        for id in analysis.fn_node_ids:
+            if (fn_ret_mode.get(id) ?? GoFnRetMode.KeepTuple) == GoFnRetMode.ResultMessageError:
+                scan_block_for_propagations(ast, ast.fn_body(id), analysis)
+
+    fn caller_vetoes(ast: &GoAstPool) -> HashMap[str, i32]:
+        var vetoes: HashMap[str, i32] = HashMap.new()
+        var di = 0
+        while di < ast.decl_count():
+            var stack = [ast.decl_at(di)]
             while stack.len() > 0:
-                let cur = stack.pop() ?? 0
-                if cur <= 0: continue
-                if ast.kind(cur) == GoNodeKind.GNK_CALL:
-                    let callee = ast.d0(cur)
-                    if ast.kind(callee) == GoNodeKind.GNK_IDENT and not ident_binding.contains(callee) and ast.node_text(callee) == fn_name:
-                        return true
-                for c in go_collect_decl_children(ast, cur):
+                let id = stack.pop() ?? 0
+                if id <= 0: continue
+                if ast.kind(id) == GoNodeKind.GNK_IDENT and not ident_binding.contains(id) and not safe_callees.contains(id):
+                    vetoes.insert(ast.node_text(id), 1)
+                if ast.kind(id) == GoNodeKind.GNK_SELECTOR:
+                    vetoes.insert("." ++ ast.slice_text(ast.d1(id), ast.d2(id)), 1)
+                for c in go_collect_decl_children(ast, id):
                     stack.push(c)
-        di += 1
-    false
+            di += 1
+        vetoes
 
-fn file_caller_vetoes_result(ast: &GoAstPool, ident_binding: &HashMap[isize, isize], analysis: &GoAnalysis, defined_structs: &HashMap[str, i32], fn_name: &str, fn_ret_mode: &HashMap[isize, i32]) -> bool:
-    var di = 0
-    while di < ast.decl_count():
-        let dn = ast.decl_at(di)
-        if ast.kind(dn) == GoNodeKind.GNK_FUNC_DECL and ast.fn_body(dn) > 0:
-            let caller_mode = fn_ret_mode.get(dn) ?? GoFnRetMode.KeepTuple
-            var ok_call_ids: HashMap[isize, i32] = HashMap.new()
-            var bstack = [ast.fn_body(dn)]
-            while bstack.len() > 0:
-                let cur = bstack.pop() ?? 0
-                if cur <= 0: continue
-                if ast.kind(cur) == GoNodeKind.GNK_BLOCK:
-                    let sc = ast.d1(cur)
-                    var i = 0
-                    while i < sc:
-                        let st = ast.extra_at(ast.d0(cur) + i)
-                        if ast.kind(st) == GoNodeKind.GNK_ASSIGN_STMT and ast.d2(st) == 2 and ast.d3(st) == 1:
-                            let lhs0 = ast.extra_at(ast.d1(st))
-                            let lhs1 = ast.extra_at(ast.d1(st) + 1)
-                            let rhs0 = ast.extra_at(ast.d1(st) + 2)
-                            if ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and not ident_binding.contains(ast.d0(rhs0)) and ast.node_text(ast.d0(rhs0)) == fn_name:
-                                let both_blank = ast.kind(lhs0) == GoNodeKind.GNK_IDENT and ast.node_text(lhs0) == "_" and ast.kind(lhs1) == GoNodeKind.GNK_IDENT and ast.node_text(lhs1) == "_"
-                                if both_blank:
-                                    ok_call_ids.insert(rhs0, 1)
-                                else if caller_mode == GoFnRetMode.ResultMessageError and ast.d0(st) == GoTokenKind.GTK_DEFINE and ast.kind(lhs0) == GoNodeKind.GNK_IDENT and ast.kind(lhs1) == GoNodeKind.GNK_IDENT and i + 1 < sc:
-                                    let next_st = ast.extra_at(ast.d0(cur) + i + 1)
-                                    let err_bid = ident_binding.get(lhs1) ?? 0
-                                    if is_single_return_err_if(ast, ident_binding, analysis, defined_structs, next_st, err_bid) and not block_uses_binding_after(ast, ident_binding, cur, i + 2, err_bid):
-                                        ok_call_ids.insert(rhs0, 1)
-                        i += 1
-                for c in go_collect_decl_children(ast, cur):
-                    bstack.push(c)
-            var vstack = [ast.fn_body(dn)]
-            while vstack.len() > 0:
-                let cur = vstack.pop() ?? 0
-                if cur <= 0: continue
-                if ast.kind(cur) == GoNodeKind.GNK_CALL:
-                    let callee = ast.d0(cur)
-                    if ast.kind(callee) == GoNodeKind.GNK_IDENT and not ident_binding.contains(callee) and ast.node_text(callee) == fn_name:
-                        if not ok_call_ids.contains(cur):
-                            return true
-                for c in go_collect_decl_children(ast, cur):
-                    vstack.push(c)
-        di += 1
-    false
-
-fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
+fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis, enabled: bool) -> GoTier2Plan:
     var plan = GoTier2Plan.disabled()
-    plan.enabled = true
+    plan.enabled = enabled
 
     var di = 0
     while di < ast.decl_count():
@@ -1101,8 +1126,6 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
                 let tname = ast.slice_text(ast.d0(sp), ast.d1(sp))
                 if tname == "Error":
                     plan.has_user_error_type = true
-                if tname == "MessageError":
-                    plan.has_user_message_error = true
                 let ty = ast.extra_at(ast.d3(sp))
                 if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT and ast.d2(sp) == 0:
                     plan.defined_struct_names.insert(tname, 1)
@@ -1118,6 +1141,7 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
                             used_fields.insert(ename.to_owned(), 1)
                             plan.struct_embed_field_names.insert(fld, ename.to_owned())
                             if ety.len() > 0:
+                                if ety != ename: plan.renamed_fields.insert(ety, 1)
                                 plan.struct_field_renames.insert(tname ++ "." ++ ety, ename)
                         else:
                             var ni = 0
@@ -1127,6 +1151,7 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
                                     var target = go_to_snake_case(fnm)
                                     while used_fields.contains(target): target = target ++ "_"
                                     used_fields.insert(target.to_owned(), 1)
+                                    if fnm != target: plan.renamed_fields.insert(fnm, 1)
                                     plan.struct_field_renames.insert(tname ++ "." ++ fnm, target)
                                 ni += 1
                         fi += 1
@@ -1159,13 +1184,17 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
         fi += 1
 
     var next_bid = 1
-    fi = 0
-    while fi < analysis.fn_node_ids.len():
-        let fn_node = analysis.fn_node_ids[fi]
-        next_bid = plan.resolve_and_classify_fn(ast, analysis, fn_node, next_bid)
-        fi += 1
+    di = 0
+    while di < ast.decl_count():
+        let node = ast.decl_at(di)
+        if ast.kind(node) != GoNodeKind.GNK_IMPORT_DECL:
+            next_bid = plan.resolve_and_classify_fn(ast, analysis, node, next_bid)
+        di += 1
+    if not enabled: return plan
+    while analysis.declares(plan.message_error_name) or plan.all_local_names.contains(plan.message_error_name):
+        plan.message_error_name = plan.message_error_name ++ "_"
 
-    let meth_exprs = collect_method_expr_targets(ast)
+    let meth_exprs = plan.method_vetoes(ast, analysis)
     var has_real_main = false
     var init_total = 0
     fi = 0
@@ -1230,9 +1259,9 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
             let res_types = expand_result_type_nodes(ast, fn_node)
             let body = ast.fn_body(fn_node)
             let key = bty ++ "." ++ bare
-            let is_error_display = bare == "Error" and p_c == 0 and res_types.len() == 1 and is_ident_type_named(ast, res_types[0], "string")
+            let is_error_display = bare == "Error" and p_c == 0 and res_types.len() == 1 and plan.is_builtin_type(ast, analysis, res_types[0], "string")
             let allow_mut = is_ptr and not is_error_display
-            let unsafe_recv = not plan.defined_struct_names.contains(bty) or meth_exprs.contains(key) or body == 0 or fn_uses_receiver_unsafely(ast, plan.ident_binding, analysis, body, rbid, allow_mut)
+            let unsafe_recv = not plan.defined_struct_names.contains(bty) or meth_exprs.contains(key) or meth_exprs.contains("." ++ bare) or body == 0 or fn_uses_receiver_unsafely(ast, plan.ident_binding, analysis, body, rbid, allow_mut)
             if unsafe_recv:
                 plan.fn_recv_mode.insert(fn_node, GoRecvMode.PreserveExplicit)
                 plan.fn_emitted_names.insert(fn_node, bty ++ "_" ++ bare)
@@ -1268,35 +1297,30 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
         if body > 0 and res_types.len() == 2:
             let has_named = fn_has_named_results(ast, fn_node)
             let defer_or_naked = fn_has_defer_or_naked_return(ast, body)
-            if is_ident_type_named(ast, res_types[1], "error") and not analysis.file_type_names.contains("error"):
-                let init_r = RetScanResult { proven_ok: 0, proven_err: 0, partial_err: 0, unknown: 0, err_deps: [] }
-                let rscan = scan_result_returns(ast, plan.ident_binding, plan.binding_err_source_fn, analysis, plan.defined_struct_names, body, 0, init_r)
-                if rscan.partial_err > 0:
-                    plan.fn_ret_mode.insert(fn_node, GoFnRetMode.ResultPreservePartial)
-                else if has_named or defer_or_naked:
-                    plan.fn_ret_mode.insert(fn_node, GoFnRetMode.ResultPreserveAmbiguous)
-                else if rscan.unknown == 0 and (rscan.proven_ok > 0 or rscan.proven_err > 0):
-                    plan.fn_ret_mode.insert(fn_node, GoFnRetMode.ResultMessageError)
-                    if rscan.err_deps.len() > 0:
-                        fn_err_deps.insert(fn_node, rscan.err_deps)
-                else:
-                    plan.fn_ret_mode.insert(fn_node, GoFnRetMode.ResultPreserveAmbiguous)
-            else if is_ident_type_named(ast, res_types[1], "bool") and not analysis.file_type_names.contains("bool"):
-                let first_is_bool = is_ident_type_named(ast, res_types[0], "bool")
-                if first_is_bool or has_named or defer_or_naked:
+            let is_result = plan.is_builtin_type(ast, analysis, res_types[1], "error")
+            let option = plan.is_builtin_type(ast, analysis, res_types[1], "bool")
+            if is_result or option:
+                var scan = ReturnScan { decisions: HashMap.new(), success: false, failure: false, partial: false, unknown: false, err_deps: [] }
+                scan.scan(ast, plan, analysis, body, option, 0)
+                let proven = not scan.unknown and not scan.partial and not has_named and not defer_or_naked
+                let eligible = if option: scan.success and scan.failure and not plan.is_builtin_type(ast, analysis, res_types[0], "bool") else: scan.success or scan.failure
+                if proven and eligible:
+                    for (id, decision) in scan.decisions:
+                        plan.returns.insert(id, GoReturn { variant: decision.variant, payload: decision.payload })
+                    plan.fn_ret_mode.insert(fn_node, if option: GoFnRetMode.OptionSomeNone else: GoFnRetMode.ResultMessageError)
+                    if scan.err_deps.len() > 0:
+                        fn_err_deps.insert(fn_node, scan.err_deps)
+                else if option:
                     plan.fn_ret_mode.insert(fn_node, GoFnRetMode.OptionPreserveBool)
                 else:
-                    let init_o = OptScanResult { proven_some: 0, proven_none: 0, invalid: 0 }
-                    let oscan = scan_option_returns(ast, plan.ident_binding, analysis, plan.defined_struct_names, body, init_o)
-                    if oscan.invalid == 0 and oscan.proven_some > 0 and oscan.proven_none > 0:
-                        plan.fn_ret_mode.insert(fn_node, GoFnRetMode.OptionSomeNone)
-                    else:
-                        plan.fn_ret_mode.insert(fn_node, GoFnRetMode.OptionPreserveBool)
+                    plan.fn_ret_mode.insert(fn_node, if scan.partial: GoFnRetMode.ResultPreservePartial else: GoFnRetMode.ResultPreserveAmbiguous)
         fi += 1
 
     var changed = true
     while changed:
         changed = false
+        plan.collect_propagations(ast, analysis)
+        let vetoes = plan.caller_vetoes(ast)
         var res_top_fns: HashMap[str, i32] = HashMap.new()
         fi = 0
         while fi < analysis.fn_node_ids.len():
@@ -1309,7 +1333,8 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
             let fn_node = analysis.fn_node_ids[fi]
             let bare = ast.fn_name(fn_node)
             let mode = plan.fn_ret_mode.get(fn_node) ?? GoFnRetMode.KeepTuple
-            if mode == GoFnRetMode.OptionSomeNone and file_caller_vetoes_option(ast, plan.ident_binding, bare):
+            let key = if ast.fn_recv_field(fn_node) > 0: "." ++ bare else: bare
+            if mode == GoFnRetMode.OptionSomeNone and vetoes.contains(key):
                 plan.fn_ret_mode.insert(fn_node, GoFnRetMode.OptionPreserveBool)
                 changed = true
             else if mode == GoFnRetMode.ResultMessageError:
@@ -1320,20 +1345,9 @@ fn go_build_tier2_plan(ast: &GoAstPool, analysis: &GoAnalysis) -> GoTier2Plan:
                             if not res_top_fns.contains(dep):
                                 dep_missing = true
                     None => ()
-                if dep_missing or file_caller_vetoes_result(ast, plan.ident_binding, analysis, plan.defined_struct_names, bare, plan.fn_ret_mode):
+                if dep_missing or vetoes.contains(key):
                     plan.fn_ret_mode.insert(fn_node, GoFnRetMode.ResultPreserveAmbiguous)
                     changed = true
             fi += 1
-
-    fi = 0
-    while fi < analysis.fn_node_ids.len():
-        let fn_node = analysis.fn_node_ids[fi]
-        let body = ast.fn_body(fn_node)
-        let mode = plan.fn_ret_mode.get(fn_node) ?? GoFnRetMode.KeepTuple
-        if mode == GoFnRetMode.ResultMessageError:
-            plan.needs_message_error = true
-            if body > 0:
-                plan.scan_block_for_propagations(ast, body, analysis)
-        fi += 1
 
     plan

@@ -80,7 +80,7 @@ impl GoParser:
     mut fn expect(tag: i32, msg: &str) -> bool:
         if eat(tag):
             return true
-        ast.add_error(msg)
+        ast.add_error(f"line {cur_line()}: {msg}")
         false
 
     mut fn skip_semis():
@@ -361,7 +361,10 @@ impl GoParser:
             let ns = tokens.get_start(id_tok)
             let ne = tokens.get_end(id_tok)
             var ty = 0
-            if eat(GoTokenKind.GTK_DOT) and cur_tag() == GoTokenKind.GTK_IDENT:
+            if eat(GoTokenKind.GTK_DOT):
+                if cur_tag() != GoTokenKind.GTK_IDENT:
+                    ast.add_error(f"line {l}: expected qualified type name")
+                    return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_TYPE, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
                 let sel_tok = advance()
                 ty = ast.add_node(GoNodeKind.GNK_TYPE_QUALIFIED, ns, tokens.get_end(sel_tok), l, tokens.get_line(sel_tok), ns, ne, tokens.get_start(sel_tok), tokens.get_end(sel_tok))
             else:
@@ -732,7 +735,8 @@ impl GoParser:
                     let sel = advance()
                     lhs = ast.add_node(GoNodeKind.GNK_SELECTOR, ast.start(lhs), tokens.get_end(sel), ast.line(lhs), tokens.get_line(sel), lhs, tokens.get_start(sel), tokens.get_end(sel), 0)
                 else:
-                    break
+                    ast.add_error(f"line {prev_line()}: expected selector after '.'")
+                    return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_EXPR, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), 0, 0, 0, 0)
             else if t == GoTokenKind.GTK_LPAREN:
                 advance()
                 let prev_lev = expr_lev
@@ -818,6 +822,15 @@ impl GoParser:
         let lhs = parse_primary_expr()
         parse_postfix_tail(lhs)
 
+    mut fn receive_type(ty: isize, start: isize, line: isize) -> isize:
+        if ast.kind(ty) != GoNodeKind.GNK_TYPE_CHAN or ast.d0(ty) == 2:
+            ast.add_error(f"line {line}: invalid channel direction")
+            return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_TYPE, start, ast.end(ty), line, ast.end_line(ty), 0, 0, 0, 0)
+        var elem = ast.d1(ty)
+        if ast.d0(ty) == 1:
+            elem = receive_type(elem, ast.start(elem), ast.line(elem))
+        ast.add_node(GoNodeKind.GNK_TYPE_CHAN, start, ast.end(ty), line, ast.end_line(ty), 2, elem, 0, 0)
+
     mut fn parse_unary_expr() -> isize:
         if depth >= GO_MAX_PARSE_DEPTH:
             return recover_expr(pos)
@@ -831,8 +844,8 @@ impl GoParser:
             depth -= 1
             if ast.kind(operand) == GoNodeKind.GNK_TYPE_EXPR:
                 let inner_ty = ast.d0(operand)
-                if ast.kind(inner_ty) == GoNodeKind.GNK_TYPE_CHAN and ast.d0(inner_ty) == 0:
-                    let rchan = ast.add_node(GoNodeKind.GNK_TYPE_CHAN, s, ast.end(operand), l, ast.end_line(operand), 2, ast.d1(inner_ty), 0, 0)
+                if ast.kind(inner_ty) == GoNodeKind.GNK_TYPE_CHAN:
+                    let rchan = receive_type(inner_ty, s, l)
                     return ast.add_node(GoNodeKind.GNK_TYPE_EXPR, s, ast.end(operand), l, ast.end_line(operand), rchan, 0, 0, 0)
             return ast.add_node(GoNodeKind.GNK_UNARY, s, ast.end(operand), l, ast.end_line(operand), t, operand, 0, 0)
         if t == GoTokenKind.GTK_PLUS or t == GoTokenKind.GTK_MINUS or t == GoTokenKind.GTK_BANG or t == GoTokenKind.GTK_CARET or t == GoTokenKind.GTK_STAR or t == GoTokenKind.GTK_AMP:
@@ -1143,6 +1156,7 @@ impl GoParser:
         if depth >= GO_MAX_PARSE_DEPTH:
             return recover_stmt(pos)
         depth += 1
+        let errors_before = ast.error_count()
         let start_tok = pos
         let s = cur_start()
         let l = cur_line()
@@ -1220,6 +1234,8 @@ impl GoParser:
                 eat(GoTokenKind.GTK_SEMI)
                 res = st
         depth -= 1
+        if ast.error_count() > errors_before and ast.subtree_unsupported_count(res) == 0:
+            return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
         res
 
     mut fn parse_import_spec() -> isize:
@@ -1494,6 +1510,15 @@ impl GoParser:
         let ex = ast.append_extra(ex_items)
         ast.add_node(GoNodeKind.GNK_FUNC_DECL, s, prev_end(), l, prev_line(), ns, ne, body, ex)
 
+    fn same_comment_group(dir: isize, until: isize) -> bool:
+        let gap = ast.slice_text(ast.dir_ends[dir], until)
+        let lines = gap.split("\n")
+        var i = 1
+        while i + 1 < lines.len():
+            if lines[i].trim().len() == 0: return false
+            i += 1
+        true
+
     move fn parse_file() -> GoAstPool:
         let total_dirs = ast.directive_count()
         var next_dir = 0
@@ -1514,18 +1539,18 @@ impl GoParser:
             if at_eof():
                 break
             let decl_tok = pos
-            let decl_line = cur_line()
+            let errors_before = ast.error_count()
             let range_start = next_dir
             while next_dir < total_dirs and ast.dir_before_tok[next_dir] <= decl_tok:
                 next_dir += 1
             let range_end = next_dir
             var attached_start = range_end
-            var expect_line = decl_line - 1
+            var next_start = cur_start()
             var di = range_end - 1
             while di >= range_start:
-                if ast.dir_lines[di] == expect_line:
+                if ast.dir_before_tok[di] == decl_tok and same_comment_group(di, next_start):
                     attached_start = di
-                    expect_line -= 1
+                    next_start = ast.dir_starts[di]
                     di -= 1
                 else:
                     break
@@ -1548,6 +1573,8 @@ impl GoParser:
                 decl_id = parse_func_decl()
             else:
                 decl_id = recover_decl(decl_tok)
+            if ast.error_count() > errors_before and ast.subtree_unsupported_count(decl_id) == 0:
+                decl_id = ast.add_node(GoNodeKind.GNK_UNSUPPORTED_DECL, tokens.get_start(decl_tok), prev_end(), tokens.get_line(decl_tok), prev_line(), 0, 0, 0, 0)
             ast.push_decl(decl_id, attached_start, range_end)
             if pos == decl_tok:
                 advance()

@@ -1,0 +1,28 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoEmit
+
+fn extract(src: &str, name: str) -> str:
+    var opts = GoEmitOptions.default()
+    opts.fn_selector = name
+    let r = go_emit_source("package runtime\n" ++ src ++ "\n", opts)
+    assert(r.ok and r.stats.unsupported == 0)
+    r.output
+
+fn main:
+    let proc = extract("func runqputslow(n uint32){ for i:=uint32(0);i<n;i++{}; for i:=uint32(1);i<=n;i++{}; for i:=uint32(0);i<n;i++{batch[i].schedlink.set(batch[i+1])} }", "runqputslow")
+    let signals = extract("func ensureSigM(){ select {case sig:=<-enableSigChan:print(sig);case sig:=<-disableSigChan:if sig>0 {print(sig)} } }", "ensureSigM")
+    let poll = extract("func sockaddrToRaw(sa syscall.Sockaddr){switch sa:=sa.(type){case *syscall.SockaddrInet4: use(sa)}}", "sockaddrToRaw")
+    let cmd = extract("type Cmd struct {ctx Context}\nfunc (c *Cmd) watchCtx(){select{case <-c.ctx.Done():return}}", "(*Cmd).watchCtx")
+    let select_go = extract("func sellock(lockorder []uint16){ for _,o:=range lockorder{print(o)} }", "sellock")
+    let chan_go = extract("func chanrecv(c *hchan){if c!=nil { if ready { recv(c,sg,ep,func(){unlock(&c.lock)},3) } } }", "chanrecv")
+    let syscall = extract("import errorspkg \"errors\"\nfunc forkExec()(pid int, err error){return 0,errorspkg.New(\"invalid\")}", "forkExec")
+    assert(proc.contains("for i__ in (0 as u32)..n:\n        batch[i__].schedlink.set(batch[i__ + 1])"))
+    assert(signals.contains("sig_ := <-disableSigChan =>\n            if sig_ > 0:"))
+    assert(poll.contains("sa_ := sa.(type)") and poll.contains("use_(sa_)"))
+    assert(cmd.contains("<-self.ctx.Done() =>"))
+    assert(select_go.contains("for o in lockorder:"))
+    assert(chan_go.contains("\n                unlock(&c.lock)\n            }, 3)"))
+    assert(syscall.contains("pub type MessageError {") and syscall.contains("return (0, MessageError { text: \"invalid\" })"))
+    print("ok")
