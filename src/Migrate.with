@@ -141,7 +141,7 @@ pub fn migrate_run_go_cli(args: &List[str]) -> i32:
     var ai: isize = 0
     if args.len() > 0 and args[0] == "go":
         ai = 1
-    var opts = GoEmitOptions.default_raw()
+    var opts = GoEmitOptions.default()
     var input_path = ""
     var out_path = ""
     var has_out_flag = false

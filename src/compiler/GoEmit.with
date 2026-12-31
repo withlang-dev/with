@@ -2,6 +2,7 @@ use compiler.GoToken
 use compiler.GoAst
 use compiler.GoParser
 use compiler.GoAnalyze
+use compiler.GoTier2
 use compiler.foundation.Ids.FileId
 use std.collections.HashMap
 
@@ -14,6 +15,17 @@ pub type GoEmitOptions {
     show_diff: bool,
     source_name: str,
 }
+
+pub fn GoEmitOptions.default() -> GoEmitOptions:
+    GoEmitOptions {
+        raw: false,
+        fn_selector: "",
+        with_deps: false,
+        list_only: false,
+        show_stats: false,
+        show_diff: false,
+        source_name: "<input>.go",
+    }
 
 pub fn GoEmitOptions.default_raw() -> GoEmitOptions:
     GoEmitOptions {
@@ -125,9 +137,54 @@ fn go_normalize_int_lit(raw: &str) -> str:
 fn go_sanitize_inline_comment(text: &str) -> str:
     text.replace("\n", " ").replace("*/", "* /")
 
+fn try_format_go_fmt_string(fmt_raw: &str, args: &List[str]) -> str:
+    if fmt_raw.len() < 2 or fmt_raw[0] != '"' or fmt_raw[fmt_raw.len() - 1] != '"':
+        return ""
+    let sb = StringBuilder.new()
+    sb.push_str("f\"")
+    var i: isize = 1
+    let end = fmt_raw.len() - 1
+    var ai: isize = 0
+    while i < end:
+        let b = fmt_raw[i]
+        if b == '\\' and i + 1 < end:
+            sb.push_str(fmt_raw.slice(i, i + 2))
+            i += 2
+            continue
+        if b == '{':
+            sb.push_str("{{")
+            i += 1
+            continue
+        if b == '}':
+            sb.push_str("}}")
+            i += 1
+            continue
+        if b == '%':
+            if i + 1 >= end: return ""
+            let nxt = fmt_raw[i + 1]
+            if nxt == '%':
+                sb.push_str("%")
+                i += 2
+                continue
+            if nxt == 's' or nxt == 'd':
+                if ai >= args.len(): return ""
+                sb.push_str("{")
+                sb.push_str(args[ai])
+                sb.push_str("}")
+                ai += 1
+                i += 2
+                continue
+            return ""
+        sb.push_str(fmt_raw.slice(i, i + 1))
+        i += 1
+    if ai != args.len(): return ""
+    sb.push_str("\"")
+    sb.to_str()
+
 type GoEmitter {
     ast: GoAstPool,
     analysis: GoAnalysis,
+    tier2: GoTier2Plan,
     opts: GoEmitOptions,
     out: StringBuilder,
     stats: GoEmitStats,
@@ -140,9 +197,40 @@ type GoEmitter {
     named_ret_marks: List[isize],
     blank_field_counter: isize,
     blank_ret_counter: isize,
+    cur_fn_node: isize,
+    cur_fn_ret_mode: i32,
+    cur_recv_var: str,
+    cur_recv_type: str,
+    cur_recv_bid: isize,
 }
 
 impl GoEmitter:
+    fn t2_binding(id: isize) -> isize:
+        if not tier2.enabled: return 0
+        tier2.ident_binding.get(id) ?? 0
+
+    fn t2_decl_binding(key: isize) -> isize:
+        if not tier2.enabled: return 0
+        tier2.decl_stmt_binding.get(key) ?? 0
+
+    fn t2_name_for_bid(bid: isize, raw: &str) -> str:
+        if not tier2.enabled: return raw.to_owned()
+        if raw == "_": return "_"
+        if bid > 0 and tier2.binding_emitted_name.contains(bid):
+            return tier2.binding_emitted_name.get(bid).unwrap().to_owned()
+        go_escape_ident(raw)
+
+    fn t2_ident_name(raw: &str) -> str:
+        if not tier2.enabled: return raw.to_owned()
+        if raw == "_": return "_"
+        go_escape_ident(raw)
+
+    mut fn format_method_recv(expr_id: isize, iota_val: isize) -> str:
+        let s = format_expr(expr_id, iota_val)
+        let ek = ast.kind(expr_id)
+        if ek == GoNodeKind.GNK_BINARY or ek == GoNodeKind.GNK_UNARY:
+            return "(" ++ s ++ ")"
+        s
     mut fn push_named_returns():
         named_ret_marks.push(named_returns.len())
 
@@ -268,6 +356,11 @@ impl GoEmitter:
             let nm = ast.node_text(ty)
             if is_locally_bound(nm) or analysis.file_type_names.contains(nm):
                 return nm
+            if tier2.enabled and nm == "error":
+                if tier2.has_user_error_type:
+                    stats.markers += 1
+                    return "dyn std.traits.Error /* @migrate(error-collision): Go type Error shadows predeclared error */"
+                return "Error"
             if nm == "any":
                 stats.markers += 1
                 return "any /* @migrate(tier3): any */"
@@ -280,6 +373,18 @@ impl GoEmitter:
             let imp = analysis.import_aliases.get(pkg) ?? pkg
             if imp == "unsafe" and nm == "Pointer":
                 return "*mut c_void"
+            if tier2.enabled:
+                let pkg_name = ast.package_name()
+                if imp == "sync" and pkg_name != "sync" and not pkg_name.ends_with("/sync"):
+                    if nm == "Mutex":
+                        stats.markers += 1
+                        return "Mutex[Unit] /* @migrate(sync-mutex): With Mutex[T] owns its protected data */"
+                    if nm == "WaitGroup":
+                        stats.markers += 1
+                        return "WaitGroup /* @migrate(waitgroup): use structured await_all */"
+                if imp == "context" and nm == "Context":
+                    stats.markers += 1
+                    return "Context /* @migrate(context): With Context is ephemeral */"
             return pkg ++ "." ++ nm
         if k == GoNodeKind.GNK_TYPE_PTR:
             return "*mut " ++ format_type_with_iota(ast.d0(ty), iota_val)
@@ -297,6 +402,10 @@ impl GoEmitter:
         if k == GoNodeKind.GNK_TYPE_CHAN:
             let dir = ast.d0(ty)
             let elem = format_type_with_iota(ast.d1(ty), iota_val)
+            if tier2.enabled:
+                if dir == 1: return "Sender[" ++ elem ++ "]"
+                if dir == 2: return "Receiver[" ++ elem ++ "]"
+                return "Chan[" ++ elem ++ "]"
             if dir == 1: return "ChanSend[" ++ elem ++ "]"
             if dir == 2: return "ChanRecv[" ++ elem ++ "]"
             return "Chan[" ++ elem ++ "]"
@@ -459,10 +568,19 @@ impl GoEmitter:
         let k = ast.kind(id)
         if k == GoNodeKind.GNK_IDENT:
             let nm = ast.node_text(id)
-            if nm == "iota" and iota_val >= 0 and not is_locally_bound("iota") and not analysis.file_const_names.contains("iota") and not analysis.file_var_names.contains("iota") and not analysis.file_func_names.contains("iota"):
+            let bid = t2_binding(id)
+            if nm == "iota" and iota_val >= 0 and bid == 0 and not is_locally_bound("iota") and not analysis.file_const_names.contains("iota") and not analysis.file_var_names.contains("iota") and not analysis.file_func_names.contains("iota"):
                 return f"{iota_val}"
-            if nm == "nil" and not is_locally_bound("nil") and not analysis.file_const_names.contains("nil") and not analysis.file_var_names.contains("nil"):
+            if nm == "nil" and bid == 0 and not is_locally_bound("nil") and not analysis.file_const_names.contains("nil") and not analysis.file_var_names.contains("nil"):
                 return "null"
+            if tier2.enabled:
+                if cur_recv_bid > 0 and bid == cur_recv_bid:
+                    return "self"
+                if bid > 0:
+                    return t2_name_for_bid(bid, nm)
+                if not is_locally_bound(nm) and tier2.top_fn_renames.contains(nm):
+                    return tier2.top_fn_renames.get(nm).unwrap()
+                return t2_ident_name(nm)
             return nm
         if k == GoNodeKind.GNK_INT_LIT:
             return go_normalize_int_lit(ast.node_text(id))
@@ -474,6 +592,12 @@ impl GoEmitter:
             return format_type_with_iota(ast.d0(id), iota_val)
         if k == GoNodeKind.GNK_UNARY:
             let op = ast.d0(id)
+            if op == GoTokenKind.GTK_ARROW and tier2.enabled:
+                let arg_id = ast.d1(id)
+                let cb = t2_binding(arg_id)
+                let ch_s = if cb > 0 and tier2.binding_split_rx.contains(cb): tier2.binding_split_rx.get(cb).unwrap().to_owned() else: format_expr(arg_id, iota_val)
+                stats.markers += 1
+                return ch_s ++ ".recv().unwrap() /* @migrate(chan-recv): Go <-ch returns zero value on closed channel */"
             let inner = format_expr(ast.d1(id), iota_val)
             if op == GoTokenKind.GTK_BANG: return "not " ++ inner
             if op == GoTokenKind.GTK_CARET: return "~" ++ inner
@@ -497,9 +621,41 @@ impl GoEmitter:
                 return ls ++ " & (~" ++ rs ++ ")"
             return ls ++ " " ++ go_binop_str(op) ++ " " ++ rs
         if k == GoNodeKind.GNK_SELECTOR:
-            return format_expr(ast.d0(id), iota_val) ++ "." ++ ast.slice_text(ast.d1(id), ast.d2(id))
+            let base_id = ast.d0(id)
+            let sel = ast.slice_text(ast.d1(id), ast.d2(id))
+            let base_s = format_expr(base_id, iota_val)
+            if tier2.enabled:
+                var stype = ""
+                if ast.kind(base_id) == GoNodeKind.GNK_IDENT:
+                    let bid = t2_binding(base_id)
+                    if cur_recv_bid > 0 and bid == cur_recv_bid:
+                        stype = cur_recv_type.to_owned()
+                    else if bid > 0:
+                        stype = tier2.binding_struct_type.get(bid) ?? ""
+                else if ast.kind(base_id) == GoNodeKind.GNK_COMPOSITE_LIT and ast.d0(base_id) > 0 and ast.kind(ast.d0(base_id)) == GoNodeKind.GNK_IDENT:
+                    let cty = ast.node_text(ast.d0(base_id))
+                    if tier2.defined_struct_names.contains(cty):
+                        stype = cty
+                if stype.len() > 0:
+                    let fkey = stype ++ "." ++ sel
+                    if tier2.struct_field_renames.contains(fkey):
+                        return base_s ++ "." ++ tier2.struct_field_renames.get(fkey).unwrap()
+                    if tier2.struct_method_renames.contains(fkey):
+                        return base_s ++ "." ++ tier2.struct_method_renames.get(fkey).unwrap()
+            return base_s ++ "." ++ sel
         if k == GoNodeKind.GNK_INDEX:
-            var out_s = format_expr(ast.d0(id), iota_val) ++ "["
+            let base_id = ast.d0(id)
+            if tier2.enabled and ast.d2(id) == 1 and ast.kind(base_id) == GoNodeKind.GNK_IDENT:
+                let mb = t2_binding(base_id)
+                if mb > 0 and tier2.binding_map_val_type.contains(mb):
+                    let k_s = format_expr(ast.extra_at(ast.d1(id)), iota_val)
+                    let vty = tier2.binding_map_val_type.get(mb).unwrap()
+                    let b_s = t2_name_for_bid(mb, ast.node_text(base_id))
+                    if vty == "bool":
+                        return b_s ++ ".get(" ++ k_s ++ ") ?? false"
+                    stats.markers += 1
+                    return b_s ++ ".get(" ++ k_s ++ ") /* @migrate(map-borrow): HashMap.get returns Option[&V] */"
+            var out_s = format_expr(base_id, iota_val) ++ "["
             var i: isize = 0
             while i < ast.d2(id):
                 if i > 0: out_s = out_s ++ ", "
@@ -541,12 +697,99 @@ impl GoEmitter:
                     if ak == GoNodeKind.GNK_BINARY or ak == GoNodeKind.GNK_UNARY:
                         return "((" ++ arg_s ++ ") as " ++ conv_ty ++ ")"
                     return "(" ++ arg_s ++ " as " ++ conv_ty ++ ")"
-            if ast.kind(callee) == GoNodeKind.GNK_IDENT and not is_locally_bound(ast.node_text(callee)):
+            if tier2.enabled and ast.kind(callee) == GoNodeKind.GNK_SELECTOR and ast.d3(id) == 0:
+                let sbase = ast.d0(callee)
+                let ssel = ast.slice_text(ast.d1(callee), ast.d2(callee))
+                if ast.kind(sbase) == GoNodeKind.GNK_IDENT and t2_binding(sbase) == 0 and not is_locally_bound(ast.node_text(sbase)):
+                    let pkg = ast.node_text(sbase)
+                    let imp = analysis.import_aliases.get(pkg) ?? ""
+                    if imp == "errors" and ssel == "New" and ac == 1:
+                        return "MessageError { text: " ++ format_expr(ast.extra_at(ast.d1(id)), iota_val) ++ " }"
+                    if imp == "strings":
+                        if ssel == "Contains" and ac == 2:
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".contains(" ++ format_expr(ast.extra_at(ast.d1(id) + 1), iota_val) ++ ")"
+                        if ssel == "HasPrefix" and ac == 2:
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".starts_with(" ++ format_expr(ast.extra_at(ast.d1(id) + 1), iota_val) ++ ")"
+                        if ssel == "HasSuffix" and ac == 2:
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".ends_with(" ++ format_expr(ast.extra_at(ast.d1(id) + 1), iota_val) ++ ")"
+                        if ssel == "TrimSpace" and ac == 1:
+                            stats.markers += 1
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".trim() /* @migrate(str-ascii): With trim is ASCII whitespace only */"
+                        if ssel == "ToLower" and ac == 1:
+                            stats.markers += 1
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".lower() /* @migrate(str-ascii): With lower is ASCII only */"
+                        if ssel == "ToUpper" and ac == 1:
+                            stats.markers += 1
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".upper() /* @migrate(str-ascii): With upper is ASCII only */"
+                        if ssel == "ReplaceAll" and ac == 3:
+                            let old_id = ast.extra_at(ast.d1(id) + 1)
+                            if not (ast.kind(old_id) == GoNodeKind.GNK_STRING_LIT and (ast.node_text(old_id) == "\"\"" or ast.node_text(old_id) == "``")):
+                                return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".replace(" ++ format_expr(old_id, iota_val) ++ ", " ++ format_expr(ast.extra_at(ast.d1(id) + 2), iota_val) ++ ")"
+                        if ssel == "Split" and ac == 2:
+                            let src_id = ast.extra_at(ast.d1(id))
+                            let sep_id = ast.extra_at(ast.d1(id) + 1)
+                            let empty_src = ast.kind(src_id) == GoNodeKind.GNK_STRING_LIT and (ast.node_text(src_id) == "\"\"" or ast.node_text(src_id) == "``")
+                            let empty_sep = ast.kind(sep_id) == GoNodeKind.GNK_STRING_LIT and (ast.node_text(sep_id) == "\"\"" or ast.node_text(sep_id) == "``")
+                            if not empty_src and not empty_sep:
+                                stats.markers += 1
+                                return format_method_recv(src_id, iota_val) ++ ".split(" ++ format_expr(sep_id, iota_val) ++ ") /* @migrate(str-split): With split returns [] on empty input */"
+                        if ssel == "Join" and ac == 2:
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".join(" ++ format_expr(ast.extra_at(ast.d1(id) + 1), iota_val) ++ ")"
+                    if imp == "strconv":
+                        if ssel == "Itoa" and ac == 1:
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".to_string()"
+                        if ssel == "Atoi" and ac == 1:
+                            stats.markers += 1
+                            return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".parse(base: 10) /* @migrate(strconv-atoi): With parse accepts underscores and returns Option */"
+                    if imp == "fmt":
+                        if ssel == "Println" and ac == 1:
+                            return "print(" ++ format_expr(ast.extra_at(ast.d1(id)), iota_val) ++ ")"
+                        if (ssel == "Sprintf" or ssel == "Printf") and ac >= 1:
+                            let fmt_id = ast.extra_at(ast.d1(id))
+                            if ast.kind(fmt_id) == GoNodeKind.GNK_STRING_LIT:
+                                var fargs = []
+                                var fi2: isize = 1
+                                while fi2 < ac:
+                                    fargs.push(format_expr(ast.extra_at(ast.d1(id) + fi2), iota_val))
+                                    fi2 += 1
+                                let fstr = try_format_go_fmt_string(ast.node_text(fmt_id), fargs)
+                                if fstr.len() > 0:
+                                    if ssel == "Printf": return "print_str(" ++ fstr ++ ")"
+                                    return fstr
+                    if imp == "os":
+                        if ssel == "ReadFile" and ac == 1:
+                            return "read_bytes(" ++ format_expr(ast.extra_at(ast.d1(id)), iota_val) ++ ")"
+                        if ssel == "WriteFile" and ac == 3:
+                            let perm_id = ast.extra_at(ast.d1(id) + 2)
+                            let perm_pure = ast.kind(perm_id) == GoNodeKind.GNK_INT_LIT or ast.kind(perm_id) == GoNodeKind.GNK_IDENT
+                            if perm_pure:
+                                stats.markers += 1
+                                let p_s = format_expr(ast.extra_at(ast.d1(id)), iota_val)
+                                let b_s = format_expr(ast.extra_at(ast.d1(id) + 1), iota_val)
+                                let perm_s = format_expr(perm_id, iota_val)
+                                return "write_bytes(" ++ p_s ++ ", " ++ b_s ++ ") /* @migrate(os-perm): Go WriteFile permission " ++ perm_s ++ " not preserved */"
+                        if ssel == "Getenv" and ac == 1:
+                            return "env(" ++ format_expr(ast.extra_at(ast.d1(id)), iota_val) ++ ")"
+                        if ssel == "Exit" and ac == 1:
+                            return "exit_code(" ++ format_expr(ast.extra_at(ast.d1(id)), iota_val) ++ ")"
+            if ast.kind(callee) == GoNodeKind.GNK_IDENT and t2_binding(callee) == 0 and not is_locally_bound(ast.node_text(callee)):
                 let cname = ast.node_text(callee)
                 if cname == "recover":
                     stats.markers += 1
                     return "recover() /* @migrate(recover): Go panic/recover is Tier 3 */"
-                if cname == "make" and ac >= 1:
+                if tier2.enabled and cname == "len" and ac == 1 and not analysis.file_func_names.contains("len"):
+                    return format_method_recv(ast.extra_at(ast.d1(id)), iota_val) ++ ".len()"
+                if tier2.enabled and cname == "delete" and ac == 2 and not analysis.file_func_names.contains("delete"):
+                    let m_id = ast.extra_at(ast.d1(id))
+                    let mb = t2_binding(m_id)
+                    if mb > 0 and tier2.binding_map_val_type.contains(mb):
+                        return t2_name_for_bid(mb, ast.node_text(m_id)) ++ ".remove(" ++ format_expr(ast.extra_at(ast.d1(id) + 1), iota_val) ++ ")"
+                if tier2.enabled and cname == "close" and ac == 1 and not analysis.file_func_names.contains("close"):
+                    let c_id = ast.extra_at(ast.d1(id))
+                    let cb = t2_binding(c_id)
+                    if cb > 0 and tier2.binding_split_tx.contains(cb):
+                        return tier2.binding_split_tx.get(cb).unwrap() ++ ".close()"
+                if cname == "make" and ac >= 1 and not analysis.file_func_names.contains("make"):
                     let a0 = ast.extra_at(ast.d1(id))
                     if ast.kind(a0) == GoNodeKind.GNK_TYPE_EXPR and ast.kind(ast.d0(a0)) == GoNodeKind.GNK_TYPE_CHAN:
                         let elem_ty = format_type_with_iota(ast.d1(ast.d0(a0)), iota_val)
@@ -559,11 +802,41 @@ impl GoEmitter:
                             stats.markers += 1
                             return "chan[" ++ elem_ty ++ "](" ++ cap_s ++ ") /* @migrate(unbuffered-chan): Go unbuffered rendezvous */"
                         return "chan[" ++ elem_ty ++ "](" ++ cap_s ++ ")"
+                    if tier2.enabled and ast.kind(a0) == GoNodeKind.GNK_TYPE_EXPR and ast.kind(ast.d0(a0)) == GoNodeKind.GNK_TYPE_MAP and ac == 1:
+                        return "HashMap.new()"
+                    if tier2.enabled and ast.kind(a0) == GoNodeKind.GNK_TYPE_EXPR and ast.kind(ast.d0(a0)) == GoNodeKind.GNK_TYPE_SLICE and ac >= 2:
+                        let len_id = ast.extra_at(ast.d1(id) + 1)
+                        if not go_is_zero_int_lit(ast, len_id):
+                            stats.markers += 1
+                            var m_out = "make(" ++ format_expr(a0, iota_val)
+                            var mi2: isize = 1
+                            while mi2 < ac:
+                                m_out = m_out ++ ", " ++ format_expr(ast.extra_at(ast.d1(id) + mi2), iota_val)
+                                mi2 += 1
+                            return m_out ++ ") /* @migrate(slice-init): Go nonzero-length slice zero-initializes elements */"
+            let raw_cname = if ast.kind(callee) == GoNodeKind.GNK_IDENT and t2_binding(callee) == 0: ast.node_text(callee) else: ""
             var out_s = format_expr(callee, iota_val) ++ "("
             var i: isize = 0
             while i < ac:
                 if i > 0: out_s = out_s ++ ", "
-                out_s = out_s ++ format_expr(ast.extra_at(ast.d1(id) + i), iota_val)
+                let arg_id = ast.extra_at(ast.d1(id) + i)
+                var arg_emitted = ""
+                if tier2.enabled and raw_cname.len() > 0 and ast.kind(arg_id) == GoNodeKind.GNK_IDENT:
+                    let cb = t2_binding(arg_id)
+                    var arg_dir: i32 = 0
+                    match tier2.fn_chan_param_dirs.get(raw_cname):
+                        Some(dirs) =>
+                            if i < dirs.len():
+                                arg_dir = dirs[i]
+                        None => ()
+                    if cb > 0 and arg_dir == 1 and tier2.binding_split_tx.contains(cb):
+                        arg_emitted = "&" ++ tier2.binding_split_tx.get(cb).unwrap()
+                    else if cb > 0 and arg_dir == 2 and tier2.binding_split_rx.contains(cb):
+                        arg_emitted = "&" ++ tier2.binding_split_rx.get(cb).unwrap()
+                if arg_emitted.len() > 0:
+                    out_s = out_s ++ arg_emitted
+                else:
+                    out_s = out_s ++ format_expr(arg_id, iota_val)
                 i += 1
             if ast.d3(id) == 1:
                 stats.markers += 1
@@ -572,13 +845,23 @@ impl GoEmitter:
         if k == GoNodeKind.GNK_COMPOSITE_LIT:
             let ty_id = ast.d0(id)
             var prefix = ""
+            var struct_lit_type = ""
             if ty_id > 0:
+                if tier2.enabled and ast.kind(ty_id) == GoNodeKind.GNK_IDENT and tier2.defined_struct_names.contains(ast.node_text(ty_id)):
+                    struct_lit_type = ast.node_text(ty_id)
                 prefix = format_expr(ty_id, iota_val) ++ " "
             var out_s = prefix ++ "{ "
             var i: isize = 0
             while i < ast.d2(id):
                 if i > 0: out_s = out_s ++ ", "
-                out_s = out_s ++ format_expr(ast.extra_at(ast.d1(id) + i), iota_val)
+                let elem = ast.extra_at(ast.d1(id) + i)
+                if struct_lit_type.len() > 0 and ast.kind(elem) == GoNodeKind.GNK_KEY_VALUE and ast.kind(ast.d0(elem)) == GoNodeKind.GNK_IDENT:
+                    let kname = ast.node_text(ast.d0(elem))
+                    let fkey = struct_lit_type ++ "." ++ kname
+                    let rname = tier2.struct_field_renames.get(fkey) ?? kname
+                    out_s = out_s ++ rname ++ ": " ++ format_expr(ast.d1(elem), iota_val)
+                else:
+                    out_s = out_s ++ format_expr(elem, iota_val)
                 i += 1
             if ast.d2(id) == 0:
                 return prefix ++ "{}"
@@ -589,7 +872,9 @@ impl GoEmitter:
             let fty = ast.d0(id)
             let body = ast.d1(id)
             let saved_loop = in_loop_depth
+            let saved_ret_mode = cur_fn_ret_mode
             in_loop_depth = 0
+            cur_fn_ret_mode = GoFnRetMode.KeepTuple
             push_break_frame()
             push_named_returns()
             push_scope()
@@ -658,6 +943,7 @@ impl GoEmitter:
             pop_named_returns()
             pop_break_frame()
             in_loop_depth = saved_loop
+            cur_fn_ret_mode = saved_ret_mode
             stats.markers += 1
             return "fn" ++ p_str ++ ret_s ++ " { /* @migrate(closure) */\n" ++ body_text ++ "}"
         stats.unsupported += 1
@@ -731,12 +1017,28 @@ impl GoEmitter:
             write_line(indent, format_expr(ast.d0(id), -1))
             return
         if k == GoNodeKind.GNK_SEND_STMT:
-            let ch = format_expr(ast.d0(id), -1)
+            let ch_id = ast.d0(id)
+            var ch = format_expr(ch_id, -1)
+            if tier2.enabled:
+                let cb = t2_binding(ch_id)
+                if cb > 0 and tier2.binding_split_tx.contains(cb):
+                    ch = tier2.binding_split_tx.get(cb).unwrap().to_owned()
             let val = format_expr(ast.d1(id), -1)
             write_line(indent, ch ++ ".send(" ++ val ++ ")")
             return
         if k == GoNodeKind.GNK_INC_DEC_STMT:
-            let target = format_expr(ast.d1(id), -1)
+            let tgt_id = ast.d1(id)
+            if tier2.enabled and ast.kind(tgt_id) == GoNodeKind.GNK_INDEX and ast.d2(tgt_id) == 1 and ast.kind(ast.d0(tgt_id)) == GoNodeKind.GNK_IDENT:
+                let mb = t2_binding(ast.d0(tgt_id))
+                if mb > 0 and tier2.binding_map_val_type.contains(mb):
+                    emit_marker_line(indent, "map-rmw", "Go map read-modify-write requires explicit entry update")
+                    let raw_lhs = t2_name_for_bid(mb, ast.node_text(ast.d0(tgt_id))) ++ "[" ++ format_expr(ast.extra_at(ast.d1(tgt_id)), -1) ++ "]"
+                    if ast.d0(id) == GoTokenKind.GTK_INC:
+                        write_line(indent, raw_lhs ++ " += 1")
+                    else:
+                        write_line(indent, raw_lhs ++ " -= 1")
+                    return
+            let target = format_expr(tgt_id, -1)
             if ast.d0(id) == GoTokenKind.GTK_INC:
                 write_line(indent, target ++ " += 1")
             else:
@@ -747,6 +1049,103 @@ impl GoEmitter:
             let ex = ast.d1(id)
             let lc = ast.d2(id)
             let rc = ast.d3(id)
+            if tier2.enabled and tier2.fn_prop_assigns.contains(id) and lc == 2 and rc == 1:
+                let lhs0 = ast.extra_at(ex)
+                let rhs0 = ast.extra_at(ex + 2)
+                let call_s = format_expr(rhs0, -1)
+                let raw_nm = ast.node_text(lhs0)
+                let lbid = t2_binding(lhs0)
+                bind_local(raw_nm)
+                write_line(indent, "var " ++ t2_name_for_bid(lbid, raw_nm) ++ " = " ++ call_s ++ "?")
+                return
+            if tier2.enabled and op == GoTokenKind.GTK_DEFINE and lc == 1 and rc == 1:
+                let lhs0 = ast.extra_at(ex)
+                let rhs0 = ast.extra_at(ex + 1)
+                let decl_bid = t2_decl_binding(id)
+                if decl_bid > 0 and ast.kind(lhs0) == GoNodeKind.GNK_IDENT and ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and ast.node_text(ast.d0(rhs0)) == "make" and t2_binding(ast.d0(rhs0)) == 0 and not analysis.file_func_names.contains("make"):
+                    let raw_nm = ast.node_text(lhs0)
+                    let em_nm = t2_name_for_bid(decl_bid, raw_nm)
+                    let ac = ast.d2(rhs0)
+                    if ac >= 1:
+                        let a0 = ast.extra_at(ast.d1(rhs0))
+                        if ast.kind(a0) == GoNodeKind.GNK_TYPE_EXPR:
+                            let mty = ast.d0(a0)
+                            if tier2.binding_list_kind.contains(decl_bid) and ast.kind(mty) == GoNodeKind.GNK_TYPE_SLICE:
+                                let elem_s = format_type(ast.d0(mty))
+                                let lkind = tier2.binding_list_kind.get(decl_bid).unwrap()
+                                bind_local(raw_nm)
+                                if lkind == 1:
+                                    write_line(indent, "var " ++ em_nm ++ ": List[" ++ elem_s ++ "] = []")
+                                else:
+                                    let cap_s = format_expr(ast.extra_at(ast.d1(rhs0) + 2), -1)
+                                    write_line(indent, "var " ++ em_nm ++ ": List[" ++ elem_s ++ "] = List.with_capacity(" ++ cap_s ++ ")")
+                                return
+                            if ast.kind(mty) == GoNodeKind.GNK_TYPE_MAP and ac == 1:
+                                let kt = format_type(ast.d0(mty))
+                                let vt = format_type(ast.d1(mty))
+                                bind_local(raw_nm)
+                                write_line(indent, "var " ++ em_nm ++ ": HashMap[" ++ kt ++ ", " ++ vt ++ "] = HashMap.new()")
+                                return
+                            if tier2.binding_split_tx.contains(decl_bid) and ast.kind(mty) == GoNodeKind.GNK_TYPE_CHAN and ac == 2:
+                                let elem_s = format_type(ast.d1(mty))
+                                let cap_s = format_expr(ast.extra_at(ast.d1(rhs0) + 1), -1)
+                                let tx = tier2.binding_split_tx.get(decl_bid).unwrap()
+                                let rx = tier2.binding_split_rx.get(decl_bid).unwrap()
+                                bind_local(raw_nm)
+                                write_line(indent, "let (" ++ tx ++ ", " ++ rx ++ ") = chan[" ++ elem_s ++ "](" ++ cap_s ++ ")")
+                                return
+            if tier2.enabled and op == GoTokenKind.GTK_DEFINE and lc == 2 and rc == 1:
+                let lhs0 = ast.extra_at(ex)
+                let lhs1 = ast.extra_at(ex + 1)
+                let rhs0 = ast.extra_at(ex + 2)
+                if ast.kind(lhs0) == GoNodeKind.GNK_IDENT and ast.kind(lhs1) == GoNodeKind.GNK_IDENT and ast.kind(rhs0) == GoNodeKind.GNK_INDEX and ast.d2(rhs0) == 1 and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT:
+                    let mb = t2_binding(ast.d0(rhs0))
+                    if mb > 0 and tier2.binding_map_val_type.contains(mb):
+                        let m_em = t2_name_for_bid(mb, ast.node_text(ast.d0(rhs0)))
+                        let k_s = format_expr(ast.extra_at(ast.d1(rhs0)), -1)
+                        let v_raw = ast.node_text(lhs0)
+                        let ok_raw = ast.node_text(lhs1)
+                        let ok_em = t2_name_for_bid(t2_binding(lhs1), ok_raw)
+                        if v_raw == "_":
+                            bind_local(ok_raw)
+                            write_line(indent, "var " ++ ok_em ++ " = " ++ m_em ++ ".contains(" ++ k_s ++ ")")
+                            return
+                        let v_em = t2_name_for_bid(t2_binding(lhs0), v_raw)
+                        bind_local(v_raw)
+                        bind_local(ok_raw)
+                        emit_marker_line(indent, "map-borrow", "HashMap.get returns Option[&V]; verify zero value & borrow vs clone (D22)")
+                        write_line(indent, "let _map_opt_" ++ v_em ++ " = " ++ m_em ++ ".get(" ++ k_s ++ ")")
+                        write_line(indent, "var " ++ ok_em ++ " = _map_opt_" ++ v_em ++ ".is_some()")
+                        write_line(indent, "var " ++ v_em ++ " = _map_opt_" ++ v_em ++ " // @migrate(zero-init): unwrap or default")
+                        return
+            if tier2.enabled and op != GoTokenKind.GTK_DEFINE and op != GoTokenKind.GTK_EQ and lc == 1 and rc == 1:
+                let lhs0 = ast.extra_at(ex)
+                if ast.kind(lhs0) == GoNodeKind.GNK_INDEX and ast.d2(lhs0) == 1 and ast.kind(ast.d0(lhs0)) == GoNodeKind.GNK_IDENT:
+                    let mb = t2_binding(ast.d0(lhs0))
+                    if mb > 0 and tier2.binding_map_val_type.contains(mb):
+                        emit_marker_line(indent, "map-rmw", "Go map read-modify-write requires explicit entry update")
+                        let raw_lhs = t2_name_for_bid(mb, ast.node_text(ast.d0(lhs0))) ++ "[" ++ format_expr(ast.extra_at(ast.d1(lhs0)), -1) ++ "]"
+                        let rs = format_expr(ast.extra_at(ex + 1), -1)
+                        write_line(indent, raw_lhs ++ " " ++ go_assign_op_str(op) ++ " " ++ rs)
+                        return
+            if tier2.enabled and op == GoTokenKind.GTK_EQ and lc == 1 and rc == 1:
+                let lhs0 = ast.extra_at(ex)
+                let rhs0 = ast.extra_at(ex + 1)
+                if ast.kind(lhs0) == GoNodeKind.GNK_INDEX and ast.d2(lhs0) == 1 and ast.kind(ast.d0(lhs0)) == GoNodeKind.GNK_IDENT:
+                    let mb = t2_binding(ast.d0(lhs0))
+                    if mb > 0 and tier2.binding_map_val_type.contains(mb):
+                        let k_s = format_expr(ast.extra_at(ast.d1(lhs0)), -1)
+                        let v_s = format_expr(rhs0, -1)
+                        write_line(indent, t2_name_for_bid(mb, ast.node_text(ast.d0(lhs0))) ++ ".insert(" ++ k_s ++ ", " ++ v_s ++ ")")
+                        return
+                let lb = t2_binding(lhs0)
+                if lb > 0 and tier2.binding_list_kind.contains(lb):
+                    if ast.kind(rhs0) == GoNodeKind.GNK_CALL and ast.kind(ast.d0(rhs0)) == GoNodeKind.GNK_IDENT and ast.node_text(ast.d0(rhs0)) == "append" and t2_binding(ast.d0(rhs0)) == 0 and not analysis.file_func_names.contains("append") and ast.d2(rhs0) == 2 and ast.d3(rhs0) == 0:
+                        let a0 = ast.extra_at(ast.d1(rhs0))
+                        if t2_binding(a0) == lb:
+                            let elem_s = format_expr(ast.extra_at(ast.d1(rhs0) + 1), -1)
+                            write_line(indent, t2_name_for_bid(lb, ast.node_text(lhs0)) ++ ".push(" ++ elem_s ++ ")")
+                            return
             if op == GoTokenKind.GTK_AND_NOT_EQ and lc == 1 and rc == 1:
                 let lhs_id = ast.extra_at(ex)
                 let rhs_id = ast.extra_at(ex + 1)
@@ -767,12 +1166,14 @@ impl GoEmitter:
                 var li: isize = 0
                 while li < lc:
                     let lid = ast.extra_at(ex + li)
-                    let ltext = format_expr(lid, -1)
-                    if ast.kind(lid) == GoNodeKind.GNK_IDENT and is_bound_in_current_scope(ltext):
+                    let raw_l = if ast.kind(lid) == GoNodeKind.GNK_IDENT: ast.node_text(lid) else: format_expr(lid, -1)
+                    if ast.kind(lid) == GoNodeKind.GNK_IDENT and is_bound_in_current_scope(raw_l):
                         has_redecl = true
                     if ast.kind(lid) == GoNodeKind.GNK_IDENT:
-                        bind_local(ltext)
-                    lhs_names.push(ltext)
+                        bind_local(raw_l)
+                        lhs_names.push(t2_name_for_bid(t2_binding(lid), raw_l))
+                    else:
+                        lhs_names.push(raw_l)
                     li += 1
                 if has_redecl:
                     emit_marker_line(indent, "redeclare", "short declaration reuses an existing variable in scope")
@@ -847,7 +1248,10 @@ impl GoEmitter:
             emit_decl_node(ast.d0(id), indent)
             return
         if k == GoNodeKind.GNK_GO_STMT:
-            emit_marker_line(indent, "goroutine", "Go goroutine; verify structured task lifetime")
+            if tier2.enabled:
+                emit_marker_line(indent, "concurrency", "Go goroutine -> structured task (verify async decl & task disposition; not spawn)")
+            else:
+                emit_marker_line(indent, "goroutine", "Go goroutine; verify structured task lifetime")
             write_line(indent, format_expr(ast.d0(id), -1))
             return
         if k == GoNodeKind.GNK_DEFER_STMT:
@@ -857,6 +1261,22 @@ impl GoEmitter:
             return
         if k == GoNodeKind.GNK_RETURN_STMT:
             let rc = ast.d1(id)
+            if tier2.enabled and rc == 2 and cur_fn_ret_mode == GoFnRetMode.ResultMessageError:
+                let r0 = ast.extra_at(ast.d0(id))
+                let r1 = ast.extra_at(ast.d0(id) + 1)
+                if ast.kind(r1) == GoNodeKind.GNK_IDENT and ast.node_text(r1) == "nil" and t2_binding(r1) == 0 and not is_locally_bound("nil"):
+                    write_line(indent, "return Ok(" ++ format_expr(r0, -1) ++ ")")
+                else:
+                    write_line(indent, "return Err(" ++ format_expr(r1, -1) ++ ")")
+                return
+            if tier2.enabled and rc == 2 and cur_fn_ret_mode == GoFnRetMode.OptionSomeNone:
+                let r0 = ast.extra_at(ast.d0(id))
+                let r1 = ast.extra_at(ast.d0(id) + 1)
+                if ast.kind(r1) == GoNodeKind.GNK_IDENT and ast.node_text(r1) == "true" and t2_binding(r1) == 0 and not is_locally_bound("true"):
+                    write_line(indent, "return Some(" ++ format_expr(r0, -1) ++ ")")
+                else:
+                    write_line(indent, "return None")
+                return
             if rc == 0:
                 let base = named_ret_base()
                 let nrc = active_named_return_count()
@@ -941,6 +1361,8 @@ impl GoEmitter:
         emit_simple_stmt(id, indent)
 
     mut fn emit_if_stmt(id: isize, indent: isize, is_else_if: bool):
+        if tier2.enabled and tier2.fn_elided_err_ifs.contains(id):
+            return
         let init_st = ast.d0(id)
         let cond = ast.d1(id)
         let then_blk = ast.d2(id)
@@ -1264,23 +1686,25 @@ impl GoEmitter:
         if op == GoTokenKind.GTK_EQ:
             emit_marker_line(indent, "range-assign", "Go range assigns to existing outer variables")
         let is_int_lit = ast.kind(iter_e) == GoNodeKind.GNK_INT_LIT
-        let iter_s = if is_int_lit: "0.." ++ format_expr(iter_e, -1) else: format_expr(iter_e, -1)
+        let split_cb = t2_binding(iter_e)
+        let is_split_chan_range = tier2.enabled and split_cb > 0 and tier2.binding_split_rx.contains(split_cb)
+        let iter_s = if is_split_chan_range: tier2.binding_split_rx.get(split_cb).unwrap().to_owned() else if is_int_lit: "0.." ++ format_expr(iter_e, -1) else: format_expr(iter_e, -1)
         var binder = "_"
         if key_e > 0 and val_e > 0:
             let ks = format_expr(key_e, -1)
             let vs = format_expr(val_e, -1)
             if op == GoTokenKind.GTK_DEFINE:
-                bind_local(ks)
-                bind_local(vs)
+                bind_local(ast.node_text(key_e))
+                bind_local(ast.node_text(val_e))
             binder = "(" ++ ks ++ ", " ++ vs ++ ")"
         else if key_e > 0:
-            if not is_int_lit:
+            if not is_int_lit and not is_split_chan_range:
                 emit_marker_line(indent, "range-index", "Go 1-var range yields index/key (or 0..n for int), With yields element")
             let ks = format_expr(key_e, -1)
             if op == GoTokenKind.GTK_DEFINE:
-                bind_local(ks)
+                bind_local(ast.node_text(key_e))
             binder = ks
-        else if not is_int_lit:
+        else if not is_int_lit and not is_split_chan_range:
             emit_marker_line(indent, "range-int", "verify integer vs iterable range")
         if pending_label.len() > 0:
             write_line(indent, "'" ++ pending_label ++ ":")
@@ -1354,7 +1778,10 @@ impl GoEmitter:
                     if cname == "_":
                         emit_commented_lines(indent, "// const _ = ", vals[ni])
                     else:
-                        write_line(indent, "const " ++ cname ++ ty_s ++ " = " ++ vals[ni])
+                        let vis_c = if tier2.enabled and indent == 0 and go_is_exported(cname): "pub " else: ""
+                        let cbid = t2_decl_binding(sp * 1024 + ni)
+                        let out_c = if scope_marks.len() > 0: t2_name_for_bid(cbid, cname) else: t2_ident_name(cname)
+                        write_line(indent, vis_c ++ "const " ++ out_c ++ ty_s ++ " = " ++ vals[ni])
                     ni += 1
                 si += 1
             return
@@ -1375,8 +1802,11 @@ impl GoEmitter:
                     while ni < nc:
                         let vname = ast.var_spec_name(sp, ni)
                         bind_local(vname)
+                        let vis_v = if tier2.enabled and indent == 0 and go_is_exported(vname): "pub " else: ""
+                        let vbid = t2_decl_binding(sp * 1024 + ni)
+                        let out_v = if scope_marks.len() > 0: t2_name_for_bid(vbid, vname) else: t2_ident_name(vname)
                         stats.markers += 1
-                        write_line(indent, "var " ++ vname ++ ty_s ++ " // @migrate(zero-init): Go zero value")
+                        write_line(indent, vis_v ++ "var " ++ out_v ++ ty_s ++ " // @migrate(zero-init): Go zero value")
                         ni += 1
                 else:
                     var vals = []
@@ -1385,14 +1815,19 @@ impl GoEmitter:
                         vals.push(format_expr(ast.var_spec_value(sp, vi), -1))
                         vi += 1
                     var names = []
+                    var raw_first = ""
                     var ni: isize = 0
                     while ni < nc:
                         let vname = ast.var_spec_name(sp, ni)
+                        if ni == 0: raw_first = vname.to_owned()
                         bind_local(vname)
-                        names.push(vname)
+                        let vbid = t2_decl_binding(sp * 1024 + ni)
+                        let out_v = if scope_marks.len() > 0: t2_name_for_bid(vbid, vname) else: t2_ident_name(vname)
+                        names.push(out_v)
                         ni += 1
                     if nc == 1 and vc == 1:
-                        write_line(indent, "var " ++ names[0] ++ ty_s ++ " = " ++ vals[0])
+                        let vis_v = if tier2.enabled and indent == 0 and go_is_exported(raw_first): "pub " else: ""
+                        write_line(indent, vis_v ++ "var " ++ names[0] ++ ty_s ++ " = " ++ vals[0])
                     else:
                         var nstr = "("
                         ni = 0
@@ -1440,7 +1875,8 @@ impl GoEmitter:
                         ti += 1
                     tp_s = tp_s ++ "]"
                 if ast.kind(ty) == GoNodeKind.GNK_TYPE_STRUCT and not is_alias:
-                    write_line(indent, "type " ++ tname ++ tp_s ++ " {")
+                    let vis_t = if tier2.enabled and indent == 0 and go_is_exported(tname): "pub " else: ""
+                    write_line(indent, vis_t ++ "type " ++ tname ++ tp_s ++ " {")
                     var fi: isize = 0
                     while fi < ast.d1(ty):
                         let fld = ast.extra_at(ast.d0(ty) + fi)
@@ -1452,7 +1888,11 @@ impl GoEmitter:
                         if tag_s.len() > 0: stats.markers += 1
                         if nc == 0:
                             stats.markers += 1
-                            write_line(indent + 1, "// @migrate(embedded): " ++ fty_s ++ tag_s)
+                            if tier2.enabled:
+                                let ename = tier2.struct_embed_field_names.get(fld) ?? "embedded"
+                                write_line(indent + 1, ename ++ ": " ++ fty_s ++ ", // @migrate(embedding): Go embedded field; forward promoted methods/fields" ++ tag_s)
+                            else:
+                                write_line(indent + 1, "// @migrate(embedded): " ++ fty_s ++ tag_s)
                         else:
                             var ni: isize = 0
                             while ni < nc:
@@ -1463,13 +1903,16 @@ impl GoEmitter:
                                     blank_field_counter += 1
                                     write_line(indent + 1, f"_pad_{pad_idx}: {fty_s}, // @migrate(blank-field): layout padding" ++ tag_s)
                                 else:
-                                    write_line(indent + 1, fnm ++ ": " ++ fty_s ++ "," ++ tag_s)
+                                    let vis_f = if tier2.enabled and go_is_exported(fnm): "pub " else: ""
+                                    let out_fnm = if tier2.enabled: (tier2.struct_field_renames.get(tname ++ "." ++ fnm) ?? go_to_snake_case(fnm)) else: fnm.to_owned()
+                                    write_line(indent + 1, vis_f ++ out_fnm ++ ": " ++ fty_s ++ "," ++ tag_s)
                                 ni += 1
                         fi += 1
                     write_line(indent, "}")
                 else if ast.kind(ty) == GoNodeKind.GNK_TYPE_INTERFACE and not is_alias:
+                    let vis_t = if tier2.enabled and indent == 0 and go_is_exported(tname): "pub " else: ""
                     emit_marker_line(indent, "interface", "Go interface " ++ tname)
-                    write_line(indent, "trait " ++ tname ++ tp_s ++ ":")
+                    write_line(indent, vis_t ++ "trait " ++ tname ++ tp_s ++ ":")
                     if ast.d1(ty) == 0:
                         write_line(indent + 1, "pass")
                     else:
@@ -1483,10 +1926,12 @@ impl GoEmitter:
                                 stats.markers += 1
                             ei += 1
                 else if is_alias:
-                    write_line(indent, "type " ++ tname ++ tp_s ++ " = " ++ format_type(ty))
+                    let vis_t = if tier2.enabled and indent == 0 and go_is_exported(tname): "pub " else: ""
+                    write_line(indent, vis_t ++ "type " ++ tname ++ tp_s ++ " = " ++ format_type(ty))
                 else:
+                    let vis_t = if tier2.enabled and indent == 0 and go_is_exported(tname): "pub " else: ""
                     stats.markers += 1
-                    write_line(indent, "type " ++ tname ++ tp_s ++ " = " ++ format_type(ty) ++ " // @migrate(defined-type): distinct Go defined type")
+                    write_line(indent, vis_t ++ "type " ++ tname ++ tp_s ++ " = " ++ format_type(ty) ++ " // @migrate(defined-type): distinct Go defined type")
                 si += 1
             return
         if k == GoNodeKind.GNK_FUNC_DECL:
@@ -1503,20 +1948,66 @@ impl GoEmitter:
         let p_count = ast.extra_at(ex + 2)
         let r_count = ast.extra_at(ex + 3)
 
+        let saved_fn_node = cur_fn_node
+        let saved_ret_mode = cur_fn_ret_mode
+        let saved_recv_var = cur_recv_var.to_owned()
+        let saved_recv_type = cur_recv_type.to_owned()
+        let saved_recv_bid = cur_recv_bid
+        cur_fn_node = dn
+        let recv_mode = if tier2.enabled: (tier2.fn_recv_mode.get(dn) ?? GoRecvMode.NotMethod) else: GoRecvMode.NotMethod
+        let ret_mode = if tier2.enabled: (tier2.fn_ret_mode.get(dn) ?? GoFnRetMode.KeepTuple) else: GoFnRetMode.KeepTuple
+        cur_fn_ret_mode = ret_mode
+        let is_impl_method = recv_mode == GoRecvMode.ImplRead or recv_mode == GoRecvMode.ImplMut or recv_mode == GoRecvMode.ImplErrorDisplay
+
+        if tier2.enabled:
+            if recv == 0 and bare == "init":
+                emit_marker_line(indent, "init", "Go package init() has no automatic startup hook in With; call explicitly")
+            if tier2.fn_rename_notes.contains(dn):
+                let rnote = tier2.fn_rename_notes.get(dn).unwrap().to_owned()
+                emit_marker_line(indent, "export-rename", rnote)
+            if tier2.fn_collision_notes.contains(dn):
+                let cnote = tier2.fn_collision_notes.get(dn).unwrap().to_owned()
+                emit_marker_line(indent, "name-collision", cnote)
+            if recv_mode == GoRecvMode.PreserveExplicit:
+                emit_marker_line(indent, "receiver", "Go receiver semantics require explicit parameter")
+            if ret_mode == GoFnRetMode.ResultPreservePartial:
+                emit_marker_line(indent, "partial-result", "Go returns partial progress alongside error")
+            if ret_mode == GoFnRetMode.ResultPreserveAmbiguous:
+                emit_marker_line(indent, "result-tuple", "Go (T, error) return preserved as tuple")
+            if ret_mode == GoFnRetMode.OptionPreserveBool:
+                emit_marker_line(indent, "tuple-bool", "Go bool return is not pure presence/absence")
+            if tier2.fn_has_slice_aliasing.contains(dn):
+                emit_marker_line(indent, "slice-aliasing", "Go slice shares backing storage")
+            if tier2.fn_has_chan_ownership.contains(dn):
+                emit_marker_line(indent, "chan-ownership", "Go channel escapes or shares endpoints")
+
         push_scope()
-        var fn_emitted_name = bare.to_owned()
+        var fn_emitted_name = if tier2.enabled and tier2.fn_emitted_names.contains(dn): tier2.fn_emitted_names.get(dn).unwrap() else: bare.to_owned()
         var param_parts = []
         if recv > 0:
-            let rty_node = ast.d0(recv)
-            let rty_s = format_type(rty_node)
-            var base_ty = rty_node
-            while ast.kind(base_ty) == GoNodeKind.GNK_TYPE_PAREN or ast.kind(base_ty) == GoNodeKind.GNK_TYPE_PTR:
-                base_ty = ast.d0(base_ty)
-            let recv_prefix = ast.node_text(base_ty).replace("[", "_").replace("]", "").replace("*", "").replace(".", "_")
-            fn_emitted_name = recv_prefix ++ "_" ++ bare
-            let rname = if ast.field_name_count(recv) > 0: ast.field_name(recv, 0) else: "_recv"
-            bind_local(rname)
-            param_parts.push(rname ++ ": " ++ rty_s)
+            if is_impl_method:
+                cur_recv_var = tier2.fn_recv_var_name.get(dn) ?? ""
+                cur_recv_type = tier2.fn_recv_type_name.get(dn) ?? ""
+                cur_recv_bid = tier2.fn_recv_binding_id.get(dn) ?? 0
+            else:
+                cur_recv_var = ""
+                cur_recv_type = ""
+                cur_recv_bid = 0
+                let rty_node = ast.d0(recv)
+                let rty_s = format_type(rty_node)
+                var base_ty = rty_node
+                while ast.kind(base_ty) == GoNodeKind.GNK_TYPE_PAREN or ast.kind(base_ty) == GoNodeKind.GNK_TYPE_PTR:
+                    base_ty = ast.d0(base_ty)
+                let recv_prefix = ast.node_text(base_ty).replace("[", "_").replace("]", "").replace("*", "").replace(".", "_")
+                fn_emitted_name = recv_prefix ++ "_" ++ bare
+                let rname = if ast.field_name_count(recv) > 0: ast.field_name(recv, 0) else: "_recv"
+                let rbid = tier2.fn_recv_binding_id.get(dn) ?? 0
+                bind_local(rname)
+                param_parts.push(t2_name_for_bid(rbid, rname) ++ ": " ++ rty_s)
+        else:
+            cur_recv_var = ""
+            cur_recv_type = ""
+            cur_recv_bid = 0
 
         var tp_s = ""
         if tp_count > 0:
@@ -1538,7 +2029,10 @@ impl GoEmitter:
         var unnamed_idx: isize = 0
         while pi < p_count:
             let fld = ast.extra_at(ex + 4 + tp_count + pi)
-            let pty_s = format_type(ast.d0(fld))
+            let pty_node = ast.d0(fld)
+            var pty_s = format_type(pty_node)
+            if tier2.enabled and ast.kind(pty_node) == GoNodeKind.GNK_TYPE_CHAN and (ast.d0(pty_node) == 1 or ast.d0(pty_node) == 2):
+                pty_s = "&" ++ pty_s
             let nc = ast.field_name_count(fld)
             if nc == 0:
                 param_parts.push(f"_arg{unnamed_idx}: {pty_s}")
@@ -1547,8 +2041,9 @@ impl GoEmitter:
                 var ni: isize = 0
                 while ni < nc:
                     let pn = ast.field_name(fld, ni)
+                    let pbid = t2_decl_binding(fld * 1024 + ni)
                     bind_local(pn)
-                    param_parts.push(pn ++ ": " ++ pty_s)
+                    param_parts.push(t2_name_for_bid(pbid, pn) ++ ": " ++ pty_s)
                     ni += 1
             pi += 1
 
@@ -1571,19 +2066,26 @@ impl GoEmitter:
                 while ni < nc:
                     res_types.push(rty_s.to_owned())
                     let raw_rn = ast.field_name(fld, ni)
-                    if body > 0:
+                    if body > 0 and ret_mode != GoFnRetMode.ResultMessageError and ret_mode != GoFnRetMode.OptionSomeNone:
                         var rn = raw_rn.to_owned()
+                        let rbid = t2_decl_binding(fld * 1024 + ni)
                         if rn == "_":
                             let idx = blank_ret_counter
                             blank_ret_counter += 1
                             rn = f"_ret_{idx}"
                         else:
                             bind_local(rn)
-                        named_returns.push(rn.to_owned())
-                        named_ret_decls.push("var " ++ rn ++ ": " ++ rty_s ++ " // @migrate(zero-init): Go named return")
+                        let rn_em = if raw_rn == "_": rn.to_owned() else: t2_name_for_bid(rbid, rn)
+                        named_returns.push(rn_em.to_owned())
+                        named_ret_decls.push("var " ++ rn_em ++ ": " ++ rty_s ++ " // @migrate(zero-init): Go named return")
                     ni += 1
             ri += 1
-        let ret_s = if res_types.len() > 0: " -> " ++ join_result_types(res_types) else: ""
+        var ret_s = if res_types.len() > 0: " -> " ++ join_result_types(res_types) else: ""
+        if tier2.enabled and res_types.len() == 2:
+            if ret_mode == GoFnRetMode.ResultMessageError:
+                ret_s = " -> Result[" ++ res_types[0] ++ ", MessageError]"
+            else if ret_mode == GoFnRetMode.OptionSomeNone:
+                ret_s = " -> Option[" ++ res_types[0] ++ "]"
 
         var params_joined = ""
         var pj: isize = 0
@@ -1599,20 +2101,54 @@ impl GoEmitter:
             pop_break_frame()
             in_loop_depth = saved_loop
             pop_scope()
+            cur_fn_node = saved_fn_node
+            cur_fn_ret_mode = saved_ret_mode
+            cur_recv_var = saved_recv_var
+            cur_recv_type = saved_recv_type
+            cur_recv_bid = saved_recv_bid
             return
 
         if active_named_return_count() > 0:
             emit_marker_line(indent, "named-return", "Go named returns initialized at entry")
-        write_line(indent, "fn " ++ fn_emitted_name ++ tp_s ++ "(" ++ params_joined ++ ")" ++ ret_s ++ ":")
-        for nrd in named_ret_decls:
-            stats.markers += 1
-            write_line(indent + 1, nrd)
-        emit_block_body(body, indent + 1)
+        if is_impl_method:
+            if recv_mode == GoRecvMode.ImplErrorDisplay:
+                let trait_name = if tier2.has_user_error_type: "std.traits.Error" else: "Error"
+                write_line(indent, "impl " ++ trait_name ++ " for " ++ cur_recv_type ++ ":")
+                write_line(indent + 1, "fn display() -> str:")
+            else:
+                let vis_m = if go_is_exported(bare): "pub " else: ""
+                let mut_m = if recv_mode == GoRecvMode.ImplMut: "mut " else: ""
+                write_line(indent, "impl " ++ cur_recv_type ++ ":")
+                write_line(indent + 1, vis_m ++ mut_m ++ "fn " ++ fn_emitted_name ++ tp_s ++ "(" ++ params_joined ++ ")" ++ ret_s ++ ":")
+            for nrd in named_ret_decls:
+                stats.markers += 1
+                write_line(indent + 2, nrd)
+            emit_block_body(body, indent + 2)
+        else:
+            let vis_fn = if tier2.enabled and indent == 0 and recv == 0 and go_is_exported(bare): "pub " else: ""
+            write_line(indent, vis_fn ++ "fn " ++ fn_emitted_name ++ tp_s ++ "(" ++ params_joined ++ ")" ++ ret_s ++ ":")
+            for nrd in named_ret_decls:
+                stats.markers += 1
+                write_line(indent + 1, nrd)
+            emit_block_body(body, indent + 1)
 
         pop_named_returns()
         pop_break_frame()
         in_loop_depth = saved_loop
         pop_scope()
+        cur_fn_node = saved_fn_node
+        cur_fn_ret_mode = saved_ret_mode
+        cur_recv_var = saved_recv_var
+        cur_recv_type = saved_recv_type
+        cur_recv_bid = saved_recv_bid
+
+    mut fn emit_message_error_prelude():
+        if tier2.enabled and tier2.needs_message_error and not tier2.has_user_message_error:
+            write_line(0, "pub type MessageError { pub text: str }")
+            let trait_name = if tier2.has_user_error_type: "std.traits.Error" else: "Error"
+            write_line(0, "impl " ++ trait_name ++ " for MessageError:")
+            write_line(1, "fn display() -> str: self.text")
+            out.push_str("\n")
 
     mut fn emit_top_decl_with_meta(decl_idx: isize):
         var di = ast.decl_dirs_start(decl_idx)
@@ -1631,6 +2167,7 @@ impl GoEmitter:
         if ast.package_name().len() > 0:
             emit_marker_line(0, "package", ast.package_name())
             out.push_str("\n")
+        emit_message_error_prelude()
         var next_standalone = ast.file_dir_end
         var decl_idx: isize = 0
         while decl_idx < ast.decl_count():
@@ -1709,9 +2246,11 @@ pub fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
         let deps = if opts.with_deps: go_collect_with_deps(ast, analysis, target_decl_idx) else: []
         let orig_slice = ast.node_text(target_fn)
         let target_bare = ast.fn_name(target_fn)
+        let tier2 = if opts.raw: GoTier2Plan.disabled() else: go_build_tier2_plan(ast, analysis)
         var em = GoEmitter {
             ast,
             analysis,
+            tier2,
             opts: GoEmitOptions { raw: opts.raw, fn_selector: opts.fn_selector.to_owned(), with_deps: opts.with_deps, list_only: opts.list_only, show_stats: opts.show_stats, show_diff: opts.show_diff, source_name: opts.source_name.to_owned() },
             out: StringBuilder.new(),
             stats: empty_stats,
@@ -1724,11 +2263,18 @@ pub fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
             named_ret_marks: [],
             blank_field_counter: 0,
             blank_ret_counter: 0,
+            cur_fn_node: 0,
+            cur_fn_ret_mode: GoFnRetMode.KeepTuple,
+            cur_recv_var: "",
+            cur_recv_type: "",
+            cur_recv_bid: 0,
         }
         var fi = em.ast.file_dir_start
         while fi < em.ast.file_dir_end:
             em.emit_directive_line(0, fi)
             fi += 1
+        if em.tier2.enabled and (em.tier2.fn_ret_mode.get(target_fn) ?? GoFnRetMode.KeepTuple) == GoFnRetMode.ResultMessageError:
+            em.emit_message_error_prelude()
         for dep_di in deps:
             em.emit_top_decl_with_meta(dep_di)
         var di: isize = 0
@@ -1742,9 +2288,11 @@ pub fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
         let final_out = if opts.show_diff: format_diff_output(opts.source_name, orig_slice, body_text) else: body_text
         return GoEmitResult { ok: true, output: final_out, error_msg: "", stats: em.stats }
 
+    let tier2 = if opts.raw: GoTier2Plan.disabled() else: go_build_tier2_plan(ast, analysis)
     var em = GoEmitter {
         ast,
         analysis,
+        tier2,
         opts: GoEmitOptions { raw: opts.raw, fn_selector: "", with_deps: false, list_only: false, show_stats: opts.show_stats, show_diff: opts.show_diff, source_name: opts.source_name.to_owned() },
         out: StringBuilder.new(),
         stats: empty_stats,
@@ -1757,6 +2305,11 @@ pub fn go_emit_source(source: &str, opts: &GoEmitOptions) -> GoEmitResult:
         named_ret_marks: [],
         blank_field_counter: 0,
         blank_ret_counter: 0,
+        cur_fn_node: 0,
+        cur_fn_ret_mode: GoFnRetMode.KeepTuple,
+        cur_recv_var: "",
+        cur_recv_type: "",
+        cur_recv_bid: 0,
     }
     em.emit_whole_file()
     let body_text = em.out.to_str()

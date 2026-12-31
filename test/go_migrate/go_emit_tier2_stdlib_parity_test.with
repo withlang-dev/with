@@ -1,0 +1,133 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoEmit
+
+fn emit_t2(src: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default()
+    opts.source_name = "fixture.go"
+    go_emit_source(src, opts)
+
+fn emit_raw(src: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default_raw()
+    opts.source_name = "fixture.go"
+    go_emit_source(src, opts)
+
+fn extract_hazard_markers(text: &str) -> List[str]:
+    var out = []
+    for line in text.split("\n"):
+        let t = line.trim()
+        if t.starts_with("// @migrate(portability):") or t.starts_with("// @migrate(unsafe):") or t.starts_with("// @migrate(runtime-gc):") or t.starts_with("// @migrate(tier3):") or t.starts_with("// @migrate(directive):"):
+            out.push(t.to_owned())
+        if t.contains("@migrate(unbuffered-chan)"):
+            out.push("inline:unbuffered-chan")
+        if t.contains("@migrate(recover)"):
+            out.push("inline:recover")
+    out
+
+fn test_stdlib_positive_aliases_and_shadow_negatives():
+    let src = "package p\nimport (\n\tstrpkg \"strings\"\n\t\"strconv\"\n\t\"fmt\"\n\t\"os\"\n)\nfunc work(s string, n int) {\n\t_ = strpkg.Contains(s, \"a\")\n\t_ = strpkg.HasPrefix(s, \"a\")\n\t_ = strpkg.HasSuffix(s, \"z\")\n\t_ = strpkg.TrimSpace(s)\n\t_ = strpkg.ToLower(s)\n\t_ = strpkg.ToUpper(s)\n\t_ = strpkg.ReplaceAll(s, \"a\", \"b\")\n\t_ = strpkg.Split(s, \",\")\n\t_ = strpkg.Split(s, \"\")\n\t_ = strconv.Itoa(n)\n\t_, _ = strconv.Atoi(s)\n\tfmt.Println(s)\n\t_ = fmt.Sprintf(\"hi %s %d %% {ok}\", s, n)\n\t_ = fmt.Sprintf(\"%v\", s)\n\t_, _ = os.ReadFile(s)\n\t_ = os.WriteFile(s, nil, 0644)\n\t_ = os.Getenv(\"HOME\")\n\tos.Exit(1)\n}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("s.contains(\"a\")"))
+    assert(r.output.contains("s.starts_with(\"a\")"))
+    assert(r.output.contains("s.ends_with(\"z\")"))
+    assert(r.output.contains("s.trim()"))
+    assert(r.output.contains("s.lower()"))
+    assert(r.output.contains("s.upper()"))
+    assert(r.output.contains("s.replace(\"a\", \"b\")"))
+    assert(r.output.contains("s.split(\",\")"))
+    assert(r.output.contains("strpkg.Split(s, \"\")"))
+    assert(r.output.contains("n.to_string()"))
+    assert(r.output.contains("s.parse(base: 10)"))
+    assert(not r.output.contains(".parse["))
+    assert(not r.output.contains(".parse_int("))
+    assert(r.output.contains("print(s)"))
+    assert(r.output.contains("f\"hi {s} {n} % {{ok}}\""))
+    assert(r.output.contains("fmt.Sprintf(\"%v\", s)"))
+    assert(r.output.contains("read_bytes(s)"))
+    assert(r.output.contains("write_bytes(s, null)"))
+    assert(r.output.contains("@migrate(os-perm)"))
+    assert(r.output.contains("env(\"HOME\")"))
+    assert(r.output.contains("exit_code(1)"))
+
+    let fake_pkg = "package p\nimport strings \"example.org/strings\"\nfunc f(s string) bool {\n\treturn strings.Contains(s, \"a\")\n}\n"
+    let fp = emit_t2(fake_pkg)
+    assert(fp.ok)
+    assert(fp.output.contains("strings.Contains(s, \"a\")"))
+    assert(not fp.output.contains("s.contains("))
+
+    let shadow_src = "package p\nimport \"errors\"\nfunc f(errors int) int {\n\treturn errors\n}\nfunc g() (int, error) {\n\treturn 0, errors.New(\"boom\")\n}\n"
+    let sh = emit_t2(shadow_src)
+    assert(sh.ok)
+    assert(sh.output.contains("return errors"))
+    assert(sh.output.contains("MessageError { text: \"boom\" }"))
+
+fn test_cross_mode_hazard_parity_and_finalizer():
+    let src = "//go:build darwin\npackage runtime\nimport \"unsafe\"\nimport \"runtime\"\ntype guintptr uintptr\n//go:nosplit\nfunc tricky(p unsafe.Pointer, g guintptr, v any) uintptr {\n\truntime.SetFinalizer(p, nil)\n\t_ = v\n\treturn uintptr(p) + uintptr(g)\n}\n"
+    let raw_r = emit_raw(src)
+    let t2_r = emit_t2(src)
+    assert(raw_r.ok and t2_r.ok)
+    let raw_m = extract_hazard_markers(raw_r.output)
+    let t2_m = extract_hazard_markers(t2_r.output)
+    assert(raw_m.len() >= 4)
+    assert(raw_m.len() == t2_m.len())
+    var i: isize = 0
+    while i < raw_m.len():
+        assert(raw_m[i] == t2_m[i])
+        i += 1
+    assert(t2_r.output.contains("@migrate(runtime-gc)"))
+    assert(t2_r.output.contains("SetFinalizer"))
+
+fn test_compositions():
+    let c1 = "package p\nimport e \"errors\"\nfunc makeOne(ok bool) (int, error) {\n\tif !ok {\n\t\treturn 0, e.New(\"fail\")\n\t}\n\t{\n\t\te := 7\n\t\treturn e, nil\n\t}\n}\n"
+    let r1 = emit_t2(c1)
+    assert(r1.ok)
+    assert(r1.output.contains("-> Result[isize, MessageError]:"))
+    assert(r1.output.contains("return Err(MessageError { text: \"fail\" })"))
+    assert(r1.output.contains("return Ok(e)"))
+
+    let c2 = "package p\ntype Box struct { Count int }\nfunc (b *Box) Inc() { b.Count += 1 }\nfunc NewBox() Box { return Box{Count: 5} }\n"
+    let r2 = emit_t2(c2)
+    assert(r2.ok)
+    assert(r2.output.contains("pub count: isize,"))
+    assert(r2.output.contains("self.count += 1"))
+    assert(r2.output.contains("Box { count: 5 }"))
+
+    let c3 = "package p\nimport \"errors\"\nfunc withClosure(x int) (int, error) {\n\tf := func() int { return 9 }\n\tif x < 0 {\n\t\treturn 0, errors.New(\"bad\")\n\t}\n\treturn f(), nil\n}\n"
+    let r3 = emit_t2(c3)
+    assert(r3.ok)
+    assert(r3.output.contains("-> Result[isize, MessageError]:"))
+    assert(r3.output.contains("return 9"))
+    assert(r3.output.contains("return Ok(f())"))
+
+fn test_codex_m3_stdlib_parity_regressions():
+    let recv_pkg = "package p\nimport \"strings\"\ntype S struct{}\nfunc (strings S) HasPrefix(a, b string) bool { return false }\nfunc (strings S) Test() bool { return strings.HasPrefix(\"aa\", \"a\") }\n"
+    let r1 = emit_t2(recv_pkg)
+    assert(r1.ok and r1.output.contains("self.has_prefix(\"aa\", \"a\")") and not r1.output.contains("starts_with"))
+
+    let grp_src = "package p\nimport (\n\t\"strings\"\n\t\"strconv\"\n\t\"os\"\n)\nfunc f(x int, p string) {\n\t_ = strconv.Itoa(x + 1)\n\t_ = strings.Split(\"\", \",\")\n\t_ = os.WriteFile(p, nil, perm())\n}\n"
+    let r2 = emit_t2(grp_src)
+    assert(r2.ok)
+    assert(r2.output.contains("(x + 1).to_string()"))
+    assert(r2.output.contains("strings.Split(\"\", \",\")"))
+    assert(r2.output.contains("os.WriteFile(p, null, perm())"))
+
+    let user_fin = "package app\ntype X struct{}\nfunc (x X) SetFinalizer() {}\nfunc use(x X) { x.SetFinalizer() }\n"
+    let r3 = emit_t2(user_fin)
+    assert(r3.ok and not r3.output.contains("@migrate(runtime-gc)"))
+
+    let sh_ch = "package p\nfunc f() {\n\tc := make(chan int, 1)\n\tclose(c)\n\t{\n\t\tc := make(chan int, 0)\n\t\tclose(c)\n\t}\n}\n"
+    let sh_raw = emit_raw(sh_ch)
+    let sh_t2 = emit_t2(sh_ch)
+    assert(sh_raw.ok and sh_t2.ok)
+    let m1 = extract_hazard_markers(sh_raw.output)
+    let m2 = extract_hazard_markers(sh_t2.output)
+    assert(m1.len() == 1 and m2.len() == 1 and m1[0] == m2[0])
+
+fn main:
+    test_stdlib_positive_aliases_and_shadow_negatives()
+    test_cross_mode_hazard_parity_and_finalizer()
+    test_compositions()
+    test_codex_m3_stdlib_parity_regressions()
+    print("ok")

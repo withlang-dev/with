@@ -81,7 +81,7 @@ pub fn compiler_layers() -> List[CompilerLayer]:
     layers.push(cl_layer(
         "go-migrate",
         "src",
-        "Migrate.with,compiler/GoAnalyze.with,compiler/GoAst.with,compiler/GoEmit.with,compiler/GoLexer.with,compiler/GoParser.with,compiler/GoToken.with",
+        "Migrate.with,compiler/GoAnalyze.with,compiler/GoAst.with,compiler/GoEmit.with,compiler/GoLexer.with,compiler/GoParser.with,compiler/GoTier2.with,compiler/GoToken.with",
         "base-core",
     ))
     layers.push(cl_layer(

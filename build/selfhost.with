@@ -11777,6 +11777,25 @@ pub fn run_cli_selfhost_go_migrate_action(ctx: ActionCtx) -> i32:
     if not fs.exists(def_with) or not fs.read_text(def_with).contains("fn add("):
         return bs_fail(ctx, "go-default-out did not write sample.with")
 
+    let r_t2_fn = bs_run_cli_capture_cwd(ctx, compiler_path, "go-tier2-default-fn", ["migrate", "go", "sample.go", "--fn", "(*Node).Val"], BS_HANG_GUARD_MS, work)
+    if r_t2_fn.rc != 0 or not r_t2_fn.stdout.contains("impl Node:") or not r_t2_fn.stdout.contains("pub mut fn val() -> isize:") or not r_t2_fn.stdout.contains("return self.val"):
+        return bs_fail(ctx, "go-tier2-default-fn output mismatch: " ++ r_t2_fn.stdout ++ " err=" ++ r_t2_fn.stderr)
+
+    let micro_src = "package demo\nimport \"errors\"\ntype Point struct {\n\tX int\n\tY int\n}\nfunc (p Point) Sum() int {\n\treturn p.X + p.Y\n}\nfunc (p *Point) Shift(dx int) {\n\tp.X += dx\n}\nfunc runPoint() int {\n\tp := Point{X: 3, Y: 4}\n\tp.Shift(5)\n\treturn p.Sum()\n}\nfunc findPos(xs []int, want int) (int, bool) {\n\tfor i := 0; i < len(xs); i++ {\n\t\tif xs[i] == want {\n\t\t\treturn i, true\n\t\t}\n\t}\n\treturn 0, false\n}\nfunc parseVal(n int) (int, error) {\n\tif n < 0 {\n\t\treturn 0, errors.New(\"neg\")\n\t}\n\treturn n * 2, nil\n}\nfunc doubleParse(n int) (int, error) {\n\tv, err := parseVal(n)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\treturn v + 1, nil\n}\n"
+    let micro_go = bs_join(work, "micro.go")
+    if fs.write_text(micro_go, micro_src) != 0:
+        return bs_fail(ctx, "could not write micro.go")
+    let r_micro_gen = bs_run_cli_capture_cwd(ctx, compiler_path, "go-micro-gen", ["migrate", "go", "micro.go", "-o", "micro_gen.with"], BS_HANG_GUARD_MS, work)
+    if r_micro_gen.rc != 0:
+        return bs_fail(ctx, "go-micro-gen failed: " ++ r_micro_gen.stderr)
+    let micro_body = fs.read_text(bs_join(work, "micro_gen.with"))
+    let micro_run = micro_body ++ "\nfn main:\n    let s = run_point()\n    let nums = [10, 20, 30]\n    let idx = find_pos(nums, 20) ?? -1\n    let ok_v = match double_parse(4):\n        Ok(v) => v\n        Err(_) => -1\n    let err_s = match double_parse(-1):\n        Ok(_) => \"bad\"\n        Err(e) => e.display()\n    print(f\"{s},{idx},{ok_v},{err_s}\")\n"
+    if fs.write_text(bs_join(work, "micro_run.with"), micro_run) != 0:
+        return bs_fail(ctx, "could not write micro_run.with")
+    let r_micro_exec = bs_run_cli_capture_cwd(ctx, compiler_path, "go-micro-run", ["run", "micro_run.with"], BS_HANG_GUARD_MS, work)
+    if r_micro_exec.rc != 0 or r_micro_exec.stdout.trim() != "12,1,9,neg":
+        return bs_fail(ctx, "generated Tier 2 microfixture failed execution: rc=" ++ f"{r_micro_exec.rc} out='{r_micro_exec.stdout.trim()}' err=" ++ r_micro_exec.stderr ++ "\n" ++ micro_run)
+
     let r_ov1 = bs_run_cli_capture_cwd(ctx, compiler_path, "go-overwrite-same", ["migrate", "go", "sample.go", "--raw", "-o", "sample.go"], BS_HANG_GUARD_MS, work)
     if r_ov1.rc == 0 or not r_ov1.stderr.contains("refusing to overwrite"):
         return bs_fail(ctx, "go-overwrite-same did not refuse")

@@ -89,6 +89,9 @@ fn append_reason(cur: &str, item: &str) -> str:
     if cur.contains(item): return cur.to_owned()
     cur ++ ", " ++ item
 
+pub fn go_collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
+    collect_decl_children(ast, id)
+
 fn collect_decl_children(ast: &GoAstPool, id: isize) -> List[isize]:
     var out = []
     if id <= 0: return out
@@ -293,6 +296,9 @@ impl HazardScanState:
                         if imp == "reflect":
                             flags.tier3 = true
                             reasons = append_reason(reasons, "reflect." ++ sel)
+                        if imp == "runtime" and sel == "SetFinalizer":
+                            flags.runtime_gc = true
+                            reasons = append_reason(reasons, "runtime.SetFinalizer")
                 if sel == "sortkey" or sel == "CompareAndSwap" or afields.contains(sel):
                     flags.portability = true
                     reasons = append_reason(reasons, "." ++ sel)

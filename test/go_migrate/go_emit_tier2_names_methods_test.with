@@ -1,0 +1,115 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoEmit
+
+fn emit_t2(src: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default()
+    opts.source_name = "fixture.go"
+    go_emit_source(src, opts)
+
+fn test_visibility_snake_case_acronyms_and_collisions():
+    let src = "package p\ntype HTTPServer struct {\n\tMaxConns int\n\tFD int\n\tURL2Path string\n}\nfunc NewHTTPRequestID(fn int, in int, match int) int {\n\treturn fn + in + match\n}\nfunc Read() int { return 1 }\nfunc read() int { return 2 }\nfunc MakeServer() HTTPServer {\n\treturn HTTPServer{MaxConns: 10, FD: 3, URL2Path: \"/\"}\n}\nfunc UseForeign() {\n\texithook.Gosched = Gosched\n}\nfunc Gosched() {}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("pub type HTTPServer {"))
+    assert(r.output.contains("pub max_conns: isize,"))
+    assert(r.output.contains("pub fd: isize,"))
+    assert(r.output.contains("pub url2_path: str,"))
+    assert(r.output.contains("pub fn new_http_request_id(fn_: isize, in_: isize, match_: isize) -> isize:"))
+    assert(r.output.contains("return fn_ + in_ + match_"))
+    assert(r.output.contains("@migrate(export-rename)"))
+    assert(r.output.contains("@migrate(name-collision)"))
+    assert(r.output.contains("HTTPServer { max_conns: 10, fd: 3, url2_path: \"/\" }"))
+    assert(r.output.contains("exithook.Gosched = gosched"))
+
+fn test_methods_impl_and_receiver_guards():
+    let src = "package p\ntype Point struct {\n\tX int\n\tY int\n}\nfunc (p Point) Sum() int {\n\treturn p.X + p.Y\n}\nfunc (p *Point) Shift(dx int) {\n\tp.X += dx\n}\ntype MyErr struct {\n\tText string\n}\nfunc (e MyErr) Error() string {\n\treturn e.Text\n}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("impl Point:"))
+    assert(r.output.contains("pub fn sum() -> isize:"))
+    assert(r.output.contains("return self.x + self.y"))
+    assert(r.output.contains("pub mut fn shift(dx: isize):"))
+    assert(r.output.contains("self.x += dx"))
+    assert(not r.output.contains("self: &Self"))
+    assert(r.output.contains("impl Error for MyErr:"))
+    assert(r.output.contains("fn display() -> str:"))
+    assert(r.output.contains("return self.text"))
+
+fn test_receiver_negative_preservations():
+    let nil_recv = "package p\ntype file struct { fd int }\nfunc (f *file) close() int {\n\tif f == nil {\n\t\treturn -1\n\t}\n\treturn f.fd\n}\n"
+    let nr = emit_t2(nil_recv)
+    assert(nr.ok)
+    assert(nr.output.contains("@migrate(receiver)"))
+    assert(nr.output.contains("fn file_close(f: *mut file)"))
+    assert(not nr.output.contains("impl file:"))
+
+    let val_mut = "package p\ntype Box struct { v int }\nfunc (b Box) Bump() int {\n\tb.v += 1\n\treturn b.v\n}\n"
+    let vm = emit_t2(val_mut)
+    assert(vm.ok)
+    assert(vm.output.contains("@migrate(receiver)"))
+    assert(not vm.output.contains("impl Box:"))
+
+    let pmask = "package p\ntype pMask []uint32\nfunc (p pMask) read(id uint32) bool {\n\treturn p[id] != 0\n}\n"
+    let pm = emit_t2(pmask)
+    assert(pm.ok)
+    assert(pm.output.contains("@migrate(receiver)"))
+    assert(not pm.output.contains("impl pMask:"))
+
+    let meth_expr = "package p\ntype FD struct { x int }\nfunc (fd *FD) Close() {}\nfunc reg(fd *FD) {\n\tsetFin(fd, (*FD).Close)\n}\n"
+    let me = emit_t2(meth_expr)
+    assert(me.ok)
+    assert(me.output.contains("@migrate(receiver)"))
+
+fn test_embedding_and_init_distinction():
+    let src = "package p\ntype Base struct { id int }\ntype Child struct {\n\tBase\n\tname string\n}\nfunc init() {\n\tsetup()\n}\ntype timer struct{}\nfunc (t *timer) init() {}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("@migrate(embedding)"))
+    assert(r.output.contains("base: Base,"))
+    assert(r.output.contains("@migrate(init)"))
+    let init_markers = r.output.split("@migrate(init)").len() - 1
+    assert(init_markers == 1)
+
+fn test_codex_m3_names_methods_regressions():
+    let cap_src = "package p\nfunc Read() int { return 2 }\nfunc f(read func() int) int { return Read() }\n"
+    let r1 = emit_t2(cap_src)
+    assert(r1.ok and r1.output.contains("pub fn read_2()") and r1.output.contains("return read_2()"))
+
+    let main_src = "package main\nfunc Main() {}\nfunc main() {}\n"
+    let r2 = emit_t2(main_src)
+    assert(r2.ok and r2.output.contains("pub fn main_2():") and r2.output.contains("fn main():"))
+
+    let rec_src = "package p\ntype Record struct {\n\tX int\n\tx int\n}\nfunc f() int {\n\treturn Record{X: 1, x: 2}.x\n}\n"
+    let r3 = emit_t2(rec_src)
+    assert(r3.ok and r3.output.contains("Record { x: 1, x_: 2 }.x_"))
+
+    let mcall_src = "package p\ntype Point struct { X int }\nfunc (p *Point) Shift(dx int) { p.X += dx }\nfunc (p Point) Sum() int { return p.X }\nfunc (p Point) GetID() int { return p.X }\nfunc (p Point) GetId() int { return p.X }\nfunc call(p Point) int {\n\tp.Shift(5)\n\treturn p.Sum()\n}\n"
+    let r4 = emit_t2(mcall_src)
+    assert(r4.ok and r4.output.contains("p.shift(5)") and r4.output.contains("return p.sum()") and r4.output.contains("pub fn get_id()") and r4.output.contains("pub fn get_id_2()"))
+
+    let paren_nil = "package p\ntype S struct { N int }\nfunc (s *S) A() int {\n\tif (s) == nil { return 0 }\n\treturn s.N\n}\nfunc (s *S) Error() string {\n\ts.N++\n\treturn \"hi\"\n}\n"
+    let r5 = emit_t2(paren_nil)
+    assert(r5.ok and not r5.output.contains("impl S:") and not r5.output.contains("impl Error for S:"))
+
+    let emb_src = "package p\ntype Base struct { id int }\ntype Child struct { Base }\nfunc f(b Base) Base {\n\tc := Child{Base: b}\n\treturn c.Base\n}\n"
+    let r6 = emit_t2(emb_src)
+    assert(r6.ok and r6.output.contains("Child { base: b }") and r6.output.contains("return c.base"))
+
+    let kw_src = "package p\nconst MaxN = 10\nvar GlobalVal = 20\nfunc f(fn, fn_ int) int {\n\tvar match int = 1\n\treturn match + fn - fn_\n}\nfunc init() {}\nfunc init() {}\n"
+    let r7 = emit_t2(kw_src)
+    assert(r7.ok)
+    assert(r7.output.contains("pub const MaxN = 10"))
+    assert(r7.output.contains("pub var GlobalVal = 20"))
+    assert(r7.output.contains("var match_: isize = 1"))
+    assert(r7.output.contains("return match_ + fn_ - fn__"))
+    assert(r7.output.contains("fn init_1():") and r7.output.contains("fn init_2():"))
+
+fn main:
+    test_visibility_snake_case_acronyms_and_collisions()
+    test_methods_impl_and_receiver_guards()
+    test_receiver_negative_preservations()
+    test_embedding_and_init_distinction()
+    test_codex_m3_names_methods_regressions()
+    print("ok")

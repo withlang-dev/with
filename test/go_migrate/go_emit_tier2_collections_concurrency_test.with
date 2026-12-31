@@ -1,0 +1,109 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use compiler.GoEmit
+
+fn emit_t2(src: &str) -> GoEmitResult:
+    var opts = GoEmitOptions.default()
+    opts.source_name = "fixture.go"
+    go_emit_source(src, opts)
+
+fn test_slices_positive_and_aliasing_negatives():
+    let pos = "package p\nfunc buildList() int {\n\txs := make([]int, 0)\n\tys := make([]int, 0, 8)\n\txs = append(xs, 1)\n\tys = append(ys, 2)\n\treturn len(xs) + len(ys)\n}\n"
+    let r = emit_t2(pos)
+    assert(r.ok)
+    assert(r.output.contains("var xs: List[isize] = []"))
+    assert(r.output.contains("var ys: List[isize] = List.with_capacity(8)"))
+    assert(r.output.contains("xs.push(1)"))
+    assert(r.output.contains("ys.push(2)"))
+
+    let neg_len = "package p\nfunc fixedLen() {\n\tbuf := make([]int, 8)\n\tbuf[0] = 1\n}\n"
+    let nl = emit_t2(neg_len)
+    assert(nl.ok)
+    assert(not nl.output.contains("List.with_capacity(8)"))
+    assert(nl.output.contains("@migrate(slice-init)"))
+
+    let neg_alias = "package p\nfunc aliased(base []int) []int {\n\tsub := base[1:3:4]\n\tother := sub\n\t_ = other\n\treturn sub\n}\n"
+    let na = emit_t2(neg_alias)
+    assert(na.ok)
+    assert(na.output.contains("@migrate(slice-aliasing)"))
+    assert(na.output.contains("@migrate(three-index-slice)"))
+    assert(not na.output.contains("List[isize]"))
+
+fn test_maps_positive_and_negatives():
+    let src = "package p\nfunc useMap(xs []int) int {\n\tm := make(map[string]int)\n\tseen := make(map[string]bool)\n\tm[\"a\"] = 10\n\tseen[\"a\"] = true\n\t_, ok := m[\"a\"]\n\tv, has := m[\"a\"]\n\tif seen[\"a\"] {\n\t\tdelete(m, \"a\")\n\t}\n\txs[0] = 99\n\t_ = ok\n\t_ = has\n\treturn v\n}\n"
+    let r = emit_t2(src)
+    assert(r.ok)
+    assert(r.output.contains("HashMap[str, isize]"))
+    assert(r.output.contains("HashMap.new()"))
+    assert(r.output.contains("m.insert(\"a\", 10)"))
+    assert(r.output.contains("seen.insert(\"a\", true)"))
+    assert(r.output.contains("var ok = m.contains(\"a\")"))
+    assert(r.output.contains("if seen.get(\"a\") ?? false:"))
+    assert(r.output.contains("m.remove(\"a\")"))
+    assert(r.output.contains("@migrate(map-borrow)"))
+    assert(r.output.contains("xs[0] = 99"))
+    assert(not r.output.contains("xs.insert("))
+    assert(not r.output.contains("var (v, has) = m.get("))
+
+fn test_channels_and_concurrency():
+    let pos = "package p\nfunc give(ch chan<- int, v int) {\n\tch <- v\n}\nfunc take(ch <-chan int) int {\n\treturn <-ch\n}\nfunc pipe() int {\n\tch := make(chan int, 4)\n\tgive(ch, 42)\n\tv := take(ch)\n\tclose(ch)\n\treturn v\n}\n"
+    let r = emit_t2(pos)
+    assert(r.ok)
+    assert(r.output.contains("Sender[isize]"))
+    assert(r.output.contains("Receiver[isize]"))
+    assert(r.output.contains("let (ch_tx, ch_rx) = chan[isize](4)"))
+    assert(r.output.contains("give(&ch_tx, 42)"))
+    assert(r.output.contains("take(&ch_rx)"))
+    assert(r.output.contains("ch_tx.close()"))
+
+    let neg_exec = "package p\ntype Cmd struct { res chan int }\nfunc (c *Cmd) watch(ch chan int) { ch <- 1 }\nfunc (c *Cmd) start() {\n\tresultc := make(chan int)\n\tc.res = resultc\n\tgo c.watch(resultc)\n}\n"
+    let ne = emit_t2(neg_exec)
+    assert(ne.ok)
+    assert(ne.output.contains("@migrate(unbuffered-chan)"))
+    assert(ne.output.contains("@migrate(chan-ownership)"))
+    assert(ne.output.contains("@migrate(concurrency)"))
+    assert(not ne.output.contains("spawn "))
+    assert(not ne.output.contains("let (resultc_tx, resultc_rx)"))
+
+    let sync_src = "package app\nimport (\n\t\"context\"\n\t\"sync\"\n)\ntype Svc struct {\n\tmu sync.Mutex\n\twg sync.WaitGroup\n}\nfunc run(ctx context.Context) {\n\t_ = ctx\n}\n"
+    let sr = emit_t2(sync_src)
+    assert(sr.ok)
+    assert(sr.output.contains("@migrate(sync-mutex)"))
+    assert(sr.output.contains("@migrate(waitgroup)"))
+    assert(sr.output.contains("@migrate(context)"))
+
+    let own_sync = "package sync\ntype Mutex struct { state int32 }\n"
+    let osr = emit_t2(own_sync)
+    assert(osr.ok)
+    assert(not osr.output.contains("@migrate(sync-mutex)"))
+
+fn test_codex_m3_collections_concurrency_regressions():
+    let sc_sl = "package p\nfunc f() int {\n\ts := make([]int, 0)\n\t{\n\t\ts := make([]int, 5)\n\t\ts[4] = 2\n\t}\n\treturn len(s)\n}\n"
+    let r1 = emit_t2(sc_sl)
+    assert(r1.ok and r1.output.contains("var s: List[isize] = []") and r1.output.contains("@migrate(slice-init)"))
+
+    let al_app = "package p\nfunc f() int {\n\ts := make([]int, 0, 2)\n\tv := append(s, 1)\n\ts = append(s, 2)\n\treturn v[0]\n}\n"
+    let r2 = emit_t2(al_app)
+    assert(r2.ok and r2.output.contains("@migrate(slice-aliasing)") and not r2.output.contains("s.push("))
+
+    let sh_bi = "package p\nfunc delete(m map[int]bool, k int) { m[k] = true }\nfunc f(append func([]int, int) []int, m map[int]bool) int {\n\ts := make([]int, 0)\n\ts = append(s, 7)\n\tdelete(m, 1)\n\treturn len(s)\n}\n"
+    let r3 = emit_t2(sh_bi)
+    assert(r3.ok and not r3.output.contains("s.push(") and not r3.output.contains("m.remove("))
+
+    let rmw_src = "package p\nfunc f(m map[int]int) {\n\tm[1]++\n\tm[2] += 3\n\t{\n\t\tm := []int{0}\n\t\tm[0] = 9\n\t}\n}\n"
+    let r4 = emit_t2(rmw_src)
+    assert(r4.ok and r4.output.contains("@migrate(map-rmw)") and not r4.output.contains("m.get(1)") and r4.output.contains("m_[0] = 9") and not r4.output.contains(".insert(0, 9)"))
+
+    let ch_leak = "package p\nfunc f() {\n\tc := make(chan int, 1)\n\tvar d = c\n\tclose(d)\n}\nfunc g() {\n\tc := make(chan int, 1)\n\tclose(c)\n\t{\n\t\tc := make(chan int, 0)\n\t\tclose(c)\n\t}\n}\nfunc h() {\n\tc := make(chan int, 2)\n\tc <- 1\n\tclose(c)\n\tfor v := range c {\n\t\t_ = v\n\t}\n}\n"
+    let r5 = emit_t2(ch_leak)
+    assert(r5.ok)
+    assert(r5.output.contains("@migrate(unbuffered-chan)"))
+    assert(r5.output.contains("for v in c_rx:"))
+
+fn main:
+    test_slices_positive_and_aliasing_negatives()
+    test_maps_positive_and_negatives()
+    test_channels_and_concurrency()
+    test_codex_m3_collections_concurrency_regressions()
+    print("ok")
