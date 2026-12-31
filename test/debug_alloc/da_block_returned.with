@@ -1,0 +1,5 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 2
+// A block that ends in an element read gives that value wherever the block stands.
+fn pick(xs: &List[i32]) -> i32: return { let k = 1; xs[k] }
+fn main: print(pick([1, 2, 3]))

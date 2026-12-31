@@ -1,0 +1,11 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap
+// A block that ends in an element read gives that value wherever the block stands.
+type R { s: str }
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn take(r: R) -> str: r.s
+fn main:
+    let rs = [R { s: big(1) }]
+    print(take({ let k = 0; rs[k] }))
+    print(rs[0].s)

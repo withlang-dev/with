@@ -1,0 +1,7 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 3 3
+// A block that ends in an element read gives that value wherever the block stands.
+fn size(xs: List[i32]) -> isize: xs.len()
+fn main:
+    let grid: List[List[i32]] = [[1, 2, 3], [4]]
+    print(f"{size({ let k = 0; grid[k] })} {grid[0].len()}")

@@ -3270,6 +3270,11 @@ impl CCodegen:
                 if inner_tid <= 0: return ""
                 let inner_text = global_init_text(inner, inner_tid, src_text)
                 if inner_text.len() == 0: return ""
+                if sema.cast_relabels_value(inner_tid, tid):
+                    return inner_text
+                let dst_underlying = sema.resolve_alias(sema.distinct_underlying(tid) as TypeId)
+                if sema.get_type_kind(dst_underlying) == TypeKind.TY_BOOL:
+                    return "((" ++ c_type(tid, 0) ++ ")(" ++ inner_text ++ " != 0))"
                 "((" ++ c_type(tid, 0) ++ ")" ++ inner_text ++ ")"
             NodeKind.NK_CALL =>
                 let count = const_literal_len(ast, sema, expr)

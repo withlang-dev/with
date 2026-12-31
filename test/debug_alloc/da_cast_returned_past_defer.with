@@ -1,0 +1,11 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: deferred
+//! expect-stdout: 5-a-string-long-enough-to-live-on-the-heap
+// A cast between a type and its distinct type gives one value, released once.
+type Name = distinct str
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn make(k: i32) -> Name:
+    let s = big(k)
+    defer: print("deferred")
+    return s as Name
+fn main: print(make(5) as str)

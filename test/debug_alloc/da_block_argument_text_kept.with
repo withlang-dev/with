@@ -1,0 +1,10 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap
+// A block that ends in an element read gives that value wherever the block stands.
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn keep(s: str) -> str: s
+fn main:
+    let names = [big(1), big(2)]
+    print(keep({ let k = 0; names[k] }))
+    print(names[0])

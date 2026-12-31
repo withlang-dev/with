@@ -1,0 +1,8 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 2
+// A block that ends in an element read gives that value wherever the block stands.
+type P { x: i32 }
+fn main:
+    let xs = [1, 2, 3]
+    let p = P { x: { let k = 1; xs[k] } }
+    print(p.x)

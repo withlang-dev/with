@@ -1,0 +1,19 @@
+//! expect-stdout: lit direct lit 44 true true 3 4
+
+type Name = distinct str
+type Small = distinct u8
+type Flag = distinct bool
+type Pair { a: i32, b: i32 }
+type MyPair = distinct Pair
+
+const N: Name = "lit" as Name
+const N_LIT: Name = "direct"
+const S: str = N as str
+const B: Small = 300 as Small
+const F: Flag = 256 as Flag
+const F_LIT: Flag = true
+const P: MyPair = Pair { a: 3, b: 4 } as MyPair
+
+fn main:
+    let p = P as Pair
+    print(f"{N as str} {N_LIT as str} {S} {B as u8} {F as bool} {F_LIT as bool} {p.a} {p.b}")

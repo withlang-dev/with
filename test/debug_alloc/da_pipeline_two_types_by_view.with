@@ -1,0 +1,8 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 8 ab
+// A pipeline has a type like any other expression, so its value can stand anywhere.
+fn two(a: i32, b: i32) -> i32: a + b
+fn join(a: str, b: str) -> str: a ++ b
+fn shown[T: Display](v: &T) -> str: f"{v}"
+fn main:
+    print(shown(3 |> two(5)) ++ " " ++ shown("a" |> join("b")))

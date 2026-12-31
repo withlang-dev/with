@@ -7953,7 +7953,7 @@ impl ComptimeEvaluator:
         target > 0 and (v.kind == ComptimeValueKind.CV_INT or v.kind == ComptimeValueKind.CV_FLOAT) and sema.get_type_kind(sema.resolve_alias(target as TypeId)) == TypeKind.TY_FLOAT
 
     fn as_float(v: &ComptimeValue, target: i32) -> ComptimeValue:
-        let narrow = sema.get_type_d0(sema.resolve_alias(target as TypeId)) == 32
+        let narrow = sema.get_type_d0(sema.resolve_alias(sema.distinct_underlying(target) as TypeId)) == 32
         let floating = v.kind == ComptimeValueKind.CV_FLOAT
         let unsigned = not floating and sema.is_unsigned_int_type(v.type_id)
         let raw = comptime_value_intlike(v)
@@ -7976,7 +7976,7 @@ impl ComptimeEvaluator:
         let target_type = node_type_or(node, resolve_type_expr_quiet(ast.get_data1(node as NodeId)))
         if target_type == 0:
             return fail(node, "comptime cast target type is unknown")
-        let target = sema.resolve_alias(target_type as TypeId)
+        let target = sema.resolve_alias(sema.distinct_underlying(target_type) as TypeId)
         let target_kind = sema.get_type_kind(target)
         if runtime_mode == EvaluatorMode.Test and target_kind == TypeKind.TY_PTR:
             var expr = operand
@@ -8013,6 +8013,17 @@ impl ComptimeEvaluator:
                     let aid = ensure_local_slot_arena(slot, pointee, node, true)
                     if aid == 0: return comptime_control_error()
                     return comptime_control_value(comptime_value_ptr(target_type, arena_allocs[aid - 1].base_addr, aid, 0))
+        if source.value.kind == ComptimeValueKind.CV_REF and target_kind == TypeKind.TY_REF and sema.get_type_d1(target) == 0:
+            let target_pointee = sema.get_type_d0(target)
+            let src_pointee = if source.value.data1 != 0: source.value.data1 as i32 else: sema.get_type_d0(sema.resolve_alias(node_type_or(operand, source.value.type_id) as TypeId))
+            if sema.cast_relabels_value(src_pointee, target_pointee):
+                if source.value.extra_start >= 0:
+                    var relabeled = comptime_value_clone(extra_value_at(source.value.extra_start))
+                    relabeled.type_id = target_pointee
+                    let snap = extra_pos()
+                    push_extra_value(relabeled)
+                    return comptime_control_value(comptime_value_ref(target_type, source.value.data0, source.value.prov_alloc, snap, target_pointee))
+                return comptime_control_value(comptime_value_ref(target_type, source.value.data0, source.value.prov_alloc, -1, target_pointee))
         var value_signal = deref_control(source, node)
         if value_signal.kind != ComptimeControlKind.CTL_VALUE: return value_signal
         if runtime_mode == EvaluatorMode.Test and sema.text_cast_fns.contains(node):
@@ -8059,7 +8070,9 @@ impl ComptimeEvaluator:
             return comptime_control_value(comptime_value_int(target_type, trunc))
         if target_kind == TypeKind.TY_BOOL and (is_int or is_float) and value_signal.value.kind != ComptimeValueKind.CV_BOOL:
             let not_zero = if is_float: value_signal.value.real != 0.0 else: wide_bits(value_signal.value) != 0
-            return comptime_control_value(comptime_value_bool(not_zero))
+            var out = comptime_value_bool(not_zero)
+            out.type_id = target_type
+            return comptime_control_value(out)
         if target_kind == TypeKind.TY_INT and is_float:
             let bits = sema.get_type_d0(target)
             return comptime_control_value(comptime_value_int(target_type, comptime_float_to_int_saturating(value_signal.value.real, bits, sema.get_type_d1(target) == 0)))
@@ -8068,9 +8081,16 @@ impl ComptimeEvaluator:
                 return fail(node, "cannot cast comptime pointer-derived integer to float")
             return comptime_control_value(as_float(value_signal.value, target_type))
         if value_signal.value.kind == ComptimeValueKind.CV_STR and target == sema.ty_str:
+            value_signal.value.type_id = target_type
             return value_signal
         if value_signal.value.kind == ComptimeValueKind.CV_STR and target_kind == TypeKind.TY_SLICE and sema.resolve_alias(sema.get_type_d0(target) as TypeId) == sema.ty_u8:
             return comptime_control_value(comptime_value_bytes(target_type, value_signal.value.text))
+        let raw_source_ty = sema.resolve_alias(node_type_or(operand, value_signal.value.type_id) as TypeId)
+        let source_val_ty = if sema.get_type_kind(raw_source_ty) == TypeKind.TY_REF: sema.get_type_d0(raw_source_ty) else: raw_source_ty as i32
+        let target_val_ty = if target_kind == TypeKind.TY_REF and sema.get_type_d1(target) == 0: sema.get_type_d0(target) else: target_type
+        if sema.cast_relabels_value(source_val_ty, target_val_ty):
+            value_signal.value.type_id = target_val_ty
+            return value_signal
         fail(node, "comptime cast is not supported for this value")
 
     mut fn eval_disc_variant_sym(sym: i32, node: i32) -> ComptimeControl:
@@ -11237,9 +11257,13 @@ impl ComptimeEvaluator:
             let narrow = sema.get_type_d0(sema.resolve_alias(ty as TypeId)) == 32
             return comptime_control_value(comptime_value_float(ty, comptime_parse_float(text, narrow), text))
         if kind == NodeKind.NK_BOOL_LIT:
-            return comptime_control_value(comptime_value_bool(ast.get_data0(node as NodeId) != 0))
+            var out = comptime_value_bool(ast.get_data0(node as NodeId) != 0)
+            out.type_id = node_type_or(node, sema.ty_bool as i32)
+            return comptime_control_value(out)
         if kind == NodeKind.NK_STRING_LIT:
-            return comptime_control_value(comptime_value_str(comptime_decode_string_escapes(pool.resolve(ast.get_data0(node as NodeId) as Symbol))))
+            var out = comptime_value_str(comptime_decode_string_escapes(pool.resolve(ast.get_data0(node as NodeId) as Symbol)))
+            out.type_id = node_type_or(node, sema.ty_str as i32)
+            return comptime_control_value(out)
         if kind == NodeKind.NK_FSTRING:
             return eval_fstring(node)
         if kind == NodeKind.NK_MOVE_ARG:

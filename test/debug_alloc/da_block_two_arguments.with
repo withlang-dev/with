@@ -1,0 +1,7 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 23
+// A block that ends in an element read gives that value wherever the block stands.
+fn two(a: i32, b: i32) -> i32: a * 10 + b
+fn main:
+    let xs = [1, 2, 3]
+    print(two({ let k = 1; xs[k] }, { let k = 2; xs[k] }))

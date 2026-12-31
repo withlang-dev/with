@@ -1,0 +1,52 @@
+//! expect-stdout: lit lit lit
+//! expect-stdout: direct direct direct direct direct
+//! expect-stdout: 44 7
+//! expect-stdout: true false true true false
+//! expect-stdout: 7 2.5
+//! expect-stdout: 3 4
+
+type Name = distinct str
+type AliasName = distinct Name
+type Small = distinct u8
+type Flag = distinct bool
+type Real = distinct f64
+type Half = distinct f32
+type Pair { a: i32, b: i32 }
+type MyPair = distinct Pair
+type User { name: Name, active: Flag }
+
+const N: Name = "lit" as Name
+const N_LIT: Name = "direct"
+const S: str = N as str
+const A: AliasName = N as AliasName
+const B: Small = 300 as Small
+const K: Small = 7 as Small
+const F1: Flag = 256 as Flag
+const F0: Flag = 0 as Flag
+const FB: Flag = true as Flag
+const F_LIT: Flag = true
+const R: Real = 7 as Real
+const H: Half = 2.5 as Half
+const P: MyPair = Pair { a: 3, b: 4 } as MyPair
+
+fn ret_name() -> Name: "direct"
+fn take_name(n: Name) -> str: n as str
+fn take_view(n: &Name) -> str: n as str
+fn take_pair_view(p: &MyPair) -> i32: (p as Pair).a
+
+fn main:
+    print(f"{N as str} {S} {A as str}")
+    let local_n: Name = "direct"
+    let opt_n: Option[Name] = "direct"
+    let u = User { name: "direct", active: false }
+    print(f"{N_LIT as str} {ret_name() as str} {take_name("direct")} {take_view("direct")} {u.name as str}")
+    print(f"{B as u8} {K as u8}")
+    print(f"{F1 as bool} {F0 as bool} {FB as bool} {F_LIT as bool} {u.active as bool}")
+    print(f"{R as f64} {H as f32}")
+    let p = P as Pair
+    print(f"{p.a} {p.b}")
+    let view_s: &str = N as &str
+    assert(view_s == "lit")
+    assert(take_pair_view(P) == 3)
+    assert((local_n as str) == "direct")
+    assert((opt_n.unwrap() as str) == "direct")

@@ -1,0 +1,7 @@
+//! expect-check-fail: type mismatch in binding
+
+type Name = distinct str
+
+fn main:
+    let s: str = "lit"
+    let n: Name = s

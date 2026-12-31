@@ -1,0 +1,7 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 5
+// A `with` expression has a type like any other, so its value can stand anywhere.
+type P { x: i32 }
+fn main:
+    let p = P { x: with 3 as k: k + 2 }
+    print(p.x)

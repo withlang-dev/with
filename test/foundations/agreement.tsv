@@ -1027,6 +1027,7 @@ test/behavior/behav_conditional_field_move_drop.with	*	evaluator
 test/behavior/behav_conditional_move_drop_value.with	*	evaluator
 test/behavior/behav_conditional_move_reset.with	*	evaluator
 test/behavior/behav_const_consumed_twice_materializes.with	*	evaluator
+test/behavior/behav_const_distinct_casts.with	*	evaluator
 test/behavior/behav_const_float.with	*	evaluator
 test/behavior/behav_const_keyword.with	*	evaluator
 test/behavior/behav_const_raw_string_keeps_escapes.with	*	evaluator

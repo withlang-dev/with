@@ -1,0 +1,9 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap 2-a-string-long-enough-to-live-on-the-heap
+// A cast between a type and its distinct type gives one value, released once.
+type Rec { s: str }
+type RecD = distinct Rec
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn main:
+    let xs = [Rec { s: big(1) } as RecD, Rec { s: big(2) } as RecD]
+    print(f"{(xs[0] as Rec).s} {(xs[1] as Rec).s}")

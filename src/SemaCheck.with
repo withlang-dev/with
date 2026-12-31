@@ -11355,16 +11355,31 @@ impl Sema:
                 typed_expr_types.insert(node, ty_bool as i32)
                 vector_splats.insert(node, splat_mask)
                 return splat_mask as TypeId
+            let expected_bool = literal_demanded_distinct_target(ty_bool)
+            if expected_bool != 0:
+                typed_expr_types.insert(node, expected_bool)
+                return expected_bool as TypeId
+            typed_expr_types.insert(node, ty_bool as i32)
             return ty_bool
 
         if kind == NodeKind.NK_STRING_LIT:
             if has_expected_type != 0 and expected_expr_type != 0:
                 let expected = resolve_alias(expected_expr_type)
                 if get_type_kind(expected) == TypeKind.TY_REF:
-                    let inner = resolve_alias(get_type_d0(expected) as TypeId)
+                    let inner = resolve_alias(distinct_underlying(get_type_d0(expected)) as TypeId)
                     if get_type_kind(inner) == TypeKind.TY_STR:
                         typed_expr_types.insert(node, expected_expr_type as i32)
                         return expected_expr_type
+                let expected_str = literal_demanded_distinct_target(ty_str)
+                if expected_str != 0:
+                    if core_without_alloc() and current_module_is_std_implementation() == false:
+                        emit_error("str requires alloc; use &str in core no_std or enable alloc", node)
+                        typed_expr_types.insert(node, expected_str)
+                        return expected_str as TypeId
+                    if current_no_alloc_depth != 0:
+                        note_allocation_site(node, AllocConstructKind.OWNED_LITERAL, no_alloc_string_literal_elided(node), 0)
+                    typed_expr_types.insert(node, expected_str)
+                    return expected_str as TypeId
                 if core_without_alloc() and current_module_is_std_implementation() == false and get_type_kind(expected) == TypeKind.TY_STR:
                     emit_error("str requires alloc; use &str in core no_std or enable alloc", node)
                     typed_expr_types.insert(node, ty_str as i32)
@@ -14875,6 +14890,25 @@ impl Sema:
     fn expr_is_untyped_literal_arith(node: i32): expr_is_literal_arith_of(node, false)
 
     fn expr_is_literal_arith(node: i32): expr_is_literal_arith_of(node, true)
+
+    fn literal_demanded_distinct_target(base_ty: TypeId) -> i32:
+        if has_expected_type == 0 or expected_expr_type == 0:
+            return 0
+        var payload = option_demand_payload(expected_expr_type)
+        if payload == 0:
+            let ok_demand = implicit_ok_payload_demand(expected_expr_type as i32, base_ty as i32)
+            if ok_demand != expected_expr_type as i32 and type_has_unresolved_parts(ok_demand) == 0:
+                payload = ok_demand as TypeId
+        var demanded = if payload != 0: payload else: expected_expr_type
+        let demanded_resolved = resolve_alias(demanded)
+        if get_type_kind(demanded_resolved) == TypeKind.TY_REF and resolve_alias(distinct_underlying(get_type_d0(demanded_resolved)) as TypeId) == base_ty:
+            if base_ty == ty_str:
+                return 0
+            demanded = get_type_d0(demanded_resolved) as TypeId
+        let final_resolved = resolve_alias(demanded)
+        if final_resolved != base_ty and resolve_alias(distinct_underlying(final_resolved as i32) as TypeId) == base_ty:
+            return final_resolved as i32
+        0
 
     fn untyped_literal_context_type() -> TypeId:
         if has_expected_type == 0 or expected_expr_type == 0:
@@ -32159,6 +32193,11 @@ impl Sema:
             return comptime_decode_string_escapes(pool_resolve(ast.get_data0(node as NodeId)))
         if kind == NodeKind.NK_COMPTIME or kind == NodeKind.NK_GROUPED:
             return const_string_value_at(ast.get_data0(node as NodeId), depth + 1)
+        if kind == NodeKind.NK_CAST:
+            let cast_ty = typed_expr_types.get(node) ?? 0
+            if cast_ty != 0 and resolve_alias(distinct_underlying(cast_ty) as TypeId) == ty_str:
+                return const_string_value_at(ast.get_data0(node as NodeId), depth + 1)
+            return None
         if kind == NodeKind.NK_BINARY:
             let op = ast.get_data0(node as NodeId)
             if op != BinaryOp.OP_CONCAT and op != BinaryOp.OP_ADD:

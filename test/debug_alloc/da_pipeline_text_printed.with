@@ -1,0 +1,6 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 1-a-string-long-enough-to-live-on-the-heap!
+// A pipeline has a type like any other expression, so its value can stand anywhere.
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn shout(s: str) -> str: s ++ "!"
+fn main: print(big(1) |> shout)

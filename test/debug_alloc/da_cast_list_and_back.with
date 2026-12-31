@@ -1,0 +1,9 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 2 1-a-string-long-enough-to-live-on-the-heap
+// A cast between a type and its distinct type gives one value, released once.
+type Names = distinct List[str]
+fn big(k: i32) -> str: f"{k}-a-string-long-enough-to-live-on-the-heap"
+fn main:
+    let d = [big(1), big(2)] as Names
+    let back = d as List[str]
+    print(f"{back.len()} {back[0]}")

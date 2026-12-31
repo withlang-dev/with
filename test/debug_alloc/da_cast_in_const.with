@@ -1,0 +1,6 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: lit
+// A cast between a type and its distinct type gives one value, released once.
+type Name = distinct str
+const N: Name = "lit" as Name
+fn main: print(N as str)
