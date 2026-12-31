@@ -1,0 +1,153 @@
+use std.fs
+use std.os
+use std.collections.HashMap
+use compiler.GoAst
+use compiler.GoParser
+use compiler.foundation.Ids.FileId
+
+fn parse_isize_field(s: &str) -> isize:
+    var v: isize = 0
+    for b in s.bytes():
+        assert(b >= '0' and b <= '9')
+        v = v * 10 + (b - '0') as isize
+    v
+
+fn read_git_head_sha(repo: &str) -> str:
+    let head = read_file(repo ++ "/.git/HEAD") ?? ""
+    let trimmed = head.trim()
+    if not trimmed.starts_with("ref: "):
+        return trimmed.to_owned()
+    let ref_name = trimmed.slice(5, trimmed.len()).trim()
+    let loose = read_file(repo ++ "/.git/" ++ ref_name) ?? ""
+    if loose.trim().len() >= 40:
+        return loose.trim().to_owned()
+    let packed = read_file(repo ++ "/.git/packed-refs") ?? ""
+    for raw in packed.split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#") or line.starts_with("^"):
+            continue
+        let parts = line.split(" ")
+        if parts.len() >= 2 and parts[1].trim() == ref_name:
+            return parts[0].trim().to_owned()
+    ""
+
+fn main:
+    var go_repo = ".reference/go"
+    let env_repo = env("WITH_GO_REFERENCE_REPO")
+    if env_repo.len() > 0:
+        go_repo = env_repo
+    let go_src = go_repo ++ "/src/"
+    if not path_exists(go_src ++ "runtime/proc.go"):
+        eprint("error: Go reference checkout missing at " ++ go_repo)
+        exit(1)
+
+    let rev = read_git_head_sha(go_repo)
+    if rev != "1c3a1bac8b14c866d70b330e0229e5555670f577":
+        eprint("error: Go reference pin mismatch: got " ++ rev)
+        exit(1)
+
+    let inv_text = read_file("test/go_migrate/inventory.tsv").unwrap()
+    var rows = []
+    for raw in inv_text.split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#"):
+            continue
+        rows.push(line.to_owned())
+    assert(rows.len() == 63)
+
+    var total_funcs: isize = 0
+    var total_bodyless: isize = 0
+    var total_dirs: isize = 0
+    var total_unsupported: isize = 0
+    var checked_files: isize = 0
+
+    for row in rows:
+        let cols = row.split("\t")
+        assert(cols.len() == 8)
+        let rel = cols[0]
+        let kind = cols[1]
+        let exp_bytes = parse_isize_field(cols[3])
+        let exp_funcs = parse_isize_field(cols[4])
+        let exp_bodyless = parse_isize_field(cols[5])
+        let exp_dirs = parse_isize_field(cols[6])
+        let key_csv = cols[7]
+
+        let src = read_file(go_src ++ rel).unwrap()
+        assert(src.len() == exp_bytes)
+
+        let ast = go_parse_source(src, FileId(checked_files as i32))
+        assert(ast.unsupported_decl_count() == 0)
+        assert(ast.unsupported_count() == 0)
+        assert(ast.error_count() == 0)
+        assert(ast.directive_count() == exp_dirs)
+
+        if rel == "runtime/runtime2.go":
+            var saw_standalone_goarm = false
+            var di: isize = 0
+            while di < ast.directive_count():
+                if ast.directive_text(di).contains("goarmsoftfp"):
+                    assert(ast.directive_owner(di) == GO_DIR_STANDALONE)
+                    saw_standalone_goarm = true
+                di += 1
+            assert(saw_standalone_goarm)
+
+        let fns = ast.collect_func_decls()
+        assert(fns.len() == exp_funcs)
+        var bodyless: isize = 0
+        var seen: HashMap[str, i32] = HashMap.new()
+        for fn_node in fns:
+            if ast.fn_is_bodyless(fn_node):
+                bodyless += 1
+            else:
+                assert(not ast.fn_is_whole_body_unsupported(fn_node))
+            let dname = ast.fn_display_name(fn_node)
+            let prev = seen.get(dname) ?? 0
+            seen.insert(dname, prev + 1)
+        assert(bodyless == exp_bodyless)
+
+        if kind == "data-only":
+            assert(exp_funcs == 0)
+            var found_sigtable = false
+            var di: isize = 0
+            while di < ast.decl_count():
+                let dn = ast.decl_at(di)
+                if ast.kind(dn) == GoNodeKind.GNK_VAR_DECL:
+                    let spec = ast.extra_at(ast.d0(dn))
+                    if ast.var_spec_name(spec, 0) == "sigtable":
+                        let val = ast.var_spec_value(spec, 0)
+                        assert(val != 0 and ast.kind(val) == GoNodeKind.GNK_COMPOSITE_LIT)
+                        let elem_count = ast.d2(val)
+                        if rel == "runtime/signal_darwin.go":
+                            assert(elem_count == 32)
+                        if rel == "runtime/sigtab_linux_generic.go":
+                            assert(elem_count == 65)
+                        found_sigtable = true
+                di += 1
+            assert(found_sigtable)
+        else:
+            for k in key_csv.split(","):
+                let kt = k.trim()
+                if kt.len() > 0:
+                    let cnt = seen.get(kt) ?? 0
+                    assert(cnt >= 1)
+                    if rel == "runtime/proc.go" and kt == "init":
+                        assert(cnt == 2)
+
+        if checked_files < 5:
+            let ast2 = go_parse_source(src, FileId(checked_files as i32))
+            assert(ast2.node_count() == ast.node_count())
+            assert(ast2.decl_count() == ast.decl_count())
+            assert(ast2.directive_count() == ast.directive_count())
+
+        total_funcs += fns.len()
+        total_bodyless += bodyless
+        total_dirs += ast.directive_count()
+        total_unsupported += ast.unsupported_count()
+        checked_files += 1
+
+    assert(checked_files == 63)
+    assert(total_funcs == 1367)
+    assert(total_bodyless == 119)
+    assert(total_dirs == 654)
+    assert(total_unsupported == 0)
+    print(f"ok: verified {checked_files} Go files ({total_funcs} callables, {total_bodyless} bodyless, {total_dirs} directives, 0 unsupported)")

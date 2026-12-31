@@ -1,0 +1,76 @@
+//! expect-stdout: ok
+
+use std.fs
+use compiler.GoAst
+use compiler.GoParser
+use compiler.foundation.Ids.FileId
+
+fn parse_isize_field(s: &str) -> isize:
+    var v: isize = 0
+    for i in 0..s.len():
+        let b = s[i]
+        assert(b >= '0' and b <= '9')
+        v = v * 10 + (b - '0') as isize
+    v
+
+fn main:
+    let inv_text = read_file("test/go_migrate/inventory.tsv").unwrap()
+    assert(inv_text.contains("# pin: 1c3a1bac8b14c866d70b330e0229e5555670f577"))
+    var rows = []
+    for raw in inv_text.split("\n"):
+        let line = raw.trim()
+        if line.len() == 0 or line.starts_with("#"):
+            continue
+        rows.push(line.to_owned())
+    assert(rows.len() == 63)
+
+    var total_funcs: isize = 0
+    var total_bodyless: isize = 0
+    var total_dirs: isize = 0
+    var data_only_count: isize = 0
+    for row in rows:
+        let cols = row.split("\t")
+        assert(cols.len() == 8)
+        let kind = cols[1]
+        let exp_bytes = parse_isize_field(cols[3])
+        let exp_funcs = parse_isize_field(cols[4])
+        let exp_bodyless = parse_isize_field(cols[5])
+        let exp_dirs = parse_isize_field(cols[6])
+        let key_csv = cols[7]
+        assert(exp_bytes > 0)
+        if kind == "data-only":
+            data_only_count += 1
+            assert(exp_funcs == 0)
+            assert(key_csv == "-")
+        else:
+            assert(kind == "callable")
+            assert(exp_funcs >= 1)
+            assert(key_csv != "-")
+        total_funcs += exp_funcs
+        total_bodyless += exp_bodyless
+        total_dirs += exp_dirs
+
+    assert(data_only_count == 2)
+    assert(total_funcs == 1367)
+    assert(total_bodyless == 119)
+    assert(total_dirs == 654)
+
+    let sigtable_excerpt = "package runtime\n\nvar sigtable = [...]sigTabT{\n\t/* 0 */ {0, \"SIGNONE\"},\n\t/* 1 */ {_SigNotify + _SigKill, \"SIGHUP\"},\n}\n"
+    let st_ast = go_parse_source(sigtable_excerpt, FileId(0))
+    assert(st_ast.unsupported_count() == 0)
+    assert(st_ast.decl_count() == 1)
+    let vdecl = st_ast.decl_at(0)
+    let vspec = st_ast.extra_at(st_ast.d0(vdecl))
+    assert(st_ast.var_spec_name(vspec, 0) == "sigtable")
+    let vlit = st_ast.var_spec_value(vspec, 0)
+    assert(st_ast.kind(vlit) == GoNodeKind.GNK_COMPOSITE_LIT)
+    assert(st_ast.d2(vlit) == 2)
+
+    let linkname_gap_excerpt = "package runtime\n\n//go:linkname goarmsoftfp\n\nvar (\n\tncpu int32\n)\n"
+    let lg_ast = go_parse_source(linkname_gap_excerpt, FileId(1))
+    assert(lg_ast.unsupported_count() == 0)
+    assert(lg_ast.directive_count() == 1)
+    assert(lg_ast.directive_owner(0) == GO_DIR_STANDALONE)
+    assert(lg_ast.decl_dirs_end(0) == lg_ast.decl_dirs_start(0))
+
+    print("ok")

@@ -1,0 +1,393 @@
+use compiler.GoToken
+use compiler.foundation.Ids.FileId
+
+fn go_is_ascii_ident_start(b: u8) -> bool:
+    (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or b == '_'
+
+fn go_is_digit(b: u8) -> bool:
+    b >= '0' and b <= '9'
+
+fn go_is_hex(b: u8) -> bool:
+    (b >= '0' and b <= '9') or (b >= 'a' and b <= 'f') or (b >= 'A' and b <= 'F')
+
+fn go_is_octal(b: u8) -> bool:
+    b >= '0' and b <= '7'
+
+fn go_is_binary(b: u8) -> bool:
+    b == '0' or b == '1'
+
+fn go_utf8_step(source: &str, at: isize) -> isize:
+    if at >= source.len(): return 0
+    let b0 = source[at]
+    if b0 < 128: return 1
+    if (b0 & 224) == 192 and at + 1 < source.len(): return 2
+    if (b0 & 240) == 224 and at + 2 < source.len(): return 3
+    if (b0 & 248) == 240 and at + 3 < source.len(): return 4
+    1
+
+fn go_decode_utf8(source: &str, at: isize, step: isize) -> u32:
+    let b0 = source[at] as u32
+    if step == 1: return b0
+    if step == 2:
+        return ((b0 & 31) << 6) | ((source[at + 1] as u32) & 63)
+    if step == 3:
+        return ((b0 & 15) << 12) | (((source[at + 1] as u32) & 63) << 6) | ((source[at + 2] as u32) & 63)
+    if step == 4:
+        return ((b0 & 7) << 18) | (((source[at + 1] as u32) & 63) << 12) | (((source[at + 2] as u32) & 63) << 6) | ((source[at + 3] as u32) & 63)
+    0
+
+fn go_is_unicode_letter(cp: u32) -> bool:
+    if cp >= 192 and cp <= 591 and cp != 215 and cp != 247: return true
+    if cp >= 880 and cp <= 1023: return true
+    if cp >= 1024 and cp <= 1279: return true
+    if cp >= 12352 and cp <= 12543: return true
+    if cp >= 19968 and cp <= 40959: return true
+    if cp >= 44032 and cp <= 55203: return true
+    false
+
+fn go_ident_char_step(source: &str, at: isize, allow_digit: bool) -> isize:
+    if at >= source.len(): return 0
+    let b = source[at]
+    if b < 128:
+        if go_is_ascii_ident_start(b) or (allow_digit and go_is_digit(b)):
+            return 1
+        return 0
+    let step = go_utf8_step(source, at)
+    let cp = go_decode_utf8(source, at, step)
+    if go_is_unicode_letter(cp):
+        return step
+    0
+
+pub type GoLexer {
+    source: str,
+    pos: isize,
+    line: isize,
+    file_id: FileId,
+    insert_semi: bool,
+    tokens: GoTokenList,
+}
+
+pub fn GoLexer.init(source: &str, file_id: FileId) -> GoLexer:
+    let bom_len: isize = if source.len() >= 3 and source[0] == 239 and source[1] == 187 and source[2] == 191: 3 else: 0
+    GoLexer {
+        source: source.to_owned(),
+        pos: bom_len,
+        line: 1,
+        file_id,
+        insert_semi: false,
+        tokens: GoTokenList.new(file_id),
+    }
+
+impl GoLexer:
+    fn peek_at(offset: isize) -> u8:
+        let idx = pos + offset
+        if idx < 0 or idx >= source.len(): return 0
+        source[idx]
+
+    mut fn emit(tag: i32, start: isize, end: isize, tok_line: isize):
+        tokens.push(tag, start, end, tok_line)
+        if tag != GoTokenKind.GTK_INVALID:
+            insert_semi = go_tok_triggers_asi(tag)
+
+    mut fn emit_synthetic_semi(at_pos: isize, at_line: isize):
+        tokens.push(GoTokenKind.GTK_SEMI, at_pos, at_pos, at_line)
+        insert_semi = false
+
+    fn is_go_directive_at(start: isize, end: isize) -> bool:
+        if end - start < 5: return false
+        source[start] == '/' and source[start + 1] == '/' and source[start + 2] == 'g' and source[start + 3] == 'o' and source[start + 4] == ':'
+
+    mut fn skip_ws_and_comments():
+        let n = source.len()
+        while pos < n:
+            let b = source[pos]
+            if b == ' ' or b == '\t' or b == '\r':
+                pos += 1
+                continue
+            if b == '\n':
+                if insert_semi:
+                    emit_synthetic_semi(pos, line)
+                pos += 1
+                line += 1
+                continue
+            if b == '/' and pos + 1 < n and source[pos + 1] == '/':
+                let cstart = pos
+                let cline = line
+                pos += 2
+                while pos < n and source[pos] != '\n':
+                    pos += 1
+                var cend = pos
+                if cend > cstart and source[cend - 1] == '\r':
+                    cend -= 1
+                if is_go_directive_at(cstart, cend):
+                    let before_idx = if insert_semi: tokens.len() + 1 else: tokens.len()
+                    tokens.push_directive(cstart, cend, cline, before_idx)
+                continue
+            if b == '/' and pos + 1 < n and source[pos + 1] == '*':
+                pos += 2
+                var saw_nl = false
+                var first_nl_pos = pos
+                var first_nl_line = line
+                while pos < n:
+                    if source[pos] == '*' and pos + 1 < n and source[pos + 1] == '/':
+                        pos += 2
+                        break
+                    if source[pos] == '\n':
+                        if not saw_nl:
+                            saw_nl = true
+                            first_nl_pos = pos
+                            first_nl_line = line
+                        line += 1
+                    pos += 1
+                if saw_nl and insert_semi:
+                    emit_synthetic_semi(first_nl_pos, first_nl_line)
+                continue
+            break
+
+    mut fn scan_ident(first_step: isize):
+        let start = pos
+        let tok_line = line
+        pos += first_step
+        let n = source.len()
+        while pos < n:
+            let step = go_ident_char_step(source, pos, true)
+            if step == 0:
+                break
+            pos += step
+        let word = source.slice(start, pos)
+        emit(go_keyword_kind(word), start, pos, tok_line)
+
+    mut fn scan_number(seen_dot: bool):
+        let start = if seen_dot: pos - 1 else: pos
+        let tok_line = line
+        let n = source.len()
+        var kind = if seen_dot: GoTokenKind.GTK_FLOAT_LIT else: GoTokenKind.GTK_INT_LIT
+        var base = 10
+        if not seen_dot and source[pos] == '0' and pos + 1 < n:
+            let next = source[pos + 1]
+            if next == 'x' or next == 'X':
+                base = 16
+                pos += 2
+            else if next == 'b' or next == 'B':
+                base = 2
+                pos += 2
+            else if next == 'o' or next == 'O':
+                base = 8
+                pos += 2
+        while pos < n:
+            let b = source[pos]
+            if b == '_':
+                pos += 1
+                continue
+            if base == 16:
+                if go_is_hex(b):
+                    pos += 1
+                    continue
+            else if base == 2:
+                if go_is_binary(b):
+                    pos += 1
+                    continue
+            else if base == 8:
+                if go_is_octal(b):
+                    pos += 1
+                    continue
+            else:
+                if go_is_digit(b):
+                    pos += 1
+                    continue
+            break
+        if not seen_dot and pos < n and source[pos] == '.':
+            if base == 10 or base == 16:
+                kind = GoTokenKind.GTK_FLOAT_LIT
+                pos += 1
+                while pos < n:
+                    let b = source[pos]
+                    if b == '_':
+                        pos += 1
+                        continue
+                    if base == 16:
+                        if go_is_hex(b):
+                            pos += 1
+                            continue
+                    else:
+                        if go_is_digit(b):
+                            pos += 1
+                            continue
+                    break
+        if pos < n:
+            let exp_ch = source[pos]
+            let is_dec_exp = base == 10 and (exp_ch == 'e' or exp_ch == 'E')
+            let is_hex_exp = base == 16 and (exp_ch == 'p' or exp_ch == 'P')
+            if is_dec_exp or is_hex_exp:
+                kind = GoTokenKind.GTK_FLOAT_LIT
+                pos += 1
+                if pos < n and (source[pos] == '+' or source[pos] == '-'):
+                    pos += 1
+                while pos < n and (go_is_digit(source[pos]) or source[pos] == '_'):
+                    pos += 1
+        if pos < n and source[pos] == 'i':
+            kind = GoTokenKind.GTK_IMAG_LIT
+            pos += 1
+        emit(kind, start, pos, tok_line)
+
+    mut fn scan_string():
+        let start = pos
+        let tok_line = line
+        let n = source.len()
+        pos += 1
+        while pos < n:
+            let b = source[pos]
+            if b == '\\':
+                pos += 1
+                if pos < n and source[pos] != '\n':
+                    pos += 1
+                continue
+            if b == '"':
+                pos += 1
+                break
+            if b == '\n':
+                break
+            pos += 1
+        emit(GoTokenKind.GTK_STRING_LIT, start, pos, tok_line)
+
+    mut fn scan_raw_string():
+        let start = pos
+        let tok_line = line
+        let n = source.len()
+        pos += 1
+        while pos < n:
+            let b = source[pos]
+            if b == '`':
+                pos += 1
+                break
+            if b == '\n':
+                line += 1
+            pos += 1
+        emit(GoTokenKind.GTK_STRING_LIT, start, pos, tok_line)
+
+    mut fn scan_rune():
+        let start = pos
+        let tok_line = line
+        let n = source.len()
+        pos += 1
+        while pos < n:
+            let b = source[pos]
+            if b == '\\':
+                pos += 1
+                if pos < n and source[pos] != '\n':
+                    pos += 1
+                continue
+            if b == '\'':
+                pos += 1
+                break
+            if b == '\n':
+                break
+            pos += 1
+        emit(GoTokenKind.GTK_RUNE_LIT, start, pos, tok_line)
+
+    mut fn advance_emit(step: isize, tag: i32, start: isize, tok_line: isize):
+        pos += step
+        emit(tag, start, pos, tok_line)
+
+    mut fn scan_operator():
+        let start = pos
+        let tok_line = line
+        let b = source[pos]
+        let n1 = peek_at(1)
+        let n2 = peek_at(2)
+        if b == '+':
+            if n1 == '+': return advance_emit(2, GoTokenKind.GTK_INC, start, tok_line)
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_PLUS_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_PLUS, start, tok_line)
+        if b == '-':
+            if n1 == '-': return advance_emit(2, GoTokenKind.GTK_DEC, start, tok_line)
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_MINUS_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_MINUS, start, tok_line)
+        if b == '*':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_STAR_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_STAR, start, tok_line)
+        if b == '/':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_SLASH_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_SLASH, start, tok_line)
+        if b == '%':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_PERCENT_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_PERCENT, start, tok_line)
+        if b == '&':
+            if n1 == '^':
+                if n2 == '=': return advance_emit(3, GoTokenKind.GTK_AND_NOT_EQ, start, tok_line)
+                return advance_emit(2, GoTokenKind.GTK_AND_NOT, start, tok_line)
+            if n1 == '&': return advance_emit(2, GoTokenKind.GTK_LAND, start, tok_line)
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_AMP_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_AMP, start, tok_line)
+        if b == '|':
+            if n1 == '|': return advance_emit(2, GoTokenKind.GTK_LOR, start, tok_line)
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_PIPE_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_PIPE, start, tok_line)
+        if b == '^':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_CARET_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_CARET, start, tok_line)
+        if b == '<':
+            if n1 == '-': return advance_emit(2, GoTokenKind.GTK_ARROW, start, tok_line)
+            if n1 == '<':
+                if n2 == '=': return advance_emit(3, GoTokenKind.GTK_SHL_EQ, start, tok_line)
+                return advance_emit(2, GoTokenKind.GTK_SHL, start, tok_line)
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_LT_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_LT, start, tok_line)
+        if b == '>':
+            if n1 == '>':
+                if n2 == '=': return advance_emit(3, GoTokenKind.GTK_SHR_EQ, start, tok_line)
+                return advance_emit(2, GoTokenKind.GTK_SHR, start, tok_line)
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_GT_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_GT, start, tok_line)
+        if b == '=':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_EQ_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_EQ, start, tok_line)
+        if b == '!':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_BANG_EQ, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_BANG, start, tok_line)
+        if b == ':':
+            if n1 == '=': return advance_emit(2, GoTokenKind.GTK_DEFINE, start, tok_line)
+            return advance_emit(1, GoTokenKind.GTK_COLON, start, tok_line)
+        if b == '.':
+            if n1 == '.' and n2 == '.': return advance_emit(3, GoTokenKind.GTK_ELLIPSIS, start, tok_line)
+            if go_is_digit(n1):
+                pos += 1
+                scan_number(true)
+                return
+            return advance_emit(1, GoTokenKind.GTK_DOT, start, tok_line)
+        if b == '(': return advance_emit(1, GoTokenKind.GTK_LPAREN, start, tok_line)
+        if b == ')': return advance_emit(1, GoTokenKind.GTK_RPAREN, start, tok_line)
+        if b == '[': return advance_emit(1, GoTokenKind.GTK_LBRACKET, start, tok_line)
+        if b == ']': return advance_emit(1, GoTokenKind.GTK_RBRACKET, start, tok_line)
+        if b == '{': return advance_emit(1, GoTokenKind.GTK_LBRACE, start, tok_line)
+        if b == '}': return advance_emit(1, GoTokenKind.GTK_RBRACE, start, tok_line)
+        if b == ',': return advance_emit(1, GoTokenKind.GTK_COMMA, start, tok_line)
+        if b == ';': return advance_emit(1, GoTokenKind.GTK_SEMI, start, tok_line)
+        if b == '~': return advance_emit(1, GoTokenKind.GTK_TILDE, start, tok_line)
+        advance_emit(go_utf8_step(source, pos), GoTokenKind.GTK_INVALID, start, tok_line)
+
+    pub move fn tokenize() -> GoTokenList:
+        let n = source.len()
+        while pos < n:
+            skip_ws_and_comments()
+            if pos >= n:
+                break
+            let id_step = go_ident_char_step(source, pos, false)
+            if id_step > 0:
+                scan_ident(id_step)
+                continue
+            let b = source[pos]
+            if go_is_digit(b):
+                scan_number(false)
+            else if b == '"':
+                scan_string()
+            else if b == '`':
+                scan_raw_string()
+            else if b == '\'':
+                scan_rune()
+            else:
+                scan_operator()
+        if insert_semi:
+            emit_synthetic_semi(n, line)
+        tokens.push(GoTokenKind.GTK_EOF, n, n, line)
+        tokens

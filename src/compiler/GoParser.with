@@ -1,0 +1,1560 @@
+use compiler.GoToken
+use compiler.GoLexer
+use compiler.GoAst
+use compiler.foundation.Ids.FileId
+
+const GO_MAX_PARSE_DEPTH: isize = 256
+
+pub type GoParser {
+    tokens: GoTokenList,
+    pos: isize,
+    expr_lev: isize,
+    depth: isize,
+    case_depth: isize,
+    ast: GoAstPool,
+}
+
+pub fn GoParser.init(source: &str, tokens: GoTokenList) -> GoParser:
+    let fid = tokens.file_id
+    var ast = GoAstPool.new(fid, source)
+    var di: isize = 0
+    while di < tokens.directive_count():
+        ast.dir_starts.push(tokens.directive_start(di))
+        ast.dir_ends.push(tokens.directive_end(di))
+        ast.dir_lines.push(tokens.directive_line(di))
+        ast.dir_before_tok.push(tokens.directive_before_tok(di))
+        ast.dir_owner_decl.push(GO_DIR_STANDALONE)
+        di += 1
+    GoParser {
+        tokens,
+        pos: 0,
+        expr_lev: 0,
+        depth: 0,
+        case_depth: 0,
+        ast,
+    }
+
+pub fn go_parse_source(source: &str, file_id: FileId) -> GoAstPool:
+    var lexer = GoLexer.init(source, file_id)
+    let tokens = lexer.tokenize()
+    var parser = GoParser.init(source, tokens)
+    parser.parse_file()
+
+impl GoParser:
+    fn cur_tag() -> i32:
+        tokens.get_tag(pos)
+
+    fn peek_tag(offset: isize) -> i32:
+        tokens.get_tag(pos + offset)
+
+    fn cur_start() -> isize:
+        tokens.get_start(pos)
+
+    fn cur_end() -> isize:
+        tokens.get_end(pos)
+
+    fn cur_line() -> isize:
+        tokens.get_line(pos)
+
+    fn prev_end() -> isize:
+        if pos > 0: tokens.get_end(pos - 1) else: 0
+
+    fn prev_line() -> isize:
+        if pos > 0: tokens.get_line(pos - 1) else: 1
+
+    fn at_eof() -> bool:
+        cur_tag() == GoTokenKind.GTK_EOF
+
+    mut fn advance() -> isize:
+        let prev = pos
+        if not at_eof():
+            pos += 1
+        prev
+
+    mut fn eat(tag: i32) -> bool:
+        if cur_tag() == tag:
+            advance()
+            return true
+        false
+
+    mut fn expect(tag: i32, msg: &str) -> bool:
+        if eat(tag):
+            return true
+        ast.add_error(msg)
+        false
+
+    mut fn skip_semis():
+        while cur_tag() == GoTokenKind.GTK_SEMI:
+            advance()
+
+    fn is_top_decl_start(tag: i32) -> bool:
+        tag == GoTokenKind.GTK_KW_IMPORT or tag == GoTokenKind.GTK_KW_CONST or tag == GoTokenKind.GTK_KW_VAR or tag == GoTokenKind.GTK_KW_TYPE or tag == GoTokenKind.GTK_KW_FUNC
+
+    fn is_type_only_start(tag: i32) -> bool:
+        tag == GoTokenKind.GTK_LBRACKET or tag == GoTokenKind.GTK_KW_STRUCT or tag == GoTokenKind.GTK_KW_INTERFACE or tag == GoTokenKind.GTK_KW_MAP or tag == GoTokenKind.GTK_KW_CHAN
+
+    fn can_start_type(tag: i32) -> bool:
+        tag == GoTokenKind.GTK_IDENT or tag == GoTokenKind.GTK_STAR or tag == GoTokenKind.GTK_LBRACKET or tag == GoTokenKind.GTK_KW_STRUCT or tag == GoTokenKind.GTK_KW_INTERFACE or tag == GoTokenKind.GTK_KW_MAP or tag == GoTokenKind.GTK_KW_CHAN or tag == GoTokenKind.GTK_ARROW or tag == GoTokenKind.GTK_KW_FUNC or tag == GoTokenKind.GTK_LPAREN or tag == GoTokenKind.GTK_ELLIPSIS or tag == GoTokenKind.GTK_TILDE
+
+    fn is_generic_type_index_here() -> bool:
+        if cur_tag() != GoTokenKind.GTK_LBRACKET: return false
+        let t1 = peek_tag(1)
+        if t1 == GoTokenKind.GTK_RBRACKET or t1 == GoTokenKind.GTK_ELLIPSIS: return false
+        var scan = pos + 1
+        var depth_br: isize = 1
+        while scan < tokens.len() and depth_br > 0:
+            let tk = tokens.get_tag(scan)
+            if tk == GoTokenKind.GTK_LBRACKET: depth_br += 1
+            else if tk == GoTokenKind.GTK_RBRACKET: depth_br -= 1
+            scan += 1
+        if depth_br != 0: return false
+        let after = tokens.get_tag(scan)
+        after == GoTokenKind.GTK_RPAREN or after == GoTokenKind.GTK_RBRACKET or after == GoTokenKind.GTK_COMMA or after == GoTokenKind.GTK_SEMI or after == GoTokenKind.GTK_LBRACE or after == GoTokenKind.GTK_RBRACE or after == GoTokenKind.GTK_EQ or after == GoTokenKind.GTK_PIPE or after == GoTokenKind.GTK_EOF or after == GoTokenKind.GTK_STRING_LIT or after == GoTokenKind.GTK_COLON or after == GoTokenKind.GTK_LPAREN
+
+    fn is_type_param_list_start() -> bool:
+        if cur_tag() != GoTokenKind.GTK_LBRACKET: return false
+        let t1 = peek_tag(1)
+        if t1 != GoTokenKind.GTK_IDENT: return false
+        let t2 = peek_tag(2)
+        if t2 == GoTokenKind.GTK_COMMA or t2 == GoTokenKind.GTK_IDENT or t2 == GoTokenKind.GTK_TILDE or t2 == GoTokenKind.GTK_KW_INTERFACE or t2 == GoTokenKind.GTK_KW_STRUCT or t2 == GoTokenKind.GTK_KW_MAP or t2 == GoTokenKind.GTK_KW_CHAN or t2 == GoTokenKind.GTK_ARROW or t2 == GoTokenKind.GTK_KW_FUNC:
+            return true
+        if t2 == GoTokenKind.GTK_LBRACKET and peek_tag(3) == GoTokenKind.GTK_RBRACKET:
+            return true
+        if t2 == GoTokenKind.GTK_STAR:
+            var scan = pos + 2
+            var depth_br: isize = 1
+            while scan < tokens.len() and depth_br > 0:
+                let tk = tokens.get_tag(scan)
+                if tk == GoTokenKind.GTK_LBRACKET: depth_br += 1
+                else if tk == GoTokenKind.GTK_RBRACKET: depth_br -= 1
+                else if depth_br == 1 and tk == GoTokenKind.GTK_COMMA: return true
+                scan += 1
+        false
+
+    mut fn recover_decl(start_tok: isize) -> isize:
+        let s = tokens.get_start(start_tok)
+        let l = tokens.get_line(start_tok)
+        ast.add_error("unsupported declaration")
+        var paren: isize = 0
+        var brack: isize = 0
+        var brace: isize = 0
+        var scan = start_tok
+        while scan < pos:
+            let tk = tokens.get_tag(scan)
+            if tk == GoTokenKind.GTK_LPAREN: paren += 1
+            else if tk == GoTokenKind.GTK_RPAREN and paren > 0: paren -= 1
+            else if tk == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if tk == GoTokenKind.GTK_RBRACKET and brack > 0: brack -= 1
+            else if tk == GoTokenKind.GTK_LBRACE: brace += 1
+            else if tk == GoTokenKind.GTK_RBRACE and brace > 0: brace -= 1
+            scan += 1
+        if pos == start_tok and not at_eof():
+            let t0 = cur_tag()
+            if t0 == GoTokenKind.GTK_LPAREN: paren += 1
+            else if t0 == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if t0 == GoTokenKind.GTK_LBRACE: brace += 1
+            advance()
+        while not at_eof():
+            let t = cur_tag()
+            if brace == 0 and pos > start_tok and is_top_decl_start(t):
+                let prev_t = tokens.get_tag(pos - 1)
+                if (paren == 0 and brack == 0) or prev_t == GoTokenKind.GTK_SEMI or prev_t == GoTokenKind.GTK_RBRACE:
+                    break
+            if t == GoTokenKind.GTK_LPAREN: paren += 1
+            else if t == GoTokenKind.GTK_RPAREN and paren > 0: paren -= 1
+            else if t == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if t == GoTokenKind.GTK_RBRACKET and brack > 0: brack -= 1
+            else if t == GoTokenKind.GTK_LBRACE: brace += 1
+            else if t == GoTokenKind.GTK_RBRACE:
+                if brace > 0:
+                    brace -= 1
+                    advance()
+                    if brace == 0:
+                        eat(GoTokenKind.GTK_SEMI)
+                        break
+                    continue
+                else:
+                    advance()
+                    break
+            advance()
+        ast.add_node(GoNodeKind.GNK_UNSUPPORTED_DECL, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
+
+    mut fn recover_stmt(start_tok: isize) -> isize:
+        let s = tokens.get_start(start_tok)
+        let l = tokens.get_line(start_tok)
+        ast.add_error("unsupported statement")
+        var paren: isize = 0
+        var brack: isize = 0
+        var brace: isize = 0
+        var scan = start_tok
+        while scan < pos:
+            let tk = tokens.get_tag(scan)
+            if tk == GoTokenKind.GTK_LPAREN: paren += 1
+            else if tk == GoTokenKind.GTK_RPAREN and paren > 0: paren -= 1
+            else if tk == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if tk == GoTokenKind.GTK_RBRACKET and brack > 0: brack -= 1
+            else if tk == GoTokenKind.GTK_LBRACE: brace += 1
+            else if tk == GoTokenKind.GTK_RBRACE and brace > 0: brace -= 1
+            scan += 1
+        if pos == start_tok and not at_eof():
+            let t0 = cur_tag()
+            if t0 == GoTokenKind.GTK_RBRACE or (case_depth > 0 and (t0 == GoTokenKind.GTK_KW_CASE or t0 == GoTokenKind.GTK_KW_DEFAULT)):
+                return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_STMT, s, s, l, l, 0, 0, 0, 0)
+            if t0 == GoTokenKind.GTK_LPAREN: paren += 1
+            else if t0 == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if t0 == GoTokenKind.GTK_LBRACE: brace += 1
+            advance()
+        while not at_eof():
+            let t = cur_tag()
+            if paren == 0 and brack == 0 and brace == 0:
+                if t == GoTokenKind.GTK_SEMI:
+                    advance()
+                    break
+                if t == GoTokenKind.GTK_RBRACE or t == GoTokenKind.GTK_KW_FUNC:
+                    break
+                if case_depth > 0 and (t == GoTokenKind.GTK_KW_CASE or t == GoTokenKind.GTK_KW_DEFAULT):
+                    break
+            if t == GoTokenKind.GTK_LPAREN: paren += 1
+            else if t == GoTokenKind.GTK_RPAREN and paren > 0: paren -= 1
+            else if t == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if t == GoTokenKind.GTK_RBRACKET and brack > 0: brack -= 1
+            else if t == GoTokenKind.GTK_LBRACE: brace += 1
+            else if t == GoTokenKind.GTK_RBRACE:
+                if brace > 0: brace -= 1
+                else: break
+            advance()
+        ast.add_node(GoNodeKind.GNK_UNSUPPORTED_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
+
+    mut fn recover_expr(start_tok: isize) -> isize:
+        let s = tokens.get_start(start_tok)
+        let l = tokens.get_line(start_tok)
+        ast.add_error("unsupported expression")
+        var paren: isize = 0
+        var brack: isize = 0
+        var brace: isize = 0
+        var scan = start_tok
+        while scan < pos:
+            let tk = tokens.get_tag(scan)
+            if tk == GoTokenKind.GTK_LPAREN: paren += 1
+            else if tk == GoTokenKind.GTK_RPAREN and paren > 0: paren -= 1
+            else if tk == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if tk == GoTokenKind.GTK_RBRACKET and brack > 0: brack -= 1
+            else if tk == GoTokenKind.GTK_LBRACE: brace += 1
+            else if tk == GoTokenKind.GTK_RBRACE and brace > 0: brace -= 1
+            scan += 1
+        if pos == start_tok and not at_eof():
+            let t0 = cur_tag()
+            if t0 == GoTokenKind.GTK_RPAREN or t0 == GoTokenKind.GTK_RBRACKET or t0 == GoTokenKind.GTK_RBRACE or t0 == GoTokenKind.GTK_SEMI or t0 == GoTokenKind.GTK_COMMA or t0 == GoTokenKind.GTK_COLON:
+                return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_EXPR, s, s, l, l, 0, 0, 0, 0)
+            if t0 == GoTokenKind.GTK_LPAREN: paren += 1
+            else if t0 == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if t0 == GoTokenKind.GTK_LBRACE: brace += 1
+            advance()
+        while not at_eof():
+            let t = cur_tag()
+            if paren == 0 and brack == 0 and brace == 0:
+                if t == GoTokenKind.GTK_SEMI or t == GoTokenKind.GTK_COMMA or t == GoTokenKind.GTK_RPAREN or t == GoTokenKind.GTK_RBRACKET or t == GoTokenKind.GTK_RBRACE or t == GoTokenKind.GTK_COLON or t == GoTokenKind.GTK_KW_CASE or t == GoTokenKind.GTK_KW_DEFAULT:
+                    break
+            if t == GoTokenKind.GTK_LPAREN: paren += 1
+            else if t == GoTokenKind.GTK_RPAREN:
+                if paren > 0: paren -= 1
+                else: break
+            else if t == GoTokenKind.GTK_LBRACKET: brack += 1
+            else if t == GoTokenKind.GTK_RBRACKET:
+                if brack > 0: brack -= 1
+                else: break
+            else if t == GoTokenKind.GTK_LBRACE: brace += 1
+            else if t == GoTokenKind.GTK_RBRACE:
+                if brace > 0: brace -= 1
+                else: break
+            advance()
+        ast.add_node(GoNodeKind.GNK_UNSUPPORTED_EXPR, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
+
+    mut fn parse_type_inner(allow_union: bool) -> isize:
+        if depth >= GO_MAX_PARSE_DEPTH:
+            ast.add_error("maximum parse depth exceeded in type")
+            return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_TYPE, cur_start(), cur_end(), cur_line(), cur_line(), 0, 0, 0, 0)
+        depth += 1
+        var lhs = parse_type_atom()
+        if allow_union:
+            while cur_tag() == GoTokenKind.GTK_PIPE:
+                advance()
+                let rhs = parse_type_atom()
+                lhs = ast.add_node(GoNodeKind.GNK_TYPE_UNION, ast.start(lhs), ast.end(rhs), ast.line(lhs), ast.end_line(rhs), lhs, rhs, 0, 0)
+        depth -= 1
+        lhs
+
+    mut fn parse_type() -> isize:
+        parse_type_inner(false)
+
+    mut fn parse_type_atom() -> isize:
+        if depth >= GO_MAX_PARSE_DEPTH:
+            ast.add_error("maximum parse depth exceeded in type")
+            return ast.add_node(GoNodeKind.GNK_UNSUPPORTED_TYPE, cur_start(), cur_end(), cur_line(), cur_line(), 0, 0, 0, 0)
+        let s = cur_start()
+        let l = cur_line()
+        let t = cur_tag()
+        if t == GoTokenKind.GTK_TILDE:
+            advance()
+            depth += 1
+            let inner = parse_type_atom()
+            depth -= 1
+            return ast.add_node(GoNodeKind.GNK_TYPE_TILDE, s, ast.end(inner), l, ast.end_line(inner), inner, 0, 0, 0)
+        if t == GoTokenKind.GTK_ELLIPSIS:
+            advance()
+            let elem = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_ELLIPSIS, s, ast.end(elem), l, ast.end_line(elem), elem, 0, 0, 0)
+        if t == GoTokenKind.GTK_STAR:
+            advance()
+            let elem = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_PTR, s, ast.end(elem), l, ast.end_line(elem), elem, 0, 0, 0)
+        if t == GoTokenKind.GTK_LPAREN:
+            advance()
+            let inner = parse_type()
+            expect(GoTokenKind.GTK_RPAREN, "expected ')' in parenthesized type")
+            return ast.add_node(GoNodeKind.GNK_TYPE_PAREN, s, prev_end(), l, prev_line(), inner, 0, 0, 0)
+        if t == GoTokenKind.GTK_LBRACKET:
+            advance()
+            if eat(GoTokenKind.GTK_RBRACKET):
+                let elem = parse_type()
+                return ast.add_node(GoNodeKind.GNK_TYPE_SLICE, s, ast.end(elem), l, ast.end_line(elem), elem, 0, 0, 0)
+            var is_ellipsis: isize = 0
+            var len_expr: isize = 0
+            if eat(GoTokenKind.GTK_ELLIPSIS):
+                is_ellipsis = 1
+            else:
+                let prev_lev = expr_lev
+                expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+                len_expr = parse_expr()
+                expr_lev = prev_lev
+            expect(GoTokenKind.GTK_RBRACKET, "expected ']' in array type")
+            let elem = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_ARRAY, s, ast.end(elem), l, ast.end_line(elem), len_expr, elem, is_ellipsis, 0)
+        if t == GoTokenKind.GTK_KW_MAP:
+            advance()
+            expect(GoTokenKind.GTK_LBRACKET, "expected '[' in map type")
+            let key_ty = parse_type()
+            expect(GoTokenKind.GTK_RBRACKET, "expected ']' in map type")
+            let val_ty = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_MAP, s, ast.end(val_ty), l, ast.end_line(val_ty), key_ty, val_ty, 0, 0)
+        if t == GoTokenKind.GTK_KW_CHAN:
+            advance()
+            var dir: isize = 0
+            if eat(GoTokenKind.GTK_ARROW):
+                dir = 1
+            let elem = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_CHAN, s, ast.end(elem), l, ast.end_line(elem), dir, elem, 0, 0)
+        if t == GoTokenKind.GTK_ARROW and peek_tag(1) == GoTokenKind.GTK_KW_CHAN:
+            advance()
+            advance()
+            let elem = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_CHAN, s, ast.end(elem), l, ast.end_line(elem), 2, elem, 0, 0)
+        if t == GoTokenKind.GTK_KW_FUNC:
+            advance()
+            return parse_func_type(s, l)
+        if t == GoTokenKind.GTK_KW_STRUCT:
+            return parse_struct_type()
+        if t == GoTokenKind.GTK_KW_INTERFACE:
+            return parse_interface_type()
+        if t == GoTokenKind.GTK_IDENT:
+            let id_tok = advance()
+            let ns = tokens.get_start(id_tok)
+            let ne = tokens.get_end(id_tok)
+            var ty: isize = 0
+            if eat(GoTokenKind.GTK_DOT) and cur_tag() == GoTokenKind.GTK_IDENT:
+                let sel_tok = advance()
+                ty = ast.add_node(GoNodeKind.GNK_TYPE_QUALIFIED, ns, tokens.get_end(sel_tok), l, tokens.get_line(sel_tok), ns, ne, tokens.get_start(sel_tok), tokens.get_end(sel_tok))
+            else:
+                ty = ast.add_node(GoNodeKind.GNK_TYPE_IDENT, ns, ne, l, tokens.get_line(id_tok), ns, ne, 0, 0)
+            if is_generic_type_index_here():
+                advance()
+                var args = []
+                while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACKET:
+                    args.push(parse_type())
+                    if not eat(GoTokenKind.GTK_COMMA):
+                        break
+                expect(GoTokenKind.GTK_RBRACKET, "expected ']' in generic type instantiation")
+                let astart = ast.append_extra(args)
+                ty = ast.add_node(GoNodeKind.GNK_TYPE_INDEX, s, prev_end(), l, prev_line(), ty, astart, args.len(), 0)
+            return ty
+        let bad_tok = advance()
+        ast.add_error("unexpected token in type")
+        ast.add_node(GoNodeKind.GNK_UNSUPPORTED_TYPE, tokens.get_start(bad_tok), tokens.get_end(bad_tok), tokens.get_line(bad_tok), tokens.get_line(bad_tok), 0, 0, 0, 0)
+
+    mut fn parse_func_type(s: isize, l: isize) -> isize:
+        let params = parse_param_list(GoTokenKind.GTK_LPAREN, GoTokenKind.GTK_RPAREN, false)
+        let results = parse_result_list()
+        var items = []
+        for p in params:
+            items.push(p)
+        for r in results:
+            items.push(r)
+        let ex = ast.append_extra(items)
+        ast.add_node(GoNodeKind.GNK_TYPE_FUNC, s, prev_end(), l, prev_line(), ex, params.len(), results.len(), 0)
+
+    mut fn parse_param_list(open_tok: i32, close_tok: i32, allow_union: bool) -> List[isize]:
+        var fields = []
+        if not eat(open_tok):
+            return fields
+        var raw_first = []
+        var raw_second = []
+        var any_named = false
+        while not at_eof() and cur_tag() != close_tok:
+            skip_semis()
+            if cur_tag() == close_tok or at_eof():
+                break
+            let item_start_pos = pos
+            let first = parse_type_inner(allow_union)
+            var second: isize = 0
+            if ast.kind(first) == GoNodeKind.GNK_TYPE_IDENT and cur_tag() != GoTokenKind.GTK_COMMA and cur_tag() != close_tok and cur_tag() != GoTokenKind.GTK_SEMI:
+                second = parse_type_inner(allow_union)
+                any_named = true
+            raw_first.push(first)
+            raw_second.push(second)
+            if pos == item_start_pos:
+                advance()
+            if not eat(GoTokenKind.GTK_COMMA):
+                skip_semis()
+                break
+        expect(close_tok, "expected closing delimiter in parameter list")
+        if not any_named:
+            for ft in raw_first:
+                let ex = ast.push_extra(-1)
+                fields.push(ast.add_node(GoNodeKind.GNK_FIELD, ast.start(ft), ast.end(ft), ast.line(ft), ast.end_line(ft), ft, ex, 0, -1))
+            return fields
+        var pending_ns = []
+        var pending_ne = []
+        var pending_start: isize = -1
+        var pending_line: isize = 1
+        var idx: isize = 0
+        while idx < raw_first.len():
+            let f0 = raw_first[idx]
+            let s0 = raw_second[idx]
+            if s0 == 0:
+                if pending_start < 0:
+                    pending_start = ast.start(f0)
+                    pending_line = ast.line(f0)
+                pending_ns.push(ast.start(f0))
+                pending_ne.push(ast.end(f0))
+            else:
+                if pending_start < 0:
+                    pending_start = ast.start(f0)
+                    pending_line = ast.line(f0)
+                pending_ns.push(ast.start(f0))
+                pending_ne.push(ast.end(f0))
+                var ex_items = [-1]
+                var ni: isize = 0
+                while ni < pending_ns.len():
+                    ex_items.push(pending_ns[ni])
+                    ex_items.push(pending_ne[ni])
+                    ni += 1
+                let ex = ast.append_extra(ex_items)
+                fields.push(ast.add_node(GoNodeKind.GNK_FIELD, pending_start, ast.end(s0), pending_line, ast.end_line(s0), s0, ex, pending_ns.len(), -1))
+                pending_ns = []
+                pending_ne = []
+                pending_start = -1
+            idx += 1
+        if pending_ns.len() > 0:
+            var pi: isize = 0
+            while pi < pending_ns.len():
+                let ns = pending_ns[pi]
+                let ne = pending_ne[pi]
+                let ty = ast.add_node(GoNodeKind.GNK_TYPE_IDENT, ns, ne, pending_line, pending_line, ns, ne, 0, 0)
+                let ex = ast.push_extra(-1)
+                fields.push(ast.add_node(GoNodeKind.GNK_FIELD, ns, ne, pending_line, pending_line, ty, ex, 0, -1))
+                pi += 1
+        fields
+
+    mut fn parse_result_list() -> List[isize]:
+        if cur_tag() == GoTokenKind.GTK_LPAREN:
+            return parse_param_list(GoTokenKind.GTK_LPAREN, GoTokenKind.GTK_RPAREN, false)
+        if can_start_type(cur_tag()) and cur_tag() != GoTokenKind.GTK_ELLIPSIS and cur_tag() != GoTokenKind.GTK_TILDE:
+            let ty = parse_type()
+            let ex = ast.push_extra(-1)
+            let f = ast.add_node(GoNodeKind.GNK_FIELD, ast.start(ty), ast.end(ty), ast.line(ty), ast.end_line(ty), ty, ex, 0, -1)
+            return [f]
+        []
+
+    mut fn parse_struct_type() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var fields = []
+        if expect(GoTokenKind.GTK_LBRACE, "expected '{' in struct type"):
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACE:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                    break
+                let fs = cur_start()
+                let fl = cur_line()
+                let loop_pos = pos
+                var names_s = []
+                var names_e = []
+                var ftype: isize = 0
+                if cur_tag() == GoTokenKind.GTK_STAR:
+                    ftype = parse_type()
+                else if cur_tag() == GoTokenKind.GTK_IDENT:
+                    let t1 = peek_tag(1)
+                    if t1 == GoTokenKind.GTK_COMMA:
+                        let first_tok = advance()
+                        names_s.push(tokens.get_start(first_tok))
+                        names_e.push(tokens.get_end(first_tok))
+                        while eat(GoTokenKind.GTK_COMMA) and cur_tag() == GoTokenKind.GTK_IDENT:
+                            let nt = advance()
+                            names_s.push(tokens.get_start(nt))
+                            names_e.push(tokens.get_end(nt))
+                        ftype = parse_type()
+                    else if t1 == GoTokenKind.GTK_DOT or t1 == GoTokenKind.GTK_SEMI or t1 == GoTokenKind.GTK_RBRACE or t1 == GoTokenKind.GTK_STRING_LIT:
+                        ftype = parse_type()
+                    else if t1 == GoTokenKind.GTK_LBRACKET:
+                        let id_tok = advance()
+                        let id_s = tokens.get_start(id_tok)
+                        let id_e = tokens.get_end(id_tok)
+                        let id_l = tokens.get_line(id_tok)
+                        if peek_tag(1) == GoTokenKind.GTK_RBRACKET:
+                            names_s.push(id_s)
+                            names_e.push(id_e)
+                            ftype = parse_type()
+                        else:
+                            let br_s = cur_start()
+                            let br_l = cur_line()
+                            advance()
+                            var is_el: isize = 0
+                            var len_or_args = []
+                            if eat(GoTokenKind.GTK_ELLIPSIS):
+                                is_el = 1
+                            else:
+                                let prev_lev = expr_lev
+                                expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+                                while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACKET:
+                                    len_or_args.push(parse_expr())
+                                    if not eat(GoTokenKind.GTK_COMMA):
+                                        break
+                                expr_lev = prev_lev
+                            expect(GoTokenKind.GTK_RBRACKET, "expected ']' in struct field type")
+                            if cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RBRACE and cur_tag() != GoTokenKind.GTK_STRING_LIT and can_start_type(cur_tag()):
+                                names_s.push(id_s)
+                                names_e.push(id_e)
+                                let elem_ty = parse_type()
+                                let len_e = if len_or_args.len() > 0: len_or_args[0] else: 0
+                                ftype = ast.add_node(GoNodeKind.GNK_TYPE_ARRAY, br_s, ast.end(elem_ty), br_l, ast.end_line(elem_ty), len_e, elem_ty, is_el, 0)
+                            else:
+                                let base_ty = ast.add_node(GoNodeKind.GNK_TYPE_IDENT, id_s, id_e, id_l, id_l, id_s, id_e, 0, 0)
+                                let astart = ast.append_extra(len_or_args)
+                                ftype = ast.add_node(GoNodeKind.GNK_TYPE_INDEX, id_s, prev_end(), id_l, prev_line(), base_ty, astart, len_or_args.len(), 0)
+                    else:
+                        let nt = advance()
+                        names_s.push(tokens.get_start(nt))
+                        names_e.push(tokens.get_end(nt))
+                        ftype = parse_type()
+                else:
+                    ftype = parse_type()
+                var tag_s: isize = -1
+                var tag_e: isize = -1
+                if cur_tag() == GoTokenKind.GTK_STRING_LIT:
+                    let tt = advance()
+                    tag_s = tokens.get_start(tt)
+                    tag_e = tokens.get_end(tt)
+                var ex_items = [tag_e]
+                var ni: isize = 0
+                while ni < names_s.len():
+                    ex_items.push(names_s[ni])
+                    ex_items.push(names_e[ni])
+                    ni += 1
+                let ex = ast.append_extra(ex_items)
+                fields.push(ast.add_node(GoNodeKind.GNK_FIELD, fs, prev_end(), fl, prev_line(), ftype, ex, names_s.len(), tag_s))
+                if pos == loop_pos:
+                    advance()
+                skip_semis()
+            expect(GoTokenKind.GTK_RBRACE, "expected '}' in struct type")
+        let fstart = ast.append_extra(fields)
+        ast.add_node(GoNodeKind.GNK_TYPE_STRUCT, s, prev_end(), l, prev_line(), fstart, fields.len(), 0, 0)
+
+    mut fn parse_interface_type() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var elems = []
+        if expect(GoTokenKind.GTK_LBRACE, "expected '{' in interface type"):
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACE:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                    break
+                let loop_pos = pos
+                if cur_tag() == GoTokenKind.GTK_IDENT and peek_tag(1) == GoTokenKind.GTK_LPAREN:
+                    let mt = advance()
+                    let ms = tokens.get_start(mt)
+                    let me = tokens.get_end(mt)
+                    let ml = tokens.get_line(mt)
+                    let fty = parse_func_type(ms, ml)
+                    let ex = ast.append_extra([-1, ms, me])
+                    elems.push(ast.add_node(GoNodeKind.GNK_FIELD, ms, ast.end(fty), ml, ast.end_line(fty), fty, ex, 1, -1))
+                else:
+                    let ty = parse_type_inner(true)
+                    let ex = ast.push_extra(-1)
+                    elems.push(ast.add_node(GoNodeKind.GNK_FIELD, ast.start(ty), ast.end(ty), ast.line(ty), ast.end_line(ty), ty, ex, 0, -1))
+                if pos == loop_pos:
+                    advance()
+                skip_semis()
+            expect(GoTokenKind.GTK_RBRACE, "expected '}' in interface type")
+        let estart = ast.append_extra(elems)
+        ast.add_node(GoNodeKind.GNK_TYPE_INTERFACE, s, prev_end(), l, prev_line(), estart, elems.len(), 0, 0)
+
+    mut fn parse_composite_lit_elems() -> List[isize]:
+        var elems = []
+        if depth >= GO_MAX_PARSE_DEPTH:
+            elems.push(recover_expr(pos))
+            return elems
+        if not eat(GoTokenKind.GTK_LBRACE):
+            return elems
+        depth += 1
+        let prev_lev = expr_lev
+        expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+        while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACE:
+            let loop_pos = pos
+            let item = parse_composite_elem()
+            elems.push(item)
+            if pos == loop_pos:
+                advance()
+            if not eat(GoTokenKind.GTK_COMMA):
+                break
+        expr_lev = prev_lev
+        depth -= 1
+        expect(GoTokenKind.GTK_RBRACE, "expected '}' in composite literal")
+        elems
+
+    mut fn parse_composite_elem() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        var first: isize = 0
+        if cur_tag() == GoTokenKind.GTK_LBRACE:
+            let sub = parse_composite_lit_elems()
+            let estart = ast.append_extra(sub)
+            first = ast.add_node(GoNodeKind.GNK_COMPOSITE_LIT, s, prev_end(), l, prev_line(), 0, estart, sub.len(), 0)
+        else:
+            first = parse_expr()
+        if eat(GoTokenKind.GTK_COLON):
+            var val: isize = 0
+            if cur_tag() == GoTokenKind.GTK_LBRACE:
+                let vs = cur_start()
+                let vl = cur_line()
+                let sub = parse_composite_lit_elems()
+                let estart = ast.append_extra(sub)
+                val = ast.add_node(GoNodeKind.GNK_COMPOSITE_LIT, vs, prev_end(), vl, prev_line(), 0, estart, sub.len(), 0)
+            else:
+                val = parse_expr()
+            return ast.add_node(GoNodeKind.GNK_KEY_VALUE, ast.start(first), ast.end(val), ast.line(first), ast.end_line(val), first, val, 0, 0)
+        first
+
+    fn expr_allows_composite_lit(expr_id: isize) -> bool:
+        let k = ast.kind(expr_id)
+        if k == GoNodeKind.GNK_TYPE_EXPR:
+            let tk = ast.kind(ast.d0(expr_id))
+            return tk == GoNodeKind.GNK_TYPE_ARRAY or tk == GoNodeKind.GNK_TYPE_SLICE or tk == GoNodeKind.GNK_TYPE_STRUCT or tk == GoNodeKind.GNK_TYPE_MAP
+        if expr_lev < 0:
+            return false
+        k == GoNodeKind.GNK_IDENT or k == GoNodeKind.GNK_SELECTOR or k == GoNodeKind.GNK_INDEX
+
+    mut fn parse_primary_expr() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        let t = cur_tag()
+        if t == GoTokenKind.GTK_IDENT:
+            let tok = advance()
+            return ast.add_node(GoNodeKind.GNK_IDENT, tokens.get_start(tok), tokens.get_end(tok), tokens.get_line(tok), tokens.get_line(tok), 0, 0, 0, 0)
+        if t == GoTokenKind.GTK_INT_LIT:
+            let tok = advance()
+            return ast.add_node(GoNodeKind.GNK_INT_LIT, tokens.get_start(tok), tokens.get_end(tok), tokens.get_line(tok), tokens.get_line(tok), 0, 0, 0, 0)
+        if t == GoTokenKind.GTK_FLOAT_LIT:
+            let tok = advance()
+            return ast.add_node(GoNodeKind.GNK_FLOAT_LIT, tokens.get_start(tok), tokens.get_end(tok), tokens.get_line(tok), tokens.get_line(tok), 0, 0, 0, 0)
+        if t == GoTokenKind.GTK_IMAG_LIT:
+            let tok = advance()
+            return ast.add_node(GoNodeKind.GNK_IMAG_LIT, tokens.get_start(tok), tokens.get_end(tok), tokens.get_line(tok), tokens.get_line(tok), 0, 0, 0, 0)
+        if t == GoTokenKind.GTK_RUNE_LIT:
+            let tok = advance()
+            return ast.add_node(GoNodeKind.GNK_RUNE_LIT, tokens.get_start(tok), tokens.get_end(tok), tokens.get_line(tok), tokens.get_line(tok), 0, 0, 0, 0)
+        if t == GoTokenKind.GTK_STRING_LIT:
+            let tok = advance()
+            return ast.add_node(GoNodeKind.GNK_STRING_LIT, tokens.get_start(tok), tokens.get_end(tok), tokens.get_line(tok), tokens.get_line(tok), 0, 0, 0, 0)
+        if t == GoTokenKind.GTK_LPAREN:
+            advance()
+            let prev_lev = expr_lev
+            expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+            var inner: isize = 0
+            let next_t = cur_tag()
+            let is_ptr_type_only = next_t == GoTokenKind.GTK_STAR and (is_type_only_start(peek_tag(1)) or (peek_tag(1) == GoTokenKind.GTK_ARROW and peek_tag(2) == GoTokenKind.GTK_KW_CHAN) or peek_tag(1) == GoTokenKind.GTK_KW_FUNC)
+            let is_recv_chan = next_t == GoTokenKind.GTK_ARROW and peek_tag(1) == GoTokenKind.GTK_KW_CHAN
+            if is_ptr_type_only or is_recv_chan:
+                let ty = parse_type()
+                inner = ast.add_node(GoNodeKind.GNK_TYPE_EXPR, ast.start(ty), ast.end(ty), ast.line(ty), ast.end_line(ty), ty, 0, 0, 0)
+                if cur_tag() != GoTokenKind.GTK_RPAREN:
+                    inner = parse_postfix_tail(inner)
+            else:
+                inner = parse_expr()
+            expr_lev = prev_lev
+            expect(GoTokenKind.GTK_RPAREN, "expected ')'")
+            return ast.add_node(GoNodeKind.GNK_PAREN, s, prev_end(), l, prev_line(), inner, 0, 0, 0)
+        if t == GoTokenKind.GTK_KW_FUNC:
+            advance()
+            let fty = parse_func_type(s, l)
+            if cur_tag() == GoTokenKind.GTK_LBRACE:
+                let prev_lev = expr_lev
+                expr_lev = 0
+                let body = parse_block()
+                expr_lev = prev_lev
+                return ast.add_node(GoNodeKind.GNK_FUNC_LIT, s, ast.end(body), l, ast.end_line(body), fty, body, 0, 0)
+            return ast.add_node(GoNodeKind.GNK_TYPE_EXPR, s, ast.end(fty), l, ast.end_line(fty), fty, 0, 0, 0)
+        if is_type_only_start(t):
+            let ty = parse_type()
+            return ast.add_node(GoNodeKind.GNK_TYPE_EXPR, s, ast.end(ty), l, ast.end_line(ty), ty, 0, 0, 0)
+        recover_expr(pos)
+
+    mut fn parse_postfix_tail(init_lhs: isize) -> isize:
+        var lhs = init_lhs
+        while not at_eof():
+            let t = cur_tag()
+            if t == GoTokenKind.GTK_DOT:
+                advance()
+                if eat(GoTokenKind.GTK_LPAREN):
+                    let prev_lev = expr_lev
+                    expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+                    var is_kw: isize = 0
+                    var asserted: isize = 0
+                    if eat(GoTokenKind.GTK_KW_TYPE):
+                        is_kw = 1
+                    else:
+                        asserted = parse_type()
+                    expr_lev = prev_lev
+                    expect(GoTokenKind.GTK_RPAREN, "expected ')' in type assertion")
+                    lhs = ast.add_node(GoNodeKind.GNK_TYPE_ASSERT, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), lhs, asserted, is_kw, 0)
+                else if cur_tag() == GoTokenKind.GTK_IDENT:
+                    let sel = advance()
+                    lhs = ast.add_node(GoNodeKind.GNK_SELECTOR, ast.start(lhs), tokens.get_end(sel), ast.line(lhs), tokens.get_line(sel), lhs, tokens.get_start(sel), tokens.get_end(sel), 0)
+                else:
+                    break
+            else if t == GoTokenKind.GTK_LPAREN:
+                advance()
+                let prev_lev = expr_lev
+                expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+                var args = []
+                var has_ellipsis: isize = 0
+                while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
+                    let loop_pos = pos
+                    args.push(parse_expr())
+                    if eat(GoTokenKind.GTK_ELLIPSIS):
+                        has_ellipsis = 1
+                    if pos == loop_pos:
+                        advance()
+                    if not eat(GoTokenKind.GTK_COMMA):
+                        break
+                expr_lev = prev_lev
+                expect(GoTokenKind.GTK_RPAREN, "expected ')' in call")
+                let astart = ast.append_extra(args)
+                lhs = ast.add_node(GoNodeKind.GNK_CALL, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), lhs, astart, args.len(), has_ellipsis)
+            else if t == GoTokenKind.GTK_LBRACKET:
+                let br_start = cur_start()
+                let br_line = cur_line()
+                advance()
+                let prev_lev = expr_lev
+                expr_lev = if prev_lev < 0: 0 else: prev_lev + 1
+                if eat(GoTokenKind.GTK_COLON):
+                    var high: isize = 0
+                    var max_e: isize = 0
+                    var three: isize = 0
+                    if cur_tag() != GoTokenKind.GTK_COLON and cur_tag() != GoTokenKind.GTK_RBRACKET:
+                        high = parse_expr()
+                    if eat(GoTokenKind.GTK_COLON):
+                        three = 1
+                        if cur_tag() != GoTokenKind.GTK_RBRACKET:
+                            max_e = parse_expr()
+                    expr_lev = prev_lev
+                    expect(GoTokenKind.GTK_RBRACKET, "expected ']' in slice")
+                    if three == 1 and (high == 0 or max_e == 0):
+                        ast.add_error("3-index slice requires both high and max")
+                        lhs = ast.add_node(GoNodeKind.GNK_UNSUPPORTED_EXPR, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), 0, 0, 0, 0)
+                    else:
+                        let sstart = ast.append_extra([0, high, max_e])
+                        lhs = ast.add_node(GoNodeKind.GNK_SLICE, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), lhs, sstart, three, 0)
+                else:
+                    let first = parse_expr()
+                    if eat(GoTokenKind.GTK_COLON):
+                        var high: isize = 0
+                        var max_e: isize = 0
+                        var three: isize = 0
+                        if cur_tag() != GoTokenKind.GTK_COLON and cur_tag() != GoTokenKind.GTK_RBRACKET:
+                            high = parse_expr()
+                        if eat(GoTokenKind.GTK_COLON):
+                            three = 1
+                            if cur_tag() != GoTokenKind.GTK_RBRACKET:
+                                max_e = parse_expr()
+                        expr_lev = prev_lev
+                        expect(GoTokenKind.GTK_RBRACKET, "expected ']' in slice")
+                        if three == 1 and (high == 0 or max_e == 0):
+                            ast.add_error("3-index slice requires both high and max")
+                            lhs = ast.add_node(GoNodeKind.GNK_UNSUPPORTED_EXPR, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), 0, 0, 0, 0)
+                        else:
+                            let sstart = ast.append_extra([first, high, max_e])
+                            lhs = ast.add_node(GoNodeKind.GNK_SLICE, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), lhs, sstart, three, 0)
+                    else:
+                        var indices = [first]
+                        while eat(GoTokenKind.GTK_COMMA):
+                            if cur_tag() == GoTokenKind.GTK_RBRACKET:
+                                break
+                            indices.push(parse_expr())
+                        expr_lev = prev_lev
+                        expect(GoTokenKind.GTK_RBRACKET, "expected ']' in index")
+                        let istart = ast.append_extra(indices)
+                        lhs = ast.add_node(GoNodeKind.GNK_INDEX, ast.start(lhs), prev_end(), br_line, prev_line(), lhs, istart, indices.len(), br_start)
+            else if t == GoTokenKind.GTK_LBRACE and expr_allows_composite_lit(lhs):
+                let elems = parse_composite_lit_elems()
+                let estart = ast.append_extra(elems)
+                lhs = ast.add_node(GoNodeKind.GNK_COMPOSITE_LIT, ast.start(lhs), prev_end(), ast.line(lhs), prev_line(), lhs, estart, elems.len(), 0)
+            else:
+                break
+        lhs
+
+    mut fn parse_postfix_expr() -> isize:
+        let lhs = parse_primary_expr()
+        parse_postfix_tail(lhs)
+
+    mut fn parse_unary_expr() -> isize:
+        if depth >= GO_MAX_PARSE_DEPTH:
+            return recover_expr(pos)
+        let s = cur_start()
+        let l = cur_line()
+        let t = cur_tag()
+        if t == GoTokenKind.GTK_ARROW:
+            advance()
+            depth += 1
+            let operand = parse_unary_expr()
+            depth -= 1
+            if ast.kind(operand) == GoNodeKind.GNK_TYPE_EXPR:
+                let inner_ty = ast.d0(operand)
+                if ast.kind(inner_ty) == GoNodeKind.GNK_TYPE_CHAN and ast.d0(inner_ty) == 0:
+                    let rchan = ast.add_node(GoNodeKind.GNK_TYPE_CHAN, s, ast.end(operand), l, ast.end_line(operand), 2, ast.d1(inner_ty), 0, 0)
+                    return ast.add_node(GoNodeKind.GNK_TYPE_EXPR, s, ast.end(operand), l, ast.end_line(operand), rchan, 0, 0, 0)
+            return ast.add_node(GoNodeKind.GNK_UNARY, s, ast.end(operand), l, ast.end_line(operand), t, operand, 0, 0)
+        if t == GoTokenKind.GTK_PLUS or t == GoTokenKind.GTK_MINUS or t == GoTokenKind.GTK_BANG or t == GoTokenKind.GTK_CARET or t == GoTokenKind.GTK_STAR or t == GoTokenKind.GTK_AMP:
+            advance()
+            depth += 1
+            let operand = parse_unary_expr()
+            depth -= 1
+            return ast.add_node(GoNodeKind.GNK_UNARY, s, ast.end(operand), l, ast.end_line(operand), t, operand, 0, 0)
+        parse_postfix_expr()
+
+    mut fn parse_expr_prec(min_prec: i32) -> isize:
+        if depth >= GO_MAX_PARSE_DEPTH:
+            return recover_expr(pos)
+        depth += 1
+        var lhs = parse_unary_expr()
+        while not at_eof():
+            let op = cur_tag()
+            let prec = go_binary_prec(op)
+            if prec < min_prec or prec == 0:
+                break
+            advance()
+            let rhs = parse_expr_prec(prec + 1)
+            lhs = ast.add_node(GoNodeKind.GNK_BINARY, ast.start(lhs), ast.end(rhs), ast.line(lhs), ast.end_line(rhs), op, lhs, rhs, 0)
+        depth -= 1
+        lhs
+
+    mut fn parse_expr() -> isize:
+        parse_expr_prec(1)
+
+    mut fn parse_expr_list() -> List[isize]:
+        var list = [parse_expr()]
+        while eat(GoTokenKind.GTK_COMMA):
+            list.push(parse_expr())
+        list
+
+    mut fn parse_simple_stmt_inner(allow_range: bool) -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        let lhs = parse_expr_list()
+        let t = cur_tag()
+        if lhs.len() == 1 and t == GoTokenKind.GTK_ARROW:
+            advance()
+            let val = parse_expr()
+            return ast.add_node(GoNodeKind.GNK_SEND_STMT, s, ast.end(val), l, ast.end_line(val), lhs[0], val, 0, 0)
+        if lhs.len() == 1 and (t == GoTokenKind.GTK_INC or t == GoTokenKind.GTK_DEC):
+            let op_tok = advance()
+            return ast.add_node(GoNodeKind.GNK_INC_DEC_STMT, s, tokens.get_end(op_tok), l, tokens.get_line(op_tok), t, lhs[0], 0, 0)
+        if go_is_assign_op(t):
+            advance()
+            if allow_range and (t == GoTokenKind.GTK_EQ or t == GoTokenKind.GTK_DEFINE) and cur_tag() == GoTokenKind.GTK_KW_RANGE:
+                advance()
+                let iter = parse_expr()
+                let key = if lhs.len() >= 1: lhs[0] else: 0
+                let val = if lhs.len() >= 2: lhs[1] else: 0
+                let ex = ast.append_extra([key, val, iter])
+                return ast.add_node(GoNodeKind.GNK_RANGE_STMT, s, ast.end(iter), l, ast.end_line(iter), t, ex, 0, 0)
+            let rhs = parse_expr_list()
+            var items = []
+            for e in lhs:
+                items.push(e)
+            for e in rhs:
+                items.push(e)
+            let ex = ast.append_extra(items)
+            return ast.add_node(GoNodeKind.GNK_ASSIGN_STMT, s, prev_end(), l, prev_line(), t, ex, lhs.len(), rhs.len())
+        if lhs.len() == 1:
+            return ast.add_node(GoNodeKind.GNK_EXPR_STMT, ast.start(lhs[0]), ast.end(lhs[0]), ast.line(lhs[0]), ast.end_line(lhs[0]), lhs[0], 0, 0, 0)
+        ast.add_error("invalid simple statement")
+        ast.add_node(GoNodeKind.GNK_UNSUPPORTED_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
+
+    mut fn parse_block() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        if not eat(GoTokenKind.GTK_LBRACE):
+            return recover_stmt(pos)
+        if depth >= GO_MAX_PARSE_DEPTH:
+            return recover_stmt(pos)
+        depth += 1
+        let saved_case_depth = case_depth
+        case_depth = 0
+        var stmts = []
+        while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACE:
+            skip_semis()
+            if cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                break
+            let loop_pos = pos
+            stmts.push(parse_stmt())
+            if pos == loop_pos:
+                stmts.push(recover_stmt(pos))
+                if pos == loop_pos and not at_eof():
+                    advance()
+        let closed = expect(GoTokenKind.GTK_RBRACE, "expected '}' to close block")
+        case_depth = saved_case_depth
+        depth -= 1
+        if not closed:
+            stmts.push(ast.add_node(GoNodeKind.GNK_UNSUPPORTED_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0))
+        let sstart = ast.append_extra(stmts)
+        ast.add_node(GoNodeKind.GNK_BLOCK, s, prev_end(), l, prev_line(), sstart, stmts.len(), 0, 0)
+
+    fn stmt_is_type_switch_guard(stmt_id: isize) -> bool:
+        if stmt_id <= 0: return false
+        let k = ast.kind(stmt_id)
+        if k == GoNodeKind.GNK_EXPR_STMT:
+            let e = ast.d0(stmt_id)
+            return ast.kind(e) == GoNodeKind.GNK_TYPE_ASSERT and ast.d2(e) == 1
+        if k == GoNodeKind.GNK_ASSIGN_STMT and ast.d0(stmt_id) == GoTokenKind.GTK_DEFINE and ast.d3(stmt_id) == 1:
+            let rhs0 = ast.extra_at(ast.d1(stmt_id) + ast.d2(stmt_id))
+            return ast.kind(rhs0) == GoNodeKind.GNK_TYPE_ASSERT and ast.d2(rhs0) == 1
+        false
+
+    mut fn parse_if_stmt() -> isize:
+        if depth >= GO_MAX_PARSE_DEPTH:
+            return recover_stmt(pos)
+        depth += 1
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        let prev_lev = expr_lev
+        expr_lev = -1
+        var init_stmt: isize = 0
+        var cond_expr: isize = 0
+        if eat(GoTokenKind.GTK_SEMI):
+            init_stmt = ast.add_node(GoNodeKind.GNK_EMPTY_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
+            cond_expr = parse_expr()
+        else:
+            let first = parse_simple_stmt_inner(false)
+            if eat(GoTokenKind.GTK_SEMI):
+                init_stmt = first
+                cond_expr = parse_expr()
+            else:
+                cond_expr = if ast.kind(first) == GoNodeKind.GNK_EXPR_STMT: ast.d0(first) else: first
+        expr_lev = prev_lev
+        let then_block = parse_block()
+        var else_node: isize = 0
+        if eat(GoTokenKind.GTK_KW_ELSE):
+            if cur_tag() == GoTokenKind.GTK_KW_IF:
+                else_node = parse_if_stmt()
+            else:
+                else_node = parse_block()
+        depth -= 1
+        ast.add_node(GoNodeKind.GNK_IF_STMT, s, prev_end(), l, prev_line(), init_stmt, cond_expr, then_block, else_node)
+
+    mut fn parse_switch_stmt() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        let prev_lev = expr_lev
+        expr_lev = -1
+        var init_stmt: isize = 0
+        var header_stmt: isize = 0
+        if cur_tag() != GoTokenKind.GTK_LBRACE:
+            if eat(GoTokenKind.GTK_SEMI):
+                if cur_tag() != GoTokenKind.GTK_LBRACE:
+                    header_stmt = parse_simple_stmt_inner(false)
+            else:
+                let first = parse_simple_stmt_inner(false)
+                if eat(GoTokenKind.GTK_SEMI):
+                    init_stmt = first
+                    if cur_tag() != GoTokenKind.GTK_LBRACE:
+                        header_stmt = parse_simple_stmt_inner(false)
+                else:
+                    header_stmt = first
+        expr_lev = prev_lev
+        let is_type_sw = stmt_is_type_switch_guard(header_stmt)
+        var clauses = []
+        if expect(GoTokenKind.GTK_LBRACE, "expected '{' in switch"):
+            case_depth += 1
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACE:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                    break
+                let cs = cur_start()
+                let cl = cur_line()
+                var is_def: isize = 0
+                var exprs = []
+                if eat(GoTokenKind.GTK_KW_DEFAULT):
+                    is_def = 1
+                else if eat(GoTokenKind.GTK_KW_CASE):
+                    if is_type_sw:
+                        exprs.push(parse_type())
+                        while eat(GoTokenKind.GTK_COMMA):
+                            exprs.push(parse_type())
+                    else:
+                        exprs = parse_expr_list()
+                else:
+                    let bad_pos = pos
+                    clauses.push(recover_stmt(pos))
+                    if pos == bad_pos and not at_eof():
+                        advance()
+                    continue
+                expect(GoTokenKind.GTK_COLON, "expected ':' in switch clause")
+                var body_stmts = []
+                while not at_eof() and cur_tag() != GoTokenKind.GTK_KW_CASE and cur_tag() != GoTokenKind.GTK_KW_DEFAULT and cur_tag() != GoTokenKind.GTK_RBRACE:
+                    skip_semis()
+                    if cur_tag() == GoTokenKind.GTK_KW_CASE or cur_tag() == GoTokenKind.GTK_KW_DEFAULT or cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                        break
+                    let loop_pos = pos
+                    body_stmts.push(parse_stmt())
+                    if pos == loop_pos:
+                        body_stmts.push(recover_stmt(pos))
+                        if pos == loop_pos and not at_eof():
+                            advance()
+                var c_items = []
+                for e in exprs:
+                    c_items.push(e)
+                for st in body_stmts:
+                    c_items.push(st)
+                let cex = ast.append_extra(c_items)
+                clauses.push(ast.add_node(GoNodeKind.GNK_CASE_CLAUSE, cs, prev_end(), cl, prev_line(), is_def, cex, exprs.len(), body_stmts.len()))
+            case_depth -= 1
+            expect(GoTokenKind.GTK_RBRACE, "expected '}' in switch")
+        let cstart = ast.append_extra(clauses)
+        if is_type_sw:
+            return ast.add_node(GoNodeKind.GNK_TYPE_SWITCH_STMT, s, prev_end(), l, prev_line(), init_stmt, header_stmt, cstart, clauses.len())
+        let tag_expr = if header_stmt != 0 and ast.kind(header_stmt) == GoNodeKind.GNK_EXPR_STMT: ast.d0(header_stmt) else: header_stmt
+        ast.add_node(GoNodeKind.GNK_SWITCH_STMT, s, prev_end(), l, prev_line(), init_stmt, tag_expr, cstart, clauses.len())
+
+    mut fn parse_select_stmt() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var clauses = []
+        if expect(GoTokenKind.GTK_LBRACE, "expected '{' in select"):
+            case_depth += 1
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RBRACE:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                    break
+                let cs = cur_start()
+                let cl = cur_line()
+                var is_def: isize = 0
+                var comm: isize = 0
+                if eat(GoTokenKind.GTK_KW_DEFAULT):
+                    is_def = 1
+                else if eat(GoTokenKind.GTK_KW_CASE):
+                    comm = parse_simple_stmt_inner(false)
+                else:
+                    let bad_pos = pos
+                    clauses.push(recover_stmt(pos))
+                    if pos == bad_pos and not at_eof():
+                        advance()
+                    continue
+                expect(GoTokenKind.GTK_COLON, "expected ':' in select clause")
+                var body_stmts = []
+                while not at_eof() and cur_tag() != GoTokenKind.GTK_KW_CASE and cur_tag() != GoTokenKind.GTK_KW_DEFAULT and cur_tag() != GoTokenKind.GTK_RBRACE:
+                    skip_semis()
+                    if cur_tag() == GoTokenKind.GTK_KW_CASE or cur_tag() == GoTokenKind.GTK_KW_DEFAULT or cur_tag() == GoTokenKind.GTK_RBRACE or at_eof():
+                        break
+                    let loop_pos = pos
+                    body_stmts.push(parse_stmt())
+                    if pos == loop_pos:
+                        body_stmts.push(recover_stmt(pos))
+                        if pos == loop_pos and not at_eof():
+                            advance()
+                let sstart = ast.append_extra(body_stmts)
+                clauses.push(ast.add_node(GoNodeKind.GNK_COMM_CLAUSE, cs, prev_end(), cl, prev_line(), is_def, comm, sstart, body_stmts.len()))
+            case_depth -= 1
+            expect(GoTokenKind.GTK_RBRACE, "expected '}' in select")
+        let cstart = ast.append_extra(clauses)
+        ast.add_node(GoNodeKind.GNK_SELECT_STMT, s, prev_end(), l, prev_line(), cstart, clauses.len(), 0, 0)
+
+    mut fn parse_for_stmt() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        if cur_tag() == GoTokenKind.GTK_LBRACE:
+            let body = parse_block()
+            return ast.add_node(GoNodeKind.GNK_FOR_STMT, s, ast.end(body), l, ast.end_line(body), 0, 0, 0, body)
+        let prev_lev = expr_lev
+        expr_lev = -1
+        if eat(GoTokenKind.GTK_KW_RANGE):
+            let iter = parse_expr()
+            expr_lev = prev_lev
+            let body = parse_block()
+            let ex = ast.append_extra([0, 0, iter])
+            return ast.add_node(GoNodeKind.GNK_RANGE_STMT, s, ast.end(body), l, ast.end_line(body), 0, ex, body, 0)
+        var init_stmt: isize = 0
+        var cond_expr: isize = 0
+        var post_stmt: isize = 0
+        if cur_tag() != GoTokenKind.GTK_SEMI:
+            let first = parse_simple_stmt_inner(true)
+            if ast.kind(first) == GoNodeKind.GNK_RANGE_STMT:
+                expr_lev = prev_lev
+                let body = parse_block()
+                let ex = ast.d1(first)
+                let op = ast.d0(first)
+                return ast.add_node(GoNodeKind.GNK_RANGE_STMT, s, ast.end(body), l, ast.end_line(body), op, ex, body, 0)
+            if eat(GoTokenKind.GTK_SEMI):
+                init_stmt = first
+                if cur_tag() != GoTokenKind.GTK_SEMI:
+                    cond_expr = parse_expr()
+                expect(GoTokenKind.GTK_SEMI, "expected ';' in for clause")
+                if cur_tag() != GoTokenKind.GTK_LBRACE:
+                    post_stmt = parse_simple_stmt_inner(false)
+            else:
+                cond_expr = if ast.kind(first) == GoNodeKind.GNK_EXPR_STMT: ast.d0(first) else: first
+        else:
+            advance()
+            if cur_tag() != GoTokenKind.GTK_SEMI:
+                cond_expr = parse_expr()
+            expect(GoTokenKind.GTK_SEMI, "expected ';' in for clause")
+            if cur_tag() != GoTokenKind.GTK_LBRACE:
+                post_stmt = parse_simple_stmt_inner(false)
+        expr_lev = prev_lev
+        let body = parse_block()
+        ast.add_node(GoNodeKind.GNK_FOR_STMT, s, ast.end(body), l, ast.end_line(body), init_stmt, cond_expr, post_stmt, body)
+
+    mut fn parse_stmt() -> isize:
+        if depth >= GO_MAX_PARSE_DEPTH:
+            return recover_stmt(pos)
+        depth += 1
+        let start_tok = pos
+        let s = cur_start()
+        let l = cur_line()
+        let t = cur_tag()
+        var res: isize = 0
+        if t == GoTokenKind.GTK_SEMI:
+            advance()
+            res = ast.add_node(GoNodeKind.GNK_EMPTY_STMT, s, prev_end(), l, prev_line(), 0, 0, 0, 0)
+        else if t == GoTokenKind.GTK_LBRACE:
+            res = parse_block()
+            eat(GoTokenKind.GTK_SEMI)
+        else if t == GoTokenKind.GTK_KW_CONST:
+            let d = parse_const_decl()
+            res = ast.add_node(GoNodeKind.GNK_DECL_STMT, ast.start(d), ast.end(d), ast.line(d), ast.end_line(d), d, 0, 0, 0)
+        else if t == GoTokenKind.GTK_KW_VAR:
+            let d = parse_var_decl()
+            res = ast.add_node(GoNodeKind.GNK_DECL_STMT, ast.start(d), ast.end(d), ast.line(d), ast.end_line(d), d, 0, 0, 0)
+        else if t == GoTokenKind.GTK_KW_TYPE:
+            let d = parse_type_decl()
+            res = ast.add_node(GoNodeKind.GNK_DECL_STMT, ast.start(d), ast.end(d), ast.line(d), ast.end_line(d), d, 0, 0, 0)
+        else if t == GoTokenKind.GTK_KW_IF:
+            res = parse_if_stmt()
+            eat(GoTokenKind.GTK_SEMI)
+        else if t == GoTokenKind.GTK_KW_SWITCH:
+            res = parse_switch_stmt()
+            eat(GoTokenKind.GTK_SEMI)
+        else if t == GoTokenKind.GTK_KW_SELECT:
+            res = parse_select_stmt()
+            eat(GoTokenKind.GTK_SEMI)
+        else if t == GoTokenKind.GTK_KW_FOR:
+            res = parse_for_stmt()
+            eat(GoTokenKind.GTK_SEMI)
+        else if t == GoTokenKind.GTK_KW_GO:
+            advance()
+            let call = parse_expr()
+            eat(GoTokenKind.GTK_SEMI)
+            res = ast.add_node(GoNodeKind.GNK_GO_STMT, s, ast.end(call), l, ast.end_line(call), call, 0, 0, 0)
+        else if t == GoTokenKind.GTK_KW_DEFER:
+            advance()
+            let call = parse_expr()
+            eat(GoTokenKind.GTK_SEMI)
+            res = ast.add_node(GoNodeKind.GNK_DEFER_STMT, s, ast.end(call), l, ast.end_line(call), call, 0, 0, 0)
+        else if t == GoTokenKind.GTK_KW_RETURN:
+            advance()
+            let vals = if not at_eof() and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RBRACE and cur_tag() != GoTokenKind.GTK_KW_CASE and cur_tag() != GoTokenKind.GTK_KW_DEFAULT: parse_expr_list() else: []
+            eat(GoTokenKind.GTK_SEMI)
+            let vstart = ast.append_extra(vals)
+            res = ast.add_node(GoNodeKind.GNK_RETURN_STMT, s, prev_end(), l, prev_line(), vstart, vals.len(), 0, 0)
+        else if t == GoTokenKind.GTK_KW_BREAK or t == GoTokenKind.GTK_KW_CONTINUE or t == GoTokenKind.GTK_KW_GOTO or t == GoTokenKind.GTK_KW_FALLTHROUGH:
+            advance()
+            var ls: isize = -1
+            var le: isize = -1
+            if t != GoTokenKind.GTK_KW_FALLTHROUGH and cur_tag() == GoTokenKind.GTK_IDENT:
+                let lt = advance()
+                ls = tokens.get_start(lt)
+                le = tokens.get_end(lt)
+            eat(GoTokenKind.GTK_SEMI)
+            res = ast.add_node(GoNodeKind.GNK_BRANCH_STMT, s, prev_end(), l, prev_line(), t, ls, le, 0)
+        else if t == GoTokenKind.GTK_IDENT and peek_tag(1) == GoTokenKind.GTK_COLON:
+            let lt = advance()
+            advance()
+            var inner: isize = 0
+            if cur_tag() == GoTokenKind.GTK_RBRACE or cur_tag() == GoTokenKind.GTK_KW_CASE or cur_tag() == GoTokenKind.GTK_KW_DEFAULT or at_eof():
+                inner = ast.add_node(GoNodeKind.GNK_EMPTY_STMT, cur_start(), cur_start(), cur_line(), cur_line(), 0, 0, 0, 0)
+            else:
+                inner = parse_stmt()
+            res = ast.add_node(GoNodeKind.GNK_LABELED_STMT, s, ast.end(inner), l, ast.end_line(inner), tokens.get_start(lt), tokens.get_end(lt), inner, 0)
+        else if t == GoTokenKind.GTK_INVALID or (case_depth == 0 and (t == GoTokenKind.GTK_KW_CASE or t == GoTokenKind.GTK_KW_DEFAULT)):
+            res = recover_stmt(start_tok)
+        else:
+            let st = parse_simple_stmt_inner(false)
+            if cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RBRACE and not (case_depth > 0 and (cur_tag() == GoTokenKind.GTK_KW_CASE or cur_tag() == GoTokenKind.GTK_KW_DEFAULT)) and not at_eof():
+                res = recover_stmt(start_tok)
+            else:
+                eat(GoTokenKind.GTK_SEMI)
+                res = st
+        depth -= 1
+        res
+
+    mut fn parse_import_spec() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        var alias_s: isize = -1
+        var alias_e: isize = -1
+        if cur_tag() == GoTokenKind.GTK_IDENT or cur_tag() == GoTokenKind.GTK_DOT:
+            let at = advance()
+            alias_s = tokens.get_start(at)
+            alias_e = tokens.get_end(at)
+        var path_s = cur_start()
+        var path_e = cur_end()
+        if cur_tag() == GoTokenKind.GTK_STRING_LIT:
+            let pt = advance()
+            path_s = tokens.get_start(pt)
+            path_e = tokens.get_end(pt)
+        ast.add_node(GoNodeKind.GNK_IMPORT_SPEC, s, prev_end(), l, prev_line(), alias_s, alias_e, path_s, path_e)
+
+    mut fn parse_import_decl() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var specs = []
+        var grouped: isize = 0
+        if eat(GoTokenKind.GTK_LPAREN):
+            grouped = 1
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RPAREN or at_eof():
+                    break
+                let loop_pos = pos
+                specs.push(parse_import_spec())
+                if pos == loop_pos:
+                    advance()
+                skip_semis()
+            expect(GoTokenKind.GTK_RPAREN, "expected ')' in import decl")
+        else:
+            specs.push(parse_import_spec())
+        eat(GoTokenKind.GTK_SEMI)
+        let sp = ast.append_extra(specs)
+        ast.add_node(GoNodeKind.GNK_IMPORT_DECL, s, prev_end(), l, prev_line(), sp, specs.len(), grouped, 0)
+
+    mut fn parse_const_decl() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var specs = []
+        var grouped: isize = 0
+        var iota_val: isize = 0
+        var prev_type: isize = 0
+        var prev_spec: isize = 0
+        if eat(GoTokenKind.GTK_LPAREN):
+            grouped = 1
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RPAREN or at_eof():
+                    break
+                let loop_pos = pos
+                let sp_start = cur_start()
+                let sp_line = cur_line()
+                var names_s = []
+                var names_e = []
+                if cur_tag() == GoTokenKind.GTK_IDENT:
+                    let nt = advance()
+                    names_s.push(tokens.get_start(nt))
+                    names_e.push(tokens.get_end(nt))
+                    while eat(GoTokenKind.GTK_COMMA) and cur_tag() == GoTokenKind.GTK_IDENT:
+                        let mt = advance()
+                        names_s.push(tokens.get_start(mt))
+                        names_e.push(tokens.get_end(mt))
+                var ty: isize = 0
+                if cur_tag() != GoTokenKind.GTK_EQ and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RPAREN:
+                    ty = parse_type()
+                var vals = []
+                var inherited: isize = 0
+                var has_eq = false
+                if eat(GoTokenKind.GTK_EQ):
+                    has_eq = true
+                    for v in parse_expr_list():
+                        vals.push(v)
+                    prev_type = ty
+                else if ty == 0:
+                    inherited = 1
+                    ty = prev_type
+                    if prev_spec > 0:
+                        var vi: isize = 0
+                        while vi < ast.const_spec_value_count(prev_spec):
+                            vals.push(ast.var_spec_value(prev_spec, vi))
+                            vi += 1
+                var ex_items = [ty, inherited]
+                var ni: isize = 0
+                while ni < names_s.len():
+                    ex_items.push(names_s[ni])
+                    ex_items.push(names_e[ni])
+                    ni += 1
+                for v in vals:
+                    ex_items.push(v)
+                let ex = ast.append_extra(ex_items)
+                let spec_id = ast.add_node(GoNodeKind.GNK_VALUE_SPEC, sp_start, prev_end(), sp_line, prev_line(), ex, names_s.len(), iota_val, vals.len())
+                specs.push(spec_id)
+                if has_eq:
+                    prev_spec = spec_id
+                iota_val += 1
+                if pos == loop_pos:
+                    advance()
+                skip_semis()
+            expect(GoTokenKind.GTK_RPAREN, "expected ')' in const decl")
+        else:
+            let sp_start = cur_start()
+            let sp_line = cur_line()
+            var names_s = []
+            var names_e = []
+            if cur_tag() == GoTokenKind.GTK_IDENT:
+                let nt = advance()
+                names_s.push(tokens.get_start(nt))
+                names_e.push(tokens.get_end(nt))
+                while eat(GoTokenKind.GTK_COMMA) and cur_tag() == GoTokenKind.GTK_IDENT:
+                    let mt = advance()
+                    names_s.push(tokens.get_start(mt))
+                    names_e.push(tokens.get_end(mt))
+            var ty: isize = 0
+            if cur_tag() != GoTokenKind.GTK_EQ and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RBRACE and not at_eof():
+                ty = parse_type()
+            let vals = if eat(GoTokenKind.GTK_EQ): parse_expr_list() else: []
+            var ex_items = [ty, 0]
+            var ni: isize = 0
+            while ni < names_s.len():
+                ex_items.push(names_s[ni])
+                ex_items.push(names_e[ni])
+                ni += 1
+            for v in vals:
+                ex_items.push(v)
+            let ex = ast.append_extra(ex_items)
+            specs.push(ast.add_node(GoNodeKind.GNK_VALUE_SPEC, sp_start, prev_end(), sp_line, prev_line(), ex, names_s.len(), 0, vals.len()))
+        eat(GoTokenKind.GTK_SEMI)
+        let sp = ast.append_extra(specs)
+        ast.add_node(GoNodeKind.GNK_CONST_DECL, s, prev_end(), l, prev_line(), sp, specs.len(), grouped, 0)
+
+    mut fn parse_var_spec() -> isize:
+        let sp_start = cur_start()
+        let sp_line = cur_line()
+        var names_s = []
+        var names_e = []
+        if cur_tag() == GoTokenKind.GTK_IDENT:
+            let nt = advance()
+            names_s.push(tokens.get_start(nt))
+            names_e.push(tokens.get_end(nt))
+            while eat(GoTokenKind.GTK_COMMA) and cur_tag() == GoTokenKind.GTK_IDENT:
+                let mt = advance()
+                names_s.push(tokens.get_start(mt))
+                names_e.push(tokens.get_end(mt))
+        var ty: isize = 0
+        if cur_tag() != GoTokenKind.GTK_EQ and cur_tag() != GoTokenKind.GTK_SEMI and cur_tag() != GoTokenKind.GTK_RPAREN and cur_tag() != GoTokenKind.GTK_RBRACE and not at_eof():
+            ty = parse_type()
+        let vals = if eat(GoTokenKind.GTK_EQ): parse_expr_list() else: []
+        var ex_items = [ty, 0]
+        var ni: isize = 0
+        while ni < names_s.len():
+            ex_items.push(names_s[ni])
+            ex_items.push(names_e[ni])
+            ni += 1
+        for v in vals:
+            ex_items.push(v)
+        let ex = ast.append_extra(ex_items)
+        ast.add_node(GoNodeKind.GNK_VALUE_SPEC, sp_start, prev_end(), sp_line, prev_line(), ex, names_s.len(), -1, vals.len())
+
+    mut fn parse_var_decl() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var specs = []
+        var grouped: isize = 0
+        if eat(GoTokenKind.GTK_LPAREN):
+            grouped = 1
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RPAREN or at_eof():
+                    break
+                let loop_pos = pos
+                specs.push(parse_var_spec())
+                if pos == loop_pos:
+                    advance()
+                skip_semis()
+            expect(GoTokenKind.GTK_RPAREN, "expected ')' in var decl")
+        else:
+            specs.push(parse_var_spec())
+        eat(GoTokenKind.GTK_SEMI)
+        let sp = ast.append_extra(specs)
+        ast.add_node(GoNodeKind.GNK_VAR_DECL, s, prev_end(), l, prev_line(), sp, specs.len(), grouped, 0)
+
+    mut fn parse_type_spec() -> isize:
+        let sp_start = cur_start()
+        let sp_line = cur_line()
+        var ns = sp_start
+        var ne = sp_start
+        if cur_tag() == GoTokenKind.GTK_IDENT:
+            let nt = advance()
+            ns = tokens.get_start(nt)
+            ne = tokens.get_end(nt)
+        let tparams = if is_type_param_list_start(): parse_param_list(GoTokenKind.GTK_LBRACKET, GoTokenKind.GTK_RBRACKET, true) else: []
+        var is_alias: isize = 0
+        if eat(GoTokenKind.GTK_EQ):
+            is_alias = 1
+        let ty = parse_type()
+        var ex_items = [ty, tparams.len()]
+        for tp in tparams:
+            ex_items.push(tp)
+        let ex = ast.append_extra(ex_items)
+        ast.add_node(GoNodeKind.GNK_TYPE_SPEC, sp_start, prev_end(), sp_line, prev_line(), ns, ne, is_alias, ex)
+
+    mut fn parse_type_decl() -> isize:
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var specs = []
+        var grouped: isize = 0
+        if eat(GoTokenKind.GTK_LPAREN):
+            grouped = 1
+            while not at_eof() and cur_tag() != GoTokenKind.GTK_RPAREN:
+                skip_semis()
+                if cur_tag() == GoTokenKind.GTK_RPAREN or at_eof():
+                    break
+                let loop_pos = pos
+                specs.push(parse_type_spec())
+                if pos == loop_pos:
+                    advance()
+                skip_semis()
+            expect(GoTokenKind.GTK_RPAREN, "expected ')' in type decl")
+        else:
+            specs.push(parse_type_spec())
+        eat(GoTokenKind.GTK_SEMI)
+        let sp = ast.append_extra(specs)
+        ast.add_node(GoNodeKind.GNK_TYPE_DECL, s, prev_end(), l, prev_line(), sp, specs.len(), grouped, 0)
+
+    mut fn parse_func_decl() -> isize:
+        let start_tok = pos
+        let s = cur_start()
+        let l = cur_line()
+        advance()
+        var recv: isize = 0
+        if cur_tag() == GoTokenKind.GTK_LPAREN:
+            let rlist = parse_param_list(GoTokenKind.GTK_LPAREN, GoTokenKind.GTK_RPAREN, false)
+            if rlist.len() > 0:
+                recv = rlist[0]
+        if cur_tag() != GoTokenKind.GTK_IDENT:
+            return recover_decl(start_tok)
+        let name_tok = advance()
+        let ns = tokens.get_start(name_tok)
+        let ne = tokens.get_end(name_tok)
+        let tparams = if cur_tag() == GoTokenKind.GTK_LBRACKET: parse_param_list(GoTokenKind.GTK_LBRACKET, GoTokenKind.GTK_RBRACKET, true) else: []
+        if cur_tag() != GoTokenKind.GTK_LPAREN:
+            return recover_decl(start_tok)
+        let param_open = pos
+        let params = parse_param_list(GoTokenKind.GTK_LPAREN, GoTokenKind.GTK_RPAREN, false)
+        if tokens.get_tag(pos - 1) != GoTokenKind.GTK_RPAREN and pos > param_open:
+            return recover_decl(start_tok)
+        let results = parse_result_list()
+        var body: isize = 0
+        if cur_tag() == GoTokenKind.GTK_LBRACE:
+            body = parse_block()
+        else if cur_tag() != GoTokenKind.GTK_SEMI and not at_eof():
+            return recover_decl(start_tok)
+        eat(GoTokenKind.GTK_SEMI)
+        var ex_items = [recv, tparams.len(), params.len(), results.len()]
+        for tp in tparams:
+            ex_items.push(tp)
+        for p in params:
+            ex_items.push(p)
+        for r in results:
+            ex_items.push(r)
+        let ex = ast.append_extra(ex_items)
+        ast.add_node(GoNodeKind.GNK_FUNC_DECL, s, prev_end(), l, prev_line(), ns, ne, body, ex)
+
+    pub move fn parse_file() -> GoAstPool:
+        let total_dirs = ast.directive_count()
+        var next_dir: isize = 0
+        skip_semis()
+        ast.file_dir_start = 0
+        while next_dir < total_dirs and ast.dir_before_tok[next_dir] <= pos:
+            ast.dir_owner_decl[next_dir] = GO_DIR_FILE
+            next_dir += 1
+        ast.file_dir_end = next_dir
+        if eat(GoTokenKind.GTK_KW_PACKAGE):
+            if cur_tag() == GoTokenKind.GTK_IDENT:
+                let pt = advance()
+                ast.package_start = tokens.get_start(pt)
+                ast.package_end = tokens.get_end(pt)
+            eat(GoTokenKind.GTK_SEMI)
+        while not at_eof():
+            skip_semis()
+            if at_eof():
+                break
+            let decl_tok = pos
+            let decl_line = cur_line()
+            let range_start = next_dir
+            while next_dir < total_dirs and ast.dir_before_tok[next_dir] <= decl_tok:
+                next_dir += 1
+            let range_end = next_dir
+            var attached_start = range_end
+            var expect_line = decl_line - 1
+            var di = range_end - 1
+            while di >= range_start:
+                if ast.dir_lines[di] == expect_line:
+                    attached_start = di
+                    expect_line -= 1
+                    di -= 1
+                else:
+                    break
+            let decl_idx = ast.decl_count()
+            var ai = attached_start
+            while ai < range_end:
+                ast.dir_owner_decl[ai] = decl_idx
+                ai += 1
+            let t = cur_tag()
+            var decl_id: isize = 0
+            if t == GoTokenKind.GTK_KW_IMPORT:
+                decl_id = parse_import_decl()
+            else if t == GoTokenKind.GTK_KW_CONST:
+                decl_id = parse_const_decl()
+            else if t == GoTokenKind.GTK_KW_VAR:
+                decl_id = parse_var_decl()
+            else if t == GoTokenKind.GTK_KW_TYPE:
+                decl_id = parse_type_decl()
+            else if t == GoTokenKind.GTK_KW_FUNC:
+                decl_id = parse_func_decl()
+            else:
+                decl_id = recover_decl(decl_tok)
+            ast.push_decl(decl_id, attached_start, range_end)
+            if pos == decl_tok:
+                advance()
+        ast.eof_dir_start = next_dir
+        ast.eof_dir_end = total_dirs
+        var ei = next_dir
+        while ei < total_dirs:
+            ast.dir_owner_decl[ei] = GO_DIR_EOF
+            ei += 1
+        ast
