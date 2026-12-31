@@ -160,15 +160,15 @@ fn prelude_snapshot_sha256_text(text: &str) -> str:
     sha256_hash_str(text, &raw mut digest[0] as *mut u8)
     sha256_hex(&digest[0] as *const u8)
 
-fn prelude_snapshot_fingerprint_with_id(compiler_id: &str, prelude_mode: i32, include_rt: bool, target_name: &str) -> str:
+fn prelude_snapshot_fingerprint_with_id(compiler_id: &str, prelude_mode: i32, include_rt: bool, target_name: &str, runtime_profile: i32 = RT_PROFILE_HOSTED_RUNTIME()) -> str:
     if compiler_id.len() == 0:
         return ""
     let rt_flag = include_rt as i32
     let bundle_fp = bundle_prelude_interfaces_fingerprint()
-    prelude_snapshot_sha256_text(f"prelude-snapshot\tv{PRELUDE_SNAPSHOT_FORMAT_VERSION}\tcompiler:{compiler_id}\tmode:{prelude_mode}\trt:{rt_flag}\ttarget:{target_name}\tbundles:{bundle_fp}\n")
+    prelude_snapshot_sha256_text(f"prelude-snapshot\tv{PRELUDE_SNAPSHOT_FORMAT_VERSION}\tcompiler:{compiler_id}\tmode:{prelude_mode}\trt:{rt_flag}\tprofile:{runtime_profile}\ttarget:{target_name}\tbundles:{bundle_fp}\n")
 
-fn prelude_snapshot_fingerprint(prelude_mode: i32, include_rt: bool) -> str:
-    prelude_snapshot_fingerprint_with_id(prelude_snapshot_compiler_identity(), prelude_mode, include_rt, target_spec_resolved_name())
+fn prelude_snapshot_fingerprint(prelude_mode: i32, include_rt: bool, runtime_profile: i32 = RT_PROFILE_HOSTED_RUNTIME()) -> str:
+    prelude_snapshot_fingerprint_with_id(prelude_snapshot_compiler_identity(), prelude_mode, include_rt, target_spec_resolved_name(), runtime_profile)
 
 fn prelude_snapshot_dir(project_root: &str) -> str:
     let env_dir = runtime_getenv("WITH_PRELUDE_SNAPSHOT_DIR")

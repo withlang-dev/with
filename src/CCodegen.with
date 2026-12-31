@@ -141,6 +141,9 @@ enum CcBuiltin: i32:
     FIBER_WAIT_CANCELLED
     FIBER_SET_CANCELLED_RETURN
     FIBER_WAS_CANCELLED_RETURN
+    THREAD_SCOPE_CREATE
+    THREAD_SCOPE_JOIN_ALL
+    THREAD_SCOPE_DESTROY
 
 impl Copy for CcBuiltin
 
@@ -830,6 +833,8 @@ impl CCodegen:
     fn fn_c_name(fn_sym: i32) -> str:
         if fn_sym == 0:
             return "sym0"
+        if sema.no_std != 0 and fn_sym_has_flag(fn_sym, FnFlags.ENTRY):
+            return "main"
         let export_name = fn_c_export_name(fn_sym)
         if export_name.len() > 0:
             return cc_sanitize_ident(export_name)
@@ -844,8 +849,29 @@ impl CCodegen:
     fn fn_c_name_is_internal(fn_sym: i32) -> bool:
         if fn_sym == 0 or fn_c_export_name(fn_sym).len() > 0:
             return false
+        if sema.no_std != 0 and fn_sym_has_flag(fn_sym, FnFlags.ENTRY):
+            return false
         let id = cc_sanitize_ident(cc_intern_resolve(intern, fn_sym))
         not (fn_decl_is_public(fn_sym) and cc_is_public_abi_name(id))
+
+    fn fn_sym_has_flag(fn_sym: i32, flag: i32) -> bool:
+        for di in 0..ast.decl_count():
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) != NodeKind.NK_FN_DECL:
+                continue
+            if ast.get_data0(decl) == fn_sym and (ast.get_data2(decl) / flag) % 2 == 1:
+                return true
+        false
+
+    mut fn find_panic_handler_c_call(msg_expr: &str) -> str:
+        if sema.panic_handler_fn_sym == 0:
+            return "__builtin_trap()"
+        let cname = fn_c_name(sema.panic_handler_fn_sym)
+        if sema.panic_handler_param_count == 0:
+            return cname ++ "()"
+        if sema.panic_handler_param_count == 1:
+            return cname ++ "(" ++ msg_expr ++ ")"
+        "__builtin_trap()"
 
     fn global_c_name(sym: i32) -> str:
         if sym == 0:
@@ -3493,7 +3519,10 @@ impl CCodegen:
         let rhs_ptr = type_is_raw_pointer_tid(rhs_tid)
         if lhs_ptr and rhs_ptr and op == BinaryOp.OP_SUB:
             return "((intptr_t)((uintptr_t)(" ++ lhs ++ ") - (uintptr_t)(" ++ rhs ++ ")))"
-        if lhs_ptr and rhs_ptr and (op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ or op == BinaryOp.OP_LT or op == BinaryOp.OP_GT or op == BinaryOp.OP_LTE or op == BinaryOp.OP_GTE):
+        if lhs_ptr and rhs_ptr and (op == BinaryOp.OP_EQ or op == BinaryOp.OP_NEQ):
+            let tok = binop_token(op)
+            return "((const void*)(" ++ lhs ++ ") " ++ tok ++ " (const void*)(" ++ rhs ++ "))"
+        if lhs_ptr and rhs_ptr and (op == BinaryOp.OP_LT or op == BinaryOp.OP_GT or op == BinaryOp.OP_LTE or op == BinaryOp.OP_GTE):
             let tok = binop_token(op)
             return "((uintptr_t)(" ++ lhs ++ ") " ++ tok ++ " (uintptr_t)(" ++ rhs ++ "))"
         if lhs_ptr and (op == BinaryOp.OP_ADD or op == BinaryOp.OP_SUB):
@@ -5530,8 +5559,10 @@ impl CCodegen:
             return sema.ty_void as i32
         if kind == CcBuiltin.ATOMIC_FENCE:
             return sema.ty_void as i32
-        if kind == CcBuiltin.FIBER_SET_CANCELLED_RETURN:
+        if kind == CcBuiltin.FIBER_SET_CANCELLED_RETURN or kind == CcBuiltin.THREAD_SCOPE_JOIN_ALL or kind == CcBuiltin.THREAD_SCOPE_DESTROY:
             return sema.ty_void as i32
+        if kind == CcBuiltin.THREAD_SCOPE_CREATE:
+            return sema.ty_i64 as i32
         if kind == CcBuiltin.FIBER_IS_CANCELLED or kind == CcBuiltin.FIBER_WAIT_CANCELLED or kind == CcBuiltin.FIBER_WAS_CANCELLED_RETURN:
             return sema.ty_i32 as i32
         if kind == CcBuiltin.STR_LEN:
@@ -6244,6 +6275,9 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.FIBER_WAIT_CANCELLED: return CcBuiltin.FIBER_WAIT_CANCELLED
     if intrinsic == MirIntrinsic.FIBER_SET_CANCELLED_RETURN: return CcBuiltin.FIBER_SET_CANCELLED_RETURN
     if intrinsic == MirIntrinsic.FIBER_WAS_CANCELLED_RETURN: return CcBuiltin.FIBER_WAS_CANCELLED_RETURN
+    if intrinsic == MirIntrinsic.THREAD_SCOPE_CREATE: return CcBuiltin.THREAD_SCOPE_CREATE
+    if intrinsic == MirIntrinsic.THREAD_SCOPE_JOIN_ALL: return CcBuiltin.THREAD_SCOPE_JOIN_ALL
+    if intrinsic == MirIntrinsic.THREAD_SCOPE_DESTROY: return CcBuiltin.THREAD_SCOPE_DESTROY
     CcBuiltin.NONE
 
 impl CCodegen:
@@ -6664,6 +6698,25 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
+        if kind == CcBuiltin.THREAD_SCOPE_CREATE:
+            var out = if has_ret != 0: "    " ++ place_text(body, dest_place) ++ " = with_thread_scope_create();\n" else: "    (void)with_thread_scope_create();\n"
+            out = out ++ f"    goto bb{next_bb};"
+            return out
+
+        if kind == CcBuiltin.THREAD_SCOPE_JOIN_ALL:
+            if argc < 1:
+                fail("thread_scope_join_all expects scope handle")
+                return "    abort();"
+            let sh = operand_text(body, call_arg_operand(body, args_id, 0))
+            return "    with_thread_scope_join_all((int64_t)(" ++ sh ++ "));\n" ++ f"    goto bb{next_bb};"
+
+        if kind == CcBuiltin.THREAD_SCOPE_DESTROY:
+            if argc < 1:
+                fail("thread_scope_destroy expects scope handle")
+                return "    abort();"
+            let sh = operand_text(body, call_arg_operand(body, args_id, 0))
+            return "    with_thread_scope_destroy((int64_t)(" ++ sh ++ "));\n" ++ f"    goto bb{next_bb};"
+
         ""
 
     mut fn emit_builtin_string_call_term(body: &MirBody, kind: CcBuiltin, args_id: i32, dest_place: i32, next_bb: i32, argc: i32, ret_tid: i32, has_ret: i32) -> str:
@@ -6887,9 +6940,23 @@ impl CCodegen:
                 fail("closure_clone expects one argument")
                 return "    abort();"
             let text = operand_text(body, call_arg_operand(body, args_id, 0))
-            var out = "    if ((((intptr_t)(" ++ text ++ ").ctx) & 3) == 2) { abort(); } /* emit-c: an owning closure's clone is not modeled */\n"
+            var out = "    " ++ cc_lbrace() ++ " __typeof__(" ++ text ++ ") __with_cl = " ++ text ++ "; "
+            if target_spec_supports_pointer_bit_tagging():
+                out = out ++ "if ((((uintptr_t)__with_cl.ctx) & 3u) == 2u) " ++ cc_lbrace() ++ " "
+                out = out ++ "WithClosureCellHeader* __with_hdr = (WithClosureCellHeader*)(((uintptr_t)__with_cl.ctx) - 2u); "
+                out = out ++ "if (!__with_hdr->clone_fn) with_panic(WITH_STR_LIT(\"cannot clone this `move` closure: a capture is not Clone\"), WITH_STR_LIT(\"\"), 0); "
+                out = out ++ "__with_cl.ctx = (void*)(((uintptr_t)__with_hdr->clone_fn(__with_hdr)) | 2u); "
+                out = out ++ cc_rbrace() ++ " "
+            else:
+                out = out ++ "if (__with_cl.ctx != 0) " ++ cc_lbrace() ++ " "
+                out = out ++ "WithClosureCellHeader* __with_hdr = (WithClosureCellHeader*)__with_cl.ctx; "
+                out = out ++ "if (__with_hdr->drop_fn != 0) " ++ cc_lbrace() ++ " "
+                out = out ++ "if (!__with_hdr->clone_fn) with_panic(WITH_STR_LIT(\"cannot clone this `move` closure: a capture is not Clone\"), WITH_STR_LIT(\"\"), 0); "
+                out = out ++ "__with_cl.ctx = __with_hdr->clone_fn(__with_hdr); "
+                out = out ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ " "
             if has_ret != 0:
-                out = out ++ "    " ++ place_text(body, dest_place) ++ " = " ++ text ++ ";\n"
+                out = out ++ place_text(body, dest_place) ++ " = __with_cl; "
+            out = out ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
@@ -7105,6 +7172,33 @@ impl CCodegen:
         0
 
     mut fn emit_builtin_generic_call_term(body: &MirBody, callee_operand: i32, args_id: i32, dest_place: i32, next_bb: i32) -> str:
+        let gc_node = body.call_ast_node(args_id)
+        if gc_node > 0:
+            let cb = sema.call_builtin(gc_node)
+            if cb == CallBuiltin.ScopeSpawn and call_arg_count(body, args_id) > 1:
+                let argc = call_arg_count(body, args_id)
+                let scope_text = operand_text(body, call_arg_operand(body, args_id, 0))
+                let worker_text = operand_text(body, call_arg_operand(body, args_id, argc - 1))
+                var out = "    " ++ cc_lbrace() ++ " int64_t __with_sc = (int64_t)(" ++ scope_text ++ "); "
+                out = out ++ "__typeof__(" ++ worker_text ++ ") __with_wk = " ++ worker_text ++ "; "
+                out = out ++ "int64_t __with_th = with_thread_spawn((uint8_t*)__with_wk.fn_ptr, (uint8_t*)__with_wk.ctx); "
+                out = out ++ "int32_t __with_idx = with_thread_scope_track(__with_sc, __with_th); "
+                if dest_place >= 0:
+                    let dst_ty = c_type(place_tid(body, dest_place), 0)
+                    out = out ++ place_text(body, dest_place) ++ " = (" ++ dst_ty ++ ")" ++ cc_lbrace() ++ " __with_sc, __with_idx, __with_th " ++ cc_rbrace() ++ "; "
+                out = out ++ cc_rbrace() ++ "\n"
+                out = out ++ f"    goto bb{next_bb};"
+                return out
+            if cb == CallBuiltin.ScopedJoin and call_arg_count(body, args_id) > 0:
+                let recv_text = operand_text(body, call_arg_operand(body, args_id, 0))
+                var out = "    " ++ cc_lbrace() ++ " __typeof__(" ++ recv_text ++ ") __with_sjh = " ++ recv_text ++ "; "
+                out = out ++ "int32_t __with_jr = with_thread_scope_join(__with_sjh.scope, __with_sjh.index, __with_sjh.handle); "
+                if dest_place >= 0 and not is_void_tid(place_tid(body, dest_place)):
+                    let dst_ty = c_type(place_tid(body, dest_place), 0)
+                    out = out ++ place_text(body, dest_place) ++ " = (" ++ dst_ty ++ ")__with_jr; "
+                out = out ++ cc_rbrace() ++ "\n"
+                out = out ++ f"    goto bb{next_bb};"
+                return out
         let callee_sym = call_callee_fn_sym(body, callee_operand)
         let name = cc_base_name(cc_intern_resolve(intern, callee_sym))
         if name == "transmute":
@@ -7942,6 +8036,11 @@ impl CCodegen:
                 return "    abort();"
             let callee = resolve_call_callee_text(body, bb, d0, d1, d2)
             let ret_tid = call_return_tid(body, bb, d0, d1, d2)
+            if sema.no_std != 0 and (callee == "with_panic_ref" or callee == "with_panic"):
+                if body.fn_sym == sema.panic_handler_fn_sym:
+                    return "    __builtin_trap();"
+                let msg_expr = if body.call_arg_counts[d1] >= 1: operand_text(body, call_arg_operand(body, d1, 0)) else: "WITH_STR_LIT(\"panic\")"
+                return "    __with_no_std_panic(" ++ msg_expr ++ ");\n    __builtin_trap();"
             if callee == "/*unresolved_call*/" or callee == "/*ambiguous_call*/" or callee == "/*ambiguous_method*/":
                 return "    abort();"
             call_lends = []
@@ -8934,6 +9033,10 @@ impl CCodegen:
                 continue
             if should_emit_extern_fn_decl(ast.get_data0(decl), referenced) == false:
                 continue
+            if sema.no_std != 0:
+                let ename = extern_sym_c_name(ast.get_data0(decl))
+                if ename == "with_panic_ref" or ename == "with_panic":
+                    continue
             out = out ++ emit_extern_fn_decl(decl)
         if out.len() > 0:
             out = out ++ "\n"
@@ -9300,7 +9403,7 @@ impl CCodegen:
             if align > max_align: max_align = align
             offset = (offset + align - 1) / align * align + size
         let env_size = (offset + max_align - 1) / max_align * max_align
-        if env_size <= 7: CC_CLOSURE_ENV_INLINE else: CC_CLOSURE_ENV_CELL
+        if target_spec_supports_pointer_bit_tagging() and env_size <= 7: CC_CLOSURE_ENV_INLINE else: CC_CLOSURE_ENV_CELL
 
     fn local_is_indirect_capture(body: &MirBody, local_id: i32) -> bool:
         if body.anonymous_type == 0 or local_id < 1 or local_id > body.anonymous_capture_count:
@@ -9346,11 +9449,14 @@ impl CCodegen:
                     let decl = if kind == CC_CLOSURE_ENV_BY_PLACE: c_decl(tid, "(*" ++ field ++ ")") else: c_decl(tid, field)
                     out = out ++ " " ++ decl ++ ";"
                 out = out ++ " " ++ cc_rbrace() ++ ";\n"
+            if kind == CC_CLOSURE_ENV_BY_PLACE and not target_spec_supports_pointer_bit_tagging():
+                let cell = closure_cell_struct(idx)
+                out = out ++ cell ++ " " ++ cc_lbrace() ++ " WithClosureCellHeader hdr; " ++ env ++ " env; " ++ cc_rbrace() ++ ";\n"
             if kind == CC_CLOSURE_ENV_INLINE:
                 any_inline = true
             if kind == CC_CLOSURE_ENV_CELL:
                 let cell = closure_cell_struct(idx)
-                out = out ++ cell ++ " " ++ cc_lbrace() ++ " void (*drop_fn)(void*); void* (*clone_fn)(void*); " ++ env ++ " env; " ++ cc_rbrace() ++ ";\n"
+                out = out ++ cell ++ " " ++ cc_lbrace() ++ " WithClosureCellHeader hdr; " ++ env ++ " env; " ++ cc_rbrace() ++ ";\n"
                 var drops = ""
                 for ci in 0..count:
                     let call = drop_call_text(f"c->env.c{ci}", body.local_type_ids[ci + 1], true)
@@ -9378,7 +9484,8 @@ impl CCodegen:
                 continue
             if closure_env_kinds[idx] != CC_CLOSURE_ENV_BY_PLACE or closure_in_loop[idx] != 0:
                 continue
-            out = out ++ "    " ++ closure_env_struct(idx as i32) ++ f" __with_env_{idx}_s __attribute__((unused));\n"
+            let slot_ty = if target_spec_supports_pointer_bit_tagging(): closure_env_struct(idx as i32) else: closure_cell_struct(idx as i32)
+            out = out ++ "    " ++ slot_ty ++ f" __with_env_{idx}_s __attribute__((unused));\n"
         out
 
     mut fn closure_value_text(body: &MirBody, const_id: i32) -> str:
@@ -9397,14 +9504,25 @@ impl CCodegen:
         let env = closure_env_struct(idx)
         var out = "(" ++ cc_lbrace()
         if kind == CC_CLOSURE_ENV_BY_PLACE:
+            if target_spec_supports_pointer_bit_tagging():
+                if closure_in_loop[idx] != 0:
+                    out = out ++ " " ++ env ++ "* __with_env = (" ++ env ++ "*)__builtin_alloca(sizeof(" ++ env ++ "));"
+                else:
+                    out = out ++ " " ++ env ++ f"* __with_env = &__with_env_{idx}_s;"
+                for ci in 0..count:
+                    let src = local_base_text(body, closure_body.anonymous_capture_sources[ci])
+                    out = out ++ f" __with_env->c{ci} = (__typeof__(__with_env->c{ci}))&(" ++ src ++ ");"
+                return out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", (void*)__with_env " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
+            let bcell = closure_cell_struct(idx)
             if closure_in_loop[idx] != 0:
-                out = out ++ " " ++ env ++ "* __with_env = (" ++ env ++ "*)__builtin_alloca(sizeof(" ++ env ++ "));"
+                out = out ++ " " ++ bcell ++ "* __with_bcell = (" ++ bcell ++ "*)__builtin_alloca(sizeof(" ++ bcell ++ "));"
             else:
-                out = out ++ " " ++ env ++ f"* __with_env = &__with_env_{idx}_s;"
+                out = out ++ " " ++ bcell ++ f"* __with_bcell = &__with_env_{idx}_s;"
+            out = out ++ " __with_bcell->hdr.drop_fn = 0; __with_bcell->hdr.clone_fn = 0;"
             for ci in 0..count:
                 let src = local_base_text(body, closure_body.anonymous_capture_sources[ci])
-                out = out ++ f" __with_env->c{ci} = (__typeof__(__with_env->c{ci}))&(" ++ src ++ ");"
-            return out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", (void*)__with_env " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
+                out = out ++ f" __with_bcell->env.c{ci} = (__typeof__(__with_bcell->env.c{ci}))&(" ++ src ++ ");"
+            return out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", (void*)__with_bcell " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
         if kind == CC_CLOSURE_ENV_INLINE:
             out = out ++ " " ++ env ++ " __with_env;"
             for ci in 0..count:
@@ -9413,14 +9531,15 @@ impl CCodegen:
             return out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", __with_closure_inline_ctx(&__with_env, sizeof(__with_env)) " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
         let cell = closure_cell_struct(idx)
         out = out ++ " " ++ cell ++ "* __with_cell = (" ++ cell ++ "*)with_alloc_aligned((int64_t)sizeof(" ++ cell ++ "), (int64_t)_Alignof(" ++ cell ++ "));"
-        out = out ++ " __with_cell->drop_fn = " ++ fn_name ++ "_drop;"
-        out = out ++ " __with_cell->clone_fn = " ++ (if closure_cell_clonable(idx): fn_name ++ "_clone;" else: "0;")
+        out = out ++ " __with_cell->hdr.drop_fn = " ++ fn_name ++ "_drop;"
+        out = out ++ " __with_cell->hdr.clone_fn = " ++ (if closure_cell_clonable(idx): fn_name ++ "_clone;" else: "0;")
         for ci in 0..count:
             let src = local_base_text(body, closure_body.anonymous_capture_sources[ci])
             out = out ++ f" memcpy(&__with_cell->env.c{ci}, &(" ++ src ++ f"), sizeof(__with_cell->env.c{ci}));"
             if sema.type_needs_drop_frozen(closure_body.local_type_ids[ci + 1]) != 0:
                 out = out ++ " memset(&(" ++ src ++ "), 0, sizeof(" ++ src ++ "));"
-        out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", (void*)((uintptr_t)__with_cell | 2u) " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
+        let cell_ctx = if target_spec_supports_pointer_bit_tagging(): "(void*)((uintptr_t)__with_cell | 2u)" else: "(void*)__with_cell"
+        out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", " ++ cell_ctx ++ " " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
 
     mut fn emit_closure_body(idx: i32) -> str:
         let body = closure_body_at(idx)
@@ -9436,7 +9555,10 @@ impl CCodegen:
         if kind == CC_CLOSURE_ENV_NONE:
             prologue = "    (void)__with_ctx;\n"
         else if kind == CC_CLOSURE_ENV_BY_PLACE:
-            prologue = "    " ++ env ++ "* __with_env = (" ++ env ++ "*)__with_ctx;\n"
+            if target_spec_supports_pointer_bit_tagging():
+                prologue = "    " ++ env ++ "* __with_env = (" ++ env ++ "*)__with_ctx;\n"
+            else:
+                prologue = "    " ++ env ++ "* __with_env = &((" ++ closure_cell_struct(idx) ++ "*)__with_ctx)->env;\n"
             for ci in 0..count:
                 let li = ci + 1
                 prologue = prologue ++ "    " ++ c_decl(body.local_type_ids[li], f"(*_{li})") ++ f" __attribute__((unused)) = __with_env->c{ci};\n"
@@ -9448,7 +9570,10 @@ impl CCodegen:
                 prologue = prologue ++ "    " ++ c_decl(body.local_type_ids[li], f"_{li}") ++ " __attribute__((unused));\n"
                 prologue = prologue ++ f"    memcpy(&_{li}, &__with_env->c{ci}, sizeof(_{li}));\n"
         else:
-            prologue = "    " ++ env ++ "* __with_env = &((" ++ closure_cell_struct(idx) ++ "*)((uintptr_t)__with_ctx - 2u))->env;\n"
+            if target_spec_supports_pointer_bit_tagging():
+                prologue = "    " ++ env ++ "* __with_env = &((" ++ closure_cell_struct(idx) ++ "*)((uintptr_t)__with_ctx - 2u))->env;\n"
+            else:
+                prologue = "    " ++ env ++ "* __with_env = &((" ++ closure_cell_struct(idx) ++ "*)__with_ctx)->env;\n"
             for ci in 0..count:
                 let li = ci + 1
                 prologue = prologue ++ "    " ++ c_decl(body.local_type_ids[li], f"(*_{li})") ++ f" __attribute__((unused)) = &__with_env->c{ci};\n"
@@ -9671,6 +9796,8 @@ impl CCodegen:
         "    }\n"
 
     mut fn emit_main_wrapper(skipped_inits: &List[i32]) -> str:
+        if sema.no_std != 0:
+            return ""
         let main_sym = find_main_sym()
         if main_sym == 0:
             if global_init_syms.len() > 0:
@@ -9681,16 +9808,23 @@ impl CCodegen:
         let ret_tid = if sig_idx >= 0: c_sig_return_type(sig_idx) else: sema.ty_void
         var out = "int main(int argc, char** argv) " ++ cc_lbrace() ++ "\n"
         out = out ++ "    with_runtime_set_argv(argc, argv);\n"
-        out = out ++ emit_runtime_fiber_config_call()
-        out = out ++ "    with_runtime_init();\n"
+        if sema.runtime_available != 0:
+            out = out ++ emit_runtime_fiber_config_call()
+            out = out ++ "    with_runtime_init();\n"
         out = out ++ global_init_calls_text(skipped_inits)
         if is_void_tid(ret_tid):
             out = out ++ "    " ++ main_name ++ "();\n"
-            out = out ++ "    with_runtime_shutdown();\n"
+            if sema.runtime_available != 0:
+                out = out ++ "    with_runtime_shutdown();\n"
+            else:
+                out = out ++ "    with_debug_alloc_report_leaks();\n"
             out = out ++ "    return 0;\n"
         else:
             out = out ++ "    int __with_exit_code = (int)(" ++ main_name ++ "());\n"
-            out = out ++ "    with_runtime_shutdown();\n"
+            if sema.runtime_available != 0:
+                out = out ++ "    with_runtime_shutdown();\n"
+            else:
+                out = out ++ "    with_debug_alloc_report_leaks();\n"
             out = out ++ "    return __with_exit_code;\n"
         out = out ++ cc_rbrace() ++ "\n"
         out
@@ -9717,6 +9851,10 @@ impl CCodegen:
         out.write("#include <sys/resource.h>\n")
         out.write("#include <sys/stat.h>\n")
         out.write("#include \"with_runtime.h\"\n\n")
+        if sema.no_std != 0:
+            out.write("static void __with_no_std_panic(with_str _m);\n")
+            out.write("#define with_panic(_m, _f, _l) __with_no_std_panic(_m)\n\n")
+        out.write("typedef struct { void (*drop_fn)(void*); void* (*clone_fn)(void*); } WithClosureCellHeader;\n\n")
         out.write(cc_emit_checked_arith_helpers())
         out.write(cc_emit_str_range_view_helper())
         out.write("/* Extra runtime declarations */\n")
@@ -9771,8 +9909,15 @@ impl CCodegen:
         out.write("extern int64_t with_hasher_finish(uint8_t*);\n")
         out.write("extern void with_channel_release_sender(int64_t);\n")
         out.write("extern void with_channel_release_receiver(int64_t);\n")
-        out.write("static inline int __with_is_zero(const void* p, size_t n) " ++ cc_lbrace() ++ " const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) if (b[i] != 0) return 0; return 1; " ++ cc_rbrace() ++ "\n\n")
-        out.write("#ifdef WITH_BOOTSTRAP_TYPES_H\n")
+        out.write("static inline int __with_is_zero(const void* p, size_t n) " ++ cc_lbrace() ++ " const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) if (b[i] != 0) return 0; return 1; " ++ cc_rbrace() ++ "\n")
+        if sema.no_std == 0:
+            out.write("extern void with_debug_alloc_report_leaks(void);\n")
+            out.write("extern int64_t with_thread_scope_create(void);\n")
+            out.write("extern int32_t with_thread_scope_track(int64_t, int64_t);\n")
+            out.write("extern int32_t with_thread_scope_join(int64_t, int32_t, int64_t);\n")
+            out.write("extern void with_thread_scope_join_all(int64_t);\n")
+            out.write("extern void with_thread_scope_destroy(int64_t);\n")
+        out.write("\n#ifdef WITH_BOOTSTRAP_TYPES_H\n")
         out.write("extern with_str with_str_concat_ref(with_str, with_str);\n")
         out.write("extern with_str with_str_concat_n(const with_str*, int64_t);\n")
         out.write("extern with_str with_str_concat_n_move_first(const with_str*, int64_t);\n")
@@ -9793,14 +9938,18 @@ impl CCodegen:
         out.write("extern void with_write(with_str);\n")
         out.write("extern void with_println_bool(int32_t);\n")
         out.write("extern void with_ewrite(with_str);\n")
-        out.write("extern void with_panic(with_str, with_str, int32_t);\n")
-        out.write("extern int32_t with_runtime_configure_fibers(int64_t, int32_t, int32_t);\n")
-        out.write("extern int32_t with_fiber_in_fiber(void);\n")
-        out.write("extern void with_fiber_await(int32_t);\n")
-        out.write("extern void with_fiber_cleanup_await(int32_t);\n")
-        out.write("extern int32_t with_fiber_cancel(int32_t);\n")
+        if sema.no_std == 0:
+            out.write("extern int64_t with_thread_spawn(uint8_t*, uint8_t*);\n")
+            out.write("extern void with_panic(with_str, with_str, int32_t);\n")
+            if sema.runtime_available != 0:
+                out.write("extern int32_t with_runtime_configure_fibers(int64_t, int32_t, int32_t);\n")
+                out.write("extern int32_t with_fiber_in_fiber(void);\n")
+                out.write("extern void with_fiber_await(int32_t);\n")
+                out.write("extern void with_fiber_cleanup_await(int32_t);\n")
+                out.write("extern int32_t with_fiber_cancel(int32_t);\n")
         out.write("#endif\n")
-        out.write("extern void with_fiber_panic_capture(const uint8_t*, int32_t);\n")
+        if sema.no_std == 0 and sema.runtime_available != 0:
+            out.write("extern void with_fiber_panic_capture(const uint8_t*, int32_t);\n")
         out.write("\n")
 
         prepare_extern_link_names()
@@ -9848,7 +9997,7 @@ impl CCodegen:
                 if not emit_all and init_body_is_pure(init_body): init_of_global.insert(init_global, i as i32) else: reach.mark(i as i32)
                 continue
             if decls[i].len() == 0: continue
-            if emit_all or fn_sym == main_sym or not fn_c_name_is_internal(fn_sym): reach.mark(i as i32) else: reach.name(fn_c_name(fn_sym), i as i32)
+            if emit_all or fn_sym == main_sym or not fn_c_name_is_internal(fn_sym) or (sema.no_std != 0 and fn_sym == sema.panic_handler_fn_sym): reach.mark(i as i32) else: reach.name(fn_c_name(fn_sym), i as i32)
         reach.scan(struct_defs)
         reach.scan(closure_decls)
         let closure_texts: List[str] = []
@@ -9912,6 +10061,8 @@ impl CCodegen:
             any_decl = true
         if any_decl:
             out.write("\n")
+        if sema.no_std != 0:
+            out.write("static void __with_no_std_panic(with_str _m) " ++ cc_lbrace() ++ " (void)_m; " ++ find_panic_handler_c_call("_m") ++ "; __builtin_trap(); " ++ cc_rbrace() ++ "\n\n")
         for proto in glue_protos: out.write(proto)
         out.write(closure_decls)
         out.write(thunk_defs)
@@ -10012,7 +10163,9 @@ impl CCodegen:
         if tk == TypeKind.TY_STR:
             return "    with_str_free(&(" ++ lv ++ "));\n"
         if tk == TypeKind.TY_FN:
-            return "    " ++ cc_lbrace() ++ " uintptr_t __b = (uintptr_t)(" ++ lv ++ ").ctx; if ((__b & 3u) == 2u) " ++ cc_lbrace() ++ " void* __cell = (void*)(__b - 2u); (*(void (**)(void*))__cell)(__cell); (" ++ lv ++ ").ctx = 0; " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
+            if target_spec_supports_pointer_bit_tagging():
+                return "    " ++ cc_lbrace() ++ " uintptr_t __b = (uintptr_t)(" ++ lv ++ ").ctx; if ((__b & 3u) == 2u) " ++ cc_lbrace() ++ " WithClosureCellHeader* __hdr = (WithClosureCellHeader*)(__b - 2u); __hdr->drop_fn(__hdr); (" ++ lv ++ ").ctx = 0; " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
+            return "    " ++ cc_lbrace() ++ " if ((" ++ lv ++ ").ctx != 0) " ++ cc_lbrace() ++ " WithClosureCellHeader* __hdr = (WithClosureCellHeader*)(" ++ lv ++ ").ctx; if (__hdr->drop_fn != 0) " ++ cc_lbrace() ++ " __hdr->drop_fn(__hdr); (" ++ lv ++ ").ctx = 0; " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
         if tk == TypeKind.TY_GENERIC_INST:
             let generic = drop_generic_inst_body(lv, resolved)
             if generic.len() > 0:

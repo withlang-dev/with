@@ -92,11 +92,12 @@ pub type Barrier {
 }
 
 fn sync_wait_for_progress():
-    if with_fiber_in_fiber() != 0:
-        with_fiber_yield()
-        return
-    if with_runtime_has_fibers() != 0:
-        with_runtime_run_one_step()
+    comptime if with_runtime_has_fibers() != 0:
+        if with_fiber_in_fiber() != 0:
+            with_fiber_yield()
+            return
+        if with_runtime_has_fibers() != 0:
+            with_runtime_run_one_step()
 
 unsafe fn sync_mutex_lock_state(state: *mut MutexState):
     let locked = (&raw mut (*state).locked as *mut i32) as *mut Atomic[i32]

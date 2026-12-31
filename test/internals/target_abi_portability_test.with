@@ -1,0 +1,137 @@
+//! expect-stdout: ok
+
+use TargetSpec
+
+fn main:
+    // 1. Authoritative four-profile resolution.
+    assert(runtime_profile_resolve(true, false, false) == RT_PROFILE_FREESTANDING())
+    assert(runtime_profile_resolve(true, false, true) == RT_PROFILE_FREESTANDING())
+    assert(runtime_profile_resolve(true, true, false) == RT_PROFILE_CORE_ALLOC())
+    assert(runtime_profile_resolve(true, true, true) == RT_PROFILE_CORE_ALLOC())
+    assert(runtime_profile_resolve(false, false, false) == RT_PROFILE_HOSTED_NO_RUNTIME())
+    assert(runtime_profile_resolve(false, false, true) == RT_PROFILE_HOSTED_RUNTIME())
+    assert(runtime_profile_name(RT_PROFILE_FREESTANDING()) == "freestanding")
+    assert(runtime_profile_name(RT_PROFILE_CORE_ALLOC()) == "core-alloc")
+    assert(runtime_profile_name(RT_PROFILE_HOSTED_NO_RUNTIME()) == "hosted-no-runtime")
+    assert(runtime_profile_name(RT_PROFILE_HOSTED_RUNTIME()) == "hosted-runtime")
+    assert(not runtime_profile_allows_rt_bundle(RT_PROFILE_FREESTANDING()))
+    assert(runtime_profile_allows_rt_bundle(RT_PROFILE_CORE_ALLOC()))
+    assert(runtime_profile_allows_rt_bundle(RT_PROFILE_HOSTED_NO_RUNTIME()))
+    assert(runtime_profile_allows_rt_bundle(RT_PROFILE_HOSTED_RUNTIME()))
+    assert(not runtime_profile_allows_fibers(RT_PROFILE_FREESTANDING()))
+    assert(not runtime_profile_allows_fibers(RT_PROFILE_CORE_ALLOC()))
+    assert(not runtime_profile_allows_fibers(RT_PROFILE_HOSTED_NO_RUNTIME()))
+    assert(runtime_profile_allows_fibers(RT_PROFILE_HOSTED_RUNTIME()))
+
+    // 2. Real hosted 64-bit target (darwin_aarch64).
+    let dar = target_abi_for_kind(4)
+    assert(dar.data_ptr_bytes == 8 and dar.data_ptr_align == 8)
+    assert(dar.code_ptr_bytes == 8 and dar.code_ptr_align == 8)
+    assert(dar.size_bytes == 8 and dar.ptrdiff_bytes == 8)
+    assert(dar.str_size == 16 and dar.str_align == 8 and dar.str_len_offset == 8 and dar.str_len_bytes == 8)
+    assert(dar.fn_size == 16 and dar.fn_align == 8)
+    assert(not dar.has_capability_pointers)
+    assert(dar.supports_pointer_bit_tagging)
+    assert(not dar.is_harvard)
+    assert(dar.little_endian)
+    assert(dar.has_mmu and dar.has_threads and dar.has_fibers and dar.has_signals and dar.has_process)
+    assert(target_abi_has_atomic_cas(&dar, 4))
+    assert(target_abi_has_atomic_cas(&dar, 8))
+    assert(target_abi_has_atomic_rmw(&dar, 1))
+    assert(target_abi_has_atomic_ptr_load(&dar))
+    assert(target_abi_has_atomic_ptr_rmw(&dar))
+    assert(target_abi_has_atomic_ptr_cas(&dar))
+    assert(target_abi_uses_flat64_spinbit(&dar))
+    // Negative control: stripping byte RMW disables flat-64 spinbit even when 64-bit CAS is set.
+    var no_byte_rmw = dar
+    no_byte_rmw.atomic_rmw_mask = ATOMIC_CAP_W32() | ATOMIC_CAP_W64() | ATOMIC_CAP_PTR()
+    assert(not target_abi_uses_flat64_spinbit(&no_byte_rmw))
+    // Verify active width helpers delegate to TargetAbi.
+    let saved_kind = target_spec_active_kind()
+    target_spec_set_active(7)
+    assert(target_spec_ptr_bytes() == 4 and target_spec_size_bytes() == 4 and target_spec_ptrdiff_bytes() == 4)
+    target_spec_set_active(4)
+    assert(target_spec_ptr_bytes() == 8 and target_spec_size_bytes() == 8 and target_spec_ptrdiff_bytes() == 8)
+    target_spec_set_active(saved_kind)
+    assert(dar.status == TARGET_STATUS_SUPPORTED())
+    assert(dar.budget_slab_bytes == 65536)
+    assert(dar.budget_fiber_stack_bytes >= 65536)
+
+    // 3. wasm32: 32-bit flat pointers, existing {ptr, i64} str ABI, no pointer bit-tagging, no fibers/threads/MMU.
+    let w32 = target_abi_for_kind(7)
+    assert(w32.data_ptr_bytes == 4 and w32.data_ptr_align == 4)
+    assert(w32.size_bytes == 4 and w32.ptrdiff_bytes == 4)
+    assert(w32.str_size == 16 and w32.str_align == 8 and w32.str_len_offset == 8 and w32.str_len_bytes == 8)
+    assert(w32.fn_size == 8 and w32.fn_align == 4)
+    assert(not w32.supports_pointer_bit_tagging)
+    assert(not target_abi_uses_flat64_spinbit(&w32))
+    assert(not w32.has_mmu and not w32.has_threads and not w32.has_fibers and not w32.has_signals and not w32.has_process)
+    assert(not target_abi_has_atomic_cas(&w32, 4))
+    assert(not target_abi_has_atomic_cas(&w32, 8))
+    assert(not target_abi_has_atomic_ptr_cas(&w32))
+    assert(w32.status == TARGET_STATUS_SUPPORTED())
+
+    // 4. Reserved targets (wasm64, darwin_x86_64) explicitly marked reserved.
+    let w64 = target_abi_for_kind(8)
+    assert(w64.status == TARGET_STATUS_RESERVED())
+    let dx64 = target_abi_for_kind(3)
+    assert(dx64.status == TARGET_STATUS_RESERVED())
+
+    // 5. Synthetic 8-bit Harvard AVR (distinct code/data/flash pointer widths & address spaces, zero atomics).
+    let avr = target_abi_synthetic("avr_8bit")
+    assert(avr.data_ptr_bytes == 2 and avr.code_ptr_bytes == 2 and avr.flash_ptr_bytes == 3)
+    assert(avr.data_addr_space == 0 and avr.code_addr_space == 1 and avr.flash_addr_space == 2)
+    assert(avr.size_bytes == 2 and avr.ptrdiff_bytes == 2)
+    assert(avr.is_harvard)
+    assert(not avr.supports_pointer_bit_tagging)
+    assert(not target_abi_uses_flat64_spinbit(&avr))
+    assert(not target_abi_has_atomic_cas(&avr, 1))
+    assert(not target_abi_has_atomic_cas(&avr, 2))
+    assert(not target_abi_has_atomic_cas(&avr, 4))
+    assert(target_abi_allows_single_core_critical_section(&avr))
+    assert(not avr.has_mmu and not avr.has_threads and not avr.has_fibers)
+    assert(avr.budget_slab_bytes == 0 and avr.budget_fiber_stack_bytes == 0)
+
+    // 6. Synthetic 16-bit MSP430.
+    let msp = target_abi_synthetic("msp430_16bit")
+    assert(msp.data_ptr_bytes == 2 and msp.code_ptr_bytes == 2 and msp.size_bytes == 2)
+    assert(msp.str_size == 4 and msp.str_align == 2 and msp.str_len_offset == 2 and msp.str_len_bytes == 2)
+    assert(not msp.supports_pointer_bit_tagging)
+    assert(not target_abi_has_atomic_cas(&msp, 2))
+    assert(target_abi_allows_single_core_critical_section(&msp))
+
+    // 7. Synthetic 32-bit RISC-V: RV32IMC (no A ext) vs RV32IMAC (32-bit CAS, no 64-bit CAS).
+    let rvimc = target_abi_synthetic("rv32imc_32bit")
+    let rvimac = target_abi_synthetic("rv32imac_32bit")
+    assert(rvimc.data_ptr_bytes == 4 and rvimac.data_ptr_bytes == 4)
+    assert(not target_abi_has_atomic_cas(&rvimc, 4))
+    assert(target_abi_has_atomic_cas(&rvimac, 4))
+    assert(not target_abi_has_atomic_cas(&rvimac, 8))
+    assert(not target_abi_uses_flat64_spinbit(&rvimac))
+
+    // 8. Synthetic 128-bit CHERI capability target (16-byte capability pointers, 8-byte size_t, tag-preserving copy, NO bit-tagging).
+    let cheri = target_abi_synthetic("cheri_128bit")
+    assert(cheri.data_ptr_bytes == 16 and cheri.data_ptr_align == 16)
+    assert(cheri.code_ptr_bytes == 16 and cheri.code_ptr_align == 16)
+    assert(cheri.size_bytes == 8 and cheri.ptrdiff_bytes == 8)
+    assert(cheri.str_size == 32 and cheri.str_align == 16 and cheri.str_len_offset == 16 and cheri.str_len_bytes == 8)
+    assert(cheri.fn_size == 32 and cheri.fn_align == 16)
+    assert(cheri.has_capability_pointers)
+    assert(cheri.tag_preserving_copy)
+    assert(not cheri.supports_pointer_bit_tagging)
+    assert(not target_abi_uses_flat64_spinbit(&cheri))
+    assert(target_abi_has_atomic_cas(&cheri, 4) and target_abi_has_atomic_cas(&cheri, 8))
+    assert(target_abi_has_atomic_ptr_cas(&cheri))
+    assert(not target_abi_allows_single_core_critical_section(&cheri))
+
+    // 9. Synthetic big-endian 32-bit target.
+    let be32 = target_abi_synthetic("m68k_32bit_be")
+    assert(not be32.little_endian)
+    assert(be32.data_ptr_bytes == 4 and be32.size_bytes == 4)
+    assert(not be32.supports_pointer_bit_tagging)
+
+    // 10. Negative control: unknown synthetic target returns invalid/unavailable status.
+    let bad = target_abi_synthetic("nonexistent_cpu")
+    assert(bad.status == TARGET_STATUS_UNAVAILABLE())
+
+    print("ok")

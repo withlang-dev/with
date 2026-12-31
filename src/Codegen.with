@@ -2912,8 +2912,8 @@ impl Codegen:
 
     fn resolve_primitive_named_type(sym: i32) -> i64:
         if sym == sym_bool: return wl_i1_type(context)
-        if sym == sym_usize: return wl_i64_type(context)
-        if sym == sym_isize: return wl_i64_type(context)
+        if sym == sym_usize: return wl_int_type_n(context, (target_spec_size_bytes() * 8) as i32)
+        if sym == sym_isize: return wl_int_type_n(context, (target_spec_ptrdiff_bytes() * 8) as i32)
         if sym == sym_void: return wl_void_type(context)
         if sym == sym_never: return wl_void_type(context)
         if sym == sym_unit: return wl_i32_type(context)
@@ -5021,7 +5021,7 @@ impl Codegen:
         if parsed_name.len() > 0:
             effective_name = parsed_name
         if (flags / FnFlags.ENTRY) % 2 == 1:
-            effective_name = "main"
+            effective_name = if sema.no_std != 0 and target_spec_is_wasm() and wl_get_return_type(fn_type) == wl_void_type(context): "_start" else: "main"
         else if path_uses_module_link_names(current_decl_source_file):
             if not codegen_preserve_runtime_link_name(current_decl_source_file, effective_name) and
                 not (cc_name.len() > 9 and cc_name.slice(0, 9) == "c_export:"):
@@ -7036,14 +7036,16 @@ impl Codegen:
         set_argv_args.push(argv_val)
         wl_build_call(builder, set_argv_ft, set_argv_fn, list_data_i64(set_argv_args), 2)
 
-        emit_runtime_fiber_config(wrapper)
+        let emit_fiber_lifecycle = sema.runtime_available != 0
+        if emit_fiber_lifecycle:
+            emit_runtime_fiber_config(wrapper)
 
-        var runtime_init_fn = wl_get_named_function(llmod, "with_runtime_init")
-        if runtime_init_fn == 0:
-            let runtime_init_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
-            runtime_init_fn = wl_add_function(llmod, "with_runtime_init", runtime_init_ft_new)
-        let runtime_init_ft = wl_global_get_value_type(runtime_init_fn)
-        wl_build_call(builder, runtime_init_ft, runtime_init_fn, 0, 0)
+            var runtime_init_fn = wl_get_named_function(llmod, "with_runtime_init")
+            if runtime_init_fn == 0:
+                let runtime_init_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
+                runtime_init_fn = wl_add_function(llmod, "with_runtime_init", runtime_init_ft_new)
+            let runtime_init_ft = wl_global_get_value_type(runtime_init_fn)
+            wl_build_call(builder, runtime_init_ft, runtime_init_fn, 0, 0)
 
         let bundle_init_ft = wl_function_type(wl_void_type(context), 0, 0, 0)
         for symbol in bundle_init_symbols():
@@ -7068,12 +7070,13 @@ impl Codegen:
             had_error = 1
             return
 
-        var runtime_run_fn = wl_get_named_function(llmod, "with_runtime_run")
-        if runtime_run_fn == 0:
-            let runtime_run_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
-            runtime_run_fn = wl_add_function(llmod, "with_runtime_run", runtime_run_ft_new)
-        let runtime_run_ft = wl_global_get_value_type(runtime_run_fn)
-        wl_build_call(builder, runtime_run_ft, runtime_run_fn, 0, 0)
+        if emit_fiber_lifecycle:
+            var runtime_run_fn = wl_get_named_function(llmod, "with_runtime_run")
+            if runtime_run_fn == 0:
+                let runtime_run_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
+                runtime_run_fn = wl_add_function(llmod, "with_runtime_run", runtime_run_ft_new)
+            let runtime_run_ft = wl_global_get_value_type(runtime_run_fn)
+            wl_build_call(builder, runtime_run_ft, runtime_run_fn, 0, 0)
 
         emit_module_global_drops(wrapper)
         let bundle_inits = bundle_init_symbols()
@@ -7087,12 +7090,19 @@ impl Codegen:
             if free_literals_fn != 0:
                 wl_build_call(builder, wl_global_get_value_type(free_literals_fn), free_literals_fn, 0, 0)
 
-        var runtime_shutdown_fn = wl_get_named_function(llmod, "with_runtime_shutdown")
-        if runtime_shutdown_fn == 0:
-            let runtime_shutdown_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
-            runtime_shutdown_fn = wl_add_function(llmod, "with_runtime_shutdown", runtime_shutdown_ft_new)
-        let runtime_shutdown_ft = wl_global_get_value_type(runtime_shutdown_fn)
-        wl_build_call(builder, runtime_shutdown_ft, runtime_shutdown_fn, 0, 0)
+        if emit_fiber_lifecycle:
+            var runtime_shutdown_fn = wl_get_named_function(llmod, "with_runtime_shutdown")
+            if runtime_shutdown_fn == 0:
+                let runtime_shutdown_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
+                runtime_shutdown_fn = wl_add_function(llmod, "with_runtime_shutdown", runtime_shutdown_ft_new)
+            let runtime_shutdown_ft = wl_global_get_value_type(runtime_shutdown_fn)
+            wl_build_call(builder, runtime_shutdown_ft, runtime_shutdown_fn, 0, 0)
+        else:
+            var leak_fn = wl_get_named_function(llmod, "with_debug_alloc_report_leaks")
+            if leak_fn == 0:
+                let leak_ft_new = wl_function_type(wl_void_type(context), 0, 0, 0)
+                leak_fn = wl_add_function(llmod, "with_debug_alloc_report_leaks", leak_ft_new)
+            wl_build_call(builder, wl_global_get_value_type(leak_fn), leak_fn, 0, 0)
 
         let main_sym = intern.intern("main") as i32
         let main_is_async = sema.task_fns.contains(main_sym)

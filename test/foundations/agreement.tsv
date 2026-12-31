@@ -737,6 +737,7 @@ test/behavior/behav_bundle_globals_dropped_at_exit.with	*	excluded: subprocess: 
 test/behavior/behav_byvalue_copy_arg.with	*	evaluator
 test/behavior/behav_byvalue_view_escape_choose.with	*	evaluator
 test/behavior/behav_c_abi_small_structs.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_c_backend_owned_closure_clone.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_c_export_defines_a_c_imported_prototype.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_facade_borrow_per_value_origin.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_c_facade_borrowed_return.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
@@ -2048,6 +2049,8 @@ test/behavior/behav_product_for_clauses.with	*	evaluator
 test/behavior/behav_product_for_each_source_empty.with	*	evaluator
 test/behavior/behav_product_for_else.with	*	evaluator
 test/behavior/behav_product_for_mutates_iterated_collection.with	*	evaluator
+test/behavior/behav_profile_a_freestanding_purity.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_profile_b2_no_runtime_purity.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_project_entry_and_build_file_as_with.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_project_exe_suffix.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_project_overflow_modes.with	*	excluded: subprocess: spawns compiler or host process
@@ -2373,6 +2376,7 @@ test/behavior/behav_warning_location_run_build.with	*	excluded: subprocess: spaw
 test/behavior/behav_wasm2c_bootstrap_contract.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_wasm2c_translate.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_wasm2c_wasi_e2e.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
+test/behavior/behav_wasm32_portability_canary.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_wasm32_u128_libcalls.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_wcl_contract_view_provenance_words.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_wcl_described_static_by_c_name.with	*	excluded: raw-memory: requires native memory layout or pointer arithmetic

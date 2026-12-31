@@ -1646,35 +1646,69 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
     out.to_str()
 
 fn link_stage_undefined_symbols_for_object(obj_path: &str) -> str:
+    link_stage_undefined_symbols_for_object_for_profile(obj_path, RT_PROFILE_HOSTED_RUNTIME())
+
+fn link_stage_undefined_symbols_for_object_for_profile(obj_path: &str, runtime_profile: i32) -> str:
+    let restricted = runtime_profile_is_restricted(runtime_profile)
     let raw = runtime_read_file(obj_path)
     if raw.starts_with("!<arch>\n"):
         let ar_syms = link_stage_archive_undefined_symbols_bytes(raw)
-        if ar_syms == "<probe-failed>":
+        if ar_syms == "<probe-failed>" and not restricted:
             with_eprint(f"warning: link: {obj_path} is a static archive this compiler cannot read for undefined symbols; linking every embedded bundle\n")
         return ar_syms
     let format = link_stage_object_format(obj_path)
     if format == "macho":
         let symbols = link_stage_macho_undefined_symbols(obj_path)
-        if symbols == "<probe-failed>":
+        if symbols == "<probe-failed>" and not restricted:
             with_eprint(f"warning: link: {obj_path} is not a 64-bit Mach-O object this compiler can read for undefined symbols; linking every embedded bundle\n")
         return symbols
     if format == "coff":
         let symbols = link_stage_coff_undefined_symbols(obj_path)
-        if symbols == "<probe-failed>":
+        if symbols == "<probe-failed>" and not restricted:
             with_eprint(f"warning: link: {obj_path} is not a COFF object this compiler can read for undefined symbols; linking every embedded bundle\n")
         return symbols
     let wasm = link_stage_wasm_undefined_symbols(obj_path)
-    if wasm == "<probe-failed>":
+    if wasm == "<probe-failed>" and not restricted:
         with_eprint(f"warning: link: {obj_path} is a wasm object whose import section this compiler cannot read; linking every embedded bundle\n")
     if wasm != "<not-wasm>":
         return wasm
     let elf = link_stage_elf_undefined_symbols(obj_path)
-    if elf == "<probe-failed>":
+    if elf == "<probe-failed>" and not restricted:
         with_eprint(f"warning: link: {obj_path} is not a 64-bit little-endian ELF object this compiler can read for undefined symbols; linking every embedded bundle\n")
     if elf != "<not-elf>":
         return elf
-    with_eprint(f"warning: link: {obj_path} is no Mach-O, COFF, ELF or wasm object this compiler can read for undefined symbols; linking every embedded bundle\n")
+    if not restricted:
+        with_eprint(f"warning: link: {obj_path} is no Mach-O, COFF, ELF or wasm object this compiler can read for undefined symbols; linking every embedded bundle\n")
     "<probe-failed>"
+
+fn link_stage_symbol_is_forbidden_in_no_runtime(clean: &str) -> bool:
+    clean.starts_with("with_fiber_") or clean.starts_with("with_channel_") or clean.starts_with("with_scope_") or clean == "with_runtime_init" or clean == "with_runtime_run" or clean == "with_runtime_run_one_step" or clean == "with_runtime_shutdown" or clean == "with_runtime_configure_fibers" or clean == "with_runtime_core_init" or clean == "with_runtime_has_fibers" or clean == "with_runtime_fiber_is_completed" or clean == "with_runtime_fiber_completion_sequence"
+
+fn link_stage_undef_find_forbidden_fiber_symbol(undef: &str) -> str:
+    if undef.len() == 0 or undef == "<probe-failed>":
+        return ""
+    var start = 0
+    let n = undef.len()
+    while start < n:
+        var end = start
+        while end < n and undef[end] != '\n':
+            end = end + 1
+        if end > start:
+            let clean = link_stage_undef_strip_abi_prefix(undef.slice(start, end))
+            if link_stage_symbol_is_forbidden_in_no_runtime(clean):
+                return clean
+        start = end + 1
+    ""
+
+fn link_stage_manifest_find_forbidden_fiber_symbol(manifest: &str) -> str:
+    let imports = bundle_manifest_rows(manifest, "import")
+    for row in imports:
+        if bundle_row_field(row, 1) != "rt":
+            continue
+        let sym = bundle_row_field(row, 0)
+        if link_stage_symbol_is_forbidden_in_no_runtime(sym):
+            return sym
+    ""
 
 fn link_stage_undefined_symbols_need_helpers_runtime(undef: &str) -> bool:
     if undef == "<probe-failed>":
@@ -1838,13 +1872,19 @@ fn link_stage_attach_aux_objects(mut art: RuntimeArtifact, variant_dir: &str, ex
     art
 
 fn link_stage_resolve_runtime_artifact(want_profile: &str, extract_obj: bool, require_pic: bool) -> RuntimeArtifact:
+    link_stage_resolve_runtime_artifact_opts(want_profile, extract_obj, require_pic, true)
+
+fn link_stage_resolve_runtime_artifact_no_env_root(want_profile: &str) -> RuntimeArtifact:
+    link_stage_resolve_runtime_artifact_opts(want_profile, false, false, false)
+
+fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: bool, require_pic: bool, allow_env_root: bool) -> RuntimeArtifact:
     let target = target_spec_resolved_name()
     let profile = if want_profile.len() > 0: want_profile.to_owned() else: runtime_artifact_default_profile_for_target(target)
     let want_abi = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
     let want_gen = if compiler_generation_is_stamped(): compiler_generation() else: ""
     let enforce_gen = compiler_generation_is_stamped()
 
-    let explicit = runtime_getenv("WITH_RUNTIME_ROOT") ++ ""
+    let explicit = if allow_env_root: runtime_getenv("WITH_RUNTIME_ROOT") ++ "" else: ""
     if explicit.len() > 0:
         let variant_dir = if target_spec_is_native(): with_str_clone_ref(explicit) else: explicit ++ "/cross/" ++ target_spec_name()
         let manifest = runtime_read_file(variant_dir ++ "/rt.manifest")
@@ -1995,7 +2035,12 @@ type LinkBundleSelection {
 }
 
 fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> LinkBundleSelection:
-    let out: List[str] = []
+    link_stage_select_embedded_bundles_for_profile(undef, needs_runtime, RT_PROFILE_HOSTED_RUNTIME())
+
+fn link_stage_select_embedded_bundles_for_profile(undef: &str, needs_runtime: bool, runtime_profile: i32) -> LinkBundleSelection:
+    let out = []
+    if not runtime_profile_allows_rt_bundle(runtime_profile):
+        return LinkBundleSelection { ok: true, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
     let count = embedded_bundle_count()
     let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
     let selected = []
@@ -2033,6 +2078,11 @@ fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> LinkB
             let name = embedded_bundle_name(bi)
             if link_stage_bundle_provided_explicitly(manifest) or not link_stage_bundle_needed(manifest, all_undef):
                 continue
+            if not runtime_profile_allows_fibers(runtime_profile):
+                let bad_manifest_sym = link_stage_manifest_find_forbidden_fiber_symbol(manifest)
+                if bad_manifest_sym.len() > 0:
+                    with_eprint("error: embedded bundle '" ++ name ++ "' imports fiber runtime symbol '" ++ bad_manifest_sym ++ "' forbidden in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                    return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
             if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
                 with_eprint("error: embedded bundle '" ++ name ++ "' was built for ABI " ++ bundle_abi ++ " but this compiler is " ++ compiler_abi_sha() ++ " (a .wo never links across ABI identities; rebuild the bundle)")
@@ -2058,11 +2108,19 @@ fn link_stage_select_embedded_bundles(undef: &str, needs_runtime: bool) -> LinkB
             out.push(obj_path)
             selected[bi] = true
             changed = true
-            let bundle_undef = link_stage_undefined_symbols_for_object(obj_path)
+            let bundle_undef = link_stage_undefined_symbols_for_object_for_profile(obj_path, runtime_profile)
             if bundle_undef == "<probe-failed>":
+                if runtime_profile_is_restricted(runtime_profile):
+                    with_eprint("error: link: unreadable embedded bundle object '" ++ name ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile; refusing fallback bundle linking")
+                    return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
                 all_undef = "<probe-failed>"
                 need_rt = true
             else:
+                if not runtime_profile_allows_fibers(runtime_profile):
+                    let bad_obj_sym = link_stage_undef_find_forbidden_fiber_symbol(bundle_undef)
+                    if bad_obj_sym.len() > 0:
+                        with_eprint("error: embedded bundle '" ++ name ++ "' references fiber runtime symbol '" ++ bad_obj_sym ++ "' forbidden in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                        return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
                 if all_undef != "<probe-failed>":
                     all_undef = all_undef ++ bundle_undef
                 if not need_rt and link_stage_undefined_symbols_need_helpers_runtime(bundle_undef):
@@ -2344,24 +2402,39 @@ fn link_stage_link_object_to_binary_plan(obj_path: &str, bin_path: &str, link_li
     link_stage_link_object_to_binary_plan_with_units(obj_path, no_extra_objects, bin_path, link_libs, link_search_paths, link_args, needs_async_runtime)
 
 fn link_stage_link_object_to_binary_plan_with_units(obj_path: &str, extra_objects: &List[str], bin_path: &str, link_libs: List[str], link_search_paths: &List[str], link_args: List[str], needs_async_runtime: bool) -> LinkStagePlan:
-    let extras: List[str] = []
+    link_stage_link_object_to_binary_plan_with_units_profile(obj_path, extra_objects, bin_path, link_libs, link_search_paths, link_args, needs_async_runtime, RT_PROFILE_HOSTED_RUNTIME())
+
+fn link_stage_link_object_to_binary_plan_with_units_profile(obj_path: &str, extra_objects: &List[str], bin_path: &str, link_libs: List[str], link_search_paths: &List[str], link_args: List[str], needs_async_runtime: bool, runtime_profile: i32) -> LinkStagePlan:
+    let extras = []
     for extra_object in extra_objects:
         extras.push(with_str_clone_ref(extra_object))
     for link_search_path in link_search_paths:
         extras.push("-L" ++ link_search_path)
-    var undef = link_stage_undefined_symbols_for_object(obj_path)
+    var undef = link_stage_undefined_symbols_for_object_for_profile(obj_path, runtime_profile)
     for extra_object in extra_objects:
         if undef == "<probe-failed>":
             break
-        let unit_undef = link_stage_undefined_symbols_for_object(extra_object)
+        let unit_undef = link_stage_undefined_symbols_for_object_for_profile(extra_object, runtime_profile)
         if unit_undef == "<probe-failed>":
             undef = "<probe-failed>"
         else:
             undef = undef ++ unit_undef
+    let restricted = runtime_profile_is_restricted(runtime_profile)
+    if restricted and undef == "<probe-failed>":
+        with_eprint("error: link: unrecognized object format or unreadable symbol table in " ++ runtime_profile_name(runtime_profile) ++ " profile; refusing fallback bundle linking")
+        return link_stage_plan_fail()
+    if not runtime_profile_allows_fibers(runtime_profile):
+        let bad_fiber_sym = link_stage_undef_find_forbidden_fiber_symbol(undef)
+        if needs_async_runtime or bad_fiber_sym.len() > 0:
+            let why = if bad_fiber_sym.len() > 0: f"symbol '{bad_fiber_sym}'" else: "async runtime requirement"
+            with_eprint("error: link: input references forbidden fiber/scheduler runtime " ++ why ++ " in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+            return link_stage_plan_fail()
+    if not runtime_profile_allows_rt_bundle(runtime_profile):
+        return link_stage_link_with_extras_libs_args_plan(obj_path, bin_path, extras, link_libs, link_args)
     var needs_fiber_runtime = if needs_async_runtime: 1 else: link_stage_undefined_symbols_need_fiber_runtime(undef)
     if target_spec_is_wasm():
         needs_fiber_runtime = 0
-    let bundle_sel = link_stage_select_embedded_bundles(undef, link_stage_undefined_symbols_need_helpers_runtime(undef))
+    let bundle_sel = link_stage_select_embedded_bundles_for_profile(undef, link_stage_undefined_symbols_need_helpers_runtime(undef), runtime_profile)
     if not bundle_sel.ok:
         return link_stage_plan_fail()
     for bundle_object in bundle_sel.objects:

@@ -2,6 +2,7 @@ use Resolve
 use Source.source_char_end
 use compiler.Runtime
 use Overflow
+use TargetSpec
 use rt.rt_core
 
 
@@ -131,6 +132,9 @@ fn project_config_clone(cfg: &ProjectConfig) -> ProjectConfig:
         lint_partial_statement_match: cfg.lint_partial_statement_match,
         fmt_max_width: cfg.fmt_max_width,
     }
+
+fn project_config_runtime_profile(cfg: &ProjectConfig) -> i32:
+    runtime_profile_resolve(cfg.no_std, cfg.alloc_mode, cfg.runtime_available)
 
 fn project_config_file_exists(path: &str) -> bool:
     runtime_read_file(path).len() > 0
