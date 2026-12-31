@@ -40,7 +40,7 @@ module build.wo
 // a torn slot never reads as present); `<name>-wo` groups them. Consumers
 // (the embedded blobs, a stage link's --link-bundle out/wo/<name>) read
 // out/wo/. A cross target's bundle (#946) is the same plan with a triple:
-// the release compiler compiles it with --target=<triple> — the object, the
+// stage1 compiles it with --target=<triple> — the object, the
 // interface, the manifest and BOTH fingerprint passes under that target —
 // its targets are `<name>-wo-<os>-<arch>…`, its tree copy is
 // out/wo/<target>/<name>.*, and the cross compiler for that target embeds it.
@@ -225,10 +225,8 @@ pub fn wo_store_prefix(plan: &WoBundle) -> str:
 // The stem of the bundle's target names: `<name>-wo` for the host,
 // `<name>-wo-<os>-<arch>` for a cross target (build.with spells platforms
 // `linux-x86_64` in target names and `linux_x86_64` in paths).
-fn wo_target_stem(plan: &WoBundle) -> str:
-    if plan.triple.len() == 0:
-        return plan.name ++ "-wo"
-    plan.name ++ "-wo-" ++ wo_target_label(plan.target)
+fn wo_target_stem(plan: &WoBundle, name: &str):
+    if plan.triple.len() == 0: name ++ "-wo" else: name ++ "-wo-" ++ wo_target_label(plan.target)
 
 // "linux_x86_64" -> "linux-x86_64"
 fn wo_target_label(target: &str) -> str:
@@ -237,16 +235,16 @@ fn wo_target_label(target: &str) -> str:
             return target.slice(0, i) ++ "-" ++ target.slice(i + 1, target.len())
     wo_owned_text(target)
 
-pub fn wo_build_target_name(plan: &WoBundle) -> str:
-    wo_target_stem(plan) ++ "-build"
+fn wo_build_for(plan: &WoBundle, name: &str): wo_target_stem(plan, name) ++ "-build"
 
-pub fn wo_group_target_name(plan: &WoBundle) -> str:
-    wo_target_stem(plan)
+pub fn wo_build_target_name(plan: &WoBundle) -> str: wo_build_for(plan, plan.name)
+
+pub fn wo_group_target_name(plan: &WoBundle) -> str: wo_target_stem(plan, plan.name)
 
 // Registers `<name>-wo-build`, the three installs and the `<name>-wo` group
 // (with the target label for a cross plan). `compiler` builds the bundle
 // when the slot lacks this corpus: the stage whose ABI stamp is abi_sha
-// (compiler_dep produces it) — the release compiler for a cross target.
+// (compiler_dep produces its runtime manifest).
 // `rt_manifest` is the manifest of the runtime bundle built for the plan's
 // target by the same compiler (`<dir>/rt.manifest`, written by
 // run_rt_bundle_build_action): its `provides` rows are the contracts a
@@ -259,8 +257,7 @@ pub fn wo_bundle_targets(out: Build, ctx: &BuildCtx, plan: &WoBundle, compiler: 
         var consume = wo_input_target(ctx, plan, name, wo_prefix(plan), rt_manifest)
         consume = consume.dep(wo_owned_text(compiler_dep))
         for dep in plan.bundle_deps:
-            let group = if plan.triple.len() == 0: dep ++ "-wo" else: dep ++ "-wo-" ++ wo_target_label(plan.target)
-            consume = consume.dep(group)
+            consume = consume.dep(wo_build_for(plan, dep))
         graph = graph.add_target(consume)
         return graph.add_target(target_new(.Group, wo_group_target_name(plan), "").dep(name))
     let fs_prefix = wo_prefix(plan)
@@ -291,8 +288,7 @@ pub fn wo_bundle_targets(out: Build, ctx: &BuildCtx, plan: &WoBundle, compiler: 
     build_target = build_target.dep(wo_owned_text(compiler_dep))
     for dep in plan.bundle_deps:
         let dep_prefix = plan.tree_dir ++ "/" ++ dep
-        let dep_group = if plan.triple.len() == 0: dep ++ "-wo" else: dep ++ "-wo-" ++ wo_target_label(plan.target)
-        build_target = build_target.dep(dep_group)
+        build_target = build_target.dep(wo_build_for(plan, dep))
         build_target = build_target.input(dep_prefix ++ ".o")
         build_target = build_target.input(dep_prefix ++ ".wi")
         build_target = build_target.input(dep_prefix ++ ".manifest")
@@ -309,7 +305,7 @@ pub fn wo_bundle_targets(out: Build, ctx: &BuildCtx, plan: &WoBundle, compiler: 
     var group = target_new(.Group, wo_group_target_name(plan), "")
     for ei in 0..exts.len():
         let ext = exts[ei]
-        let install_name = wo_target_stem(plan) ++ "-install-" ++ ext
+        let install_name = wo_group_target_name(plan) ++ "-install-" ++ ext
         var install = target_new(.Install, wo_owned_text(install_name), fs_prefix ++ "." ++ ext).output(store_prefix ++ "." ++ ext)
         install = install.input(fs_prefix ++ "." ++ ext)
         install = install.arg("0644")
@@ -342,7 +338,7 @@ pub fn target_with_wo_corpus_inputs(target: Target, ctx: &BuildCtx, plan: &WoBun
 // must pass. The upstream suite runs against the stored one in
 // `<name>-wo-test`.
 pub fn wo_drift_target_name(plan: &WoBundle) -> str:
-    wo_target_stem(plan) ++ "-drift"
+    wo_group_target_name(plan) ++ "-drift"
 
 pub fn wo_drift_dir(plan: &WoBundle) -> str:
     "out/wo-drift/" ++ plan.name
@@ -387,10 +383,10 @@ pub fn wo_drift_target(ctx: &BuildCtx, plan: &WoBundle, compiler: &str, compiler
     target = target.write_scope("out/command/" ++ name)
     target = target.timeout(900000)
     target = target.dep(wo_owned_text(compiler_dep))
-    target = target.dep(wo_group_target_name(plan))
+    target = target.dep(wo_build_target_name(plan))
     for dep in plan.bundle_deps:
         let dep_prefix = "out/wo/" ++ dep
-        target = target.dep(dep ++ "-wo")
+        target = target.dep(wo_build_for(plan, dep))
         target = target.input(dep_prefix ++ ".o")
         target = target.input(dep_prefix ++ ".wi")
         target = target.input(dep_prefix ++ ".manifest")

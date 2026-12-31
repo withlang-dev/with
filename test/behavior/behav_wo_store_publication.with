@@ -1,0 +1,76 @@
+//! expect-stdout: ok
+
+use BuildGraphModel
+use BuildGraphOps
+use BuildGraphSupport
+use pre_d_build_runner
+use std.fs
+use std.process
+
+// Evaluate the release graph in a private project with no corpus sources.
+fn release_graph(root: &str, store: &str):
+    let saved = env("WITH_WO_DIR")
+    assert(set_env("WITH_WO_DIR", store) == 0)
+    let label = if store.len() == 0: "wo-publish" else: "wo-consume"
+    let ran = p7_run(root, label, p7_build_graph_args())
+    assert(set_env("WITH_WO_DIR", saved) == 0)
+    p7_assert_success(ran, "release bundle graph")
+    let graph = parse_build_graph(ran.stdout)
+    if not graph.ok: panic(graph.error_msg)
+    graph
+
+fn input_prefix(graph: &BuildGraph, name: &str):
+    let index = build_graph_find_target_index(graph, name)
+    assert(index >= 0)
+    for arg in graph.targets[index].args:
+        if arg.starts_with("source="): return arg.slice("source=".len(), arg.len())
+    panic("no verified input for " ++ name)
+
+fn check_publication(root: &str, producer: &BuildGraph, consumer: &BuildGraph):
+    let stage = build_graph_select_target_closure(producer, "stage2")
+    assert(stage.ok)
+    for target in stage.targets:
+        assert(not (target.name.contains("-wo-") and target.name.contains("-install-")))
+    for target in consumer.targets:
+        assert(not (target.name.contains("-wo-") and target.name.contains("-install-")))
+    let embed = build_graph_find_target_index(producer, "stage-embedded-objects-asm")
+    let release = build_graph_find_target_index(consumer, "embedded-objects-asm")
+    assert(embed >= 0 and release >= 0)
+    var cross = false
+    var host = false
+    for dep in producer.targets[embed].deps:
+        if not dep.contains("-wo-") or not dep.ends_with("-build"): continue
+        assert(consumer.targets[release].deps.contains(dep))
+        let group = dep.slice(0, dep.len() - "-build".len())
+        if group.contains("-wo-"): cross = true
+        else: host = true
+        let prefix = input_prefix(consumer, dep)
+        assert(prefix.starts_with(root ++ "/.local/with-wo/"))
+        var previous = dep
+        for ext in ["o", "wi", "manifest"]:
+            let name = group ++ "-install-" ++ ext
+            let index = build_graph_find_target_index(producer, name)
+            if index < 0: panic("release embeds but does not publish " ++ group)
+            let install = producer.targets[index]
+            assert(install.deps.contains(previous))
+            let path = prefix ++ "." ++ ext
+            assert(build_graph_expand_install_path(root, install.output) == path)
+            p7_write(root, install.entry, name)
+            assert(build_graph_install_file(root, install) == 0)
+            assert(read_file(path).unwrap() == name)
+            previous = name
+    assert(host and cross)
+
+fn main:
+    let root = p7_prepare_case("wo-publication", "wopublication")
+    assert(copy_tree("build", root ++ "/build").is_ok())
+    for file in ["build.with", "src/version", "sdk.lock", "seed.lock", "docs/with-abi.sha256"]:
+        p7_write(root, file, read_file(file).unwrap())
+    let home = env("HOME")
+    assert(set_env("HOME", root) == 0)
+    let producer = release_graph(root, "")
+    let consumer = release_graph(root, root ++ "/.local/with-wo")
+    check_publication(root, producer, consumer)
+    assert(set_env("HOME", home) == 0)
+    assert(remove_tree(root).is_ok())
+    print("ok")

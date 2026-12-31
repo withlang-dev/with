@@ -2391,6 +2391,7 @@ test/behavior/behav_while_let.with	*	evaluator
 test/behavior/behav_while_loop.with	*	evaluator
 test/behavior/behav_with_builder_moves_out.with	*	evaluator
 test/behavior/behav_with_extension_is_discovered.with	*	excluded: env: reads ambient environment variable
+test/behavior/behav_wo_store_publication.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_word_shape_param_shadowed.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_wrapping_assign.with	*	evaluator
 test/behavior/behav_writes_clause_contextual_keyword.with	*	evaluator

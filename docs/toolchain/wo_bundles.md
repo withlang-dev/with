@@ -23,9 +23,26 @@ compile its source or relabel a different ABI to fill a cache. A human
 changing a named upstream pin authorizes migration of that engine alone.
 The `:wo-input-check` target tests the checks with synthetic data.
 
-The default writable cache path still exists for older build workflows.
-Use the explicit store for compiler work until distribution is settled.
-The descriptions of cold builds below record the earlier implementation.
+Use the explicit store for compiler work. `:dev` needs only host corpus
+slots. `:build`, `:gate`, `:fixpoint` and the battery also need the slots
+for every target the compiler carries. A store populated by an older
+build may lack those slots even if its host bundles are complete.
+
+## Publishing the release bundles
+
+In the default writable workflow, the release stamp requests the install
+group for each slot in the compiler's bundle index. Each group publishes
+the object and interface before the manifest under
+`~/.local/with-wo/<name>/<target>-<abi-sha>/`. Stage links, embeddings
+and bundle imports depend only on the files staged in `out/wo/`, so
+reinstalling a slot cannot invalidate a stage compile (#1157).
+
+Publication does not backfill a read-only store. To recover a missing
+slot, restore the approved `<name>.o`, `<name>.wi` and `<name>.manifest`
+together from the same verified build. Its host files are in `out/wo/`
+and its carried files in `out/wo/<target>/`. Preserve the target and ABI
+recorded in the manifest. The descriptions of cold builds below record
+the earlier implementation.
 
 Status (2026-09-12): batches A through C4 are implemented; #1101 merged
 the PCRE2 shim retirement and corrected cold stage embedding. The zlib
