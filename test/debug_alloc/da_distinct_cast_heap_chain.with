@@ -1,0 +1,17 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 43y-a-string-long-enough-to-live-on-the-heap
+
+// A distinct cast of a binding that holds a heap string keeps one owner per
+// copy. `s as Name` and `n as str` used to copy the string's bits without
+// retaining them, so `s`, `n` and `t` each freed the same buffer.
+type Name = distinct str
+
+fn main:
+    let k = 40 + 2
+    let s = f"{k}x-a-string-long-enough-to-live-on-the-heap"
+    let n = s as Name
+    let t = n as str
+    let other = f"{k + 1}y-a-string-long-enough-to-live-on-the-heap"
+    print(t)
+    print(other)

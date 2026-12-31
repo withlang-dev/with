@@ -352,10 +352,13 @@ type ResetMark { locals: isize, fields: isize, temps: isize }
 impl MirBuilder:
 
     fn has_contextual_copy_adjustment(node: i32) -> bool:
-        sema.has_contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, node)
+        carries_copy_adjustment(sema.contextual_copy_value_leaf(node))
 
     fn contextual_copy_adjustment(node: i32) -> ContextualCopyAdjustment:
-        sema.contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, node)
+        sema.contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, sema.contextual_copy_value_leaf(node))
+
+    fn carries_copy_adjustment(node: i32) -> bool:
+        sema.has_contextual_copy_adjustment_for_sig(contextual_fact_sig_idx, node)
 
     fn has_callable_adaptation(node: i32) -> bool:
         sema.has_callable_adaptation_for_sig(contextual_fact_sig_idx, node)
@@ -2429,6 +2432,8 @@ impl MirBuilder:
                 return sema.variant_type_ids.get(vs_sym).unwrap() as i32
         if kind == NodeKind.NK_RANGE:
             sema_phase_bug(f"BUG: range expression node {node} reached MIR with no Sema type")
+        if kind == NodeKind.NK_PIPELINE or kind == NodeKind.NK_WITH_EXPR or kind == NodeKind.NK_WITH_TUPLE or kind == NodeKind.NK_WITH_IMPLICIT or kind == NodeKind.NK_SCOPE or kind == NodeKind.NK_ASYNC_SCOPE:
+            sema_phase_bug(f"BUG: expression node {node} of kind {kind} reached MIR with no Sema type")
         sema.ty_void as i32
 
     mut fn place_local_type(place_id: i32) -> i32:
@@ -5101,13 +5106,6 @@ impl MirBuilder:
         if mode == CastMode.MOVE as i32:
             return lower_move_cast(expr, target_type_id, node)
         var op = lower_expr(expr)
-        var moved_into_cast = false
-        if op >= 0 and sema.std_generic_of(sema.unwrap_builtin_arg_distinct(operand_type(op))) == StdGeneric.List:
-            if body.operand_kinds[op] == OperandKind.OK_COPY:
-                retain_consumed_copy(op)
-            else if body.operand_kinds[op] == OperandKind.OK_MOVE:
-                consume_moved_operand(op)
-                moved_into_cast = true
         if has_contextual_copy_adjustment(expr) != 0:
             let adjustment = contextual_copy_adjustment(expr)
             if adjustment.target_type == target_type_id:
@@ -5125,11 +5123,17 @@ impl MirBuilder:
                 let ref_place = materialize_operand(op, src_sema_ty, ast.get_start(expr as NodeId))
                 op = body.new_operand(OperandKind.OK_COPY, new_deref_place(ref_place))
                 src_sema_ty = pointee
-        if sema.type_is_std_box_inst(src_sema_ty):
-            consume_moved_operand(op)
-        else if body.operand_kinds[op] == OperandKind.OK_MOVE and not moved_into_cast:
-            op = body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
-        lower_value_cast(op, src_sema_ty, target_type_id, ast.get_start(node as NodeId))
+        let result_owns = sema.type_needs_drop_frozen(target_type_id) != 0
+        let taken_over = result_owns and body.operand_kinds[op] == OperandKind.OK_MOVE
+        if result_owns and body.operand_kinds[op] == OperandKind.OK_COPY: retain_consumed_copy(op)
+        if taken_over or sema.type_is_std_box_inst(src_sema_ty): consume_moved_operand(op)
+        else if body.operand_kinds[op] == OperandKind.OK_MOVE: op = body.new_operand(OperandKind.OK_COPY, body.operand_d0[op])
+        let cast = lower_value_cast(op, src_sema_ty, target_type_id, ast.get_start(node as NodeId))
+        if not result_owns: return cast
+        let result = body.operand_d0[cast]
+        let result_local = mir_place_plain_local(body, result)
+        if body.operand_kinds[cast] != OperandKind.OK_COPY or result_local < 0: sema_phase_bug(f"BUG: the cast at node {node} to a type that owns a value did not yield a temporary")
+        call_result_operand(result_local, result, target_type_id)
 
     mut fn lower_move_cast(expr: i32, target_type_id: i32, node: i32) -> i32:
         var op = lower_expr(expr)
@@ -6462,9 +6466,8 @@ impl MirBuilder:
         let pat = ast.let_pattern(node)
         let rhs = ast.get_data1(node as NodeId)
         let else_body = ast.get_data2(node as NodeId)
-        let rhs_leaf = sema.contextual_copy_value_leaf(rhs)
-        let rhs_has_copy_adj = has_contextual_copy_adjustment(rhs_leaf)
-        let rhs_ty = if rhs_has_copy_adj: contextual_copy_adjustment(rhs_leaf).target_type else: expr_type(rhs)
+        let rhs_has_copy_adj = has_contextual_copy_adjustment(rhs)
+        let rhs_ty = if rhs_has_copy_adj: contextual_copy_adjustment(rhs).target_type else: expr_type(rhs)
         let observed_place = if rhs_has_copy_adj: -1 else: observed_pattern_subject_place(node, rhs)
         if observed_place >= 0:
             let saved_observed = pattern_subject_observed
@@ -11700,6 +11703,7 @@ impl MirBuilder:
     mut fn lower_contextual_copy_adjustment(node: i32) -> i32:
         if node == 0 or has_contextual_copy_adjustment(node) == 0:
             return -1
+        if not carries_copy_adjustment(node): return lower_expr(node)
         let adjustment = contextual_copy_adjustment(node)
         let saved_raw_node = contextual_copy_raw_node
         let saved_expected = expected_type
@@ -15099,7 +15103,7 @@ impl MirBuilder:
         if vector_operand >= 0:
             return vector_operand
 
-        if node != contextual_copy_raw_node and has_contextual_copy_adjustment(node) != 0:
+        if node != contextual_copy_raw_node and carries_copy_adjustment(node):
             return lower_contextual_copy_adjustment(node)
 
         if sema.join_field_view_arms.contains(node):

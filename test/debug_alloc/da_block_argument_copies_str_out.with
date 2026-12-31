@@ -1,0 +1,15 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 44 44
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap
+
+// A block that ends in an element read hands a `str` to a by-value
+// parameter as a retained copy: the list keeps its string, the callee's
+// copy is released once, and nothing is freed twice.
+fn held(s: str) -> isize: s.len()
+fn kept(s: str) -> str: s
+
+fn main:
+    let k = 40 + 2
+    let names = [f"{k}x-a-string-long-enough-to-live-on-the-heap", "b"]
+    print(f"{held({ let i = 0; names[i] })} {names[0].len()}")
+    print(kept({ let i = 0; names[i] }))

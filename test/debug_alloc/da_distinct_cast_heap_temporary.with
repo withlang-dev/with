@@ -1,0 +1,19 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 43y-a-string-long-enough-to-live-on-the-heap
+
+// A distinct cast of a temporary keeps one owner. The temporary used to be
+// copied and then destroyed at the end of the statement, so the cast's result
+// pointed at a freed string: `rec_show(d)` printed whatever reused the block,
+// and the string was freed a second time at the end of main.
+type Rec { s: str }
+type RecD = distinct Rec
+
+fn rec_show(r: &RecD): print((r as Rec).s)
+
+fn main:
+    let n = 40 + 2
+    let d = Rec { s: f"{n}x-a-string-long-enough-to-live-on-the-heap" } as RecD
+    let other = f"{n + 1}y-a-string-long-enough-to-live-on-the-heap"
+    rec_show(d)
+    print(other)

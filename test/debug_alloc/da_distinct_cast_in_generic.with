@@ -1,0 +1,19 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: 42x-a-string-long-enough-to-live-on-the-heap
+//! expect-stdout: 43y-a-string-long-enough-to-live-on-the-heap 43y-a-string-long-enough-to-live-on-the-heap
+
+// A cast inside a generic function keeps one owner in each instance, to the
+// type parameter and from it: the instance's own types decide whether the
+// result owns a value.
+type Name = distinct str
+
+fn named[T](s: str) -> T: s as T
+fn text_of[T](n: T) -> str: n as str
+
+fn main:
+    let k = 40 + 2
+    let n: Name = named[Name](f"{k}x-a-string-long-enough-to-live-on-the-heap")
+    print(n as str)
+    let m = f"{k + 1}y-a-string-long-enough-to-live-on-the-heap" as Name
+    let t = text_of(m)
+    print(f"{t} {m as str}")

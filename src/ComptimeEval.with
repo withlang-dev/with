@@ -11432,7 +11432,7 @@ impl Sema:
         var val_type = if ann_type != 0: check_expr_with_owned_demand(type_value, ann_type) else: check_expr_value_context(type_value)
         if ann_type == 0 and val_type != 0:
             let viewed = copy_out_of_temporary(type_value, val_type as i32)
-            if viewed != 0 and record_contextual_copy_adjustment(type_value, viewed, val_type as i32) != 0:
+            if viewed != 0 and record_contextual_copy_adjustment(type_value, viewed, val_type as i32):
                 val_type = viewed as TypeId
             else if reject_view_into_temporary(type_value, "global `" ++ with_str_clone_ref(pool_resolve(name)) ++ "` binds"):
                 return

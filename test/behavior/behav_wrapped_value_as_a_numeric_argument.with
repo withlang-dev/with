@@ -1,0 +1,9 @@
+//! expect-stdout: 7
+//! expect-stdout: 9
+// A block that ends in an element read hands the value to a numeric method
+// like any other argument. It stopped the compiler with "invalid MIR before
+// codegen", as the forms in behav_wrapped_value_copies_out did.
+fn main:
+    let xs = [1, 2, 9]
+    print(7.max({ let k = 1; xs[k] }))
+    print(7.max({ let k = 2; xs[k] }))

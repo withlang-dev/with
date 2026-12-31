@@ -652,20 +652,16 @@ impl Sema:
             n = ast.get_data0(n as NodeId)
         n
 
-    mut fn record_contextual_copy_adjustment(source_node: i32, expected: i32, actual: i32) -> i32:
+    mut fn record_contextual_copy_adjustment(wrapped_node: i32, expected: i32, actual: i32) -> bool:
+        let source_node = contextual_copy_value_leaf(wrapped_node)
         if source_node <= 0:
-            return 0
+            return false
         let sk = ast.kind(source_node as NodeId)
-        if sk == NodeKind.NK_GROUPED or sk == NodeKind.NK_NO_SUSPEND:
-            return record_contextual_copy_adjustment(ast.get_data0(source_node as NodeId), expected, actual)
         if sk == NodeKind.NK_BLOCK:
-            let tail = ast.get_data2(source_node as NodeId)
-            if tail == 0:
-                return 0
-            return record_contextual_copy_adjustment(tail, expected, actual)
+            return false
         let pointee = contextual_copy_value_type(expected, actual)
         if pointee == 0:
-            return 0
+            return false
         let context_sig = current_contextual_sig_idx
         let context_key = sema_pair_key(context_sig, source_node)
         if not contextual_copy_adjustment_indices.contains(context_key) and sk == NodeKind.NK_UNARY and ast.get_data0(source_node as NodeId) == UnaryOp.UOP_REF:
@@ -689,16 +685,16 @@ impl Sema:
             let existing_index = contextual_copy_adjustment_indices.get(context_key).unwrap()
             let existing = contextual_copy_adjustments[existing_index]
             if existing.exact_source_type == actual and existing.owned_value_type == pointee and existing.target_type == expected and existing.post_copy_type == post_copy_type:
-                return 1
+                return true
             if int_local_rechecking != 0:
                 contextual_copy_adjustments[existing_index] = adjustment
-                return 1
+                return true
             emit_error("internal error: conflicting contextual Copy demands for one expression", source_node)
-            return 0
+            return false
         let index = contextual_copy_adjustments.len()
         contextual_copy_adjustments.push(adjustment)
         contextual_copy_adjustment_indices.insert(context_key, index)
-        1
+        true
 
     mut fn materialize_variadic_value_arg(arg_node: i32, arg_ty: i32) -> i32:
         if arg_node <= 0 or arg_ty == 0:
@@ -711,7 +707,7 @@ impl Sema:
         let pointee = get_type_d0(resolved)
         if pointee == 0:
             return arg_ty
-        if record_contextual_copy_adjustment(arg_node, pointee, arg_ty) != 0: pointee else: arg_ty
+        if record_contextual_copy_adjustment(arg_node, pointee, arg_ty): pointee else: arg_ty
 
     fn c_default_promoted_type(tid: i32) -> i32:
         let resolved = resolve_alias(tid as TypeId) as i32
@@ -1570,13 +1566,13 @@ impl Sema:
         var rhs = rhs0
         let lhs_num_pointee = literal_peer_type(lhs)
         let rhs_num_pointee = literal_peer_type(rhs)
-        if lhs_num_pointee != lhs and is_numeric_type(rhs) and record_contextual_copy_adjustment(lhs_node, lhs_num_pointee, lhs) != 0:
+        if lhs_num_pointee != lhs and is_numeric_type(rhs) and record_contextual_copy_adjustment(lhs_node, lhs_num_pointee, lhs):
             lhs = lhs_num_pointee
-        else if rhs_num_pointee != rhs and is_numeric_type(lhs) and record_contextual_copy_adjustment(rhs_node, rhs_num_pointee, rhs) != 0:
+        else if rhs_num_pointee != rhs and is_numeric_type(lhs) and record_contextual_copy_adjustment(rhs_node, rhs_num_pointee, rhs):
             rhs = rhs_num_pointee
-        else if get_type_kind(resolve_alias(rhs as TypeId)) != TypeKind.TY_REF and record_contextual_copy_adjustment(lhs_node, rhs, lhs) != 0:
+        else if get_type_kind(resolve_alias(rhs as TypeId)) != TypeKind.TY_REF and record_contextual_copy_adjustment(lhs_node, rhs, lhs):
             lhs = rhs
-        else if get_type_kind(resolve_alias(lhs as TypeId)) != TypeKind.TY_REF and record_contextual_copy_adjustment(rhs_node, lhs, rhs) != 0:
+        else if get_type_kind(resolve_alias(lhs as TypeId)) != TypeKind.TY_REF and record_contextual_copy_adjustment(rhs_node, lhs, rhs):
             rhs = lhs
         else:
             let lhs_pointee = shared_copy_pointee(lhs)
@@ -1588,14 +1584,14 @@ impl Sema:
                 if target != 0 and can_contextually_copy_ref(target, lhs) and can_contextually_copy_ref(target, rhs):
                     let lhs_ok = record_contextual_copy_adjustment(lhs_node, target, lhs)
                     let rhs_ok = record_contextual_copy_adjustment(rhs_node, target, rhs)
-                    if lhs_ok != 0 and rhs_ok != 0:
+                    if lhs_ok and rhs_ok:
                         lhs = target
                         rhs = target
             else if lhs_pointee != 0:
-                if record_contextual_copy_adjustment(lhs_node, lhs_pointee, lhs) != 0:
+                if record_contextual_copy_adjustment(lhs_node, lhs_pointee, lhs):
                     lhs = lhs_pointee
             else if rhs_pointee != 0:
-                if record_contextual_copy_adjustment(rhs_node, rhs_pointee, rhs) != 0:
+                if record_contextual_copy_adjustment(rhs_node, rhs_pointee, rhs):
                     rhs = rhs_pointee
         (lhs as i64) | ((rhs as i64) << 32)
 
@@ -1694,7 +1690,7 @@ impl Sema:
             if expr_declared_in_c(err_node): narrowing_c_value = arg_node
             reject_implicit_numeric_narrowing(arg_node, expected, arg_ty)
             narrowing_target_note = ""
-            if record_contextual_copy_adjustment(arg_node, expected, arg_ty) == 0:
+            if not record_contextual_copy_adjustment(arg_node, expected, arg_ty):
                 record_callable_adaptation(arg_node, expected, arg_ty, true)
 
     mut fn payload_arg_auto_refs(expected: i32, actual: i32, arg_node: i32, ctor_node: i32) -> bool:
@@ -5505,7 +5501,7 @@ impl Sema:
                                 ok_wrapped = true
                             else:
                                 let tail = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
-                                ok_wrapped = record_contextual_copy_adjustment(tail, ok_type, body_ty as i32) != 0
+                                ok_wrapped = record_contextual_copy_adjustment(tail, ok_type, body_ty as i32)
                     let tail_leaf = if ast.kind(body as NodeId) == NodeKind.NK_BLOCK and ast.get_data2(body as NodeId) != 0: ast.get_data2(body as NodeId) else: body
                     let tail_to_option = not ok_wrapped and (value_to_option_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty or finalize_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty or str_to_byte_slice_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty or adapt_callable_at_demand(tail_leaf, body_expected_ret, body_ty) != body_ty)
                     if ok_wrapped:
@@ -10301,7 +10297,7 @@ impl Sema:
                 return 1
             let actual = recorded_expr_type_or_zero(value)
             if actual != 0 and actual != ty_void and actual != ty_never:
-                if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(value, expected, actual) == 0 and not record_callable_adaptation(value, expected, actual, true) and not note_int_local_arg_demand(value, expected, actual):
+                if return_value_type_compatible(expected, actual) == false and not record_contextual_copy_adjustment(value, expected, actual) and not record_callable_adaptation(value, expected, actual, true) and not note_int_local_arg_demand(value, expected, actual):
                     if report_record_mismatch(value, expected, actual): return 0
                     if type_is_iterator(actual):
                         emit_error_with_help(msg ++ ": the function returns `" ++ type_name(expected) ++ "`, this value is lazy iterator `" ++ type_name(actual) ++ "` (§13.5)", node, "materialize the iterator with `.collect[List]()`")
@@ -10345,7 +10341,7 @@ impl Sema:
             if actual != 0 and actual != ty_void and actual != ty_never:
                 if expr_mutates_any_current_binding(node) != 0:
                     return 1
-                if return_value_type_compatible(expected, actual) == false and record_contextual_copy_adjustment(node, tail_ok_payload(expected, actual), actual) == 0 and not record_callable_adaptation(node, expected, actual, true):
+                if return_value_type_compatible(expected, actual) == false and not record_contextual_copy_adjustment(node, tail_ok_payload(expected, actual), actual) and not record_callable_adaptation(node, expected, actual, true):
                     note_literal_demand(node, expected, node)
                     if note_int_local_arg_demand(node, tail_ok_payload(expected, actual), actual): return 0
                     if report_record_mismatch(node, expected, actual): return 0
@@ -11293,6 +11289,10 @@ impl Sema:
             return unsafe_prefix_has_raw_access(base)
         0
 
+    mut fn typed_as(node: i32, ty: TypeId) -> TypeId:
+        if ty != 0: typed_expr_types.insert(node, ty as i32)
+        ty
+
     mut fn check_expr(node: i32) -> TypeId:
         if node == 0:
             return 0 as TypeId
@@ -11671,7 +11671,7 @@ impl Sema:
             if cast_tid != 0 and get_type_kind(resolve_alias(cast_tid)) != TypeKind.TY_FN:
                 fn_callable_values.remove(cast_src_null)
             if src_tid != 0 and cast_tid != 0:
-                if record_contextual_copy_adjustment(src_node, cast_tid as i32, src_tid as i32) == 0:
+                if not record_contextual_copy_adjustment(src_node, cast_tid as i32, src_tid as i32):
                     let cast_src_resolved = resolve_alias(src_tid)
                     let cast_target_is_ref = get_type_kind(resolve_alias(cast_tid)) == TypeKind.TY_REF
                     if get_type_kind(cast_src_resolved) == TypeKind.TY_REF and get_type_d1(cast_src_resolved) == 0 and not cast_target_is_ref and cast_operand_is_explicit_borrow(src_node) == false and not cast_relabels_reference(cast_src_resolved as i32, cast_tid as i32):
@@ -11754,7 +11754,7 @@ impl Sema:
             return cast_tid
 
         if kind == NodeKind.NK_PIPELINE:
-            return check_pipeline(node) as TypeId
+            return typed_as(node, check_pipeline(node) as TypeId)
 
         if kind == NodeKind.NK_UNSAFE_BLOCK:
             if in_comptime_fn != 0 and package_of(current_module_path) != "<std>":
@@ -11895,13 +11895,13 @@ impl Sema:
             return 0 as TypeId
 
         if kind == NodeKind.NK_WITH_EXPR:
-            return check_with_expr(node) as TypeId
+            return typed_as(node, check_with_expr(node) as TypeId)
 
         if kind == NodeKind.NK_WITH_TUPLE:
-            return check_with_tuple(node) as TypeId
+            return typed_as(node, check_with_tuple(node) as TypeId)
 
         if kind == NodeKind.NK_WITH_IMPLICIT:
-            return check_with_implicit(node) as TypeId
+            return typed_as(node, check_with_implicit(node) as TypeId)
 
         if kind == NodeKind.NK_RECORD_UPDATE:
             return check_record_update(node) as TypeId
@@ -12112,7 +12112,7 @@ impl Sema:
                     emit_error("async scope result cannot be ephemeral; await or copy the value before it leaves the scope", body)
                 if expr_is_ephemeral_value(body):
                     emit_error("async scope result cannot be ephemeral; await or copy the value before it leaves the scope", body)
-            return result
+            return typed_as(node, result)
 
         if kind == NodeKind.NK_SCOPE:
             let body = ast.get_data1(node as NodeId)
@@ -12140,7 +12140,7 @@ impl Sema:
                     emit_error("scope result cannot be ephemeral; join or copy the value before it leaves the scope", body)
                 if expr_is_ephemeral_value(body):
                     emit_error("scope result cannot be ephemeral; join or copy the value before it leaves the scope", body)
-            return result
+            return typed_as(node, result)
 
         if kind == NodeKind.NK_SELECT_AWAIT:
             require_async_runtime(node, "select await")
@@ -12258,7 +12258,7 @@ impl Sema:
                 result_elem = result_expected
             else if result_expected == 0:
                 let elem_value = shared_copy_pointee(result_elem)
-                if elem_value != 0 and record_contextual_copy_adjustment(expr, elem_value, result_elem) != 0:
+                if elem_value != 0 and record_contextual_copy_adjustment(expr, elem_value, result_elem):
                     result_elem = elem_value
             finalize_loop_move_state(comp_entry_states, -1, 0, 1, node)
             record_gen_comprehension_captures(node, comp_start, gen_outer_counts)
@@ -14356,7 +14356,7 @@ impl Sema:
             return 0
         let operand_node = ast.get_data1(node as NodeId)
         let expected_operand = sig_param_type(candidate.sig, 0)
-        if call_arg_type_compatible_base(expected_operand, operand) == false and record_contextual_copy_adjustment(operand_node, expected_operand, operand) == 0:
+        if call_arg_type_compatible_base(expected_operand, operand) == false and not record_contextual_copy_adjustment(operand_node, expected_operand, operand):
             emit_error("selected unary operator cannot accept the exact operand type", operand_node)
             return 0
         operator_method_calls.insert(node, candidate.fn_sym)
@@ -14416,10 +14416,10 @@ impl Sema:
         let selected_rhs_ty = if reversed != 0: lhs else: rhs
         let expected_lhs = sig_param_type(selected.sig, 0)
         let expected_rhs = sig_param_type(selected.sig, 1)
-        if call_arg_type_compatible_base(expected_lhs, selected_lhs_ty) == false and record_contextual_copy_adjustment(selected_lhs_node, expected_lhs, selected_lhs_ty) == 0:
+        if call_arg_type_compatible_base(expected_lhs, selected_lhs_ty) == false and not record_contextual_copy_adjustment(selected_lhs_node, expected_lhs, selected_lhs_ty):
             emit_error("selected operator receiver cannot accept the exact operand type", selected_lhs_node)
             return 0
-        if call_arg_type_compatible_base(expected_rhs, selected_rhs_ty) == false and record_contextual_copy_adjustment(selected_rhs_node, expected_rhs, selected_rhs_ty) == 0:
+        if call_arg_type_compatible_base(expected_rhs, selected_rhs_ty) == false and not record_contextual_copy_adjustment(selected_rhs_node, expected_rhs, selected_rhs_ty):
             emit_error("selected operator parameter cannot accept the exact operand type", selected_rhs_node)
             return 0
         var ret = sig_return_type(selected.sig)
@@ -15210,7 +15210,7 @@ impl Sema:
                     let in_resolved = resolve_alias(in_value as TypeId)
                     if get_type_kind(in_resolved) != TypeKind.TY_REF or get_type_d1(in_resolved) != 0: break
                     in_value = get_type_d0(in_resolved)
-            if in_value != lhs as i32 and is_copy(in_value as TypeId) != 0 and record_contextual_copy_adjustment(lhs_node, in_value, lhs as i32) != 0:
+            if in_value != lhs as i32 and is_copy(in_value as TypeId) != 0 and record_contextual_copy_adjustment(lhs_node, in_value, lhs as i32):
                 return check_membership_operator(node, lhs_node, rhs_node, in_value, rhs as i32)
             return check_membership_operator(node, lhs_node, rhs_node, lhs as i32, rhs as i32)
 
@@ -17023,7 +17023,7 @@ impl Sema:
         if ann_type == 0 and val_type != 0:
             var detached_leaves = List[i32].new()
             let detached_ty = d179_detach_type_for_init(val_type as i32, value, mut detached_leaves)
-            if detached_ty != val_type as i32 and record_contextual_copy_adjustment(value, detached_ty, val_type as i32) != 0:
+            if detached_ty != val_type as i32 and record_contextual_copy_adjustment(value, detached_ty, val_type as i32):
                 d179_orig_type = val_type as i32
                 for ln in detached_leaves:
                     let lleaf = contextual_copy_value_leaf(ln)
@@ -17031,7 +17031,7 @@ impl Sema:
                         d179_detached_origin_nodes.insert(sema_pair_key(current_contextual_sig_idx, lleaf), 1)
                 val_type = detached_ty as TypeId
             let viewed = copy_out_of_temporary(value, val_type as i32)
-            if viewed != 0 and record_contextual_copy_adjustment(value, viewed, val_type as i32) != 0:
+            if viewed != 0 and record_contextual_copy_adjustment(value, viewed, val_type as i32):
                 val_type = viewed as TypeId
         va_start_binding_value = saved_va_start_value
         match_in_stmt_pos = saved_match_stmt
@@ -17163,7 +17163,7 @@ impl Sema:
         var int_ty = resolve_alias(t as TypeId)
         if get_type_kind(int_ty) == TypeKind.TY_REF and get_type_d1(int_ty) == 0:
             let pointee = resolve_alias(get_type_d0(int_ty) as TypeId)
-            if get_type_kind(pointee) != TypeKind.TY_INT or record_contextual_copy_adjustment(node, pointee as i32, t) == 0:
+            if get_type_kind(pointee) != TypeKind.TY_INT or not record_contextual_copy_adjustment(node, pointee as i32, t):
                 return false
             int_ty = pointee
         if get_type_kind(int_ty) != TypeKind.TY_INT:
@@ -17192,7 +17192,7 @@ impl Sema:
     mut fn bool_test_type(node: i32, t: TypeId) -> TypeId:
         let resolved = resolve_alias(t)
         if resolved == ty_bool or get_type_kind(resolved) == TypeKind.TY_NEVER: return t
-        if record_contextual_copy_adjustment(node, ty_bool as i32, t as i32) != 0 or record_truth_test(node, t as i32):
+        if record_contextual_copy_adjustment(node, ty_bool as i32, t as i32) or record_truth_test(node, t as i32):
             return ty_bool
         0
 
@@ -22670,7 +22670,7 @@ impl Sema:
             if elem_value != elem_type and is_copy(elem_value as TypeId) != 0:
                 var all_adjusted = true
                 for ei in 0..elem_nodes.len():
-                    if record_contextual_copy_adjustment(elem_nodes[ei], elem_value, elem_types[ei]) == 0:
+                    if not record_contextual_copy_adjustment(elem_nodes[ei], elem_value, elem_types[ei]):
                         all_adjusted = false
                 if all_adjusted:
                     elem_type = elem_value
@@ -27941,7 +27941,7 @@ impl Sema:
         else if val_type != 0:
             var detached_leaves = List[i32].new()
             let detached_ty = d179_detach_type_for_init(val_type as i32, value, mut detached_leaves)
-            if detached_ty != val_type as i32 and record_contextual_copy_adjustment(value, detached_ty, val_type as i32) != 0:
+            if detached_ty != val_type as i32 and record_contextual_copy_adjustment(value, detached_ty, val_type as i32):
                 d179_orig_type = val_type as i32
                 for ln in detached_leaves:
                     let lleaf = contextual_copy_value_leaf(ln)
@@ -27949,7 +27949,7 @@ impl Sema:
                         d179_detached_origin_nodes.insert(sema_pair_key(current_contextual_sig_idx, lleaf), 1)
                 val_type = detached_ty as TypeId
             let viewed = copy_out_of_temporary(value, val_type as i32)
-            if viewed != 0 and record_contextual_copy_adjustment(value, viewed, val_type as i32) != 0:
+            if viewed != 0 and record_contextual_copy_adjustment(value, viewed, val_type as i32):
                 val_type = viewed as TypeId
         let rhs_has_copy_adj = has_contextual_copy_adjustment(contextual_copy_value_leaf(value))
         if not rhs_has_copy_adj and val_type != 0 and val_type != ty_void:
@@ -29734,7 +29734,7 @@ impl Sema:
                     if payload_arg_node > 0:
                         reject_implicit_numeric_narrowing(payload_arg_node, expected_ty, arg_ty)
                     let payload_materializes_copy = record_contextual_copy_adjustment(payload_arg_node, expected_ty, arg_ty)
-                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty as TypeId, arg_ty as TypeId) == false and payload_materializes_copy == 0):
+                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty as TypeId, arg_ty as TypeId) == false and not payload_materializes_copy):
                         if value_aggregate_repr_differs(expected_ty, arg_ty) or arithmetic_result_type(expected_ty as TypeId, arg_ty as TypeId) == 0:
                             let variant_name2 = with_str_clone_ref(pool_resolve(fn_sym))
                             emit_argument_type_mismatch(variant_name2, fn_sym, ai, ai, expected_ty, arg_ty, if payload_arg_node > 0: payload_arg_node else: node)
@@ -29757,7 +29757,7 @@ impl Sema:
             let dt_arg_ty = arg_types[0]
             let dt_arg_node = if has_resolved: get_resolved_call_arg(node, 0) else: ast.get_extra(resolved_extra_start)
             let dt_materializes_copy = record_contextual_copy_adjustment(dt_arg_node, dt_inner, dt_arg_ty)
-            if types_compatible(dt_inner as TypeId, dt_arg_ty as TypeId) == false and dt_materializes_copy == 0:
+            if types_compatible(dt_inner as TypeId, dt_arg_ty as TypeId) == false and not dt_materializes_copy:
                 if arithmetic_result_type(dt_inner as TypeId, dt_arg_ty as TypeId) == 0:
                     let dt_name = with_str_clone_ref(pool_resolve(fn_sym))
                     emit_argument_type_mismatch(dt_name, fn_sym, 0, 0, dt_inner, dt_arg_ty, dt_arg_node)
@@ -30324,7 +30324,7 @@ impl Sema:
         let exact = check_expr_with_expected(node, expected)
         if expected != 0 and exact != 0:
             reject_implicit_numeric_narrowing(node, implicit_ok_payload_demand(expected as i32, exact as i32), exact as i32)
-            if record_contextual_copy_adjustment(node, expected as i32, exact as i32) == 0:
+            if not record_contextual_copy_adjustment(node, expected as i32, exact as i32):
                 record_contextual_str_clone_adjustment(node, expected as i32, exact as i32)
         exact
 
@@ -30831,30 +30831,25 @@ impl Sema:
             return false
         false
 
-    mut fn record_contextual_str_clone_adjustment(node: i32, expected: i32, actual: i32) -> i32:
+    mut fn record_contextual_str_clone_adjustment(wrapped_node: i32, expected: i32, actual: i32) -> bool:
+        let node = contextual_copy_value_leaf(wrapped_node)
         if node <= 0 or expected == 0 or actual == 0:
-            return 0
-        let sk = ast.kind(node as NodeId)
-        if sk == NodeKind.NK_GROUPED or sk == NodeKind.NK_NO_SUSPEND:
-            return record_contextual_str_clone_adjustment(ast.get_data0(node as NodeId), expected, actual)
-        if sk == NodeKind.NK_BLOCK:
-            let tail = ast.get_data2(node as NodeId)
-            if tail == 0:
-                return 0
-            return record_contextual_str_clone_adjustment(tail, expected, actual)
+            return false
+        if ast.kind(node as NodeId) == NodeKind.NK_BLOCK:
+            return false
         let expected_resolved = resolve_alias(expected as TypeId)
         if get_type_kind(expected_resolved) != TypeKind.TY_STR:
-            return 0
+            return false
         let actual_resolved = resolve_alias(actual as TypeId)
         if get_type_kind(actual_resolved) != TypeKind.TY_REF or get_type_d1(actual_resolved) != 0:
-            return 0
+            return false
         let pointee = get_type_d0(actual_resolved)
         if pointee == 0 or get_type_kind(resolve_alias(pointee as TypeId)) != TypeKind.TY_STR:
-            return 0
+            return false
         let context_sig = current_contextual_sig_idx
         let context_key = sema_pair_key(context_sig, node)
         if contextual_copy_adjustment_indices.contains(context_key):
-            return 1
+            return true
         let adjustment = ContextualCopyAdjustment {
             context_sig,
             source_node: node,
@@ -30866,7 +30861,7 @@ impl Sema:
         let index = contextual_copy_adjustments.len()
         contextual_copy_adjustments.push(adjustment)
         contextual_copy_adjustment_indices.insert(context_key, index)
-        1
+        true
 
     mut fn check_expr_value_context(node: i32) -> TypeId:
         let saved_expected = expected_expr_type
@@ -38755,7 +38750,7 @@ impl Sema:
                     if static_payload_arg_node > 0:
                         reject_implicit_numeric_narrowing(static_payload_arg_node, expected_ty, arg_ty)
                     let static_payload_materializes_copy = record_contextual_copy_adjustment(static_payload_arg_node, expected_ty, arg_ty)
-                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty as TypeId, arg_ty as TypeId) == false and static_payload_materializes_copy == 0):
+                    if value_aggregate_repr_differs(expected_ty, arg_ty) or (types_compatible(expected_ty as TypeId, arg_ty as TypeId) == false and not static_payload_materializes_copy):
                         if value_aggregate_repr_differs(expected_ty, arg_ty) or arithmetic_result_type(expected_ty as TypeId, arg_ty as TypeId) == 0:
                             let owner_name = type_name(obj_type)
                             let variant_name = with_str_clone_ref(pool_resolve(field))

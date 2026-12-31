@@ -1,0 +1,18 @@
+//! expect-stdout: 7
+//! expect-stdout: 9
+//! expect-stdout: 10
+// A scope expression has a type like any other, so it can be handed straight
+// to a parameter that takes a view. The checker recorded none for `scope` and
+// `async scope`, and the compiler stopped with "call argument 0 is a value
+// where the callee parameter is a reference to it (a missing borrow)". The
+// other kinds are in behav_expression_kinds_have_a_type.
+async fn twice(x: i32) -> i32:
+    x * 2
+
+async fn main:
+    print(scope s => s.spawn(() => 7).join())
+    print(scope s {
+        let handle = s.spawn(() => 9)
+        handle.join()
+    })
+    print(async scope s => s.track(twice(5)).await)
