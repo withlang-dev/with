@@ -10698,7 +10698,7 @@ impl Codegen:
         let can_bb = wl_append_bb(context, current_function, "closure.clone.cell")
         let cannot_bb = wl_append_bb(context, current_function, "closure.clone.unclonable")
         let done_bb = wl_append_bb(context, current_function, "closure.clone.done")
-        var cell: i64 = ctx
+        var cell = ctx
         if tagged_env:
             let bits = wl_build_ptr_to_int(builder, ctx, intptr_ty)
             let tag = wl_build_and(builder, bits, wl_const_int(intptr_ty, closure_ctx_tag_mask(), 0))
@@ -13610,8 +13610,8 @@ impl Codegen:
         let ctx = wl_build_load(builder, ptr_ty, ctx_slot)
         let live_bb = wl_append_bb(context, current_function, "closure.drop.owned")
         let done_bb = wl_append_bb(context, current_function, "closure.drop.done")
-        var cell: i64 = ctx
-        var drop_fn: i64 = 0
+        var cell = ctx
+        var drop_fn = 0i64
         if target_spec_supports_pointer_bit_tagging():
             let bits = wl_build_ptr_to_int(builder, ctx, intptr_ty)
             let tag = wl_build_and(builder, bits, wl_const_int(intptr_ty, closure_ctx_tag_mask(), 0))
@@ -14580,7 +14580,7 @@ impl Codegen:
             return fv.unwrap()
         wl_get_named_function(llmod, function_symbol_name(sym))
 
-    mut fn emit_llvm_trap_and_unreachable() -> Unit:
+    mut fn emit_llvm_trap_and_unreachable():
         var trap_fn = wl_get_named_function(llmod, "llvm.trap")
         if trap_fn == 0:
             let trap_ft = wl_function_type(wl_void_type(context), 0, 0, 0)
@@ -14588,7 +14588,7 @@ impl Codegen:
         wl_build_call(builder, wl_global_get_value_type(trap_fn), trap_fn, 0, 0)
         wl_build_unreachable(builder)
 
-    mut fn emit_no_std_panic_handler(msg_val: i64) -> Unit:
+    mut fn emit_no_std_panic_handler(msg_val: i64):
         let handler = resolve_sema_panic_handler_fn()
         let active_fn = wl_get_insert_function(builder)
         if handler != 0 and active_fn != handler:

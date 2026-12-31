@@ -6940,22 +6940,23 @@ impl CCodegen:
                 fail("closure_clone expects one argument")
                 return "    abort();"
             let text = operand_text(body, call_arg_operand(body, args_id, 0))
-            var out = "    " ++ cc_lbrace() ++ " __typeof__(" ++ text ++ ") __with_cl = " ++ text ++ "; "
+            var out = "    " ++ cc_lbrace() ++ " __typeof__(" ++ text ++ ") __with_src = " ++ text ++ "; void* __with_ctx = __with_src.ctx; "
             if target_spec_supports_pointer_bit_tagging():
-                out = out ++ "if ((((uintptr_t)__with_cl.ctx) & 3u) == 2u) " ++ cc_lbrace() ++ " "
-                out = out ++ "WithClosureCellHeader* __with_hdr = (WithClosureCellHeader*)(((uintptr_t)__with_cl.ctx) - 2u); "
+                out = out ++ "if ((((uintptr_t)__with_ctx) & 3u) == 2u) " ++ cc_lbrace() ++ " "
+                out = out ++ "WithClosureCellHeader* __with_hdr = (WithClosureCellHeader*)(((uintptr_t)__with_ctx) - 2u); "
                 out = out ++ "if (!__with_hdr->clone_fn) with_panic(WITH_STR_LIT(\"cannot clone this `move` closure: a capture is not Clone\"), WITH_STR_LIT(\"\"), 0); "
-                out = out ++ "__with_cl.ctx = (void*)(((uintptr_t)__with_hdr->clone_fn(__with_hdr)) | 2u); "
+                out = out ++ "__with_ctx = (void*)(((uintptr_t)__with_hdr->clone_fn(__with_hdr)) | 2u); "
                 out = out ++ cc_rbrace() ++ " "
             else:
-                out = out ++ "if (__with_cl.ctx != 0) " ++ cc_lbrace() ++ " "
-                out = out ++ "WithClosureCellHeader* __with_hdr = (WithClosureCellHeader*)__with_cl.ctx; "
+                out = out ++ "if (__with_ctx != 0) " ++ cc_lbrace() ++ " "
+                out = out ++ "WithClosureCellHeader* __with_hdr = (WithClosureCellHeader*)__with_ctx; "
                 out = out ++ "if (__with_hdr->drop_fn != 0) " ++ cc_lbrace() ++ " "
                 out = out ++ "if (!__with_hdr->clone_fn) with_panic(WITH_STR_LIT(\"cannot clone this `move` closure: a capture is not Clone\"), WITH_STR_LIT(\"\"), 0); "
-                out = out ++ "__with_cl.ctx = __with_hdr->clone_fn(__with_hdr); "
+                out = out ++ "__with_ctx = __with_hdr->clone_fn(__with_hdr); "
                 out = out ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ " "
             if has_ret != 0:
-                out = out ++ place_text(body, dest_place) ++ " = __with_cl; "
+                let dst = place_text(body, dest_place)
+                out = out ++ dst ++ " = __with_src; (" ++ dst ++ ").ctx = __with_ctx; "
             out = out ++ cc_rbrace() ++ "\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
