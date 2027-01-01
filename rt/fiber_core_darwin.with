@@ -29,9 +29,16 @@ extern fn rt_libc_exit(code: i32) -> Never
 extern fn rt_libc_abort() -> Unit
 extern fn rt_fiber_page_size() -> i64
 extern fn rt_fiber_mmap_flags() -> i32
-extern fn rt_fiber_install_signal_handlers(alt_stack: *mut u8, alt_stack_size: i64, handler: i64) -> Unit
-extern fn rt_fiber_reset_signal_handler(sig: i32) -> Unit
 extern fn rt_fiber_fault_addr(info: *const u8) -> i64
+extern fn rt_fiber_fault_sp(ucontext: *const u8) -> i64
+extern fn rt_fiber_reset_signal_handler(sig: i32) -> Unit
+extern fn rt_fiber_tls_init(dtor: *const u8) -> i32
+extern fn rt_fiber_tls_get() -> *mut u8
+extern fn rt_fiber_tls_set(val: *mut u8) -> i32
+extern fn rt_fiber_install_thread_alt_stack(alt_stack: *mut u8, alt_stack_size: i64, saved_old_out: *mut u8) -> i32
+extern fn rt_fiber_restore_thread_alt_stack(alt_stack: *mut u8, alt_stack_size: i64, saved_old: *const u8) -> i32
+extern fn rt_fiber_install_fault_handlers(handler: i64, saved_segv_out: *mut u8, saved_bus_out: *mut u8) -> i32
+extern fn rt_fiber_restore_fault_handlers(saved_segv: *const u8, saved_bus: *const u8) -> i32
 extern fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64
 extern fn rt_thread_join(handle: i64) -> i32
 extern fn rt_nanosleep(ns: i64) -> i32
@@ -65,6 +72,7 @@ let FIBER_STATE_READY: i32 = 0
 let FIBER_STATE_RUNNING: i32 = 1
 let FIBER_STATE_SUSPENDED: i32 = 2
 let FIBER_STATE_DONE: i32 = 3
+let FIBER_STATE_FINISHING: i32 = 4
 
 let FIBER_CTX_SIZE: i64 = 168
 let FIBER_SIZE: i64 = 296
@@ -96,7 +104,55 @@ let MAP_FAILED: i64 = -1
 let RT_SIGBUS: i32 = 10
 let RT_SIGSEGV: i32 = 11
 
-let FIBER_ALT_STACK_SIZE: i64 = 131072
+let FIBER_ALT_STACK_SIZE: i64 = 32768
+let GUARD_SLOTS: i32 = 256
+let GUARD_KIND_FIBER: u64 = 1u64
+let GUARD_KIND_CORO: u64 = 2u64
+let GUARD_KIND_FFI: u64 = 3u64
+
+let STACK_OS: i32 = 0
+let STACK_FIBER: i32 = 1
+let STACK_CORO: i32 = 2
+let STACK_FFI: i32 = 3
+
+let THREAD_EXEC_REC_SIZE: i64 = 320
+let THREAD_OFF_ALT_STACK: i64 = 0
+let THREAD_OFF_ALT_SIZE: i64 = 8
+let THREAD_OFF_ALT_INSTALLED: i64 = 16
+let THREAD_OFF_WORKER_IDX: i64 = 20
+let THREAD_OFF_GUARD_SLOT: i64 = 24
+let THREAD_OFF_GUARD_DEPTH: i64 = 28
+let THREAD_OFF_STACK_KIND: i64 = 32
+let THREAD_OFF_FFI_DEPTH: i64 = 36
+let THREAD_OFF_CORO_STARTING: i64 = 40
+let THREAD_OFF_CURRENT_CORO: i64 = 48
+let THREAD_OFF_FFI_STARTING: i64 = 56
+let THREAD_OFF_FFI_ENTRY: i64 = 64
+let THREAD_OFF_FFI_ARG: i64 = 72
+let THREAD_OFF_FFI_CALLER_CTX: i64 = 80
+let THREAD_OFF_FFI_TARGET_CTX: i64 = 88
+let THREAD_OFF_FFI_PRIMARY_STACK: i64 = 96
+let THREAD_OFF_SAVED_OLD: i64 = 104
+let THREAD_OFF_CURRENT_FIBER: i64 = 128
+let THREAD_OFF_SCHED_CTX: i64 = 144
+let THREAD_OFF_DEFERRED_FFI_STACK: i64 = 312
+
+let RT_STATE_INACTIVE: i32 = 0
+let RT_STATE_INITIALIZING: i32 = 1
+let RT_STATE_ACTIVE: i32 = 2
+let RT_STATE_SHUTTING_DOWN: i32 = 3
+
+var runtime_lifecycle_lock: Atomic[i32]
+var runtime_lifecycle_state: i32 = 0
+var runtime_owner_tid: i64 = 0
+var workers_ready_count: i32 = 0
+
+var fiber_guard_entries: [256]Atomic[u64]
+var fiber_guard_claimed: [256]Atomic[i32]
+var worker_exec_recs: [2560]u8 = [0 as u8; 2560]
+var saved_sigsegv_action: [160]u8 = [0 as u8; 160]
+var saved_sigbus_action: [160]u8 = [0 as u8; 160]
+var fault_handlers_installed: i32 = 0
 
 var scheduler_mutex: [16]i64 = [0 as i64; 16]
 var scheduler_cond: [16]i64 = [0 as i64; 16]
@@ -106,8 +162,6 @@ var scheduler_running_fibers: i32 = 0
 var configured_worker_count: i32 = 1
 var active_worker_count: i32 = 1
 var worker_threads_started: i32 = 0
-var worker_current_fibers: [8]i64 = [0 as i64; 8]
-var worker_scheduler_ctxs: [1344]u8 = [0 as u8; 1344]
 var worker_thread_ids: [8]i64 = [0 as i64; 8]
 var worker_handles: [8]i64 = [0 as i64; 8]
 var worker_queue_entries: [8192]i64 = [0 as i64; 8192]
@@ -133,23 +187,8 @@ var free_fiber_slot_count: i32 = 0
 var panicked_fiber_ids: [1024]i32 = [0 as i32; 1024]
 var panicked_fiber_head: i32 = 0
 var panicked_fiber_count: i32 = 0
-var fiber_alt_stack_buf: [131072]u8 = [0 as u8; 131072]
-// §13.4 pulled generators: a coroutine is a pooled fiber block that the
-// scheduler never sees. Its caller resumes it directly and it switches back
-// at each element (with_fiber_coro_*). Per worker: the coroutine whose first
-// resume _with_fiber_start is bootstrapping, and the coroutine running now
-// (the stack-overflow handler checks its guard page too).
-var worker_coro_starting: [8]i64 = [0 as i64; 8]
-var worker_current_coros: [8]i64 = [0 as i64; 8]
-// §14.19 (#583): per-worker OS-thread-sized stack for @[ffi_stack] calls.
+// §14.19 (#583): per-thread OS-thread-sized stack for @[ffi_stack] calls.
 let FFI_STACK_SIZE: i64 = 2097152
-var worker_ffi_stacks: [8]i64 = [0 as i64; 8]
-var worker_ffi_depth: [8]i32 = [0 as i32; 8]
-var worker_ffi_starting: [8]i32 = [0 as i32; 8]
-var worker_ffi_entry: [8]i64 = [0 as i64; 8]
-var worker_ffi_arg: [8]i64 = [0 as i64; 8]
-var worker_ffi_caller_ctxs: [1344]u8 = [0 as u8; 1344]
-var worker_ffi_target_ctxs: [1344]u8 = [0 as u8; 1344]
 
 fn scheduler_mutex_ptr() -> *mut u8:
     (&raw mut scheduler_mutex) as *mut [16]i64 as *mut u8
@@ -182,41 +221,37 @@ fn scheduler_wake_all():
     if rt_libc_pthread_cond_broadcast(scheduler_cond_ptr()) != 0:
         rt_libc_abort()
 
-fn worker_ctx_base() -> i64:
-    (&raw mut worker_scheduler_ctxs) as *mut [1344]u8 as i64
-
-fn ffi_caller_ctx_ptr(worker: i32) -> *mut u8:
-    let base = (&raw mut worker_ffi_caller_ctxs) as *mut [1344]u8 as i64
-    (base + (worker as i64) * FIBER_CTX_SIZE) as *mut u8
-
-fn ffi_target_ctx_ptr(worker: i32) -> *mut u8:
-    let base = (&raw mut worker_ffi_target_ctxs) as *mut [1344]u8 as i64
-    (base + (worker as i64) * FIBER_CTX_SIZE) as *mut u8
-
-fn scheduler_ctx_ptr(worker: i32) -> *mut u8:
-    (worker_ctx_base() + worker as i64 * FIBER_CTX_SIZE) as *mut u8
+fn thread_sched_ctx_ptr(rec: i64) -> *mut u8:
+    (rec + THREAD_OFF_SCHED_CTX) as *mut u8
 
 fn current_worker_index_strict() -> i32:
-    let tid = rt_libc_pthread_self()
-    var i: i32 = 0
-    while i < active_worker_count:
-        if worker_thread_ids[i] == tid:
-            return i
-        i = i + 1
-    -1
+    let rec = rt_fiber_tls_get() as i64
+    if rec == 0:
+        return -1
+    load_i32(rec, THREAD_OFF_WORKER_IDX)
 
-fn current_worker_index() -> i32:
-    let w = current_worker_index_strict()
-    if w >= 0: w else: 0
-
-fn current_worker_fiber() -> i64:
-    let w = current_worker_index_strict()
-    if w < 0:
+fn current_thread_fiber() -> i64:
+    let rec = rt_fiber_tls_get() as i64
+    if rec == 0:
         return 0
-    worker_current_fibers[w]
+    load_i64(rec, THREAD_OFF_CURRENT_FIBER)
 
-fn alt_stack_ptr() -> *mut u8:
-    (&raw mut fiber_alt_stack_buf) as *mut [131072]u8 as *mut u8
+fn worker_exec_rec_ptr(worker: i32) -> i64:
+    let base = (&raw mut worker_exec_recs) as *mut [2560]u8 as i64
+    base + (worker as i64) * THREAD_EXEC_REC_SIZE
+
+fn saved_sigsegv_ptr() -> *mut u8:
+    (&raw mut saved_sigsegv_action) as *mut [160]u8 as *mut u8
+
+fn saved_sigbus_ptr() -> *mut u8:
+    (&raw mut saved_sigbus_action) as *mut [160]u8 as *mut u8
+
+fn lifecycle_lock():
+    while runtime_lifecycle_lock.swap(1, .Acquire) != 0:
+        let _ = rt_nanosleep(1000)
+
+fn lifecycle_unlock():
+    runtime_lifecycle_lock.store(0, .Release)
 
 fn worker_queue_base() -> i64:
     (&raw mut worker_queue_entries) as *mut [8192]i64 as i64
@@ -511,6 +546,15 @@ fn dequeue_for_worker(worker: i32) -> i64:
     scheduler_round = scheduler_round + 1
     0
 
+fn dequeue_for_foreign() -> i64:
+    var i: i32 = 0
+    while i < active_worker_count:
+        let f = pop_worker_local(i)
+        if f != 0:
+            return f
+        i = i + 1
+    0
+
 fn total_queued_fibers() -> i32:
     var total: i32 = 0
     var i: i32 = 0
@@ -630,71 +674,301 @@ fn free_fiber_pool():
         with_free(f as *mut u8)
     fiber_pool_free_count = 0
 
-fn fiber_write_i32(fd: i32, n: i32):
-    var value = n
-    var buf: [16]u8 = [0 as u8; 16]
-    var i = 0
-    if value < 0:
-        rt_libc_write(fd, "-" as *const u8, 1)
-        value = 0 - value
-    if value == 0:
-        rt_libc_write(fd, "0" as *const u8, 1)
-        return
-    while value > 0 and i < 15:
-        buf[i] = (48 + (value % 10)) as u8
-        value = value / 10
-        i = i + 1
-    var j = i - 1
-    while j >= 0:
-        rt_libc_write(fd, (&raw const buf as i64 + j as i64) as *const u8, 1)
-        j = j - 1
+type FiberRawStr { ptr: *const u8, len: i64 }
 
-fn fiber_guard_hit(f: i64, fault_addr: i64) -> bool:
-    if f == 0:
-        return false
-    let stack = fiber_stack(f)
+fn fiber_write_stderr_str(msg: &str):
+    let raw = unsafe *(msg as *const str as *const FiberRawStr)
+    let _ = rt_libc_write(2, raw.ptr, raw.len as u64)
+
+fn encode_guard_entry(stack: *mut u8, stack_size: i64, kind: u64) -> u64:
     if stack as i64 == 0:
-        return false
-    fault_addr >= stack as i64 - guard_page_size() and fault_addr < stack as i64
+        return 0u64
+    let page_sz = guard_page_size()
+    let guard_base = (stack as i64 - page_sz) as u64
+    let aligned_usable = align_stack_size(stack_size, page_sz)
+    var pages = if aligned_usable > 0: (aligned_usable / page_sz) as u64 else: 1u64
+    if pages > 1023u64:
+        pages = 1023u64
+    (guard_base & 0xFFFFFFFFFFFFF000u64) | (pages << 2u64) | (kind & 3u64)
+
+fn publish_guard(slot: i32, stack: *mut u8, stack_size: i64, kind: u64) -> u64:
+    let prev = fiber_guard_entries[slot].load(.Relaxed)
+    fiber_guard_entries[slot].store(encode_guard_entry(stack, stack_size, kind), .Release)
+    prev
+
+fn restore_guard(slot: i32, prev: u64):
+    fiber_guard_entries[slot].store(prev, .Release)
+
+fn claim_foreign_guard_slot() -> i32:
+    var i: i32 = MAX_FIBER_WORKERS
+    while i < GUARD_SLOTS:
+        if fiber_guard_claimed[i].swap(1, .AcqRel) == 0:
+            fiber_guard_entries[i].store(0u64, .Release)
+            return i
+        i = i + 1
+    fiber_write_stderr_str("fatal: too many concurrent foreign threads using fiber/generator stacks\n")
+    rt_libc_abort()
+    -1
+
+fn release_foreign_guard_slot(slot: i32):
+    if slot >= MAX_FIBER_WORKERS and slot < GUARD_SLOTS:
+        fiber_guard_entries[slot].store(0u64, .Release)
+        fiber_guard_claimed[slot].store(0, .Release)
+
+fn acquire_thread_guard_slot(rec: i64) -> i32:
+    let w = load_i32(rec, THREAD_OFF_WORKER_IDX)
+    if w >= 0:
+        return w
+    let depth = load_i32(rec, THREAD_OFF_GUARD_DEPTH)
+    var slot = load_i32(rec, THREAD_OFF_GUARD_SLOT)
+    if depth == 0:
+        slot = claim_foreign_guard_slot()
+        store_i32(rec, THREAD_OFF_GUARD_SLOT, slot)
+    store_i32(rec, THREAD_OFF_GUARD_DEPTH, depth + 1)
+    slot
+
+fn release_thread_guard_slot(rec: i64):
+    let w = load_i32(rec, THREAD_OFF_WORKER_IDX)
+    if w >= 0:
+        return
+    let depth = load_i32(rec, THREAD_OFF_GUARD_DEPTH)
+    if depth <= 1:
+        let slot = load_i32(rec, THREAD_OFF_GUARD_SLOT)
+        store_i32(rec, THREAD_OFF_GUARD_DEPTH, 0)
+        store_i32(rec, THREAD_OFF_GUARD_SLOT, -1)
+        if slot >= MAX_FIBER_WORKERS:
+            release_foreign_guard_slot(slot)
+    else:
+        store_i32(rec, THREAD_OFF_GUARD_DEPTH, depth - 1)
+
+fn free_ffi_stack_region(stack: i64):
+    if stack == 0:
+        return
+    let page_sz = guard_page_size()
+    let total = page_sz + FFI_STACK_SIZE
+    let region = (stack - page_sz) as *mut u8
+    let _ = rt_libc_munmap(region, total as u64)
+    with_alloc_release_bytes(total)
+
+fn allocate_alt_stack_region() -> (*mut u8, i64):
+    let page_sz = guard_page_size()
+    let sz = align_stack_size(FIBER_ALT_STACK_SIZE, page_sz)
+    if sz <= 0:
+        return (0 as *mut u8, 0)
+    with_alloc_reserve_bytes(sz)
+    let mem = rt_libc_mmap(0 as *mut u8, sz as u64, PROT_READ_WRITE, rt_fiber_mmap_flags(), -1, 0)
+    if mem as i64 == MAP_FAILED:
+        with_alloc_release_bytes(sz)
+        return (0 as *mut u8, 0)
+    (mem, sz)
+
+fn free_alt_stack_region(mem: *mut u8, sz: i64):
+    if mem as i64 == 0 or sz <= 0:
+        return
+    let _ = rt_libc_munmap(mem, sz as u64)
+    with_alloc_release_bytes(sz)
+
+fn install_worker_exec_rec(worker: i32):
+    let existing = rt_fiber_tls_get() as i64
+    if existing != 0 and load_i32(existing, THREAD_OFF_WORKER_IDX) < 0:
+        if rt_fiber_tls_set(0 as *mut u8) != 0:
+            fiber_write_stderr_str("fatal: failed to clear pre-existing OS thread TLS record\n")
+            rt_libc_abort()
+        os_tls_cleanup(existing)
+    let rec = worker_exec_rec_ptr(worker)
+    with_memset(rec as *mut u8, 0, THREAD_EXEC_REC_SIZE)
+    store_i32(rec, THREAD_OFF_WORKER_IDX, worker)
+    store_i32(rec, THREAD_OFF_GUARD_SLOT, worker)
+    store_i32(rec, THREAD_OFF_STACK_KIND, STACK_OS)
+    let (mem, sz) = allocate_alt_stack_region()
+    if mem as i64 == 0:
+        fiber_write_stderr_str("fatal: failed to allocate fiber alternate signal stack\n")
+        rt_libc_abort()
+    let rc = rt_fiber_install_thread_alt_stack(mem, sz, (rec + THREAD_OFF_SAVED_OLD) as *mut u8)
+    if rc == 0:
+        store_i64(rec, THREAD_OFF_ALT_STACK, mem as i64)
+        store_i64(rec, THREAD_OFF_ALT_SIZE, sz)
+        store_i32(rec, THREAD_OFF_ALT_INSTALLED, 1)
+    else if rc == -2:
+        free_alt_stack_region(mem, sz)
+    else:
+        free_alt_stack_region(mem, sz)
+        fiber_write_stderr_str("fatal: failed to install fiber alternate signal stack\n")
+        rt_libc_abort()
+    if rt_fiber_tls_set(rec as *mut u8) != 0:
+        if load_i32(rec, THREAD_OFF_ALT_INSTALLED) != 0:
+            let rrc = rt_fiber_restore_thread_alt_stack(mem, sz, (rec + THREAD_OFF_SAVED_OLD) as *const u8)
+            if rrc == 0:
+                free_alt_stack_region(mem, sz)
+        fiber_write_stderr_str("fatal: failed to bind worker TLS execution context\n")
+        rt_libc_abort()
+
+fn teardown_worker_exec_rec(worker: i32):
+    let rec = worker_exec_rec_ptr(worker)
+    restore_guard(worker, 0u64)
+    let ffi_stack = load_i64(rec, THREAD_OFF_FFI_PRIMARY_STACK)
+    if ffi_stack != 0:
+        free_ffi_stack_region(ffi_stack)
+        store_i64(rec, THREAD_OFF_FFI_PRIMARY_STACK, 0)
+    let mem = load_i64(rec, THREAD_OFF_ALT_STACK) as *mut u8
+    let sz = load_i64(rec, THREAD_OFF_ALT_SIZE)
+    let installed = load_i32(rec, THREAD_OFF_ALT_INSTALLED)
+    if installed != 0:
+        if rt_fiber_restore_thread_alt_stack(mem, sz, (rec + THREAD_OFF_SAVED_OLD) as *const u8) != 0:
+            fiber_write_stderr_str("fatal: failed to restore fiber alternate signal stack\n")
+            rt_libc_abort()
+        store_i32(rec, THREAD_OFF_ALT_INSTALLED, 0)
+        store_i64(rec, THREAD_OFF_ALT_STACK, 0)
+        store_i64(rec, THREAD_OFF_ALT_SIZE, 0)
+        free_alt_stack_region(mem, sz)
+    if rt_fiber_tls_set(0 as *mut u8) != 0:
+        fiber_write_stderr_str("fatal: failed to clear worker TLS execution context\n")
+        rt_libc_abort()
+
+fn os_tls_cleanup(rec: i64):
+    if rec == 0:
+        return
+    if load_i32(rec, THREAD_OFF_WORKER_IDX) >= 0:
+        return
+    let slot = load_i32(rec, THREAD_OFF_GUARD_SLOT)
+    if slot >= MAX_FIBER_WORKERS:
+        release_foreign_guard_slot(slot)
+        store_i32(rec, THREAD_OFF_GUARD_SLOT, -1)
+        store_i32(rec, THREAD_OFF_GUARD_DEPTH, 0)
+    let ffi_stack = load_i64(rec, THREAD_OFF_FFI_PRIMARY_STACK)
+    if ffi_stack != 0:
+        free_ffi_stack_region(ffi_stack)
+        store_i64(rec, THREAD_OFF_FFI_PRIMARY_STACK, 0)
+    let installed = load_i32(rec, THREAD_OFF_ALT_INSTALLED)
+    let mem = load_i64(rec, THREAD_OFF_ALT_STACK) as *mut u8
+    let sz = load_i64(rec, THREAD_OFF_ALT_SIZE)
+    if installed != 0:
+        if rt_fiber_restore_thread_alt_stack(mem, sz, (rec + THREAD_OFF_SAVED_OLD) as *const u8) != 0:
+            fiber_write_stderr_str("fatal: failed to restore OS thread alternate signal stack\n")
+            rt_libc_abort()
+        store_i32(rec, THREAD_OFF_ALT_INSTALLED, 0)
+        store_i64(rec, THREAD_OFF_ALT_STACK, 0)
+        store_i64(rec, THREAD_OFF_ALT_SIZE, 0)
+        free_alt_stack_region(mem, sz)
+    with_free(rec as *mut u8)
+
+fn fiber_foreign_tls_dtor(p: *mut u8):
+    let rec = p as i64
+    if rec == 0:
+        return
+    if load_i32(rec, THREAD_OFF_WORKER_IDX) >= 0:
+        return
+    os_tls_cleanup(rec)
+
+fn create_os_tls_rec() -> i64:
+    let _ = guard_page_size()
+    if rt_fiber_tls_init(fiber_foreign_tls_dtor as *const u8) != 0:
+        fiber_write_stderr_str("fatal: failed to initialize fiber TLS key\n")
+        rt_libc_abort()
+    let rec = with_alloc_origin(THREAD_EXEC_REC_SIZE, DBG_ALLOC_ORIGIN_FIBER) as i64
+    if rec == 0:
+        fiber_write_stderr_str("fatal: failed to allocate OS thread runtime record\n")
+        rt_libc_abort()
+    with_memset(rec as *mut u8, 0, THREAD_EXEC_REC_SIZE)
+    store_i32(rec, THREAD_OFF_WORKER_IDX, -1)
+    store_i32(rec, THREAD_OFF_GUARD_SLOT, -1)
+    store_i32(rec, THREAD_OFF_STACK_KIND, STACK_OS)
+    let (mem, sz) = allocate_alt_stack_region()
+    if mem as i64 == 0:
+        with_free(rec as *mut u8)
+        fiber_write_stderr_str("fatal: failed to allocate OS thread alternate signal stack\n")
+        rt_libc_abort()
+    let rc = rt_fiber_install_thread_alt_stack(mem, sz, (rec + THREAD_OFF_SAVED_OLD) as *mut u8)
+    if rc == 0:
+        store_i64(rec, THREAD_OFF_ALT_STACK, mem as i64)
+        store_i64(rec, THREAD_OFF_ALT_SIZE, sz)
+        store_i32(rec, THREAD_OFF_ALT_INSTALLED, 1)
+    else if rc == -2:
+        free_alt_stack_region(mem, sz)
+    else:
+        free_alt_stack_region(mem, sz)
+        with_free(rec as *mut u8)
+        fiber_write_stderr_str("fatal: failed to install OS thread alternate signal stack\n")
+        rt_libc_abort()
+    if rt_fiber_tls_set(rec as *mut u8) != 0:
+        os_tls_cleanup(rec)
+        fiber_write_stderr_str("fatal: failed to bind OS thread TLS record\n")
+        rt_libc_abort()
+    rec
+
+fn ensure_thread_exec_rec() -> i64:
+    let existing = rt_fiber_tls_get() as i64
+    if existing != 0:
+        return existing
+    create_os_tls_rec()
+
+pub fn rt_os_thread_runtime_enter() -> i64:
+    if rt_fiber_tls_get() as i64 != 0:
+        return 0
+    create_os_tls_rec()
+
+pub fn rt_os_thread_runtime_exit(tok: i64):
+    if tok == 0:
+        return
+    if rt_fiber_tls_get() as i64 != tok:
+        return
+    if rt_fiber_tls_set(0 as *mut u8) != 0:
+        fiber_write_stderr_str("fatal: failed to clear OS thread TLS record\n")
+        rt_libc_abort()
+    os_tls_cleanup(tok)
 
 pub fn with_fiber_stack_overflow_handler(sig: i32, info: *const u8, ucontext: *mut u8) -> Unit:
-    let fault_addr = rt_fiber_fault_addr(info)
-    let worker = current_worker_index()
-    let coro = worker_current_coros[worker]
-    if fiber_guard_hit(coro, fault_addr):
-        rt_libc_write(2, "fatal: fiber stack overflow (pulled generator)\n" as *const u8, 47)
-        rt_libc_exit(134)
-    let current = worker_current_fibers[worker]
-    if fiber_guard_hit(current, fault_addr):
-        rt_libc_write(2, "fatal: fiber stack overflow (fiber #" as *const u8, 36)
-        fiber_write_i32(2, fiber_id(current))
-        rt_libc_write(2, ")\n" as *const u8, 2)
-        rt_libc_exit(134)
+    let fault_addr = rt_fiber_fault_addr(info) as u64
+    let sp = rt_fiber_fault_sp(ucontext as *const u8) as u64
+    let page_sz = fiber_page_size as u64
+    if page_sz > 0u64:
+        let slots_base = (&raw mut fiber_guard_entries) as *mut [256]Atomic[u64] as u64
+        var i: i32 = 0
+        while i < GUARD_SLOTS:
+            let slot_ptr = (slots_base +% ((i as u64) *% 8u64)) as *mut Atomic[u64]
+            let entry = unsafe { (*slot_ptr).load(.Acquire) }
+            if entry != 0u64:
+                let kind = entry & 3u64
+                let pages = (entry >> 2u64) & 1023u64
+                let base = entry & 0xFFFFFFFFFFFFF000u64
+                let guard_end = base +% page_sz
+                if fault_addr >= base and fault_addr < guard_end:
+                    let stack_end = guard_end +% (pages *% page_sz)
+                    let sp_ok = sp == 0u64 or (sp >= base and (pages == 1023u64 or sp <= stack_end))
+                    if sp_ok:
+                        if kind == GUARD_KIND_CORO:
+                            fiber_write_stderr_str("fatal: fiber stack overflow (pulled generator)\n")
+                        else if kind == GUARD_KIND_FFI:
+                            fiber_write_stderr_str("fatal: fiber stack overflow (@[ffi_stack])\n")
+                        else:
+                            fiber_write_stderr_str("fatal: fiber stack overflow\n")
+                        rt_libc_exit(134)
+            i = i +% 1
 
     rt_fiber_reset_signal_handler(sig)
-    rt_libc_raise(sig)
-
-fn fiber_install_signal_handlers():
-    rt_fiber_install_signal_handlers(alt_stack_ptr(), FIBER_ALT_STACK_SIZE, with_fiber_stack_overflow_handler as i64)
+    let _ = rt_libc_raise(sig)
 
 pub unsafe fn with_fiber_bootstrap_load(entry_out: *mut i64, arg_out: *mut i64, result_out: *mut i64):
-    let worker = current_worker_index()
-    if worker_ffi_starting[worker] != 0:
-        worker_ffi_starting[worker] = 0
-        *entry_out = worker_ffi_entry[worker]
-        *arg_out = worker_ffi_arg[worker]
+    let rec = rt_fiber_tls_get() as i64
+    if rec == 0:
+        *entry_out = 0
+        *arg_out = 0
         *result_out = 0
         return
-    let coro: i64 = worker_coro_starting[worker]
+    if load_i32(rec, THREAD_OFF_FFI_STARTING) != 0:
+        store_i32(rec, THREAD_OFF_FFI_STARTING, 0)
+        *entry_out = load_i64(rec, THREAD_OFF_FFI_ENTRY)
+        *arg_out = load_i64(rec, THREAD_OFF_FFI_ARG)
+        *result_out = 0
+        return
+    let coro = load_i64(rec, THREAD_OFF_CORO_STARTING)
     if coro != 0:
-        // A coroutine's entry never returns (with_fiber_coro_finish), so
-        // _with_fiber_start never reaches with_fiber_bootstrap_finish for it.
-        worker_coro_starting[worker] = 0
+        store_i64(rec, THREAD_OFF_CORO_STARTING, 0)
         *entry_out = fiber_entry_ptr(coro)
         *arg_out = fiber_arg_ptr(coro)
         *result_out = 0
         return
-    let current = worker_current_fibers[worker]
+    let current = load_i64(rec, THREAD_OFF_CURRENT_FIBER)
     if current == 0:
         *entry_out = 0
         *arg_out = 0
@@ -705,50 +979,91 @@ pub unsafe fn with_fiber_bootstrap_load(entry_out: *mut i64, arg_out: *mut i64, 
     *result_out = fiber_result_buf(current) as i64
 
 pub fn with_fiber_bootstrap_finish():
-    let worker = current_worker_index()
-    if worker_ffi_depth[worker] > 0:
-        worker_ffi_depth[worker] = 0
-        with_fiber_switch(ffi_target_ctx_ptr(worker), ffi_caller_ctx_ptr(worker))
+    let rec = rt_fiber_tls_get() as i64
+    if rec == 0:
         rt_libc_abort()
-    let current = worker_current_fibers[worker]
+    if load_i32(rec, THREAD_OFF_STACK_KIND) == STACK_FFI:
+        let target_ctx = load_i64(rec, THREAD_OFF_FFI_TARGET_CTX) as *mut u8
+        let caller_ctx = load_i64(rec, THREAD_OFF_FFI_CALLER_CTX) as *mut u8
+        with_fiber_switch(target_ctx, caller_ctx)
+        rt_libc_abort()
+    let current = load_i64(rec, THREAD_OFF_CURRENT_FIBER)
     if current == 0:
         rt_libc_abort()
     scheduler_lock()
-    completion_sequence = completion_sequence + 1
-    fiber_set_completion_sequence(current, completion_sequence)
-    fiber_set_state(current, FIBER_STATE_DONE)
-    scheduler_wake_all()
+    fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_unlock()
-    with_fiber_switch(current as *mut u8, scheduler_ctx_ptr(worker))
+    with_fiber_switch(current as *mut u8, thread_sched_ctx_ptr(rec))
     rt_libc_abort()
 
-fn finish_scheduler_turn(worker: i32, f: i64):
+fn finish_scheduler_turn(rec: i64, f: i64):
+    let worker = load_i32(rec, THREAD_OFF_WORKER_IDX)
     scheduler_lock()
     if scheduler_running_fibers > 0:
         scheduler_running_fibers = scheduler_running_fibers - 1
-    worker_current_fibers[worker] = 0
-    if fiber_state(f) == FIBER_STATE_SUSPENDED:
-        enqueue_worker_front(worker, f)
+    store_i64(rec, THREAD_OFF_CURRENT_FIBER, 0)
+    let st = fiber_state(f)
+    if st == FIBER_STATE_SUSPENDED:
+        var target = if worker >= 0: worker else: fiber_owner_worker(f)
+        if target < 0 or target >= active_worker_count:
+            target = 0
+        enqueue_worker_front(target, f)
+    else if st == FIBER_STATE_FINISHING:
+        completion_sequence = completion_sequence + 1
+        fiber_set_completion_sequence(f, completion_sequence)
+        fiber_set_state(f, FIBER_STATE_DONE)
+        if fiber_has_panic(f) != 0:
+            enqueue_panicked_fiber(fiber_id(f))
     scheduler_wake_all()
     scheduler_unlock()
 
-fn run_one_fiber_for_worker(worker: i32) -> i32:
+fn run_one_fiber_for_thread(rec: i64) -> i32:
+    let worker = load_i32(rec, THREAD_OFF_WORKER_IDX)
     scheduler_lock()
-    let f = dequeue_for_worker(worker)
+    let f = if worker >= 0: dequeue_for_worker(worker) else: dequeue_for_foreign()
     if f == 0:
         scheduler_unlock()
         return 0
     fiber_set_state(f, FIBER_STATE_RUNNING)
-    worker_current_fibers[worker] = f
+    store_i64(rec, THREAD_OFF_CURRENT_FIBER, f)
     scheduler_running_fibers = scheduler_running_fibers + 1
+    let f_stack = fiber_stack(f)
+    let f_stack_size = fiber_stack_size(f)
     scheduler_unlock()
-    with_fiber_switch(scheduler_ctx_ptr(worker), f as *mut u8)
-    finish_scheduler_turn(worker, f)
+    let prev_stack_kind = load_i32(rec, THREAD_OFF_STACK_KIND)
+    let saved_guard_depth = load_i32(rec, THREAD_OFF_GUARD_DEPTH)
+    let prev_ffi_depth = load_i32(rec, THREAD_OFF_FFI_DEPTH)
+    let prev_deferred_ffi = load_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK)
+    let prev_coro = load_i64(rec, THREAD_OFF_CURRENT_CORO)
+    store_i32(rec, THREAD_OFF_FFI_DEPTH, 0)
+    store_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK, 0)
+    store_i64(rec, THREAD_OFF_CURRENT_CORO, 0)
+    store_i32(rec, THREAD_OFF_STACK_KIND, STACK_FIBER)
+    let guard_slot = acquire_thread_guard_slot(rec)
+    let prev_guard = publish_guard(guard_slot, f_stack, f_stack_size, GUARD_KIND_FIBER)
+    with_fiber_switch(thread_sched_ctx_ptr(rec), f as *mut u8)
+    restore_guard(guard_slot, prev_guard)
+    if worker < 0:
+        if saved_guard_depth <= 0:
+            store_i32(rec, THREAD_OFF_GUARD_DEPTH, 0)
+            store_i32(rec, THREAD_OFF_GUARD_SLOT, -1)
+            release_foreign_guard_slot(guard_slot)
+        else:
+            store_i32(rec, THREAD_OFF_GUARD_DEPTH, saved_guard_depth)
+    let orphan_ffi = load_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK)
+    if orphan_ffi != 0:
+        free_ffi_stack_region(orphan_ffi)
+    store_i64(rec, THREAD_OFF_CURRENT_CORO, prev_coro)
+    store_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK, prev_deferred_ffi)
+    store_i32(rec, THREAD_OFF_FFI_DEPTH, prev_ffi_depth)
+    store_i32(rec, THREAD_OFF_STACK_KIND, prev_stack_kind)
+    finish_scheduler_turn(rec, f)
     1
 
 fn scheduler_worker_loop(worker: i32):
+    let rec = worker_exec_rec_ptr(worker)
     while true:
-        if run_one_fiber_for_worker(worker) != 0:
+        if run_one_fiber_for_thread(rec) != 0:
             continue
         scheduler_lock()
         while total_queued_fibers() == 0 and scheduler_shutdown_requested == 0:
@@ -760,18 +1075,21 @@ fn scheduler_worker_loop(worker: i32):
 
 fn scheduler_worker_entry(arg: *mut u8) -> *mut u8:
     let worker = (arg as i64) as i32
+    install_worker_exec_rec(worker)
     scheduler_lock()
     worker_thread_ids[worker] = rt_libc_pthread_self()
+    workers_ready_count = workers_ready_count + 1
     scheduler_wake_all()
     scheduler_unlock()
     scheduler_worker_loop(worker)
+    teardown_worker_exec_rec(worker)
     0 as *mut u8
 
 pub fn with_fiber_in_fiber() -> i32:
-    if current_worker_fiber() != 0: 1 else: 0
+    if current_thread_fiber() != 0: 1 else: 0
 
 pub fn with_runtime_current_cancel_requested() -> i32:
-    let current = current_worker_fiber()
+    let current = current_thread_fiber()
     if current == 0:
         return 0
     if fiber_cancel_requested(current) != 0: 1 else: 0
@@ -784,19 +1102,42 @@ fn scheduler_start_workers():
     while i < active_worker_count:
         let handle = rt_thread_spawn(scheduler_worker_entry as *mut u8, (i as i64) as *mut u8)
         if handle < 0:
-            rt_libc_write(2, "fatal: could not start fiber scheduler worker\n" as *const u8, 46)
+            fiber_write_stderr_str("fatal: could not start fiber scheduler worker\n")
             rt_libc_abort()
         worker_handles[i] = handle
         i = i + 1
+    scheduler_lock()
+    while workers_ready_count < active_worker_count:
+        scheduler_wait()
+    scheduler_unlock()
 
 pub fn with_runtime_core_init():
+    if FIBER_CTX_SIZE != 168 or FIBER_OFF_STATE != 168:
+        fiber_write_stderr_str("fatal: fiber context layout mismatch\n")
+        rt_libc_abort()
+    lifecycle_lock()
+    if runtime_lifecycle_state != RT_STATE_INACTIVE:
+        lifecycle_unlock()
+        fiber_write_stderr_str("fatal: with_runtime_core_init called while runtime is already active\n")
+        rt_libc_abort()
+    runtime_lifecycle_state = RT_STATE_INITIALIZING
+    runtime_owner_tid = rt_libc_pthread_self()
+    lifecycle_unlock()
+    if rt_fiber_tls_init(fiber_foreign_tls_dtor as *const u8) != 0:
+        lifecycle_lock()
+        runtime_owner_tid = 0
+        runtime_lifecycle_state = RT_STATE_INACTIVE
+        lifecycle_unlock()
+        fiber_write_stderr_str("fatal: failed to initialize fiber TLS key\n")
+        rt_libc_abort()
     scheduler_init_primitives()
     scheduler_lock()
     scheduler_shutdown_requested = 0
     scheduler_running_fibers = 0
     worker_threads_started = 0
+    workers_ready_count = 1
     active_worker_count = if configured_worker_count > 0: configured_worker_count else: 1
-    worker_thread_ids[0] = rt_libc_pthread_self()
+    worker_thread_ids[0] = runtime_owner_tid
     fiber_page_size = guard_page_size()
     fiber_pool_reuse_count = 0
     fiber_pool_alloc_count = 0
@@ -819,15 +1160,10 @@ pub fn with_runtime_core_init():
         i = i + 1
     i = 0
     while i < MAX_FIBER_WORKERS:
-        worker_current_fibers[i] = 0
-        worker_coro_starting[i] = 0
-        worker_current_coros[i] = 0
-        worker_ffi_depth[i] = 0
-        worker_ffi_starting[i] = 0
-        worker_ffi_entry[i] = 0
-        worker_ffi_arg[i] = 0
+        store_i64(worker_exec_rec_ptr(i), THREAD_OFF_CURRENT_FIBER, 0)
         worker_thread_ids[i] = 0
         worker_handles[i] = 0
+        fiber_guard_entries[i].store(0u64, .Release)
         worker_set_queue_head(i, 0)
         worker_set_queue_count(i, 0)
         i = i + 1
@@ -835,11 +1171,23 @@ pub fn with_runtime_core_init():
     while i < 8192:
         store_i64_index(worker_queue_base(), i, 0)
         i = i + 1
-    worker_thread_ids[0] = rt_libc_pthread_self()
+    worker_thread_ids[0] = runtime_owner_tid
     scheduler_unlock()
     let _warm_clock = rt_clock_ns()
-    fiber_install_signal_handlers()
+    install_worker_exec_rec(0)
+    if rt_fiber_install_fault_handlers(with_fiber_stack_overflow_handler as i64, saved_sigsegv_ptr(), saved_sigbus_ptr()) != 0:
+        teardown_worker_exec_rec(0)
+        lifecycle_lock()
+        runtime_owner_tid = 0
+        runtime_lifecycle_state = RT_STATE_INACTIVE
+        lifecycle_unlock()
+        fiber_write_stderr_str("fatal: failed to install fiber fault signal handlers\n")
+        rt_libc_abort()
+    fault_handlers_installed = 1
     scheduler_start_workers()
+    lifecycle_lock()
+    runtime_lifecycle_state = RT_STATE_ACTIVE
+    lifecycle_unlock()
 
 pub fn with_runtime_configure_fibers(stack_size: i64, pool_size: i32, worker_count: i32) -> i32:
     let next_stack = if stack_size > 0: stack_size else: FIBER_STACK_SIZE
@@ -900,7 +1248,9 @@ pub fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, 
     fiber_set_has_panic(f, 0)
     fiber_set_panic_msg(f, 0 as *const u8)
     fiber_set_panic_msg_len(f, 0)
-    fiber_set_owner_worker(f, current_worker_index())
+    let caller_worker = current_worker_index_strict()
+    let target_worker = if caller_worker >= 0 and caller_worker < active_worker_count: caller_worker else: 0
+    fiber_set_owner_worker(f, target_worker)
     fiber_set_completion_sequence(f, 0)
     fiber_set_wake_at(f, 0)
     fiber_set_next(f, 0)
@@ -908,23 +1258,25 @@ pub fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, 
     live_fiber_count = live_fiber_count + 1
 
     with_fiber_prepare_initial_context(f as *mut u8, fiber_stack(f), fiber_stack_size(f))
-    enqueue_worker(current_worker_index(), f)
+    enqueue_worker(target_worker, f)
     scheduler_wake_all()
     scheduler_unlock()
     return fiber_id
 
 pub fn with_fiber_yield():
-    let worker = current_worker_index()
-    if worker_ffi_depth[worker] > 0:
+    let rec = rt_fiber_tls_get() as i64
+    if rec == 0:
+        return
+    if load_i32(rec, THREAD_OFF_FFI_DEPTH) > 0:
         with_panic_ref("cannot suspend fiber while running on an @[ffi_stack] OS stack", "", 0)
-    let current = worker_current_fibers[worker]
+    let current = load_i64(rec, THREAD_OFF_CURRENT_FIBER)
     if current == 0:
         return
     scheduler_lock()
     fiber_set_state(current, FIBER_STATE_SUSPENDED)
     scheduler_wake_all()
     scheduler_unlock()
-    with_fiber_switch(current as *mut u8, scheduler_ctx_ptr(worker))
+    with_fiber_switch(current as *mut u8, thread_sched_ctx_ptr(rec))
 
 // ── Sleep (§14.3) ─────────────────────────────────────────────────────────
 // A sleeping fiber is suspended, not its thread: it records when it wakes and
@@ -971,8 +1323,7 @@ fn has_earlier_due_sleeper(own: i64, now: i64) -> bool:
 /// until its cancellation is requested. Returns 0 at the wake time and -1
 /// when cut short. Outside a fiber the thread sleeps.
 pub fn with_fiber_sleep_until(wake_at: i64) -> i32:
-    let worker = current_worker_index()
-    let current = worker_current_fibers[worker]
+    let current = current_thread_fiber()
     if current == 0:
         let wait = wake_at - rt_clock_ns()
         return if wait > 0: rt_nanosleep(wait) else: 0
@@ -1041,8 +1392,18 @@ fn coro_fatal_state(what: &str):
 /// A coroutine that will run `entry(arg)` at its first resume; 0 when no
 /// fiber stack can be had.
 pub fn with_fiber_coro_new(entry: *const u8, arg: *mut u8) -> i64:
+    let wanted_stack_size = fiber_effective_stack_size()
     scheduler_lock()
-    let f = acquire_fiber(0)
+    let f = acquire_fiber(wanted_stack_size)
+    if f != 0 and fiber_stack_size(f) < wanted_stack_size:
+        free_fiber_stack(f)
+        fiber_set_stack_size(f, wanted_stack_size)
+        let stack = allocate_stack_region(wanted_stack_size)
+        if stack as i64 == 0:
+            with_free(f as *mut u8)
+            scheduler_unlock()
+            return 0
+        fiber_set_stack(f, stack)
     scheduler_unlock()
     if f == 0:
         return 0
@@ -1070,15 +1431,28 @@ pub fn with_fiber_coro_resume(co: i64):
     let state = fiber_state(co)
     if state != FIBER_STATE_READY and state != FIBER_STATE_SUSPENDED:
         coro_fatal_state("resume")
-    let worker = current_worker_index()
+    let rec = ensure_thread_exec_rec()
+    let in_fiber = load_i64(rec, THREAD_OFF_CURRENT_FIBER) != 0
+    let guard_slot = if in_fiber: load_i32(rec, THREAD_OFF_GUARD_SLOT) else: acquire_thread_guard_slot(rec)
     if state == FIBER_STATE_READY:
-        worker_coro_starting[worker] = co
-    fiber_set_next(co, worker_current_coros[worker])
-    worker_current_coros[worker] = co
+        store_i64(rec, THREAD_OFF_CORO_STARTING, co)
+    let prev_coro = load_i64(rec, THREAD_OFF_CURRENT_CORO)
+    fiber_set_next(co, prev_coro)
+    store_i64(rec, THREAD_OFF_CURRENT_CORO, co)
+    let prev_stack_kind = load_i32(rec, THREAD_OFF_STACK_KIND)
+    store_i32(rec, THREAD_OFF_STACK_KIND, STACK_CORO)
     fiber_set_state(co, FIBER_STATE_RUNNING)
+    let prev_guard = publish_guard(guard_slot, fiber_stack(co), fiber_stack_size(co), GUARD_KIND_CORO)
     with_fiber_switch(fiber_result_buf(co), co as *mut u8)
-    worker_current_coros[current_worker_index()] = fiber_next(co)
+    let rec_after = ensure_thread_exec_rec()
+    let slot_after = load_i32(rec_after, THREAD_OFF_GUARD_SLOT)
+    if slot_after >= 0:
+        restore_guard(slot_after, prev_guard)
+    store_i32(rec_after, THREAD_OFF_STACK_KIND, prev_stack_kind)
+    store_i64(rec_after, THREAD_OFF_CURRENT_CORO, fiber_next(co))
     fiber_set_next(co, 0)
+    if not in_fiber:
+        release_thread_guard_slot(rec_after)
 
 /// From inside the coroutine: return to the caller's resume; the next resume
 /// continues here.
@@ -1167,7 +1541,7 @@ pub unsafe fn with_runtime_take_panicked_fiber(fiber_id_out: *mut i32, panic_msg
 fn running_worker_for_fiber(f: i64) -> i32:
     var i: i32 = 0
     while i < active_worker_count:
-        if worker_current_fibers[i] == f:
+        if load_i64(worker_exec_rec_ptr(i), THREAD_OFF_CURRENT_FIBER) == f:
             return i
         i = i + 1
     -1
@@ -1181,24 +1555,24 @@ pub fn with_runtime_request_cancel(fiber_id: i32) -> i32:
     fiber_set_cancel_requested(f, 1)
     let running_worker = running_worker_for_fiber(f)
     let owner_worker = if running_worker >= 0: running_worker else: fiber_owner_worker(f)
-    if owner_worker >= 0 and owner_worker != current_worker_index():
+    if owner_worker >= 0 and owner_worker != current_worker_index_strict():
         cross_thread_cancel_count = cross_thread_cancel_count + 1
     scheduler_wake_all()
     scheduler_unlock()
     1
 
 pub fn with_fiber_set_result(value: i64):
-    let current = current_worker_fiber()
+    let current = current_thread_fiber()
     if current != 0:
         store_i64(current, FIBER_OFF_RESULT, value)
 
 pub fn with_runtime_current_set_cancelled_return():
-    let current = current_worker_fiber()
+    let current = current_thread_fiber()
     if current != 0:
         fiber_set_cancelled_return_flag(current, 1)
 
 pub fn with_runtime_current_cancelled_return() -> i32:
-    let current = current_worker_fiber()
+    let current = current_thread_fiber()
     if current == 0:
         return 0
     fiber_cancelled_return(current)
@@ -1214,19 +1588,21 @@ pub fn with_runtime_completed_cancelled_return(fiber_id: i32) -> i32:
     out
 
 pub fn with_runtime_current_set_cancel_requested():
-    let current = current_worker_fiber()
+    let current = current_thread_fiber()
     if current != 0:
         fiber_set_cancel_requested(current, 1)
 
 pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
-    let worker = current_worker_index_strict()
-    if worker < 0:
+    let rec = rt_fiber_tls_get() as i64
+    if rec == 0:
         return
-    worker_ffi_depth[worker] = 0
-    worker_ffi_starting[worker] = 0
-    let current = worker_current_fibers[worker]
+    let current = load_i64(rec, THREAD_OFF_CURRENT_FIBER)
     if current == 0:
         return
+    store_i32(rec, THREAD_OFF_FFI_DEPTH, 0)
+    store_i32(rec, THREAD_OFF_FFI_STARTING, 0)
+    store_i64(rec, THREAD_OFF_CORO_STARTING, 0)
+    store_i64(rec, THREAD_OFF_CURRENT_CORO, 0)
     var buf: *mut u8 = 0 as *mut u8
     if msg_len >= 0:
         buf = with_alloc(msg_len + 1)
@@ -1238,16 +1614,26 @@ pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
     fiber_set_has_panic(current, 1)
     fiber_set_panic_msg(current, buf as *const u8)
     fiber_set_panic_msg_len(current, msg_len)
-    completion_sequence = completion_sequence + 1
-    fiber_set_completion_sequence(current, completion_sequence)
-    fiber_set_state(current, FIBER_STATE_DONE)
-    enqueue_panicked_fiber(fiber_id(current))
-    scheduler_wake_all()
+    fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_unlock()
-    with_fiber_switch(current as *mut u8, scheduler_ctx_ptr(worker))
+    with_fiber_switch(current as *mut u8, thread_sched_ctx_ptr(rec))
     rt_libc_abort()
 
 pub fn with_runtime_core_shutdown():
+    lifecycle_lock()
+    if runtime_lifecycle_state == RT_STATE_INACTIVE:
+        lifecycle_unlock()
+        return
+    if runtime_lifecycle_state != RT_STATE_ACTIVE:
+        lifecycle_unlock()
+        fiber_write_stderr_str("fatal: overlapping runtime lifecycle transition during shutdown\n")
+        rt_libc_abort()
+    if rt_libc_pthread_self() != runtime_owner_tid:
+        lifecycle_unlock()
+        fiber_write_stderr_str("fatal: with_runtime_core_shutdown must run on worker 0 thread\n")
+        rt_libc_abort()
+    runtime_lifecycle_state = RT_STATE_SHUTTING_DOWN
+    lifecycle_unlock()
     scheduler_lock()
     scheduler_shutdown_requested = 1
     scheduler_wake_all()
@@ -1256,7 +1642,9 @@ pub fn with_runtime_core_shutdown():
     while wi < active_worker_count:
         let handle = worker_handles[wi]
         if handle > 0:
-            rt_thread_join(handle)
+            if rt_thread_join(handle) != 0:
+                fiber_write_stderr_str("fatal: failed to join fiber scheduler worker during shutdown\n")
+                rt_libc_abort()
         wi = wi + 1
 
     scheduler_lock()
@@ -1269,30 +1657,29 @@ pub fn with_runtime_core_shutdown():
         i = i + 1
     i = 0
     while i < active_worker_count:
-        worker_current_fibers[i] = 0
+        store_i64(worker_exec_rec_ptr(i), THREAD_OFF_CURRENT_FIBER, 0)
+        fiber_guard_entries[i].store(0u64, .Release)
         worker_set_queue_head(i, 0)
         worker_set_queue_count(i, 0)
         i = i + 1
     panicked_fiber_head = 0
     panicked_fiber_count = 0
     free_fiber_pool()
-    i = 0
-    while i < MAX_FIBER_WORKERS:
-        let ffi_stack = worker_ffi_stacks[i]
-        if ffi_stack != 0:
-            let page_sz = guard_page_size()
-            let total = page_sz + FFI_STACK_SIZE
-            let region = (ffi_stack - page_sz) as *mut u8
-            rt_libc_munmap(region, total as u64)
-            with_alloc_release_bytes(total)
-            worker_ffi_stacks[i] = 0
-        worker_ffi_depth[i] = 0
-        worker_ffi_starting[i] = 0
-        i = i + 1
     worker_threads_started = 0
+    workers_ready_count = 0
     active_worker_count = 1
     scheduler_running_fibers = 0
     scheduler_unlock()
+    if fault_handlers_installed != 0:
+        if rt_fiber_restore_fault_handlers(saved_sigsegv_ptr() as *const u8, saved_sigbus_ptr() as *const u8) != 0:
+            fiber_write_stderr_str("fatal: failed to restore fiber fault signal handlers\n")
+            rt_libc_abort()
+        fault_handlers_installed = 0
+    teardown_worker_exec_rec(0)
+    lifecycle_lock()
+    runtime_owner_tid = 0
+    runtime_lifecycle_state = RT_STATE_INACTIVE
+    lifecycle_unlock()
 
 pub fn with_runtime_core_has_fibers() -> i32:
     scheduler_lock()
@@ -1301,7 +1688,11 @@ pub fn with_runtime_core_has_fibers() -> i32:
     if has: 1 else: 0
 
 pub fn with_runtime_core_run_one_step():
-    if run_one_fiber_for_worker(current_worker_index()) == 0:
+    let rec = ensure_thread_exec_rec()
+    if load_i64(rec, THREAD_OFF_CURRENT_FIBER) != 0:
+        with_fiber_yield()
+        return
+    if run_one_fiber_for_thread(rec) == 0:
         rt_nanosleep(1000)
 
 pub fn with_runtime_fiber_is_completed(fiber_id: i32) -> i32:
@@ -1361,7 +1752,7 @@ pub fn with_fiber_stack_size_bytes() -> i64:
     fiber_effective_stack_size()
 
 pub fn with_fiber_current_stack_size_bytes() -> i64:
-    let current = current_worker_fiber()
+    let current = current_thread_fiber()
     if current == 0:
         return 0
     fiber_stack_size(current)
@@ -1376,37 +1767,78 @@ pub fn with_fiber_max_fibers() -> i32:
     MAX_FIBERS
 
 /// §14.19 (#583): execute `entry(arg, null)` on an OS-thread-sized stack.
-/// Outside a fiber (or in a nested @[ffi_stack] call) runs directly on the
-/// current OS stack; inside a fiber switches to the worker's 2 MiB FFI stack
-/// and restores the fiber stack on return.
+/// When already physically executing on an OS stack or an @[ffi_stack], runs
+/// directly; when physically on a fiber or pulled-generator stack (on ANY
+/// thread, worker or bare OS thread), switches to a guarded 2 MiB FFI stack
+/// and restores physical stack identity and guard entry on return.
 pub fn with_fiber_run_on_ffi_stack(entry: *const u8, arg: *mut u8):
-    let worker = current_worker_index()
-    let current = worker_current_fibers[worker]
-    if current == 0:
+    let existing = rt_fiber_tls_get() as i64
+    let cur_kind = if existing != 0: load_i32(existing, THREAD_OFF_STACK_KIND) else: STACK_OS
+    if cur_kind == STACK_OS:
         unsafe:
             let f = entry as extern "C" fn(*mut u8, *mut u8) -> Unit
             f(arg, 0 as *mut u8)
         return
-    if worker_ffi_depth[worker] > 0:
-        worker_ffi_depth[worker] = worker_ffi_depth[worker] + 1
+    if cur_kind == STACK_FFI:
+        let d = load_i32(existing, THREAD_OFF_FFI_DEPTH)
+        store_i32(existing, THREAD_OFF_FFI_DEPTH, d + 1)
         unsafe:
             let f = entry as extern "C" fn(*mut u8, *mut u8) -> Unit
             f(arg, 0 as *mut u8)
-        worker_ffi_depth[worker] = worker_ffi_depth[worker] - 1
+        store_i32(existing, THREAD_OFF_FFI_DEPTH, d)
         return
-    var stack = worker_ffi_stacks[worker]
-    if stack == 0:
+    let rec = ensure_thread_exec_rec()
+    let prev_depth = load_i32(rec, THREAD_OFF_FFI_DEPTH)
+    var stack: i64 = 0
+    var temp_stack: i32 = 0
+    if prev_depth == 0:
+        stack = load_i64(rec, THREAD_OFF_FFI_PRIMARY_STACK)
+        if stack == 0:
+            let allocated = allocate_stack_region(FFI_STACK_SIZE)
+            if allocated as i64 == 0:
+                with_panic_ref("failed to allocate @[ffi_stack] OS stack", "", 0)
+            stack = allocated as i64
+            store_i64(rec, THREAD_OFF_FFI_PRIMARY_STACK, stack)
+    else:
         let allocated = allocate_stack_region(FFI_STACK_SIZE)
         if allocated as i64 == 0:
-            with_panic_ref("failed to allocate @[ffi_stack] OS stack", "", 0)
+            with_panic_ref("failed to allocate nested @[ffi_stack] OS stack", "", 0)
         stack = allocated as i64
-        worker_ffi_stacks[worker] = stack
-    worker_ffi_entry[worker] = entry as i64
-    worker_ffi_arg[worker] = arg as i64
-    worker_ffi_starting[worker] = 1
-    worker_ffi_depth[worker] = 1
-    with_fiber_prepare_initial_context(ffi_target_ctx_ptr(worker), stack as *mut u8, FFI_STACK_SIZE)
-    with_fiber_switch(ffi_caller_ctx_ptr(worker), ffi_target_ctx_ptr(worker))
+        temp_stack = 1
+    var caller_ctx: [168]u8 = [0 as u8; 168]
+    var target_ctx: [168]u8 = [0 as u8; 168]
+    let caller_ptr = (&raw mut caller_ctx) as *mut [168]u8 as *mut u8
+    let target_ptr = (&raw mut target_ctx) as *mut [168]u8 as *mut u8
+    let prev_caller = load_i64(rec, THREAD_OFF_FFI_CALLER_CTX)
+    let prev_target = load_i64(rec, THREAD_OFF_FFI_TARGET_CTX)
+    let prev_entry = load_i64(rec, THREAD_OFF_FFI_ENTRY)
+    let prev_arg = load_i64(rec, THREAD_OFF_FFI_ARG)
+    let prev_stack_kind = load_i32(rec, THREAD_OFF_STACK_KIND)
+    let prev_deferred = load_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK)
+    let guard_slot = acquire_thread_guard_slot(rec)
+    store_i64(rec, THREAD_OFF_FFI_ENTRY, entry as i64)
+    store_i64(rec, THREAD_OFF_FFI_ARG, arg as i64)
+    store_i64(rec, THREAD_OFF_FFI_CALLER_CTX, caller_ptr as i64)
+    store_i64(rec, THREAD_OFF_FFI_TARGET_CTX, target_ptr as i64)
+    store_i32(rec, THREAD_OFF_FFI_STARTING, 1)
+    store_i32(rec, THREAD_OFF_FFI_DEPTH, prev_depth + 1)
+    store_i32(rec, THREAD_OFF_STACK_KIND, STACK_FFI)
+    if temp_stack != 0:
+        store_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK, stack)
+    with_fiber_prepare_initial_context(target_ptr, stack as *mut u8, FFI_STACK_SIZE)
+    let prev_guard = publish_guard(guard_slot, stack as *mut u8, FFI_STACK_SIZE, GUARD_KIND_FFI)
+    with_fiber_switch(caller_ptr, target_ptr)
+    restore_guard(guard_slot, prev_guard)
+    release_thread_guard_slot(rec)
+    store_i64(rec, THREAD_OFF_DEFERRED_FFI_STACK, prev_deferred)
+    store_i32(rec, THREAD_OFF_STACK_KIND, prev_stack_kind)
+    store_i32(rec, THREAD_OFF_FFI_DEPTH, prev_depth)
+    store_i64(rec, THREAD_OFF_FFI_CALLER_CTX, prev_caller)
+    store_i64(rec, THREAD_OFF_FFI_TARGET_CTX, prev_target)
+    store_i64(rec, THREAD_OFF_FFI_ENTRY, prev_entry)
+    store_i64(rec, THREAD_OFF_FFI_ARG, prev_arg)
+    if temp_stack != 0:
+        free_ffi_stack_region(stack)
 
 pub fn with_fiber_live_fibers() -> i32:
     live_fiber_count
@@ -1421,7 +1853,7 @@ pub fn with_fiber_worker_count() -> i32:
     active_worker_count
 
 pub fn with_fiber_current_worker_index() -> i32:
-    current_worker_index()
+    current_worker_index_strict()
 
 pub fn with_fiber_cross_thread_cancels() -> i64:
     cross_thread_cancel_count

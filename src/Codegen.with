@@ -5099,6 +5099,9 @@ impl Codegen:
                     wl_set_call_conv(function, cc_id)
 
         wl_add_fn_string_attr(context, function, "frame-pointer", "all")
+        let probe_raw_name = if parsed_name.len() > 0: parsed_name else if sema_name_str.len() > 0: sema_name_str else: function_symbol_name(name_sym)
+        if bundle_corpus == "rt" and rt_signal_handler_skips_stack_probe(probe_raw_name):
+            wl_add_fn_string_attr(context, function, "with-no-stack-probe", "true")
         let has_explicit_inline = (flags / FnFlags.INLINE) % 2 == 1
         let has_explicit_noinline = (flags / FnFlags.NOINLINE) % 2 == 1
         if has_explicit_inline:
@@ -6918,9 +6921,15 @@ impl Codegen:
         unit_demote_foreign_definitions()
         externalize_unreached_declarations()
 
+        if sema.no_std != 0:
+            wl_add_module_flag_int(llmod, "with-no-stack-probes", 1)
+
         debug_finalize_module()
 
         verify()
+
+    fn rt_signal_handler_skips_stack_probe(raw_name: &str) -> bool:
+        raw_name == "with_fiber_stack_overflow_handler" or raw_name == "posix_interrupt_signal_handler" or raw_name == "rt_fiber_fault_addr" or raw_name == "rt_fiber_fault_sp" or raw_name == "rt_fiber_reset_signal_handler" or raw_name == "fiber_write_stderr_str"
 
     mut fn emit_runtime_fiber_config(wrapper: i64) -> Unit:
         if not uses_async:

@@ -38,7 +38,7 @@ with_fiber_prepare_initial_context:
     andq $-16, %rax
     subq $8, %rax
     movq $0, (%rax)
-    movq %rax, 80(%rdi)
+    movq $0, 80(%rdi)
     leaq with_fiber_start(%rip), %rcx
     movq %rcx, 88(%rdi)
     movq %rax, 96(%rdi)
@@ -48,6 +48,8 @@ with_fiber_prepare_initial_context:
 .hidden with_fiber_start
 .p2align 4
 with_fiber_start:
+    .cfi_startproc
+    .cfi_undefined rip
     // Entry rsp ≡ 8 (mod 16): prepare_initial_context sets rsp = (top & -16) - 8,
     // a fake post-call frame. SysV requires each callee be entered at rsp ≡ 8
     // (mod 16) so its first stack `movaps` hits a 16-aligned slot. A `call`
@@ -56,6 +58,7 @@ with_fiber_start:
     // out-slots at 0/8/16. (The old `subq $32` left rsp ≡ 8, entering the async
     // trampoline at ≡ 0 — misaligned by 8, faulting the body's `movaps`.)
     subq $24, %rsp
+    .cfi_def_cfa_offset 32
     movq %rsp, %rdi
     leaq 8(%rsp), %rsi
     leaq 16(%rsp), %rdx
@@ -66,3 +69,4 @@ with_fiber_start:
     callq *%rax
     callq with_fiber_bootstrap_finish
     ud2
+    .cfi_endproc

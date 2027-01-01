@@ -6,6 +6,8 @@
 extern fn rt_net_wsa_ensure() -> i32
 extern fn VirtualProtect(addr: *mut u8, size: u64, new_protect: u32, old_protect: *mut u32) -> i32
 extern fn AddVectoredExceptionHandler(first: u32, handler: *mut u8) -> *mut u8
+extern fn RemoveVectoredExceptionHandler(handle: *mut u8) -> u32
+extern fn abort()
 
 let WIN_FIBER_PAGE_READWRITE: u32 = 4 as u32
 let WIN_FIBER_PAGE_GUARD: u32 = 0x100 as u32
@@ -26,17 +28,30 @@ pub fn rt_fiber_reset_signal_handler(_sig: i32) {}
 // to run its diagnostic on — the Windows analogue of POSIX sigaltstack.
 pub fn rt_fiber_protect_guard(region: *mut u8, len: i64):
     var old: u32 = 0
-    let _ = VirtualProtect(region, len as u64, WIN_FIBER_PAGE_READWRITE | WIN_FIBER_PAGE_GUARD, &raw mut old)
+    if VirtualProtect(region, len as u64, WIN_FIBER_PAGE_READWRITE | WIN_FIBER_PAGE_GUARD, &raw mut old) == 0:
+        abort()
 
-pub fn rt_fiber_install_signal_handlers(_alt_stack: *mut u8, _alt_stack_size: i64, handler: i64):
-    let _ = AddVectoredExceptionHandler(1 as u32, handler as *mut u8)
+pub fn rt_fiber_install_veh(handler: i64) -> *mut u8:
+    let h = AddVectoredExceptionHandler(1 as u32, handler as *mut u8)
+    if h as i64 == 0:
+        abort()
+    h
+
+pub fn rt_fiber_remove_veh(handle: *mut u8) -> i32:
+    if handle as i64 == 0:
+        return 0
+    if RemoveVectoredExceptionHandler(handle) != 0 as u32: 0 else: -1
 
 pub fn rt_compat_install_interrupt_handlers():
     let _wsa = rt_net_wsa_ensure()
 
-contract win32:
+contract ucrt:
     domain errno thread
     domain environ process written by any
     domain locale process written by any
     fn VirtualProtect
     fn AddVectoredExceptionHandler
+    fn RemoveVectoredExceptionHandler
+    fn abort
+        preserves domain environ
+        preserves domain locale

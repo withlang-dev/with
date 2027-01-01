@@ -75,7 +75,7 @@ with_fiber_prepare_initial_context:
     add x3, x1, x2
     and x3, x3, #-16
     str x3, [x0, #96]              // sp
-    str x3, [x0, #80]              // x29/fp
+    str xzr, [x0, #80]             // x29/fp = 0 (frame-chain terminator)
     adrp x4, with_fiber_start
     add  x4, x4, :lo12:with_fiber_start
     str x4, [x0, #88]              // x30/lr
@@ -85,7 +85,10 @@ with_fiber_prepare_initial_context:
 .hidden with_fiber_start
 .p2align 2
 with_fiber_start:
+    .cfi_startproc
+    .cfi_undefined x30
     sub sp, sp, #32
+    .cfi_def_cfa_offset 32
     mov x0, sp
     add x1, sp, #8
     add x2, sp, #16
@@ -96,3 +99,4 @@ with_fiber_start:
     blr x9
     bl with_fiber_bootstrap_finish
     brk #0
+    .cfi_endproc

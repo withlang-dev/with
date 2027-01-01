@@ -25,7 +25,8 @@ extern fn rt_write(fd: i32, buf: *const u8, len: i64) -> i64
 extern fn rt_exit(code: i32) -> Never
 extern fn rt_fiber_page_size() -> i64
 extern fn rt_fiber_mmap_flags() -> i32
-extern fn rt_fiber_install_signal_handlers(alt_stack: *mut u8, alt_stack_size: i64, handler: i64) -> Unit
+extern fn rt_fiber_install_veh(handler: i64) -> *mut u8
+extern fn rt_fiber_remove_veh(handle: *mut u8) -> i32
 extern fn rt_fiber_protect_guard(region: *mut u8, len: i64) -> Unit
 extern fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64
 extern fn rt_thread_join(handle: i64) -> i32
@@ -52,6 +53,7 @@ let FIBER_STATE_READY: i32 = 0
 let FIBER_STATE_RUNNING: i32 = 1
 let FIBER_STATE_SUSPENDED: i32 = 2
 let FIBER_STATE_DONE: i32 = 3
+let FIBER_STATE_FINISHING: i32 = 4
 
 let FIBER_CTX_SIZE: i64 = 328
 let FIBER_SIZE: i64 = 456
@@ -89,6 +91,10 @@ let FIBER_ALT_STACK_SIZE: i64 = 131072
 // committed slack is the Windows analogue of the POSIX alt stack.
 let FIBER_GUARD_HEADROOM: i64 = 65536
 
+var fiber_veh_handle: i64 = 0
+var runtime_lifecycle_state: i32 = 0
+var runtime_owner_tid: i64 = 0
+var workers_ready_count: i32 = 0
 var scheduler_mutex: [16]i64 = [0 as i64; 16]
 var scheduler_cond: [16]i64 = [0 as i64; 16]
 var scheduler_primitives_initialized: i32 = 0
@@ -646,6 +652,12 @@ fn fiber_guard_hit(f: i64, fault_addr: i64) -> bool:
 fn load_u32(base: i64, offset: i64) -> u32:
     unsafe { *((base + offset) as *const u32) }
 
+type FiberWinRawStr { ptr: *const u8, len: i64 }
+
+fn fiber_win_write_stderr(msg: &str):
+    let raw = unsafe *(msg as *const str as *const FiberWinRawStr)
+    let _ = rt_write(2, raw.ptr, raw.len)
+
 // The vectored exception handler: a guard-page fault (STATUS_GUARD_PAGE,
 // STATUS_ACCESS_VIOLATION) on the running worker's fiber or coroutine
 // stack is a fiber stack overflow. EXCEPTION_RECORD.ExceptionCode at 0,
@@ -660,18 +672,23 @@ pub fn with_fiber_veh(exception_info: *mut u8) -> i32:
     let fault_addr = load_i64(rec, 40)
     let worker = current_worker_index()
     if fiber_guard_hit(worker_current_coros[worker], fault_addr):
-        rt_write(2, "fatal: fiber stack overflow (pulled generator)\n" as *const u8, 47)
+        fiber_win_write_stderr("fatal: fiber stack overflow (pulled generator)\n")
+        rt_exit(134)
+    let ffi_stack = worker_ffi_stacks[worker]
+    if worker_ffi_depth[worker] > 0 and ffi_stack != 0 and fault_addr >= ffi_stack - guard_page_size() and fault_addr < ffi_stack:
+        fiber_win_write_stderr("fatal: fiber stack overflow (@[ffi_stack])\n")
         rt_exit(134)
     let current = worker_current_fibers[worker]
     if fiber_guard_hit(current, fault_addr):
-        rt_write(2, "fatal: fiber stack overflow (fiber #" as *const u8, 36)
+        fiber_win_write_stderr("fatal: fiber stack overflow (fiber #")
         fiber_write_i32(2, fiber_id(current))
-        rt_write(2, ")\n" as *const u8, 2)
+        fiber_win_write_stderr(")\n")
         rt_exit(134)
     0
 
 fn fiber_install_signal_handlers():
-    rt_fiber_install_signal_handlers(alt_stack_ptr(), FIBER_ALT_STACK_SIZE, with_fiber_veh as i64)
+    if fiber_veh_handle == 0:
+        fiber_veh_handle = rt_fiber_install_veh(with_fiber_veh as i64) as i64
 
 pub unsafe fn with_fiber_bootstrap_load(entry_out: *mut i64, arg_out: *mut i64, result_out: *mut i64):
     let worker = current_worker_index()
@@ -710,10 +727,7 @@ pub fn with_fiber_bootstrap_finish():
     if current == 0:
         abort()
     scheduler_lock()
-    completion_sequence = completion_sequence + 1
-    fiber_set_completion_sequence(current, completion_sequence)
-    fiber_set_state(current, FIBER_STATE_DONE)
-    scheduler_wake_all()
+    fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_unlock()
     with_fiber_switch(current as *mut u8, scheduler_ctx_ptr(worker))
     abort()
@@ -723,8 +737,15 @@ fn finish_scheduler_turn(worker: i32, f: i64):
     if scheduler_running_fibers > 0:
         scheduler_running_fibers = scheduler_running_fibers - 1
     worker_current_fibers[worker] = 0
-    if fiber_state(f) == FIBER_STATE_SUSPENDED:
+    let st = fiber_state(f)
+    if st == FIBER_STATE_SUSPENDED:
         enqueue_worker_front(worker, f)
+    else if st == FIBER_STATE_FINISHING:
+        completion_sequence = completion_sequence + 1
+        fiber_set_completion_sequence(f, completion_sequence)
+        fiber_set_state(f, FIBER_STATE_DONE)
+        if fiber_has_panic(f) != 0:
+            enqueue_panicked_fiber(fiber_id(f))
     scheduler_wake_all()
     scheduler_unlock()
 
@@ -757,7 +778,8 @@ fn scheduler_worker_loop(worker: i32):
 fn scheduler_worker_entry(arg: *mut u8) -> *mut u8:
     let worker = (arg as i64) as i32
     scheduler_lock()
-    worker_thread_ids[worker] = GetCurrentThreadId()
+    worker_thread_ids[worker] = GetCurrentThreadId() as i64
+    workers_ready_count = workers_ready_count + 1
     scheduler_wake_all()
     scheduler_unlock()
     scheduler_worker_loop(worker)
@@ -784,15 +806,26 @@ fn scheduler_start_workers():
             abort()
         worker_handles[i] = handle
         i = i + 1
+    scheduler_lock()
+    while workers_ready_count < active_worker_count:
+        scheduler_wait()
+    scheduler_unlock()
 
 pub fn with_runtime_core_init():
     scheduler_init_primitives()
     scheduler_lock()
+    if runtime_lifecycle_state != 0:
+        scheduler_unlock()
+        with_ewrite("fatal: with_runtime_core_init called while runtime is already active\n")
+        abort()
+    runtime_lifecycle_state = 1
+    runtime_owner_tid = GetCurrentThreadId() as i64
     scheduler_shutdown_requested = 0
     scheduler_running_fibers = 0
     worker_threads_started = 0
+    workers_ready_count = 1
     active_worker_count = if configured_worker_count > 0: configured_worker_count else: 1
-    worker_thread_ids[0] = GetCurrentThreadId()
+    worker_thread_ids[0] = runtime_owner_tid
     fiber_page_size = guard_page_size()
     fiber_pool_reuse_count = 0
     fiber_pool_alloc_count = 0
@@ -831,11 +864,14 @@ pub fn with_runtime_core_init():
     while i < 8192:
         store_i64_index(worker_queue_base(), i, 0)
         i = i + 1
-    worker_thread_ids[0] = GetCurrentThreadId()
+    worker_thread_ids[0] = runtime_owner_tid
     scheduler_unlock()
     let _warm_clock = rt_clock_ns()
     fiber_install_signal_handlers()
     scheduler_start_workers()
+    scheduler_lock()
+    runtime_lifecycle_state = 2
+    scheduler_unlock()
 
 pub fn with_runtime_configure_fibers(stack_size: i64, pool_size: i32, worker_count: i32) -> i32:
     let next_stack = if stack_size > 0: stack_size else: FIBER_STACK_SIZE
@@ -1037,8 +1073,18 @@ fn coro_fatal_state(what: &str):
 /// A coroutine that will run `entry(arg)` at its first resume; 0 when no
 /// fiber stack can be had.
 pub fn with_fiber_coro_new(entry: *const u8, arg: *mut u8) -> i64:
+    let wanted_stack_size = fiber_effective_stack_size()
     scheduler_lock()
-    let f = acquire_fiber(0)
+    let f = acquire_fiber(wanted_stack_size)
+    if f != 0 and fiber_stack_size(f) < wanted_stack_size:
+        free_fiber_stack(f)
+        fiber_set_stack_size(f, wanted_stack_size)
+        let stack = allocate_stack_region(wanted_stack_size)
+        if stack as i64 == 0:
+            with_free(f as *mut u8)
+            scheduler_unlock()
+            return 0
+        fiber_set_stack(f, stack)
     scheduler_unlock()
     if f == 0:
         return 0
@@ -1059,6 +1105,11 @@ pub fn with_fiber_coro_new(entry: *const u8, arg: *mut u8) -> i64:
     fiber_set_state(f, FIBER_STATE_READY)
     with_fiber_prepare_initial_context(f as *mut u8, fiber_stack(f), fiber_stack_size(f))
     f
+
+pub fn rt_os_thread_runtime_enter() -> i64:
+    0
+
+pub fn rt_os_thread_runtime_exit(_tok: i64) {}
 
 /// Run the coroutine until it suspends or finishes.
 pub fn with_fiber_coro_resume(co: i64):
@@ -1234,17 +1285,25 @@ pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
     fiber_set_has_panic(current, 1)
     fiber_set_panic_msg(current, buf as *const u8)
     fiber_set_panic_msg_len(current, msg_len)
-    completion_sequence = completion_sequence + 1
-    fiber_set_completion_sequence(current, completion_sequence)
-    fiber_set_state(current, FIBER_STATE_DONE)
-    enqueue_panicked_fiber(fiber_id(current))
-    scheduler_wake_all()
+    fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_unlock()
     with_fiber_switch(current as *mut u8, scheduler_ctx_ptr(worker))
     abort()
 
 pub fn with_runtime_core_shutdown():
     scheduler_lock()
+    if runtime_lifecycle_state == 0:
+        scheduler_unlock()
+        return
+    if runtime_lifecycle_state != 2:
+        scheduler_unlock()
+        with_ewrite("fatal: overlapping runtime lifecycle transition during shutdown\n")
+        abort()
+    if (GetCurrentThreadId() as i64) != runtime_owner_tid:
+        scheduler_unlock()
+        with_ewrite("fatal: with_runtime_core_shutdown must run on worker 0 thread\n")
+        abort()
+    runtime_lifecycle_state = 3
     scheduler_shutdown_requested = 1
     scheduler_wake_all()
     scheduler_unlock()
@@ -1252,7 +1311,9 @@ pub fn with_runtime_core_shutdown():
     while wi < active_worker_count:
         let handle = worker_handles[wi]
         if handle > 0:
-            rt_thread_join(handle)
+            if rt_thread_join(handle) != 0:
+                with_ewrite("fatal: failed to join fiber scheduler worker during shutdown\n")
+                abort()
         wi = wi + 1
 
     scheduler_lock()
@@ -1286,8 +1347,18 @@ pub fn with_runtime_core_shutdown():
         worker_ffi_starting[i] = 0
         i = i + 1
     worker_threads_started = 0
+    workers_ready_count = 0
     active_worker_count = 1
     scheduler_running_fibers = 0
+    scheduler_unlock()
+    if fiber_veh_handle != 0:
+        let vh = fiber_veh_handle as *mut u8
+        fiber_veh_handle = 0
+        if rt_fiber_remove_veh(vh) != 0:
+            abort()
+    scheduler_lock()
+    runtime_owner_tid = 0
+    runtime_lifecycle_state = 0
     scheduler_unlock()
 
 pub fn with_runtime_core_has_fibers() -> i32:
