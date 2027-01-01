@@ -1679,7 +1679,7 @@ fn bundle_interface_render(sema: &Sema, model: &BundleInterfaceModel) -> BundleI
         let edge_count = sema.module_import_counts[module_index]
         for ei in 0..edge_count:
             let import_path = sema.module_import_paths[(edge_start + ei)]
-            if import_path == "std.prelude" or import_path == "std.prelude_core" or import_path == "std.prelude_alloc":
+            if import_path == "std.prelude" or import_path == "std.prelude_core" or import_path == "std.prelude_alloc" or import_path == "std.prelude_no_runtime":
                 continue
             let target_index = sema.module_import_targets[(edge_start + ei) as i64]
             let target = bundle_canonical_module_path(sema.module_paths[target_index])

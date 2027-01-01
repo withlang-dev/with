@@ -7463,25 +7463,15 @@ pub fn with_system_info() -> SysInfo:
     rt_sysinfo(&info as *mut u8)
     info
 
-// ── Async Scopes (structured concurrency) ──────────────────────────
-// Stable scope handle layout: [count: i32, capacity: i32, entries: *mut u8]
-// Async entry layout: [fiber_id: i32, pad: i32, result_buf: *mut u8]
-
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
-extern fn with_fiber_await(fiber_id: i32) -> Unit
-extern fn with_fiber_cleanup_await(fiber_id: i32) -> Unit
-extern fn with_fiber_cancel(fiber_id: i32) -> i32
-extern fn with_fiber_in_fiber() -> i32
-extern fn with_fiber_yield() -> Unit
-extern fn with_runtime_run_one_step() -> Unit
-extern fn with_runtime_fiber_is_live(fiber_id: i32) -> i32
-extern fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32
+extern fn with_sync_wait_for_progress()
+extern fn with_runtime_sleep_until(wake_at: i64) -> i32
 
-// The real definition (fiber core) is an unsafe fn: it writes through the raw
-// out-pointers. This local unsafe wrapper spells that contract in both worlds
-// (standalone extern decl and D30 in-unit resolution to the real definition).
-unsafe fn scope_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32:
-    with_runtime_take_completed_fiber(fiber_id, panic_msg_out, panic_msg_len_out, cancelled_return_out)
+pub fn rt_sync_wait_for_progress():
+    with_sync_wait_for_progress()
+
+pub fn rt_sleep_until(wake_at: i64) -> i32:
+    with_runtime_sleep_until(wake_at)
 
 fn scope_count_ptr(handle: i64) -> *mut i32:
     handle as *mut i32
@@ -7491,129 +7481,6 @@ fn scope_capacity_ptr(handle: i64) -> *mut i32:
 
 fn scope_entries_ptr(handle: i64) -> *mut *mut u8:
     (handle + 8) as *mut *mut u8
-
-pub fn with_scope_create() -> i64:
-    let cap: i32 = 16
-    let entry_size = 16
-    let ptr = rt_alloc(16)
-    if ptr as i64 == 0:
-        return 0
-    let entries = rt_alloc((cap * entry_size) as i64)
-    if entries as i64 == 0:
-        rt_free(ptr)
-        return 0
-    let count_ptr = ptr as *mut i32
-    unsafe:
-        *count_ptr = 0
-    let cap_ptr = (ptr as i64 + 4) as *mut i32
-    unsafe:
-        *cap_ptr = cap
-    let entries_ptr = (ptr as i64 + 8) as *mut *mut u8
-    unsafe:
-        *entries_ptr = entries
-    ptr as i64
-
-pub fn with_scope_track(handle: i64, fiber_id: i32, result_buf: *mut u8):
-    if handle == 0:
-        return
-    let count_ptr = scope_count_ptr(handle)
-    let cap_ptr = scope_capacity_ptr(handle)
-    let entries_ptr = scope_entries_ptr(handle)
-    let count = unsafe *count_ptr
-    let cap = unsafe *cap_ptr
-    // pending_grow is declared before entries so assigning it into
-    // entries is a view of an earlier (longer-lived) binding (§21.1).
-    var pending_grow: *mut u8 = 0 as *mut u8
-    var entries = unsafe *entries_ptr
-    let entry_size = 16
-    if count >= cap:
-        let new_cap = cap * 2
-        let new_size = new_cap * entry_size
-        pending_grow = rt_alloc(new_size as i64)
-        if pending_grow as i64 == 0:
-            return
-        let old_size = count * entry_size
-        rt_memcpy(pending_grow, entries as *const u8, old_size as i64)
-        rt_free(entries)
-        entries = pending_grow
-        unsafe:
-            *entries_ptr = entries
-        unsafe:
-            *cap_ptr = new_cap
-    let entry = entries as i64 + count as i64 * entry_size
-    let slot = entry as *mut i32
-    unsafe:
-        *slot = fiber_id
-    let rbuf_slot = (entry + 8) as *mut *mut u8
-    unsafe:
-        *rbuf_slot = result_buf
-    unsafe:
-        *count_ptr = count + 1
-
-fn scope_cleanup_await_capture_panic(fiber_id: i32, first_panic_msg: *mut *const u8, first_panic_len: *mut i32) -> Unit:
-    while true:
-        var panic_msg: *const u8 = 0 as *const u8
-        var panic_msg_len: i32 = 0
-        var cancelled_return: i32 = 0
-        let took = unsafe { scope_take_completed_fiber(
-            fiber_id,
-            &raw mut panic_msg as *mut *const u8,
-            &raw mut panic_msg_len as *mut i32,
-            &raw mut cancelled_return as *mut i32
-        ) }
-        if took != 0:
-            let existing_panic_msg = unsafe *first_panic_msg
-            if panic_msg as i64 != 0 and panic_msg_len > 0 and existing_panic_msg as i64 == 0:
-                unsafe:
-                    *first_panic_msg = panic_msg
-                    *first_panic_len = panic_msg_len
-            return
-        if with_runtime_fiber_is_live(fiber_id) == 0:
-            return
-        if with_fiber_in_fiber() != 0:
-            with_fiber_yield()
-        else:
-            with_runtime_run_one_step()
-
-pub fn with_scope_await_all(handle: i64):
-    if handle == 0:
-        return
-    let count_ptr = scope_count_ptr(handle)
-    let count = unsafe *count_ptr
-    let entries = unsafe *scope_entries_ptr(handle)
-    if entries as i64 == 0:
-        return
-    let entry_size = 16
-
-    for i in 0..count:
-        let entry = entries as i64 + i as i64 * entry_size
-        let slot = entry as *const i32
-        let fid = unsafe *slot
-        with_fiber_cancel(fid)
-
-    var first_panic_msg: *const u8 = 0 as *const u8
-    var first_panic_len: i32 = 0
-    for i in 0..count:
-        let entry = entries as i64 + i as i64 * entry_size
-        let slot = entry as *const i32
-        let fid = unsafe *slot
-        scope_cleanup_await_capture_panic(fid, &raw mut first_panic_msg as *mut *const u8, &raw mut first_panic_len as *mut i32)
-        let rbuf_slot = (entry + 8) as *const *mut u8
-        let rbuf = unsafe *rbuf_slot
-        if rbuf as i64 != 0:
-            rt_free(rbuf)
-    if first_panic_msg as i64 != 0 and first_panic_len > 0:
-        with_ewrite(make_str(first_panic_msg, first_panic_len as i64))
-        with_ewrite("\n")
-        rt_exit(134)
-
-pub fn with_scope_destroy(handle: i64):
-    if handle == 0:
-        return
-    let entries = unsafe *scope_entries_ptr(handle)
-    if entries as i64 != 0:
-        rt_free(entries)
-    rt_free(handle as *mut u8)
 
 // ── OS-thread Scopes ──────────────────────────────────────────────
 // Thread scope header layout (24 bytes): [count: i32, cap: i32, entries: *mut u8, lock: i32, pad: i32]

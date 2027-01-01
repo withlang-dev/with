@@ -12998,6 +12998,8 @@ impl Sema:
                     if fn_types_assignable(expected_callable as i32, mono_tid) == false:
                         emit_error("`" ++ pool_resolve(sym) ++ "` instantiated at the expected parameters is `" ++ type_name(mono_tid) ++ "`, not `" ++ type_name(expected_callable as i32) ++ "`", node)
                         return 0
+                    if task_fns.contains(sym):
+                        require_async_runtime(node, "async function reference")
                     fn_callable_values.insert(node, 1)
                     typed_expr_types.insert(node, mono_tid)
                     fn_value_ident_sigs.insert(node, mono_sig)
@@ -13015,6 +13017,7 @@ impl Sema:
             ensure_body_typed(sym, sig_idx)
             let fn_tid = moded_callable_type(sig_type_ids[sig_idx], sig_mut_param_mask(sig_idx))
             if task_fns.contains(sym):
+                require_async_runtime(node, "async function reference")
                 record_global_concurrency_evidence(node, "async function reference")
             record_name_use(node, "fn-value", fn_symbol_source_path(sym), sym)
             note_call_edge(sym, node)
@@ -26797,6 +26800,7 @@ impl Sema:
         else:
             note_allocating_callee(node, fn_sym)
         if task_fns.contains(fn_sym):
+            require_async_runtime(node, "async function call")
             record_global_concurrency_evidence(node, "async function call")
 
         let impl_node = ext.impl_node
@@ -29945,6 +29949,7 @@ impl Sema:
                 setjmp_calls.insert(node, sj_kind)
             emit_no_await_guard_may_suspend_call(node, fn_sym)
             if task_fns.contains(fn_sym):
+                require_async_runtime(node, "async function call")
                 note_allocation_site(node, AllocConstructKind.ASYNC_FIBER, false, 0)
                 record_global_concurrency_evidence(node, "async function call")
             if fn_symbol_is_explicit_alloc_api(fn_sym):
@@ -32257,6 +32262,7 @@ impl Sema:
                 return arg_types[0]
             return 0
         if task_fns.contains(fn_sym):
+            require_async_runtime(call_node, "async function call")
             record_global_concurrency_evidence(call_node, "async function call")
 
         let param_start = ast.fn_meta_param_start(meta)
@@ -32581,7 +32587,14 @@ impl Sema:
         if di < 0 or di >= decl_source_paths.len():
             return false
         let path = decl_source_paths[di]
-        sema_tier_path_is_std_implementation(path) and (path.ends_with("/std/task.with") or path.ends_with("\\std\\task.with") or path.ends_with("/std/channel.with") or path.ends_with("\\std\\channel.with"))
+        if sema_tier_path_is_std_implementation(path):
+            if path.ends_with("/std/task.with") or path.ends_with("\\std\\task.with") or path.ends_with("/std/channel.with") or path.ends_with("\\std\\channel.with"):
+                return true
+            if di < ast.decl_count():
+                let decl = ast.get_decl(di)
+                if ast.kind(decl) == NodeKind.NK_FN_DECL and (ast.get_data2(decl) / FnFlags.ASYNC) % 2 == 1:
+                    return true
+        false
 
     fn decl_is_std_implementation(di: isize) -> bool:
         if di < 0 or di >= decl_source_paths.len():
@@ -39440,6 +39453,7 @@ impl Sema:
                     note_allocating_callee(node, generic_method_fn)
                 note_call_resolution(node, generic_method_fn)
                 if task_fns.contains(generic_method_fn):
+                    require_async_runtime(node, "async function call")
                     record_global_concurrency_evidence(node, "async function call")
                 pending_explicit_call_type_args = mc_explicit_args
                 pending_explicit_call_type_arg_callee = mc_explicit_callee
@@ -39488,6 +39502,7 @@ impl Sema:
                             return 0
                     note_call_resolution(node, method_fn_sym)
                     if task_fns.contains(method_fn_sym):
+                        require_async_runtime(node, "async function call")
                         record_global_concurrency_evidence(node, "async function call")
                     emit_no_await_guard_may_suspend_call(node, method_fn_sym)
                     if no_alloc_allows_method_allocation(type_name_sym, field):

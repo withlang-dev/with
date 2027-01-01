@@ -11,6 +11,8 @@ use Span
 use compiler.foundation.Ids.FileId
 use compiler.EmbeddedStdlib
 use compiler.EmbeddedRuntime
+use compiler.RuntimeArtifact
+use TargetSpec
 use compiler.BundleInterfaces
 use compiler.ModuleSource
 use compiler.PreludeSnapshot
@@ -194,6 +196,8 @@ type ResolveState ephemeral {
     emit_resolve_diags: bool,
     root_prefix_skip: i32,
     std_fallback_enabled: bool,
+    allow_fiber_fallback: bool,
+    runtime_profile: i32,
     fb_ref_mods: List[i32],
     fb_ref_syms: List[i32],
     fb_ref_seen: HashMap[i64, i32, Minted],
@@ -227,11 +231,13 @@ fn resolve_from_root_pool_with_prefix(root_path: &str, root_text: &str, root_fil
     let empty_cache = ResolvePreludeCache.empty()
     resolve_from_root_pool_with_prefix_cached(root_path, root_text, root_file_id, root_pool, pool, diags, emit_resolve_diags, root_prefix_skip, first_file_id, import_root, std_fallback_enabled, empty_cache)
 
-fn resolve_from_root_pool_with_prefix_cached(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool, prelude_cache: &ResolvePreludeCache) -> ResolveArtifacts:
+fn resolve_from_root_pool_with_prefix_cached(root_path: &str, root_text: &str, root_file_id: FileId, root_pool: &AstPool, pool: &InternPool, diags: DiagnosticList, emit_resolve_diags: bool, root_prefix_skip: i32, first_file_id: i32, import_root: &str, std_fallback_enabled: bool, prelude_cache: &ResolvePreludeCache, allow_fiber_fallback: bool = true, runtime_profile: i32 = RT_PROFILE_HOSTED_RUNTIME()) -> ResolveArtifacts:
     var state = ResolveState.init(pool, diags, emit_resolve_diags)
     state.root_prefix_skip = root_prefix_skip
     state.next_file_id = first_file_id
     state.std_fallback_enabled = std_fallback_enabled
+    state.allow_fiber_fallback = allow_fiber_fallback
+    state.runtime_profile = runtime_profile
     let normalized_root_text = resolve_normalize_source_text(root_text)
     let root_dir = resolve_dirname(root_path)
     state.root_source_dir = if import_root.len() > 0: import_root else: root_dir
@@ -259,7 +265,7 @@ fn resolve_from_root_pool_with_prefix_cached(root_path: &str, root_text: &str, r
         },
     }
 
-fn resolve_capture_prelude_cache(prelude_module: &str, base_pool: &InternPool) -> ResolvePreludeCache:
+fn resolve_capture_prelude_cache(prelude_module: &str, base_pool: &InternPool, runtime_profile: i32 = RT_PROFILE_HOSTED_RUNTIME()) -> ResolvePreludeCache:
     let base_sym_count = base_pool.symbol_count()
     let temp_pool = InternPool.init()
     for si in 1..base_sym_count + 1:
@@ -273,6 +279,7 @@ fn resolve_capture_prelude_cache(prelude_module: &str, base_pool: &InternPool) -
     if pparser.diags.has_errors(): return ResolvePreludeCache.empty()
 
     var state = ResolveState.init(temp_pool, DiagnosticList.init(), false)
+    state.runtime_profile = runtime_profile
     state.capture_fb_extra = true
     let root_module = state.reserve_module("<prelude-snapshot-root>", ".", FileId(0))
 
@@ -442,6 +449,8 @@ fn ResolveState.init(pool: &InternPool, diags: DiagnosticList, emit_resolve_diag
         emit_resolve_diags,
         root_prefix_skip: 0,
         std_fallback_enabled: false,
+        allow_fiber_fallback: true,
+        runtime_profile: RT_PROFILE_HOSTED_RUNTIME(),
         fb_ref_mods: [],
         fb_ref_syms: [],
         fb_ref_seen: [:],
@@ -1294,7 +1303,9 @@ impl ResolveState:
         let last_dot = dotted.rfind(".")
         let rel_fallback = if last_dot > 0: dotted.slice(0, last_dot).replace(".", "/") ++ ".with" else: ""
         if rel_primary.starts_with("rt/"):
-            let embedded_rt = embedded_rt_resolve_path(rel_primary)
+            if runtime_profile == RT_PROFILE_HOSTED_NO_RUNTIME() and runtime_artifact_target_is_hosted(target_spec_resolved_name()) and (embedded_rt_rel_is_fiber_only(rel_primary) or (rel_fallback.len() > 0 and embedded_rt_rel_is_fiber_only(rel_fallback))):
+                return ""
+            let embedded_rt = embedded_rt_resolve_path_for_profile(rel_primary, runtime_profile)
             if embedded_rt.len() > 0:
                 return embedded_rt
         if rel_primary.starts_with("std/") or rel_primary.starts_with("core/"):
@@ -1393,7 +1404,7 @@ fn resolve_dotted_selection(dotted: &str, resolved_path: &str) -> str:
     last
 
 fn resolve_is_prelude_path(dotted: &str):
-    dotted == "std.prelude" or dotted == "std.prelude_core" or dotted == "std.prelude_alloc"
+    dotted == "std.prelude" or dotted == "std.prelude_core" or dotted == "std.prelude_alloc" or dotted == "std.prelude_no_runtime"
 
 fn resolve_last_segment(dotted: &str):
     let last_dot = dotted.rfind(".")
@@ -2221,7 +2232,7 @@ impl ResolveState:
                     break
             if imported:
                 continue
-            let unique_mod = embedded_std_fallback_unique_module(name)
+            let unique_mod = embedded_std_fallback_unique_module_for_fibers(name, allow_fiber_fallback)
             if unique_mod.len() == 0:
                 continue
             let fpath = embedded_std_fallback_module_path(unique_mod)

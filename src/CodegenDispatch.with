@@ -13093,6 +13093,10 @@ impl Codegen:
         let name_str = if resolved_name.len() > 0: with_str_clone_ref(resolved_name) else: if sema_name.len() > 0: sema_name else: fn_decl_name_from_node(fn_node)
         if name_sym == 0:
             return
+        if not sema.has_fiber_runtime() and sema.task_fns.contains(name_sym):
+            with_eprint("internal error: codegen attempted to emit async function '" ++ name_str ++ "' without a fiber runtime")
+            had_error = 1
+            return
         generated_mir_body_syms.insert(name_sym, 1)
         let fv = fn_values.get(name_sym)
         if not fv.is_some():
@@ -14457,6 +14461,10 @@ impl Codegen:
         wl_build_load(builder, target_ty, alloca)
 
     mut fn declare_async_function(fn_node: i32, decl_index: i32):
+        if not sema.has_fiber_runtime():
+            with_eprint("internal error: codegen attempted to declare an async function without a fiber runtime")
+            had_error = 1
+            return
         ensure_async_runtime_declared()
 
         let name_sym = sema.fn_decl_semantic_symbol_at(fn_node, pool.get_data0(fn_node as NodeId), decl_index)
@@ -15130,6 +15138,10 @@ impl Codegen:
         gen_string_literal_raw(type_name)
 
     mut fn emit_async_fn_spawn_task_value(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], task_ty: i64) -> i64:
+        if not sema.has_fiber_runtime():
+            with_eprint("internal error: codegen attempted to spawn an async task without a fiber runtime")
+            had_error = 1
+            return wl_get_undef(if task_ty != 0: task_ty else: wl_i32_type(context))
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)

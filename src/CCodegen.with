@@ -9835,6 +9835,8 @@ impl CCodegen:
         0
 
     fn uses_async_runtime() -> bool:
+        if not sema.has_fiber_runtime():
+            return false
         for i in 0..mir_mod.body_fn_syms.len():
             let sym = mir_mod.body_fn_syms[i]
             if sema.task_fns.contains(sym):
@@ -10065,6 +10067,9 @@ impl CCodegen:
             if check_interrupted():
                 return ""
             let body = mir_body_at(i)
+            if not sema.has_fiber_runtime() and sema.task_fns.contains(body.fn_sym):
+                fail("internal error: emit-c attempted to emit async function '" ++ cc_intern_resolve(intern, body.fn_sym) ++ "' without a fiber runtime")
+                return ""
             decls.push(if body_sig_index(body.fn_sym) < 0: "" else: emit_fn_decl(body))
 
         let closure_decls = emit_closure_decls()

@@ -8,6 +8,7 @@ type RtInventoryRow {
     platform_module: str,
     fiber_core_module: str,
     modules: List[str],
+    no_runtime_modules: List[str],
 }
 
 type RtInventoryParse {
@@ -22,6 +23,7 @@ type RtInventoryLookup {
     platform_module: str,
     fiber_core_module: str,
     modules: List[str],
+    no_runtime_modules: List[str],
 }
 
 type RtFieldLookup {
@@ -81,6 +83,9 @@ fn rt_str_list_contains(items: &List[str], want: &str) -> bool:
 fn rt_inventory_fail(msg: &str) -> RtInventoryParse:
     RtInventoryParse { ok: false, error: msg.to_owned(), rows: List[RtInventoryRow].with_capacity(0) }
 
+fn rt_stem_is_fiber_only(stem: &str) -> bool:
+    stem == "fiber_runtime" or stem == "channel_runtime" or stem == "fiber_stubs" or stem.starts_with("fiber_core_") or stem.starts_with("fiber_platform_")
+
 fn rt_inventory_parse(tsv_text: &str) -> RtInventoryParse:
     var rows = List[RtInventoryRow].with_capacity(0)
     var seen_tags: HashMap[str, i32] = HashMap.new()
@@ -92,12 +97,13 @@ fn rt_inventory_parse(tsv_text: &str) -> RtInventoryParse:
         if trimmed.len() == 0 or trimmed.starts_with("#"):
             continue
         let cols = line.split("\t")
-        if cols.len() != 4:
-            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: expected 4 tab-separated columns, got {cols.len()}")
+        if cols.len() != 5:
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: expected 5 tab-separated columns, got {cols.len()}")
         let tag = cols[0].trim()
         let plat = cols[1].trim()
         let fc = cols[2].trim()
         let mods_csv = cols[3].trim()
+        let nr_csv = cols[4].trim()
         if not rt_is_valid_stem(tag):
             return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid target tag '{tag}'")
         if seen_tags.contains(tag):
@@ -106,6 +112,9 @@ fn rt_inventory_parse(tsv_text: &str) -> RtInventoryParse:
         let plat_stem = rt_is_valid_module_path(plat)
         if plat_stem.len() == 0:
             return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid platform module '{plat}'")
+        let expected_plat = if runtime_artifact_target_is_hosted(tag): tag else if tag == "wasm32" or tag == "wasm64": "wasm" else: ""
+        if expected_plat.len() > 0 and plat_stem != expected_plat:
+            return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' must use platform 'rt/{expected_plat}.with', got '{plat}'")
         let fc_stem = rt_is_valid_module_path(fc)
         if fc_stem.len() == 0:
             return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid fiber_core module '{fc}'")
@@ -125,11 +134,35 @@ fn rt_inventory_parse(tsv_text: &str) -> RtInventoryParse:
             return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' platform '{plat_stem}' missing from modules list")
         if not rt_str_list_contains(mods, fc_stem):
             return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' fiber_core '{fc_stem}' missing from modules list")
+        var nr_mods = List[str].with_capacity(0)
+        let hosted = runtime_artifact_target_is_hosted(tag)
+        if nr_csv == "none":
+            if hosted:
+                return rt_inventory_fail(f"rt/modules.tsv:{line_no}: hosted target '{tag}' cannot set no_runtime_modules to 'none'")
+        else:
+            if not hosted:
+                return rt_inventory_fail(f"rt/modules.tsv:{line_no}: non-hosted target '{tag}' must set no_runtime_modules to 'none'")
+            var seen_nr: HashMap[str, i32] = HashMap.new()
+            for raw_m in nr_csv.split(","):
+                let m = raw_m.trim()
+                if not rt_is_valid_stem(m):
+                    return rt_inventory_fail(f"rt/modules.tsv:{line_no}: invalid no_runtime module stem '{m}'")
+                if seen_nr.contains(m):
+                    return rt_inventory_fail(f"rt/modules.tsv:{line_no}: duplicate no_runtime module stem '{m}'")
+                if m == fc_stem or rt_stem_is_fiber_only(m):
+                    return rt_inventory_fail(f"rt/modules.tsv:{line_no}: forbidden fiber module '{m}' in no_runtime_modules for '{tag}'")
+                seen_nr.insert(m.to_owned(), 1)
+                nr_mods.push(m.to_owned())
+            if not rt_str_list_contains(nr_mods, "rt_core") or not rt_str_list_contains(nr_mods, "panic_runtime") or not rt_str_list_contains(nr_mods, "no_runtime_hooks") or not rt_str_list_contains(nr_mods, "compat_runtime"):
+                return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' no_runtime_modules must include rt_core, panic_runtime, no_runtime_hooks, and compat_runtime")
+            if not rt_str_list_contains(nr_mods, plat_stem):
+                return rt_inventory_fail(f"rt/modules.tsv:{line_no}: target '{tag}' platform '{plat_stem}' missing from no_runtime_modules list")
         rows.push(RtInventoryRow {
             target_tag: tag.to_owned(),
             platform_module: plat.to_owned(),
             fiber_core_module: fc.to_owned(),
             modules: mods,
+            no_runtime_modules: nr_mods,
         })
     if rows.len() == 0:
         return rt_inventory_fail("rt/modules.tsv: empty inventory")
@@ -142,12 +175,16 @@ fn rt_inventory_lookup(parsed: &RtInventoryParse, target_tag: &str) -> RtInvento
                 var mods = List[str].with_capacity(row.modules.len())
                 for m in row.modules:
                     mods.push(m.to_owned())
+                var nr_mods = List[str].with_capacity(row.no_runtime_modules.len())
+                for m in row.no_runtime_modules:
+                    nr_mods.push(m.to_owned())
                 return RtInventoryLookup {
                     found: true,
                     target_tag: row.target_tag.to_owned(),
                     platform_module: row.platform_module.to_owned(),
                     fiber_core_module: row.fiber_core_module.to_owned(),
                     modules: mods,
+                    no_runtime_modules: nr_mods,
                 }
     RtInventoryLookup {
         found: false,
@@ -155,6 +192,7 @@ fn rt_inventory_lookup(parsed: &RtInventoryParse, target_tag: &str) -> RtInvento
         platform_module: "",
         fiber_core_module: "",
         modules: List[str].with_capacity(0),
+        no_runtime_modules: List[str].with_capacity(0),
     }
 
 fn rt_generation_is_source_file(path: &str) -> bool:
@@ -178,12 +216,29 @@ fn rt_generation_config_record() -> str:
     "profiles freestanding,core-alloc,hosted-no-runtime,hosted-runtime,wasm-minimal\n" ++
     "backends llvm-o1,c\n"
 
+fn runtime_artifact_target_is_hosted(target_name: &str) -> bool:
+    target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64" or target_name == "windows_x86_64" or target_name == "windows_aarch64"
+
 fn runtime_artifact_default_profile_for_target(target_name: &str) -> str:
-    if target_name == "darwin_aarch64" or target_name == "linux_x86_64" or target_name == "linux_aarch64" or target_name == "windows_x86_64" or target_name == "windows_aarch64":
+    if runtime_artifact_target_is_hosted(target_name):
         return "hosted-runtime"
     if target_name == "wasm32":
         return "wasm-minimal"
     ""
+
+fn runtime_artifact_profile_for_compilation(runtime_profile: i32, target_name: &str) -> str:
+    if target_name == "wasm32":
+        return "wasm-minimal"
+    if runtime_artifact_target_is_hosted(target_name):
+        if runtime_profile == RT_PROFILE_HOSTED_NO_RUNTIME():
+            return "hosted-no-runtime"
+        return "hosted-runtime"
+    ""
+
+fn runtime_artifact_bundle_name_for_profile(profile: &str) -> str:
+    if profile == "hosted-no-runtime":
+        return "rt_no_runtime"
+    "rt"
 
 fn rt_manifest_single_field(text: &str, key: &str) -> RtFieldLookup:
     let prefix = key ++ " "

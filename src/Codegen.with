@@ -6806,6 +6806,8 @@ impl Codegen:
         for i in 0..pool.decl_count():
             if sema.decl_is_lazy_skipped(i):
                 continue
+            if not sema.has_fiber_runtime() and sema.decl_requires_fiber_runtime(i):
+                continue
             sync_decl_context(i)
             let decl = pool.get_decl(i)
             let kind = pool.kind(decl)
@@ -6872,6 +6874,8 @@ impl Codegen:
             if had_error != 0:
                 break
             if sema.decl_is_lazy_skipped(i):
+                continue
+            if not sema.has_fiber_runtime() and sema.decl_requires_fiber_runtime(i):
                 continue
             sync_decl_context(i)
             let decl = pool.get_decl(i)

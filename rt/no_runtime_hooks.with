@@ -1,0 +1,17 @@
+// rt/no_runtime_hooks.with -- fiber-free Profile B2 (--no-runtime) runtime hooks.
+//
+// Included only in the hosted-no-runtime D30 sibling bundle (`rt_no_runtime`),
+// replacing the fiber-runtime implementations of panic capture, sync progress,
+// and timed sleep with zero fiber, channel, async-scope, or sigaltstack symbols.
+
+extern fn rt_clock_ns() -> i64
+extern fn rt_nanosleep(ns: i64) -> i32
+
+pub fn rt_panic_try_capture(_msg: *const u8, _msg_len: i32) -> i32:
+    0
+
+pub fn with_sync_wait_for_progress() {}
+
+pub fn with_runtime_sleep_until(wake_at: i64) -> i32:
+    let wait = wake_at - rt_clock_ns()
+    if wait > 0: rt_nanosleep(wait) else: 0

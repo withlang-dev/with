@@ -2062,6 +2062,7 @@ test/behavior/behav_product_for_else.with	*	evaluator
 test/behavior/behav_product_for_mutates_iterated_collection.with	*	evaluator
 test/behavior/behav_profile_a_freestanding_purity.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_profile_b2_no_runtime_purity.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_profile_b2_rt_no_runtime_artifact.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_project_entry_and_build_file_as_with.with	*	excluded: env: reads ambient environment variable
 test/behavior/behav_project_exe_suffix.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_project_overflow_modes.with	*	excluded: subprocess: spawns compiler or host process

@@ -186,16 +186,16 @@ fn test_inventory_parse_and_embedded_parity():
     assert(parsed_lf.rows.len() == parsed_crlf.rows.len())
 
     let expected_tags = [
-        ("linux_x86_64", 1, "rt/linux_x86_64.with", "rt/fiber_core_darwin.with", 7),
-        ("linux_aarch64", 2, "rt/linux_aarch64.with", "rt/fiber_core_darwin.with", 7),
-        ("darwin_aarch64", 4, "rt/darwin_aarch64.with", "rt/fiber_core_darwin.with", 7),
-        ("windows_x86_64", 5, "rt/windows_x86_64.with", "rt/fiber_core_windows.with", 7),
-        ("windows_aarch64", 6, "rt/windows_aarch64.with", "rt/fiber_core_windows.with", 7),
-        ("wasm32", 7, "rt/wasm.with", "rt/fiber_stubs.with", 5),
-        ("wasm64", 8, "rt/wasm.with", "rt/fiber_stubs.with", 5),
+        ("linux_x86_64", 1, "rt/linux_x86_64.with", "rt/fiber_core_darwin.with", 8, 5),
+        ("linux_aarch64", 2, "rt/linux_aarch64.with", "rt/fiber_core_darwin.with", 8, 5),
+        ("darwin_aarch64", 4, "rt/darwin_aarch64.with", "rt/fiber_core_darwin.with", 8, 5),
+        ("windows_x86_64", 5, "rt/windows_x86_64.with", "rt/fiber_core_windows.with", 8, 5),
+        ("windows_aarch64", 6, "rt/windows_aarch64.with", "rt/fiber_core_windows.with", 8, 5),
+        ("wasm32", 7, "rt/wasm.with", "rt/fiber_stubs.with", 5, 0),
+        ("wasm64", 8, "rt/wasm.with", "rt/fiber_stubs.with", 5, 0),
     ]
     let saved_kind = target_spec_active_kind()
-    for (tag, kind, plat, fc, mod_count) in expected_tags:
+    for (tag, kind, plat, fc, mod_count, nr_count) in expected_tags:
         let row = rt_inventory_lookup(&parsed_lf, tag)
         assert(row.found, "missing inventory row for " ++ tag)
         assert(row.platform_module == plat)
@@ -203,6 +203,7 @@ fn test_inventory_parse_and_embedded_parity():
         assert(row.modules.len() == mod_count)
         assert(row.modules[0] == "rt_core")
         assert(row.modules[mod_count - 1] == "compat_runtime")
+        assert(row.no_runtime_modules.len() == nr_count)
         target_spec_set_active(kind)
         assert(embedded_rt_platform_file() == plat)
         assert(embedded_rt_fiber_core_file() == fc)
@@ -210,6 +211,15 @@ fn test_inventory_parse_and_embedded_parity():
         assert(ufiles.len() == mod_count)
         for mi in 0..mod_count:
             assert(ufiles[mi] == "rt/" ++ row.modules[mi] ++ ".with")
+        if nr_count > 0:
+            let nr_ufiles = embedded_rt_unit_files_for_profile(RT_PROFILE_HOSTED_NO_RUNTIME())
+            assert(nr_ufiles.len() == nr_count)
+            for mi in 0..nr_count:
+                assert(nr_ufiles[mi] == "rt/" ++ row.no_runtime_modules[mi] ++ ".with")
+            assert(embedded_rt_resolve_path_for_profile("rt/fiber_runtime.with", RT_PROFILE_HOSTED_NO_RUNTIME()) == "")
+            assert(embedded_rt_resolve_path_for_profile("rt/channel_runtime.with", RT_PROFILE_HOSTED_NO_RUNTIME()) == "")
+            assert(embedded_rt_resolve_path_for_profile("rt/fiber_core.with", RT_PROFILE_HOSTED_NO_RUNTIME()) == "")
+            assert(embedded_rt_resolve_path_for_profile("rt/no_runtime_hooks.with", RT_PROFILE_HOSTED_NO_RUNTIME()) == "<embedded-rt>/rt/no_runtime_hooks.with")
         if tag == "wasm32":
             assert(embedded_rt_real_path("rt/fiber_core.with") == "rt/fiber_stubs.with")
             assert(embedded_rt_real_path("rt/fiber_runtime.with") == "rt/fiber_stubs.with")
@@ -222,16 +232,31 @@ fn test_inventory_parse_and_embedded_parity():
     assert(not rt_inventory_lookup(&parsed_lf, "darwin_x86_64").found)
     assert(not rt_inventory_lookup(&parsed_lf, "avr").found)
 
-    let bad_cols = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\n"
-    assert(not rt_inventory_parse(bad_cols).ok)
-    let dup_tag = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\ndarwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    let bad_cols_3 = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\n"
+    assert(not rt_inventory_parse(bad_cols_3).ok)
+    let bad_cols_4 = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    assert(not rt_inventory_parse(bad_cols_4).ok)
+    let dup_tag = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,no_runtime_hooks,compat_runtime\ndarwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,no_runtime_hooks,compat_runtime\n"
     assert(not rt_inventory_parse(dup_tag).ok)
-    let bad_stem = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,../evil,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    let bad_stem = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,../evil,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,no_runtime_hooks,compat_runtime\n"
     assert(not rt_inventory_parse(bad_stem).ok)
-    let missing_role = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    let missing_role = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,no_runtime_hooks,compat_runtime\n"
     assert(not rt_inventory_parse(missing_role).ok)
-    let missing_core = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\tdarwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\n"
+    let missing_core = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\tdarwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,no_runtime_hooks,compat_runtime\n"
     assert(not rt_inventory_parse(missing_core).ok)
+    let hosted_none = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\tnone\n"
+    assert(not rt_inventory_parse(hosted_none).ok)
+    let wasm_non_none = "wasm32\trt/wasm.with\trt/fiber_stubs.with\trt_core,wasm,panic_runtime,fiber_stubs,compat_runtime\trt_core,wasm,panic_runtime,no_runtime_hooks,compat_runtime\n"
+    assert(not rt_inventory_parse(wasm_non_none).ok)
+    let nr_has_fiber = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,no_runtime_hooks,fiber_runtime,compat_runtime\n"
+    assert(not rt_inventory_parse(nr_has_fiber).ok)
+    let nr_missing_hooks = "darwin_aarch64\trt/darwin_aarch64.with\trt/fiber_core_darwin.with\trt_core,darwin_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,darwin_aarch64,panic_runtime,compat_runtime\n"
+    assert(not rt_inventory_parse(nr_missing_hooks).ok)
+    let bad_plat_mismatch = "linux_x86_64\trt/linux_aarch64.with\trt/fiber_core_darwin.with\trt_core,linux_aarch64,panic_runtime,fiber_core_darwin,compat_runtime\trt_core,linux_aarch64,panic_runtime,no_runtime_hooks,compat_runtime\n"
+    assert(not rt_inventory_parse(bad_plat_mismatch).ok)
+    let epoch0 = bundle_interfaces_embedded_epoch()
+    bundle_interfaces_reset_embedded()
+    assert(bundle_interfaces_embedded_epoch() == epoch0 + 1)
 
 fn make_valid_manifest(target: &str, profile: &str, abi: &str, gen: &str, wi_sha: &str, obj_sha: &str, pic: &str) -> str:
     "abi-sha " ++ abi ++ "\ntarget " ++ target ++ "\nprofile " ++ profile ++ "\ngeneration " ++ gen ++ "\nobject rt.o\nobject-sha " ++ obj_sha ++ "\npic " ++ pic ++ "\ninterface-sha " ++ wi_sha ++ "\n"

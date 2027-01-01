@@ -174,7 +174,9 @@ fn extract_macho_symbols(data: &str) -> List[str]:
         let n_type = data[entry_off + 4] as i32
         let is_ext = (n_type & 1) != 0
         let type_bits = (n_type >> 1) & 7
-        if is_ext and type_bits != 0:
+        let n_value = ar_read_u32_le(data, entry_off + 8) as i64 + ar_read_u32_le(data, entry_off + 12) as i64
+        let is_common = type_bits == 0 and (n_type & 0xe0) == 0 and n_value != 0
+        if is_ext and (type_bits != 0 or is_common):
             let name_off = stroff as i64 + n_strx as i64
             if name_off < data.len():
                 var name_end = name_off

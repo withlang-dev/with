@@ -2082,7 +2082,7 @@ fn sema_prelude_gate_allows_name(name: &str) -> bool:
     name == "__value_from_text" or (name.starts_with("__") and (name.ends_with("_min") or name.ends_with("_max") or name.ends_with("_inf") or name.ends_with("_nan")))
 
 fn sema_is_prelude_import_path(text: &str) -> bool:
-    text == "std.prelude" or text == "std.prelude_core" or text == "std.prelude_alloc"
+    text == "std.prelude" or text == "std.prelude_core" or text == "std.prelude_alloc" or text == "std.prelude_no_runtime"
 
 fn sema_strip_displaced_suffix(name: &str) -> str:
     let infix = name.index_of("$in$")
@@ -4812,7 +4812,7 @@ impl Sema:
         let name = sema_strip_displaced_suffix(pool_resolve(sym))
         if name.len() == 0 or sema_prelude_gate_allows_name(name):
             return ""
-        let unique_mod = embedded_std_fallback_unique_module(name)
+        let unique_mod = embedded_std_fallback_unique_module_for_fibers(name, has_fiber_runtime())
         if unique_mod.len() == 0:
             vis_note("  tier 5 fallback: '" ++ name ++ "' has no unique std module")
             return ""
@@ -4895,7 +4895,7 @@ impl Sema:
         let local_bound = scope_lookup(sym)
         if not in_impl_header and local_bound >= 0 and not binding_index_is_global(local_bound, sym):
             return ""
-        let fb_cands = embedded_std_fallback_candidates(name)
+        let fb_cands = embedded_std_fallback_candidates_for_fibers(name, has_fiber_runtime())
         if fb_cands.len() >= 2:
             var fb_listed = ""
             for cand in fb_cands:

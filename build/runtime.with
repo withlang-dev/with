@@ -333,7 +333,13 @@ fn br_list_has(items: &List[str], want: &str) -> bool:
             return true
     false
 
-pub fn br_rt_modules_for_target(fs: &ToolFs, target_tag: &str) -> str:
+fn br_target_is_hosted(tag: &str) -> bool:
+    tag == "darwin_aarch64" or tag == "linux_x86_64" or tag == "linux_aarch64" or tag == "windows_x86_64" or tag == "windows_aarch64"
+
+fn br_stem_is_fiber_only(stem: &str) -> bool:
+    stem == "fiber_runtime" or stem == "channel_runtime" or stem == "fiber_stubs" or stem.starts_with("fiber_core_") or stem.starts_with("fiber_platform_")
+
+fn br_rt_modules_column_for_target(fs: &ToolFs, target_tag: &str, want_no_runtime: bool) -> str:
     if not fs.exists("rt/modules.tsv"):
         return ""
     let text = fs.read_text("rt/modules.tsv")
@@ -346,18 +352,22 @@ pub fn br_rt_modules_for_target(fs: &ToolFs, target_tag: &str) -> str:
         if trimmed.len() == 0 or trimmed.starts_with("#"):
             continue
         let cols = line.split("\t")
-        if cols.len() != 4:
+        if cols.len() != 5:
             return ""
         let tag = br_trim_ws(cols[0])
         let plat = br_trim_ws(cols[1])
         let fc = br_trim_ws(cols[2])
         let mods_csv = br_trim_ws(cols[3])
+        let nr_csv = br_trim_ws(cols[4])
         if not br_valid_rt_stem(tag) or br_list_has(seen_tags, tag):
             return ""
         seen_tags.push(tag)
         let plat_stem = br_valid_rt_module_path(plat)
         let fc_stem = br_valid_rt_module_path(fc)
         if plat_stem.len() == 0 or fc_stem.len() == 0:
+            return ""
+        let expected_plat = if br_target_is_hosted(tag): tag else if tag == "wasm32" or tag == "wasm64": "wasm" else: ""
+        if expected_plat.len() > 0 and plat_stem != expected_plat:
             return ""
         var mods = []
         for raw_m in mods_csv.split(","):
@@ -369,15 +379,38 @@ pub fn br_rt_modules_for_target(fs: &ToolFs, target_tag: &str) -> str:
             return ""
         if not br_list_has(mods, plat_stem) or not br_list_has(mods, fc_stem):
             return ""
+        let hosted = br_target_is_hosted(tag)
+        if nr_csv == "none":
+            if hosted:
+                return ""
+        else:
+            if not hosted:
+                return ""
+            var nr_mods = []
+            for raw_m in nr_csv.split(","):
+                let m = br_trim_ws(raw_m)
+                if not br_valid_rt_stem(m) or br_list_has(nr_mods, m) or m == fc_stem or br_stem_is_fiber_only(m):
+                    return ""
+                nr_mods.push(m)
+            if not br_list_has(nr_mods, "rt_core") or not br_list_has(nr_mods, "panic_runtime") or not br_list_has(nr_mods, "no_runtime_hooks") or not br_list_has(nr_mods, "compat_runtime"):
+                return ""
+            if not br_list_has(nr_mods, plat_stem):
+                return ""
         row_count = row_count + 1
         if tag == target_tag:
-            result = mods_csv
+            result = if want_no_runtime: (if nr_csv == "none": "" else: nr_csv) else: mods_csv
     if row_count == 0:
         return ""
     result
 
+pub fn br_rt_modules_for_target(fs: &ToolFs, target_tag: &str) -> str:
+    br_rt_modules_column_for_target(fs, target_tag, false)
+
+pub fn br_rt_no_runtime_modules_for_target(fs: &ToolFs, target_tag: &str) -> str:
+    br_rt_modules_column_for_target(fs, target_tag, true)
+
 pub fn br_validate_rt_inventory(fs: &ToolFs) -> bool:
-    br_rt_modules_for_target(fs, "darwin_aarch64").len() > 0 and br_rt_modules_for_target(fs, "linux_x86_64").len() > 0 and br_rt_modules_for_target(fs, "windows_x86_64").len() > 0 and br_rt_modules_for_target(fs, "wasm32").len() > 0
+    br_rt_modules_for_target(fs, "darwin_aarch64").len() > 0 and br_rt_no_runtime_modules_for_target(fs, "darwin_aarch64").len() > 0 and br_rt_modules_for_target(fs, "linux_x86_64").len() > 0 and br_rt_no_runtime_modules_for_target(fs, "linux_x86_64").len() > 0 and br_rt_modules_for_target(fs, "linux_aarch64").len() > 0 and br_rt_no_runtime_modules_for_target(fs, "linux_aarch64").len() > 0 and br_rt_modules_for_target(fs, "windows_x86_64").len() > 0 and br_rt_no_runtime_modules_for_target(fs, "windows_x86_64").len() > 0 and br_rt_modules_for_target(fs, "windows_aarch64").len() > 0 and br_rt_no_runtime_modules_for_target(fs, "windows_aarch64").len() > 0 and br_rt_modules_for_target(fs, "wasm32").len() > 0 and br_rt_no_runtime_modules_for_target(fs, "wasm32").len() == 0
 
 fn br_generate_embedded_runtime(ctx: &ActionCtx, files: &List[str]) -> str:
     // D30 R2a: the runtime embeds exactly like the stdlib, keyed by its

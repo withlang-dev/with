@@ -28,31 +28,52 @@ fn embedded_rt_fiber_core_file() -> str:
     let row = embedded_rt_inventory_row()
     if row.found: row.fiber_core_module else: ""
 
-fn embedded_rt_real_path(rel_path: &str) -> str:
+fn embedded_rt_rel_is_fiber_only(rel_path: &str) -> bool:
+    rel_path == "rt/fiber_core.with" or rel_path == "rt/fiber_runtime.with" or rel_path == "rt/channel_runtime.with" or rel_path == "rt/fiber_stubs.with" or rel_path.starts_with("rt/fiber_core_") or rel_path.starts_with("rt/fiber_platform_")
+
+fn embedded_rt_real_path_for_profile(rel_path: &str, runtime_profile: i32) -> str:
+    let target = target_spec_resolved_name()
+    if runtime_profile == RT_PROFILE_HOSTED_NO_RUNTIME() and runtime_artifact_target_is_hosted(target):
+        if embedded_rt_rel_is_fiber_only(rel_path):
+            return ""
     if rel_path == "rt/platform.with": return embedded_rt_platform_file()
     if rel_path == "rt/fiber_core.with": return embedded_rt_fiber_core_file()
     if embedded_rt_platform_file() == "rt/wasm.with" and (rel_path == "rt/fiber_runtime.with" or rel_path == "rt/channel_runtime.with"):
         return "rt/fiber_stubs.with"
     rel_path ++ ""
 
-fn embedded_rt_unit_files() -> List[str]:
+fn embedded_rt_real_path(rel_path: &str) -> str:
+    embedded_rt_real_path_for_profile(rel_path, RT_PROFILE_HOSTED_RUNTIME())
+
+fn embedded_rt_unit_files_for_profile(runtime_profile: i32) -> List[str]:
     let row = embedded_rt_inventory_row()
-    var files = List[str].with_capacity(row.modules.len())
     if not row.found:
-        return files
+        return List[str].with_capacity(0)
+    if runtime_profile == RT_PROFILE_HOSTED_NO_RUNTIME() and row.no_runtime_modules.len() > 0:
+        var nr_files = List[str].with_capacity(row.no_runtime_modules.len())
+        for stem in row.no_runtime_modules:
+            nr_files.push("rt/" ++ stem ++ ".with")
+        return nr_files
+    var files = List[str].with_capacity(row.modules.len())
     for stem in row.modules:
         files.push("rt/" ++ stem ++ ".with")
     files
 
-fn embedded_rt_resolve_path(rel_path: &str) -> str:
-    let found = embedded_rt_resolve_named(rel_path)
-    if found.len() > 0 or not rel_path.ends_with(".with"): return found
-    embedded_rt_resolve_named(rel_path.slice(0, rel_path.len() - 3))
+fn embedded_rt_unit_files() -> List[str]:
+    embedded_rt_unit_files_for_profile(RT_PROFILE_HOSTED_RUNTIME())
 
-fn embedded_rt_resolve_named(rel_path: &str) -> str:
+fn embedded_rt_resolve_path_for_profile(rel_path: &str, runtime_profile: i32) -> str:
+    let found = embedded_rt_resolve_named_for_profile(rel_path, runtime_profile)
+    if found.len() > 0 or not rel_path.ends_with(".with"): return found
+    embedded_rt_resolve_named_for_profile(rel_path.slice(0, rel_path.len() - 3), runtime_profile)
+
+fn embedded_rt_resolve_path(rel_path: &str) -> str:
+    embedded_rt_resolve_path_for_profile(rel_path, RT_PROFILE_HOSTED_RUNTIME())
+
+fn embedded_rt_resolve_named_for_profile(rel_path: &str, runtime_profile: i32) -> str:
     if not embedded_rt_is_module_rel(rel_path):
         return ""
-    let real = embedded_rt_real_path(rel_path)
+    let real = embedded_rt_real_path_for_profile(rel_path, runtime_profile)
     if real.len() == 0:
         return ""
     let source = embedded_rt_source(real)

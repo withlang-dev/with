@@ -31,11 +31,12 @@ fn line_of(text: &str, off: i32) -> i32:
     n
 
 fn wi_path_for_rt_source(path: &str) -> str:
-    if path.ends_with("linux_x86_64.with"): return "out/lib/cross/linux_x86_64/rt.wi"
+    if path.ends_with("linux_x86_64.with") or path.ends_with("fiber_platform_linux.with"): return "out/lib/cross/linux_x86_64/rt.wi"
     if path.ends_with("linux_aarch64.with"): return "out/lib/cross/linux_aarch64/rt.wi"
-    if path.ends_with("windows_x86_64.with") or path.ends_with("fiber_core_windows.with"): return "out/lib/cross/windows_x86_64/rt.wi"
+    if path.ends_with("windows_x86_64.with") or path.ends_with("fiber_core_windows.with") or path.ends_with("fiber_platform_windows.with"): return "out/lib/cross/windows_x86_64/rt.wi"
     if path.ends_with("windows_aarch64.with"): return "out/lib/cross/windows_aarch64/rt.wi"
     if path.ends_with("wasm.with") or path.ends_with("fiber_stubs.with"): return "out/lib/cross/wasm32/rt.wi"
+    if path.ends_with("no_runtime_hooks.with"): return "out/lib/rt_no_runtime.wi"
     "out/lib/rt.wi"
 
 // Load `wi_path|fn_name -> ret_type` from compiled `rt.wi` bundles when present,
@@ -45,6 +46,7 @@ fn load_wi_returns() -> HashMap[str, str]:
     var out: HashMap[str, str] = HashMap.new()
     let wis = [
         "out/lib/rt.wi",
+        "out/lib/rt_no_runtime.wi",
         "out/lib/cross/linux_x86_64/rt.wi",
         "out/lib/cross/linux_aarch64/rt.wi",
         "out/lib/cross/windows_x86_64/rt.wi",

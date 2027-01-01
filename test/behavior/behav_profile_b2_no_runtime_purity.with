@@ -21,11 +21,11 @@ fn path_parent(path: &str) -> str:
 
 fn find_runtime_lib_dir(compiler: &str) -> str:
     let c1 = path_parent(path_parent(compiler)) ++ "/lib"
-    if file_exists(c1 ++ "/rt.o") and file_exists(c1 ++ "/fiber_asm.o"):
+    if file_exists(c1 ++ "/rt_no_runtime.o"):
         return c1
-    if file_exists("out/bootstrap/lib/rt.o") and file_exists("out/bootstrap/lib/fiber_asm.o"):
+    if file_exists("out/bootstrap/lib/rt_no_runtime.o"):
         return "out/bootstrap/lib"
-    if file_exists("out/lib/rt.o") and file_exists("out/lib/fiber_asm.o"):
+    if file_exists("out/lib/rt_no_runtime.o"):
         return "out/lib"
     ""
 
@@ -79,10 +79,18 @@ fn main:
     assert(not undef.contains("with_fiber_"), f"--no-runtime object emitted with_fiber_*:\n{undef}")
     assert(not undef.contains("with_channel_"), f"--no-runtime object emitted with_channel_*:\n{undef}")
 
-    // Build & execute LLVM --no-runtime binary.
+    // Build & execute LLVM --no-runtime binary and verify final binary purity.
     let r_bin = run_to_files(&[compiler, "build", "--no-runtime", "-O1", prog, "-o", bin], base ++ "/bin.out", base ++ "/bin.err", 60000)
     let bin_err = read_file(base ++ "/bin.err") ?? ""
     assert(r_bin.code == 0, f"--no-runtime link failed: {bin_err}")
+    let r_bnm = run_to_files(&["nm", bin], base ++ "/bnm.out", base ++ "/bnm.err", 20000)
+    assert(r_bnm.code == 0)
+    let bin_syms = read_file(base ++ "/bnm.out") ?? ""
+    assert(not bin_syms.contains("with_fiber_"), f"--no-runtime binary contains with_fiber_*:\n{bin_syms}")
+    assert(not bin_syms.contains("with_channel_"), f"--no-runtime binary contains with_channel_*:\n{bin_syms}")
+    assert(not bin_syms.contains("with_runtime_init\n") and not bin_syms.contains("with_runtime_run\n") and not bin_syms.contains("with_runtime_shutdown\n"), f"--no-runtime binary contains fiber lifecycle:\n{bin_syms}")
+    assert(not bin_syms.contains("rt_fiber_"), f"--no-runtime binary contains rt_fiber_*:\n{bin_syms}")
+    assert(not bin_syms.contains("sigaltstack"), f"--no-runtime binary contains sigaltstack:\n{bin_syms}")
     let r_run = run_to_files(&[bin], base ++ "/run.out", base ++ "/run.err", 20000)
     assert(r_run.code == 0)
     assert((read_file(base ++ "/run.out") ?? "").trim() == "b2=42")
@@ -112,11 +120,17 @@ fn main:
     assert(not c_undef.contains("with_runtime_has_fibers"), f"--no-runtime C object referenced with_runtime_has_fibers:\n{c_undef}")
 
     let lib_dir = find_runtime_lib_dir(compiler)
-    assert(lib_dir.len() > 0, "could not locate rt.o and fiber_asm.o for C link test")
+    assert(lib_dir.len() > 0, "could not locate rt_no_runtime.o for C link test")
     let c_bin = base ++ "/b2_c_bin"
-    let r_clink = run_to_files(&[compiler, "cc", "-O1", c_obj, lib_dir ++ "/rt.o", lib_dir ++ "/fiber_asm.o", "-lm", "-o", c_bin], base ++ "/clink.out", base ++ "/clink.err", 60000)
+    let r_clink = run_to_files(&[compiler, "cc", "-O1", c_obj, lib_dir ++ "/rt_no_runtime.o", "-lm", "-o", c_bin], base ++ "/clink.out", base ++ "/clink.err", 60000)
     let clink_err = read_file(base ++ "/clink.err") ?? ""
-    assert(r_clink.code == 0, f"--no-runtime emitted C link failed: {clink_err}")
+    assert(r_clink.code == 0, f"--no-runtime emitted C link against rt_no_runtime.o (without fiber_asm.o) failed: {clink_err}")
+    let r_cbnm = run_to_files(&["nm", c_bin], base ++ "/cbnm.out", base ++ "/cbnm.err", 20000)
+    assert(r_cbnm.code == 0)
+    let cbin_syms = read_file(base ++ "/cbnm.out") ?? ""
+    assert(not cbin_syms.contains("with_fiber_"), f"--no-runtime C binary contains with_fiber_*:\n{cbin_syms}")
+    assert(not cbin_syms.contains("with_channel_"), f"--no-runtime C binary contains with_channel_*:\n{cbin_syms}")
+    assert(not cbin_syms.contains("sigaltstack"), f"--no-runtime C binary contains sigaltstack:\n{cbin_syms}")
     let r_crun = run_to_files(&[c_bin], base ++ "/crun.out", base ++ "/crun.err", 20000)
     assert(r_crun.code == 0, f"--no-runtime C binary exited {r_crun.code}")
     assert((read_file(base ++ "/crun.out") ?? "").trim() == "b2=42")

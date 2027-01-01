@@ -828,7 +828,7 @@ fn cli_append_mapped(syn: CliSyntheticSource, mut source: StringBuilder, text: &
     source.push_str("\n")
     cli_synthetic_add_mapping(syn, start, text, name)
 
-fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
+fn cli_build_synthetic_source(one: &CliOneLiner, runtime_available: bool) -> CliSyntheticSource:
     var syn = cli_synthetic_source_new()
     var source = StringBuilder.new()
     source.push_str("use std.io\n")
@@ -841,7 +841,8 @@ fn cli_build_synthetic_source(one: &CliOneLiner) -> CliSyntheticSource:
     source.push_str("use std.fixed_string\n")
     source.push_str("use std.box\n")
     source.push_str("use std.rc\n")
-    source.push_str("use std.task\n")
+    if runtime_available:
+        source.push_str("use std.task\n")
     source.push_str("use std.thread\n")
     source.push_str("use std.builtins\n")
     let wants_args = cli_parts_name(one.code_parts, "args") or cli_parts_name(one.pre_parts, "args") or cli_parts_name(one.post_parts, "args")
@@ -1005,10 +1006,12 @@ fn run_one_liner_command(argc: i32, one: &CliOneLiner, no_std: bool, alloc_mode:
     if no_std:
         with_eprint("error: one-liner mode requires the standard library")
         return 1
-    let synthetic = cli_build_synthetic_source(one)
     let source_name = cli_one_liner_source_name(one.mode, one.code_parts.len())
+    let proj_cfg = project_config_load_for_source(source_name)
+    let effective_runtime = runtime_available and proj_cfg.runtime_available and not proj_cfg.no_std
+    let synthetic = cli_build_synthetic_source(one, effective_runtime)
     let release = cli_release_flag()
-    let kept = cli_one_liner_kept_program(synthetic, source_name, one.opt_level, release, prelude_mode, alloc_mode, runtime_available)
+    let kept = cli_one_liner_kept_program(synthetic, source_name, one.opt_level, release, prelude_mode, alloc_mode, effective_runtime)
     if kept.len() > 0 and build_graph_rt_file_exists(kept) != 0:
         return cli_one_liner_exec(kept, one)
     let bin_path = cli_one_liner_bin_path()
@@ -1275,6 +1278,12 @@ fn run_cli(full_argc: i32) -> i32:
         if source == "":
             with_eprint("error: 'check' requires a source file argument")
             return 1
+        let check_target = driver_parse_build_target(argc)
+        if not check_target.ok:
+            with_eprint("error: " ++ check_target.error_msg)
+            return 1
+        let target_comp = Compilation.init()
+        target_comp.set_target_kind(check_target.kind)
         if dump_tokens_flag:
             let rc_tokens = dump_tokens(source, true)
             if rc_tokens != 0:
@@ -1318,10 +1327,6 @@ fn run_cli(full_argc: i32) -> i32:
         let comp = Compilation.init()
         comp.configure(0, no_std, alloc_mode, runtime_available)
         comp.set_prelude_mode(prelude_mode)
-        let check_target = driver_parse_build_target(argc)
-        if not check_target.ok:
-            with_eprint("error: " ++ check_target.error_msg)
-            return 1
         comp.set_target_kind(check_target.kind)
         if not cli_apply_c_sysroot(argc): return 1
         comp.set_link_bundles(driver_link_bundle_args(argc))
@@ -3618,6 +3623,13 @@ fn run_build_command(options: BuildCommandOptions, graph_options: &BuildGraphCom
     if actual_options.output_kind == BuildOutputKind.SessionRuntime:
         if actual_options.target_explicit:
             target_spec_set_active(actual_options.target_kind)
+        let session_profile = runtime_profile_resolve(actual_options.no_std, actual_options.alloc_mode, actual_options.runtime_available)
+        if not runtime_profile_allows_fibers(session_profile):
+            with_eprint("error: --emit-session-rt is not allowed in " ++ runtime_profile_name(session_profile) ++ " profile")
+            return 1
+        if not target_spec_has_fibers():
+            with_eprint("error: --emit-session-rt requires a target with a hosted fiber runtime")
+            return 1
         if actual_options.output_path.len() == 0:
             with_eprint("error: --emit-session-rt requires -o <output-dir>")
             return 1
@@ -5482,8 +5494,14 @@ fn test_pool_prewarm_caches(root: &str, target: &BuildGraphTarget, compiler_path
     let warmup_path = resolve_join(tmp_dir, f"test-warmup-{stamp}.with")
     let out_path = resolve_join(tmp_dir, f"test-warmup-{stamp}.stdout")
     let err_path = resolve_join(tmp_dir, f"test-warmup-{stamp}.stderr")
+    var warmup_no_runtime = false
+    for targ in target.args:
+        if targ == "--no-runtime":
+            warmup_no_runtime = true
     let sb = StringBuilder.new()
     for (idx, mod_name) in std_mods.enumerate():
+        if warmup_no_runtime and (mod_name == "std.task" or mod_name.starts_with("std.task.") or mod_name == "std.channel" or mod_name.starts_with("std.channel.")):
+            continue
         sb.push_str(f"use {mod_name} as _w{idx}\n")
     sb.push_str("fn main: ()\n")
     if with_fs_write_file(warmup_path, sb.to_str()) != 0:

@@ -3,8 +3,12 @@
 
 extern fn with_fiber_in_fiber() -> i32
 extern fn with_fiber_yield() -> Unit
+extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32)
+extern fn with_fiber_sleep_until(wake_at: i64) -> i32
+extern fn with_alloc(size: i64) -> *mut u8
+extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
 extern fn with_runtime_core_init() -> Unit
-extern fn with_install_interrupt_handlers()
+extern fn rt_compat_install_interrupt_handlers()
 extern fn with_runtime_core_shutdown() -> Unit
 extern fn with_runtime_note_init()
 extern fn with_runtime_note_shutdown()
@@ -84,6 +88,9 @@ fn fiber_report_unhandled_panics() -> i32:
         else:
             with_ewrite("(null)")
         with_ewrite("\n")
+
+pub fn with_install_interrupt_handlers():
+    rt_compat_install_interrupt_handlers()
 
 pub fn with_runtime_init():
     with_runtime_note_init()
@@ -337,6 +344,156 @@ pub fn with_fiber_was_cancelled_return(fiber_id: i32) -> i32:
 
 pub fn with_fiber_request_cancel_self():
     with_runtime_current_set_cancel_requested()
+
+pub fn rt_panic_try_capture(msg: *const u8, msg_len: i32) -> i32:
+    if with_fiber_in_fiber() != 0:
+        with_fiber_panic_capture(msg, msg_len)
+        return 1
+    0
+
+pub fn with_sync_wait_for_progress():
+    if with_fiber_in_fiber() != 0:
+        with_fiber_yield()
+        return
+    if with_runtime_has_fibers() != 0:
+        with_runtime_run_one_step()
+
+pub fn with_runtime_sleep_until(wake_at: i64) -> i32:
+    with_fiber_sleep_until(wake_at)
+
+// ── Async Scopes (structured concurrency) ──────────────────────────
+// Stable scope handle layout: [count: i32, capacity: i32, entries: *mut u8]
+// Async entry layout: [fiber_id: i32, pad: i32, result_buf: *mut u8]
+
+fn async_scope_count_ptr(handle: i64) -> *mut i32:
+    handle as *mut i32
+
+fn async_scope_capacity_ptr(handle: i64) -> *mut i32:
+    (handle + 4) as *mut i32
+
+fn async_scope_entries_ptr(handle: i64) -> *mut *mut u8:
+    (handle + 8) as *mut *mut u8
+
+pub fn with_scope_create() -> i64:
+    let cap: i32 = 16
+    let entry_size = 16
+    let ptr = with_alloc(16)
+    if ptr as i64 == 0:
+        return 0
+    let entries = with_alloc((cap * entry_size) as i64)
+    if entries as i64 == 0:
+        with_free(ptr as *mut c_void)
+        return 0
+    let count_ptr = ptr as *mut i32
+    unsafe:
+        *count_ptr = 0
+    let cap_ptr = (ptr as i64 + 4) as *mut i32
+    unsafe:
+        *cap_ptr = cap
+    let entries_ptr = (ptr as i64 + 8) as *mut *mut u8
+    unsafe:
+        *entries_ptr = entries
+    ptr as i64
+
+pub fn with_scope_track(handle: i64, fiber_id: i32, result_buf: *mut u8):
+    if handle == 0:
+        return
+    let count_ptr = async_scope_count_ptr(handle)
+    let cap_ptr = async_scope_capacity_ptr(handle)
+    let entries_ptr = async_scope_entries_ptr(handle)
+    let count = unsafe *count_ptr
+    let cap = unsafe *cap_ptr
+    var pending_grow: *mut u8 = 0 as *mut u8
+    var entries = unsafe *entries_ptr
+    let entry_size = 16
+    if count >= cap:
+        let new_cap = cap * 2
+        let new_size = new_cap * entry_size
+        pending_grow = with_alloc(new_size as i64)
+        if pending_grow as i64 == 0:
+            return
+        let old_size = count * entry_size
+        with_memcpy(pending_grow, entries as *const u8, old_size as i64)
+        with_free(entries as *mut c_void)
+        entries = pending_grow
+        unsafe:
+            *entries_ptr = entries
+        unsafe:
+            *cap_ptr = new_cap
+    let entry = entries as i64 + count as i64 * entry_size
+    let slot = entry as *mut i32
+    unsafe:
+        *slot = fiber_id
+    let rbuf_slot = (entry + 8) as *mut *mut u8
+    unsafe:
+        *rbuf_slot = result_buf
+    unsafe:
+        *count_ptr = count + 1
+
+fn scope_cleanup_await_capture_panic(fiber_id: i32, first_panic_msg: *mut *const u8, first_panic_len: *mut i32):
+    while true:
+        var panic_msg: *const u8 = 0 as *const u8
+        var panic_msg_len: i32 = 0
+        var cancelled_return: i32 = 0
+        let took = unsafe { fiber_take_completed(
+            fiber_id,
+            &raw mut panic_msg as *mut *const u8,
+            &raw mut panic_msg_len as *mut i32,
+            &raw mut cancelled_return as *mut i32
+        ) }
+        if took != 0:
+            let existing_panic_msg = unsafe *first_panic_msg
+            if panic_msg as i64 != 0 and panic_msg_len > 0 and existing_panic_msg as i64 == 0:
+                unsafe:
+                    *first_panic_msg = panic_msg
+                    *first_panic_len = panic_msg_len
+            return
+        if with_runtime_fiber_is_live(fiber_id) == 0:
+            return
+        if with_fiber_in_fiber() != 0:
+            with_fiber_yield()
+        else:
+            with_runtime_run_one_step()
+
+pub fn with_scope_await_all(handle: i64):
+    if handle == 0:
+        return
+    let count_ptr = async_scope_count_ptr(handle)
+    let count = unsafe *count_ptr
+    let entries = unsafe *async_scope_entries_ptr(handle)
+    if entries as i64 == 0:
+        return
+    let entry_size = 16
+
+    for i in 0..count:
+        let entry = entries as i64 + i as i64 * entry_size
+        let slot = entry as *const i32
+        let fid = unsafe *slot
+        with_fiber_cancel(fid)
+
+    var first_panic_msg: *const u8 = 0 as *const u8
+    var first_panic_len: i32 = 0
+    for i in 0..count:
+        let entry = entries as i64 + i as i64 * entry_size
+        let slot = entry as *const i32
+        let fid = unsafe *slot
+        scope_cleanup_await_capture_panic(fid, &raw mut first_panic_msg as *mut *const u8, &raw mut first_panic_len as *mut i32)
+        let rbuf_slot = (entry + 8) as *const *mut u8
+        let rbuf = unsafe *rbuf_slot
+        if rbuf as i64 != 0:
+            with_free(rbuf as *mut c_void)
+    if first_panic_msg as i64 != 0 and first_panic_len > 0:
+        with_ewrite(make_str(first_panic_msg, first_panic_len as i64))
+        with_ewrite("\n")
+        rt_libc_exit(134)
+
+pub fn with_scope_destroy(handle: i64):
+    if handle == 0:
+        return
+    let entries = unsafe *async_scope_entries_ptr(handle)
+    if entries as i64 != 0:
+        with_free(entries as *mut c_void)
+    with_free(handle as *mut u8 as *mut c_void)
 
 // ── Foreign-state domain rows (ruling §52, spec §16.2b.14) ────────────────
 // The runtime is not exempt from the foreign-state model: every foreign

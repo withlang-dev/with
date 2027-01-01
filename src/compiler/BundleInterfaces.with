@@ -32,6 +32,8 @@ type BundlePrivateHint {
 
 var g_bundle_pkg_maps = List[BundlePkgDirMap].with_capacity(0)
 var g_bundle_ephemeral_paths = List[str].with_capacity(0)
+var g_bundle_embedded_paths = List[str].with_capacity(0)
+var g_bundle_embedded_epoch: i64 = 0
 var g_bundle_init_edges = List[BundleInitEdge].with_capacity(0)
 var g_bundle_private_syms = List[BundlePrivateHint].with_capacity(0)
 var g_bundle_private_methods = List[BundlePrivateHint].with_capacity(0)
@@ -293,6 +295,24 @@ fn bundle_private_method_modules(qualified_name: &str) -> List[str]:
             out.push(h.mod_path.to_owned())
     out
 
+fn bundle_interfaces_embedded_epoch() -> i64:
+    g_bundle_embedded_epoch
+
+fn bundle_interfaces_reset_embedded():
+    g_bundle_embedded_epoch = g_bundle_embedded_epoch + 1
+    if g_bundle_embedded_paths.len() > 0:
+        for p in g_bundle_embedded_paths:
+            let _t = g_bundle_interface_texts.remove(p)
+            let _k = g_bundle_interface_packages.remove(p)
+        let kept = List[str].with_capacity(g_bundle_interface_paths.len())
+        for p in g_bundle_interface_paths:
+            if not g_bundle_embedded_paths.contains(p):
+                kept.push(p)
+        g_bundle_interface_paths = kept
+        g_bundle_embedded_paths = List[str].with_capacity(0)
+        g_bundle_interface_fp_ready = false
+    g_bundle_embedded_providers = [:]
+
 fn bundle_reset_compilation_state():
     if g_bundle_ephemeral_paths.len() > 0:
         for p in g_bundle_ephemeral_paths:
@@ -428,7 +448,10 @@ fn bundle_interface_trim(s: &str):
 
 fn bundle_interfaces_register_section(path: &str, text: &str):
     if not path.starts_with("<"): g_bundle_tree_sections = true
-    if not g_bundle_registering_embedded and not g_bundle_ephemeral_paths.contains(path):
+    if g_bundle_registering_embedded:
+        if not g_bundle_embedded_paths.contains(path):
+            g_bundle_embedded_paths.push(with_str_clone_ref(path))
+    else if not g_bundle_ephemeral_paths.contains(path):
         g_bundle_ephemeral_paths.push(with_str_clone_ref(path))
     if not g_bundle_interface_texts.contains(path):
         g_bundle_interface_paths.push(with_str_clone_ref(path))
@@ -440,7 +463,7 @@ fn bundle_path_is_prelude_or_rt(path: &str) -> bool:
     if path.starts_with("<embedded-rt>/"): return true
     if not path.starts_with("<embedded-std>/std/"): return false
     let rel = path.slice(15, path.len())
-    rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/system_alloc.with" or rel == "std/string.with" or rel == "std/str.with" or rel == "std/builtins.with" or rel == "std/numeric.with" or rel == "std/fixed_string.with" or rel == "std/collections.with" or rel == "std/collections/mlib_slot.with" or rel == "std/regex.with" or rel == "std/option.with" or rel == "std/result.with" or rel == "std/traits.with" or rel == "std/algorithms.with" or rel == "std/box.with" or rel == "std/rc.with" or rel == "std/task.with" or rel == "std/thread.with" or rel == "std/channel.with" or rel.starts_with("std/engines/")
+    rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/prelude_no_runtime.with" or rel == "std/system_alloc.with" or rel == "std/string.with" or rel == "std/str.with" or rel == "std/builtins.with" or rel == "std/numeric.with" or rel == "std/fixed_string.with" or rel == "std/collections.with" or rel == "std/collections/mlib_slot.with" or rel == "std/regex.with" or rel == "std/option.with" or rel == "std/result.with" or rel == "std/traits.with" or rel == "std/algorithms.with" or rel == "std/box.with" or rel == "std/rc.with" or rel == "std/task.with" or rel == "std/thread.with" or rel == "std/channel.with" or rel.starts_with("std/engines/")
 
 fn bundle_corpus_affects_prelude(corpus: &str) -> bool:
     if corpus.len() == 0: return false

@@ -1,0 +1,42 @@
+// rt/fiber_platform_windows.with -- Windows fiber stack guard & VEH helpers.
+//
+// Included only in the hosted-runtime (Profile C) D30 bundle, never in
+// hosted-no-runtime (`rt_no_runtime`).
+
+extern fn rt_net_wsa_ensure() -> i32
+extern fn VirtualProtect(addr: *mut u8, size: u64, new_protect: u32, old_protect: *mut u32) -> i32
+extern fn AddVectoredExceptionHandler(first: u32, handler: *mut u8) -> *mut u8
+
+let WIN_FIBER_PAGE_READWRITE: u32 = 4 as u32
+let WIN_FIBER_PAGE_GUARD: u32 = 0x100 as u32
+
+pub fn rt_fiber_page_size() -> i64:
+    4096
+
+pub fn rt_fiber_mmap_flags() -> i32:
+    0
+
+pub fn rt_fiber_fault_addr(_info: *const u8) -> i64:
+    0
+
+pub fn rt_fiber_reset_signal_handler(_sig: i32) {}
+
+// Arm the fiber stack's guard page. PAGE_GUARD raises STATUS_GUARD_PAGE_VIOLATION
+// on first touch AND auto-commits the page, so the vectored handler has real stack
+// to run its diagnostic on — the Windows analogue of POSIX sigaltstack.
+pub fn rt_fiber_protect_guard(region: *mut u8, len: i64):
+    var old: u32 = 0
+    let _ = VirtualProtect(region, len as u64, WIN_FIBER_PAGE_READWRITE | WIN_FIBER_PAGE_GUARD, &raw mut old)
+
+pub fn rt_fiber_install_signal_handlers(_alt_stack: *mut u8, _alt_stack_size: i64, handler: i64):
+    let _ = AddVectoredExceptionHandler(1 as u32, handler as *mut u8)
+
+pub fn rt_compat_install_interrupt_handlers():
+    let _wsa = rt_net_wsa_ensure()
+
+contract win32:
+    domain errno thread
+    domain environ process written by any
+    domain locale process written by any
+    fn VirtualProtect
+    fn AddVectoredExceptionHandler
