@@ -69,6 +69,7 @@ extern fn rt_set_process_memory_limit_bytes(limit: i64) -> i32
 extern fn rt_gethostname(name: *mut u8, len: u64) -> i32
 extern fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64
 extern fn rt_thread_join(handle: i64) -> i32
+extern fn rt_thread_detach(handle: i64) -> i32
 // Prints the current call chain to stderr where the platform can walk the
 // stack without a frame-pointer chain (Windows x64 unwind tables); a no-op
 // elsewhere. Called by with_panic_core so a panic names its site unaided.
@@ -623,6 +624,16 @@ impl[T] Atomic[T]:
         value
     fn fetch_sub(value: T, order: Order = .SeqCst) -> T:
         value
+    fn fetch_and(value: T, order: Order = .SeqCst) -> T:
+        value
+    fn fetch_or(value: T, order: Order = .SeqCst) -> T:
+        value
+
+let RT_THREAD_WORKER_DONE: i32 = 1
+let RT_THREAD_HANDLE_CLAIMED: i32 = 2
+let RT_THREAD_DETACHED: i32 = 4
+let RT_THREAD_JOINED_BORROWED: i32 = 8
+let RT_THREAD_RECORD_RECLAIMED: i32 = 16
 
 type RtThreadClosureFn = fn(*mut u8) -> i32
 
@@ -636,9 +647,14 @@ type RtThreadStart {
     fn_ptr: *mut u8,
     ctx: *mut u8,
     result: i32,
+    lifecycle: i32,
 }
 
+var rt_thread_detached_live: Atomic[i64]
+
 var rt_alloc_lock_word: Atomic[i32]
+var rt_mode_init_lock_word: Atomic[i32]
+var rt_env_lock_word: Atomic[i32]
 
 fn rt_allocator_lock():
     var spins = 0
@@ -650,6 +666,41 @@ fn rt_allocator_lock():
 
 fn rt_allocator_unlock():
     rt_alloc_lock_word.store(0, .Release)
+
+fn rt_mode_init_lock():
+    var spins = 0
+    while rt_mode_init_lock_word.swap(1, .Acquire) != 0:
+        spins = spins + 1
+        if spins >= 1024:
+            rt_nanosleep(1000)
+            spins = 0
+
+fn rt_mode_init_unlock():
+    rt_mode_init_lock_word.store(0, .Release)
+
+pub fn rt_env_lock():
+    var spins = 0
+    while rt_env_lock_word.swap(1, .Acquire) != 0:
+        spins = spins + 1
+        if spins >= 1024:
+            rt_nanosleep(1000)
+            spins = 0
+
+pub fn rt_env_unlock():
+    rt_env_lock_word.store(0, .Release)
+
+fn rt_getenv_flag_nonempty(name: *const c_char) -> i32:
+    rt_env_lock()
+    let v = rt_getenv(name)
+    let on = (v as i64 != 0 and (unsafe *v) != 0) as i32
+    rt_env_unlock()
+    on
+
+fn rt_getenv_parse_limit(name: *const c_char) -> i64:
+    rt_env_lock()
+    let parsed = rt_parse_limit_cstr(rt_getenv(name))
+    rt_env_unlock()
+    parsed
 
 // Freelist node: just a pointer to next
 // We store this in the freed memory itself.
@@ -1058,50 +1109,26 @@ fn rt_release_empty_slabs():
     rt_slab_range_count = kept
     rt_slab_sweep_at = rt_small_free_blocks * 2 + RT_SLAB_SWEEP_FLOOR
 
-fn rt_payload_start_is_owned(ptr: *const u8) -> i32:
+fn rt_payload_start_is_owned_locked(ptr: *const u8) -> i32:
     if ptr as i64 == 0:
         return 0
     let payload = ptr as i64
-    // A valid owned payload starts at least RT_ALLOC_HEADER_SIZE bytes above 0
-    // (its header sits just below it). By signed-i64 comparison this also
-    // rejects non-canonical high-half addresses (which read as negative) — the
-    // slab tables and their binary searches all assume positive addresses, so a
-    // negative pointer is definitionally not owned. Rejecting here keeps the
-    // `payload - RT_ALLOC_HEADER_SIZE` below from a signed-underflow trap on
-    // garbage bytes: codegen emits discriminant-independent str-drops (see the
-    // drop-architecture note) and relies on this guard to no-op — never trap —
-    // on any non-owned slot content, blanked or not.
     if payload < RT_ALLOC_HEADER_SIZE:
         return 0
-    // #3094: every block is RT_ALLOC_HEADER_SIZE-aligned (block sizes are
-    // multiples of it and a slab is page-aligned), so an unaligned pointer
-    // is an interior view, whatever the bytes before it read as.
     if payload % RT_ALLOC_HEADER_SIZE != 0:
         return 0
     let header = payload - RT_ALLOC_HEADER_SIZE
     if alloc_system_on() != 0:
-        // malloc can place unrelated blocks on the same page. Match
-        // exactly, without reading a header before a literal or a view.
-        rt_allocator_lock()
-        let found = rt_owned_lookup(header)
-        rt_allocator_unlock()
-        return (found != 0) as i32
-    // The page index names the slab in O(1); every slab is RT_PAGE_SIZE.
+        return (rt_owned_lookup(header) != 0) as i32
     let start = rt_owned_slab_start(header)
     if start != 0:
-        // #3094: the slab's block map says where blocks begin; the bytes at
-        // `header` are not consulted, since an interior view of a payload
-        // whose bytes happen to read as a header is not a block.
         return rt_slab_block_begins(start, header)
-    // Large ranges are kept sorted by start; each region's start is unique,
-    // so an exact-match binary search replaces the former linear scan.
     var llo: isize = 0
     var lhi = rt_large_range_count - 1
     while llo <= lhi:
         let lmid = (llo + lhi) / 2
         let lstart = rt_range_start(rt_large_range_base, lmid)
         if lstart == header:
-            // A cached block (#3103) is recorded but freed: its size word is 0.
             if unsafe *(header as *const i64) <= 0: return 0
             return if payload < rt_range_end(rt_large_range_base, rt_large_range_cap, lmid): 1 else: 0
         if lstart < header:
@@ -1110,37 +1137,33 @@ fn rt_payload_start_is_owned(ptr: *const u8) -> i32:
             lhi = lmid - 1
     0
 
+fn rt_payload_start_is_owned(ptr: *const u8) -> i32:
+    let payload = ptr as i64
+    if payload < RT_ALLOC_HEADER_SIZE or payload % RT_ALLOC_HEADER_SIZE != 0:
+        return 0
+    rt_allocator_lock()
+    let owned = rt_payload_start_is_owned_locked(ptr)
+    rt_allocator_unlock()
+    owned
+
 fn rt_payload_start_can_be_owned(ptr: *const u8) -> i32:
-    if alloc_system_on() != 0:
-        // The allocation and free paths already hold the lock.
-        if ptr as i64 < RT_ALLOC_HEADER_SIZE: return 0
-        return (rt_owned_lookup(ptr as i64 - RT_ALLOC_HEADER_SIZE) != 0) as i32
-    if rt_payload_start_is_owned(ptr) != 0:
-        return 1
-    0
+    rt_payload_start_is_owned_locked(ptr)
 
-var alloc_system_state: i32 = 0     // DIAGNOSTIC: 0=unread,1=off,2=on
+var alloc_system_state: Atomic[i32]     // DIAGNOSTIC: 0=unread,1=off,2=on
 
-// DIAGNOSTIC: WITH_ALLOC_SYSTEM=1 routes every allocation through libSystem
-// malloc/free (same 16-byte header, payload still zeroed) so the With heap is
-// visible to the macOS memory tools — `leaks` reachability scanning,
-// MallocStackLogging/malloc_history allocation stacks, and Instruments. The
-// production freelist over rt_mmap is invisible to all of them (they enumerate
-// malloc zones only). Committed-bytes accounting and the memory ceiling still
-// apply. The ownership index records each live block for string and
-// list lifetime checks.
 fn alloc_system_on() -> i32:
-    if alloc_system_state == 0:
-        let v = rt_getenv(c"WITH_ALLOC_SYSTEM".ptr)
-        if v as i64 != 0 and (unsafe *v) != 0:
-            alloc_system_state = 2
-        else:
-            alloc_system_state = 1
-    if alloc_system_state == 2:
-        return 1
-    0
+    let st = alloc_system_state.load(.Acquire)
+    if st != 0:
+        return (st == 2) as i32
+    rt_mode_init_lock()
+    var cur = alloc_system_state.load(.Acquire)
+    if cur == 0:
+        cur = if rt_getenv_flag_nonempty(c"WITH_ALLOC_SYSTEM".ptr) != 0: 2 else: 1
+        alloc_system_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    (cur == 2) as i32
 
-var alloc_no_reuse_state: i32 = 0   // DIAGNOSTIC (#617): 0=unread,1=off,2=on
+var alloc_no_reuse_state: Atomic[i32]   // DIAGNOSTIC (#617): 0=unread,1=off,2=on
 
 // DIAGNOSTIC (#617): WITH_ALLOC_NO_REUSE=1 makes freed small blocks never return to the
 // freelist — they are dropped and their header poisoned with a -1 sentinel. Every
@@ -1209,7 +1232,7 @@ fn large_cache_flush():
             dbg_retire_released_payload(block + RT_ALLOC_HEADER_SIZE)
             rt_forget_large_range(block)
             rt_munmap(block as *mut u8, map_size)
-            rt_alloc_committed_bytes = if map_size >= rt_alloc_committed_bytes: 0 else: rt_alloc_committed_bytes - map_size
+            rt_alloc_release_mmap_bytes(map_size)
             block = next
         rt_large_cache_heads[cls] = 0
         rt_large_cache_counts[cls] = 0
@@ -1241,34 +1264,30 @@ fn large_cache_keep(block: i64, map_size: i64) -> bool:
     true
 
 fn alloc_no_reuse_on() -> i32:
-    if alloc_no_reuse_state == 0:
-        let v = rt_getenv(c"WITH_ALLOC_NO_REUSE".ptr)
-        if v as i64 != 0 and (unsafe *v) != 0:
-            alloc_no_reuse_state = 2
-        else:
-            alloc_no_reuse_state = 1
-    if alloc_no_reuse_state == 2:
-        return 1
-    0
+    let st = alloc_no_reuse_state.load(.Acquire)
+    if st != 0:
+        return (st == 2) as i32
+    rt_mode_init_lock()
+    var cur = alloc_no_reuse_state.load(.Acquire)
+    if cur == 0:
+        cur = if rt_getenv_flag_nonempty(c"WITH_ALLOC_NO_REUSE".ptr) != 0: 2 else: 1
+        alloc_no_reuse_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    (cur == 2) as i32
 
-var alloc_zero_class_state: i32 = 0   // DIAGNOSTIC: 0=unread,1=off,2=on
+var alloc_zero_class_state: Atomic[i32]   // DIAGNOSTIC: 0=unread,1=off,2=on
 
-// DIAGNOSTIC: WITH_ALLOC_ZERO_CLASS=1 zeroes a recycled small block to its full
-// class size, not just the requested size. Fresh slab memory is all-zero, so a
-// bug that reads a recycled block's tail (bytes between the request and the
-// class size — a same-class in-place rt_realloc grows into them) shows up as a
-// reuse-dependent difference: if the failure vanishes here but not under
-// WITH_ALLOC_NO_REUSE, the stale content is a block's tail, not stack garbage.
 fn alloc_zero_class_on() -> i32:
-    if alloc_zero_class_state == 0:
-        let v = rt_getenv(c"WITH_ALLOC_ZERO_CLASS".ptr)
-        if v as i64 != 0 and (unsafe *v) != 0:
-            alloc_zero_class_state = 2
-        else:
-            alloc_zero_class_state = 1
-    if alloc_zero_class_state == 2:
-        return 1
-    0
+    let st = alloc_zero_class_state.load(.Acquire)
+    if st != 0:
+        return (st == 2) as i32
+    rt_mode_init_lock()
+    var cur = alloc_zero_class_state.load(.Acquire)
+    if cur == 0:
+        cur = if rt_getenv_flag_nonempty(c"WITH_ALLOC_ZERO_CLASS".ptr) != 0: 2 else: 1
+        alloc_zero_class_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    (cur == 2) as i32
 
 // Invalid-free forensics: what the debugger would be asked first. Names the
 // slab or large range holding the header, the offset into it, and the header
@@ -1367,9 +1386,9 @@ let DBG_ORIGIN_SLOTMAP: i64 = 6
 let DBG_ORIGIN_STR: i64 = 7
 let DBG_ORIGIN_FMT: i64 = 8
 
-var dbg_state: i32 = 0              // 0=unread, 1=off, 2=on (cached, read once)
-var dbg_scribble_state: i32 = 0    // 0=unread, 1=off, 2=on (cached, read once)
-var dbg_filter_state: i32 = 0      // 0=unread, 1=all, 2=non-root, 3=roots
+var dbg_state: Atomic[i32]              // 0=unread, 1=off, 2=on (cached, read once)
+var dbg_scribble_state: Atomic[i32]     // 0=unread, 1=off, 2=on (cached, read once)
+var dbg_filter_state: Atomic[i32]       // 0=unread, 1=all, 2=non-root, 3=roots
 var dbg_base: i64 = 0              // mmap'd ledger table, 0 = uninitialised
 var dbg_cap: i64 = 0               // its slots
 var dbg_count: i64 = 0             // slots that hold an address
@@ -1378,13 +1397,22 @@ var dbg_alloc_total: i64 = 0       // allocations recorded this run (the exit re
 
 // Logical allocation requests, including buffers freed before exit. This gate
 // is independent of the leak ledger and is read under the allocator lock.
-var dbg_trace_state = 0
+var dbg_trace_state: Atomic[i32]
 
 fn dbg_trace_on:
-    if dbg_trace_state == 0:
+    let st = dbg_trace_state.load(.Acquire)
+    if st != 0:
+        return st == 2
+    rt_mode_init_lock()
+    var cur = dbg_trace_state.load(.Acquire)
+    if cur == 0:
+        rt_env_lock()
         let value = rt_getenv(c"WITH_DEBUG_ALLOC_TRACE".ptr)
-        dbg_trace_state = if value != 0 and (unsafe *value) == 49: 2 else: 1
-    dbg_trace_state == 2
+        cur = if value as i64 != 0 and (unsafe *value) == 49: 2 else: 1
+        rt_env_unlock()
+        dbg_trace_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    cur == 2
 
 fn dbg_trace_allocation(size: i64, address: i64, origin: i64):
     // No strings or formatting allocations while the allocator lock is held.
@@ -1398,31 +1426,28 @@ fn dbg_trace_allocation(size: i64, address: i64, origin: i64):
     dbg_puts("\n")
 
 fn dbg_on() -> i32:
-    if dbg_state == 0:
-        let v = rt_getenv(c"WITH_DEBUG_ALLOC".ptr)
-        if v as i64 != 0 and (unsafe *v) != 0:
-            dbg_state = 2
-        else:
-            dbg_state = 1
-    if dbg_state == 2:
-        return 1
-    0
+    let st = dbg_state.load(.Acquire)
+    if st != 0:
+        return (st == 2) as i32
+    rt_mode_init_lock()
+    var cur = dbg_state.load(.Acquire)
+    if cur == 0:
+        cur = if rt_getenv_flag_nonempty(c"WITH_DEBUG_ALLOC".ptr) != 0: 2 else: 1
+        dbg_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    (cur == 2) as i32
 
-// Scribble-on-free (use-after-free poisoning) is opt-in via WITH_DEBUG_ALLOC_SCRIBBLE.
-// It is OFF by default because, for a List[Drop] buffer, poisoning the freed payload
-// turns a subsequent double-drop's element read into a use-after-free crash *before*
-// the ledger reports the buffer's double-free — so it would mask the clean
-// double-free verdict. Turn it on to hunt use-after-free specifically.
 fn dbg_scribble_on() -> i32:
-    if dbg_scribble_state == 0:
-        let v = rt_getenv(c"WITH_DEBUG_ALLOC_SCRIBBLE".ptr)
-        if v as i64 != 0 and (unsafe *v) != 0:
-            dbg_scribble_state = 2
-        else:
-            dbg_scribble_state = 1
-    if dbg_scribble_state == 2:
-        return 1
-    0
+    let st = dbg_scribble_state.load(.Acquire)
+    if st != 0:
+        return (st == 2) as i32
+    rt_mode_init_lock()
+    var cur = dbg_scribble_state.load(.Acquire)
+    if cur == 0:
+        cur = if rt_getenv_flag_nonempty(c"WITH_DEBUG_ALLOC_SCRIBBLE".ptr) != 0: 2 else: 1
+        dbg_scribble_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    (cur == 2) as i32
 
 fn dbg_cstr_eq_lit(p: *const c_char, lit: *const c_char, len: i64) -> i32:
     if p as i64 == 0:
@@ -1437,15 +1462,19 @@ fn dbg_cstr_eq_lit(p: *const c_char, lit: *const c_char, len: i64) -> i32:
     1
 
 fn dbg_filter_mode() -> i32:
-    if dbg_filter_state == 0:
+    let st = dbg_filter_state.load(.Acquire)
+    if st != 0:
+        return st
+    rt_mode_init_lock()
+    var cur = dbg_filter_state.load(.Acquire)
+    if cur == 0:
+        rt_env_lock()
         let v = rt_getenv(c"WITH_DEBUG_ALLOC_FILTER".ptr)
-        if dbg_cstr_eq_lit(v, c"non-root".ptr, 8) != 0:
-            dbg_filter_state = 2
-        else if dbg_cstr_eq_lit(v, c"roots".ptr, 5) != 0:
-            dbg_filter_state = 3
-        else:
-            dbg_filter_state = 1
-    dbg_filter_state
+        cur = if dbg_cstr_eq_lit(v, c"non-root".ptr, 8) != 0: 2 else if dbg_cstr_eq_lit(v, c"roots".ptr, 5) != 0: 3 else: 1
+        rt_env_unlock()
+        dbg_filter_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    cur
 
 // The debug allocator's own writes to stderr: a str (a literal is one, {ptr,
 // len}, immortal, no count traffic), or raw bytes where only a pointer and
@@ -1487,65 +1516,67 @@ fn rt_parse_limit_cstr(p: *const c_char) -> i64:
 // Works without WITH_DEBUG_ALLOC, so the allocation pattern under test is
 // unchanged. Values may be zero-padded (learn/trap lldb runs keep identical
 // env-block lengths for exact heap-layout replay).
-var dbg_trap_free_state: i32 = 0
+var dbg_trap_free_state: Atomic[i32]
 var dbg_trap_free_addr_v: i64 = 0
-var dbg_trap_free_hit_state: i32 = 0
+var dbg_trap_free_hit_state: Atomic[i32]
 var dbg_trap_free_hit_v: i64 = 0
-var dbg_trap_free_count: i64 = 0
-var dbg_trap_alloc_hit_state: i32 = 0
+var dbg_trap_free_count: Atomic[i64]
+var dbg_trap_alloc_hit_state: Atomic[i32]
 var dbg_trap_alloc_hit_v: i64 = 0
-var dbg_trap_alloc_count: i64 = 0
-var dbg_trap_hits: i64 = 0
+var dbg_trap_alloc_count: Atomic[i64]
+var dbg_trap_hits: Atomic[i64]
 // The last event's kind: 1 alloc, 2 free, 3 retain, 4 release.
-var dbg_trap_last_kind: i64 = 0
+var dbg_trap_last_kind: Atomic[i64]
 
-// Every event of the trapped address (WITH_DEBUG_ALLOC_TRAP_FREE): its alloc,
-// each free, and each retain and release of a str buffer starting there. The
-// one function a debugger breaks on (tools/debug_drop_sites.lldb): nothing
-// else calls it, so it stops once per event, never on the other blocks.
 @[noinline]
 fn dbg_trap_hit(kind: i64):
-    dbg_trap_last_kind = kind
-    dbg_trap_hits = dbg_trap_hits + 1
+    dbg_trap_last_kind.store(kind, .Release)
+    let _ = dbg_trap_hits.fetch_add(1, .AcqRel)
 
-// A trap stopping on the n-th hit (WITH_DEBUG_ALLOC_TRAP_FREE_HIT / _ALLOC_HIT):
-// SIGTRAP, so a debugger stops on the call chain. The check runs inside the
-// allocator's locked path; a panic there printed its backtrace, allocated,
-// and deadlocked on the lock it held.
 fn dbg_trap_stop(msg: &str):
     dbg_puts(msg)
     rt_raise(5)
 
 fn dbg_trap_free_addr() -> i64:
-    if dbg_trap_free_state == 0:
-        let parsed = rt_parse_limit_cstr(rt_getenv(c"WITH_DEBUG_ALLOC_TRAP_FREE".ptr))
+    let st = dbg_trap_free_state.load(.Acquire)
+    if st != 0:
+        return if st == 2: dbg_trap_free_addr_v else: 0
+    rt_mode_init_lock()
+    var cur = dbg_trap_free_state.load(.Acquire)
+    if cur == 0:
+        let parsed = rt_getenv_parse_limit(c"WITH_DEBUG_ALLOC_TRAP_FREE".ptr)
         if parsed > 0:
             dbg_trap_free_addr_v = parsed
-            dbg_trap_free_state = 2
+            cur = 2
         else:
-            dbg_trap_free_state = 1
-    if dbg_trap_free_state == 2:
-        return dbg_trap_free_addr_v
-    0
+            cur = 1
+        dbg_trap_free_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    if cur == 2: dbg_trap_free_addr_v else: 0
 
 fn dbg_trap_free_hit() -> i64:
-    if dbg_trap_free_hit_state == 0:
-        let parsed = rt_parse_limit_cstr(rt_getenv(c"WITH_DEBUG_ALLOC_TRAP_FREE_HIT".ptr))
+    let st = dbg_trap_free_hit_state.load(.Acquire)
+    if st != 0:
+        return if st == 2: dbg_trap_free_hit_v else: 0
+    rt_mode_init_lock()
+    var cur = dbg_trap_free_hit_state.load(.Acquire)
+    if cur == 0:
+        let parsed = rt_getenv_parse_limit(c"WITH_DEBUG_ALLOC_TRAP_FREE_HIT".ptr)
         if parsed > 0:
             dbg_trap_free_hit_v = parsed
-            dbg_trap_free_hit_state = 2
+            cur = 2
         else:
-            dbg_trap_free_hit_state = 1
-    if dbg_trap_free_hit_state == 2:
-        return dbg_trap_free_hit_v
-    0
+            cur = 1
+        dbg_trap_free_hit_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    if cur == 2: dbg_trap_free_hit_v else: 0
 
 fn dbg_trap_free_check(ptr_addr: i64, drop_origin_ptr: i64, drop_origin_len: i64):
     if dbg_trap_free_addr() != ptr_addr:
         return
-    dbg_trap_free_count = dbg_trap_free_count + 1
+    let count = dbg_trap_free_count.fetch_add(1, .AcqRel) + 1
     dbg_puts("debug-alloc: trap-free hit=")
-    dbg_put_i64(dbg_trap_free_count)
+    dbg_put_i64(count)
     dbg_puts(" addr=")
     dbg_put_i64(ptr_addr)
     if drop_origin_ptr != 0 and drop_origin_len > 0:
@@ -1553,34 +1584,39 @@ fn dbg_trap_free_check(ptr_addr: i64, drop_origin_ptr: i64, drop_origin_len: i64
         dbg_put_bytes(drop_origin_ptr as *const u8, drop_origin_len)
     dbg_puts("\n")
     dbg_trap_hit(2)
-    if dbg_trap_free_hit() == dbg_trap_free_count:
+    if dbg_trap_free_hit() == count:
         dbg_trap_stop("debug-alloc: trapped free of watched address\n")
 
 fn dbg_trap_alloc_hit() -> i64:
-    if dbg_trap_alloc_hit_state == 0:
-        let parsed = rt_parse_limit_cstr(rt_getenv(c"WITH_DEBUG_ALLOC_TRAP_ALLOC_HIT".ptr))
+    let st = dbg_trap_alloc_hit_state.load(.Acquire)
+    if st != 0:
+        return if st == 2: dbg_trap_alloc_hit_v else: 0
+    rt_mode_init_lock()
+    var cur = dbg_trap_alloc_hit_state.load(.Acquire)
+    if cur == 0:
+        let parsed = rt_getenv_parse_limit(c"WITH_DEBUG_ALLOC_TRAP_ALLOC_HIT".ptr)
         if parsed > 0:
             dbg_trap_alloc_hit_v = parsed
-            dbg_trap_alloc_hit_state = 2
+            cur = 2
         else:
-            dbg_trap_alloc_hit_state = 1
-    if dbg_trap_alloc_hit_state == 2:
-        return dbg_trap_alloc_hit_v
-    0
+            cur = 1
+        dbg_trap_alloc_hit_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    if cur == 2: dbg_trap_alloc_hit_v else: 0
 
 fn dbg_trap_alloc_check(ptr_addr: i64, origin: i64):
     if dbg_trap_free_addr() != ptr_addr:
         return
-    dbg_trap_alloc_count = dbg_trap_alloc_count + 1
+    let count = dbg_trap_alloc_count.fetch_add(1, .AcqRel) + 1
     dbg_puts("debug-alloc: trap-alloc hit=")
-    dbg_put_i64(dbg_trap_alloc_count)
+    dbg_put_i64(count)
     dbg_puts(" addr=")
     dbg_put_i64(ptr_addr)
     dbg_puts(" origin=")
     dbg_put_i64(origin)
     dbg_puts("\n")
     dbg_trap_hit(1)
-    if dbg_trap_alloc_hit() == dbg_trap_alloc_count:
+    if dbg_trap_alloc_hit() == count:
         dbg_trap_stop("debug-alloc: trapped alloc of watched address\n")
 
 // D111 count traffic of the trapped str buffer: a retain or a release, with
@@ -1597,8 +1633,7 @@ fn dbg_trap_count_check(ptr_addr: i64, release: bool, before: i64):
 
 fn rt_alloc_effective_limit_unlocked() -> i64:
     if rt_alloc_limit_state == 0:
-        let raw = rt_getenv(c"WITH_MEMORY_LIMIT_BYTES".ptr)
-        let parsed = rt_parse_limit_cstr(raw)
+        let parsed = rt_getenv_parse_limit(c"WITH_MEMORY_LIMIT_BYTES".ptr)
         if parsed < 0:
             dbg_puts("error: WITH_MEMORY_LIMIT_BYTES must be a non-negative byte count")
             dbg_puts("\n")
@@ -1646,20 +1681,44 @@ fn rt_alloc_reserve_mmap_bytes(total: i64):
             rt_alloc_report_limit_exceeded(total, limit)
     rt_alloc_committed_bytes = rt_alloc_committed_bytes + total
 
-fn rt_alloc_release_mmap_bytes(total: i64):
+fn rt_alloc_release_mmap_bytes_checked(total: i64) -> i32:
     if total <= 0:
-        return
-    if total >= rt_alloc_committed_bytes:
-        rt_alloc_committed_bytes = 0
-    else:
-        rt_alloc_committed_bytes = rt_alloc_committed_bytes - total
+        return 0
+    if total > rt_alloc_committed_bytes:
+        return -1
+    rt_alloc_committed_bytes = rt_alloc_committed_bytes - total
+    0
 
-// Current committed (reserved) byte count. Exposed for memory profiling: bracket a
-// compile phase (read before/after, accumulate deltas + a call count, print) to
-// localize allocation growth to a phase when the debug allocator's fixed ledger
-// overflows at scale. See debug-allocator.md; a proper call-site profiler is #618.
+fn rt_alloc_release_mmap_bytes(total: i64):
+    if rt_alloc_release_mmap_bytes_checked(total) != 0:
+        dbg_puts("panic: allocator committed-bytes underflow: release=")
+        dbg_put_i64(total)
+        dbg_puts(" committed=")
+        dbg_put_i64(rt_alloc_committed_bytes)
+        dbg_puts("\n")
+        rt_exit(134)
+
+pub fn with_alloc_reserve_bytes(bytes: i64):
+    if bytes <= 0:
+        return
+    rt_allocator_lock()
+    rt_alloc_reserve_mmap_bytes(bytes)
+    rt_allocator_unlock()
+
+pub fn with_alloc_release_bytes(bytes: i64):
+    if bytes <= 0:
+        return
+    rt_allocator_lock()
+    let rc = rt_alloc_release_mmap_bytes_checked(bytes)
+    rt_allocator_unlock()
+    if rc != 0:
+        with_panic_core("with_alloc_release_bytes: committed-bytes underflow", "", 0)
+
 pub fn with_alloc_committed_bytes() -> i64:
-    rt_alloc_committed_bytes
+    rt_allocator_lock()
+    let cur = rt_alloc_committed_bytes
+    rt_allocator_unlock()
+    cur
 
 pub fn with_set_memory_limit_bytes(limit: i64) -> Unit:
     rt_allocator_lock()
@@ -1679,9 +1738,9 @@ fn dbg_ledger_init():
     let bytes = DBG_CAP_INITIAL * DBG_ENTRY_WORDS * 8
     let p = rt_mmap(bytes)
     if p as i64 == 0:
-        dbg_state = 1                // mmap failed: disable rather than crash
+        dbg_state.store(1, .Release)
         return
-    dbg_base = p as i64             // MAP_ANON is zero-filled; no memset needed
+    dbg_base = p as i64
     dbg_cap = DBG_CAP_INITIAL
 
 // Where `addr` starts probing in a table of `cap` slots. The address is
@@ -1791,23 +1850,28 @@ fn dbg_account_free(size: i64, origin: i64):
 // behind its peak: the first for N, the second for the sites. The 24
 // largest are printed; `WITH_DEBUG_ALLOC_SITES_SHOWN=<n>` prints more, for
 // adding them up by owner.
-var dbg_sites_at_state: i32 = 0    // 0=unread, 1=off, 2=on
+var dbg_sites_at_state: Atomic[i32]    // 0=unread, 1=off, 2=on
 var dbg_sites_at_v: i64 = 0
 let DBG_SITE_TABLE_CAP: i64 = 65536
 let DBG_SITE_ROW_BYTES: i64 = 32   // chain hash, bytes, blocks, one entry of the site
 let DBG_SITES_SHOWN: i64 = 24     // or WITH_DEBUG_ALLOC_SITES_SHOWN
 
 fn dbg_sites_at() -> i64:
-    if dbg_sites_at_state == 0:
-        let parsed = rt_parse_limit_cstr(rt_getenv(c"WITH_DEBUG_ALLOC_SITES_AT".ptr))
+    let st = dbg_sites_at_state.load(.Acquire)
+    if st != 0:
+        return if st == 2: dbg_sites_at_v else: 0
+    rt_mode_init_lock()
+    var cur = dbg_sites_at_state.load(.Acquire)
+    if cur == 0:
+        let parsed = rt_getenv_parse_limit(c"WITH_DEBUG_ALLOC_SITES_AT".ptr)
         if parsed > 0:
             dbg_sites_at_v = parsed
-            dbg_sites_at_state = 2
+            cur = 2
         else:
-            dbg_sites_at_state = 1
-    if dbg_sites_at_state == 2:
-        return dbg_sites_at_v
-    0
+            cur = 1
+        dbg_sites_at_state.store(cur, .Release)
+    rt_mode_init_unlock()
+    if cur == 2: dbg_sites_at_v else: 0
 
 // Runs under the allocator lock, at the allocation asked for; its table is
 // mapped and unmapped here, never taken from the allocator it reports on.
@@ -1853,7 +1917,7 @@ fn dbg_report_sites():
     dbg_puts(" from ")
     dbg_put_i64(sites)
     dbg_puts(" allocation sites; the largest:\n")
-    let asked = rt_parse_limit_cstr(rt_getenv(c"WITH_DEBUG_ALLOC_SITES_SHOWN".ptr))
+    let asked = rt_getenv_parse_limit(c"WITH_DEBUG_ALLOC_SITES_SHOWN".ptr)
     let shown = if asked > 0: asked else: DBG_SITES_SHOWN
     var rank: i64 = 0
     while rank < shown:
@@ -2177,23 +2241,23 @@ pub fn with_exit(code: i32) -> Never:
     rt_exit(code)
 
 // Called from with_runtime_shutdown on normal program exit.
-var rt_lifecycle_init_count: i64 = 0
-var rt_lifecycle_shutdown_count: i64 = 0
+var rt_lifecycle_init_count: Atomic[i64]
+var rt_lifecycle_shutdown_count: Atomic[i64]
 
 pub fn with_runtime_allocator_identity() -> i64:
     &raw const dbg_alloc_total as i64
 
 pub fn with_runtime_note_init():
-    rt_lifecycle_init_count = rt_lifecycle_init_count + 1
+    let _ = rt_lifecycle_init_count.fetch_add(1, .AcqRel)
 
 pub fn with_runtime_note_shutdown():
-    rt_lifecycle_shutdown_count = rt_lifecycle_shutdown_count + 1
+    let _ = rt_lifecycle_shutdown_count.fetch_add(1, .AcqRel)
 
 pub fn with_runtime_init_count() -> i64:
-    rt_lifecycle_init_count
+    rt_lifecycle_init_count.load(.Acquire)
 
 pub fn with_runtime_shutdown_count() -> i64:
-    rt_lifecycle_shutdown_count
+    rt_lifecycle_shutdown_count.load(.Acquire)
 
 pub fn with_debug_alloc_report_leaks() -> Unit:
     hm_trace_report()
@@ -2254,9 +2318,12 @@ pub fn with_debug_alloc_mark_root(ptr: *mut u8, reason: *const u8, reason_len: i
         return
     if ptr as i64 == 0:
         return
-    if dbg_base == 0:
-        return
-    dbg_mark_root(ptr as i64, reason as i64, reason_len)
+    rt_allocator_lock()
+    if dbg_base != 0:
+        let backing = rt_placed_lookup_locked(ptr as i64)
+        let target = if backing != 0: backing else: ptr as i64
+        dbg_mark_root(target, reason as i64, reason_len)
+    rt_allocator_unlock()
 
 fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
     let size = alloc_align_size(size_arg)
@@ -2308,7 +2375,7 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
         set_freelist(idx, next)
         rt_slab_mark_block(rt_owned_slab_start(head), head)
         rt_small_free_blocks = rt_small_free_blocks - 1
-        alloc_store_header(head, cls_size)
+        alloc_store_header(head, size)
         let ptr = small_block_ptr(head)
         rt_zero_aligned(ptr as i64, if alloc_zero_class_on() != 0: cls_size else: size)
         return ptr
@@ -2332,7 +2399,7 @@ fn rt_alloc_unlocked(size_arg: i64) -> *mut u8:
     slab_ptr = slab_ptr + block_size
     slab_remaining = slab_remaining - block_size
     rt_slab_mark_block(slab_base, block)
-    alloc_store_header(block, cls_size)
+    alloc_store_header(block, size)
     small_block_ptr(block)
 
 fn rt_alloc_with_origin(size_arg: i64, origin: i64):
@@ -2360,77 +2427,126 @@ fn rt_alloc_with_origin(size_arg: i64, origin: i64):
 fn rt_alloc(size_arg: i64) -> *mut u8:
     rt_alloc_with_origin(size_arg, DBG_ORIGIN_UNKNOWN)
 
-// ── Over-aligned placements (#2022, #2039) ─────────────────────────
+// ── Over-aligned placements (#2022, #2039, Phase 0.6 C3) ───────────
 //
 // Payloads are 16-aligned. A request for a larger power-of-two alignment
 // (§16.4 allows up to 65536) is placed at that alignment inside a block
-// `align` bytes larger. The two words below the placed pointer describe it:
-// [p - 16] = align ^ RT_PLACED_TAG, [p - 8] = the block's payload start. The
-// free path recognizes a placement by that description, checked against the
-// allocator's own tables, so every free of the pointer takes back the block.
-let RT_PLACED_TAG: i64 = 6075439749126946816  // 0x5450_4C43_4500_0000
+// `align` bytes larger. Authoritative placement ownership is tracked in a
+// locked mmap-backed hash table (placed_ptr -> backing_block) rather than
+// trusting words below an arbitrary freed pointer.
+let RT_PLACED_TABLE_MIN: i64 = 1024
+var rt_placed_base: i64 = 0
+var rt_placed_cap: i64 = 0
+var rt_placed_count: i64 = 0
+var rt_placed_live: i64 = 0
 
-fn rt_alloc_aligned_with_origin(size: i64, align: i64, origin: i64) -> *mut u8:
+fn rt_placed_hash(key: i64, cap: i64) -> i64:
+    ((key *% 7046029254386353131) >> (17 as u32)) & (cap - 1)
+
+fn rt_placed_key_at(base: i64, i: i64) -> i64:
+    unsafe *((base + i * 16) as *const i64)
+
+fn rt_placed_val_at(base: i64, i: i64) -> i64:
+    unsafe *((base + i * 16 + 8) as *const i64)
+
+fn rt_placed_put_locked(base: i64, cap: i64, key: i64, val: i64) -> bool:
+    var i = rt_placed_hash(key, cap)
+    while rt_placed_key_at(base, i) != 0 and rt_placed_key_at(base, i) != key:
+        i = (i + 1) & (cap - 1)
+    let fresh = rt_placed_key_at(base, i) == 0
+    unsafe *((base + i * 16) as *mut i64) = key
+    unsafe *((base + i * 16 + 8) as *mut i64) = val
+    fresh
+
+fn rt_placed_reserve_locked(entries: i64):
+    if (rt_placed_count + entries) * 2 > rt_placed_cap:
+        var new_cap = RT_PLACED_TABLE_MIN
+        while (rt_placed_live + entries) * 4 > new_cap:
+            new_cap = new_cap * 2
+        let new_base = rt_mmap(new_cap * 16) as i64
+        if new_base == 0:
+            rt_alloc_report_out_of_memory(new_cap * 16)
+        var i: i64 = 0
+        while i < rt_placed_cap:
+            let k = rt_placed_key_at(rt_placed_base, i)
+            let v = rt_placed_val_at(rt_placed_base, i)
+            if k != 0 and v != 0:
+                rt_placed_put_locked(new_base, new_cap, k, v)
+            i = i + 1
+        if rt_placed_base != 0:
+            rt_munmap(rt_placed_base as *mut u8, rt_placed_cap * 16)
+        rt_placed_base = new_base
+        rt_placed_cap = new_cap
+        rt_placed_count = rt_placed_live
+
+fn rt_placed_record_locked(placed: i64, block: i64):
+    rt_placed_reserve_locked(1)
+    if rt_placed_put_locked(rt_placed_base, rt_placed_cap, placed, block):
+        rt_placed_count = rt_placed_count + 1
+    rt_placed_live = rt_placed_live + 1
+
+fn rt_placed_lookup_locked(placed: i64) -> i64:
+    if rt_placed_cap == 0 or placed < 32 or placed % 32 != 0:
+        return 0
+    var i = rt_placed_hash(placed, rt_placed_cap)
+    while true:
+        let found = rt_placed_key_at(rt_placed_base, i)
+        if found == 0:
+            return 0
+        if found == placed:
+            return rt_placed_val_at(rt_placed_base, i)
+        i = (i + 1) & (rt_placed_cap - 1)
+    0
+
+fn rt_placed_take_locked(placed: i64) -> i64:
+    if rt_placed_cap == 0 or placed < 32 or placed % 32 != 0:
+        return 0
+    var i = rt_placed_hash(placed, rt_placed_cap)
+    while true:
+        let found = rt_placed_key_at(rt_placed_base, i)
+        if found == 0:
+            return 0
+        if found == placed:
+            let block = rt_placed_val_at(rt_placed_base, i)
+            if block != 0:
+                unsafe *((rt_placed_base + i * 16 + 8) as *mut i64) = 0
+                rt_placed_live = rt_placed_live - 1
+            return block
+        i = (i + 1) & (rt_placed_cap - 1)
+    0
+
+fn rt_normalize_align(align: i64) -> i64:
     if align <= RT_ALLOC_HEADER_SIZE:
-        return rt_alloc_with_origin(size, origin)
-    let block = rt_alloc_with_origin(size + align, origin) as i64
+        return RT_ALLOC_HEADER_SIZE
+    if align > 65536 or (align & (align - 1)) != 0:
+        with_panic_core("with_alloc_aligned: alignment must be a power of two <= 65536", "", 0)
+    align
+
+fn rt_alloc_aligned_with_origin(size: i64, align_arg: i64, origin: i64) -> *mut u8:
+    let req_size = if size <= 0: 1 else: size
+    let align = rt_normalize_align(align_arg)
+    if align <= RT_ALLOC_HEADER_SIZE:
+        return rt_alloc_with_origin(req_size, origin)
+    let block = rt_alloc_with_origin(req_size + align, origin) as i64
     let p = (block + RT_ALLOC_HEADER_SIZE + align - 1) & (0 - align)
-    unsafe *((p - 16) as *mut i64) = align ^ RT_PLACED_TAG
+    // Backing block link kept at p - 8 for list_holders on over-aligned Lists.
     unsafe *((p - 8) as *mut i64) = block
+    rt_allocator_lock()
+    rt_placed_record_locked(p, block)
+    rt_allocator_unlock()
     p as *mut u8
 
-fn rt_addr_in_large_range(addr: i64) -> bool:
-    var lo: isize = 0
-    var hi = rt_large_range_count - 1
-    var found: isize = -1
-    while lo <= hi:
-        let mid = (lo + hi) / 2
-        if rt_range_start(rt_large_range_base, mid) <= addr:
-            found = mid
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    found >= 0 and addr < rt_range_end(rt_large_range_base, rt_large_range_cap, found)
-
-// The block a placed pointer lives in, or 0 when `p` is not a placement.
-// Called under the allocator lock, for a pointer that is not itself a
-// payload start; its description words are read only when they lie in
-// memory the allocator owns.
-fn rt_placed_block(p: i64) -> i64:
-    if p < 64 or p % 32 != 0:
-        return 0
-    let desc = p - 16
-    if alloc_system_on() == 0 and rt_owned_slab_start(desc) == 0 and not rt_addr_in_large_range(desc):
-        return 0
-    let align = unsafe *(desc as *const i64) ^ RT_PLACED_TAG
-    if align < 32 or align > 65536 or align & (align - 1) != 0 or p % align != 0:
-        return 0
-    let block = unsafe *((p - 8) as *const i64)
-    if p - block < RT_ALLOC_HEADER_SIZE or p - block > align:
-        return 0
-    if alloc_system_on() == 0 and rt_payload_start_is_owned(block as *const u8) == 0:
-        return 0
-    block
-
-fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, drop_origin_len: i64):
+fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, drop_origin_len: i64) -> i32:
     if ptr_arg as i64 == 0:
-        return
-    // An over-aligned placement frees its block (#2039).
+        return 0
     var ptr = ptr_arg
-    if alloc_system_on() != 0 or rt_payload_start_is_owned(ptr_arg as *const u8) == 0:
-        let placed = rt_placed_block(ptr_arg as i64)
-        if placed != 0:
-            ptr = placed as *mut u8
+    let placed = rt_placed_take_locked(ptr_arg as i64)
+    if placed != 0:
+        ptr = placed as *mut u8
     dbg_trap_free_check(ptr as i64, drop_origin_ptr, drop_origin_len)
-    // #606 debug allocator: detect double-free before the generic ownership
-    // panic so the report names the address; poison freed small payloads.
     if dbg_on() != 0:
         if dbg_mark_free(ptr as i64, drop_origin_ptr, drop_origin_len) != 0:
             dbg_report_double_free(ptr as i64, dbg_ledger_size(ptr as i64), dbg_ledger_origin(ptr as i64), dbg_ledger_first_drop_ptr(ptr as i64), dbg_ledger_first_drop_len(ptr as i64), drop_origin_ptr, drop_origin_len)
-        if dbg_scribble_on() != 0:
-            let dbg_size = alloc_payload_size(ptr as *const u8)
-            if dbg_size <= RT_LARGE_THRESHOLD:
-                dbg_scribble(ptr as i64, dbg_size)
     if rt_payload_start_can_be_owned(ptr as *const u8) == 0:
         dbg_puts("invalid free addr=")
         dbg_put_i64(ptr as i64)
@@ -2439,7 +2555,11 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
             dbg_put_bytes(drop_origin_ptr as *const u8, drop_origin_len)
         dbg_puts("\n")
         dbg_invalid_free_forensics(ptr as i64)
-        with_panic_core("invalid free: pointer is not an allocated payload start", "", 0)
+        return -1
+    if dbg_on() != 0 and dbg_scribble_on() != 0:
+        let dbg_size = alloc_payload_size(ptr as *const u8)
+        if dbg_size <= RT_LARGE_THRESHOLD:
+            dbg_scribble(ptr as i64, dbg_size)
     let block = alloc_header_ptr(ptr as *const u8) as i64
     let size = unsafe *(block as *const i64)
     if alloc_system_on() != 0:
@@ -2448,30 +2568,28 @@ fn rt_free_unlocked_with_drop_origin(ptr_arg: *mut u8, drop_origin_ptr: i64, dro
         rt_owned_live -= 1
         rt_alloc_release_mmap_bytes(size + RT_ALLOC_HEADER_SIZE)
         rt_libc_free(block as *mut u8)
-        return
+        return 0
     if size > RT_LARGE_THRESHOLD:
         let map_size = large_map_size(size + RT_ALLOC_HEADER_SIZE)
-        if large_cache_keep(block, map_size): return
+        if large_cache_keep(block, map_size): return 0
         dbg_retire_released_payload(block + RT_ALLOC_HEADER_SIZE)
         rt_forget_large_range(block)
         rt_munmap(block as *mut u8, map_size)
         rt_alloc_release_mmap_bytes(map_size)
-        return
+        return 0
     let idx = size_class_index(size)
     free_small_block(block, idx)
-
-fn rt_free_unlocked(ptr: *mut u8):
-    rt_free_unlocked_with_drop_origin(ptr, 0, 0)
+    0
 
 fn rt_free(ptr: *mut u8):
-    rt_allocator_lock()
-    rt_free_unlocked(ptr)
-    rt_allocator_unlock()
+    rt_free_with_drop_origin(ptr, 0 as *const u8, 0)
 
 fn rt_free_with_drop_origin(ptr: *mut u8, drop_origin: *const u8, drop_origin_len: i64):
     rt_allocator_lock()
-    rt_free_unlocked_with_drop_origin(ptr, drop_origin as i64, drop_origin_len)
+    let rc = rt_free_unlocked_with_drop_origin(ptr, drop_origin as i64, drop_origin_len)
     rt_allocator_unlock()
+    if rc != 0:
+        with_panic_core("invalid free: pointer is not an allocated payload start", "", 0)
 
 fn rt_free_sized(ptr: *mut u8, size_arg: i64):
     rt_free(ptr)
@@ -2499,17 +2617,25 @@ fn rt_closure_env_release(ctx: *mut u8):
     // otherwise release the cell a second time).
     let _spent: RtThreadClosureRaw = unsafe transmute[RtThreadClosureRaw](release)
 
+fn rt_thread_lifecycle(start: *mut RtThreadStart) -> *mut Atomic[i32]:
+    unsafe { (&raw mut (*start).lifecycle) as *mut Atomic[i32] }
+
+pub fn with_thread_detached_live_count() -> i64:
+    rt_thread_detached_live.load(.Acquire)
+
 fn rt_thread_entry(arg: *mut u8) -> *mut u8:
     let start = arg as *mut RtThreadStart
     let ctx = (unsafe *start).ctx
     let raw = RtThreadClosureRaw { fn_ptr: (unsafe *start).fn_ptr, ctx: ctx }
     let worker: RtThreadClosureFn = unsafe transmute[RtThreadClosureFn](raw)
     (unsafe *start).result = worker(0 as *mut u8)
-    // The worker's pair goes back to raw words (no glue drop); the owned
-    // environment, if any, is released here, on the thread that used it.
     let _spent: RtThreadClosureRaw = unsafe transmute[RtThreadClosureRaw](worker)
     rt_closure_env_release(ctx)
-    arg
+    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_WORKER_DONE, .AcqRel) }
+    if (prev & RT_THREAD_DETACHED) != 0:
+        rt_free(start as *mut u8)
+        rt_thread_detached_live.fetch_sub(1, .AcqRel)
+    0 as *mut u8
 
 // The thread keeps the closure: what a raw pointer retains is declared,
 // never inferred (D30 step 2); the runtime bundle's interface carries it.
@@ -2522,13 +2648,76 @@ pub fn with_thread_spawn(fn_ptr: *mut u8, ctx: *mut u8) -> i64:
     (unsafe *start).fn_ptr = fn_ptr
     (unsafe *start).ctx = ctx
     (unsafe *start).result = 0
+    (unsafe *start).lifecycle = 0
     let handle = rt_thread_spawn(rt_thread_entry as *mut u8, start as *mut u8)
-    if handle < 0:
+    if handle <= 0:
         rt_closure_env_release(ctx)
         rt_free(start as *mut u8)
-        return handle
+        return if handle < 0: handle else: -1
     (unsafe *start).handle = handle
     start as i64
+
+pub fn with_thread_join_consuming(handle: i64, out_result: *mut i32) -> i32:
+    if handle <= 0:
+        return -22
+    let start = handle as *mut RtThreadStart
+    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_HANDLE_CLAIMED | RT_THREAD_RECORD_RECLAIMED, .AcqRel) }
+    if (prev & RT_THREAD_JOINED_BORROWED) != 0:
+        if (prev & RT_THREAD_RECORD_RECLAIMED) == 0:
+            rt_free(start as *mut u8)
+        return -16
+    if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
+        return -16
+    let rc = rt_thread_join((unsafe *start).handle)
+    if rc == 0:
+        if out_result as i64 != 0:
+            unsafe *out_result = (unsafe *start).result
+        rt_free(start as *mut u8)
+        return 0
+    let drc = rt_thread_detach((unsafe *start).handle)
+    if drc == 0:
+        let _ = rt_thread_detached_live.fetch_add(1, .AcqRel)
+        let dprev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_DETACHED, .AcqRel) }
+        if (dprev & RT_THREAD_WORKER_DONE) != 0:
+            rt_free(start as *mut u8)
+            let _ = rt_thread_detached_live.fetch_sub(1, .AcqRel)
+    rc
+
+pub fn with_thread_join_borrowed(handle: i64, out_result: *mut i32) -> i32:
+    if handle <= 0:
+        return -22
+    let start = handle as *mut RtThreadStart
+    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_HANDLE_CLAIMED, .AcqRel) }
+    if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
+        return -16
+    let rc = rt_thread_join((unsafe *start).handle)
+    if rc != 0:
+        let _ = unsafe { (*rt_thread_lifecycle(start)).fetch_and(~RT_THREAD_HANDLE_CLAIMED, .Release) }
+        return rc
+    if out_result as i64 != 0:
+        unsafe *out_result = (unsafe *start).result
+    let _ = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_JOINED_BORROWED, .Release) }
+    0
+
+pub fn with_thread_drop(handle: i64):
+    if handle <= 0:
+        return
+    let start = handle as *mut RtThreadStart
+    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_HANDLE_CLAIMED | RT_THREAD_RECORD_RECLAIMED, .AcqRel) }
+    if (prev & RT_THREAD_JOINED_BORROWED) != 0:
+        if (prev & RT_THREAD_RECORD_RECLAIMED) == 0:
+            rt_free(start as *mut u8)
+        return
+    if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
+        return
+    let drc = rt_thread_detach((unsafe *start).handle)
+    if drc != 0:
+        with_panic_core("JoinHandle.drop: failed to detach OS thread", "", 0)
+    let _ = rt_thread_detached_live.fetch_add(1, .AcqRel)
+    let dprev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_DETACHED, .AcqRel) }
+    if (dprev & RT_THREAD_WORKER_DONE) != 0:
+        rt_free(start as *mut u8)
+        let _ = rt_thread_detached_live.fetch_sub(1, .AcqRel)
 
 pub fn with_thread_join(handle: i64) -> i32:
     if handle == 0:
@@ -2536,8 +2725,12 @@ pub fn with_thread_join(handle: i64) -> i32:
     if handle < 0:
         return handle as i32
     let start = handle as *mut RtThreadStart
+    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_HANDLE_CLAIMED, .AcqRel) }
+    if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
+        return -16
     let rc = rt_thread_join((unsafe *start).handle)
     if rc != 0:
+        unsafe { (*rt_thread_lifecycle(start)).fetch_and(~RT_THREAD_HANDLE_CLAIMED, .Release) }
         return rc
     let result = (unsafe *start).result
     rt_free(start as *mut u8)
@@ -2550,25 +2743,40 @@ fn rt_realloc(ptr: *mut u8, old_size: i64, new_size: i64) -> *mut u8:
         rt_free(ptr)
         return 0 as *mut u8
 
+    rt_allocator_lock()
+    if rt_placed_lookup_locked(ptr as i64) != 0:
+        rt_allocator_unlock()
+        with_panic_core("with_realloc: cannot reallocate an over-aligned placement", "", 0)
+    if rt_payload_start_can_be_owned(ptr as *const u8) == 0:
+        rt_allocator_unlock()
+        with_panic_core("with_realloc: pointer is not an allocated payload start", "", 0)
+
     let stored_old_size = alloc_payload_size(ptr as *const u8)
     let new_aligned = alloc_align_size(new_size)
+    let fast_mode = alloc_system_on() == 0 and dbg_on() == 0 and alloc_no_reuse_on() == 0
 
-    // If both are in the same size class, no-op
-    if stored_old_size <= RT_LARGE_THRESHOLD and new_aligned <= RT_LARGE_THRESHOLD:
+    if fast_mode and old_size > 0 and stored_old_size <= RT_LARGE_THRESHOLD and new_aligned <= RT_LARGE_THRESHOLD:
         let old_idx = size_class_index(stored_old_size)
         let new_idx = size_class_index(new_aligned)
         if old_idx == new_idx:
+            let zero_from = if old_size < stored_old_size: old_size else: stored_old_size
+            if new_aligned > zero_from:
+                rt_memset((ptr as i64 + zero_from) as *mut u8, 0, new_aligned - zero_from)
+            unsafe *(alloc_header_ptr(ptr as *const u8) as *mut i64) = new_aligned
+            rt_allocator_unlock()
             return ptr
-    // A large block that grows within its mapping (#3103) grows in place:
-    // the mapping already holds the new size, so the header takes it and
-    // the new bytes are zeroed as a fresh allocation's would be.
-    if stored_old_size > RT_LARGE_THRESHOLD and new_aligned > RT_LARGE_THRESHOLD and alloc_system_on() == 0 and dbg_on() == 0:
+
+    if fast_mode and stored_old_size > RT_LARGE_THRESHOLD and new_aligned > RT_LARGE_THRESHOLD:
         let old_map = large_map_size(stored_old_size + RT_ALLOC_HEADER_SIZE)
         if old_map <= RT_LARGE_CACHE_MAX and large_map_size(new_aligned + RT_ALLOC_HEADER_SIZE) == old_map:
-            if new_aligned > stored_old_size:
-                rt_zero_aligned(ptr as i64 + stored_old_size, new_aligned - stored_old_size)
+            let zero_from = if old_size > 0 and old_size < stored_old_size: old_size else: stored_old_size
+            if new_aligned > zero_from:
+                rt_memset((ptr as i64 + zero_from) as *mut u8, 0, new_aligned - zero_from)
             unsafe *(alloc_header_ptr(ptr as *const u8) as *mut i64) = new_aligned
+            rt_allocator_unlock()
             return ptr
+
+    rt_allocator_unlock()
 
     let new_ptr = rt_alloc(new_size)
     var copy_old_size = stored_old_size
@@ -2645,10 +2853,19 @@ fn cstr_lend_class_for(need: i64) -> isize:
 // A fresh block of `size` bytes: carved from the current slab when it fits,
 // else mapped by itself. rt_mmap memory is zero, so the guard byte is set.
 fn cstr_lend_map(size: i64) -> *mut u8:
-    if size > CSTR_LEND_SLAB / 4: return rt_mmap(size)
+    if size > CSTR_LEND_SLAB / 4:
+        rt_alloc_reserve_mmap_bytes(size)
+        let p = rt_mmap(size)
+        if p as i64 == 0:
+            rt_alloc_release_mmap_bytes(size)
+        return p
     if cstr_lend_slab_left < size:
-        cstr_lend_slab_at = rt_mmap(CSTR_LEND_SLAB) as i64
-        cstr_lend_slab_left = if cstr_lend_slab_at == 0: 0 else: CSTR_LEND_SLAB
+        rt_alloc_reserve_mmap_bytes(CSTR_LEND_SLAB)
+        let slab = rt_mmap(CSTR_LEND_SLAB) as i64
+        if slab == 0:
+            rt_alloc_release_mmap_bytes(CSTR_LEND_SLAB)
+        cstr_lend_slab_at = slab
+        cstr_lend_slab_left = if slab == 0: 0 else: CSTR_LEND_SLAB
     if cstr_lend_slab_left < size: return 0 as *mut u8
     let block = cstr_lend_slab_at as *mut u8
     cstr_lend_slab_at = cstr_lend_slab_at + size
@@ -2714,6 +2931,9 @@ pub fn with_free(ptr: *mut c_void):
 // (TypeLayout's, #2039). with_free takes it back like any allocation.
 pub fn with_alloc_aligned(size: i64, align: i64) -> *mut u8:
     rt_alloc_aligned_with_origin(size, align, DBG_ORIGIN_WITH_ALLOC)
+
+pub fn with_alloc_aligned_origin(size: i64, align: i64, origin: i64) -> *mut u8:
+    rt_alloc_aligned_with_origin(size, align, origin)
 
 pub fn with_free_drop_origin(ptr: *mut u8, drop_origin: *const u8, drop_origin_len: i64) -> Unit:
     rt_free_with_drop_origin(ptr, drop_origin, drop_origin_len)
@@ -3400,15 +3620,22 @@ pub fn with_str_concat_ref(a: &str, b: &str) -> str:
         result = make_str(out as *const u8, total)
     result
 
-fn str_owned_capacity_from_ptr(ptr: *const u8) -> i64:
-    if ptr as i64 == 0:
+fn rt_str_owned_snapshot(ptr: *const u8, out_cap: *mut i64, out_unique: *mut i32) -> i32:
+    unsafe:
+        *out_cap = 0
+        *out_unique = 0
+    let payload = ptr as i64
+    if payload < RT_ALLOC_HEADER_SIZE or payload % RT_ALLOC_HEADER_SIZE != 0:
         return 0
-    if rt_payload_start_is_owned(ptr) == 0:
-        return 0
-    let payload_size = alloc_payload_size(ptr)
-    if payload_size <= 0:
-        return 0
-    payload_size - 1
+    rt_allocator_lock()
+    let owned = rt_payload_start_is_owned_locked(ptr)
+    if owned != 0:
+        let raw_size = alloc_payload_size(ptr)
+        let payload_size = if alloc_system_on() == 0 and raw_size <= RT_LARGE_THRESHOLD: size_class_size(size_class_index(raw_size)) else: raw_size
+        unsafe *out_cap = if payload_size > 0: payload_size - 1 else: 0
+        unsafe *out_unique = (unsafe { (*str_holders(ptr)).load(.Acquire) } == 0) as i32
+    rt_allocator_unlock()
+    owned
 
 fn str_concat_part_data(parts: *const str, index: i64): unsafe *((parts as i64 + index * 16) as *const *const u8)
 
@@ -3445,11 +3672,10 @@ pub fn with_str_concat_n_move_first(parts: *const str, count: i64) -> str:
 
     let first_len = str_concat_part_len(parts, 0)
     let first_ptr = str_concat_part_data(parts, 0)
-    let first_owned = rt_payload_start_is_owned(first_ptr)
-    let first_cap = str_owned_capacity_from_ptr(first_ptr)
-    // D111: the first buffer is written in place only when this str is its
-    // sole holder; a shared one is copied like any other part.
-    if first_owned != 0 and first_ptr as i64 != 0 and first_cap >= total and str_is_unique(first_ptr):
+    var first_cap: i64 = 0
+    var first_unique: i32 = 0
+    let first_owned = rt_str_owned_snapshot(first_ptr, &raw mut first_cap, &raw mut first_unique)
+    if first_owned != 0 and first_ptr as i64 != 0 and first_cap >= total and first_unique != 0:
         var offset = first_len
         for i in 1..count:
             let part_len = str_concat_part_len(parts, i)
@@ -3460,16 +3686,6 @@ pub fn with_str_concat_n_move_first(parts: *const str, count: i64) -> str:
         unsafe *((first_ptr as i64 + total) as *mut u8) = 0
         return make_str(first_ptr, total)
 
-    // Reallocate with geometric headroom: below RT_LARGE_THRESHOLD the size
-    // classes already double, but large allocations are exact-size, so an
-    // exact reallocation here would copy the whole string on every append.
-    // Only this loop-shaped self-append path over-allocates; one-shot concats
-    // (with_str_concat_n) stay exact.
-    // The capacity doubles only when the result outgrows it. A first part
-    // that fits but has another holder is copied into a buffer of the same
-    // capacity: doubling there too doubled on every append of a str that
-    // stays shared (one lent to C each time round a loop), 16 bytes to 2^64
-    // in sixty appends (#561).
     var new_size = total + 1
     if first_owned != 0:
         let held = first_cap + 1
@@ -3487,7 +3703,6 @@ pub fn with_str_concat_n_move_first(parts: *const str, count: i64) -> str:
     unsafe *((out as i64 + total) as *mut u8) = 0
     let result = make_str(out as *const u8, total)
     if first_owned != 0 and first_ptr as i64 != 0:
-        // The first part was moved in: its hold is released, not freed.
         let before = unsafe { (*str_holders(first_ptr)).fetch_sub(1, .AcqRel) }
         dbg_trap_count_check(first_ptr as i64, true, before)
         if before == 0:
@@ -3907,14 +4122,35 @@ pub fn with_arg_at(idx: isize) -> str:
 
 pub fn with_getenv_str(name: &str) -> str:
     let cname = str_to_cstr(name)
+    var stack_buf: [4096]u8 = [0 as u8; 4096]
+    var heap_tmp: *mut u8 = 0 as *mut u8
+    var found: i32 = 0
+    var val_len: i64 = 0
+    rt_env_lock()
     let val = rt_getenv(cname)
+    if val as i64 != 0:
+        found = 1
+        val_len = cstr_len(val)
+        if val_len <= 4096:
+            if val_len > 0:
+                rt_memcpy(&raw mut stack_buf as *mut [4096]u8 as *mut u8, val as *const u8, val_len)
+        else:
+            heap_tmp = rt_libc_malloc(val_len + 1)
+            if heap_tmp as i64 != 0:
+                rt_memcpy(heap_tmp, val as *const u8, val_len)
+            else:
+                found = -1
+    rt_env_unlock()
     cstr_free(cname)
-    if val as i64 == 0:
+    if found < 0:
+        rt_alloc_report_out_of_memory(val_len + 1)
+    if found == 0 or val_len == 0:
         return ""
-    // An owned copy: the environment block is libc's, and a later
-    // setenv may free or rewrite the bytes a shared str would still name
-    // (D111 copies share their buffer).
-    with_str_from_cstr(val)
+    if heap_tmp as i64 != 0:
+        let out = alloc_str(heap_tmp as *const u8, val_len)
+        rt_libc_free(heap_tmp)
+        return out
+    alloc_str(&raw const stack_buf as *const [4096]u8 as *const u8, val_len)
 
 /// Copy raw bytes of argv[idx] into `out_vec` (`List[u8]`) without UTF-8 claim.
 /// Returns 1 if `idx` is in range, 0 otherwise.
@@ -3932,12 +4168,36 @@ pub fn with_arg_bytes_out(idx: isize, out_vec: *mut u8) -> i32:
 /// Returns 1 when set (even if empty), 0 when unset.
 pub fn with_getenv_bytes_out(name: &str, out_vec: *mut u8) -> i32:
     let cname = str_to_cstr(name)
+    var stack_buf: [4096]u8 = [0 as u8; 4096]
+    var heap_tmp: *mut u8 = 0 as *mut u8
+    var found: i32 = 0
+    var val_len: i64 = 0
+    rt_env_lock()
     let val = rt_getenv(cname)
+    if val as i64 != 0:
+        found = 1
+        val_len = cstr_len(val)
+        if val_len <= 4096:
+            if val_len > 0:
+                rt_memcpy(&raw mut stack_buf as *mut [4096]u8 as *mut u8, val as *const u8, val_len)
+        else:
+            heap_tmp = rt_libc_malloc(val_len + 1)
+            if heap_tmp as i64 != 0:
+                rt_memcpy(heap_tmp, val as *const u8, val_len)
+            else:
+                found = -1
+    rt_env_unlock()
     cstr_free(cname)
-    if val as i64 == 0:
+    if found < 0:
+        rt_alloc_report_out_of_memory(val_len + 1)
+    if found == 0:
         return 0
-    let n = cstr_len(val)
-    with_vec_append_raw_bytes(out_vec, val as *const u8, n)
+    if heap_tmp as i64 != 0:
+        with_vec_append_raw_bytes(out_vec, heap_tmp as *const u8, val_len)
+        rt_libc_free(heap_tmp)
+        return 1
+    if val_len > 0:
+        with_vec_append_raw_bytes(out_vec, &raw const stack_buf as *const [4096]u8 as *const u8, val_len)
     1
 
 // with_setenv_str: provided by compat_runtime.with (needs libc)
@@ -4009,18 +4269,29 @@ pub fn with_vec_new_with_capacity_out(out: *mut u8, elem_size: i64, cap: i64):
     else:
         list_set_ptr_field(out, 0 as *mut u8)
 
-// #2022: a List buffer is aligned for its element. The header carries only the
-// element size (with-abi.md §3), and TypeLayout rounds every size up to its
-// type's alignment (§2), so the largest power of two dividing the size, at
-// most §16.4's 65536, is at least the element's alignment. The exact
-// alignment would need a header word §3 does not have (#2039).
-fn list_buffer_align(es: i64) -> i64:
+// #2022: a container buffer is aligned for its element.
+let RT_ZST_SENTINEL: i64 = 65536
+
+fn rt_elem_buffer_align(es: i64) -> i64:
     if es <= 0:
         return RT_ALLOC_HEADER_SIZE
     var align = RT_ALLOC_HEADER_SIZE
     while align < 65536 and es % (align * 2) == 0:
         align = align * 2
     align
+
+fn rt_alloc_elems_aligned(count: i64, elem_size: i64, elem_align: i64, origin: i64) -> *mut u8:
+    if elem_size <= 0:
+        return RT_ZST_SENTINEL as *mut u8
+    rt_alloc_aligned_with_origin(count * elem_size, rt_normalize_align(elem_align), origin)
+
+fn rt_free_elems_aligned(ptr: *mut u8, count: i64, elem_size: i64):
+    if ptr as i64 == 0 or ptr as i64 == RT_ZST_SENTINEL or elem_size <= 0:
+        return
+    rt_free_sized(ptr, count * elem_size)
+
+fn list_buffer_align(es: i64) -> i64:
+    rt_elem_buffer_align(es)
 
 fn list_buffer_alloc(bytes: i64, es: i64) -> *mut u8:
     rt_alloc_aligned_with_origin(bytes, list_buffer_align(es), DBG_ORIGIN_LIST)
@@ -4657,21 +4928,24 @@ pub fn with_vec_is_unique(v: *mut u8, es: i64) -> i64:
         return 0
     if unsafe { (*list_holders(list_alloc_base(v, es), es)).load(.Acquire) } == 0: 1 else: 0
 
-// WITH_TRACE_COW_COPIES=<bytes>: every copy-on-write copy (a List buffer,
-// a map table) of at least that many bytes is reported with a backtrace,
-// so the site that shares a big value and then writes it is named.
-var cow_trace_state: i32 = 0            // 0=unread, 1=off, 2=on
+var cow_trace_state: Atomic[i32]            // 0=unread, 1=off, 2=on
 var cow_trace_min_bytes: i64 = 0
 
 fn cow_trace_copy(what: &str, bytes: i64):
-    if cow_trace_state == 0:
-        let parsed = rt_parse_limit_cstr(rt_getenv(c"WITH_TRACE_COW_COPIES".ptr))
-        if parsed > 0:
-            cow_trace_min_bytes = parsed
-            cow_trace_state = 2
-        else:
-            cow_trace_state = 1
-    if cow_trace_state != 2 or bytes < cow_trace_min_bytes:
+    var st = cow_trace_state.load(.Acquire)
+    if st == 0:
+        rt_mode_init_lock()
+        st = cow_trace_state.load(.Acquire)
+        if st == 0:
+            let parsed = rt_getenv_parse_limit(c"WITH_TRACE_COW_COPIES".ptr)
+            if parsed > 0:
+                cow_trace_min_bytes = parsed
+                st = 2
+            else:
+                st = 1
+            cow_trace_state.store(st, .Release)
+        rt_mode_init_unlock()
+    if st != 2 or bytes < cow_trace_min_bytes:
         return
     dbg_puts("[cow-copy] ")
     dbg_puts(what)
@@ -4793,51 +5067,51 @@ pub fn with_os_error_text(code: i32) -> str: rt_os_error_text(code)
 
 pub fn with_str_retain(s: *const u8):
     let p = unsafe *(s as *const *const u8)
-    if p as i64 != 0 and rt_payload_start_is_owned(p) != 0:
+    let payload = p as i64
+    if payload < RT_ALLOC_HEADER_SIZE or payload % RT_ALLOC_HEADER_SIZE != 0:
+        return
+    rt_allocator_lock()
+    if rt_payload_start_is_owned_locked(p) != 0:
         let before = unsafe { (*str_holders(p)).fetch_add(1, .AcqRel) }
-        dbg_trap_count_check(p as i64, false, before)
+        dbg_trap_count_check(payload, false, before)
+    rt_allocator_unlock()
 
-// #2307: a str made from a `&str` view. A view that starts an owned payload
-// shares it, as a copy of the str would (a prefix of an immutable buffer is
-// still that buffer). Any other view (an interior slice, a view of a
-// literal, of a List[u8], of C memory) holds no buffer, so the str copies its
-// bytes: a retain is a no-op there and left the str sharing bytes it did not
-// hold, which dangled once their owner was freed.
 pub fn with_str_own_view(s: &str) -> str:
     let p = unsafe *(s as *const str as *const *const u8)
-    if p as i64 != 0 and rt_payload_start_is_owned(p) != 0:
-        let before = unsafe { (*str_holders(p)).fetch_add(1, .AcqRel) }
-        dbg_trap_count_check(p as i64, false, before)
-        return make_str(p, str_length(s))
+    let payload = p as i64
+    if payload >= RT_ALLOC_HEADER_SIZE and payload % RT_ALLOC_HEADER_SIZE == 0:
+        rt_allocator_lock()
+        let owned = rt_payload_start_is_owned_locked(p)
+        if owned != 0:
+            let before = unsafe { (*str_holders(p)).fetch_add(1, .AcqRel) }
+            dbg_trap_count_check(payload, false, before)
+        rt_allocator_unlock()
+        if owned != 0:
+            return make_str(p, str_length(s))
     with_str_clone_ref(s)
-
-// Whether `p` names a buffer this str alone holds, so it may be written in
-// place (the `s = s ++ x` append).
-fn str_is_unique(p: *const u8) -> bool:
-    rt_payload_start_is_owned(p) != 0 and unsafe { (*str_holders(p)).load(.Acquire) } == 0
 
 pub fn with_str_free(s: *mut u8) -> Unit:
     with_str_free_drop_origin(s, 0 as *const u8, 0)
 
 pub fn with_str_free_drop_origin(s: *mut u8, drop_origin: *const u8, drop_origin_len: i64) -> Unit:
     let p = unsafe *(s as *const *mut u8)
-    if p as i64 != 0 and rt_payload_start_is_owned(p as *const u8) != 0:
-        let before = unsafe { (*str_holders(p)).fetch_sub(1, .AcqRel) }
-        dbg_trap_count_check(p as i64, true, before)
-        if before == 0:
-            rt_free_with_drop_origin(p, drop_origin, drop_origin_len)
-    else if p as i64 != 0 and dbg_on() != 0:
-        // #1363: the ownership check above turns a second free of a str
-        // buffer into a silent no-op (the freed block is no longer an owned
-        // payload), so the debug allocator never saw `read_file(p).unwrap_or("")`
-        // free its result twice. The ledger still knows the block: a str
-        // naming a freed, not-reused allocation start is a double free.
+    let payload = p as i64
+    var free_rc: i32 = 0
+    if payload != 0:
         rt_allocator_lock()
-        if dbg_str_names_freed_block(p as i64):
-            dbg_report_double_free(p as i64, dbg_ledger_size(p as i64), dbg_ledger_origin(p as i64), dbg_ledger_first_drop_ptr(p as i64), dbg_ledger_first_drop_len(p as i64), drop_origin as i64, drop_origin_len)
+        if rt_payload_start_is_owned_locked(p as *const u8) != 0:
+            let before = unsafe { (*str_holders(p)).fetch_sub(1, .AcqRel) }
+            dbg_trap_count_check(payload, true, before)
+            if before == 0:
+                free_rc = rt_free_unlocked_with_drop_origin(p, drop_origin as i64, drop_origin_len)
+        else if dbg_on() != 0:
+            if dbg_str_names_freed_block(payload):
+                dbg_report_double_free(payload, dbg_ledger_size(payload), dbg_ledger_origin(payload), dbg_ledger_first_drop_ptr(payload), dbg_ledger_first_drop_len(payload), drop_origin as i64, drop_origin_len)
         rt_allocator_unlock()
     unsafe *(s as *mut i64) = 0
     unsafe *((s as i64 + 8) as *mut i64) = 0
+    if free_rc != 0:
+        with_panic_core("invalid free: pointer is not an allocated payload start", "", 0)
 
 pub fn with_vec_push_i32(v: *mut u8, val: i32):
     with_vec_push_es(v, &val as *const u8, 4)
@@ -4921,7 +5195,8 @@ const SM_OFF_CAP = 32
 const SM_OFF_ESZ = 40
 const SM_OFF_HEAD = 48
 const SM_OFF_TAIL = 52
-const SM_SIZE = 56
+const SM_OFF_EALIGN = 56
+const SM_SIZE = 64
 let SM_OCCUPIED: u32 = 4294967294
 let SM_FREE_END: u32 = 4294967295
 let SM_MAX_GENERATION: u32 = 4294967295
@@ -4934,6 +5209,7 @@ fn sm_cap(m: i64): unsafe *((m + SM_OFF_CAP) as *const i64)
 fn sm_elem_size(m: i64): unsafe *((m + SM_OFF_ESZ) as *const i64)
 fn sm_head(m: i64): unsafe *((m + SM_OFF_HEAD) as *const u32)
 fn sm_tail(m: i64): unsafe *((m + SM_OFF_TAIL) as *const u32)
+fn sm_elem_align(m: i64): unsafe *((m + SM_OFF_EALIGN) as *const i64)
 
 fn sm_set_values(m: i64, v: *mut u8): unsafe *(m as *mut *mut u8) = v
 fn sm_set_next(m: i64, v: *mut u8): unsafe *((m + SM_OFF_NEXT) as *mut *mut u8) = v
@@ -4943,6 +5219,7 @@ fn sm_set_cap(m: i64, v: i64): unsafe *((m + SM_OFF_CAP) as *mut i64) = v
 fn sm_set_elem_size(m: i64, v: i64): unsafe *((m + SM_OFF_ESZ) as *mut i64) = v
 fn sm_set_head(m: i64, v: u32): unsafe *((m + SM_OFF_HEAD) as *mut u32) = v
 fn sm_set_tail(m: i64, v: u32): unsafe *((m + SM_OFF_TAIL) as *mut u32) = v
+fn sm_set_elem_align(m: i64, v: i64): unsafe *((m + SM_OFF_EALIGN) as *mut i64) = v
 
 fn sm_next_at(m: i64, idx: i64): unsafe *((sm_next(m) as i64 + idx * 4) as *const u32)
 fn sm_set_next_at(m: i64, idx: i64, val: u32): unsafe *((sm_next(m) as i64 + idx * 4) as *mut u32) = val
@@ -4952,25 +5229,25 @@ fn sm_set_generation_at(m: i64, idx: i64, val: u32): unsafe *((sm_gens(m) as i64
 fn sm_value_ptr_at(m: i64, idx: i64): (sm_values(m) as i64 + idx * sm_elem_size(m)) as *mut u8
 
 fn sm_grow(m: i64):
-    // Called only when the FIFO is empty, including when exhausted generations
-    // have retired slots. Length alone cannot decide whether growth is needed.
     let old_cap = sm_cap(m)
     if old_cap >= SM_OCCUPIED:
         with_panic_ref("SlotMap exhausted its handle indices", "", 0)
     var new_cap = if old_cap < 8: 8 else: old_cap * 2
     if new_cap > SM_OCCUPIED: new_cap = SM_OCCUPIED
     let es = sm_elem_size(m)
+    let ea = sm_elem_align(m)
     let old_values = sm_values(m)
     let old_next = sm_next(m)
     let old_gens = sm_gens(m)
-    let new_values = rt_alloc_with_origin(new_cap * es, DBG_ORIGIN_SLOTMAP)
+    let new_values = rt_alloc_elems_aligned(new_cap, es, ea, DBG_ORIGIN_SLOTMAP)
     let new_next = rt_alloc_with_origin(new_cap * 4, DBG_ORIGIN_SLOTMAP)
     let new_gens = rt_alloc_with_origin(new_cap * 4, DBG_ORIGIN_SLOTMAP)
     if old_cap > 0:
-        rt_memcpy(new_values, old_values, old_cap * es)
+        if es > 0:
+            rt_memcpy(new_values, old_values, old_cap * es)
         rt_memcpy(new_next, old_next, old_cap * 4)
         rt_memcpy(new_gens, old_gens, old_cap * 4)
-        rt_free_sized(old_values, old_cap * es)
+        rt_free_elems_aligned(old_values, old_cap, es)
         rt_free_sized(old_next, old_cap * 4)
         rt_free_sized(old_gens, old_cap * 4)
     sm_set_values(m, new_values)
@@ -4995,10 +5272,10 @@ fn sm_valid(m: i64, index: u32, generation: u32) -> i32:
     if sm_generation_at(m, index) != generation: return 0
     1
 
-pub fn with_slotmap_new(elem_size: i64) -> *mut u8:
+pub fn with_slotmap_new_aligned(elem_size: i64, elem_align: i64) -> *mut u8:
     let map = rt_alloc_with_origin(SM_SIZE, DBG_ORIGIN_SLOTMAP)
     let m = map as i64
-    sm_set_values(m, 0 as *mut u8)
+    sm_set_values(m, if elem_size <= 0: RT_ZST_SENTINEL as *mut u8 else: 0 as *mut u8)
     sm_set_next(m, 0 as *mut u8)
     sm_set_gens(m, 0 as *mut u8)
     sm_set_len(m, 0)
@@ -5006,7 +5283,11 @@ pub fn with_slotmap_new(elem_size: i64) -> *mut u8:
     sm_set_elem_size(m, elem_size)
     sm_set_head(m, SM_FREE_END)
     sm_set_tail(m, SM_FREE_END)
+    sm_set_elem_align(m, rt_normalize_align(elem_align))
     map
+
+pub fn with_slotmap_new(elem_size: i64) -> *mut u8:
+    with_slotmap_new_aligned(elem_size, if elem_size > 0: rt_elem_buffer_align(elem_size) else: 65536)
 
 pub fn with_slotmap_insert_out(map: *mut u8, val: *const u8, out: *mut u8):
     let m = map as i64
@@ -5015,7 +5296,9 @@ pub fn with_slotmap_insert_out(map: *mut u8, val: *const u8, out: *mut u8):
     let next = sm_next_at(m, idx)
     sm_set_head(m, next)
     if next == SM_FREE_END: sm_set_tail(m, SM_FREE_END)
-    rt_memcpy(sm_value_ptr_at(m, idx), val, sm_elem_size(m))
+    let es = sm_elem_size(m)
+    if es > 0:
+        rt_memcpy(sm_value_ptr_at(m, idx), val, es)
     sm_set_next_at(m, idx, SM_OCCUPIED)
     sm_set_len(m, sm_len(m) + 1)
     sm_write_handle(out, idx, sm_generation_at(m, idx))
@@ -5044,7 +5327,7 @@ pub fn with_slotmap_free(map: *mut u8) -> Unit:
     let values = sm_values(m)
     let next = sm_next(m)
     let generations = sm_gens(m)
-    if values != 0: rt_free_sized(values, cap * sm_elem_size(m))
+    rt_free_elems_aligned(values, cap, sm_elem_size(m))
     if next != 0: rt_free_sized(next, cap * 4)
     if generations != 0: rt_free_sized(generations, cap * 4)
     rt_free_sized(map, SM_SIZE)
@@ -5052,10 +5335,9 @@ pub fn with_slotmap_free(map: *mut u8) -> Unit:
 pub fn with_slotmap_remove(map: *mut u8, index: u32, generation: u32, out: *mut u8) -> i32:
     let m = map as i64
     if sm_valid(m, index, generation) == 0: return 0
-    if out != 0: rt_memcpy(out, sm_value_ptr_at(m, index), sm_elem_size(m))
+    let es = sm_elem_size(m)
+    if out != 0 and es > 0: rt_memcpy(out, sm_value_ptr_at(m, index), es)
     sm_set_next_at(m, index, SM_FREE_END)
-    // Never wrap a generation: an exhausted slot is permanently retired,
-    // preventing any previously issued handle from becoming valid again.
     if generation == SM_MAX_GENERATION:
         sm_set_generation_at(m, index, 0)
     else:
@@ -5069,15 +5351,17 @@ pub fn with_slotmap_remove(map: *mut u8, index: u32, generation: u32, out: *mut 
 pub fn with_slotmap_replace(map: *mut u8, index: u32, generation: u32, val: *const u8, out: *mut u8) -> i32:
     let m = map as i64
     if sm_valid(m, index, generation) == 0: return 0
+    let es = sm_elem_size(m)
     let dst = sm_value_ptr_at(m, index)
-    if out != 0: rt_memcpy(out, dst, sm_elem_size(m))
-    rt_memcpy(dst, val, sm_elem_size(m))
+    if out != 0 and es > 0: rt_memcpy(out, dst, es)
+    if es > 0: rt_memcpy(dst, val, es)
     1
 
 pub fn with_slotmap_set(map: *mut u8, index: u32, generation: u32, val: *const u8) -> i32:
     let m = map as i64
     if sm_valid(m, index, generation) == 0: return 0
-    rt_memcpy(sm_value_ptr_at(m, index), val, sm_elem_size(m))
+    let es = sm_elem_size(m)
+    if es > 0: rt_memcpy(sm_value_ptr_at(m, index), val, es)
     1
 
 // ── Hashing (D96) ──────────────────────────────────────────────────
@@ -5221,7 +5505,9 @@ let HM_OFF_INDEX: i64 = 80
 let HM_OFF_ICAP: i64 = 88
 let HM_OFF_NENT: i64 = 96
 let HM_OFF_HOLDERS: i64 = 104
-let HM_SIZE: i64 = 112
+let HM_OFF_KALIGN: i64 = 112
+let HM_OFF_VALIGN: i64 = 120
+let HM_SIZE: i64 = 128
 
 // How a map hashes and compares a key (§11.7, D96; with_hashmap_new_keyed's
 // key_kind): by its bytes; as a `str`; by the functions generated for its
@@ -5247,6 +5533,8 @@ fn hm_nent(m: i64) -> i64: hm_field(m, HM_OFF_NENT)
 fn hm_len(m: i64) -> i64: hm_field(m, HM_OFF_LEN)
 fn hm_key_size(m: i64) -> i64: hm_field(m, HM_OFF_KSZ)
 fn hm_val_size(m: i64) -> i64: hm_field(m, HM_OFF_VSZ)
+fn hm_key_align(m: i64) -> i64: hm_field(m, HM_OFF_KALIGN)
+fn hm_val_align(m: i64) -> i64: hm_field(m, HM_OFF_VALIGN)
 fn hm_key_kind(m: i64) -> i64: (unsafe *((m + HM_OFF_KIND) as *const i32)) as i64
 fn hm_is_str_key(m: i64) -> bool: hm_key_kind(m) == HM_KEY_STR
 fn hm_set_key_kind(m: i64, kind: i64): unsafe *((m + HM_OFF_KIND) as *mut i32) = kind as i32
@@ -5315,15 +5603,11 @@ fn hm_find_slot(m: i64, key: *const u8) -> i64:
             found = i
             break
         i = (i + 1) & mask
-    if hm_trace_state != 1: hm_trace_lookup(m, slots)
+    if hm_trace_state.load(.Acquire) != 1: hm_trace_lookup(m, slots)
     found
 
-// WITH_TRACE_HM_PROBES=1 (#3087, the D196 follow-up): every lookup counts the
-// index slots it read, and the program's end reports the histogram, the
-// totals by key kind, and the maps that read most. A map is known by its
-// address: one freed and another made at the same address merge, and the
-// report says how many maps the table could not hold.
-var hm_trace_state: i32 = 0            // 0=unread, 1=off, 2=on
+var hm_trace_state: Atomic[i32]            // 0=unread, 1=off, 2=on
+var hm_trace_lock_word: Atomic[i32]
 var hm_trace_lookups: i64 = 0
 var hm_trace_slots: i64 = 0
 var hm_trace_hist: [8]i64 = [0 as i64; 8]          // slots 1,2,3,4,5-8,9-16,17-64,65+
@@ -5340,15 +5624,17 @@ var hm_trace_map_kind: [4096]i64 = [0 as i64; 4096]
 var hm_trace_map_ksz: [4096]i64 = [0 as i64; 4096]
 var hm_trace_maps_unheld: i64 = 0
 
-// Freed maps give their rows back and their counts go here, by key kind,
-// so the table holds the live maps and a program that makes a map per body
-// is still counted in full.
 var hm_trace_freed_maps: [4]i64 = [0 as i64; 4]
 var hm_trace_freed_lookups: [4]i64 = [0 as i64; 4]
 var hm_trace_freed_slots: [4]i64 = [0 as i64; 4]
 
-// The map's row: its address hashed into the table, linear probing, at most
-// 16 steps; -1 when it has none (and `create` did not find a free one).
+fn hm_trace_lock():
+    while hm_trace_lock_word.swap(1, .Acquire) != 0:
+        rt_nanosleep(1000)
+
+fn hm_trace_unlock():
+    hm_trace_lock_word.store(0, .Release)
+
 fn hm_trace_row(m: i64, create: bool) -> i64:
     let spread: u64 = ((m as u64) >> 4) *% 0x9E3779B97F4A7C15
     var row = ((spread >> 52) as i64) & (HM_TRACE_MAPS - 1)
@@ -5366,10 +5652,14 @@ fn hm_trace_row(m: i64, create: bool) -> i64:
 var hm_trace_free_report_at: i64 = 0
 
 fn hm_trace_free(m: i64):
-    if hm_trace_state != 2: return
+    if hm_trace_state.load(.Acquire) != 2: return
+    hm_trace_lock()
     let row = hm_trace_row(m, false)
-    if row < 0: return
+    if row < 0:
+        hm_trace_unlock()
+        return
     let kind = hm_trace_map_kind[row]
+    var report_bt = false
     if hm_trace_free_report_at != 0 and hm_trace_map_lookups[row] >= hm_trace_free_report_at:
         dbg_puts("hm-probes: freed after ")
         dbg_put_i64(hm_trace_map_lookups[row])
@@ -5384,7 +5674,7 @@ fn hm_trace_free(m: i64):
         dbg_puts("/")
         dbg_put_i64(hm_trace_map_icap[row])
         dbg_puts("); freed from:\n")
-        rt_backtrace_print()
+        report_bt = true
     if kind >= 0 and kind < 4:
         hm_trace_freed_maps[kind] = hm_trace_freed_maps[kind] + 1
         hm_trace_freed_lookups[kind] = hm_trace_freed_lookups[kind] + hm_trace_map_lookups[row]
@@ -5392,19 +5682,26 @@ fn hm_trace_free(m: i64):
     hm_trace_map_addr[row] = 0
     hm_trace_map_lookups[row] = 0
     hm_trace_map_slots[row] = 0
+    hm_trace_unlock()
+    if report_bt:
+        rt_backtrace_print()
 
 fn hm_trace_bucket(slots: i64) -> i64:
     if slots <= 4: slots - 1 else: if slots <= 8: 4 else: if slots <= 16: 5 else: if slots <= 64: 6 else: 7
 
 fn hm_trace_lookup(m: i64, slots: i64):
-    if hm_trace_state == 0:
-        let setting = rt_parse_limit_cstr(rt_getenv(c"WITH_TRACE_HM_PROBES".ptr))
-        hm_trace_state = if setting > 0: 2 else: 1
-        // #3093: a value of 2 or more is also a threshold: a map freed after
-        // at least that many lookups is reported with the backtrace of its
-        // free, which names the owner whose drop freed it.
-        hm_trace_free_report_at = if setting >= 2: setting else: 0
-        if hm_trace_state == 1: return
+    var st = hm_trace_state.load(.Acquire)
+    if st == 0:
+        rt_mode_init_lock()
+        st = hm_trace_state.load(.Acquire)
+        if st == 0:
+            let setting = rt_getenv_parse_limit(c"WITH_TRACE_HM_PROBES".ptr)
+            st = if setting > 0: 2 else: 1
+            hm_trace_free_report_at = if setting >= 2: setting else: 0
+            hm_trace_state.store(st, .Release)
+        rt_mode_init_unlock()
+    if st != 2: return
+    hm_trace_lock()
     hm_trace_lookups = hm_trace_lookups + 1
     hm_trace_slots = hm_trace_slots + slots
     hm_trace_hist[hm_trace_bucket(slots)] = hm_trace_hist[hm_trace_bucket(slots)] + 1
@@ -5415,6 +5712,7 @@ fn hm_trace_lookup(m: i64, slots: i64):
     let row = hm_trace_row(m, true)
     if row < 0:
         hm_trace_maps_unheld = hm_trace_maps_unheld + 1
+        hm_trace_unlock()
         return
     hm_trace_map_lookups[row] = hm_trace_map_lookups[row] + 1
     hm_trace_map_slots[row] = hm_trace_map_slots[row] + slots
@@ -5423,6 +5721,7 @@ fn hm_trace_lookup(m: i64, slots: i64):
     hm_trace_map_icap[row] = hm_icap(m)
     hm_trace_map_kind[row] = kind
     hm_trace_map_ksz[row] = hm_key_size(m)
+    hm_trace_unlock()
 
 fn hm_trace_put_kind(kind: i64):
     if kind == HM_KEY_STR: dbg_puts("str")
@@ -5442,8 +5741,8 @@ fn hm_trace_put_ratio(slots: i64, lookups: i64):
     dbg_put_i64(hundredths % 100)
 
 fn hm_trace_report():
-    if hm_trace_state != 2: return
-    hm_trace_state = 1
+    if hm_trace_state.swap(1, .AcqRel) != 2: return
+    hm_trace_lock()
     dbg_puts("hm-probes: lookups=")
     dbg_put_i64(hm_trace_lookups)
     dbg_puts(" slots=")
@@ -5526,6 +5825,7 @@ fn hm_trace_report():
         dbg_puts("hm-probes: lookups on maps the table could not hold=")
         dbg_put_i64(hm_trace_maps_unheld)
         dbg_puts("\n")
+    hm_trace_unlock()
 
 // Puts entry `e` in the first free (empty or removed) slot of its probe.
 fn hm_place(m: i64, e: i64):
@@ -5545,26 +5845,28 @@ fn hm_rebuild_index(m: i64, icap: i64):
     for e in 0..hm_nent(m):
         if hm_entry_live(m, e): hm_place(m, e)
 
-// The entries are full: drop the dead ones, keeping order, and double the
-// capacity unless half of it is dead; then index the result.
 fn hm_grow_entries(m: i64):
     let ksz = hm_key_size(m)
     let vsz = hm_val_size(m)
+    let kalign = hm_key_align(m)
+    let valign = hm_val_align(m)
     let old_cap = hm_ecap(m)
     let new_cap = if hm_len(m) * 2 <= old_cap: old_cap else: old_cap * 2
-    let keys = rt_alloc_with_origin(new_cap * ksz, DBG_ORIGIN_MAP)
-    let vals = rt_alloc_with_origin(new_cap * vsz, DBG_ORIGIN_MAP)
+    let keys = rt_alloc_elems_aligned(new_cap, ksz, kalign, DBG_ORIGIN_MAP)
+    let vals = rt_alloc_elems_aligned(new_cap, vsz, valign, DBG_ORIGIN_MAP)
     let live = rt_alloc_with_origin(new_cap, DBG_ORIGIN_MAP)
     rt_memset(live, 0, new_cap)
     var n: i64 = 0
     for e in 0..hm_nent(m):
         if hm_entry_live(m, e):
-            rt_memcpy((keys as i64 + n * ksz) as *mut u8, hm_key_at(m, e) as *const u8, ksz)
-            rt_memcpy((vals as i64 + n * vsz) as *mut u8, hm_val_at(m, e) as *const u8, vsz)
+            if ksz > 0:
+                rt_memcpy((keys as i64 + n * ksz) as *mut u8, hm_key_at(m, e) as *const u8, ksz)
+            if vsz > 0:
+                rt_memcpy((vals as i64 + n * vsz) as *mut u8, hm_val_at(m, e) as *const u8, vsz)
             unsafe *((live as i64 + n) as *mut u8) = 1
             n = n + 1
-    rt_free_sized(hm_keys(m), old_cap * ksz)
-    rt_free_sized(hm_vals(m), old_cap * vsz)
+    rt_free_elems_aligned(hm_keys(m), old_cap, ksz)
+    rt_free_elems_aligned(hm_vals(m), old_cap, vsz)
     rt_free_sized(hm_live(m), old_cap)
     hm_set_field(m, HM_OFF_KEYS, keys as i64)
     hm_set_field(m, HM_OFF_VALS, vals as i64)
@@ -5575,34 +5877,36 @@ fn hm_grow_entries(m: i64):
     while new_cap * 3 > icap * 2: icap = icap * 2
     hm_rebuild_index(m, icap)
 
-// A map whose key kind the compiler states (#2180): 0, its bytes are its
-// value; 1, a `str`; 2, `hash_fn` and `eq_fn` hash and compare it.
-pub fn with_hashmap_new_keyed(key_size: i64, val_size: i64, key_kind: i64, hash_fn: MapKeyHashFn, eq_fn: MapKeyEqFn) -> *mut u8:
-    let m = with_hashmap_new(key_size, val_size)
-    let mi = m as i64
-    hm_set_key_kind(mi, if key_kind == HM_KEY_FNS: HM_KEY_BYTES else: key_kind)
-    hm_set_key_fns(mi, if key_kind == HM_KEY_FNS: hash_fn else: 0 as MapKeyHashFn, if key_kind == HM_KEY_FNS: eq_fn else: 0 as MapKeyEqFn)
-    m
-
-// The map of a compiler that names no key kind: a 16-byte key is taken to
-// be a `str`. Kept for code an earlier compiler generated; this compiler
-// calls with_hashmap_new_keyed.
-pub fn with_hashmap_new(key_size: i64, val_size: i64) -> *mut u8:
+pub fn with_hashmap_new_keyed_aligned(key_size: i64, val_size: i64, key_align: i64, val_align: i64, key_kind: i64, hash_fn: MapKeyHashFn, eq_fn: MapKeyEqFn) -> *mut u8:
     let m = rt_alloc_with_origin(HM_SIZE, DBG_ORIGIN_MAP)
     let mi = m as i64
     rt_memset(m, 0, HM_SIZE)
-    hm_set_key_fns(mi, 0 as MapKeyHashFn, 0 as MapKeyEqFn)
+    let ka = rt_normalize_align(key_align)
+    let va = rt_normalize_align(val_align)
     hm_set_field(mi, HM_OFF_KSZ, key_size)
     hm_set_field(mi, HM_OFF_VSZ, val_size)
-    hm_set_key_kind(mi, if key_size == 16: HM_KEY_STR else: HM_KEY_BYTES)
+    hm_set_field(mi, HM_OFF_KALIGN, ka)
+    hm_set_field(mi, HM_OFF_VALIGN, va)
+    hm_set_key_kind(mi, if key_kind == HM_KEY_FNS: HM_KEY_BYTES else: key_kind)
+    hm_set_key_fns(mi, if key_kind == HM_KEY_FNS: hash_fn else: 0 as MapKeyHashFn, if key_kind == HM_KEY_FNS: eq_fn else: 0 as MapKeyEqFn)
     hm_set_field(mi, HM_OFF_ECAP, 8)
-    hm_set_field(mi, HM_OFF_KEYS, rt_alloc_with_origin(8 * key_size, DBG_ORIGIN_MAP) as i64)
-    hm_set_field(mi, HM_OFF_VALS, rt_alloc_with_origin(8 * val_size, DBG_ORIGIN_MAP) as i64)
+    hm_set_field(mi, HM_OFF_KEYS, rt_alloc_elems_aligned(8, key_size, ka, DBG_ORIGIN_MAP) as i64)
+    hm_set_field(mi, HM_OFF_VALS, rt_alloc_elems_aligned(8, val_size, va, DBG_ORIGIN_MAP) as i64)
     let live = rt_alloc_with_origin(8, DBG_ORIGIN_MAP)
     rt_memset(live, 0, 8)
     hm_set_field(mi, HM_OFF_LIVE, live as i64)
     hm_rebuild_index(mi, 16)
     m
+
+pub fn with_hashmap_new_keyed(key_size: i64, val_size: i64, key_kind: i64, hash_fn: MapKeyHashFn, eq_fn: MapKeyEqFn) -> *mut u8:
+    let ka = if key_size > 0: rt_elem_buffer_align(key_size) else: 65536
+    let va = if val_size > 0: rt_elem_buffer_align(val_size) else: 65536
+    with_hashmap_new_keyed_aligned(key_size, val_size, ka, va, key_kind, hash_fn, eq_fn)
+
+pub fn with_hashmap_new(key_size: i64, val_size: i64) -> *mut u8:
+    let ka = if key_size > 0: rt_elem_buffer_align(key_size) else: 65536
+    let va = if val_size > 0: rt_elem_buffer_align(val_size) else: 65536
+    with_hashmap_new_keyed_aligned(key_size, val_size, ka, va, if key_size == 16: HM_KEY_STR else: HM_KEY_BYTES, 0 as MapKeyHashFn, 0 as MapKeyEqFn)
 
 pub fn with_hashmap_new_out(out: *mut *mut u8, key_size: i64, val_size: i64):
     unsafe *out = with_hashmap_new(key_size, val_size)
@@ -5644,8 +5948,10 @@ pub fn with_hashmap_insert_new_entry(map: *mut u8, key: *const u8, val: *const u
     else if (hm_nent(m) + 1) * 3 > hm_icap(m) * 2:
         hm_rebuild_index(m, hm_icap(m) * 2)
     let e = hm_nent(m)
-    rt_memcpy(hm_key_at(m, e), key, hm_key_size(m))
-    rt_memcpy(hm_val_at(m, e), val, hm_val_size(m))
+    let ksz = hm_key_size(m)
+    let vsz = hm_val_size(m)
+    if ksz > 0: rt_memcpy(hm_key_at(m, e), key, ksz)
+    if vsz > 0: rt_memcpy(hm_val_at(m, e), val, vsz)
     unsafe *((hm_live(m) as i64 + e) as *mut u8) = 1
     hm_set_field(m, HM_OFF_NENT, e + 1)
     hm_set_field(m, HM_OFF_LEN, hm_len(m) + 1)
@@ -5658,8 +5964,8 @@ pub fn with_hashmap_insert(map: *mut u8, key: *const u8, val: *const u8, is_str_
         hm_set_key_kind(m, HM_KEY_STR)
     let slot = hm_find_slot(m, key)
     if slot >= 0:
-        // The key is present: its value is replaced where it stands.
-        rt_memcpy(hm_val_at(m, hm_slot(m, slot)), val, hm_val_size(m))
+        let vsz = hm_val_size(m)
+        if vsz > 0: rt_memcpy(hm_val_at(m, hm_slot(m, slot)), val, vsz)
         return
     with_hashmap_insert_new_entry(map, key, val, is_str_key)
     return
@@ -5669,55 +5975,46 @@ pub fn with_hashmap_insert(map: *mut u8, key: *const u8, val: *const u8, is_str_
 pub fn with_hashmap_get_ptr(map: *mut u8, key: *const u8, is_str_key: i64) -> *mut u8:
     if map as i64 == 0:
         return 0 as *mut u8
-    // key type already stored in struct
     let m = map as i64
     let slot = hm_find_slot(m, key)
     if slot < 0: return 0 as *mut u8
     hm_val_at(m, hm_slot(m, slot))
 
-// TODO(D22): legacy copying helper for internal callers. User-facing get must
-// not lower through this path; remove or narrowly retain it only after every
-// backend has converged on with_hashmap_get_ptr.
 pub fn with_hashmap_get(map: *mut u8, key: *const u8, val_out: *mut u8, is_str_key: i64) -> i32:
     let value = with_hashmap_get_ptr(map, key, is_str_key)
     if value as i64 == 0:
         return 0
-    if val_out as i64 != 0:
-        rt_memcpy(val_out, value as *const u8, hm_val_size(map as i64))
+    let vsz = hm_val_size(map as i64)
+    if val_out as i64 != 0 and vsz > 0:
+        rt_memcpy(val_out, value as *const u8, vsz)
     1
 
 pub fn with_hashmap_contains(map: *mut u8, key: *const u8, is_str_key: i64) -> i32:
     if with_hashmap_get_ptr(map, key, is_str_key) as i64 != 0: 1 else: 0
 
-// Removes `key`'s entry: its value's bytes go to `val_out`, its slot becomes
-// a removed one and its entry dead, the others keep their order.
 pub fn with_hashmap_remove(map: *mut u8, key: *const u8, val_out: *mut u8, is_str_key: i64) -> i32:
     if map as i64 == 0:
         return 0
-    // key type already stored in struct
     let m = map as i64
     let slot = hm_find_slot(m, key)
     if slot < 0: return 0
     let e = hm_slot(m, slot)
-    if val_out as i64 != 0:
-        rt_memcpy(val_out, hm_val_at(m, e) as *const u8, hm_val_size(m))
+    let vsz = hm_val_size(m)
+    if val_out as i64 != 0 and vsz > 0:
+        rt_memcpy(val_out, hm_val_at(m, e) as *const u8, vsz)
     hm_set_slot(m, slot, -2)
     unsafe *((hm_live(m) as i64 + e) as *mut u8) = 0
     hm_set_field(m, HM_OFF_LEN, hm_len(m) - 1)
     1
 
-// #1189: removal transfers the stored key out as well as the value. The
-// table is type-erased, so only the caller can drop a key that owns memory;
-// `remove` alone leaves the key's bytes in the dead entry and its buffer
-// leaked. The stored key's bytes are transported into `key_out`, leaving
-// `key_out` the key's sole owner.
 pub fn with_hashmap_remove_entry(map: *mut u8, key: *const u8, key_out: *mut u8, val_out: *mut u8) -> i32:
     if map as i64 == 0:
         return 0
     let m = map as i64
     let slot = hm_find_slot(m, key)
     if slot < 0: return 0
-    if key_out as i64 != 0: rt_memcpy(key_out, hm_key_at(m, hm_slot(m, slot)) as *const u8, hm_key_size(m))
+    let ksz = hm_key_size(m)
+    if key_out as i64 != 0 and ksz > 0: rt_memcpy(key_out, hm_key_at(m, hm_slot(m, slot)) as *const u8, ksz)
     with_hashmap_remove(map, key, val_out, 0)
 
 pub fn with_hashmap_len(map: *mut u8) -> i64:
@@ -5767,8 +6064,10 @@ pub fn with_hashmap_take_at(map: *mut u8, index: i64, key_out: *mut u8, val_out:
     if with_hashmap_slot_occupied(map, index) == 0: return 0
     let m = map as i64
     let slot = hm_find_slot(m, hm_key_at(m, index) as *const u8)
-    if key_out as i64 != 0: rt_memcpy(key_out, hm_key_at(m, index) as *const u8, hm_key_size(m))
-    if val_out as i64 != 0: rt_memcpy(val_out, hm_val_at(m, index) as *const u8, hm_val_size(m))
+    let ksz = hm_key_size(m)
+    let vsz = hm_val_size(m)
+    if key_out as i64 != 0 and ksz > 0: rt_memcpy(key_out, hm_key_at(m, index) as *const u8, ksz)
+    if val_out as i64 != 0 and vsz > 0: rt_memcpy(val_out, hm_val_at(m, index) as *const u8, vsz)
     if slot >= 0: hm_set_slot(m, slot, -2)
     unsafe *((hm_live(m) as i64 + index) as *mut u8) = 0
     hm_set_field(m, HM_OFF_LEN, hm_len(m) - 1)
@@ -5779,54 +6078,46 @@ pub fn with_hashmap_free(map: *mut u8):
     let m = map as i64
     hm_trace_free(m)
     let ecap = hm_ecap(m)
-    rt_free_sized(hm_keys(m), ecap * hm_key_size(m))
-    rt_free_sized(hm_vals(m), ecap * hm_val_size(m))
+    rt_free_elems_aligned(hm_keys(m), ecap, hm_key_size(m))
+    rt_free_elems_aligned(hm_vals(m), ecap, hm_val_size(m))
     rt_free_sized(hm_live(m), ecap)
     rt_free_sized(hm_index(m) as *mut u8, hm_icap(m) * 4)
     rt_free_sized(map, HM_SIZE)
 
 fn hm_holders(m: i64) -> *mut Atomic[i64]: (m + HM_OFF_HOLDERS) as *mut Atomic[i64]
 
-// A copy of the map at `map` (D120): one more holder of its table.
 pub fn with_hashmap_retain(map: *mut u8):
     if map as i64 != 0:
         unsafe { (*hm_holders(map as i64)).fetch_add(1, .AcqRel) }
 
-// The drop of a map: 1 when this holder was the last, so the caller drops
-// the entries and frees the table; else 0, the table left to its other
-// holders.
 pub fn with_hashmap_release_last(map: *mut u8) -> i64:
     if map as i64 == 0: return 1
-    if unsafe { (*hm_holders(map as i64)).load(.Acquire) } == 0: return 1
-    unsafe { (*hm_holders(map as i64)).fetch_sub(1, .AcqRel) }
+    let prev = unsafe { (*hm_holders(map as i64)).fetch_sub(1, .AcqRel) }
+    if prev == 0: return 1
     0
 
-// Whether the map at `map` alone holds its table.
 pub fn with_hashmap_is_unique(map: *mut u8) -> i64:
     if map as i64 == 0: return 1
     if unsafe { (*hm_holders(map as i64)).load(.Acquire) } == 0: 1 else: 0
 
-// Before a mutation: a shared table is copied, bit for bit (its dead
-// entries too, so the index stays valid), into a fresh one this holder
-// alone holds, stored back through `slot`; the shared one loses this
-// holder. 1 when a copy was made, so the caller runs the entries' copy
-// glue (a retain per str key or value, recursively) over the fresh table.
-pub fn with_hashmap_make_unique(slot: *mut *mut u8) -> i64:
+pub fn with_hashmap_clone_for_cow(slot: *mut *mut u8) -> *mut u8:
     let map = unsafe *slot
-    if with_hashmap_is_unique(map) != 0: return 0
+    if with_hashmap_is_unique(map) != 0: return 0 as *mut u8
     let m = map as i64
     let ecap = hm_ecap(m)
     let ksz = hm_key_size(m)
     let vsz = hm_val_size(m)
+    let kalign = hm_key_align(m)
+    let valign = hm_val_align(m)
     let icap = hm_icap(m)
     cow_trace_copy("map", ecap * (ksz + vsz + 1) + icap * 4)
     let fresh = rt_alloc_with_origin(HM_SIZE, DBG_ORIGIN_MAP)
-    rt_memcpy(fresh, map as *const u8, HM_SIZE)
+    rt_memcpy(fresh, map as *const u8, HM_OFF_HOLDERS)
     let f = fresh as i64
-    let keys = rt_alloc_with_origin(ecap * ksz, DBG_ORIGIN_MAP)
-    rt_memcpy(keys, hm_keys(m) as *const u8, ecap * ksz)
-    let vals = rt_alloc_with_origin(ecap * vsz, DBG_ORIGIN_MAP)
-    rt_memcpy(vals, hm_vals(m) as *const u8, ecap * vsz)
+    let keys = rt_alloc_elems_aligned(ecap, ksz, kalign, DBG_ORIGIN_MAP)
+    if ksz > 0: rt_memcpy(keys, hm_keys(m) as *const u8, ecap * ksz)
+    let vals = rt_alloc_elems_aligned(ecap, vsz, valign, DBG_ORIGIN_MAP)
+    if vsz > 0: rt_memcpy(vals, hm_vals(m) as *const u8, ecap * vsz)
     let live = rt_alloc_with_origin(ecap, DBG_ORIGIN_MAP)
     rt_memcpy(live, hm_live(m) as *const u8, ecap)
     let index = rt_alloc_with_origin(icap * 4, DBG_ORIGIN_MAP)
@@ -5835,8 +6126,50 @@ pub fn with_hashmap_make_unique(slot: *mut *mut u8) -> i64:
     hm_set_field(f, HM_OFF_VALS, vals as i64)
     hm_set_field(f, HM_OFF_LIVE, live as i64)
     hm_set_field(f, HM_OFF_INDEX, index as i64)
-    hm_set_field(f, HM_OFF_HOLDERS, 0)
-    unsafe { (*hm_holders(m)).fetch_sub(1, .AcqRel) }
+    hm_set_field(f, HM_OFF_KALIGN, kalign)
+    hm_set_field(f, HM_OFF_VALIGN, valign)
+    unsafe { (*hm_holders(f)).store(0, .Release) }
+    unsafe *slot = fresh
+    map
+
+pub fn with_hashmap_make_unique(slot: *mut *mut u8) -> i64:
+    let map = unsafe *slot
+    if with_hashmap_is_unique(map) != 0: return 0
+    let m = map as i64
+    let ecap = hm_ecap(m)
+    let ksz = hm_key_size(m)
+    let vsz = hm_val_size(m)
+    let kalign = hm_key_align(m)
+    let valign = hm_val_align(m)
+    let icap = hm_icap(m)
+    cow_trace_copy("map", ecap * (ksz + vsz + 1) + icap * 4)
+    let fresh = rt_alloc_with_origin(HM_SIZE, DBG_ORIGIN_MAP)
+    rt_memcpy(fresh, map as *const u8, HM_OFF_HOLDERS)
+    let f = fresh as i64
+    let keys = rt_alloc_elems_aligned(ecap, ksz, kalign, DBG_ORIGIN_MAP)
+    if ksz > 0: rt_memcpy(keys, hm_keys(m) as *const u8, ecap * ksz)
+    let vals = rt_alloc_elems_aligned(ecap, vsz, valign, DBG_ORIGIN_MAP)
+    if vsz > 0: rt_memcpy(vals, hm_vals(m) as *const u8, ecap * vsz)
+    let live = rt_alloc_with_origin(ecap, DBG_ORIGIN_MAP)
+    rt_memcpy(live, hm_live(m) as *const u8, ecap)
+    let index = rt_alloc_with_origin(icap * 4, DBG_ORIGIN_MAP)
+    rt_memcpy(index, hm_index(m) as *const u8, icap * 4)
+    hm_set_field(f, HM_OFF_KEYS, keys as i64)
+    hm_set_field(f, HM_OFF_VALS, vals as i64)
+    hm_set_field(f, HM_OFF_LIVE, live as i64)
+    hm_set_field(f, HM_OFF_INDEX, index as i64)
+    hm_set_field(f, HM_OFF_KALIGN, kalign)
+    hm_set_field(f, HM_OFF_VALIGN, valign)
+    unsafe { (*hm_holders(f)).store(0, .Release) }
+    let prev = unsafe { (*hm_holders(m)).fetch_sub(1, .AcqRel) }
+    if prev == 0:
+        unsafe { (*hm_holders(m)).store(0, .Release) }
+        rt_free_elems_aligned(keys, ecap, ksz)
+        rt_free_elems_aligned(vals, ecap, vsz)
+        rt_free_sized(live, ecap)
+        rt_free_sized(index, icap * 4)
+        rt_free_sized(fresh, HM_SIZE)
+        return 0
     unsafe *slot = fresh
     1
 
@@ -6938,37 +7271,51 @@ pub fn with_scope_destroy(handle: i64):
     rt_free(handle as *mut u8)
 
 // ── OS-thread Scopes ──────────────────────────────────────────────
-// Stable thread scope handle layout is the same as async scope.
-// Thread entry layout: [handle: i64, joined: i32, result: i32]
+// Thread scope header layout (24 bytes): [count: i32, cap: i32, entries: *mut u8, lock: i32, pad: i32]
+// Thread entry layout (16 bytes): [handle: i64, state: i32 (0=active,1=joining,2=joined), result: i32]
+
+fn tscope_lock(scope: i64):
+    let word = (scope + 16) as *mut Atomic[i32]
+    var spins = 0
+    while unsafe { (*word).swap(1, .Acquire) } != 0:
+        spins = spins + 1
+        if spins >= 1024:
+            rt_nanosleep(1000)
+            spins = 0
+
+fn tscope_unlock(scope: i64):
+    let word = (scope + 16) as *mut Atomic[i32]
+    unsafe { (*word).store(0, .Release) }
 
 pub fn with_thread_scope_create() -> i64:
     let cap: i32 = 16
     let entry_size = 16
-    let ptr = rt_alloc(16)
+    let ptr = rt_alloc(24)
     if ptr as i64 == 0:
-        return 0
+        with_panic_core("thread scope: out of memory allocating scope", "", 0)
     let entries = rt_alloc((cap * entry_size) as i64)
     if entries as i64 == 0:
         rt_free(ptr)
-        return 0
+        with_panic_core("thread scope: out of memory allocating entries", "", 0)
     unsafe:
         *(ptr as *mut i32) = 0
-    unsafe:
         *((ptr as i64 + 4) as *mut i32) = cap
-    unsafe:
         *((ptr as i64 + 8) as *mut *mut u8) = entries
+        *((ptr as i64 + 16) as *mut i32) = 0
+        *((ptr as i64 + 20) as *mut i32) = 0
     ptr as i64
 
 pub fn with_thread_scope_track(scope: i64, handle: i64) -> i32:
     if scope == 0:
-        return -1
+        with_panic_core("thread scope: null scope in track", "", 0)
+    if handle <= 0:
+        with_panic_core("thread scope: invalid thread handle in track", "", 0)
+    tscope_lock(scope)
     let count_ptr = scope_count_ptr(scope)
     let cap_ptr = scope_capacity_ptr(scope)
     let entries_ptr = scope_entries_ptr(scope)
     let count = unsafe *count_ptr
     let cap = unsafe *cap_ptr
-    // pending_grow precedes entries so the assignment below is a view of
-    // an earlier (longer-lived) binding (§21.1).
     var pending_grow: *mut u8 = 0 as *mut u8
     var entries = unsafe *entries_ptr
     let entry_size = 16
@@ -6976,73 +7323,126 @@ pub fn with_thread_scope_track(scope: i64, handle: i64) -> i32:
         let new_cap = cap * 2
         pending_grow = rt_alloc((new_cap * entry_size) as i64)
         if pending_grow as i64 == 0:
-            return -1
+            tscope_unlock(scope)
+            var _out: i32 = 0
+            let _jrc = with_thread_join_consuming(handle, &raw mut _out)
+            with_panic_core("thread scope: out of memory growing scope entries", "", 0)
         rt_memcpy(pending_grow, entries as *const u8, (count * entry_size) as i64)
         rt_free(entries)
         entries = pending_grow
         unsafe:
             *entries_ptr = entries
-        unsafe:
             *cap_ptr = new_cap
     let entry = entries as i64 + count as i64 * entry_size
     unsafe:
         *(entry as *mut i64) = handle
-    unsafe:
         *((entry + 8) as *mut i32) = 0
-    unsafe:
         *((entry + 12) as *mut i32) = 0
-    unsafe:
         *count_ptr = count + 1
+    tscope_unlock(scope)
     count
 
 pub fn with_thread_scope_join(scope: i64, index: i32, handle: i64) -> i32:
     if scope == 0:
-        return with_thread_join(handle)
-    let count = unsafe *scope_count_ptr(scope)
-    if index < 0 or index >= count:
-        return with_thread_join(handle)
-    let entries = unsafe *scope_entries_ptr(scope)
-    if entries as i64 == 0:
-        return with_thread_join(handle)
-    let entry = entries as i64 + index as i64 * 16
-    let joined_ptr = (entry + 8) as *mut i32
-    if unsafe *joined_ptr != 0:
-        return unsafe *((entry + 12) as *mut i32)
-    let stored_handle = unsafe *(entry as *mut i64)
-    let join_handle = if stored_handle != 0: stored_handle else: handle
-    let result = with_thread_join(join_handle)
-    unsafe:
-        *joined_ptr = 1
-    unsafe:
-        *((entry + 12) as *mut i32) = result
-    unsafe:
-        *(entry as *mut i64) = 0
-    result
+        with_panic_core("thread scope: null scope in join", "", 0)
+    loop:
+        tscope_lock(scope)
+        let count = unsafe *scope_count_ptr(scope)
+        let entries = unsafe *scope_entries_ptr(scope)
+        if entries as i64 == 0 or index < 0 or index >= count:
+            tscope_unlock(scope)
+            with_panic_core("thread scope: invalid handle index in join", "", 0)
+        let entry = entries as i64 + index as i64 * 16
+        let state = unsafe *((entry + 8) as *const i32)
+        if state == 2:
+            let res = unsafe *((entry + 12) as *const i32)
+            tscope_unlock(scope)
+            return res
+        if state == 1:
+            tscope_unlock(scope)
+            rt_nanosleep(1000)
+            continue
+        let stored_handle = unsafe *(entry as *const i64)
+        if stored_handle <= 0 or (handle != 0 and handle != stored_handle):
+            tscope_unlock(scope)
+            with_panic_core("thread scope: invalid or mismatched thread handle in join", "", 0)
+        unsafe:
+            *(entry as *mut i64) = 0
+            *((entry + 8) as *mut i32) = 1
+        tscope_unlock(scope)
+        var out: i32 = 0
+        let rc = with_thread_join_consuming(stored_handle, &raw mut out)
+        if rc != 0:
+            with_panic_core("thread scope: failed to join scoped OS thread", "", 0)
+        tscope_lock(scope)
+        let cur_entries = unsafe *scope_entries_ptr(scope)
+        let cur_entry = cur_entries as i64 + index as i64 * 16
+        unsafe:
+            *((cur_entry + 12) as *mut i32) = out
+            *((cur_entry + 8) as *mut i32) = 2
+        tscope_unlock(scope)
+        return out
 
 pub fn with_thread_scope_join_all(scope: i64):
     if scope == 0:
-        return
-    let count = unsafe *scope_count_ptr(scope)
-    let entries = unsafe *scope_entries_ptr(scope)
-    if entries as i64 == 0:
-        return
-    for i in 0..count:
+        with_panic_core("thread scope: null scope in join_all", "", 0)
+    var i: i32 = 0
+    loop:
+        tscope_lock(scope)
+        let count = unsafe *scope_count_ptr(scope)
+        let entries = unsafe *scope_entries_ptr(scope)
+        if i >= count:
+            tscope_unlock(scope)
+            return
+        if entries as i64 == 0:
+            tscope_unlock(scope)
+            with_panic_core("thread scope: null entries in join_all", "", 0)
         let entry = entries as i64 + i as i64 * 16
-        let joined_ptr = (entry + 8) as *mut i32
-        if unsafe *joined_ptr == 0:
-            let handle = unsafe *(entry as *mut i64)
-            let result = with_thread_join(handle)
-            unsafe:
-                *joined_ptr = 1
-            unsafe:
-                *((entry + 12) as *mut i32) = result
-            unsafe:
-                *(entry as *mut i64) = 0
+        let state = unsafe *((entry + 8) as *const i32)
+        if state == 2:
+            tscope_unlock(scope)
+            i = i + 1
+            continue
+        if state == 1:
+            tscope_unlock(scope)
+            rt_nanosleep(1000)
+            continue
+        let stored_handle = unsafe *(entry as *const i64)
+        if stored_handle <= 0:
+            tscope_unlock(scope)
+            with_panic_core("thread scope: invalid thread handle in join_all", "", 0)
+        unsafe:
+            *(entry as *mut i64) = 0
+            *((entry + 8) as *mut i32) = 1
+        tscope_unlock(scope)
+        var out: i32 = 0
+        let rc = with_thread_join_consuming(stored_handle, &raw mut out)
+        if rc != 0:
+            with_panic_core("thread scope: failed to join scoped OS thread on scope exit", "", 0)
+        tscope_lock(scope)
+        let cur_entries = unsafe *scope_entries_ptr(scope)
+        let cur_entry = cur_entries as i64 + i as i64 * 16
+        unsafe:
+            *((cur_entry + 12) as *mut i32) = out
+            *((cur_entry + 8) as *mut i32) = 2
+        tscope_unlock(scope)
+        i = i + 1
 
 pub fn with_thread_scope_destroy(scope: i64):
     if scope == 0:
         return
+    tscope_lock(scope)
+    let count = unsafe *scope_count_ptr(scope)
     let entries = unsafe *scope_entries_ptr(scope)
+    var i: i32 = 0
+    while i < count:
+        let entry = entries as i64 + i as i64 * 16
+        let state = unsafe *((entry + 8) as *const i32)
+        if state != 2:
+            tscope_unlock(scope)
+            with_panic_core("with_thread_scope_destroy: scope still has unjoined or joining threads", "", 0)
+        i = i + 1
+    tscope_unlock(scope)
     if entries as i64 != 0:
         rt_free(entries)
     rt_free(scope as *mut u8)

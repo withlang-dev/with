@@ -1,0 +1,86 @@
+//! expect-stdout: ok
+
+use std.fs
+use std.os
+use std.process
+use std.sync
+use std.thread
+
+fn temp_dir_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+fn main:
+    // 1. Consuming JoinHandle.join() preserves positive, zero, negative, and extreme worker returns.
+    assert(spawn_os(() => 0).join() == 0)
+    assert(spawn_os(() => 42).join() == 42)
+    assert(spawn_os(() => -1).join() == -1)
+    assert(spawn_os(() => -4).join() == -4)
+    assert(spawn_os(() => -22).join() == -22)
+    assert(spawn_os(() => i32.min).join() == i32.min)
+    assert(spawn_os(() => i32.max).join() == i32.max)
+
+    // 2. Consuming JoinHandle.try_join() returns Ok for every valid worker return including negatives.
+    assert(spawn_os(() => -22).try_join().unwrap() == -22)
+    assert(spawn_os(() => -4).try_join().unwrap() == -4)
+    assert(spawn_os(() => i32.min).try_join().unwrap() == i32.min)
+    assert(spawn_os(() => 99).try_join().unwrap() == 99)
+
+    // 3. Legacy borrowed join(&JoinHandle) still works cleanly on single join.
+    let h_legacy = spawn_os(() => -7)
+    assert(join(&h_legacy) == -7)
+
+    // 4. Scoped OS threads > 16 entries (forces entry-table growth) + explicit & implicit join.
+    var sum = Atomic[i32].new(0)
+    scope s =>
+        for i in 0..24:
+            let v = i as i32
+            if v % 2 == 0:
+                let sh = s.spawn(move () => v * 2)
+                assert(sh.join() == v * 2)
+            else:
+                let _ = s.spawn(() =>
+                    sum.fetch_add(1, .AcqRel)
+                    1
+                )
+    assert(sum.load(.Acquire) == 12)
+
+    // 5. Subprocess checks: double borrowed join panics loudly; borrowed-then-consuming errors cleanly;
+    //    --no-runtime OS-thread program works with zero fiber/scheduler symbols.
+    let compiler = env("WITH_TEST_COMPILER")
+    if compiler.len() > 0:
+        let base = temp_dir_root() ++ f"/with-c4-lifecycle-{pid()}"
+        let _clean = remove_tree(base)
+        assert(mkdir_p(base).is_ok())
+
+        let dup_src = base ++ "/dup_borrowed.with"
+        assert(write_file(dup_src, "use std.thread\nfn main:\n    let h = spawn_os(() => 5)\n    assert(join(&h) == 5)\n    let _ = join(&h)\n").is_ok())
+        let dup_bin = base ++ "/dup_borrowed"
+        let cb = run_to_files(&[compiler, "build", dup_src, "-O1", "-o", dup_bin], base ++ "/cb.out", base ++ "/cb.err", 120000)
+        assert(cb.code == 0)
+        let dr = run_to_files(&[dup_bin], base ++ "/dr.out", base ++ "/dr.err", 60000)
+        let dr_err = read_file(base ++ "/dr.err") ?? ""
+        assert(dr.code == 134 and dr_err.contains("already joined"), f"expected double-join panic rc=134, got rc={dr.code}: {dr_err}")
+
+        let mix_src = base ++ "/borrowed_then_consume.with"
+        assert(write_file(mix_src, "use std.thread\nfn main:\n    let h = spawn_os(() => 9)\n    assert(join(&h) == 9)\n    let res = h.try_join()\n    assert(res.is_err())\n    print(\"mix-ok\")\n").is_ok())
+        let mix_bin = base ++ "/borrowed_then_consume"
+        let mb = run_to_files(&[compiler, "build", mix_src, "-O1", "-o", mix_bin], base ++ "/mb.out", base ++ "/mb.err", 120000)
+        assert(mb.code == 0)
+        let mr = run_to_files(&[mix_bin], base ++ "/mr.out", base ++ "/mr.err", 60000)
+        let mr_out = read_file(base ++ "/mr.out") ?? ""
+        assert(mr.code == 0 and mr_out.trim() == "mix-ok", f"borrowed-then-try_join failed rc={mr.code} out={mr_out}")
+
+        let nr_src = base ++ "/no_rt_thread.with"
+        assert(write_file(nr_src, "use std.thread\nfn main:\n    let a = spawn_os(() => -17).join()\n    var total: i32 = 0\n    scope s =>\n        let h = s.spawn(() =>\n            total = 23\n            5\n        )\n        assert(h.join() == 5)\n    print(a + total)\n").is_ok())
+        let nr_bin = base ++ "/no_rt_thread"
+        let nb = run_to_files(&[compiler, "build", "--no-runtime", nr_src, "-O1", "-o", nr_bin], base ++ "/nb.out", base ++ "/nb.err", 120000)
+        assert(nb.code == 0)
+        let nr = run_to_files(&[nr_bin], base ++ "/nr.out", base ++ "/nr.err", 60000)
+        let nr_out = read_file(base ++ "/nr.out") ?? ""
+        assert(nr.code == 0 and nr_out.trim() == "6", f"--no-runtime thread failed rc={nr.code} out={nr_out}")
+
+        let _clean2 = remove_tree(base)
+
+    print("ok")

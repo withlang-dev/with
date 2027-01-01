@@ -428,6 +428,8 @@ extern fn rt_libc_kill(pid: i32, sig: i32) -> i32
 extern fn rt_libc_pthread_create(thread: *mut i64, attr: *const u8, start_routine: *mut u8, arg: *mut u8) -> i32
 @[link_name("pthread_join")]
 extern fn rt_libc_pthread_join(thread: i64, retval: *mut *mut u8) -> i32
+@[link_name("pthread_detach")]
+extern fn rt_libc_pthread_detach(thread: i64) -> i32
 @[link_name("pthread_self")]
 extern fn rt_libc_pthread_self() -> i64
 
@@ -465,7 +467,17 @@ pub fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64:
 
 pub fn rt_thread_join(handle: i64) -> i32:
     var retval: *mut u8 = 0 as *mut u8
-    let rc = rt_libc_pthread_join(handle, &raw mut retval)
+    var rc: i32 = 0
+    loop:
+        rc = rt_libc_pthread_join(handle, &raw mut retval)
+        if rc != 4:
+            break
+    if rc != 0:
+        return -rc
+    0
+
+pub fn rt_thread_detach(handle: i64) -> i32:
+    let rc = rt_libc_pthread_detach(handle)
     if rc != 0:
         return -rc
     0
@@ -1330,7 +1342,7 @@ extern fn rt_libc_getrusage(who: i32, rusage: *mut u8) -> i32
 
 // #679/#702: peak-RSS accounting. struct rusage on Linux: ru_maxrss at
 // offset 32, reported in KILOBYTES — normalized to bytes here.
-var posix_last_child_maxrss: i64 = 0
+var posix_last_child_maxrss: Atomic[i64]
 
 fn posix_rusage_maxrss(buf: *const u8) -> i64:
     (unsafe *((buf as i64 + 32) as *const i64)) * 1024
@@ -1410,7 +1422,7 @@ fn posix_wait_child(pid: i32, timeout_ms: i32) -> i32:
     while true:
         let waited = if timeout_ms > 0: rt_libc_wait4(pid, &raw mut status, POSIX_WNOHANG, ru_base) else: rt_libc_wait4(pid, &raw mut status, 0, ru_base)
         if waited == pid:
-            posix_last_child_maxrss = posix_rusage_maxrss(ru_base as *const u8)
+            posix_last_child_maxrss.store(posix_rusage_maxrss(ru_base as *const u8), .Release)
             let termsig = status & 0x7f
             if termsig == 0:
                 return (status >> 8) & 0xff
@@ -1584,6 +1596,9 @@ fn posix_interrupt_signal_handler(signo: i32):
 fn posix_interrupted() -> bool:
     posix_interrupt_flag != 0
 
+extern fn rt_env_lock()
+extern fn rt_env_unlock()
+
 pub fn rt_compat_setenv_str(name: &str, value: &str) -> i32:
     let name_buf = posix_str_to_c_buf(name)
     if name_buf as i64 == 0:
@@ -1592,7 +1607,9 @@ pub fn rt_compat_setenv_str(name: &str, value: &str) -> i32:
     if value_buf as i64 == 0:
         with_free(name_buf)
         return -1
+    rt_env_lock()
     let rc = rt_libc_setenv(name_buf, value_buf, 1)
+    rt_env_unlock()
     with_free(name_buf)
     with_free(value_buf)
     rc
@@ -1821,7 +1838,7 @@ pub fn rt_compat_exec_try_wait(pid: i32) -> i32:
         if get_errno() == POSIX_EINTR:
             return -2
         return -1
-    posix_last_child_maxrss = posix_rusage_maxrss(ru_base as *const u8)
+    posix_last_child_maxrss.store(posix_rusage_maxrss(ru_base as *const u8), .Release)
     let termsig = status & 0x7f
     if termsig == 0:
         return (status >> 8) & 0xff
@@ -1830,7 +1847,7 @@ pub fn rt_compat_exec_try_wait(pid: i32) -> i32:
     status
 
 pub fn rt_compat_exec_child_maxrss() -> i64:
-    posix_last_child_maxrss
+    posix_last_child_maxrss.load(.Acquire)
 
 // #679/#702: this process own high-water RSS (bytes).
 pub fn rt_compat_self_maxrss() -> i64:
@@ -1895,23 +1912,81 @@ extern fn rt_libc_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_vo
 extern fn rt_libc_dlclose(handle: *mut c_void) -> i32
 @[link_name("dlerror")]
 extern fn rt_libc_dlerror() -> *const c_char
+@[link_name("pthread_key_create")]
+extern fn rt_libc_pthread_key_create(key: *mut u32, destructor: *const u8) -> i32
+@[link_name("pthread_getspecific")]
+extern fn rt_libc_pthread_getspecific(key: u32) -> *mut u8
+@[link_name("pthread_setspecific")]
+extern fn rt_libc_pthread_setspecific(key: u32, value: *const u8) -> i32
+@[link_name("malloc")]
+extern fn rt_linux_libc_malloc(size: u64) -> *mut u8
+@[link_name("free")]
+extern fn rt_linux_libc_free(ptr: *mut u8)
 
-var rt_dl_err_buf: [512]u8 = [0u8; 512]
-var rt_dl_err_len: i64 = 0
+var rt_dl_key_state: Atomic[i32]  // 0=uninit, 1=ready, -1=failed
+var rt_dl_key_lock: Atomic[i32]
+var rt_dl_key: u32 = 0
+
+fn rt_dl_err_tls_dtor(p: *mut u8):
+    if p as i64 != 0:
+        rt_linux_libc_free(p)
+
+fn rt_dl_key_ensure() -> bool:
+    let st = rt_dl_key_state.load(.Acquire)
+    if st == 1:
+        return true
+    if st < 0:
+        return false
+    while rt_dl_key_lock.swap(1, .Acquire) != 0:
+        rt_nanosleep(1000)
+    if rt_dl_key_state.load(.Acquire) == 0:
+        var k: u32 = 0
+        let rc = rt_libc_pthread_key_create(&raw mut k, rt_dl_err_tls_dtor as *const u8)
+        if rc == 0:
+            rt_dl_key = k
+            rt_dl_key_state.store(1, .Release)
+        else:
+            rt_dl_key_state.store(-1, .Release)
+    let ok = rt_dl_key_state.load(.Acquire) == 1
+    rt_dl_key_lock.store(0, .Release)
+    ok
+
+fn rt_dl_err_slot(create: bool) -> *mut u8:
+    if not rt_dl_key_ensure():
+        return 0 as *mut u8
+    let existing = rt_libc_pthread_getspecific(rt_dl_key)
+    if existing as i64 != 0 or not create:
+        return existing
+    let slot = rt_linux_libc_malloc(520)
+    if slot as i64 == 0:
+        return 0 as *mut u8
+    unsafe:
+        *(slot as *mut i64) = 0
+        *((slot as i64 + 8) as *mut u8) = 0u8
+    if rt_libc_pthread_setspecific(rt_dl_key, slot as *const u8) != 0:
+        rt_linux_libc_free(slot)
+        return 0 as *mut u8
+    slot
 
 fn rt_dl_clear_err():
-    rt_dl_err_len = 0
+    let slot = rt_dl_err_slot(false)
+    if slot as i64 != 0:
+        unsafe *(slot as *mut i64) = 0
 
 fn rt_dl_set_err_bytes(ptr: *const u8, len: i64):
+    let slot = rt_dl_err_slot(true)
+    if slot as i64 == 0:
+        return
     var n = len
     if n > 511:
         n = 511
     var i = 0i64
+    let dst = slot as i64 + 8
     while i < n:
-        rt_dl_err_buf[i] = unsafe *((ptr as i64 + i) as *const u8)
+        unsafe *((dst + i) as *mut u8) = unsafe *((ptr as i64 + i) as *const u8)
         i = i + 1
-    rt_dl_err_buf[n] = 0u8
-    rt_dl_err_len = n
+    unsafe *((dst + n) as *mut u8) = 0u8
+    unsafe *(slot as *mut i64) = n
 
 fn rt_dl_set_err_str(s: &str):
     rt_dl_set_err_bytes(rt_str_data(s), rt_str_len(s))
@@ -1997,9 +2072,13 @@ pub fn rt_dlclose(handle: i64) -> i32:
     rc
 
 pub fn rt_dlerror() -> str:
-    if rt_dl_err_len <= 0:
+    let slot = rt_dl_err_slot(false)
+    if slot as i64 == 0:
         return with_str_from_cstr(c"".ptr)
-    with_str_from_bytes(&rt_dl_err_buf as *const [512]u8 as *const u8, rt_dl_err_len)
+    let n = unsafe *(slot as *const i64)
+    if n <= 0:
+        return with_str_from_cstr(c"".ptr)
+    with_str_from_bytes((slot as i64 + 8) as *const u8, n)
 
 contract libc:
     domain errno thread
@@ -2221,6 +2300,11 @@ contract libc:
     fn rt_libc_pthread_join
         preserves domain environ
         preserves domain locale
+    // POSIX pthread_detach(3): marks a thread detached so its storage is
+    // reclaimed on termination; does not modify environ or locale.
+    fn rt_libc_pthread_detach
+        preserves domain environ
+        preserves domain locale
     // POSIX mkdir(2): creates a directory; does not modify the process
     // environment or locale.
     fn rt_libc_mkdir
@@ -2431,3 +2515,18 @@ contract libc:
     fn rt_libc_dlsym
     fn rt_libc_dlclose
     fn rt_libc_dlerror
+    fn rt_libc_pthread_key_create
+        preserves domain environ
+        preserves domain locale
+    fn rt_libc_pthread_getspecific
+        preserves domain environ
+        preserves domain locale
+    fn rt_libc_pthread_setspecific
+        preserves domain environ
+        preserves domain locale
+    fn rt_linux_libc_malloc
+        preserves domain environ
+        preserves domain locale
+    fn rt_linux_libc_free
+        preserves domain environ
+        preserves domain locale

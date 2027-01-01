@@ -877,7 +877,12 @@ pub fn rt_thread_join(handle: i64) -> i32:
     let r = WaitForSingleObject(handle, INFINITE)
     if r != WAIT_OBJECT_0:
         return win_neg_error()
-    CloseHandle(handle)
+    let _closed = CloseHandle(handle)
+    0
+
+pub fn rt_thread_detach(handle: i64) -> i32:
+    if CloseHandle(handle) == 0:
+        return win_neg_error()
     0
 
 pub fn rt_fill_random(buf: *mut u8, len: u64) -> Unit:

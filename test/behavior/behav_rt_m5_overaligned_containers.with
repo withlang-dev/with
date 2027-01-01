@@ -1,0 +1,171 @@
+//! expect-stdout: ok
+
+use std.collections
+use std.sync
+use std.thread
+
+global drop_aligned_count: Atomic[i64] = Atomic.new(0)
+
+type Align64 {
+    @[align(64)] tag: i64,
+    payload: i64,
+}
+
+type Align256 {
+    @[align(256)] val: i64,
+    label: str,
+}
+
+type ZstAlign64 {
+    arr: [0]Align64,
+}
+
+type DropAligned {
+    @[align(64)] id: i64,
+}
+
+impl Drop for DropAligned:
+    move fn drop():
+        drop_aligned_count.fetch_add(1, .AcqRel)
+
+type V8 = Vector[f32, 8]
+
+async fn mixed_aligned_async(prefix: u8, mid: Align64, tail: u8) -> Align256:
+    let mid_addr = &raw const mid as i64
+    assert(mid_addr % 64 == 0, f"async arg Align64 misaligned: {mid_addr}")
+    Align256 { val: (prefix as i64) + mid.tag + mid.payload + (tail as i64), label: "async-ok" }
+
+async fn v8_aligned_async(prefix: u8, v: V8) -> V8:
+    let _p = prefix
+    v
+
+async fn void_aligned_async(prefix: u8, mid: Align64):
+    let mid_addr = &raw const mid as i64
+    assert(mid_addr % 64 == 0, f"void async arg Align64 misaligned: {mid_addr}")
+
+fn main:
+    assert(alignof[Align64]() == 64)
+    assert(alignof[Align256]() == 256)
+    assert(sizeof[ZstAlign64]() == 0)
+    assert(alignof[ZstAlign64]() == 64)
+
+    // 1. SlotMap backing alignment across growth (64B, 256B, and ZST align 64)
+    var sm64: SlotMap[Align64] = SlotMap.new()
+    var keys64: List[Handle[Align64]] = []
+    for i in 0..32:
+        keys64.push(sm64.insert(Align64 { tag: i, payload: i * 10 }))
+    for i in 0..32:
+        let r: &Align64 = sm64.get(keys64[i]).unwrap()
+        let addr = &raw const *r as i64
+        assert(addr % 64 == 0, f"SlotMap[Align64] elem {i} misaligned: {addr}")
+        assert(r.tag == i and r.payload == i * 10)
+
+    var sm256: SlotMap[Align256] = SlotMap.new()
+    var keys256: List[Handle[Align256]] = []
+    for i in 0..20:
+        keys256.push(sm256.insert(Align256 { val: i * 3, label: f"s{i}" }))
+    for i in 0..20:
+        let r: &Align256 = sm256.get(keys256[i]).unwrap()
+        let addr = &raw const *r as i64
+        assert(addr % 256 == 0, f"SlotMap[Align256] elem {i} misaligned: {addr}")
+        assert(r.val == i * 3 and r.label == f"s{i}")
+
+    var smz: SlotMap[ZstAlign64] = SlotMap.new()
+    let zk = smz.insert(ZstAlign64 { arr: [] })
+    let zr: &ZstAlign64 = smz.get(zk).unwrap()
+    assert((&raw const *zr as i64) % 64 == 0, "SlotMap[ZstAlign64] misaligned")
+
+    var sm_unit: SlotMap[Unit] = SlotMap.new()
+    var unit_keys: List[Handle[Unit]] = []
+    for _ in 0..12:
+        unit_keys.push(sm_unit.insert(()))
+    for k in unit_keys:
+        assert(sm_unit.get(k).is_some())
+        assert(sm_unit.remove(k).is_some())
+
+    var hm_unit: HashMap[i64, Unit] = HashMap.new()
+    for i in 0..12:
+        hm_unit.insert(i, ())
+    assert(hm_unit.len() == 12 and hm_unit.contains(&1) and hm_unit.get(&11).is_some())
+
+    let (utx, urx) = chan[Unit](4)
+    utx.send(())
+    assert(urx.recv().is_some())
+
+    // 2. HashMap backing alignment across growth, compaction, and CoW with owned strings
+    var hm: HashMap[Align64, Align256] = HashMap.new()
+    for i in 0..32:
+        hm.insert(Align64 { tag: i, payload: i + 1 }, Align256 { val: i * 7, label: f"v{i}" })
+    for i in 0..20:
+        let _ = hm.remove(&Align64 { tag: i, payload: i + 1 })
+    for i in 32..56:
+        hm.insert(Align64 { tag: i, payload: i + 1 }, Align256 { val: i * 7, label: f"v{i}" })
+    for i in 20..56:
+        let vref: &Align256 = hm.get(&Align64 { tag: i, payload: i + 1 }).unwrap()
+        let addr = &raw const *vref as i64
+        assert(addr % 256 == 0, f"HashMap val {i} misaligned: {addr}")
+        assert(vref.val == i * 7 and vref.label == f"v{i}")
+    var hm_copy = hm
+    hm_copy.insert(Align64 { tag: 999, payload: 1 }, Align256 { val: 42, label: "cow-new" })
+    let cow_ref: &Align256 = hm_copy.get(&Align64 { tag: 999, payload: 1 }).unwrap()
+    assert((&raw const *cow_ref as i64) % 256 == 0, "HashMap CoW val misaligned")
+    assert(cow_ref.label == "cow-new")
+    assert(hm.get(&Align64 { tag: 20, payload: 21 }).unwrap().label == "v20")
+
+    // 3. Channel backing alignment across ring wrap, growth, ZST transfer, and queued drops
+    drop_aligned_count.store(0, .Release)
+    if true:
+        let (tx, rx) = chan[DropAligned](0)
+        for i in 0..10:
+            tx.send(DropAligned { id: i })
+            let got = rx.recv().unwrap()
+            assert(got.id == i)
+        for i in 10..42:
+            tx.send(DropAligned { id: i })
+        for i in 10..34:
+            let got = rx.recv().unwrap()
+            assert(got.id == i)
+    assert(drop_aligned_count.load(.Acquire) == 42, f"expected 42 drops, got {drop_aligned_count.load(.Acquire)}")
+
+    let (ztx, zrx) = chan[ZstAlign64](4)
+    ztx.send(ZstAlign64 { arr: [] })
+    let _zg = zrx.recv().unwrap()
+
+    // 4. Task (async fn with mixed (u8, Align64, u8) args + Align256 return + void return + async block)
+    let t1 = mixed_aligned_async(3u8, Align64 { tag: 100, payload: 20 }, 5u8)
+    let r1 = t1.await
+    assert(r1.val == 128 and r1.label == "async-ok")
+
+    let t2 = void_aligned_async(7u8, Align64 { tag: 1, payload: 2 })
+    t2.await
+
+    let t3 = async:
+        Align256 { val: 777, label: "block-ok" }
+    let r3 = t3.await
+    assert(r3.val == 777 and r3.label == "block-ok")
+
+    let t4 = v8_aligned_async(1u8, V8.splat(3))
+    let r4 = t4.await
+    assert(r4[0] == 3.0 and r4[7] == 3.0)
+
+    // 5. Concurrent shared HashMap[i64, str] CoW + drop stress (P0-24)
+    for round in 0..80:
+        var shared: HashMap[i64, str] = HashMap.new()
+        for k in 0..16:
+            shared.insert(k, f"owned-value-{round}-{k}-payload")
+        let s1 = shared
+        let s2 = shared
+        let h1 = spawn_os(move () =>
+            var local = s1
+            local.insert(100, "mutated-1")
+            if local.get(&3).unwrap() != f"owned-value-{round}-3-payload": return 1
+            0
+        )
+        let h2 = spawn_os(move () =>
+            let _keep = s2
+            0
+        )
+        assert(h1.join() == 0 and h2.join() == 0)
+        assert(shared.get(&3).unwrap() == f"owned-value-{round}-3-payload")
+
+    print("ok")

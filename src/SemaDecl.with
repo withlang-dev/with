@@ -4227,6 +4227,8 @@ impl Sema:
             if name == "new_in": return MirIntrinsic.LIST_NEW_IN
         if (owner == "HashMap" or owner == "HashSet") and name == "new":
             return MirIntrinsic.MAP_NEW
+        if owner == "SlotMap" and name == "new":
+            return MirIntrinsic.SLOTMAP_NEW
         if owner == "FixedString" and name == "new":
             return MirIntrinsic.FIXED_STRING_NEW
         MirIntrinsic.NONE

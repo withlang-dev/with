@@ -1,0 +1,115 @@
+//! expect-stdout: ok
+
+// Phase 0.6 M8: complete WITH_MEMORY_LIMIT_BYTES accounting for:
+// - with_cstr_lend (fresh slab + large dedicated block + cached reuse)
+// - fiber stacks (default stacks, pooled reuse, release on teardown)
+// - @[ffi_stack] stacks (2 MiB + guard page)
+// Uses self-reexec so runtime symbols come straight from rt.rt_core.
+use rt.rt_core
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+@[ffi_stack]
+fn on_ffi_stack(x: i32) -> i32: x + 1
+
+async fn hold_fiber(depth: i32) -> i32:
+    if depth <= 0: return 1
+    let child = hold_fiber(depth - 1)
+    1 + child.await
+
+async fn run_ffi_in_fiber() -> i32:
+    on_ffi_stack(41)
+
+fn run_child(mode: &str):
+    if mode == "cstr_lend":
+        var big = "abcdefgh"
+        for _ in 0..14: big = big ++ big
+        var ptrs: List[i64] = []
+        for _ in 0..12:
+            ptrs.push(with_cstr_lend(&big) as i64)
+        for p in ptrs:
+            with_cstr_release(p as *mut u8)
+        print("cstr-ok")
+    else if mode == "cstr_reuse":
+        let before = with_alloc_committed_bytes()
+        let p1 = with_cstr_lend("hello-reuse")
+        let after_first = with_alloc_committed_bytes()
+        with_cstr_release(p1)
+        let after_rel = with_alloc_committed_bytes()
+        let p2 = with_cstr_lend("hello-again")
+        let after_reuse = with_alloc_committed_bytes()
+        with_cstr_release(p2)
+        assert(after_first > before, f"cstr_lend did not charge committed bytes: {before} -> {after_first}")
+        assert(after_rel == after_first, f"cstr_release must not release cached slab: {after_first} -> {after_rel}")
+        assert(after_reuse == after_first, f"cstr_lend reuse must charge 0: {after_first} -> {after_reuse}")
+        print("cstr-reuse-ok")
+    else if mode == "fibers_over":
+        let t = hold_fiber(20)
+        assert(t.await == 21)
+        print("fibers-ok")
+    else if mode == "ffi_stack_over":
+        let t = run_ffi_in_fiber()
+        assert(t.await == 42)
+        print("ffi-ok")
+    else if mode == "release_underflow":
+        let cur = with_alloc_committed_bytes()
+        with_alloc_release_bytes(cur + 1048576)
+        print("unexpected-underflow-ok")
+    else:
+        print("unknown-mode")
+
+fn run_with_limit(bin: &str, mode: &str, limit: &str, base: &str, tag: &str) -> (i32, str, str):
+    let saved = env("WITH_MEMORY_LIMIT_BYTES")
+    assert(set_env("WITH_MEMORY_LIMIT_BYTES", limit) == 0)
+    let r = run_to_files(&[bin, "--child", mode], base ++ "/" ++ tag ++ ".out", base ++ "/" ++ tag ++ ".err", 60000)
+    assert(set_env("WITH_MEMORY_LIMIT_BYTES", saved) == 0)
+    (r.code, read_file(base ++ "/" ++ tag ++ ".out") ?? "", read_file(base ++ "/" ++ tag ++ ".err") ?? "")
+
+fn main:
+    let argv = args()
+    if argv.len() >= 3 and argv[1] == "--child":
+        run_child(&argv[2])
+        return
+
+    let base = temp_root() ++ f"/with-m8-limit-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let self_bin = argv[0]
+
+    // 1. cstr_lend reuse accounting (unlimited)
+    let (rc0, out0, err0) = run_with_limit(self_bin, "cstr_reuse", "", base, "cstr_reuse")
+    assert(rc0 == 0 and out0.trim() == "cstr-reuse-ok", f"cstr_reuse failed rc={rc0} out={out0} err={err0}")
+
+    // 2. cstr_lend exceeding 1 MiB limit -> exit 125 + "memory limit exceeded"
+    let (rc1, _out1, err1) = run_with_limit(self_bin, "cstr_lend", "1048576", base, "cstr_over")
+    assert(rc1 == 125 and err1.contains("memory limit exceeded"), f"cstr_lend limit not enforced: rc={rc1} err={err1}")
+
+    // 3. Fiber stacks exceeding 512 KiB limit -> exit 125
+    let (rc2, _out2, err2) = run_with_limit(self_bin, "fibers_over", "524288", base, "fibers_over")
+    assert(rc2 == 125 and err2.contains("memory limit exceeded"), f"fiber stack limit not enforced: rc={rc2} err={err2}")
+
+    // 4. Same 21 fibers succeed under 8 MiB limit
+    let (rc2ok, out2ok, err2ok) = run_with_limit(self_bin, "fibers_over", "8388608", base, "fibers_ok")
+    assert(rc2ok == 0 and out2ok.trim() == "fibers-ok", f"fibers under budget failed rc={rc2ok} out={out2ok} err={err2ok}")
+
+    // 5. @[ffi_stack] (2 MiB + guard) exceeding 1 MiB limit -> exit 125
+    let (rc3, _out3, err3) = run_with_limit(self_bin, "ffi_stack_over", "1048576", base, "ffi_over")
+    assert(rc3 == 125 and err3.contains("memory limit exceeded"), f"ffi_stack limit not enforced: rc={rc3} err={err3}")
+
+    // 6. @[ffi_stack] succeeds under 8 MiB limit
+    let (rc3ok, out3ok, err3ok) = run_with_limit(self_bin, "ffi_stack_over", "8388608", base, "ffi_ok")
+    assert(rc3ok == 0 and out3ok.trim() == "ffi-ok", f"ffi_stack under budget failed rc={rc3ok} out={out3ok} err={err3ok}")
+
+    // 7. with_alloc_release_bytes underflow aborts loudly (exit 134)
+    let (rc4, _out4, err4) = run_with_limit(self_bin, "release_underflow", "", base, "underflow")
+    assert(rc4 == 134 and err4.contains("underflow"), f"release underflow must panic rc=134: rc={rc4} err={err4}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

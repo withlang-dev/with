@@ -1,0 +1,9 @@
+//! expect-check-fail: cannot mutate
+
+fn main:
+    var x: i32 = 10
+    scope s =>
+        var h = s.spawn(() => x)
+        h = s.spawn(() => 0)
+        let _ = h.join()
+        x = 20

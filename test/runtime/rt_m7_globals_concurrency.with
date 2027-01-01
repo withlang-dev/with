@@ -1,0 +1,160 @@
+//! expect-stdout: ok
+
+// Phase 0.6 M7: synchronize shared runtime globals:
+// - concurrent cold rt_clock_ns() timebase init across 8 threads
+// - concurrent rt_dlopen/rt_dlerror per-thread TLS isolation + thread teardown
+// - concurrent env()/set_env() including > 4096B values and unset vs empty
+// - atomic rt_lifecycle_init_count / rt_lifecycle_shutdown_count
+// - with_debug_alloc_mark_root racing dbg_ledger_grow (> 32,768 live allocs)
+use rt.rt_core
+use rt.platform
+use std.fs
+use std.os
+use std.process
+use std.sync
+use std.thread
+
+global m7_clk_go: Atomic[i32] = Atomic.new(0)
+global m7_dl_bar: Atomic[i32] = Atomic.new(0)
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+fn run_dbg_root_child():
+    var roots: List[i64] = []
+    for _ in 0..128:
+        roots.push(with_alloc_aligned(64, 128) as i64)
+    let grow_h = spawn_os(() =>
+        var live: List[i64] = []
+        for _ in 0..36000:
+            live.push(with_alloc(32) as i64)
+        for p in live:
+            with_free(p as *mut c_void)
+        0
+    )
+    let reason = "m7-race-root"
+    for _ in 0..20:
+        for p in roots:
+            with_debug_alloc_mark_root(p as *mut u8, reason as *const u8, 12)
+    assert(join(&grow_h) == 0)
+    for p in roots:
+        with_free(p as *mut c_void)
+    print("m7-dbg-ok")
+
+fn main:
+    let argv = args()
+    if argv.len() >= 2 and argv[1] == "--child-dbg-root":
+        run_dbg_root_child()
+        return
+
+    // 1. 8-thread concurrent monotonic clock hammer (cold + warm)
+    m7_clk_go.store(0, .Release)
+    var clk_hs: List[JoinHandle] = []
+    for _ in 0..8:
+        clk_hs.push(spawn_os(() =>
+            while m7_clk_go.load(.Acquire) == 0: ()
+            var prev: i64 = 0
+            for _ in 0..2000:
+                let now = rt_clock_ns()
+                if now <= 0 or now < prev: return 1
+                prev = now
+            0
+        ))
+    m7_clk_go.store(1, .Release)
+    for k in 0..8:
+        assert(join(&clk_hs[k]) == 0)
+
+    // 2. Per-thread rt_dlerror isolation across repeated thread creation/teardown
+    if Target.os != OsKind.Windows:
+        for round in 0..4:
+            m7_dl_bar.store(0, .Release)
+            var dl_hs: List[JoinHandle] = []
+            for tid in 0..4:
+                let t = tid as i32
+                let r = round as i32
+                dl_hs.push(spawn_os(move () =>
+                    let needle = f"missing_m7_r{r}_t{t}_lib.dylib"
+                    let path = "/nonexistent/with_m7/" ++ needle
+                    m7_dl_bar.fetch_add(1, .AcqRel)
+                    while m7_dl_bar.load(.Acquire) < 4: ()
+                    for _ in 0..50:
+                        let h = rt_dlopen(&path)
+                        if h != 0: return 1
+                        let msg = rt_dlerror()
+                        if not msg.contains(&needle): return 2
+                    0
+                ))
+            for k in 0..4:
+                assert(join(&dl_hs[k]) == 0, f"rt_dlerror isolation failed in round {round} thread {k}")
+
+    // 3. Concurrent env()/set_env() including > 4096B value and unset vs empty
+    var big_val = "BIG-"
+    for _ in 0..11: big_val = big_val ++ big_val
+    assert(big_val.len() > 4096)
+    let big_copy = big_val
+    if Target.os != OsKind.Windows:
+        assert(set_env("WITH_M7_EMPTY", "") == 0)
+        var out_empty: List[u8] = []
+        assert(with_getenv_bytes_out("WITH_M7_EMPTY", &raw mut out_empty as *mut u8) == 1 and out_empty.len() == 0)
+    var out_unset: List[u8] = []
+    assert(with_getenv_bytes_out("WITH_M7_DEFINITELY_UNSET_99999", &raw mut out_unset as *mut u8) == 0)
+
+    assert(set_env("WITH_M7_RACE", "alpha-value") == 0)
+    var env_hs: List[JoinHandle] = []
+    for wi in 0..4:
+        let w = wi as i32
+        let bv = big_copy
+        env_hs.push(spawn_os(move () =>
+            for iter in 0..400:
+                if (w + iter) % 3 == 0:
+                    let _ = set_env("WITH_M7_RACE", &bv)
+                else if (w + iter) % 3 == 1:
+                    let _ = set_env("WITH_M7_RACE", "alpha-value")
+                else:
+                    let _ = set_env("WITH_M7_RACE", "beta-value-longer-payload")
+            0
+        ))
+    for _ in 0..4:
+        let bv = big_copy
+        env_hs.push(spawn_os(move () =>
+            for _ in 0..600:
+                let got = env("WITH_M7_RACE")
+                if got != "alpha-value" and got != "beta-value-longer-payload" and got != bv:
+                    return 1
+            0
+        ))
+    for k in 0..8:
+        assert(join(&env_hs[k]) == 0, f"concurrent env/set_env failed on thread {k}")
+
+    // 4. Atomic rt_lifecycle_init_count / rt_lifecycle_shutdown_count
+    let init_before = with_runtime_init_count()
+    let shut_before = with_runtime_shutdown_count()
+    var lc_hs: List[JoinHandle] = []
+    for _ in 0..8:
+        lc_hs.push(spawn_os(() =>
+            for _ in 0..5000:
+                with_runtime_note_init()
+                with_runtime_note_shutdown()
+            0
+        ))
+    for k in 0..8:
+        assert(join(&lc_hs[k]) == 0)
+    assert(with_runtime_init_count() == init_before + 40000)
+    assert(with_runtime_shutdown_count() == shut_before + 40000)
+
+    // 5. Subprocess under WITH_DEBUG_ALLOC=1: with_debug_alloc_mark_root racing dbg_ledger_grow
+    let base = temp_root() ++ f"/with-m7-dbg-root-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    let saved_dbg = env("WITH_DEBUG_ALLOC")
+    assert(set_env("WITH_DEBUG_ALLOC", "1") == 0)
+    let rr = run_to_files(&[argv[0], "--child-dbg-root"], base ++ "/rr.out", base ++ "/rr.err", 60000)
+    assert(set_env("WITH_DEBUG_ALLOC", saved_dbg) == 0)
+    let rr_out = read_file(base ++ "/rr.out") ?? ""
+    let rr_err = read_file(base ++ "/rr.err") ?? ""
+    assert(rr.code == 0 and rr_out.trim() == "m7-dbg-ok" and rr_err.contains("leak count=0"), f"m7 dbg root race failed rc={rr.code} out={rr_out} err={rr_err}")
+    let _clean2 = remove_tree(base)
+
+    print("ok")
