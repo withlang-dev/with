@@ -1,0 +1,9 @@
+//! expect-check-fail: does not implement trait 'Copy'
+
+use core.sync.CriticalCell
+
+fn copy_out[T: Copy](x: &T) -> T: *x
+
+fn main:
+    let c = CriticalCell.new(42i32)
+    let _ = copy_out(c)

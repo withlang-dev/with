@@ -474,7 +474,8 @@ that doesn't need a heap allocator or OS:
 | Category | What's included |
 |----------|----------------|
 | Primitives | `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, `bool`, `usize` |
-| Traits | `Copy`, `Clone`, `Drop`, `Default`, `Debug`, `Eq`, `Ord`, `Key` |
+| Traits | `Copy`, `Clone`, `Drop`, `Default`, `Debug`, `Eq`, `Ord`, `Key`, `core.alloc.Allocator` |
+| Synchronization & Cells | `core.sync.CriticalCell[T]` (`Sync` critical-section cell, no atomics required on single-core targets), `core.cell.Interior[T]` (§19.1 interior mutability marker) |
 | Option/Result | `Option[T]`, `Result[T, E]` and all methods |
 | Slices | `&[T]` — borrowed views into arrays |
 | Fixed arrays | `[T; N]` — stack-allocated |
@@ -541,9 +542,10 @@ fn start -> Never:
         // main loop
 ```
 
-**Allocator opt-in:** You can get `List`, `str`, `Box`, and
-other heap types back without pulling in the full `std` by
-providing a global allocator:
+**Allocator opt-in:** You can get `Box[T]`, `Rc[T]`, `Arc[T]`, `List[T]`,
+`str`, `String`, `HashMap`, and `HashSet` without pulling in `std` by enabling
+`alloc = true` (`--no-std --alloc`) and declaring exactly one
+`@[global_allocator]` global binding:
 
 ```toml
 [package]
@@ -552,13 +554,83 @@ std = false
 alloc = true       # enables core + alloc (heap types, no OS)
 ```
 
+The allocator interface lives in `core.alloc` (and is re-exported by
+`std.alloc`):
+
 ```
+pub trait Allocator: Sync:
+    unsafe fn alloc(self: &Self, size: usize, align: usize) -> *mut u8
+    unsafe fn dealloc(self: &Self, ptr: *mut u8, size: usize, align: usize)
+    unsafe fn alloc_zeroed(self: &Self, size: usize, align: usize) -> *mut u8
+    unsafe fn realloc(self: &Self, ptr: *mut u8, old_size: usize, align: usize, new_size: usize) -> *mut u8
+```
+
+`alloc_zeroed` and `realloc` have default implementations in terms of `alloc`
+and `dealloc`. Because `Allocator` requires `Sync` and takes `&self`, stateful
+allocators use interior mutability — `core.sync.CriticalCell[T]` on single-core
+targets without lock-free atomics (or atomics where the target provides them).
+`CriticalCell[T]` is `Sync` when `T: Send`, exposes no `&T` view (§19.1), and
+provides `CriticalCell.new(value)`, `update(f: fn(T) -> (T, R)) -> R`,
+`get()` (for `T: Copy`), `set(value)`, and `replace(value)`:
+
+```
+type BumpState { cursor: usize, end: usize }
+
+type BumpAllocator {
+    state: CriticalCell[BumpState],
+}
+
+impl BumpAllocator:
+    pub comptime fn new(start: usize, size: usize) -> BumpAllocator:
+        BumpAllocator {
+            state: CriticalCell.new(BumpState { cursor: start, end: start + size }),
+        }
+
+impl Allocator for BumpAllocator:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8:
+        state.update((s) =>
+            let mask = align - 1
+            let aligned = (s.cursor + mask) & ~mask
+            if aligned >= s.cursor and aligned <= s.end and size <= s.end - aligned:
+                (BumpState { cursor: aligned + size, end: s.end }, aligned as *mut u8)
+            else:
+                (s, null)
+        )
+
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
 @[global_allocator]
 global ALLOC: BumpAllocator = BumpAllocator.new(
     start: 0x2000_0000,
     size: 64 * 1024,    // 64KB SRAM
 )
 ```
+
+**Allocator rules and caller obligations:**
+- In `std = false, alloc = true`, a program must declare **exactly one**
+  `@[global_allocator]` global binding; declaring zero or more than one is a
+  compile error.
+- The global's type must implement `core.alloc.Allocator` (and therefore
+  `Sync`); non-`Allocator` and non-`Sync` types are compile errors.
+- Callers must pass `size > 0`; containers never invoke `alloc`,
+  `alloc_zeroed`, `dealloc`, or `realloc` for zero-sized types.
+- Callers must pass an `align` that is a nonzero power of two.
+- Callers must pass to `dealloc` and `realloc` the exact `(size, align)` with
+  which the block was allocated.
+- Returning `null` from `alloc`, `alloc_zeroed`, or `realloc` signals
+  allocation failure (on `realloc` failure, the existing allocation remains
+  valid and unchanged). In `std = false, alloc = true`, an infallible
+  allocating operation (such as `Box.new`) invokes the program's
+  `@[panic_handler]` on `null` and references no symbols from `rt.o`.
+- **Uniform lowering and separate compilation:** Every profile that supports
+  heap allocation lowers through the same `Allocator` contract. In hosted
+  builds (`std = true`), the runtime's default allocator (`SystemAllocator`)
+  implements `core.alloc.Allocator`. Because With compiles packages separately
+  into `.wo` bundles before the final executable chooses its allocator,
+  separately compiled packages and containers call four fixed compiler-owned
+  global link symbols (`__with_global_alloc`, `__with_global_dealloc`,
+  `__with_global_alloc_zeroed`, `__with_global_realloc`), and the final
+  executable binds those symbols to its resolved global allocator.
 
 With `alloc = true`, you get `List[T]`, `Box[T]`, `str`,
 `String`, `HashMap`, and `HashSet` — but still no I/O, no

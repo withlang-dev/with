@@ -1,0 +1,76 @@
+//! expect-stdout: ok gen_zero=1 gen_realloc=4242 exact_zero=1 exact_realloc=9898
+
+use core.alloc.Allocator
+use core.sync.CriticalCell
+
+type ArenaState {
+    cursor: usize,
+    end: usize,
+}
+
+type GenAlloc[T] {
+    tag: T,
+    state: CriticalCell[ArenaState],
+}
+
+impl[T] Allocator for GenAlloc[T] where T: Send:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8:
+        state.update((s) =>
+            let mask = align - 1
+            let aligned = (s.cursor + mask) & ~mask
+            if aligned >= s.cursor and aligned <= s.end and size <= s.end - aligned:
+                (ArenaState { cursor: aligned + size, end: s.end }, aligned as *mut u8)
+            else:
+                (s, null as *mut u8)
+        )
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+type ExactAlloc[T] {
+    tag: T,
+    state: CriticalCell[ArenaState],
+}
+
+impl Allocator for ExactAlloc[i32]:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8:
+        state.update((s) =>
+            let mask = align - 1
+            let aligned = (s.cursor + mask) & ~mask
+            if aligned >= s.cursor and aligned <= s.end and size <= s.end - aligned:
+                (ArenaState { cursor: aligned + size, end: s.end }, aligned as *mut u8)
+            else:
+                (s, null as *mut u8)
+        )
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+fn main:
+    var buf1: [u8; 2048] = [0xEEu8; 2048]
+    let base1 = (&raw mut buf1[0]) as usize
+    let g = GenAlloc { tag: 7i32, state: CriticalCell.new(ArenaState { cursor: base1, end: base1 + 2048 }) }
+    let gp1 = unsafe { g.alloc_zeroed(16, 16) }
+    assert(gp1 != null)
+    var gz = 1
+    var zi = 0usize
+    while zi < 16:
+        if unsafe { *(gp1 + zi) } != 0u8:
+            gz = 0
+        zi += 1
+    unsafe { *(gp1 as *mut i64) = 4242 }
+    let gp2 = unsafe { g.realloc(gp1, 16, 16, 64) }
+    let gr = unsafe { *(gp2 as *const i64) }
+
+    var buf2: [u8; 2048] = [0xDDu8; 2048]
+    let base2 = (&raw mut buf2[0]) as usize
+    let e = ExactAlloc { tag: 9i32, state: CriticalCell.new(ArenaState { cursor: base2, end: base2 + 2048 }) }
+    let ep1 = unsafe { e.alloc_zeroed(16, 16) }
+    assert(ep1 != null)
+    var ez = 1
+    var ej = 0usize
+    while ej < 16:
+        if unsafe { *(ep1 + ej) } != 0u8:
+            ez = 0
+        ej += 1
+    unsafe { *(ep1 as *mut i64) = 9898 }
+    let ep2 = unsafe { e.realloc(ep1, 16, 16, 64) }
+    let er = unsafe { *(ep2 as *const i64) }
+
+    print(f"ok gen_zero={gz} gen_realloc={gr} exact_zero={ez} exact_realloc={er}")

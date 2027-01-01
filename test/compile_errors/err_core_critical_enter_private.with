@@ -1,0 +1,8 @@
+//! expect-check-fail: private
+
+use core.sync.__core_critical_enter
+
+fn main:
+    var lock = 0usize
+    let f = __core_critical_enter
+    unsafe { f(&raw mut lock) }

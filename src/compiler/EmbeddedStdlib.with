@@ -11,7 +11,7 @@ var g_std_fallback_mods: HashMap[str, str] = [:]
 var g_std_fallback_dotted_to_rel: HashMap[str, str] = [:]
 
 fn embedded_std_is_module_rel(rel_path: &str):
-    rel_path.starts_with("std/")
+    rel_path.starts_with("std/") or rel_path.starts_with("core/")
 
 fn embedded_std_source(rel_path: &str):
     embedded_std_source_data(rel_path)
@@ -60,7 +60,7 @@ fn embedded_std_rel_dirname(rel: &str) -> str:
     if slash <= 0: "" else: rel.slice(0, slash)
 
 fn embedded_std_is_fallback_module(rel: &str) -> bool:
-    if not rel.starts_with("std/") or not rel.ends_with(".with"):
+    if not (rel.starts_with("std/") or rel.starts_with("core/")) or not rel.ends_with(".with"):
         return false
     if rel.starts_with("std/engines/") or rel.starts_with("std/internal/") or rel.starts_with("std/conventions/"):
         return false

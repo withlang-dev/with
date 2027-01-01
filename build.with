@@ -1066,6 +1066,9 @@ fn target_with_link_bundle(target: Target, ctx: &BuildCtx, plan: &WoBundle) -> T
 
 fn target_with_embedded_stdlib_inputs(target: Target, ctx: &BuildCtx) -> Target:
     var out = target
+    for path in ctx.fs().list_files("lib/core"):
+        if path.ends_with(".with"):
+            out = out.input(build_owned_text(path))
     let files = ctx.fs().list_files("lib/std")
     for i in 0..files.len():
         let path = files[i]
@@ -1089,6 +1092,7 @@ fn target_with_compiler_c_export_audit_inputs(target: Target, ctx: &BuildCtx) ->
     let roots: List[str] = List.new()
     roots.push("src")
     roots.push("rt")
+    roots.push("lib/core")
     roots.push("lib/std")
     for ri in 0..roots.len():
         let files = ctx.fs().list_files(roots[ri])
@@ -1109,6 +1113,7 @@ fn target_with_compiler_source_inputs(target: Target, ctx: &BuildCtx) -> Target:
     let roots: List[str] = List.new()
     roots.push("src")
     roots.push("rt")
+    roots.push("lib/core")
     roots.push("lib/std")
     // build.with / build/*.with are deliberately NOT inputs: the stage compile
     // never reads them, and the action-code signature (#686) already tracks

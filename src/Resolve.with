@@ -1297,7 +1297,7 @@ impl ResolveState:
             let embedded_rt = embedded_rt_resolve_path(rel_primary)
             if embedded_rt.len() > 0:
                 return embedded_rt
-        if rel_primary.starts_with("std/"):
+        if rel_primary.starts_with("std/") or rel_primary.starts_with("core/"):
             let embedded_primary = embedded_std_resolve_path(rel_primary)
             if embedded_primary.len() > 0:
                 return embedded_primary
@@ -1443,7 +1443,7 @@ fn resolve_internal_import_refusal(importer: &str, target: &str, dotted: &str) -
     let owner = if target_std: "the standard library" else: "'" ++ parent ++ "'"
     f"module '{dotted}' is internal to {owner} (§18.3): only modules inside that tree may import it"
 
-fn resolve_path_is_std(path: &str): path.starts_with("<embedded-std>/") or path.starts_with("lib/std/") or path.contains("/lib/std/")
+fn resolve_path_is_std(path: &str): path.starts_with("<embedded-std>/") or path.starts_with("lib/std/") or path.contains("/lib/std/") or path.starts_with("lib/core/") or path.contains("/lib/core/")
 
 fn resolve_path_is_runtime(path: &str):
     path.starts_with("<embedded-rt>/") or resolve_path_is_under_checkout_dir(path, "rt") or resolve_path_is_under_checkout_dir(path, "out/gen")
@@ -1890,7 +1890,7 @@ fn resolve_path_is_compiler_source(path: &str) -> bool:
     resolve_path_is_under_checkout_dir(path, "src")
 
 fn resolve_path_is_std_or_rt(path: &str) -> bool:
-    resolve_path_is_std(path) or path.starts_with("<embedded-rt>/") or path.contains("\\lib\\std\\")
+    resolve_path_is_std(path) or path.starts_with("<embedded-rt>/") or path.contains("\\lib\\std\\") or path.contains("\\lib\\core\\")
 
 fn resolve_selected_contains(selected: &str, name: &str) -> bool:
     if selected == name:

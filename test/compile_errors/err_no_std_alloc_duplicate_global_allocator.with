@@ -1,0 +1,20 @@
+//! args: --no-std --alloc
+//! expect-check-fail: duplicate @[global_allocator]
+
+type DummyAlloc {}
+
+impl Allocator for DummyAlloc:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8: null
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+@[global_allocator]
+global ALLOC_A: DummyAlloc = DummyAlloc {}
+
+@[global_allocator]
+global ALLOC_B: DummyAlloc = DummyAlloc {}
+
+@[panic_handler]
+fn on_panic -> Never: unreachable()
+
+@[entry]
+fn start -> i32: 0

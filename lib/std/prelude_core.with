@@ -1,5 +1,7 @@
 // std.prelude_core - minimal ambient imports.
 
+use core.alloc.Allocator
+use core.sync.CriticalCell
 use std.builtins
 use std.numeric
 use std.fixed_string

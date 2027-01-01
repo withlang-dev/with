@@ -1,5 +1,6 @@
 // std.alloc — first-class allocation helpers built on std.mem.
 
+pub use core.alloc.Allocator
 use std.traits
 use std.collections
 use std.mem

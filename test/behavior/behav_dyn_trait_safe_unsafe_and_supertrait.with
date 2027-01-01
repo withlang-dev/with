@@ -1,0 +1,47 @@
+//! expect-stdout: ok safe=321 unsafe=654 rev_safe=321 rev_unsafe=654 super=77
+
+trait SafeOps:
+    fn raw(self: &Self) -> i32
+
+trait UnsafeOps:
+    unsafe fn raw(self: &Self) -> i32
+
+type OrderA { v: i32 }
+
+impl UnsafeOps for OrderA:
+    unsafe fn raw() -> i32: 654
+
+impl SafeOps for OrderA:
+    fn raw() -> i32: 321
+
+type OrderB { v: i32 }
+
+impl SafeOps for OrderB:
+    fn raw() -> i32: 321
+
+impl UnsafeOps for OrderB:
+    unsafe fn raw() -> i32: 654
+
+trait Parent:
+    fn base(self: &Self) -> i32
+
+trait Child: Parent:
+    fn extra(self: &Self) -> i32
+
+type Derived { x: i32 }
+
+impl Parent for Derived:
+    fn base() -> i32: x
+
+impl Child for Derived:
+    fn extra() -> i32: x + 1
+
+fn call_safe(x: &dyn SafeOps) -> i32: x.raw()
+fn call_unsafe(x: &dyn UnsafeOps) -> i32: unsafe { x.raw() }
+fn call_super(x: &dyn Child) -> i32: x.base()
+
+fn main:
+    let a = OrderA { v: 1 }
+    let b = OrderB { v: 2 }
+    let d = Derived { x: 77 }
+    print(f"ok safe={call_safe(a)} unsafe={call_unsafe(a)} rev_safe={call_safe(b)} rev_unsafe={call_unsafe(b)} super={call_super(d)}")

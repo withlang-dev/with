@@ -1555,6 +1555,8 @@ impl BundleEmitter:
                 if tree:
                     let trait_pub = ast.get_data2(decl as NodeId) % 2 != 0
                     if trait_pub or not is_package:
+                        for si in 0..ast.trait_super_count(decl as NodeId):
+                            note_named_type(ast.trait_super_sym(decl as NodeId, si))
                         let text = source_slice(sema, decl) ++ "\n"
                         push_export(BX_TYPE, mod_path, trait_name, text, "trait\t" ++ mod_path ++ "\t" ++ trait_name ++ "\t" ++ bundle_text_sha256(text) ++ "\n")
                     continue

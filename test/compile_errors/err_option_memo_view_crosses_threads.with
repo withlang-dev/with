@@ -1,0 +1,14 @@
+//! expect-check-fail: shares `m`, whose contents change through a shared view
+
+use std.memo.Memo
+use std.thread
+
+fn main:
+    let m: Option[Memo[i32, i32]] = Some(Memo.new())
+    scope s =>
+        let h = s.spawn(() =>
+            if let Some(c) = m:
+                c.clear()
+            0
+        )
+        let _ = h.join()

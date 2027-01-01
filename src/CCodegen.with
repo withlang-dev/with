@@ -121,6 +121,8 @@ enum CcBuiltin: i32:
     ATOMIC_CAS
     ATOMIC_CAS_WEAK
     ATOMIC_FENCE
+    CRITICAL_ENTER
+    CRITICAL_EXIT
     DYN_CALL
     SLOTMAP
     MULTI_INDEX
@@ -249,6 +251,7 @@ type CCodegen ephemeral {
     body_fn_name_map: HashMap[str, i32],
     fn_decl_by_sym: HashMap[i32, i32],
     fn_decls_indexed: bool,
+    uses_critical_tls_owner: bool,
     sig_base_index: HashMap[str, List[i32]],
     sig_owner_method_index: HashMap[str, List[i32]],
     sig_base_indexed: isize,
@@ -340,6 +343,7 @@ fn c_emit_module(mir_mod: MirModule, ast: &AstPool, intern: &InternPool, sema: S
         body_fn_name_map: [:],
         fn_decl_by_sym: [:],
         fn_decls_indexed: false,
+        uses_critical_tls_owner: false,
         sig_base_index: [:],
         sig_owner_method_index: [:],
         sig_base_indexed: 0,
@@ -834,7 +838,7 @@ impl CCodegen:
         if fn_sym == 0:
             return "sym0"
         if sema.no_std != 0 and fn_sym_has_flag(fn_sym, FnFlags.ENTRY):
-            return "main"
+            return if global_init_syms.len() > 0: "__with_no_std_entry" else: "main"
         let export_name = fn_c_export_name(fn_sym)
         if export_name.len() > 0:
             return cc_sanitize_ident(export_name)
@@ -850,7 +854,7 @@ impl CCodegen:
         if fn_sym == 0 or fn_c_export_name(fn_sym).len() > 0:
             return false
         if sema.no_std != 0 and fn_sym_has_flag(fn_sym, FnFlags.ENTRY):
-            return false
+            return global_init_syms.len() > 0
         let id = cc_sanitize_ident(cc_intern_resolve(intern, fn_sym))
         not (fn_decl_is_public(fn_sym) and cc_is_public_abi_name(id))
 
@@ -3333,19 +3337,22 @@ impl CCodegen:
 
     mut fn global_struct_init_text(node: i32, tid: i32, src_text: &str) -> str:
         let resolved = sema.resolve_alias(tid as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let rtk = sema.get_type_kind(resolved)
+        let is_generic_struct = rtk == TypeKind.TY_GENERIC_INST and sema.type_reflection_field_count(resolved as i32) > 0
+        if rtk != TypeKind.TY_STRUCT and not is_generic_struct:
             return ""
-        let start = sema.get_type_d1(resolved)
-        let count = sema.get_type_d2(resolved)
-        if count == 1 and sema.type_is_distinct(resolved as i32):
+        let start = if is_generic_struct: 0 else: sema.get_type_d1(resolved)
+        let count = if is_generic_struct: sema.type_reflection_field_count(resolved as i32) else: sema.get_type_d2(resolved)
+        if not is_generic_struct and count == 1 and sema.type_is_distinct(resolved as i32):
             return ""
         let lit_start = ast.get_data1(node as NodeId)
         let lit_count = ast.get_data2(node as NodeId)
         var out = cc_lbrace()
         for fi in 0..count:
-            let field_sym: i32 = sema.type_extra[(start + fi * 3)]
+            let field_sym: i32 = if is_generic_struct: sema.type_reflection_field_name(resolved as i32, fi) else: sema.type_extra[(start + fi * 3)]
             let field_name = cc_member(cc_intern_resolve(intern, field_sym))
-            let field_tid = effective_field_tid(resolved, field_sym, sema.type_extra[(start + fi * 3 + 1)])
+            let raw_field_tid = if is_generic_struct: sema.type_reflection_field_type_frozen(resolved as i32, fi) else: sema.type_extra[(start + fi * 3 + 1)]
+            let field_tid = effective_field_tid(resolved, field_sym, raw_field_tid)
             var value: i32 = 0
             for li in 0..lit_count:
                 let lit_name = ast.get_extra(lit_start + li * 2)
@@ -5557,7 +5564,7 @@ impl CCodegen:
             return sema.find_generic_inst_type(sema.syms.result, args, 2) as i32
         if kind == CcBuiltin.ATOMIC_STORE:
             return sema.ty_void as i32
-        if kind == CcBuiltin.ATOMIC_FENCE:
+        if kind == CcBuiltin.ATOMIC_FENCE or kind == CcBuiltin.CRITICAL_ENTER or kind == CcBuiltin.CRITICAL_EXIT:
             return sema.ty_void as i32
         if kind == CcBuiltin.FIBER_SET_CANCELLED_RETURN or kind == CcBuiltin.THREAD_SCOPE_JOIN_ALL or kind == CcBuiltin.THREAD_SCOPE_DESTROY:
             return sema.ty_void as i32
@@ -6237,6 +6244,8 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.ATOMIC_CAS: return CcBuiltin.ATOMIC_CAS
     if intrinsic == MirIntrinsic.ATOMIC_CAS_WEAK: return CcBuiltin.ATOMIC_CAS_WEAK
     if intrinsic == MirIntrinsic.ATOMIC_FENCE: return CcBuiltin.ATOMIC_FENCE
+    if intrinsic == MirIntrinsic.CRITICAL_ENTER: return CcBuiltin.CRITICAL_ENTER
+    if intrinsic == MirIntrinsic.CRITICAL_EXIT: return CcBuiltin.CRITICAL_EXIT
     if intrinsic == MirIntrinsic.STR_LEN: return CcBuiltin.STR_LEN
     if intrinsic == MirIntrinsic.STR_CONTAINS_CHAR: return CcBuiltin.STR_CONTAINS_CHAR
     if intrinsic == MirIntrinsic.MAP_CAPACITY or intrinsic == MirIntrinsic.MAP_SLOT_OCCUPIED or intrinsic == MirIntrinsic.MAP_KEY_AT or intrinsic == MirIntrinsic.MAP_VALUE_AT: return CcBuiltin.MAP_SLOT_WALK
@@ -6681,6 +6690,36 @@ impl CCodegen:
                 return "    abort();"
             let order = atomic_order_text(operand_text(body, call_arg_operand(body, args_id, 0)))
             var out = "    __atomic_thread_fence(" ++ order ++ ");\n"
+            out = out ++ f"    goto bb{next_bb};"
+            return out
+
+        if kind == CcBuiltin.CRITICAL_ENTER:
+            if argc < 1:
+                fail("critical_enter expects one argument")
+                return "    abort();"
+            let lp = operand_text(body, call_arg_operand(body, args_id, 0))
+            let abi = target_abi_active()
+            let trap_call = if sema.no_std != 0: "__builtin_trap();" else: "abort();"
+            var out = ""
+            if target_abi_allows_single_core_critical_section(abi):
+                out = "    __atomic_signal_fence(__ATOMIC_SEQ_CST); if (*((uintptr_t*)(" ++ lp ++ ")) != 0) " ++ trap_call ++ " *((uintptr_t*)(" ++ lp ++ ")) = 1; __atomic_signal_fence(__ATOMIC_SEQ_CST);\n"
+            else:
+                uses_critical_tls_owner = true
+                out = "    { uintptr_t __tid = (uintptr_t)&__with_critical_tls_owner; for (;;) { uintptr_t __exp = 0; if (__atomic_compare_exchange_n((uintptr_t*)(" ++ lp ++ "), &__exp, __tid, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break; if (__exp == __tid) " ++ trap_call ++ " } }\n"
+            out = out ++ f"    goto bb{next_bb};"
+            return out
+
+        if kind == CcBuiltin.CRITICAL_EXIT:
+            if argc < 1:
+                fail("critical_exit expects one argument")
+                return "    abort();"
+            let lp = operand_text(body, call_arg_operand(body, args_id, 0))
+            let abi = target_abi_active()
+            var out = ""
+            if target_abi_allows_single_core_critical_section(abi):
+                out = "    __atomic_signal_fence(__ATOMIC_SEQ_CST); *((uintptr_t*)(" ++ lp ++ ")) = 0; __atomic_signal_fence(__ATOMIC_SEQ_CST);\n"
+            else:
+                out = "    __atomic_store_n((uintptr_t*)(" ++ lp ++ "), (uintptr_t)0, __ATOMIC_RELEASE);\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
 
@@ -8024,7 +8063,8 @@ impl CCodegen:
                 return "    memcpy(__with_ret, _0, sizeof(_0));\n    return;"
             return "    return _0;"
         if tk == TermKind.TK_UNREACHABLE:
-            return "    with_panic(WITH_STR_LIT(\"reached unreachable code\"), WITH_STR_LIT(\"\"), 0);\n    abort();"
+            let trap_line = if sema.no_std != 0: "    __builtin_trap();" else: "    abort();"
+            return "    with_panic(WITH_STR_LIT(\"reached unreachable code\"), WITH_STR_LIT(\"\"), 0);\n" ++ trap_line
         if tk == TermKind.TK_SWITCH_INT:
             return emit_switch_term(body, d0, d1, d2)
         if tk == TermKind.TK_CALL:
@@ -9798,7 +9838,24 @@ impl CCodegen:
 
     mut fn emit_main_wrapper(skipped_inits: &List[i32]) -> str:
         if sema.no_std != 0:
-            return ""
+            if global_init_syms.len() == 0:
+                return ""
+            var entry_sym = 0
+            for sym in mir_mod.body_fn_syms:
+                if fn_sym_has_flag(sym, FnFlags.ENTRY):
+                    entry_sym = sym
+                    break
+            if entry_sym == 0:
+                return ""
+            let init_calls = global_init_calls_text(skipped_inits)
+            let sig_idx = sema.get_sig(entry_sym)
+            let ret_tid = if sig_idx >= 0: c_sig_return_type(sig_idx) else: sema.ty_void
+            var out = "int main(void) " ++ cc_lbrace() ++ "\n" ++ init_calls
+            if is_void_tid(ret_tid):
+                out = out ++ "    __with_no_std_entry();\n    return 0;\n"
+            else:
+                out = out ++ "    return (int)(__with_no_std_entry());\n"
+            return out ++ cc_rbrace() ++ "\n"
         let main_sym = find_main_sym()
         if main_sym == 0:
             if global_init_syms.len() > 0:
@@ -9998,7 +10055,7 @@ impl CCodegen:
                 if not emit_all and init_body_is_pure(init_body): init_of_global.insert(init_global, i as i32) else: reach.mark(i as i32)
                 continue
             if decls[i].len() == 0: continue
-            if emit_all or fn_sym == main_sym or not fn_c_name_is_internal(fn_sym) or (sema.no_std != 0 and fn_sym == sema.panic_handler_fn_sym): reach.mark(i as i32) else: reach.name(fn_c_name(fn_sym), i as i32)
+            if emit_all or fn_sym == main_sym or not fn_c_name_is_internal(fn_sym) or (sema.no_std != 0 and (fn_sym == sema.panic_handler_fn_sym or fn_sym_has_flag(fn_sym, FnFlags.ENTRY))): reach.mark(i as i32) else: reach.name(fn_c_name(fn_sym), i as i32)
         reach.scan(struct_defs)
         reach.scan(closure_decls)
         let closure_texts: List[str] = []
@@ -10064,6 +10121,8 @@ impl CCodegen:
             out.write("\n")
         if sema.no_std != 0:
             out.write("static void __with_no_std_panic(with_str _m) " ++ cc_lbrace() ++ " (void)_m; " ++ find_panic_handler_c_call("_m") ++ "; __builtin_trap(); " ++ cc_rbrace() ++ "\n\n")
+        if uses_critical_tls_owner:
+            out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\n_Thread_local unsigned char __with_critical_tls_owner = 0;\n\n")
         for proto in glue_protos: out.write(proto)
         out.write(closure_decls)
         out.write(thunk_defs)

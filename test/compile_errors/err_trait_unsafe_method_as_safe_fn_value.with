@@ -1,0 +1,15 @@
+//! expect-check-fail: cannot use unsafe fn where a safe function type is expected
+
+trait RawOps:
+    unsafe fn raw(self: &Self) -> i32
+    unsafe fn plus(self: &Self) -> i32: self.raw() + 1
+
+type X {}
+
+impl RawOps for X:
+    unsafe fn raw() -> i32: 123
+
+fn main:
+    let f: fn(&X) -> i32 = X.plus
+    let x = X {}
+    let _ = f(x)

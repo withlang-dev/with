@@ -1,0 +1,13 @@
+//! expect-check-fail: cannot be marked unsafe because it is not declared unsafe in trait
+
+trait SafeTrait:
+    fn safe_op(self: &Self) -> i32
+
+type Boxed[T] {
+    v: T,
+}
+
+impl[T] SafeTrait for Boxed[T]:
+    unsafe fn safe_op() -> i32: 1
+
+fn main: ()

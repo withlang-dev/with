@@ -12,6 +12,7 @@ decision supersedes an earlier one, say so in both.
 
 ## Decisions
 
+- [D302 — `core.alloc.Allocator`, `core.sync.CriticalCell[T]`, and uniform `@[global_allocator]` lowering across all profiles and `.wo` bundles (ruled, §18.7, §19.1; extends D172)](2026-12-31-D302-core-allocator-and-critical-cell.md)
 - [D301 — Any literal at a matching distinct-type demand takes the distinct type: string and bool literals join numeric and shape literals (ruled, v7.118, §4.5; extends D153 and D284)](2026-12-31-D301-literals-at-a-distinct-demand.md)
 - [D300 — The session engine, the Jupyter kernel, `with repl` and `with notebook` leave the compiler, and one-liners are ordinary programs (ruled; §10.10, §18.5c, §29.15 and the session paragraphs of §9 have no implementation)](2026-12-28-D300-the-session-engine-leaves-the-compiler.md)
 - [D299 — A notebook cell is always an implicit main, and `fn main` in a cell is an error (ruled, v7.116, §29.15; extends D184 and D286)](2026-12-28-D299-a-cell-is-always-an-implicit-main.md)

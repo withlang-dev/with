@@ -1,0 +1,18 @@
+//! expect-check-fail: does not implement trait 'Child'
+
+trait Base:
+    fn value(self: &Self) -> i32
+
+trait Child: Base:
+    fn child(self: &Self) -> i32
+
+type X { v: i32 }
+
+impl[T] Child for T:
+    fn child() -> i32: 4
+
+fn consume[A: Child](a: &A) -> i32: 1
+
+fn main:
+    let x = X { v: 1 }
+    let _ = consume(x)

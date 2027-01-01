@@ -9657,6 +9657,60 @@ impl Codegen:
             let fence_order = if is_const_int_value(fence_order_raw): wl_const_int_sext_val(fence_order_raw) as i32 else: AtomicOrdering.SEQ_CST
             wl_build_fence(builder, fence_order)
 
+        else if intrinsic == MirIntrinsic.CRITICAL_ENTER:
+            let lock_ptr = mir_intrinsic_arg(body, args_id, 0)
+            let usize_ty = target_intptr_llvm_type()
+            let zero = wl_const_int(usize_ty, 0, 0)
+            let abi = target_abi_active()
+            if target_abi_allows_single_core_critical_section(abi):
+                wl_build_singlethread_fence(builder, AtomicOrdering.SEQ_CST)
+                let cur = wl_build_load(builder, usize_ty, lock_ptr)
+                let busy = wl_build_icmp(builder, wl_int_ne(), cur, zero)
+                let trap_bb = wl_append_bb(context, current_function, "critical.reenter")
+                let ok_bb = wl_append_bb(context, current_function, "critical.ok")
+                wl_build_cond_br(builder, busy, trap_bb, ok_bb)
+                wl_position_at_end(builder, trap_bb)
+                emit_runtime_panic("reentrant CriticalCell access")
+                wl_position_at_end(builder, ok_bb)
+                wl_build_store(builder, wl_const_int(usize_ty, 1, 0), lock_ptr)
+                wl_build_singlethread_fence(builder, AtomicOrdering.SEQ_CST)
+            else:
+                var tls_g = wl_get_named_global(llmod, "__with.critical.tls_owner")
+                if tls_g == 0:
+                    tls_g = wl_add_global(llmod, wl_i8_type(context), "__with.critical.tls_owner")
+                    wl_set_initializer(tls_g, wl_const_int(wl_i8_type(context), 0, 0))
+                    wl_set_linkage(tls_g, wl_weak_any_linkage())
+                    wl_set_thread_local(tls_g)
+                let owner_tag = wl_build_ptr_to_int(builder, tls_g, usize_ty)
+                let spin_bb = wl_append_bb(context, current_function, "critical.spin")
+                let retry_bb = wl_append_bb(context, current_function, "critical.retry")
+                let trap_bb = wl_append_bb(context, current_function, "critical.reenter")
+                let ok_bb = wl_append_bb(context, current_function, "critical.ok")
+                wl_build_br(builder, spin_bb)
+                wl_position_at_end(builder, spin_bb)
+                let cas = wl_build_cmpxchg(builder, lock_ptr, zero, owner_tag, AtomicOrdering.ACQUIRE, AtomicOrdering.RELAXED, 1)
+                let acquired = wl_extract_value(builder, cas, 1)
+                wl_build_cond_br(builder, acquired, ok_bb, retry_bb)
+                wl_position_at_end(builder, retry_bb)
+                let seen = wl_extract_value(builder, cas, 0)
+                let reenter = wl_build_icmp(builder, wl_int_eq(), seen, owner_tag)
+                wl_build_cond_br(builder, reenter, trap_bb, spin_bb)
+                wl_position_at_end(builder, trap_bb)
+                emit_runtime_panic("reentrant CriticalCell access")
+                wl_position_at_end(builder, ok_bb)
+
+        else if intrinsic == MirIntrinsic.CRITICAL_EXIT:
+            let lock_ptr = mir_intrinsic_arg(body, args_id, 0)
+            let usize_ty = target_intptr_llvm_type()
+            let zero = wl_const_int(usize_ty, 0, 0)
+            let abi = target_abi_active()
+            if target_abi_allows_single_core_critical_section(abi):
+                wl_build_singlethread_fence(builder, AtomicOrdering.SEQ_CST)
+                wl_build_store(builder, zero, lock_ptr)
+                wl_build_singlethread_fence(builder, AtomicOrdering.SEQ_CST)
+            else:
+                wl_build_atomic_store(builder, zero, lock_ptr, AtomicOrdering.RELEASE)
+
         else if intrinsic == MirIntrinsic.ASM:
             let asm_node = body.call_ast_node(args_id)
             if asm_node != 0:

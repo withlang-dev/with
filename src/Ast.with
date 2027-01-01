@@ -384,8 +384,9 @@ enum FnFlags: i32:
     AFTER = 16384
     BENCH = 32768
     SUSPENDS = 65536
+    UNSAFE = 131072
 
-pub const FN_META_REQUIRED_UNIT: i32 = 131072
+pub const FN_META_REQUIRED_UNIT: i32 = 262144
 pub const FN_PARAM_STRIDE: i32 = 3
 pub const TRAIT_METHOD_STRIDE: i32 = 12
 pub const TRAIT_METHOD_NAME: i32 = 0
@@ -590,6 +591,11 @@ type AstPoolState {
     compiler_hook_fn_nodes: List[i32],
     compiler_hook_phase_syms: List[i32],
     global_allocator_decl_nodes: List[i32],
+    trait_super_nodes: List[i32],
+    trait_super_starts: List[isize],
+    trait_super_counts: List[isize],
+    trait_super_syms: List[i32],
+    trait_super_map: HashMap[i32, isize, Minted],
     where_meta: List[i32],
     impl_type_params: List[i32],
     impl_target_type_nodes: List[i32],
@@ -755,6 +761,11 @@ fn AstPool.new -> AstPool:
             compiler_hook_fn_nodes: [],
             compiler_hook_phase_syms: [],
             global_allocator_decl_nodes: [],
+            trait_super_nodes: [],
+            trait_super_starts: [],
+            trait_super_counts: [],
+            trait_super_syms: [],
+            trait_super_map: [:],
             where_meta: [],
             impl_type_params: [],
             impl_target_type_nodes: [],
@@ -1448,6 +1459,28 @@ impl AstPool:
     fn is_global_allocator_decl(node: NodeId) -> bool:
         if state.global_allocator_decl_set.contains(node as i32): return true
         false
+
+    mut fn add_trait_supers(node: NodeId, supers: &List[i32]):
+        if supers.len() == 0:
+            return
+        let idx = state.trait_super_nodes.len()
+        let start = state.trait_super_syms.len()
+        state.trait_super_nodes.push(node as i32)
+        state.trait_super_starts.push(start)
+        state.trait_super_counts.push(supers.len())
+        for s in supers:
+            state.trait_super_syms.push(s)
+        state.trait_super_map.insert(node as i32, idx)
+
+    fn trait_super_count(node: NodeId) -> isize:
+        let idx = state.trait_super_map.get(node as i32)
+        if idx.is_some(): state.trait_super_counts[idx.unwrap()] else: 0
+
+    fn trait_super_sym(node: NodeId, index: isize) -> i32:
+        let idx = state.trait_super_map.get(node as i32)
+        if idx.is_none(): return 0
+        let start = state.trait_super_starts[idx.unwrap()]
+        state.trait_super_syms[start + index]
 
     fn get_extra(idx: isize) -> i32:
         state.extra[idx]

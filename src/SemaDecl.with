@@ -565,7 +565,12 @@ impl Sema:
 
     mut fn note_mentioned_syms(node: NodeId):
         let kind = ast.kind(node)
-        if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_TRAIT_OBJ or kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_VARIANT_SHORTHAND or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR or kind == NodeKind.NK_TRAIT_DECL:
+        if kind == NodeKind.NK_TRAIT_DECL:
+            iface_mentioned.insert(ast.get_data0(node), 1)
+            for si in 0..ast.trait_super_count(node):
+                iface_mentioned.insert(ast.trait_super_sym(node, si), 1)
+            return
+        if kind == NodeKind.NK_IDENT or kind == NodeKind.NK_TYPE_NAMED or kind == NodeKind.NK_TYPE_GENERIC or kind == NodeKind.NK_TYPE_TRAIT_OBJ or kind == NodeKind.NK_STRUCT_LIT or kind == NodeKind.NK_VARIANT_SHORTHAND or kind == NodeKind.NK_TYPE_DECL or kind == NodeKind.NK_LET_DECL or kind == NodeKind.NK_EXTERN_FN or kind == NodeKind.NK_EXTERN_VAR:
             iface_mentioned.insert(ast.get_data0(node), 1)
             return
         if kind == NodeKind.NK_FN_DECL:
@@ -2761,12 +2766,33 @@ impl Sema:
         generic_subst_type_ids = saved_subst_tys
         resolved
 
+    mut fn check_trait_impl_unsafe_parity(trait_sym: i32, impl_node: i32):
+        if ast.get_data0(impl_node as NodeId) == 0:
+            return
+        let trait_idx = trait_idx_for_impl(impl_node)
+        if trait_idx < 0:
+            return
+        let mt_start = trait_method_starts[trait_idx]
+        for mi in 0..trait_method_counts[trait_idx]:
+            let mt_idx = mt_start + mi
+            let method_sym: i32 = trait_method_names[mt_idx]
+            let impl_method = impl_decl_method_node(impl_node, method_sym)
+            if impl_method == 0:
+                continue
+            let trait_unsafe = (trait_method_flags[mt_idx] / FnFlags.UNSAFE) % 2 == 1
+            let impl_unsafe = (ast.get_data2(impl_method as NodeId) / FnFlags.UNSAFE) % 2 == 1
+            if trait_unsafe and not impl_unsafe:
+                emit_error(f"impl method '{pool_resolve(method_sym)}' must be marked unsafe because it is declared unsafe in trait '{pool_resolve(trait_sym)}'", impl_method)
+            else if not trait_unsafe and impl_unsafe:
+                emit_error(f"impl method '{pool_resolve(method_sym)}' cannot be marked unsafe because it is not declared unsafe in trait '{pool_resolve(trait_sym)}'", impl_method)
+
     mut fn check_trait_impl_complete(trait_sym: i32, impl_node: i32):
         if ast.get_data0(impl_node as NodeId) == 0:
             return
         let trait_idx = trait_idx_for_impl(impl_node)
         if trait_idx < 0:
             return
+        check_trait_impl_unsafe_parity(trait_sym, impl_node)
         let mt_start = trait_method_starts[trait_idx]
         for mi in 0..trait_method_counts[trait_idx]:
             let mt_idx = mt_start + mi
@@ -2806,8 +2832,7 @@ impl Sema:
         let mt_start = trait_method_starts[trait_idx]
         let mt_count = trait_method_counts[trait_idx]
         let impl_type_tid = resolve_impl_self_type_tid(impl_node)
-        let impl_target_nd = ast.find_impl_target_type_node(impl_node as NodeId)
-        let is_generic_impl = ast.find_impl_type_params(impl_node as NodeId) >= 0 or (impl_target_nd != 0 and ast.kind(impl_target_nd) == NodeKind.NK_TYPE_GENERIC)
+        let is_generic_impl = ast.find_impl_type_params(impl_node as NodeId) >= 0 or extend_trait_impl_keys.contains(impl_node) or impl_target_has_bare_type_params(impl_node) or (impl_concrete_generic_target_node(impl_node) == 0 and impl_type_tid != 0 and type_tid_decl_tp_count(impl_type_tid) > 0)
         let impl_key = impl_owner_key_symbol(impl_node)
         for mi in 0..mt_count:
             let mt_idx = mt_start + mi
@@ -2817,7 +2842,7 @@ impl Sema:
             let method_sym: i32 = trait_method_names[mt_idx]
             if impl_decl_has_method(impl_node, method_sym):
                 continue
-            if trait_method_tp_counts[mt_idx] > 0:
+            if trait_method_tp_counts[mt_idx] > 0 or is_generic_impl:
                 let synth_fn = ast.impl_default_fn_node(impl_node, default_body)
                 if synth_fn != 0:
                     let parsed_fn_sym = ast.get_data0(synth_fn as NodeId)
@@ -2829,12 +2854,12 @@ impl Sema:
                         method_owner_keys.insert(gen_fn_sym, impl_key)
                         method_name_syms.insert(gen_fn_sym, method_sym)
                         method_symbol_flags.insert(gen_fn_sym, 1)
+                        if (trait_method_flags[mt_idx] / FnFlags.UNSAFE) % 2 == 1:
+                            unsafe_fn_syms.insert(gen_fn_sym)
                         let trait_mod_path = trait_decl_path_of_idx(trait_idx)
                         if trait_mod_path.len() > 0:
                             fn_decl_source_paths.insert(gen_fn_sym, trait_mod_path)
                         apply_method_slot_record(impl_key, trait_idx, method_sym, gen_fn_sym, -1, 1)
-                continue
-            if is_generic_impl:
                 continue
             if trait_default_method_sig_exists(impl_key, method_sym):
                 continue
@@ -2861,8 +2886,10 @@ impl Sema:
                 for pi in 0..param_count:
                     if fn_param_uses_value_ref_abi(param_start, pi, impl_type_sym, impl_type_tid):
                         set_sig_param_value_ref_abi(sig_idx, pi, 1)
-                apply_method_slot_record(impl_key, -2, method_sym, fn_sym, sig_idx, 0)
+                apply_method_slot_record(impl_key, trait_idx, method_sym, fn_sym, sig_idx, 0)
                 method_owner_keys.insert(fn_sym, impl_key)
+                if (trait_method_flags[mt_idx] / FnFlags.UNSAFE) % 2 == 1:
+                    unsafe_fn_syms.insert(fn_sym)
                 method_name_syms.insert(fn_sym, method_sym)
                 method_symbol_flags.insert(fn_sym, 1)
 
@@ -2948,6 +2975,11 @@ impl Sema:
         pos = pos + 1
         trait_assoc_starts.push(trait_assoc_names.len())
         trait_assoc_counts.push(assoc_count)
+        let super_count = ast.trait_super_count(node as NodeId)
+        trait_super_starts.push(trait_super_syms.len())
+        trait_super_counts.push(super_count)
+        for ssi in 0..super_count:
+            trait_super_syms.push(ast.trait_super_sym(node as NodeId, ssi))
         for ai in 0..assoc_count:
             let at_name = ast.get_extra(pos)
             let bound_count = ast.get_extra(pos + 1)
@@ -3401,6 +3433,7 @@ impl Sema:
             blanket_target_template_tids.push(target_template_tid)
             blanket_trait_identities.push(trait_key)
             blanket_impl_nodes.push(node)
+            check_trait_impl_complete(trait_sym, node)
             register_trait_default_method_for_impl(trait_sym, node)
             return
 
@@ -3420,8 +3453,7 @@ impl Sema:
                     return
                 impl_generic_inst.insert(gi_key, 1)
                 exact_generic_impl = 1
-                if target_tk == TypeKind.TY_REF:
-                    check_trait_impl_complete(trait_sym, node)
+                check_trait_impl_complete(trait_sym, node)
                 register_trait_default_method_for_impl(trait_sym, node)
 
         if exact_generic_impl != 0:

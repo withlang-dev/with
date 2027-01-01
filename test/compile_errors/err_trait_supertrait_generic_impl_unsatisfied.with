@@ -1,0 +1,17 @@
+//! expect-check-fail: does not implement trait 'NeedSync'
+
+trait NeedSync: Sync:
+    fn id(self: &Self) -> i32
+
+type Wrap[T] {
+    v: T,
+}
+
+impl[T] NeedSync for Wrap[T]:
+    fn id() -> i32: 1
+
+fn take_ns[A: NeedSync](a: &A) -> i32: a.id()
+
+fn main:
+    let w = Wrap { v: null as *mut u8 }
+    let _ = take_ns(w)

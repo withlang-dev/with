@@ -13,7 +13,7 @@ use std.string.StringBuilder
 use rt.rt_core
 
 const PRELUDE_SNAPSHOT_MAGIC: str = "WITHPSNP"
-const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 5
+const PRELUDE_SNAPSHOT_FORMAT_VERSION: i32 = 6
 
 var g_prelude_snapshot_tmp_seq: i32 = 0
 
@@ -247,6 +247,11 @@ impl SnapWriter:
         for v in xs:
             write_i64(v)
 
+    mut fn write_isize_list(xs: &List[isize]):
+        write_len(xs.len())
+        for v in xs:
+            write_i32(v as i32)
+
     mut fn write_str_list(xs: &List[str]):
         write_len(xs.len())
         for s in xs:
@@ -325,6 +330,16 @@ impl SnapReader:
         var out = List[i64].with_capacity(n)
         for _ in 0..n:
             out.push(read_i64())
+        out
+
+    mut fn read_isize_list() -> List[isize]:
+        let n = read_i32()
+        if not ok or n < 0 or (n as i64) * 4 > data.len() - pos:
+            ok = false
+            return []
+        var out = List[isize].with_capacity(n)
+        for _ in 0..n:
+            out.push(read_i32())
         out
 
     mut fn read_str_list() -> List[str]:
@@ -423,6 +438,10 @@ impl SnapWriter:
         write_i32_list(st.compiler_hook_fn_nodes)
         write_i32_list(st.compiler_hook_phase_syms)
         write_i32_list(st.global_allocator_decl_nodes)
+        write_i32_list(st.trait_super_nodes)
+        write_isize_list(st.trait_super_starts)
+        write_isize_list(st.trait_super_counts)
+        write_i32_list(st.trait_super_syms)
         write_i32_list(st.where_meta)
         write_i32_list(st.impl_type_params)
         write_i32_list(st.impl_target_type_nodes)
@@ -755,6 +774,24 @@ impl SnapReader:
             out.mark_compiler_hook_fn(hnode as NodeId, hook_phases[hi])
 
         for n in read_i32_list(): out.mark_global_allocator_decl(n as NodeId)
+
+        let ts_nodes = read_i32_list()
+        let ts_starts = read_isize_list()
+        let ts_counts = read_isize_list()
+        let ts_syms = read_i32_list()
+        if not ok or ts_nodes.len() != ts_starts.len() or ts_nodes.len() != ts_counts.len():
+            ok = false
+            return
+        for (tsi, tnode) in ts_nodes.enumerate():
+            let tstart = ts_starts[tsi]
+            let tcount = ts_counts[tsi]
+            if tstart < 0 or tcount < 0 or tstart + tcount > ts_syms.len():
+                ok = false
+                return
+            let s_list = []
+            for ti in 0..tcount:
+                s_list.push(ts_syms[tstart + ti])
+            out.add_trait_supers(tnode as NodeId, s_list)
 
         let where_meta = read_i32_list()
         if not ok or where_meta.len() % 3 != 0:

@@ -163,6 +163,13 @@ fn astpool_clone_deep(src: &AstPool):
         out.mark_const_decl((src.state.const_decl_nodes[ki]) as NodeId)
     for gi in 0..src.state.global_allocator_decl_nodes.len():
         out.mark_global_allocator_decl((src.state.global_allocator_decl_nodes[gi]) as NodeId)
+    for (tsi, tnode) in src.state.trait_super_nodes.enumerate():
+        let tstart = src.state.trait_super_starts[tsi]
+        let tcount = src.state.trait_super_counts[tsi]
+        let s_list = []
+        for ti in 0..tcount:
+            s_list.push(src.state.trait_super_syms[tstart + ti])
+        out.add_trait_supers(tnode as NodeId, s_list)
     for si in 0..src.state.script_binding_syms.len():
         out.mark_script_binding(src.state.script_binding_syms[si], (src.state.script_binding_nodes[si]) as NodeId)
     for hi in 0..src.state.script_helper_decls.len():
@@ -303,7 +310,9 @@ impl AstPool:
                     let own_body = ct_clone_tree_with_subst(body, 0, 0, 0, 0)
                     var synth_fn: i32 = 0
                     let mt_tp_count = trait_method_tp_count(trait_node as NodeId, mi)
-                    if mt_tp_count > 0:
+                    let impl_target_nd = find_impl_target_type_node(impl_node as NodeId)
+                    let impl_is_generic = find_impl_type_params(impl_node as NodeId) >= 0 or (impl_target_nd != 0 and kind(impl_target_nd) == NodeKind.NK_TYPE_GENERIC)
+                    if mt_tp_count > 0 or impl_is_generic:
                         let mt_name = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_NAME)
                         let mt_flags = trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_FLAGS)
                         let synth_flags = if (mt_flags / FnFlags.GEN) % 2 == 1: mt_flags - FnFlags.GEN else: mt_flags
