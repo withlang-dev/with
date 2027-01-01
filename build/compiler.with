@@ -1008,6 +1008,7 @@ fn comp_compiler_c_export_audit_files(fs: &ToolFs) -> List[str]:
     let roots: List[str] = List.new()
     roots.push("src")
     roots.push("rt")
+    roots.push("lib/core")
     roots.push("lib/std")
     let files: List[str] = List.new()
     for ri in 0..roots.len():
@@ -3707,6 +3708,7 @@ fn comp_build_source_manifest(fs: &ToolFs) -> str:
     let dirs: List[str] = List.new()
     dirs.push("src")
     dirs.push("rt")
+    dirs.push("lib/core")
     dirs.push("lib/std")
     dirs.push("build")
     let all_files: List[str] = List.new()

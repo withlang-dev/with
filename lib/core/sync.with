@@ -1,0 +1,68 @@
+// core.sync — target critical-section cell (§18.7, §19.1, D302).
+
+use core.cell.Interior
+
+/// Compiler-lowered critical section entry on an inline lock word.
+/// On single-core no-thread targets, emits a compiler fence and reentrancy
+/// check (no atomic instructions). On SMP targets, acquires an owner-checked
+/// inline atomic spinlock (trapping on same-thread recursion).
+unsafe fn __core_critical_enter(lock: *mut usize):
+    if lock == null: ()
+
+/// Compiler-lowered critical section exit matching `__core_critical_enter`.
+unsafe fn __core_critical_exit(lock: *mut usize):
+    if lock == null: ()
+
+/// A `Sync` interior-mutable cell protected by a target critical section
+/// (§18.7, D302). `CriticalCell[T]` is `Sync` when `T: Send`, exposes no `&T`
+/// view (§19.1), works on targets without lock-free atomics, and requires no
+/// heap allocation.
+pub type CriticalCell[T] {
+    lock: Interior[usize],
+    value: Interior[T],
+}
+
+pub comptime fn CriticalCell.new[T](value: T) -> CriticalCell[T]:
+    CriticalCell {
+        lock: unsafe { Interior.new(0usize) },
+        value: unsafe { Interior.new(value) },
+    }
+
+impl[T] CriticalCell[T]:
+    /// Run `f` exclusively on the stored value, writing back the returned
+    /// state before leaving the critical section.
+    pub fn update[R](f: fn(T) -> (T, R)) -> R:
+        let lp = unsafe { lock.ptr() }
+        let vp = unsafe { value.ptr() }
+        unsafe { __core_critical_enter(lp) }
+        let cur = unsafe { *vp }
+        let (next, out) = f(cur)
+        unsafe { *vp = next }
+        unsafe { __core_critical_exit(lp) }
+        out
+
+    /// Replace the stored value and return the previous value.
+    pub fn replace(next: T) -> T:
+        let lp = unsafe { lock.ptr() }
+        let vp = unsafe { value.ptr() }
+        unsafe { __core_critical_enter(lp) }
+        let prev = unsafe { *vp }
+        unsafe { *vp = next }
+        unsafe { __core_critical_exit(lp) }
+        prev
+
+    /// Overwrite the stored value, dropping the previous value after releasing
+    /// the critical section.
+    pub fn set(next: T):
+        let prev = replace(next)
+        drop(prev)
+
+    /// Read a copy of the stored value.
+    pub fn get() -> T where T: Copy:
+        let lp = unsafe { lock.ptr() }
+        let vp = unsafe { value.ptr() }
+        unsafe { __core_critical_enter(lp) }
+        let r: &T = unsafe { &*vp }
+        let out = *r
+        unsafe { __core_critical_exit(lp) }
+        out

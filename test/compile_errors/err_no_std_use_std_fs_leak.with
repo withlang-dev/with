@@ -3,8 +3,13 @@
 
 use std.fs
 
+type StubAlloc {}
+impl Allocator for StubAlloc:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8: null
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
 @[global_allocator]
-global ALLOC: i32 = 0
+global ALLOC: StubAlloc = StubAlloc {}
 
 @[panic_handler]
 fn on_panic -> Never: unreachable()

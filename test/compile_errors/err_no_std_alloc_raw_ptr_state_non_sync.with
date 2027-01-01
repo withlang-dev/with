@@ -1,0 +1,26 @@
+//! args: --no-std --alloc
+//! expect-check-fail: does not satisfy supertrait 'Sync'
+
+type RawBumpState {
+    ptr: *mut u8,
+    end: *mut u8,
+}
+
+type RawPtrAlloc {
+    state: CriticalCell[RawBumpState],
+}
+
+impl Allocator for RawPtrAlloc:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8: null
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+@[global_allocator]
+global ALLOC: RawPtrAlloc = RawPtrAlloc {
+    state: CriticalCell.new(RawBumpState { ptr: null, end: null }),
+}
+
+@[panic_handler]
+fn on_panic -> Never: unreachable()
+
+@[entry]
+fn start -> i32: 0

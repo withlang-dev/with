@@ -4,6 +4,7 @@
 // test lane) has no prelude to supply `Ok`/`Err` (#2555).
 use std.result
 use std.option
+pub use core.sync.CriticalCell
 pub use std.collections.{Order, fence, Atomic}
 use rt.rt_core
 use rt.fiber_core

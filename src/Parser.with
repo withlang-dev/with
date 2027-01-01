@@ -1297,21 +1297,32 @@ impl Parser:
             return parse_fn_decl(is_pub, start, 0, 0, 0)
         if t == TokenKind.TK_KW_UNSAFE:
             advance()
+            var is_ct = 0
+            if peek() == TokenKind.TK_KW_COMPTIME:
+                advance()
+                is_ct = 1
             if peek() != TokenKind.TK_KW_FN:
                 emit_error("expected 'fn' after 'unsafe'")
                 return poisoned_expr()
             pending_unsafe_fn = 1
-            let result = parse_fn_decl(is_pub, start, 0, 0, 0)
+            let result = parse_fn_decl(is_pub, start, 0, 0, is_ct)
             pending_unsafe_fn = 0
             return result
         if t == TokenKind.TK_KW_COMPTIME:
             advance()
             if peek() == TokenKind.TK_KW_WITH:
                 return parse_comptime_with_decl(start, is_pub)
+            var is_un = 0
+            if peek() == TokenKind.TK_KW_UNSAFE:
+                advance()
+                is_un = 1
             if peek() != TokenKind.TK_KW_FN:
                 emit_error("expected 'fn' after 'comptime'")
                 return poisoned_expr()
-            return parse_fn_decl(is_pub, start, 0, 0, 1)
+            pending_unsafe_fn = is_un
+            let result = parse_fn_decl(is_pub, start, 0, 0, 1)
+            pending_unsafe_fn = 0
+            return result
         if t == TokenKind.TK_KW_ASYNC:
             advance()
             return parse_fn_decl(is_pub, start, 1, 0, 0)
@@ -1632,6 +1643,7 @@ impl Parser:
 
         var final_body = body
         if pending_unsafe_fn != 0:
+            flags = flags + FnFlags.UNSAFE
             final_body = pool.add_node(NodeKind.NK_UNSAFE_BLOCK, pool.get_start(body), pool.get_end(body), body, UNSAFE_KIND_BLOCK, UNSAFE_ORIGIN_FN_BODY)
         let fn_node = pool.add_node(NodeKind.NK_FN_DECL, start, pool.get_end(body), name, final_body, flags)
         if fn_target_guard != 0:
@@ -2945,6 +2957,16 @@ impl Parser:
         if name == 0:
             return
         let (trait_tp_start, trait_tp_count) = parse_type_params()
+        let super_syms = []
+        if peek() == TokenKind.TK_COLON and pos + 1 < tokens.len() and tokens.get_tag(pos + 1) == TokenKind.TK_IDENT:
+            advance()
+            while true:
+                let s = if peek() == TokenKind.TK_IDENT: expect_ident() else: parse_type_bound_symbol()
+                if s != 0:
+                    super_syms.push(s)
+                if peek() != TokenKind.TK_PLUS:
+                    break
+                advance()
         let introducer_end = current_end()
         let form = parse_decl_body_introducer("trait", start, false)
         if form == DeclBody.Missing:
@@ -2973,7 +2995,7 @@ impl Parser:
         let assoc_bound_arg_counts = []
         let assoc_bound_args_flat = []
 
-        while peek() == TokenKind.TK_KW_FN or peek() == TokenKind.TK_KW_PUB or peek() == TokenKind.TK_KW_TYPE or peek() == TokenKind.TK_KW_ASYNC or peek() == TokenKind.TK_KW_MUT or peek() == TokenKind.TK_KW_MOVE or (trait_braced and peek() == TokenKind.TK_R_BRACE):
+        while peek() == TokenKind.TK_KW_FN or peek() == TokenKind.TK_KW_PUB or peek() == TokenKind.TK_KW_TYPE or peek() == TokenKind.TK_KW_UNSAFE or peek() == TokenKind.TK_KW_ASYNC or peek() == TokenKind.TK_KW_MUT or peek() == TokenKind.TK_KW_MOVE or (trait_braced and peek() == TokenKind.TK_R_BRACE):
             if trait_braced and peek() == TokenKind.TK_R_BRACE:
                 break
             if not decl_member_continues("trait", form, start, introducer_end, (method_names.len() + assoc_names.len()) as i32):
@@ -3014,6 +3036,10 @@ impl Parser:
             var is_pub_method = 0
             if peek() == TokenKind.TK_KW_PUB:
                 is_pub_method = 1
+                advance()
+            var is_unsafe_method = 0
+            if peek() == TokenKind.TK_KW_UNSAFE:
+                is_unsafe_method = 1
                 advance()
             var is_async_method = 0
             if peek() == TokenKind.TK_KW_ASYNC:
@@ -3065,6 +3091,8 @@ impl Parser:
             else if peek() == TokenKind.TK_L_BRACE:
                 advance()
                 method_body = parse_braced_body()
+            if is_unsafe_method != 0 and method_body != 0:
+                method_body = pool.add_node(NodeKind.NK_UNSAFE_BLOCK, pool.get_start(method_body), pool.get_end(method_body), method_body, UNSAFE_KIND_BLOCK, UNSAFE_ORIGIN_FN_BODY)
 
             method_names.push(mname)
             method_param_starts.push(params_start)
@@ -3084,6 +3112,8 @@ impl Parser:
                 mflags = mflags + FnFlags.PUB
             if m_tp_count > 0:
                 mflags = mflags + FnFlags.GEN
+            if is_unsafe_method != 0:
+                mflags = mflags + FnFlags.UNSAFE
             method_flags.push(mflags)
             skip_member_separators(form)
 
@@ -3129,6 +3159,8 @@ impl Parser:
             pool.add_extra(method_where_counts[mi])
 
         let node = pool.add_node(NodeKind.NK_TRAIT_DECL, start, prev_end(), name, extra_start, vis)
+        if super_syms.len() > 0:
+            pool.add_trait_supers(node, super_syms)
         if pending_sealed != 0:
             pool.mark_sealed_trait(node)
         pool.add_decl(node)
@@ -3429,6 +3461,7 @@ impl Parser:
 
             var final_method_body = body
             if m_unsafe != 0:
+                flags = flags + FnFlags.UNSAFE
                 final_method_body = pool.add_node(NodeKind.NK_UNSAFE_BLOCK, pool.get_start(body), pool.get_end(body), body, UNSAFE_KIND_BLOCK, UNSAFE_ORIGIN_FN_BODY)
             let fn_node = pool.add_node(NodeKind.NK_FN_DECL, method_start, prev_end(), mangled, final_method_body, flags)
             let meta_flags = flags + required_param_count * FN_META_REQUIRED_UNIT

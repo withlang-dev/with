@@ -317,6 +317,7 @@ type Codegen ephemeral {
     trait_method_param_starts: List[i32],
     trait_method_ret_nodes: List[i32],
     trait_method_default_bodies: List[i32],
+    trait_method_origin_traits: List[i32],
 
     trait_decl_nodes: HashMap[i32, i32, Minted],
 
@@ -1034,6 +1035,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         trait_method_param_starts: [],
         trait_method_ret_nodes: [],
         trait_method_default_bodies: [],
+        trait_method_origin_traits: [],
         trait_decl_nodes: [:],
         trait_tp_starts: [:],
         trait_tp_counts: [:],
@@ -6981,6 +6983,29 @@ impl Codegen:
 
     mut fn wrap_main_for_exit() -> Unit:
         if sema.no_std != 0:
+            if module_runtime_init_fns.len() == 0:
+                return
+            let entry_name = if target_spec_is_wasm() and wl_get_named_function(llmod, "_start") != 0: "_start" else: "main"
+            let entry_fn = wl_get_named_function(llmod, entry_name)
+            if entry_fn == 0:
+                return
+            let entry_ft = wl_global_get_value_type(entry_fn)
+            let entry_ret = wl_get_return_type(entry_ft)
+            let entry_pc = wl_count_param_types(entry_ft)
+            wl_set_value_name(entry_fn, "__with_no_std_entry")
+            wl_set_linkage(entry_fn, wl_internal_linkage())
+            let wrapper = wl_add_function(llmod, entry_name, entry_ft)
+            let bb = wl_append_bb(context, wrapper, "entry")
+            wl_position_at_end(builder, bb)
+            emit_run_module_runtime_inits()
+            let fwd_args = []
+            for pi in 0..entry_pc:
+                fwd_args.push(wl_get_param(wrapper, pi))
+            let call_res = wl_build_call(builder, entry_ft, entry_fn, if entry_pc > 0: list_data_i64(fwd_args) else: 0, entry_pc)
+            if entry_ret == wl_void_type(context):
+                wl_build_ret_void(builder)
+            else:
+                wl_build_ret(builder, call_res)
             return
         let main_fn = wl_get_named_function(llmod, "main")
         if main_fn == 0: return

@@ -1,0 +1,9 @@
+//! expect-check-fail: cyclic supertrait
+
+trait LoopA: LoopB:
+    fn a(self: &Self) -> i32
+
+trait LoopB: LoopA:
+    fn b(self: &Self) -> i32
+
+fn main: ()

@@ -1,0 +1,68 @@
+//! expect-stdout: ok 142 99 7 21 142
+
+use core.alloc.Allocator
+
+trait Base:
+    fn base_val(self: &Self) -> i32
+
+trait OtherBase:
+    fn base_val(self: &Self) -> i32
+
+trait Mid: Base:
+    fn mid_val(self: &Self) -> i32
+
+trait Side: Base:
+    fn side_val(self: &Self) -> i32
+
+trait Top: Mid + Sync:
+    unsafe fn raw_add(self: &Self, x: i32) -> i32
+    unsafe fn raw_plus_base(self: &Self, x: i32) -> i32:
+        self.raw_add(x) + self.base_val()
+
+type Counter {
+    offset: i32,
+}
+
+impl Base for Counter:
+    fn base_val() -> i32: offset
+
+impl Mid for Counter:
+    fn mid_val() -> i32: offset * 2
+
+impl Top for Counter:
+    unsafe fn raw_add(x: i32) -> i32: x + offset
+
+type Diamond {
+    v: i32,
+}
+
+impl Base for Diamond:
+    fn base_val() -> i32: v
+
+impl OtherBase for Diamond:
+    fn base_val() -> i32: v + 1000
+
+impl Mid for Diamond:
+    fn mid_val() -> i32: v * 2
+
+impl Side for Diamond:
+    fn side_val() -> i32: v * 3
+
+fn call_generic[T: Top](t: &T, x: i32) -> i32:
+    unsafe { t.raw_plus_base(x) }
+
+fn call_diamond[T: Mid + Side](t: &T) -> i32:
+    t.base_val()
+
+fn call_dyn(t: &dyn Top, x: i32) -> i32:
+    unsafe { t.raw_plus_base(x) }
+
+fn main:
+    let c = Counter { offset: 21 }
+    let a = call_generic(&c, 100)
+    let b = unsafe { c.raw_add(78) }
+    let d = c.mid_val() - 35
+    let dm = Diamond { v: 21 }
+    let e = call_diamond(&dm)
+    let f = call_dyn(c, 100)
+    print(f"ok {a} {b} {d} {e} {f}")

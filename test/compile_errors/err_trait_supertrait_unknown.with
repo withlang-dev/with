@@ -1,0 +1,6 @@
+//! expect-check-fail: unknown supertrait
+
+trait BadTrait: NoSuchSuperTrait:
+    fn f(self: &Self) -> i32
+
+fn main: ()

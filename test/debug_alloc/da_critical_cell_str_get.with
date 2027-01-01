@@ -1,0 +1,32 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok sample! pair=hello:world
+
+use core.sync.CriticalCell
+
+type Pair {
+    a: str,
+    b: str,
+}
+
+fn copy_str_out(s: str) -> str:
+    let c = CriticalCell.new(s ++ "!")
+    let out = c.get()
+    drop(c)
+    var junk = []
+    for k in 0..32:
+        junk.push(f"overwrite_{k}_buffer")
+    out
+
+fn copy_pair_out(a: str, b: str) -> Pair:
+    let c = CriticalCell.new(Pair { a: a ++ "", b: b ++ "" })
+    let out = c.get()
+    drop(c)
+    var junk = []
+    for k in 0..32:
+        junk.push(f"clobber_{k}_buffer")
+    out
+
+fn main:
+    let s = copy_str_out("sample")
+    let p = copy_pair_out("hello", "world")
+    print(f"ok {s} pair={p.a}:{p.b}")

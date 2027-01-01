@@ -1,0 +1,34 @@
+//! expect-stdout: ok no-std-global-init=42
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let bin = if compiler.len() > 0: compiler else: "with"
+    let tmp = temp_root() ++ f"/with-behav-nostd-crit-init-{pid()}"
+    let _c = remove_tree(tmp)
+    assert(mkdir_p(tmp).is_ok())
+    let src_path = tmp ++ "/main.with"
+    let exe_path = tmp ++ "/main"
+    let prog =
+        "global CELL: CriticalCell[i32] = CriticalCell.new(42i32)\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never: unreachable()\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    CELL.get()\n"
+    assert(write_file(src_path, prog).is_ok())
+    let r_b = run_to_files(&[bin, "build", src_path, "--no-std", "-O1", "-o", exe_path], tmp ++ "/b.out", tmp ++ "/b.err", 60000)
+    let b_err = read_file(tmp ++ "/b.err") ?? ""
+    assert(r_b.code == 0, f"no-std build failed: {b_err}")
+    let r_run = run_to_files(&[exe_path], tmp ++ "/r.out", tmp ++ "/r.err", 10000)
+    assert(r_run.code == 42, f"expected no-std entry to observe CELL.get()==42, got rc={r_run.code}")
+    let _cleanup = remove_tree(tmp)
+    print(f"ok no-std-global-init={r_run.code}")

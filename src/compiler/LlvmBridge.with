@@ -938,6 +938,7 @@ fn wl_cc_aarch64_vfabi(): LLVM_AArch64VectorCallConv
 fn wl_internal_linkage(): LLVM_InternalLinkage
 fn wl_private_linkage(): LLVM_PrivateLinkage
 fn wl_external_linkage(): LLVM_ExternalLinkage
+fn wl_weak_any_linkage(): LLVM_WeakAnyLinkage
 let LLVM_AppendingLinkage: i32 = 7
 
 fn wl_write_bitcode(m: i64, path: &str) -> i32:
@@ -1675,6 +1676,10 @@ fn wl_extract_value(b: i64, agg: i64, index: i32) -> i64:
 fn wl_build_fence(b: i64, order: i32) -> Unit:
     unsafe:
         LLVMBuildFence(b as *mut u8, map_ordering(order), 0, empty_cstr())
+
+fn wl_build_singlethread_fence(b: i64, order: i32):
+    unsafe:
+        LLVMBuildFence(b as *mut u8, map_ordering(order), 1, empty_cstr())
 
 fn wl_get_inline_asm(fn_ty: i64, asm_str: &str, constraints: &str, has_side_effects: i32, is_align_stack: i32) -> i64:
     unsafe:

@@ -1,0 +1,13 @@
+//! expect-check-fail: declared unsafe in trait
+
+trait RawOps:
+    unsafe fn poke(self: &Self, x: i32) -> i32
+
+type UnitOps {}
+
+impl RawOps for UnitOps:
+    fn poke(x: i32) -> i32: x + 1
+
+fn main:
+    let u = UnitOps {}
+    let _ = unsafe { u.poke(41) }

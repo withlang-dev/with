@@ -1,0 +1,18 @@
+//! args: --no-std --alloc
+//! expect-check-fail: does not define `dealloc`
+
+type IncompleteAlloc[T] {
+    v: T,
+}
+
+impl[T] Allocator for IncompleteAlloc[T] where T: Send:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8: null as *mut u8
+
+@[global_allocator]
+global ALLOC: IncompleteAlloc[i32] = IncompleteAlloc { v: 0 }
+
+@[panic_handler]
+fn on_panic -> Never: unreachable()
+
+@[entry]
+fn start: ()

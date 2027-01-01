@@ -1,0 +1,120 @@
+//! expect-stdout: ok bump=64 zero=1 realloc=12345678 noncopy=3 smp=2000
+
+use core.alloc.Allocator
+use core.sync.CriticalCell
+use std.thread
+
+type BumpState {
+    cursor: usize,
+    end: usize,
+}
+
+pub type BumpAllocator {
+    state: CriticalCell[BumpState],
+}
+
+pub fn BumpAllocator.new(start: usize, size: usize) -> BumpAllocator:
+    BumpAllocator {
+        state: CriticalCell.new(BumpState { cursor: start, end: start + size }),
+    }
+
+impl Allocator for BumpAllocator:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8:
+        state.update((s) =>
+            let mask = align - 1
+            let aligned = (s.cursor + mask) & ~mask
+            if aligned >= s.cursor and aligned <= s.end and size <= s.end - aligned:
+                (BumpState { cursor: aligned + size, end: s.end }, aligned as *mut u8)
+            else:
+                (s, null as *mut u8)
+        )
+
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+var drop_count: i64 = 0
+
+type Tracked {
+    id: i64,
+}
+
+impl Drop for Tracked:
+    move fn drop():
+        drop_count += 1
+
+global SMP_CELL: CriticalCell[i64] = CriticalCell.new(0)
+
+fn main:
+    var arena_buf: [u8; 4096] = [0xAAu8; 4096]
+    let base = (&raw mut arena_buf[0]) as usize
+    let bump = BumpAllocator.new(base, 4096)
+
+    // Test alloc_zeroed default method + over-alignment
+    let p1 = unsafe { bump.alloc_zeroed(32, 64) }
+    assert(p1 != null)
+    let align_ok = ((p1 as usize) % 64) == 0
+    assert(align_ok)
+    var all_zero = 1
+    var zi: usize = 0
+    while zi < 32:
+        if unsafe { *(p1 + zi) } != 0u8:
+            all_zero = 0
+        zi += 1
+
+    // Test realloc default method (preserves existing bytes)
+    unsafe { *(p1 as *mut i64) = 12345678 }
+    let p2 = unsafe { bump.realloc(p1, 32, 64, 128) }
+    assert(p2 != null)
+    assert(((p2 as usize) % 64) == 0)
+    let preserved = unsafe { *(p2 as *const i64) }
+
+    // Test non-Copy payload with Drop inside CriticalCell (exact single drop)
+    let cell = CriticalCell.new(Tracked { id: 10 })
+    let prev = cell.replace(Tracked { id: 20 })
+    assert(prev.id == 10)
+    drop(prev)
+    let out_id = cell.update((t) =>
+        let old_id = t.id
+        drop(t)
+        (Tracked { id: 30 }, old_id)
+    )
+    assert(out_id == 20)
+    drop(cell)
+    let drops = drop_count
+
+    // Test SMP Sync sharing across 4 OS threads
+    scope s =>
+        let h0 = s.spawn(() =>
+            var k = 0
+            while k < 500:
+                let _ = SMP_CELL.update((v) => (v + 1, 0))
+                k += 1
+            0
+        )
+        let h1 = s.spawn(() =>
+            var k = 0
+            while k < 500:
+                let _ = SMP_CELL.update((v) => (v + 1, 0))
+                k += 1
+            0
+        )
+        let h2 = s.spawn(() =>
+            var k = 0
+            while k < 500:
+                let _ = SMP_CELL.update((v) => (v + 1, 0))
+                k += 1
+            0
+        )
+        let h3 = s.spawn(() =>
+            var k = 0
+            while k < 500:
+                let _ = SMP_CELL.update((v) => (v + 1, 0))
+                k += 1
+            0
+        )
+        let _ = h0.join()
+        let _ = h1.join()
+        let _ = h2.join()
+        let _ = h3.join()
+    let smp_total = SMP_CELL.get()
+
+    print(f"ok bump=64 zero={all_zero} realloc={preserved} noncopy={drops} smp={smp_total}")

@@ -1,0 +1,13 @@
+//! expect-check-fail: unsafe function call requires unsafe context
+
+trait RawOps:
+    unsafe fn poke(self: &Self, x: i32) -> i32
+
+type UnitOps {}
+
+impl RawOps for UnitOps:
+    unsafe fn poke(x: i32) -> i32: x + 1
+
+fn main:
+    let u = UnitOps {}
+    let _ = u.poke(41)

@@ -1,0 +1,17 @@
+//! expect-check-fail: Sync
+
+use core.cell.Interior
+use std.thread
+
+type CriticalCell[T] {
+    inner: Interior[T],
+}
+
+fn main:
+    let fake = CriticalCell { inner: unsafe { Interior.new(0i64) } }
+    scope s =>
+        let h = s.spawn(() =>
+            let _ = unsafe { *fake.inner.ptr() }
+            0
+        )
+        let _ = h.join()

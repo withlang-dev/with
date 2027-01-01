@@ -1,0 +1,21 @@
+//! args: --no-std --alloc
+//! expect-check-fail: must implement core.alloc.Allocator
+
+trait Allocator: Sync:
+    unsafe fn alloc(self: &Self, size: usize, align: usize) -> *mut u8
+    unsafe fn dealloc(self: &Self, ptr: *mut u8, size: usize, align: usize)
+
+type FakeAlloc {}
+
+impl Allocator for FakeAlloc:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8: null as *mut u8
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+@[global_allocator]
+global ALLOC: FakeAlloc = FakeAlloc {}
+
+@[panic_handler]
+fn on_panic -> Never: unreachable()
+
+@[entry]
+fn start: ()

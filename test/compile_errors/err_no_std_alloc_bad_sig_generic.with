@@ -1,0 +1,19 @@
+//! args: --no-std --alloc
+//! expect-check-fail: has incompatible core.alloc.Allocator.alloc signature
+
+type BadSigAlloc[T] {
+    v: T,
+}
+
+impl[T] Allocator for BadSigAlloc[T] where T: Send:
+    unsafe fn alloc(size: i32, align: usize) -> *mut u8: null as *mut u8
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()
+
+@[global_allocator]
+global ALLOC: BadSigAlloc[i32] = BadSigAlloc { v: 0 }
+
+@[panic_handler]
+fn on_panic -> Never: unreachable()
+
+@[entry]
+fn start: ()

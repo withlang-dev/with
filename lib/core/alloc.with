@@ -1,0 +1,31 @@
+// core.alloc — low-level memory allocation trait (§18.7, D302).
+//
+// Caller obligations:
+// - `size > 0`; containers never call for zero-sized types.
+// - `align` is a nonzero power of two.
+// - `dealloc` and `realloc` receive the exact `(size, align)` used to allocate
+//   the block.
+// - A `null` return from `alloc`, `alloc_zeroed`, or `realloc` signals failure;
+//   on `realloc` failure the existing block remains valid and unchanged.
+
+pub trait Allocator: Sync:
+    unsafe fn alloc(self: &Self, size: usize, align: usize) -> *mut u8
+    unsafe fn dealloc(self: &Self, ptr: *mut u8, size: usize, align: usize)
+    unsafe fn alloc_zeroed(self: &Self, size: usize, align: usize) -> *mut u8:
+        let p = self.alloc(size, align)
+        if p != null:
+            var i = 0usize
+            while i < size:
+                *(p + i) = 0u8
+                i += 1usize
+        p
+    unsafe fn realloc(self: &Self, ptr: *mut u8, old_size: usize, align: usize, new_size: usize) -> *mut u8:
+        let p = self.alloc(new_size, align)
+        if p != null:
+            let copy_n = if old_size < new_size: old_size else: new_size
+            var i = 0usize
+            while i < copy_n:
+                *(p + i) = *(ptr + i)
+                i += 1usize
+            self.dealloc(ptr, old_size, align)
+        p

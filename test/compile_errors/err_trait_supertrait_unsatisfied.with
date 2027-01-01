@@ -1,0 +1,15 @@
+//! expect-check-fail: does not satisfy supertrait
+
+trait NeedSync: Sync:
+    fn ping(self: &Self) -> i32
+
+type RawHolder {
+    ptr: *mut u8,
+}
+
+impl NeedSync for RawHolder:
+    fn ping() -> i32: 1
+
+fn main:
+    let h = RawHolder { ptr: null }
+    let _ = h.ping()

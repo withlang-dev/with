@@ -357,6 +357,8 @@ enum CallCalleeKind: i32:
     StdDrop = 10
     AtomicFence = 11
     TypeLevelBuiltin = 12
+    CriticalEnter = 13
+    CriticalExit = 14
 
 impl Copy for CallCalleeKind
 
@@ -918,6 +920,10 @@ type Sema {
     trait_assoc_bound_extra_idxs: List[i32],
     trait_assoc_bound_starts: List[isize],
     trait_assoc_bound_counts: List[i32],
+    trait_super_starts: List[isize],
+    trait_super_counts: List[isize],
+    trait_super_syms: List[i32],
+    unsafe_fn_syms: HashSet[i32, Minted],
     impl_extra: List[i32],
     impl_starts: List[isize],
     impl_counts: List[i32],
@@ -1751,6 +1757,9 @@ type Sema {
     panic_handler_fn_sym: i32,
     panic_handler_param_count: i32,
     panic_handler_returns_never: bool,
+    global_allocator_decl_node: i32,
+    global_allocator_sym: i32,
+    global_allocator_type: i32,
     runtime_fiber_stack_size: i64,
     runtime_fiber_pool_size: i32,
     runtime_fiber_worker_count: i32,
@@ -1980,7 +1989,7 @@ impl Sema:
         id
 
 fn sema_tier_path_is_std_implementation(path: &str) -> bool:
-    path.starts_with("lib/std/") or path.starts_with("<embedded-std>/") or path.contains("/lib/std/") or path.contains("\\lib\\std\\")
+    path.starts_with("lib/std/") or path.starts_with("lib/core/") or path.starts_with("<embedded-std>/") or path.contains("/lib/std/") or path.contains("\\lib\\std\\") or path.contains("/lib/core/") or path.contains("\\lib\\core\\")
 
 fn sema_path_last_segment(path: &str):
     var cut = -1
@@ -2021,7 +2030,15 @@ fn sema_selection_names(selected: &str, name: &str) -> bool:
     false
 
 fn sema_std_module_dotted(path: &str):
-    let rel = if path.starts_with("<embedded-std>/"): path.slice("<embedded-std>/".len(), path.len()) else: fn_abi_std_tree_relative(path)
+    let core_at = path.index_of("/lib/core/")
+    let rel = if path.starts_with("<embedded-std>/"):
+        path.slice("<embedded-std>/".len(), path.len())
+    else if path.starts_with("lib/core/"):
+        path.slice("lib/".len(), path.len())
+    else if core_at >= 0:
+        path.slice(core_at + "/lib/".len(), path.len())
+    else:
+        fn_abi_std_tree_relative(path)
     source_ext_stem(rel).replace("/", ".")
 
 fn sema_prelude_gate_allows_name(name: &str) -> bool:
@@ -2045,6 +2062,8 @@ fn sema_prelude_gate_allows_name(name: &str) -> bool:
         return true
     if name == "Display" or name == "Default" or name == "Drop":
         return true
+    if name == "Allocator" or name == "CriticalCell":
+        return true
     if name == "c_void" or name == "assert_matches_failed":
         return true
     name == "__value_from_text" or (name.starts_with("__") and (name.ends_with("_min") or name.ends_with("_max") or name.ends_with("_inf") or name.ends_with("_nan")))
@@ -2063,7 +2082,10 @@ fn sema_path_is_std_box_module(path: &str) -> bool: sema_path_is_std_module_file
 
 fn sema_path_is_std_rc_module(path: &str) -> bool: sema_path_is_std_module_file(path, "rc.with")
 
-fn sema_path_is_std_memo_module(path: &str): sema_path_is_std_module_file(path, "memo.with")
+fn sema_path_is_core_module_file(path: &str, file: &str) -> bool:
+    path == "lib/core/" ++ file or path == "<embedded-std>/core/" ++ file or path.ends_with("/lib/core/" ++ file) or path.ends_with("\\lib\\core\\" ++ file)
+
+fn sema_path_is_std_memo_module(path: &str): sema_path_is_std_module_file(path, "memo.with") or sema_path_is_core_module_file(path, "cell.with")
 
 impl Sema:
     fn type_decl_is_interior_marker(decl: i32) -> bool:
@@ -2071,6 +2093,17 @@ impl Sema:
             return false
         let di = find_decl_index(decl)
         di >= 0 and di < decl_source_paths.len() and sema_path_is_std_memo_module(decl_source_paths[di])
+
+    fn type_decl_is_critical_cell(decl: i32) -> bool:
+        if decl == 0 or pool_resolve(ast.get_data0(decl as NodeId)) != "CriticalCell":
+            return false
+        let di = find_decl_index(decl)
+        di >= 0 and di < decl_source_paths.len() and sema_path_is_core_module_file(decl_source_paths[di], "sync.with")
+
+    fn trait_idx_is_core_allocator(trait_idx: i32) -> bool:
+        if trait_idx < 0 or trait_idx >= trait_name_syms.len() or trait_idx >= trait_decl_paths.len():
+            return false
+        pool_resolve(trait_name_syms[trait_idx]) == "Allocator" and sema_path_is_core_module_file(trait_decl_paths[trait_idx], "alloc.with")
 
     fn type_contains_interior(tid: i32) -> bool:
         if pool_lookup_symbol("Interior") == 0:
@@ -2946,6 +2979,10 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         trait_assoc_bound_extra_idxs: [],
         trait_assoc_bound_starts: [],
         trait_assoc_bound_counts: [],
+        trait_super_starts: [],
+        trait_super_counts: [],
+        trait_super_syms: [],
+        unsafe_fn_syms: [],
         impl_extra: [],
         impl_extra_is_std: [],
         type_decl_nodes_by_tid: TidTable { slots: [] },
@@ -3765,6 +3802,9 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         panic_handler_fn_sym: 0,
         panic_handler_param_count: 0,
         panic_handler_returns_never: false,
+        global_allocator_decl_node: 0,
+        global_allocator_sym: 0,
+        global_allocator_type: 0,
         runtime_fiber_stack_size: 0,
         runtime_fiber_pool_size: 0,
         runtime_fiber_worker_count: 0,
@@ -10302,6 +10342,7 @@ impl Sema:
         var t = with_clock_nanos()
         prepare_body_order(ast.decl_count())
         check_top_level_let_values()
+        validate_global_allocator_binding()
         if profile:
             sema_profile_report("top_level_let_values", t)
             t = with_clock_nanos()
@@ -10359,6 +10400,7 @@ impl Sema:
         validate_compiler_hooks()
         validate_generic_type_decls()
         validate_trait_impl_coherence()
+        validate_trait_supertraits()
         validate_impl_assoc_type_bounds()
 
 fn sema_rendering_reaches(name: &str): name == "Atomic"
@@ -11000,6 +11042,9 @@ impl Sema:
             let generic_base = get_generic_inst_base(resolved as i32)
             let sg = std_generic_of(resolved as i32)
             if sg == StdGeneric.Sender or sg == StdGeneric.Receiver or sg == StdGeneric.Atomic:
+                return 0
+            let gdecl = generic_inst_decl_node(resolved as i32)
+            if type_decl_is_interior_marker(gdecl) or type_decl_is_critical_cell(gdecl):
                 return 0
             if generic_base == syms.handle:
                 let h_tpl = generic_inst_template_tid(resolved as i32)

@@ -1,5 +1,7 @@
 // std.prelude — ambient imports for the self-hosted frontend.
 
+use core.alloc.Allocator
+use core.sync.CriticalCell
 use std.string
 use std.builtins
 use std.numeric

@@ -1,0 +1,15 @@
+// core.cell — compiler-known interior mutability marker (§19.1, D172, D302).
+//
+// `Interior[T]` marks storage whose contents may change through a shared view.
+// Constructing or reaching into it is `unsafe`; safe abstractions over it
+// (such as `core.sync.CriticalCell` and `std.memo.Memo`) never expose a view
+// of its contents.
+
+pub type Interior[T] {
+    value: T,
+}
+
+pub comptime unsafe fn Interior.new[T](contents: T) -> Interior[T]: Interior { value: contents }
+
+impl[T] Interior[T]:
+    pub unsafe fn ptr() -> *mut T: &raw const value as *mut T

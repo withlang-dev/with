@@ -272,6 +272,12 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
                         out.push_str(intern.resolve((pool.get_extra(tp_pos + 2 + bi)) as Symbol))
                 tp_pos = tp_pos + 2 + bound_count
             out.push_str("]")
+        let super_count = pool.trait_super_count(node)
+        if super_count > 0:
+            out.push_str(": ")
+            for si in 0..super_count:
+                if si > 0: out.push_str(" + ")
+                out.push_str(intern.resolve(pool.trait_super_sym(node, si) as Symbol))
         out.push_str(":\n")
 
         let assoc_count = pool.trait_assoc_count(node)
@@ -305,7 +311,10 @@ fn render_decl(pool: &AstPool, intern: &InternPool, node: NodeId, indent: i32) -
             let mt_tp_start = pool.trait_method_tp_start(node, mi)
             let mt_tp_count = pool.trait_method_tp_count(node, mi)
 
+            let mflags = pool.trait_method_field(node, mi, TRAIT_METHOD_FLAGS)
             out.push_str(make_indent(indent + 4))
+            if (mflags / FnFlags.UNSAFE) % 2 == 1:
+                out.push_str("unsafe ")
             out.push_str("fn " ++ mname)
             if mt_tp_count > 0:
                 out.push_str("[")

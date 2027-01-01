@@ -2855,6 +2855,7 @@ impl Sema:
         var has_entry = 0
         var has_no_main = 0
         var has_global_allocator = 0
+        var first_global_allocator_decl = 0
 
         for di in 0..ast.decl_count():
             if decl_is_lazy_skipped(di) or no_std_decl_is_user_code(di) == false:
@@ -2864,7 +2865,11 @@ impl Sema:
                 fallback_node = decl
             has_user_decl = 1
             if ast.is_global_allocator_decl(decl):
-                has_global_allocator = 1
+                has_global_allocator = has_global_allocator + 1
+                if has_global_allocator > 1:
+                    emit_error("duplicate @[global_allocator]; only one global allocator is allowed", decl)
+                else:
+                    first_global_allocator_decl = decl as i32
             if ast.kind(decl) != NodeKind.NK_FN_DECL:
                 continue
             let flags = ast.get_data2(decl)
@@ -2906,6 +2911,172 @@ impl Sema:
             emit_error("no_std requires @[entry] or @[no_main]", fallback_node)
         if alloc != 0 and has_global_allocator == 0:
             emit_error("alloc in no_std requires @[global_allocator]", fallback_node)
+        if first_global_allocator_decl != 0:
+            global_allocator_decl_node = first_global_allocator_decl
+            global_allocator_sym = ast.get_data0(first_global_allocator_decl as NodeId)
+
+    mut fn find_core_allocator_trait_idx() -> i32:
+        for (ti, _) in trait_name_syms.enumerate():
+            if trait_idx_is_core_allocator(ti as i32):
+                return ti as i32
+        -1
+
+    mut fn validate_global_allocator_binding():
+        let saved_file_id = local_file_id
+        let saved_module_path = move self.current_module_path
+        let saved_module_has_ci = current_module_has_ci
+        if global_allocator_decl_node == 0:
+            var seen_ga = 0
+            for di in 0..ast.decl_count():
+                if decl_is_lazy_skipped(di):
+                    continue
+                let decl = ast.get_decl(di)
+                if not ast.is_global_allocator_decl(decl):
+                    continue
+                seen_ga = seen_ga + 1
+                if seen_ga > 1:
+                    update_decl_source_context(di)
+                    emit_error("duplicate @[global_allocator]; only one global allocator is allowed", decl)
+                else:
+                    global_allocator_decl_node = decl as i32
+                    global_allocator_sym = ast.get_data0(decl)
+        if global_allocator_decl_node == 0:
+            local_file_id = saved_file_id
+            current_module_path = saved_module_path
+            current_module_has_ci = saved_module_has_ci
+            return
+        let decl = global_allocator_decl_node
+        let sym = global_allocator_sym
+        var ga_ty = typed_binding_types.get(decl) ?? 0
+        if ga_ty == 0 and sym != 0:
+            ga_ty = scope_lookup(sym)
+        if ga_ty == 0:
+            local_file_id = saved_file_id
+            current_module_path = saved_module_path
+            current_module_has_ci = saved_module_has_ci
+            return
+        global_allocator_type = ga_ty
+        let decl_di = find_decl_index(decl)
+        let alloc_tidx = find_core_allocator_trait_idx()
+        if alloc_tidx < 0:
+            if decl_di >= 0:
+                update_decl_source_context(decl_di)
+            emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' must implement core.alloc.Allocator", decl)
+            local_file_id = saved_file_id
+            current_module_path = saved_module_path
+            current_module_has_ci = saved_module_has_ci
+            return
+        let alloc_sym = trait_name_syms[alloc_tidx]
+        let alloc_di = find_decl_index(trait_decl_nodes[alloc_tidx])
+        if alloc_di >= 0:
+            update_decl_source_context(alloc_di)
+        let impls_core_alloc = type_implements_trait(ga_ty, alloc_sym)
+        if decl_di >= 0:
+            update_decl_source_context(decl_di)
+        if not impls_core_alloc:
+            emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' must implement core.alloc.Allocator", decl)
+            local_file_id = saved_file_id
+            current_module_path = saved_module_path
+            current_module_has_ci = saved_module_has_ci
+            return
+        if not type_is_sync(ga_ty):
+            emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' must be Sync", decl)
+            local_file_id = saved_file_id
+            current_module_path = saved_module_path
+            current_module_has_ci = saved_module_has_ci
+            return
+        validate_global_allocator_methods(ga_ty, sym, decl, alloc_tidx)
+        local_file_id = saved_file_id
+        current_module_path = saved_module_path
+        current_module_has_ci = saved_module_has_ci
+
+    mut fn validate_global_allocator_methods(ga_ty: i32, sym: i32, decl: i32, alloc_tidx: i32):
+        let usize_ty = ty_usize as i32
+        let ptr_u8_ty = ensure_exact_type(TypeKind.TY_PTR, ty_u8 as i32, 1, 0) as i32
+        let owner_sym = method_owner_symbol_for_type(ga_ty)
+        let ga_resolved = resolve_alias(ga_ty as TypeId) as i32
+        let is_gen = get_type_kind(ga_resolved as TypeId) == TypeKind.TY_GENERIC_INST
+        let base_sym = if is_gen: get_generic_inst_base(ga_resolved) else: owner_sym
+        let req_names = ["alloc", "dealloc"]
+        for m_name in req_names:
+            let m_sym = pool_intern(m_name)
+            var fn_sym = lookup_trait_method_fn(owner_sym, alloc_tidx, m_sym)
+            if fn_sym == 0:
+                fn_sym = lookup_method_fn(owner_sym, m_sym)
+            var sig = if fn_sym != 0: get_sig(fn_sym) else: -1
+            if sig >= 0:
+                let ok_unsafe = fn_symbol_is_unsafe(fn_sym)
+                let ok_recv = sig_receiver_mode(sig) == ReceiverMode.Read
+                let pcount = sig_get_param_count(sig)
+                let ret_ty = resolve_alias(sig_return_type(sig) as TypeId) as i32
+                var sig_ok = ok_unsafe and ok_recv
+                if m_name == "alloc":
+                    sig_ok = sig_ok and pcount == 3 and types_identical(usize_ty, sig_param_type(sig, 1)) and types_identical(usize_ty, sig_param_type(sig, 2)) and types_identical(ptr_u8_ty, ret_ty)
+                else:
+                    sig_ok = sig_ok and pcount == 4 and types_identical(ptr_u8_ty, sig_param_type(sig, 1)) and types_identical(usize_ty, sig_param_type(sig, 2)) and types_identical(usize_ty, sig_param_type(sig, 3)) and get_type_kind(ret_ty as TypeId) == TypeKind.TY_VOID
+                if not sig_ok:
+                    emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' has incompatible core.alloc.Allocator.{m_name} signature", decl)
+                continue
+            var gfn = lookup_trait_method_fn(base_sym, alloc_tidx, m_sym)
+            if gfn == 0:
+                gfn = lookup_generic_method_fn(base_sym, m_sym)
+            let gnode = if gfn != 0: generic_fn_node_for_symbol(gfn) else: 0
+            if gnode == 0:
+                emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' does not implement required method core.alloc.Allocator.{m_name}", decl)
+                continue
+            let meta = ast.find_fn_meta(gnode as NodeId)
+            if meta < 0:
+                emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' has incompatible core.alloc.Allocator.{m_name} signature", decl)
+                continue
+            let saved_self = named_types.get(syms.self_type) ?? 0
+            let saved_syms = move self.generic_subst_param_syms
+            let saved_tys = move self.generic_subst_type_ids
+            generic_subst_param_syms = []
+            generic_subst_type_ids = []
+            named_types.insert(syms.self_type, ga_resolved)
+            if is_gen:
+                let impl_nd = method_impl_nodes.get(gfn) ?? 0
+                if impl_nd != 0:
+                    let m_res = impl_target_match(impl_nd, ga_resolved)
+                    if m_res.ok != 0:
+                        for (mi, ms) in m_res.subst_names.enumerate():
+                            generic_subst_param_syms.push(ms)
+                            generic_subst_type_ids.push(m_res.subst_types[mi])
+            let pstart = ast.fn_meta_param_start(meta)
+            let pcount = ast.fn_meta_param_count(meta)
+            let rmode = receiver_mode_from_param(pstart, pcount)
+            let ok_unsafe = fn_decl_is_unsafe(gnode) or fn_symbol_is_unsafe(gfn)
+            var sig_ok = ok_unsafe and rmode == ReceiverMode.Read
+            let ret_nd = ast.fn_meta_ret(meta)
+            let ret_ty = if ret_nd != 0: resolve_alias(resolve_type_expr(ret_nd)) as i32 else: ty_void as i32
+            if m_name == "alloc":
+                if pcount != 3:
+                    sig_ok = false
+                else:
+                    let pn1 = ast.fn_param_type(pstart, 1)
+                    let pn2 = ast.fn_param_type(pstart, 2)
+                    let p1_ok = pn1 == 0 or types_identical(usize_ty, resolve_type_expr(pn1) as i32)
+                    let p2_ok = pn2 == 0 or types_identical(usize_ty, resolve_type_expr(pn2) as i32)
+                    sig_ok = sig_ok and p1_ok and p2_ok and types_identical(ptr_u8_ty, ret_ty)
+            else:
+                if pcount != 4:
+                    sig_ok = false
+                else:
+                    let pn1 = ast.fn_param_type(pstart, 1)
+                    let pn2 = ast.fn_param_type(pstart, 2)
+                    let pn3 = ast.fn_param_type(pstart, 3)
+                    let p1_ok = pn1 == 0 or types_identical(ptr_u8_ty, resolve_type_expr(pn1) as i32)
+                    let p2_ok = pn2 == 0 or types_identical(usize_ty, resolve_type_expr(pn2) as i32)
+                    let p3_ok = pn3 == 0 or types_identical(usize_ty, resolve_type_expr(pn3) as i32)
+                    sig_ok = sig_ok and p1_ok and p2_ok and p3_ok and get_type_kind(ret_ty as TypeId) == TypeKind.TY_VOID
+            if saved_self != 0:
+                named_types.insert(syms.self_type, saved_self)
+            else:
+                named_types.remove(syms.self_type)
+            generic_subst_param_syms = saved_syms
+            generic_subst_type_ids = saved_tys
+            if not sig_ok:
+                emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' has incompatible core.alloc.Allocator.{m_name} signature", decl)
 
     fn automatic_json_methods() -> HashMap[i32, i32, Minted]:
         let automatic = sema_new_map_i32_i32()
@@ -5912,6 +6083,16 @@ impl Sema:
         let has_ret_annotation = meta >= 0 and ast.fn_meta_ret(meta) != 0
         let trait_contract = trait_impl_method_contract(node, fn_name)
         check_trait_impl_method_signature_contract(node, sig_idx, trait_contract, has_ret_annotation)
+        if in_concrete_generic_body > 0 and trait_contract.ok != 0:
+            let impl_self_tid = named_types.get(syms.self_type) ?? 0
+            let impl_tidx = trait_idx_for_impl(trait_contract.impl_node)
+            if impl_self_tid != 0 and impl_tidx >= 0 and impl_tidx < trait_super_starts.len() and trait_super_counts[impl_tidx] > 0:
+                var vis_idxs = []
+                var supers = []
+                collect_transitive_supertraits(impl_tidx, mut vis_idxs, mut supers)
+                for super_sym in supers:
+                    if is_known_supertrait_symbol(super_sym) and not type_satisfies_supertrait(impl_self_tid, super_sym):
+                        emit_error(f"type '{type_name(impl_self_tid)}' does not satisfy supertrait '{pool_resolve(super_sym)}' required by trait '{pool_resolve(trait_contract.trait_sym)}'", trait_contract.impl_node)
         note_contract_restated_return(node, meta, sig_idx, trait_contract)
         let saved_implicit_binding_len = implicit_binding_syms.len()
         if meta >= 0:
@@ -9088,6 +9269,12 @@ impl Sema:
         let path = fn_symbol_source_path(fn_sym)
         sema_path_is_std_module(path, "sync") or sema_path_is_std_module(path, "collections")
 
+    fn fn_symbol_is_core_critical_enter(fn_sym: i32) -> bool:
+        pool_resolve(fn_sym) == "__core_critical_enter" and sema_path_is_core_module_file(fn_symbol_source_path(fn_sym), "sync.with")
+
+    fn fn_symbol_is_core_critical_exit(fn_sym: i32) -> bool:
+        pool_resolve(fn_sym) == "__core_critical_exit" and sema_path_is_core_module_file(fn_symbol_source_path(fn_sym), "sync.with")
+
     fn fn_sig_c_setjmp_kind(fn_sym: i32, sig_idx: i32) -> i32:
         if sig_idx < 0 or not extern_fn_names.contains(fn_sym) or not resolves_to_extern(fn_sym):
             return 0
@@ -11132,11 +11319,15 @@ impl Sema:
         fn_node != 0 and ast.kind(fn_node as NodeId) == NodeKind.NK_FN_DECL and (ast.get_data2(fn_node as NodeId) / FnFlags.VARIADIC) % 2 == 1
 
     fn fn_symbol_is_unsafe(fn_sym: i32) -> bool:
+        if unsafe_fn_syms.contains(fn_sym):
+            return true
         fn_decl_is_unsafe(fn_symbol_decl_node(fn_sym))
 
     fn fn_decl_is_unsafe(fn_node: i32) -> bool:
         if fn_node == 0:
             return false
+        if ast.kind(fn_node as NodeId) == NodeKind.NK_FN_DECL and (ast.get_data2(fn_node as NodeId) / FnFlags.UNSAFE) % 2 == 1:
+            return true
         if fn_decl_is_variadic_definition(fn_node):
             return true
         let body = ast.get_data1(fn_node as NodeId)
@@ -12759,6 +12950,10 @@ impl Sema:
             if fn_symbol_is_precondition_form(sym):
                 let form_name = with_str_clone_ref(pool_resolve(sym))
                 emit_error("`" ++ form_name ++ "` is a compiler-known form, not a function: it evaluates its message only when its condition is false, so it is called directly, never used as a value (§18.2)", node)
+                return 0
+            if fn_symbol_is_core_critical_enter(sym) or fn_symbol_is_core_critical_exit(sym):
+                let form_name = with_str_clone_ref(pool_resolve(sym))
+                emit_error("`" ++ form_name ++ "` is a compiler-lowered intrinsic and cannot be used as a function value", node)
                 return 0
             if sig_is_unprototyped(sig_idx):
                 emit_error("'" ++ pool_resolve(sym) ++ "' is declared without a prototype: each call passes its own promoted arguments, so it has no function type; call it directly (under unsafe), or declare it with its parameters in a manual `extern \"C\"` block to use it as a value (§16.3)", node)
@@ -29664,7 +29859,8 @@ impl Sema:
 
         if sig_idx >= 0:
             note_call_resolution(node, fn_sym)
-            note_call_callee(node, if fn_symbol_is_std_fence(fn_sym): CallCalleeKind.AtomicFence else: CallCalleeKind.Function)
+            let callee_k = if fn_symbol_is_std_fence(fn_sym): CallCalleeKind.AtomicFence else if fn_symbol_is_core_critical_enter(fn_sym): CallCalleeKind.CriticalEnter else if fn_symbol_is_core_critical_exit(fn_sym): CallCalleeKind.CriticalExit else: CallCalleeKind.Function
+            note_call_callee(node, callee_k)
             let sj_kind = fn_sig_c_setjmp_kind(fn_sym, sig_idx)
             if sj_kind != 0:
                 if sj_kind == 1:
@@ -33444,7 +33640,7 @@ impl Sema:
                 let bare_tp = impl_bare_target_type_param(impl_node)
                 if bare_tp != 0:
                     let target_match = impl_target_match(impl_node, resolved as i32)
-                    if target_match.ok != 0:
+                    if target_match.ok != 0 and type_satisfies_impl_supertraits(resolved as i32, impl_node):
                         return 1
                 continue
             let target_node = ast.find_impl_target_type_node(impl_node as NodeId)
@@ -33491,7 +33687,7 @@ impl Sema:
                     break
             if matches == 0:
                 continue
-            if blanket_impl_type_bounds_satisfied(impl_node, subst_names, subst_types):
+            if blanket_impl_type_bounds_satisfied(impl_node, subst_names, subst_types) and type_satisfies_impl_supertraits(resolved as i32, impl_node):
                 return 1
         0
 
@@ -33539,7 +33735,7 @@ impl Sema:
             let impl_node: i32 = blanket_impl_nodes[bi]
             if impl_target_is_view(impl_node) or impl_bare_target_type_param(impl_node) != 0:
                 let m = impl_target_match(impl_node, resolved)
-                if m.ok != 0:
+                if m.ok != 0 and type_satisfies_impl_supertraits(resolved, impl_node):
                     return 1
         select_trait_impl_for_type(resolved, trait_sym)
 
@@ -33599,18 +33795,18 @@ impl Sema:
         if trait_is_std_values(trait_sym) and type_implements_values(resolved as i32):
             return true
         if get_type_kind(resolved) == TypeKind.TY_REF:
-            return select_trait_impl_for_ref(resolved as i32, trait_sym) != 0
+            return select_trait_impl_for_ref(resolved as i32, trait_sym) != 0 and type_satisfies_trait_supertraits_for_sym(resolved as i32, trait_sym)
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0
+            return select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0 and type_satisfies_trait_supertraits_for_sym(resolved as i32, trait_sym)
         if get_type_kind(resolved) == TypeKind.TY_TUPLE:
-            return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
+            return select_trait_impl_for_type(resolved as i32, trait_sym) != 0 and type_satisfies_trait_supertraits_for_sym(resolved as i32, trait_sym)
         var type_sym = get_type_name(resolved)
         if type_sym == 0:
             type_sym = pool_lookup_symbol(type_name(resolved as i32))
         if type_sym == 0:
             return false
         if derives_assumed.contains(sema_pair_key(type_sym, trait_sym)): return true
-        select_trait_impl_for_type(resolved as i32, trait_sym) != 0
+        select_trait_impl_for_type(resolved as i32, trait_sym) != 0 and type_satisfies_trait_supertraits_for_sym(resolved as i32, trait_sym)
 
     fn type_implements_trait_frozen(tid: i32, trait_sym: i32) -> bool:
         if tid == 0 or trait_sym == 0:
@@ -33695,6 +33891,10 @@ impl Sema:
             if trait_sym == syms.sync_trait or get_generic_inst_arg_count(resolved as i32) != 1:
                 return false
             return type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, 0), trait_sym)
+        if base_name == "CriticalCell" and type_decl_is_critical_cell(generic_inst_decl_node(resolved as i32)):
+            if get_generic_inst_arg_count(resolved as i32) != 1:
+                return false
+            return type_is_send(get_generic_inst_arg(resolved as i32, 0))
         if base_name == "Rc" and type_is_std_rc_inst(resolved as i32):
             return false
         if base_name == "Arc" and type_is_std_rc_inst(resolved as i32):
@@ -33734,7 +33934,7 @@ impl Sema:
         if tk == TypeKind.TY_ERR or tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER or tk == TypeKind.TY_STR:
             return true
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_SLICE:
-            if type_holds_interior(get_type_d0(resolved)): return false
+            if type_holds_unsynchronized_interior(get_type_d0(resolved)): return false
             return if trait_sym == syms.scoped_send_trait: true else: false
         if tk == TypeKind.TY_PTR:
             return false
@@ -34527,6 +34727,165 @@ impl Sema:
                         emit_error_code("overlapping implementations of '" ++ tn ++ "'", report_node, "E1201")
                     bi = impl_next[bi]
                 ai = impl_next[ai]
+
+    mut fn type_holds_unsynchronized_interior(tid: i32) -> bool:
+        if pool_lookup_symbol("Interior") == 0:
+            return false
+        var visited = []
+        type_holds_unsynchronized_interior_from(tid, mut visited)
+
+    mut fn type_holds_unsynchronized_interior_from(tid: i32, mut visited: List[i32]) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        if visited.contains(resolved):
+            return false
+        visited.push(resolved)
+        let tk = get_type_kind(resolved as TypeId)
+        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR or tk == TypeKind.TY_SLICE:
+            return false
+        if tk == TypeKind.TY_GENERIC_INST:
+            let decl = generic_inst_decl_node(resolved)
+            if type_decl_is_critical_cell(decl):
+                if get_generic_inst_arg_count(resolved) != 1:
+                    return true
+                let inner = get_generic_inst_arg(resolved, 0)
+                return not type_is_send(inner)
+            if type_decl_is_interior_marker(decl):
+                return true
+        var parts = []
+        type_inline_parts(resolved, mut parts)
+        for part in parts:
+            if type_holds_unsynchronized_interior_from(part, mut visited): return true
+        false
+
+    fn is_known_supertrait_symbol(sym: i32) -> bool:
+        if sym == syms.sync_trait or sym == syms.send_trait or sym == syms.scoped_send_trait or sym == syms.copy_trait or sym == syms.clone_trait or sym == syms.drop:
+            return true
+        let name = pool_resolve(sym)
+        if name == "Sized" or name == "Sync" or name == "Send" or name == "ScopedSend":
+            return true
+        lookup_trait_named(sym) >= 0
+
+    fn trait_has_supertrait_cycle(start_idx: i32, cur_idx: i32, mut visiting: List[i32]) -> bool:
+        if cur_idx < 0 or cur_idx >= trait_super_starts.len():
+            return false
+        if visiting.contains(cur_idx):
+            return cur_idx == start_idx
+        visiting.push(cur_idx)
+        let s_start = trait_super_starts[cur_idx]
+        let s_count = trait_super_counts[cur_idx]
+        for si in 0..s_count:
+            let super_sym = trait_super_syms[s_start + si]
+            let next_idx = lookup_trait_named(super_sym)
+            if next_idx == start_idx:
+                return true
+            if next_idx >= 0 and trait_has_supertrait_cycle(start_idx, next_idx, mut visiting):
+                return true
+        false
+
+    mut fn collect_transitive_supertraits(trait_idx: i32, mut visited_idxs: List[i32], mut out_syms: List[i32]):
+        if trait_idx < 0 or trait_idx >= trait_super_starts.len() or visited_idxs.contains(trait_idx):
+            return
+        visited_idxs.push(trait_idx)
+        let s_start = trait_super_starts[trait_idx]
+        let s_count = trait_super_counts[trait_idx]
+        for si in 0..s_count:
+            let super_sym = trait_super_syms[s_start + si]
+            if not out_syms.contains(super_sym):
+                out_syms.push(super_sym)
+            let next_idx = lookup_trait_named(super_sym)
+            if next_idx >= 0:
+                collect_transitive_supertraits(next_idx, mut visited_idxs, mut out_syms)
+
+    mut fn type_satisfies_supertrait(tid: i32, super_sym: i32) -> bool:
+        if super_sym == syms.sync_trait or pool_resolve(super_sym) == "Sync":
+            return type_is_sync(tid)
+        if super_sym == syms.send_trait or pool_resolve(super_sym) == "Send":
+            return type_is_send(tid)
+        if super_sym == syms.scoped_send_trait or pool_resolve(super_sym) == "ScopedSend":
+            return type_is_scoped_send(tid)
+        if pool_resolve(super_sym) == "Sized":
+            return true
+        type_implements_trait(tid, super_sym)
+
+    mut fn type_satisfies_trait_supertraits_idx(tid: i32, trait_idx: i32) -> bool:
+        if trait_idx < 0 or trait_idx >= trait_super_starts.len() or trait_super_counts[trait_idx] <= 0:
+            return true
+        var cyc_vis = []
+        if trait_has_supertrait_cycle(trait_idx, trait_idx, mut cyc_vis):
+            return false
+        var visited_idxs = []
+        var supers = []
+        collect_transitive_supertraits(trait_idx, mut visited_idxs, mut supers)
+        for super_sym in supers:
+            if is_known_supertrait_symbol(super_sym) and not type_satisfies_supertrait(tid, super_sym):
+                return false
+        true
+
+    mut fn type_satisfies_trait_supertraits_for_sym(tid: i32, trait_sym: i32) -> bool:
+        let trait_idx = lookup_trait_named(trait_sym)
+        if trait_idx < 0:
+            return true
+        type_satisfies_trait_supertraits_idx(tid, trait_idx)
+
+    mut fn type_satisfies_impl_supertraits(tid: i32, impl_node: i32) -> bool:
+        type_satisfies_trait_supertraits_idx(tid, trait_idx_for_impl(impl_node))
+
+    mut fn validate_trait_supertraits():
+        let saved_file_id = local_file_id
+        let saved_module_path = move self.current_module_path
+        let saved_module_has_ci = current_module_has_ci
+        for (ti, tnode) in trait_decl_nodes.enumerate():
+            if ti >= trait_super_starts.len():
+                continue
+            let s_count = trait_super_counts[ti]
+            if s_count <= 0:
+                continue
+            let tdi = find_decl_index(tnode)
+            if tdi >= 0:
+                update_decl_source_context(tdi)
+            let s_start = trait_super_starts[ti]
+            let tname = with_str_clone_ref(pool_resolve(trait_name_syms[ti]))
+            for si in 0..s_count:
+                let super_sym = trait_super_syms[s_start + si]
+                if not is_known_supertrait_symbol(super_sym):
+                    emit_error(f"unknown supertrait '{pool_resolve(super_sym)}' on trait '{tname}'", tnode)
+            var visiting = []
+            if trait_has_supertrait_cycle(ti as i32, ti as i32, mut visiting):
+                emit_error(f"cyclic supertrait hierarchy involving trait '{tname}'", tnode)
+
+        for di in 0..ast.decl_count():
+            if decl_is_lazy_skipped(di):
+                continue
+            let impl_node = ast.get_decl(di)
+            if ast.kind(impl_node) != NodeKind.NK_IMPL_DECL:
+                continue
+            let trait_sym = ast.get_data2(impl_node)
+            if trait_sym == 0 or lang_trait_syms.contains(trait_sym):
+                continue
+            let trait_idx = trait_idx_for_impl(impl_node as i32)
+            if trait_idx < 0 or trait_idx >= trait_super_starts.len() or trait_super_counts[trait_idx] <= 0:
+                continue
+            let tp_meta = ast.find_impl_type_params(impl_node)
+            let tp_count = if tp_meta >= 0: ast.state.impl_type_params[(tp_meta + 2)] else: 0
+            if tp_count > 0 or impl_target_has_bare_type_params(impl_node as i32):
+                continue
+            update_decl_source_context(di)
+            let self_tid = resolve_impl_self_type_tid(impl_node as i32)
+            if self_tid == 0:
+                continue
+            var visited_idxs = []
+            var supers = []
+            collect_transitive_supertraits(trait_idx, mut visited_idxs, mut supers)
+            for super_sym in supers:
+                if not is_known_supertrait_symbol(super_sym):
+                    continue
+                if not type_satisfies_supertrait(self_tid, super_sym):
+                    emit_error(f"type '{type_name(self_tid)}' does not satisfy supertrait '{pool_resolve(super_sym)}' required by trait '{pool_resolve(trait_sym)}'", impl_node as i32)
+        local_file_id = saved_file_id
+        current_module_path = saved_module_path
+        current_module_has_ci = saved_module_has_ci
 
     mut fn validate_impl_assoc_type_bounds():
         let saved_file_id = local_file_id
@@ -37523,23 +37882,66 @@ impl Sema:
             return true
         false
 
-    fn find_dyn_trait_method_info(trait_sym: i32, method_sym: i32) -> SemaDynTraitMethodInfo:
+    fn find_dyn_trait_method_origin_idx(trait_sym: i32, method_sym: i32) -> i32:
         let trait_idx = lookup_trait_named(trait_sym)
-        if trait_idx >= 0:
-            let method_start = trait_method_starts[trait_idx]
-            let method_count = trait_method_counts[trait_idx]
-            let want = pool_resolve(method_sym)
+        if trait_idx < 0:
+            return -1
+        let want = pool_resolve(method_sym)
+        var work = [trait_idx]
+        var seen = [trait_idx]
+        var wi = 0
+        while wi < work.len():
+            let cur_idx = work[wi]
+            wi = wi + 1
+            let method_start = trait_method_starts[cur_idx]
+            let method_count = trait_method_counts[cur_idx]
             for mi in 0..method_count:
                 let table_i = method_start + mi
                 let cur_method_sym = trait_method_names[table_i]
                 if cur_method_sym == method_sym or (want.len() > 0 and pool_resolve(cur_method_sym) == want):
-                    return SemaDynTraitMethodInfo {
-                        ok: 1,
-                        method_flags: trait_method_flags[table_i],
-                        param_start: trait_method_param_starts[table_i],
-                        param_count: trait_method_param_counts[table_i],
-                        ret_node: trait_method_ret_nodes[table_i],
-                    }
+                    return cur_idx
+            if cur_idx >= 0 and cur_idx < trait_super_starts.len():
+                let s_start = trait_super_starts[cur_idx]
+                let s_count = trait_super_counts[cur_idx]
+                for si in 0..s_count:
+                    let next_idx = lookup_trait_named(trait_super_syms[s_start + si])
+                    if next_idx >= 0 and not seen.contains(next_idx):
+                        seen.push(next_idx)
+                        work.push(next_idx)
+        -1
+
+    fn find_dyn_trait_method_info(trait_sym: i32, method_sym: i32) -> SemaDynTraitMethodInfo:
+        let trait_idx = lookup_trait_named(trait_sym)
+        if trait_idx >= 0:
+            let want = pool_resolve(method_sym)
+            var work = [trait_idx]
+            var seen = [trait_idx]
+            var wi = 0
+            while wi < work.len():
+                let cur_idx = work[wi]
+                wi = wi + 1
+                let method_start = trait_method_starts[cur_idx]
+                let method_count = trait_method_counts[cur_idx]
+                for mi in 0..method_count:
+                    let table_i = method_start + mi
+                    let cur_method_sym = trait_method_names[table_i]
+                    if cur_method_sym == method_sym or (want.len() > 0 and pool_resolve(cur_method_sym) == want):
+                        return SemaDynTraitMethodInfo {
+                            ok: 1,
+                            method_flags: trait_method_flags[table_i],
+                            param_start: trait_method_param_starts[table_i],
+                            param_count: trait_method_param_counts[table_i],
+                            ret_node: trait_method_ret_nodes[table_i],
+                        }
+                if cur_idx >= 0 and cur_idx < trait_super_starts.len():
+                    let s_start = trait_super_starts[cur_idx]
+                    let s_count = trait_super_counts[cur_idx]
+                    for si in 0..s_count:
+                        let s_sym = trait_super_syms[s_start + si]
+                        let next_idx = lookup_trait_named(s_sym)
+                        if next_idx >= 0 and not seen.contains(next_idx):
+                            seen.push(next_idx)
+                            work.push(next_idx)
 
         let trait_node = find_trait_decl_node(trait_sym)
         if trait_node == 0:
@@ -37640,6 +38042,8 @@ impl Sema:
             return 0
         if (info.method_flags / FnFlags.ASYNC) % 2 == 1:
             record_global_concurrency_evidence(node, "async function call")
+        if (info.method_flags / FnFlags.UNSAFE) % 2 == 1:
+            require_unsafe_operation("unsafe function call requires unsafe context", node)
         if info.param_count <= 0:
             emit_error("dyn trait method has no self parameter", node)
             return 0
@@ -37795,6 +38199,8 @@ impl Sema:
         if found_info.param_count <= 0:
             emit_error("trait method has no self parameter", node)
             return 0
+        if (found_info.method_flags / FnFlags.UNSAFE) % 2 == 1:
+            require_unsafe_operation("unsafe function call requires unsafe context", node)
         check_call_arity(node, found_fn, found_info.param_count, false, arg_count, 1, pool_resolve(found_trait) ++ "." ++ pool_resolve(method_sym), "trait method")
 
         check_trait_receiver_mode(found_info, expr, node)
@@ -41476,7 +41882,7 @@ impl Sema:
                     if type_is_scoped_send(scope_lookup(cap_sym)) == false:
                         emit_error("scoped thread worker captures non-ScopedSend value `" ++ pool_resolve(cap_sym) ++ "`", worker)
                         continue
-                    if type_holds_interior(scope_lookup(cap_sym)):
+                    if type_holds_unsynchronized_interior(scope_lookup(cap_sym)):
                         emit_error(f"scoped thread worker shares `{pool_resolve(cap_sym)}`, whose contents change through a shared view; it is not `Sync` (§19.1)", worker)
                         continue
                     let mutating_capture = expr_mutates_place(worker_body, cap_sym)
@@ -42788,17 +43194,37 @@ impl Sema:
             let bound_count = ast.get_extra(pos + 1)
             let subst = lookup_generic_subst(tp_name)
             if subst != 0 and method_owner_symbol_for_type(subst) == type_sym:
+                var work = []
+                var seen = []
                 for bi in 0..bound_count:
                     let bound_sym = ast.get_extra(pos + 2 + bi)
                     var ci = trait_candidate_head(bound_sym)
                     while ci >= 0:
-                        let tidx = ci
-                        if trait_declares_method_name(tidx, method_sym):
-                            let tkey = sema_trait_method_key(type_sym, tidx, method_sym)
-                            if method_lookup.trait_fn_lookup.contains(tkey):
+                        if not seen.contains(ci):
+                            seen.push(ci)
+                            work.push(ci)
+                        ci = trait_candidate_nexts[ci]
+                var wi = 0
+                while wi < work.len():
+                    let tidx = work[wi]
+                    wi = wi + 1
+                    if trait_declares_method_name(tidx, method_sym):
+                        let tkey = sema_trait_method_key(type_sym, tidx, method_sym)
+                        if method_lookup.trait_fn_lookup.contains(tkey):
+                            if found != tidx:
                                 found = tidx
                                 found_count = found_count + 1
-                        ci = trait_candidate_nexts[ci]
+                    if tidx >= 0 and tidx < trait_super_starts.len():
+                        let s_start = trait_super_starts[tidx]
+                        let s_count = trait_super_counts[tidx]
+                        for si in 0..s_count:
+                            let super_sym = trait_super_syms[s_start + si]
+                            var sci = trait_candidate_head(super_sym)
+                            while sci >= 0:
+                                if not seen.contains(sci):
+                                    seen.push(sci)
+                                    work.push(sci)
+                                sci = trait_candidate_nexts[sci]
             pos = pos + 2 + bound_count
         if found_count == 1: found else: -1
 
@@ -43802,13 +44228,25 @@ impl Sema:
             params.push(p_ty)
         let mask = sig_mut_param_mask(sig) | ((mode == ReceiverMode.Mut) as i32)
         let fn_tid = moded_callable_type(ensure_fn_type(params, param_count, sig_return_type(sig) as TypeId) as i32, mask)
+        let fn_is_unsafe = fn_symbol_unsafe_call_reason(method_fn, false).len() > 0
+        let value_tid = if fn_is_unsafe: unsafe_callable_type(fn_tid) else: fn_tid
+        if has_expected_type != 0 and expected_expr_type != 0 and fn_is_unsafe:
+            let payload = option_demand_payload(expected_expr_type)
+            let expected = resolve_alias(if payload != 0: payload else: expected_expr_type)
+            let expected_kind = get_type_kind(expected)
+            let matches = if expected_kind == TypeKind.TY_EXTERN_FN: fn_types_compatible(expected, fn_tid)
+                else if expected_kind == TypeKind.TY_FN: fn_types_assignable(expected as i32, fn_tid)
+                else: false
+            if matches and fn_type_is_unsafe(expected as i32) == false:
+                emit_error("cannot use unsafe fn where a safe function type is expected; mark the target type 'unsafe fn' or wrap the contract in a safe function", node)
+                return 0
         note_call_edge(method_fn, node)
         fn_callable_values.insert(node, 1)
         fn_value_ident_sigs.insert(node, sig)
         method_value_fns.insert(node, method_fn)
-        note_callable_value(sig, fn_tid)
-        typed_expr_types.insert(node, fn_tid)
-        fn_tid
+        note_callable_value(sig, value_tid)
+        typed_expr_types.insert(node, value_tid)
+        value_tid
 
     mut fn check_closure_capture_conflicts(extra_start: i32, arg_count: i32, has_resolved: bool, node: i32, recv: i32):
         var ci: i32 = 0

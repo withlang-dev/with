@@ -55,6 +55,8 @@ impl Codegen:
         let method_start = trait_method_names.len()
         let ptr_ty = wl_ptr_type(context)
         let vtable_fields: List[i64] = []
+        var total_method_count = 0
+        var seen_method_names = []
 
         for mi in 0..method_count:
             let method_sym = pool.trait_method_field(trait_node as NodeId, mi, TRAIT_METHOD_NAME)
@@ -71,14 +73,56 @@ impl Codegen:
             trait_method_ret_nodes.push(method_ret_node)
             trait_method_param_counts.push(method_param_count)
             trait_method_default_bodies.push(method_default_body)
+            trait_method_origin_traits.push(name_sym)
+            seen_method_names.push(method_sym)
             vtable_fields.push(ptr_ty)
+            total_method_count = total_method_count + 1
+
+        var super_work = [trait_node]
+        var super_seen = [trait_node]
+        var swi = 0
+        while swi < super_work.len():
+            let cur_tn = super_work[swi]
+            swi = swi + 1
+            let scount = pool.trait_super_count(cur_tn as NodeId)
+            for si in 0..scount:
+                let s_sym = pool.trait_super_sym(cur_tn as NodeId, si)
+                for di in 0..pool.decl_count():
+                    let cand = pool.get_decl(di)
+                    if pool.kind(cand) != NodeKind.NK_TRAIT_DECL:
+                        continue
+                    if pool.get_data0(cand) != s_sym:
+                        continue
+                    let cand_i = cand as i32
+                    if super_seen.contains(cand_i):
+                        break
+                    super_seen.push(cand_i)
+                    super_work.push(cand_i)
+                    let super_key = cg_trait_key_for_decl(cand_i)
+                    let s_mcount = pool.trait_method_count(cand)
+                    for smi in 0..s_mcount:
+                        let sm_sym = pool.trait_method_field(cand, smi, TRAIT_METHOD_NAME)
+                        if seen_method_names.contains(sm_sym):
+                            continue
+                        trait_method_names.push(sm_sym)
+                        trait_method_flags.push(pool.trait_method_field(cand, smi, TRAIT_METHOD_FLAGS))
+                        trait_method_param_starts.push(pool.trait_method_field(cand, smi, TRAIT_METHOD_PARAM_START))
+                        trait_method_ret_types.push(0)
+                        trait_method_ret_nodes.push(pool.trait_method_field(cand, smi, TRAIT_METHOD_RETURN_TYPE))
+                        trait_method_param_counts.push(pool.trait_method_field(cand, smi, TRAIT_METHOD_PARAM_COUNT))
+                        trait_method_default_bodies.push(pool.trait_method_field(cand, smi, TRAIT_METHOD_DEFAULT_BODY))
+                        trait_method_origin_traits.push(super_key)
+                        seen_method_names.push(sm_sym)
+                        vtable_fields.push(ptr_ty)
+                        total_method_count = total_method_count + 1
+                    break
         vtable_fields.push(ptr_ty)
 
-        let vtable_ty = wl_struct_type(context, list_data_i64(vtable_fields), method_count + 1, 0)
+        let vtable_ty = wl_struct_type(context, list_data_i64(vtable_fields), total_method_count + 1, 0)
         let trait_idx = trait_vtable_types.len() as i32
         trait_vtable_types.push(vtable_ty)
         trait_method_starts.push(method_start)
-        trait_method_counts.push(method_count)
+        trait_method_counts.push(total_method_count)
         trait_map.insert(name_sym, trait_idx)
         trait_idx_syms.push(name_sym)
         trait_decl_nodes.insert(name_sym, trait_node)
@@ -114,7 +158,8 @@ impl Codegen:
             trait_method_param_counts.len() == method_count and
             trait_method_param_starts.len() == method_count and
             trait_method_ret_nodes.len() == method_count and
-            trait_method_default_bodies.len() == method_count
+            trait_method_default_bodies.len() == method_count and
+            trait_method_origin_traits.len() == method_count
         if not method_tables_parallel:
             analysis_fail(f"trait method tables are not parallel: names={method_count} flags={trait_method_flags.len()} ret-types={trait_method_ret_types.len()} param-counts={trait_method_param_counts.len()} param-starts={trait_method_param_starts.len()} ret-nodes={trait_method_ret_nodes.len()} defaults={trait_method_default_bodies.len()}")
         if trait_map.len() != trait_count:
@@ -154,7 +199,7 @@ impl Codegen:
             let collected_count = trait_method_counts[trait_idx]
             if collected_start != canonical_method_start:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: method-start={collected_start} expected={canonical_method_start}")
-            if collected_count != ast_method_count:
+            if collected_count < ast_method_count:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: method-count={collected_count} AST={ast_method_count}")
             let vtable_ty = trait_vtable_types[trait_idx]
             var vtable_slots = -1
@@ -162,12 +207,12 @@ impl Codegen:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: vtable type is not an LLVM struct")
             else:
                 vtable_slots = wl_count_struct_elem_types(vtable_ty)
-                if vtable_slots != ast_method_count + 1:
-                    analysis_fail(f"trait table {trait_name} index={trait_idx}: vtable-slots={vtable_slots} AST methods={ast_method_count} (+1 drop slot)")
+                if vtable_slots != collected_count + 1:
+                    analysis_fail(f"trait table {trait_name} index={trait_idx}: vtable-slots={vtable_slots} collected methods={collected_count} (+1 drop slot)")
             let row_range_valid = collected_start >= 0 and collected_count >= 0 and collected_start + collected_count <= method_count
             if not row_range_valid:
                 analysis_fail(f"trait table {trait_name} index={trait_idx}: row range start={collected_start} count={collected_count} rows={method_count}")
-            else if method_tables_parallel and collected_count == ast_method_count:
+            else if method_tables_parallel and collected_count >= ast_method_count:
                 for method_idx in 0..ast_method_count:
                     audit_trait_method_row(trait_name, trait_node, trait_idx as i32, collected_start, method_idx)
             let fact = AnalysisFact.new(AnalysisStage.Codegen, AnalysisFactKind.Invariant)
@@ -180,7 +225,7 @@ impl Codegen:
             fact.name = with_str_clone_ref(trait_name)
             fact.detail = f"trait-table methods={collected_count} ast-methods={ast_method_count} vtable-slots={vtable_slots}"
             analysis_add(fact)
-            canonical_method_start = canonical_method_start + ast_method_count
+            canonical_method_start = canonical_method_start + collected_count
         if canonical_method_start != method_count:
             analysis_fail(f"trait method rows={method_count} canonical AST rows={canonical_method_start}")
 
@@ -288,10 +333,11 @@ impl Codegen:
                 return decl as i32
         0
 
-    mut fn create_dyn_wrapper(impl_type_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32) -> i64:
+    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32) -> i64:
         let type_name = intern.resolve(impl_type_sym as Symbol)
+        let trait_name = intern.resolve(trait_sym as Symbol)
         let method_name = intern.resolve(method_sym as Symbol)
-        let wrapper_name = "__dynwrap_" ++ type_name ++ "_" ++ method_name
+        let wrapper_name = "__dynwrap_" ++ type_name ++ "_" ++ trait_name ++ "_" ++ method_name
         let existing = wl_get_named_function(llmod, wrapper_name)
         if existing != 0:
             return existing
@@ -521,6 +567,8 @@ impl Codegen:
         saved.restore_into(self)
 
     mut fn generate_default_trait_methods_for_impl(impl_node: i32):
+        if pool.find_impl_type_params(impl_node as NodeId) >= 0 or sema.extend_trait_impl_keys.contains(impl_node) or sema.impl_target_has_bare_type_params(impl_node):
+            return
         let impl_type_sym = impl_cg_type_sym(impl_node)
         let trait_sym = cg_trait_key_for_impl(impl_node)
         if trait_sym == 0:
@@ -530,7 +578,8 @@ impl Codegen:
             return
         let trait_idx = trait_idx_opt.unwrap()
         let method_start = trait_method_starts[trait_idx]
-        let method_count = trait_method_counts[trait_idx]
+        let own_decl = trait_decl_nodes.get(trait_sym) ?? 0
+        let method_count = if own_decl != 0: pool.trait_method_count(own_decl as NodeId) else: trait_method_counts[trait_idx]
         for mi in 0..method_count:
             let method_idx = method_start + mi
             if (trait_method_flags[method_idx] / FnFlags.GEN) % 2 == 1: continue
@@ -555,7 +604,7 @@ impl Codegen:
         var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
         if dyn_ft == 0:
             dyn_ft = ft
-        create_dyn_wrapper(impl_type_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx))
+        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx))
 
     mut fn finalize_trait_vtable_global(impl_type_sym: i32, trait_sym: i32, vtable_ty: i64, entries: &List[i64], method_count: i32):
         let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
@@ -585,11 +634,22 @@ impl Codegen:
         for mi in 0..method_count:
             let trait_method_idx = method_start + mi
             let method_sym: i32 = trait_method_names[trait_method_idx]
-            let registered = sema.lookup_method_fn(sema.impl_owner_key_symbol(impl_node), codegen_sema_sym_for(method_sym))
-            var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(impl_node, intern.resolve(method_sym as Symbol)))
+            let origin_trait_sym = trait_method_origin_traits[trait_method_idx]
+            var slot_impl = impl_node
+            if origin_trait_sym != 0 and origin_trait_sym != trait_sym:
+                let found_origin = find_impl_for_type_trait(impl_type_sym, origin_trait_sym)
+                if found_origin != 0:
+                    slot_impl = found_origin
+            let sema_owner_key = sema.impl_owner_key_symbol(slot_impl)
+            let sema_method_sym = codegen_sema_sym_for(method_sym)
+            let sema_tidx = sema.trait_idx_for_impl(slot_impl)
+            var registered = if sema_tidx >= 0: sema.lookup_trait_method_fn(sema_owner_key, sema_tidx, sema_method_sym) else: 0
+            if registered == 0:
+                registered = sema.lookup_method_fn(sema_owner_key, sema_method_sym)
+            var impl_fn_sym = if registered != 0: codegen_sym_for_sema_sym(registered) else: intern.intern(impl_method_name_text(slot_impl, intern.resolve(method_sym as Symbol)))
             var fv = fn_values.get(impl_fn_sym)
             var ft = fn_fn_types.get(impl_fn_sym)
-            if not fv.is_some() or not ft.is_some():
+            if (not fv.is_some() or not ft.is_some()) and slot_impl == impl_node:
                 let slot_sym = lookup_impl_method_symbol_by_slot(impl_node, mi)
                 if slot_sym != 0:
                     impl_fn_sym = slot_sym
@@ -598,7 +658,8 @@ impl Codegen:
             if fv.is_some() and ft.is_some():
                 let fv_val = fv.unwrap() as i64
                 let ft_val = ft.unwrap() as i64
-                entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val))
+                let wrap_trait = if origin_trait_sym != 0: origin_trait_sym else: trait_sym
+                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val))
             else:
                 entries.push(wl_const_null(wl_ptr_type(context)))
 
@@ -688,8 +749,10 @@ impl Codegen:
         for mi in 0..method_count:
             let trait_method_idx = method_start + mi
             let method_sym: i32 = trait_method_names[trait_method_idx]
+            let origin_trait_sym = trait_method_origin_traits[trait_method_idx]
+            let slot_trait_text = if origin_trait_sym != 0: intern.resolve(origin_trait_sym as Symbol) else: trait_text
             let method_text = with_str_clone_ref(intern.resolve(method_sym as Symbol))
-            let row = sema.dyn_impl_method_row(concrete_sema_ty, trait_text, method_text)
+            let row = sema.dyn_impl_method_row(concrete_sema_ty, slot_trait_text, method_text)
             var fv: i64 = 0
             var ft: i64 = 0
             var wrapper_fn_sym: i32 = 0
@@ -1545,7 +1608,9 @@ impl Codegen:
         if cur == 0 or pool.kind(cur as NodeId) != NodeKind.NK_STRUCT_LIT:
             return 0
         let resolved = sema.resolve_alias(expected_tid as TypeId)
-        if sema.get_type_kind(resolved) != TypeKind.TY_STRUCT:
+        let rtk = sema.get_type_kind(resolved)
+        let is_generic_struct = rtk == TypeKind.TY_GENERIC_INST and sema.type_reflection_field_count(resolved as i32) > 0
+        if rtk != TypeKind.TY_STRUCT and not is_generic_struct:
             return 0
         let struct_ty = sema_type_to_llvm(resolved)
         if struct_ty == 0 or wl_get_type_kind(struct_ty) != wl_struct_type_kind():
@@ -1560,9 +1625,9 @@ impl Codegen:
             let llvm_field_ty = wl_struct_get_type_at(struct_ty, li)
             fields.push(build_default_value(llvm_field_ty))
 
-        let te_start = sema.get_type_d1(resolved)
-        let source_field_count = sema.get_type_d2(resolved)
-        if is_union_struct_index(struct_idx):
+        let te_start = if is_generic_struct: 0 else: sema.get_type_d1(resolved)
+        let source_field_count = if is_generic_struct: sema.type_reflection_field_count(resolved as i32) else: sema.get_type_d2(resolved)
+        if not is_generic_struct and is_union_struct_index(struct_idx):
             for fi in 0..source_field_count:
                 let field_name = sema.type_extra[(te_start + fi * 3)]
                 let field_tid: i32 = sema.type_extra[(te_start + fi * 3 + 1)]
@@ -1593,9 +1658,9 @@ impl Codegen:
             return wl_const_named_struct(struct_ty, list_data_i64(fields), llvm_field_count)
         var all_match = true
         for fi in 0..source_field_count:
-            let field_name = sema.type_extra[(te_start + fi * 3)]
-            let field_tid: i32 = sema.type_extra[(te_start + fi * 3 + 1)]
-            let default_node = sema.type_extra[(te_start + fi * 3 + 2)]
+            let field_name = if is_generic_struct: sema.type_reflection_field_name(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3)]
+            let field_tid: i32 = if is_generic_struct: sema.type_reflection_field_type_frozen(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3 + 1)]
+            let default_node = if is_generic_struct: 0 else: sema.type_extra[(te_start + fi * 3 + 2)]
             let llvm_idx = get_llvm_field_index(struct_ty, fi)
             if llvm_idx < 0 or llvm_idx >= llvm_field_count:
                 return 0
@@ -1817,7 +1882,7 @@ impl Codegen:
                 return 0
             return eval_const_array_elements(pool.get_data0(cur as NodeId), elem_count, elem_tid as i32, elem_llvm)
 
-        if tk == TypeKind.TY_STRUCT:
+        if tk == TypeKind.TY_STRUCT or (tk == TypeKind.TY_GENERIC_INST and sema.type_reflection_field_count(resolved as i32) > 0):
             return try_eval_const_struct_llvm(cur, resolved as i32)
 
         if tk == TypeKind.TY_VECTOR:

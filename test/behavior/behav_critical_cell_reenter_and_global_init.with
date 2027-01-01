@@ -1,0 +1,39 @@
+//! expect-stdout: ok reenter-trapped nonzero-global
+
+use core.sync.CriticalCell
+use std.fs
+use std.os
+use std.process
+
+type NonZeroState {
+    cursor: usize,
+    end: usize,
+}
+
+global NONZERO_CELL: CriticalCell[NonZeroState] = CriticalCell.new(NonZeroState {
+    cursor: 0x2000_0000usize,
+    end: 0x2001_0000usize,
+})
+
+global REENTER_CELL: CriticalCell[i64] = CriticalCell.new(1)
+
+fn main:
+    let argv = args()
+    if argv.len() >= 2 and argv[1] == "--reenter":
+        let _ = REENTER_CELL.update((v) =>
+            let inner = REENTER_CELL.get()
+            (v + inner, 0)
+        )
+        return
+    let s = NONZERO_CELL.get()
+    assert(s.cursor == 0x2000_0000usize)
+    assert(s.end == 0x2001_0000usize)
+    let _ = mkdir_p("out/tmp")
+    let out_p = "out/tmp/behav_critical_cell_reenter.out"
+    let err_p = "out/tmp/behav_critical_cell_reenter.err"
+    let r = run_to_files(&[argv[0], "--reenter"], out_p, err_p, 5000)
+    assert(not r.timed_out, "expected reentrant CriticalCell to trap immediately, not time out")
+    assert(r.code != 0, f"expected reentrant CriticalCell to fail, got rc={r.code}")
+    let err_text = read_file(err_p).unwrap_or("")
+    assert(err_text.contains("reentrant CriticalCell access"), f"expected reentrancy panic message, got: {err_text}")
+    print("ok reenter-trapped nonzero-global")

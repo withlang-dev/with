@@ -132,7 +132,12 @@ fn br_excluded_source(ctx: &ActionCtx, path: &str) -> bool:
 
 fn br_collect_stdlib_files(ctx: &ActionCtx) -> List[str]:
     let files: List[str] = List.new()
-    let all_files = br_sorted_paths(ctx.fs().list_files("lib/std"))
+    let raw_files = []
+    for p in ctx.fs().list_files("lib/core"):
+        raw_files.push(p)
+    for p in ctx.fs().list_files("lib/std"):
+        raw_files.push(p)
+    let all_files = br_sorted_paths(raw_files)
     for i in 0..all_files.len():
         let path = br_normalize_path_separators(all_files[i])
         if path.ends_with(".with") and not br_excluded_source(ctx, path):

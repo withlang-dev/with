@@ -1,0 +1,8 @@
+//! expect-check-fail: holds an `Interior`
+
+use core.sync.CriticalCell
+
+const BAD: CriticalCell[i32] = CriticalCell.new(1)
+
+fn main:
+    let _ = BAD.get()

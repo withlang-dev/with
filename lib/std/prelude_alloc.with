@@ -1,5 +1,7 @@
 // std.prelude_alloc — ambient imports for no_std + alloc.
 
+use core.alloc.Allocator
+use core.sync.CriticalCell
 use std.string
 use std.builtins
 use std.numeric

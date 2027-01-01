@@ -307,12 +307,13 @@ fn pkg_bundle_std_unit_slug(unit: &str) -> str:
     pkg_bundle_std_unit_display(unit).replace(".", "_")
 
 fn pkg_bundle_resolve_std_use(dotted: &str) -> str:
-    if not dotted.starts_with("std."): return ""
+    if not (dotted.starts_with("std.") or dotted.starts_with("core.")): return ""
     let rel_primary = dotted.replace(".", "/") ++ ".with"
     if embedded_std_source(rel_primary).len() > 0:
         return rel_primary
     let last_dot = dotted.rfind(".")
-    if last_dot > 3:
+    let min_dot = if dotted.starts_with("core."): 4 else: 3
+    if last_dot > min_dot:
         let rel_fallback = dotted.slice(0, last_dot).replace(".", "/") ++ ".with"
         if embedded_std_source(rel_fallback).len() > 0:
             return rel_fallback

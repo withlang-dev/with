@@ -15604,14 +15604,15 @@ impl MirBuilder:
                 terminate(TermKind.TK_CALL, bu_fn_op, bu_args_id, bu_place, bu_next)
                 switch_to(bu_next)
                 return call_result_operand(bu_result, bu_place, bu_ret_ty)
-            if ast.kind(callee as NodeId) == NodeKind.NK_IDENT and callee_kind == CallCalleeKind.AtomicFence:
-                let ifn_args: List[i32] = []
+            if ast.kind(callee as NodeId) == NodeKind.NK_IDENT and (callee_kind == CallCalleeKind.AtomicFence or callee_kind == CallCalleeKind.CriticalEnter or callee_kind == CallCalleeKind.CriticalExit):
+                let ifn_args = []
                 let ifn_as = ast.get_data1(node as NodeId)
                 for ifn_ai in 0..ast.get_data2(node as NodeId):
                     ifn_args.push(lower_expr(ast.get_extra(ifn_as + ifn_ai)))
                 let ifn_args_id = body.new_call_args(ifn_args)
                 body.set_call_ast_node(ifn_args_id, node)
-                body.set_call_intrinsic(ifn_args_id, MirIntrinsic.ATOMIC_FENCE)
+                let ifn_intr = if callee_kind == CallCalleeKind.CriticalEnter: MirIntrinsic.CRITICAL_ENTER else if callee_kind == CallCalleeKind.CriticalExit: MirIntrinsic.CRITICAL_EXIT else: MirIntrinsic.ATOMIC_FENCE
+                body.set_call_intrinsic(ifn_args_id, ifn_intr)
                 let ifn_callee = unit_operand()
                 let ifn_result = new_temp(sema.ty_void as i32)
                 let ifn_place = place_for_local(ifn_result)
