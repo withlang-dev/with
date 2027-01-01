@@ -1,0 +1,8 @@
+//! args: --no-runtime
+//! expect-check-fail: requires the fiber runtime
+
+use std.time
+
+fn main:
+    let f = sleep
+    let _ = f

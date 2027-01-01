@@ -1556,7 +1556,7 @@ impl Zcu:
         let source_dir = frontend_dirname(path)
         reset_for_new_invocation(source_dir, path, "")
         project_config = cfg
-        set_prelude_mode(compilation_effective_prelude_mode(prelude_mode, project_config.no_std, project_config.alloc_mode))
+        set_prelude_mode(compilation_effective_prelude_mode(prelude_mode, project_config.no_std, project_config.alloc_mode, project_config.runtime_available))
         if project_config.manifest_error.len() > 0:
             runtime_eprint("error: invalid with.toml: " ++ project_config.manifest_error)
             set_resolve_snapshot(ResolveResult.init(), path)
@@ -1591,7 +1591,7 @@ impl Zcu:
         let source_dir = frontend_dirname(path)
         reset_for_new_invocation(source_dir, path, "")
         project_config = cfg
-        set_prelude_mode(compilation_effective_prelude_mode(prelude_mode, project_config.no_std, project_config.alloc_mode))
+        set_prelude_mode(compilation_effective_prelude_mode(prelude_mode, project_config.no_std, project_config.alloc_mode, project_config.runtime_available))
         if project_config.manifest_error.len() > 0:
             runtime_eprint("error: invalid with.toml: " ++ project_config.manifest_error)
             set_resolve_snapshot(ResolveResult.init(), path)

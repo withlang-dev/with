@@ -1707,7 +1707,7 @@ fn link_stage_symbol_is_compiler_owned_alloc_abi(clean: &str) -> bool:
     clean == "__with_global_alloc" or clean == "__with_global_dealloc" or clean == "__with_global_alloc_zeroed" or clean == "__with_global_realloc" or clean == "__with_oom_panic" or clean == "__with_no_std_panic"
 
 fn link_stage_symbol_is_forbidden_in_no_runtime(clean: &str) -> bool:
-    clean.starts_with("with_fiber_") or clean.starts_with("with_channel_") or clean.starts_with("with_scope_") or clean == "with_runtime_init" or clean == "with_runtime_run" or clean == "with_runtime_run_one_step" or clean == "with_runtime_shutdown" or clean == "with_runtime_configure_fibers" or clean == "with_runtime_core_init" or clean == "with_runtime_has_fibers" or clean == "with_runtime_fiber_is_completed" or clean == "with_runtime_fiber_completion_sequence"
+    clean.starts_with("with_fiber_") or clean.starts_with("with_channel_") or clean.starts_with("with_scope_") or clean.starts_with("rt_fiber_") or clean.starts_with("with_runtime_core_") or clean.starts_with("with_runtime_fiber_") or clean.starts_with("with_runtime_take_") or clean.starts_with("with_runtime_current_") or clean.starts_with("with_runtime_completed_") or clean == "sigaltstack" or clean == "with_install_interrupt_handlers" or clean == "rt_compat_install_interrupt_handlers" or clean == "posix_interrupt_signal_handler" or clean == "with_runtime_init" or clean == "with_runtime_run" or clean == "with_runtime_run_one_step" or clean == "with_runtime_shutdown" or clean == "with_runtime_configure_fibers" or clean == "with_runtime_has_fibers" or clean == "with_runtime_request_cancel"
 
 fn link_stage_build_forbidden_core_alloc_set() -> HashSet[str]:
     var out: HashSet[str] = []
@@ -1966,38 +1966,127 @@ fn link_stage_defined_symbols_for_object(obj_path: &str) -> LinkDefinedSymbols:
     LinkDefinedSymbols { ok: false, symbols: List[str].with_capacity(0) }
 
 fn link_stage_resolve_restricted_lib(name: &str, search_paths: &List[str]) -> str:
+    if name.starts_with(":") and name.len() > 1:
+        let exact = name.slice(1, name.len())
+        for dir in search_paths:
+            let exact_path = dir ++ "/" ++ exact
+            if link_stage_file_exists(exact_path) and with_fs_is_dir(exact_path) == 0:
+                return exact_path
+        return ""
     for dir in search_paths:
         let a_path = dir ++ "/lib" ++ name ++ ".a"
-        if link_stage_file_exists(a_path):
+        if link_stage_file_exists(a_path) and with_fs_is_dir(a_path) == 0:
             return a_path
         let lib_path = dir ++ "/" ++ name ++ ".lib"
-        if link_stage_file_exists(lib_path):
+        if link_stage_file_exists(lib_path) and with_fs_is_dir(lib_path) == 0:
             return lib_path
+        let dylib_path = dir ++ "/lib" ++ name ++ ".dylib"
+        if link_stage_file_exists(dylib_path) and with_fs_is_dir(dylib_path) == 0:
+            return dylib_path
+        let so_path = dir ++ "/lib" ++ name ++ ".so"
+        if link_stage_file_exists(so_path) and with_fs_is_dir(so_path) == 0:
+            return so_path
     ""
+
+fn link_stage_is_object_or_archive_ext(path: &str) -> bool:
+    path.ends_with(".o") or path.ends_with(".obj") or path.ends_with(".a") or path.ends_with(".lib") or path.ends_with(".dylib") or path.ends_with(".so")
+
+fn link_stage_linker_flag_takes_value(flag: &str) -> bool:
+    flag == "-rpath" or flag == "--rpath" or flag == "-R" or flag == "-F" or flag == "-framework" or flag == "-weak_framework" or flag == "-syslibroot" or flag == "-isysroot" or flag == "-install_name" or flag == "-soname" or flag == "-h" or flag == "-u" or flag == "-e" or flag == "-o" or flag == "-arch" or flag == "-sdk_version" or flag == "-order_file" or flag == "-exported_symbols_list" or flag == "-unexported_symbols_list" or flag == "--version-script" or flag == "-T" or flag == "-m" or flag == "-z" or flag == "-entry" or flag == "-segaddr" or flag == "-sub_library" or flag == "-sub_umbrella" or flag == "-umbrella" or flag == "-allowable_client" or flag == "-exported_symbol" or flag == "-unexported_symbol"
+
+fn link_stage_split_rsp_tokens(text: &str) -> List[str]:
+    let out = List[str].with_capacity(0)
+    var cur = StringBuilder.new()
+    var in_tok = false
+    var quote = 0u8
+    var i = 0
+    while i < text.len():
+        let b = text[i]
+        if quote != 0:
+            if b == quote:
+                quote = 0
+            else if b == '\\' and quote == '"' and i + 1 < text.len():
+                i += 1
+                cur.push_str(text.slice(i, i + 1))
+            else:
+                cur.push_str(text.slice(i, i + 1))
+        else if b == '"' or b == '\'':
+            quote = b
+            in_tok = true
+        else if b == ' ' or b == '\t' or b == '\n' or b == '\r':
+            if in_tok:
+                out.push(cur.to_str())
+                cur = StringBuilder.new()
+                in_tok = false
+        else:
+            cur.push_str(text.slice(i, i + 1))
+            in_tok = true
+        i += 1
+    if in_tok:
+        out.push(cur.to_str())
+    out
+
+fn link_stage_expand_rsp_args(raw_args: &List[str], depth: i32) -> LinkRestrictedInputs:
+    let expanded = List[str].with_capacity(0)
+    if depth > 8:
+        return LinkRestrictedInputs { ok: false, paths: expanded, error: "response file nesting exceeded limit (8)" }
+    var ri = 0
+    while ri < raw_args.len():
+        let la = raw_args[ri]
+        if la == "-Xlinker" and ri + 1 < raw_args.len():
+            let inner = [with_str_clone_ref(raw_args[ri + 1])]
+            let nested = link_stage_expand_rsp_args(inner, depth)
+            if not nested.ok:
+                return nested
+            for tok in nested.paths:
+                expanded.push(tok)
+            ri += 2
+            continue
+        if la.starts_with("-Wl,"):
+            let parts = la.slice(4, la.len()).split(",")
+            let wl_list = List[str].with_capacity(parts.len())
+            for part in parts:
+                if part.len() > 0:
+                    wl_list.push(part.to_owned())
+            let nested = link_stage_expand_rsp_args(wl_list, depth)
+            if not nested.ok:
+                return nested
+            for tok in nested.paths:
+                expanded.push(tok)
+            ri += 1
+            continue
+        if la.starts_with("@") and la.len() > 1:
+            let rsp_path = la.slice(1, la.len())
+            if not link_stage_file_exists(rsp_path) or with_fs_is_dir(rsp_path) != 0:
+                return LinkRestrictedInputs { ok: false, paths: expanded, error: "unreadable response file '" ++ rsp_path ++ "'" }
+            let rsp_text = runtime_read_file(rsp_path)
+            let tokens = link_stage_split_rsp_tokens(rsp_text)
+            let nested = link_stage_expand_rsp_args(tokens, depth + 1)
+            if not nested.ok:
+                return nested
+            for tok in nested.paths:
+                expanded.push(tok)
+        else:
+            expanded.push(with_str_clone_ref(la))
+        ri += 1
+    LinkRestrictedInputs { ok: true, paths: expanded, error: "" }
 
 fn link_stage_collect_restricted_inputs(obj_path: &str, extra_objects: &List[str], link_libs: &List[str], link_search_paths: &List[str], link_args: &List[str]) -> LinkRestrictedInputs:
     let paths = [with_str_clone_ref(obj_path)]
     for eo in extra_objects:
+        if not link_stage_file_exists(eo) or with_fs_is_dir(eo) != 0:
+            return LinkRestrictedInputs { ok: false, paths, error: "missing link input '" ++ eo ++ "'" }
         paths.push(with_str_clone_ref(eo))
     let search_dirs = []
     for sp in link_search_paths:
         search_dirs.push(with_str_clone_ref(sp))
-    let expanded = []
-    for la in link_args:
-        if la.starts_with("@") and la.len() > 1:
-            let rsp_path = la.slice(1, la.len())
-            if not link_stage_file_exists(rsp_path):
-                return LinkRestrictedInputs { ok: false, paths, error: "unreadable response file '" ++ rsp_path ++ "'" }
-            let rsp_text = runtime_read_file(rsp_path)
-            for tok in rsp_text.split("\n"):
-                let trimmed = tok.trim()
-                if trimmed.len() > 0:
-                    for part in trimmed.split(" "):
-                        let p = part.trim()
-                        if p.len() > 0:
-                            expanded.push(p.to_owned())
-        else:
-            expanded.push(with_str_clone_ref(la))
+    let exp_res = link_stage_expand_rsp_args(link_args, 0)
+    if not exp_res.ok:
+        return LinkRestrictedInputs { ok: false, paths, error: exp_res.error }
+    let expanded = exp_res.paths
+    let pending_libs = List[str].with_capacity(0)
+    for lib in link_libs:
+        pending_libs.push(with_str_clone_ref(lib))
     var i = 0
     while i < expanded.len():
         let arg = expanded[i]
@@ -2009,34 +2098,36 @@ fn link_stage_collect_restricted_inputs(obj_path: &str, extra_objects: &List[str
             search_dirs.push(arg.slice(2, arg.len()).to_owned())
             i = i + 1
             continue
-        if (arg == "-force_load" or arg == "-Wl,-force_load") and i + 1 < expanded.len():
-            paths.push(with_str_clone_ref(expanded[i + 1]))
+        if arg == "-force_load" and i + 1 < expanded.len():
+            let fl_path = expanded[i + 1]
+            if not link_stage_file_exists(fl_path) or with_fs_is_dir(fl_path) != 0:
+                return LinkRestrictedInputs { ok: false, paths, error: "missing link input '" ++ fl_path ++ "'" }
+            paths.push(with_str_clone_ref(fl_path))
             i = i + 2
             continue
-        if arg.starts_with("-Wl,"):
-            for part in arg.slice(4, arg.len()).split(","):
-                if part.len() == 0 or part.starts_with("-"):
-                    continue
-                if link_stage_file_exists(part) and (part.ends_with(".o") or part.ends_with(".obj") or part.ends_with(".a") or part.ends_with(".lib")):
-                    paths.push(part.to_owned())
-            i = i + 1
-            continue
         if arg == "-l" and i + 1 < expanded.len():
-            let resolved = link_stage_resolve_restricted_lib(expanded[i + 1], search_dirs)
-            if resolved.len() > 0:
-                paths.push(resolved)
+            pending_libs.push(with_str_clone_ref(expanded[i + 1]))
             i = i + 2
             continue
         if arg.starts_with("-l") and arg.len() > 2:
-            let resolved = link_stage_resolve_restricted_lib(arg.slice(2, arg.len()), search_dirs)
-            if resolved.len() > 0:
-                paths.push(resolved)
+            pending_libs.push(arg.slice(2, arg.len()).to_owned())
             i = i + 1
             continue
-        if not arg.starts_with("-") and (arg.ends_with(".o") or arg.ends_with(".obj") or arg.ends_with(".a") or arg.ends_with(".lib") or link_stage_file_exists(arg)):
-            paths.push(with_str_clone_ref(arg))
+        if arg == "-platform_version":
+            i = i + 4
+            continue
+        if link_stage_linker_flag_takes_value(arg) and i + 1 < expanded.len():
+            i = i + 2
+            continue
+        if not arg.starts_with("-"):
+            if link_stage_is_object_or_archive_ext(arg):
+                if not link_stage_file_exists(arg) or with_fs_is_dir(arg) != 0:
+                    return LinkRestrictedInputs { ok: false, paths, error: "missing link input '" ++ arg ++ "'" }
+                paths.push(with_str_clone_ref(arg))
+            else if link_stage_file_exists(arg) and with_fs_is_dir(arg) == 0:
+                paths.push(with_str_clone_ref(arg))
         i = i + 1
-    for lib in link_libs:
+    for lib in pending_libs:
         let resolved = link_stage_resolve_restricted_lib(lib, search_dirs)
         if resolved.len() > 0:
             paths.push(resolved)
@@ -2074,15 +2165,43 @@ fn link_stage_undef_find_forbidden_fiber_symbol(undef: &str) -> str:
         start = end + 1
     ""
 
-fn link_stage_manifest_find_forbidden_fiber_symbol(manifest: &str) -> str:
+fn link_stage_manifest_find_forbidden_fiber_symbols(manifest: &str) -> str:
     let imports = bundle_manifest_rows(manifest, "import")
+    let out = List[str].with_capacity(0)
     for row in imports:
         if bundle_row_field(row, 1) != "rt":
             continue
         let sym = bundle_row_field(row, 0)
-        if link_stage_symbol_is_forbidden_in_no_runtime(sym):
-            return sym
-    ""
+        if link_stage_symbol_is_forbidden_in_no_runtime(sym) and not out.contains(sym):
+            out.push(sym)
+    out.join(", ")
+
+fn link_stage_format_bundle_fiber_incompat(kind: &str, name: &str, manifest: &str, bad_syms: &str, runtime_profile: i32) -> str:
+    let b_target = link_stage_bundle_manifest_field(manifest, "target")
+    let b_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
+    let tgt_text = if b_target.len() > 0: b_target else: target_spec_resolved_name()
+    let abi_text = if b_abi.len() > 0: b_abi else: "(unrecorded)"
+    "error: " ++ kind ++ " '" ++ name ++ "' (target " ++ tgt_text ++ ", abi " ++ abi_text ++ ") imports fiber runtime symbol(s) [" ++ bad_syms ++ "] forbidden in " ++ runtime_profile_name(runtime_profile) ++ " profile"
+
+fn link_stage_verify_no_runtime_object(chk_obj: &str, label: &str, runtime_profile: i32) -> bool:
+    let inp_undef = link_stage_undefined_symbols_for_object_for_profile(chk_obj, runtime_profile)
+    if inp_undef == "<probe-failed>":
+        with_eprint("error: link: unreadable undefined-symbol table in " ++ label ++ " '" ++ chk_obj ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+        return false
+    let bad_inp_undef = link_stage_undef_find_forbidden_fiber_symbol(inp_undef)
+    if bad_inp_undef.len() > 0:
+        with_eprint("error: link: " ++ label ++ " '" ++ chk_obj ++ "' references forbidden fiber/scheduler runtime symbol '" ++ bad_inp_undef ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+        return false
+    let defs = link_stage_defined_symbols_for_object(chk_obj)
+    if not defs.ok:
+        with_eprint("error: link: unreadable object or archive format in " ++ label ++ " '" ++ chk_obj ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+        return false
+    for raw_sym in defs.symbols:
+        let clean = link_stage_undef_strip_abi_prefix(raw_sym)
+        if link_stage_symbol_is_forbidden_in_no_runtime(clean):
+            with_eprint("error: link: " ++ label ++ " '" ++ chk_obj ++ "' defines forbidden fiber/scheduler runtime symbol '" ++ clean ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+            return false
+    true
 
 fn link_stage_undefined_symbols_need_helpers_runtime(undef: &str) -> bool:
     if undef == "<probe-failed>":
@@ -2196,18 +2315,22 @@ fn link_stage_runtime_root_bundle_dir() -> str:
         return link_stage_dirname(art.rt_obj_path)
     ""
 
-fn link_stage_embedded_rt_slot_index() -> i32:
+fn link_stage_embedded_rt_slot_index_for_profile(want_profile: &str) -> i32:
+    let want_name = runtime_artifact_bundle_name_for_profile(want_profile)
     for bi in 0..embedded_bundle_count():
-        if embedded_bundle_name(bi) == "rt" and embedded_bundle_present(bi) and embedded_bundle_for_this_target(bi):
+        if embedded_bundle_name(bi) == want_name and embedded_bundle_present(bi) and embedded_bundle_for_this_target(bi):
             return bi as i32
     -1
 
-fn link_stage_has_corrupt_embedded_rt() -> bool:
-    let bi = link_stage_embedded_rt_slot_index()
+fn link_stage_embedded_rt_slot_index() -> i32:
+    link_stage_embedded_rt_slot_index_for_profile("")
+
+fn link_stage_has_corrupt_embedded_rt_for_profile(want_profile: &str) -> bool:
+    let target = target_spec_resolved_name()
+    let profile = if want_profile.len() > 0: want_profile.to_owned() else: runtime_artifact_default_profile_for_target(target)
+    let bi = link_stage_embedded_rt_slot_index_for_profile(profile)
     if bi < 0 or not link_stage_embedded_runtime_is_this_generation():
         return false
-    let target = target_spec_resolved_name()
-    let profile = runtime_artifact_default_profile_for_target(target)
     let want_abi = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
     let want_gen = if compiler_generation_is_stamped(): compiler_generation() else: ""
     let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
@@ -2215,15 +2338,20 @@ fn link_stage_has_corrupt_embedded_rt() -> bool:
     let rt_data = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
     not runtime_artifact_validate_bundle("embedded runtime bundle", "embedded", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, compiler_generation_is_stamped(), false).ok
 
+fn link_stage_has_corrupt_embedded_rt() -> bool:
+    link_stage_has_corrupt_embedded_rt_for_profile("")
+
 fn link_stage_attach_aux_objects(mut art: RuntimeArtifact, variant_dir: &str, extract_embedded: bool) -> RuntimeArtifact:
     if not art.ok or target_spec_is_wasm():
         return art
+    let attach_fiber_asm = art.profile != "hosted-no-runtime"
     if variant_dir.len() > 0:
-        let fa_disk = variant_dir ++ "/fiber_asm.o"
-        let fa_bytes = runtime_read_file(fa_disk)
-        if fa_bytes.len() > 0:
-            art.fiber_asm_path = fa_disk
-            art.fiber_asm_sha = bundle_text_sha256(fa_bytes)
+        if attach_fiber_asm:
+            let fa_disk = variant_dir ++ "/fiber_asm.o"
+            let fa_bytes = runtime_read_file(fa_disk)
+            if fa_bytes.len() > 0:
+                art.fiber_asm_path = fa_disk
+                art.fiber_asm_sha = bundle_text_sha256(fa_bytes)
         let cs_disk = variant_dir ++ "/cimport_stubs.o"
         let cs_bytes = runtime_read_file(cs_disk)
         if cs_bytes.len() > 0:
@@ -2233,7 +2361,7 @@ fn link_stage_attach_aux_objects(mut art: RuntimeArtifact, variant_dir: &str, ex
         let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
         let generation = compiler_generation()
         let generation_key = if generation.len() > 16: generation.slice(0, 16) else: generation
-        if art.fiber_asm_path.len() == 0:
+        if attach_fiber_asm and art.fiber_asm_path.len() == 0:
             let fa_emb = link_stage_embedded_runtime_object("fiber_asm.o")
             if fa_emb.len() > 0 and runtime_mkdir_p(tmp_dir) == 0:
                 let fa_tmp = tmp_dir ++ "/" ++ generation_key ++ "_fiber_asm.o"
@@ -2258,6 +2386,7 @@ fn link_stage_resolve_runtime_artifact_no_env_root(want_profile: &str) -> Runtim
 fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: bool, require_pic: bool, allow_env_root: bool) -> RuntimeArtifact:
     let target = target_spec_resolved_name()
     let profile = if want_profile.len() > 0: want_profile.to_owned() else: runtime_artifact_default_profile_for_target(target)
+    let stem = runtime_artifact_bundle_name_for_profile(profile)
     let want_abi = if compiler_abi_sha_is_stamped(): compiler_abi_sha() else: ""
     let want_gen = if compiler_generation_is_stamped(): compiler_generation() else: ""
     let enforce_gen = compiler_generation_is_stamped()
@@ -2265,15 +2394,15 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
     let explicit = if allow_env_root: runtime_getenv("WITH_RUNTIME_ROOT") ++ "" else: ""
     if explicit.len() > 0:
         let variant_dir = if target_spec_is_native(): with_str_clone_ref(explicit) else: explicit ++ "/cross/" ++ target_spec_name()
-        let manifest = runtime_read_file(variant_dir ++ "/rt.manifest")
-        let wi_text = runtime_read_file(variant_dir ++ "/rt.wi")
-        let rt_data = runtime_read_file(variant_dir ++ "/rt.o")
+        let manifest = runtime_read_file(variant_dir ++ "/" ++ stem ++ ".manifest")
+        let wi_text = runtime_read_file(variant_dir ++ "/" ++ stem ++ ".wi")
+        let rt_data = runtime_read_file(variant_dir ++ "/" ++ stem ++ ".o")
         if manifest.len() > 0 or wi_text.len() > 0:
             var art = runtime_artifact_validate_bundle("WITH_RUNTIME_ROOT=" ++ variant_dir, "disk", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, enforce_gen, require_pic)
             if not art.ok:
                 if art.error.contains("generation mismatch"):
-                    if target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_matches_embedded(variant_dir):
-                        let bi = link_stage_embedded_rt_slot_index()
+                    if target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_matches_embedded_for_profile(variant_dir, profile):
+                        let bi = link_stage_embedded_rt_slot_index_for_profile(profile)
                         if bi >= 0:
                             let emb_manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
                             let emb_wi = embedded_bundle_interface_text(bi)
@@ -2281,14 +2410,14 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
                             var d132_art = runtime_artifact_validate_bundle("D132 witness " ++ variant_dir, "d132-disk-witness", emb_manifest, emb_wi, emb_obj, target, profile, want_abi, want_gen, enforce_gen, require_pic)
                             if not d132_art.ok:
                                 return d132_art
-                            d132_art.rt_obj_path = variant_dir ++ "/rt.o"
+                            d132_art.rt_obj_path = variant_dir ++ "/" ++ stem ++ ".o"
                             return link_stage_attach_aux_objects(d132_art, variant_dir, extract_obj)
                     art.error = art.error ++ " (would mix compiler generations)"
                 return art
-            art.rt_obj_path = variant_dir ++ "/rt.o"
+            art.rt_obj_path = variant_dir ++ "/" ++ stem ++ ".o"
             return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
         if rt_data.len() == 0 and target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_producer(explicit) == compiler_generation():
-            let bi = link_stage_embedded_rt_slot_index()
+            let bi = link_stage_embedded_rt_slot_index_for_profile(profile)
             if bi >= 0:
                 let emb_manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
                 let emb_wi = embedded_bundle_interface_text(bi)
@@ -2298,13 +2427,13 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
                     return art
                 if extract_obj:
                     let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
-                    let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, "rt", target, art.wi_sha, emb_obj)
+                    let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, stem, target, art.wi_sha, emb_obj)
                     if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(emb_obj, obj_path):
                         return runtime_artifact_fail("could not extract embedded runtime bundle to " ++ obj_path)
                     art.rt_obj_path = obj_path
                 return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
-        if target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_matches_embedded(variant_dir):
-            let bi = link_stage_embedded_rt_slot_index()
+        if target_spec_is_native() and link_stage_embedded_runtime_is_this_generation() and link_stage_runtime_dir_matches_embedded_for_profile(variant_dir, profile):
+            let bi = link_stage_embedded_rt_slot_index_for_profile(profile)
             if bi >= 0:
                 let emb_manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(bi) as *const u8, embedded_bundle_manifest_end(bi) as *const u8)
                 let emb_wi = embedded_bundle_interface_text(bi)
@@ -2312,11 +2441,11 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
                 var art = runtime_artifact_validate_bundle("D132 witness " ++ variant_dir, "d132-disk-witness", emb_manifest, emb_wi, emb_obj, target, profile, want_abi, want_gen, enforce_gen, require_pic)
                 if not art.ok:
                     return art
-                art.rt_obj_path = variant_dir ++ "/rt.o"
+                art.rt_obj_path = variant_dir ++ "/" ++ stem ++ ".o"
                 return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
-        return runtime_artifact_fail(link_stage_runtime_generation_refusal())
+        return runtime_artifact_fail(link_stage_runtime_generation_refusal_for_profile(profile))
 
-    let emb_bi = link_stage_embedded_rt_slot_index()
+    let emb_bi = link_stage_embedded_rt_slot_index_for_profile(profile)
     if emb_bi >= 0 and link_stage_embedded_runtime_is_this_generation():
         let manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(emb_bi) as *const u8, embedded_bundle_manifest_end(emb_bi) as *const u8)
         let wi_text = embedded_bundle_interface_text(emb_bi)
@@ -2326,7 +2455,7 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
             return art
         if extract_obj:
             let tmp_dir = link_stage_artifact_root() ++ "/tmp/with_runtime"
-            let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, "rt", target, art.wi_sha, rt_data)
+            let obj_path = link_stage_extracted_bundle_obj_path(tmp_dir, stem, target, art.wi_sha, rt_data)
             if runtime_mkdir_p(tmp_dir) != 0 or link_stage_extract_blob(rt_data, obj_path):
                 return runtime_artifact_fail("could not extract embedded runtime bundle to " ++ obj_path)
             art.rt_obj_path = obj_path
@@ -2342,7 +2471,7 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
     var corrupt_match_err = ""
     for candidate in candidates:
         let variant_dir = if target_spec_is_native(): with_str_clone_ref(candidate) else: candidate ++ "/cross/" ++ target_spec_name()
-        let manifest = runtime_read_file(variant_dir ++ "/rt.manifest")
+        let manifest = runtime_read_file(variant_dir ++ "/" ++ stem ++ ".manifest")
         if manifest.len() == 0:
             continue
         let f_target = rt_manifest_single_field(manifest, "target")
@@ -2352,26 +2481,34 @@ fn link_stage_resolve_runtime_artifact_opts(want_profile: &str, extract_obj: boo
             let f_gen = rt_manifest_single_field(manifest, "generation")
             if not f_gen.present or f_gen.value != want_gen:
                 continue
-        let wi_text = runtime_read_file(variant_dir ++ "/rt.wi")
-        let rt_data = runtime_read_file(variant_dir ++ "/rt.o")
+        let wi_text = runtime_read_file(variant_dir ++ "/" ++ stem ++ ".wi")
+        let rt_data = runtime_read_file(variant_dir ++ "/" ++ stem ++ ".o")
         var art = runtime_artifact_validate_bundle("runtime root " ++ variant_dir, "disk", manifest, wi_text, rt_data, target, profile, want_abi, want_gen, enforce_gen, require_pic)
         if not art.ok:
             if corrupt_match_err.len() == 0:
                 corrupt_match_err = art.error
             continue
-        art.rt_obj_path = variant_dir ++ "/rt.o"
+        art.rt_obj_path = variant_dir ++ "/" ++ stem ++ ".o"
         return link_stage_attach_aux_objects(art, variant_dir, extract_obj)
     if corrupt_match_err.len() > 0:
         return runtime_artifact_fail(corrupt_match_err)
-    runtime_artifact_fail(link_stage_runtime_generation_refusal())
+    runtime_artifact_fail(link_stage_runtime_generation_refusal_for_profile(profile))
 
-fn link_stage_runtime_manifest_text() -> str:
-    let art = link_stage_resolve_runtime_artifact("", false, false)
+fn link_stage_runtime_manifest_text_for_profile(runtime_profile: i32) -> str:
+    let want_rt_profile = runtime_artifact_profile_for_compilation(runtime_profile, target_spec_resolved_name())
+    let art = link_stage_resolve_runtime_artifact(want_rt_profile, false, false)
     if art.ok: art.manifest_text else: ""
 
-fn link_stage_bundle_import_drift(name: &str, manifest: &str) -> str:
+fn link_stage_runtime_manifest_text() -> str:
+    link_stage_runtime_manifest_text_for_profile(RT_PROFILE_HOSTED_RUNTIME())
+
+fn link_stage_bundle_import_drift_for_profile(name: &str, manifest: &str, runtime_profile: i32) -> str:
+    if not runtime_profile_allows_fibers(runtime_profile):
+        let bad_fiber = link_stage_manifest_find_forbidden_fiber_symbols(manifest)
+        if bad_fiber.len() > 0:
+            return link_stage_format_bundle_fiber_incompat("bundle", name, manifest, bad_fiber, runtime_profile)
     let imports = bundle_manifest_rows(manifest, "import")
-    let provides = bundle_manifest_rows(link_stage_runtime_manifest_text(), "provides")
+    let provides = bundle_manifest_rows(link_stage_runtime_manifest_text_for_profile(runtime_profile), "provides")
     if imports.len() == 0 or provides.len() == 0:
         if not compiler_generation_is_stamped():
             return ""
@@ -2388,10 +2525,13 @@ fn link_stage_bundle_import_drift(name: &str, manifest: &str) -> str:
         let wanted = bundle_row_field(row, 2)
         let provided = bundle_provided_contract(provides, symbol)
         if provided.len() == 0:
-            return "error: bundle '" ++ name ++ "' imports the runtime symbol `" ++ symbol ++ "`, which this compiler's runtime no longer provides; rebuild the bundle"
+            return "error: bundle '" ++ name ++ "' imports the runtime symbol `" ++ symbol ++ "`, which this compiler's runtime (" ++ runtime_profile_name(runtime_profile) ++ ") does not provide; rebuild the bundle"
         if provided != wanted:
             return "error: bundle '" ++ name ++ "' calls the runtime symbol `" ++ symbol ++ "` as `" ++ symbol ++ wanted ++ "`, but this compiler's runtime declares it `" ++ symbol ++ provided ++ "`; rebuild the bundle"
     ""
+
+fn link_stage_bundle_import_drift(name: &str, manifest: &str) -> str:
+    link_stage_bundle_import_drift_for_profile(name, manifest, RT_PROFILE_HOSTED_RUNTIME())
 
 fn link_stage_runtime_root_bundle_object() -> str:
     let dir = link_stage_runtime_root_bundle_dir()
@@ -2432,7 +2572,8 @@ fn link_stage_select_embedded_bundles_for_profile(undef: &str, needs_runtime: bo
     while changed:
         changed = false
         if need_rt and not rt_selected:
-            let rt_art = link_stage_resolve_runtime_artifact("", true, false)
+            let want_rt_profile = runtime_artifact_profile_for_compilation(runtime_profile, target_spec_resolved_name())
+            let rt_art = link_stage_resolve_runtime_artifact(want_rt_profile, true, false)
             if not rt_art.ok:
                 with_eprint("error: " ++ rt_art.error)
                 return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art }
@@ -2447,7 +2588,8 @@ fn link_stage_select_embedded_bundles_for_profile(undef: &str, needs_runtime: bo
             if not embedded_bundle_for_this_target(bi):
                 selected[bi] = true
                 continue
-            if embedded_bundle_name(bi) == "rt":
+            let emb_name = embedded_bundle_name(bi)
+            if emb_name == "rt" or emb_name == "rt_no_runtime":
                 selected[bi] = true
                 continue
             if not embedded_bundle_present(bi):
@@ -2457,9 +2599,9 @@ fn link_stage_select_embedded_bundles_for_profile(undef: &str, needs_runtime: bo
             if link_stage_bundle_provided_explicitly(manifest) or not link_stage_bundle_needed(manifest, all_undef):
                 continue
             if not runtime_profile_allows_fibers(runtime_profile):
-                let bad_manifest_sym = link_stage_manifest_find_forbidden_fiber_symbol(manifest)
+                let bad_manifest_sym = link_stage_manifest_find_forbidden_fiber_symbols(manifest)
                 if bad_manifest_sym.len() > 0:
-                    with_eprint("error: embedded bundle '" ++ name ++ "' imports fiber runtime symbol '" ++ bad_manifest_sym ++ "' forbidden in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                    with_eprint(link_stage_format_bundle_fiber_incompat("embedded bundle", name, manifest, bad_manifest_sym, runtime_profile))
                     return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
             let bundle_abi = link_stage_bundle_manifest_field(manifest, "abi-sha")
             if abi_identity_refuses_bundle(compiler_abi_sha(), bundle_abi):
@@ -2469,7 +2611,7 @@ fn link_stage_select_embedded_bundles_for_profile(undef: &str, needs_runtime: bo
             if bundle_target != target_spec_resolved_name():
                 with_eprint("error: embedded bundle '" ++ name ++ "' was built for target " ++ bundle_target ++ " but this link targets " ++ target_spec_resolved_name() ++ " (this compiler embeds no " ++ name ++ " bundle for that target)")
                 return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
-            let drift = link_stage_bundle_import_drift(name, manifest)
+            let drift = link_stage_bundle_import_drift_for_profile(name, manifest, runtime_profile)
             if drift.len() > 0:
                 with_eprint(drift)
                 return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
@@ -2499,6 +2641,15 @@ fn link_stage_select_embedded_bundles_for_profile(undef: &str, needs_runtime: bo
                     if bad_obj_sym.len() > 0:
                         with_eprint("error: embedded bundle '" ++ name ++ "' references fiber runtime symbol '" ++ bad_obj_sym ++ "' forbidden in " ++ runtime_profile_name(runtime_profile) ++ " profile")
                         return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
+                    let bundle_defs = link_stage_defined_symbols_for_object(obj_path)
+                    if not bundle_defs.ok:
+                        with_eprint("error: link: unreadable embedded bundle object '" ++ name ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                        return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
+                    for raw_bdef in bundle_defs.symbols:
+                        let clean_bdef = link_stage_undef_strip_abi_prefix(raw_bdef)
+                        if link_stage_symbol_is_forbidden_in_no_runtime(clean_bdef):
+                            with_eprint("error: embedded bundle '" ++ name ++ "' defines fiber runtime symbol '" ++ clean_bdef ++ "' forbidden in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                            return LinkBundleSelection { ok: false, objects: out, has_rt: false, rt_art: runtime_artifact_fail("") }
                 if all_undef != "<probe-failed>":
                     all_undef = all_undef ++ bundle_undef
                 if not need_rt and link_stage_undefined_symbols_need_helpers_runtime(bundle_undef):
@@ -2535,28 +2686,38 @@ fn link_stage_resolve_runtime_root() -> str:
 fn link_stage_named_runtime_root_is_this_generation(dir: &str):
     not compiler_generation_is_stamped() or link_stage_runtime_dir_producer(dir) == compiler_generation() or link_stage_runtime_dir_matches_embedded(dir)
 
-fn link_stage_runtime_dir_matches_embedded(dir: &str) -> bool: link_stage_runtime_dir_embedded_mismatch(dir).len() == 0
+fn link_stage_runtime_dir_matches_embedded_for_profile(dir: &str, want_profile: &str) -> bool:
+    link_stage_runtime_dir_embedded_mismatch_for_profile(dir, want_profile).len() == 0
+
+fn link_stage_runtime_dir_matches_embedded(dir: &str) -> bool:
+    link_stage_runtime_dir_embedded_mismatch_for_profile(dir, "").len() == 0
 
 fn link_stage_runtime_dir_embedded_mismatch(dir: &str) -> str:
+    link_stage_runtime_dir_embedded_mismatch_for_profile(dir, "")
+
+fn link_stage_runtime_dir_embedded_mismatch_for_profile(dir: &str, want_profile: &str) -> str:
     if not link_stage_embedded_runtime_is_this_generation():
         return f"this compiler's embedded runtime is generation {compiler_runtime_generation()}, not its own"
-    var compared = 0
+    let stem = runtime_artifact_bundle_name_for_profile(want_profile)
+    let rt_obj_name = stem ++ ".o"
+    var matched_rt_obj = false
     for bi in 0..embedded_bundle_count():
-        if embedded_bundle_name(bi) != "rt" or not embedded_bundle_present(bi) or not embedded_bundle_for_this_target(bi):
+        if embedded_bundle_name(bi) != stem or not embedded_bundle_present(bi) or not embedded_bundle_for_this_target(bi):
             continue
-        let on_disk = runtime_read_file(dir ++ "/rt.o")
+        let on_disk = runtime_read_file(dir ++ "/" ++ rt_obj_name)
         let embedded = link_stage_embedded_obj_slice(embedded_bundle_object_start(bi) as *const u8, embedded_bundle_object_end(bi) as *const u8)
-        let why = link_stage_runtime_object_mismatch("rt.o", on_disk, embedded, true)
+        let why = link_stage_runtime_object_mismatch(rt_obj_name, on_disk, embedded, true)
         if why.len() > 0: return why
-        compared += 1
-    let names = ["cimport_stubs.o", "fiber_asm.o"]
+        matched_rt_obj = true
+    if not matched_rt_obj:
+        return f"this compiler embeds no {rt_obj_name} witness for target {target_spec_resolved_name()}"
+    let names = if want_profile == "hosted-no-runtime": ["cimport_stubs.o"] else: ["cimport_stubs.o", "fiber_asm.o"]
     for name in names:
         let on_disk = runtime_read_file(dir ++ "/" ++ name)
         if on_disk.len() == 0: continue
         let why = link_stage_runtime_object_mismatch(name, on_disk, link_stage_embedded_runtime_object(name), false)
         if why.len() > 0: return why
-        compared += 1
-    if compared == 0: "it holds none of rt.o, cimport_stubs.o, fiber_asm.o" else: ""
+    ""
 
 fn link_stage_runtime_object_mismatch(name: &str, on_disk: &str, embedded: &str, required: bool) -> str:
     if on_disk.len() == 0:
@@ -2580,13 +2741,16 @@ fn link_stage_runtime_dir_is_this_generation(dir: &str) -> bool:
 fn link_stage_embedded_runtime_is_this_generation():
     not compiler_generation_is_stamped() or compiler_runtime_generation() == compiler_generation()
 
-fn link_stage_runtime_generation_refusal() -> str:
+fn link_stage_runtime_generation_refusal_for_profile(want_profile: &str) -> str:
     let explicit = runtime_getenv("WITH_RUNTIME_ROOT") ++ ""
     if explicit.len() > 0:
         let producer = link_stage_runtime_dir_producer(explicit)
         let recorded = if producer.len() > 0: producer else: "none recorded (no .producer)"
-        return "error: WITH_RUNTIME_ROOT=" ++ explicit ++ " holds runtime objects of compiler generation " ++ recorded ++ ", not this compiler's (" ++ compiler_generation() ++ "), and they are not the objects this compiler embeds (" ++ link_stage_runtime_dir_embedded_mismatch(explicit) ++ "); linking them would mix compiler generations (D30, #1815). Compile that root with this compiler."
+        return "error: WITH_RUNTIME_ROOT=" ++ explicit ++ " holds runtime objects of compiler generation " ++ recorded ++ ", not this compiler's (" ++ compiler_generation() ++ "), and they are not the objects this compiler embeds (" ++ link_stage_runtime_dir_embedded_mismatch_for_profile(explicit, want_profile) ++ "); linking them would mix compiler generations (D30, #1815). Compile that root with this compiler."
     "error: no runtime objects of this compiler's generation (" ++ compiler_generation() ++ ") to link: its embedded runtime is generation " ++ compiler_runtime_generation() ++ " (a stage1 carries the seed's) and no runtime directory holds this generation's; run `with build :dev`, which compiles out/bootstrap/lib with stage1 (D30, #1815)"
+
+fn link_stage_runtime_generation_refusal() -> str:
+    link_stage_runtime_generation_refusal_for_profile("")
 
 fn link_stage_runtime_variant_dir() -> str:
     let root = link_stage_resolve_runtime_root()
@@ -2811,6 +2975,14 @@ fn link_stage_link_object_to_binary_plan_with_units_profile(obj_path: &str, extr
             let why = if bad_fiber_sym.len() > 0: f"symbol '{bad_fiber_sym}'" else: "async runtime requirement"
             with_eprint("error: link: input references forbidden fiber/scheduler runtime " ++ why ++ " in " ++ runtime_profile_name(runtime_profile) ++ " profile")
             return link_stage_plan_fail()
+        if runtime_profile_allows_rt_bundle(runtime_profile):
+            let collected_b2 = link_stage_collect_restricted_inputs(obj_path, extra_objects, link_libs, link_search_paths, link_args)
+            if not collected_b2.ok:
+                with_eprint("error: link: " ++ collected_b2.error ++ " in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                return link_stage_plan_fail()
+            for chk_obj in collected_b2.paths:
+                if not link_stage_verify_no_runtime_object(chk_obj, "input", runtime_profile):
+                    return link_stage_plan_fail()
     if not runtime_profile_allows_rt_bundle(runtime_profile):
         let forbidden_rt = link_stage_build_forbidden_core_alloc_set()
         let bad_core_undef = link_stage_undef_find_forbidden_core_alloc_symbol(undef, forbidden_rt)
@@ -2846,9 +3018,12 @@ fn link_stage_link_object_to_binary_plan_with_units_profile(obj_path: &str, extr
     let bundle_sel = link_stage_select_embedded_bundles_for_profile(undef, link_stage_undefined_symbols_need_helpers_runtime(undef), runtime_profile)
     if not bundle_sel.ok:
         return link_stage_plan_fail()
+    if not runtime_profile_allows_fibers(runtime_profile) and bundle_sel.has_rt and bundle_sel.rt_art.rt_obj_path.len() > 0:
+        if not link_stage_verify_no_runtime_object(bundle_sel.rt_art.rt_obj_path, "runtime object", runtime_profile):
+            return link_stage_plan_fail()
     for bundle_object in bundle_sel.objects:
         extras.push(with_str_clone_ref(bundle_object))
-    if needs_fiber_runtime != 0 or (bundle_sel.has_rt and not target_spec_is_wasm()):
+    if runtime_profile_allows_fibers(runtime_profile) and (needs_fiber_runtime != 0 or (bundle_sel.has_rt and not target_spec_is_wasm())):
         let fa_path = if bundle_sel.has_rt and bundle_sel.rt_art.fiber_asm_path.len() > 0: with_str_clone_ref(bundle_sel.rt_art.fiber_asm_path) else: link_stage_find_runtime_object_path("fiber_asm.o")
         if fa_path.len() == 0:
             with_eprint("error: missing runtime/fiber_asm.o")
@@ -2858,6 +3033,9 @@ fn link_stage_link_object_to_binary_plan_with_units_profile(obj_path: &str, extr
     if link_stage_undefined_symbols_need_helpers_runtime(undef) and not link_stage_should_use_rt_core_from_undef(undef):
         let stubs_path = if bundle_sel.has_rt and bundle_sel.rt_art.cimport_stubs_path.len() > 0: with_str_clone_ref(bundle_sel.rt_art.cimport_stubs_path) else: link_stage_find_runtime_object_path("cimport_stubs.o")
         if stubs_path.len() > 0:
+            if not runtime_profile_allows_fibers(runtime_profile):
+                if not link_stage_verify_no_runtime_object(stubs_path, "runtime aux object", runtime_profile):
+                    return link_stage_plan_fail()
             let stubs_ar = link_stage_make_archive(stubs_path)
             extras.push(if stubs_ar.len() > 0: stubs_ar else: stubs_path)
 
@@ -3391,7 +3569,10 @@ type SessionRtObjects {
 }
 
 fn link_stage_find_session_rt_objects() -> SessionRtObjects:
-    let art = link_stage_resolve_runtime_artifact("", true, true)
+    if not target_spec_has_fibers():
+        with_eprint("error: --emit-session-rt requires a hosted target with fiber runtime (unavailable on " ++ target_spec_resolved_name() ++ ")")
+        return SessionRtObjects { ok: false, rt_obj: "", rt_obj_sha: "", fiber_obj: "", fiber_asm_sha: "", profile: "" }
+    let art = link_stage_resolve_runtime_artifact("hosted-runtime", true, true)
     if not art.ok:
         with_eprint("error: " ++ art.error)
         return SessionRtObjects { ok: false, rt_obj: "", rt_obj_sha: "", fiber_obj: "", fiber_asm_sha: "", profile: "" }

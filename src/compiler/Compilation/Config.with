@@ -25,6 +25,10 @@ fn PRELUDE_FULL -> i32: 0
 fn PRELUDE_CORE -> i32: 1
 fn PRELUDE_NONE -> i32: 2
 fn PRELUDE_ALLOC -> i32: 3
+fn PRELUDE_NO_RUNTIME -> i32: 4
+
+fn compilation_prelude_is_hosted(mode: i32) -> bool:
+    mode == PRELUDE_FULL() or mode == PRELUDE_NO_RUNTIME()
 
 fn compilation_normalize_prelude_mode(mode: i32) -> i32:
     if mode == PRELUDE_CORE():
@@ -33,9 +37,11 @@ fn compilation_normalize_prelude_mode(mode: i32) -> i32:
         return PRELUDE_NONE()
     if mode == PRELUDE_ALLOC():
         return PRELUDE_ALLOC()
+    if mode == PRELUDE_NO_RUNTIME():
+        return PRELUDE_NO_RUNTIME()
     PRELUDE_FULL()
 
-fn compilation_effective_prelude_mode(mode: i32, no_std: bool, alloc_mode: bool) -> i32:
+fn compilation_effective_prelude_mode(mode: i32, no_std: bool, alloc_mode: bool, runtime_available: bool) -> i32:
     let normalized = compilation_normalize_prelude_mode(mode)
     if normalized == PRELUDE_NONE():
         return PRELUDE_NONE()
@@ -43,6 +49,10 @@ fn compilation_effective_prelude_mode(mode: i32, no_std: bool, alloc_mode: bool)
         if alloc_mode:
             return PRELUDE_ALLOC()
         return PRELUDE_CORE()
+    if not runtime_available and normalized == PRELUDE_FULL():
+        return PRELUDE_NO_RUNTIME()
+    if runtime_available and normalized == PRELUDE_NO_RUNTIME():
+        return PRELUDE_FULL()
     normalized
 
 fn compilation_config_default -> CompilationConfig:

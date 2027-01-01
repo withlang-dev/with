@@ -687,6 +687,7 @@ fn bs_seed_write_embedded_asm(ctx: &ActionCtx, cimport_stubs_o: &str, fiber_asm_
             if sym == "wo_rt_o": path = bs_owned(rt_o)
             else if sym == "wo_rt_manifest": path = bs_owned(rt_manifest)
             else if sym == "wo_rt_wi": path = bs_owned(rt_wi)
+            else if sym == "wo_rt_no_runtime_o" or sym == "wo_rt_no_runtime_manifest" or sym == "wo_rt_no_runtime_wi" or sym.starts_with("wo_rt_no_runtime_"): path = ""
             else: path = bs_seed_wo_slot_file(fs, wo_dir, sym)
             asm_text = asm_text ++ bs_seed_emit_symbol(sym, path)
     let darwin_pack = if rt_o.len() > 0 and os() == "Macos" and fs.exists("out/gen/darwin-sysroot.pack"): "out/gen/darwin-sysroot.pack" else: ""

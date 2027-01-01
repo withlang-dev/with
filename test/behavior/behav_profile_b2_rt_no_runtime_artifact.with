@@ -1,0 +1,390 @@
+//! expect-stdout: ok profile-b2-rt-no-runtime
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn path_parent(path: &str) -> str:
+    var cut = -1
+    var i = 0
+    for b in path.bytes():
+        if b == '/' or b == '\\':
+            cut = i
+        i += 1
+    if cut <= 0: return "."
+    path.slice(0, cut)
+
+fn find_runtime_lib_dir(compiler: &str) -> str:
+    let c1 = path_parent(path_parent(compiler)) ++ "/lib"
+    if file_exists(c1 ++ "/rt_no_runtime.o") and file_exists(c1 ++ "/rt_no_runtime.manifest"):
+        return c1
+    if file_exists("out/lib/rt_no_runtime.o") and file_exists("out/lib/rt_no_runtime.manifest"):
+        return "out/lib"
+    if file_exists("out/bootstrap/lib/rt_no_runtime.o") and file_exists("out/bootstrap/lib/rt_no_runtime.manifest"):
+        return "out/bootstrap/lib"
+    ""
+
+fn strip_abi_prefix(sym: &str) -> str:
+    var s = sym.trim()
+    if s.starts_with("__imp_"):
+        s = s.slice(6, s.len())
+    if os() == "Macos" and s.starts_with("_"):
+        s = s.slice(1, s.len())
+    s
+
+fn is_forbidden_b2_sym(raw: &str) -> bool:
+    let s = strip_abi_prefix(raw)
+    if s.starts_with("with_fiber_") or s.starts_with("with_channel_") or s.starts_with("with_scope_") or s.starts_with("rt_fiber_"):
+        return true
+    if s == "sigaltstack" or s == "with_install_interrupt_handlers" or s == "rt_compat_install_interrupt_handlers" or s == "posix_interrupt_signal_handler" or s == "with_runtime_init" or s == "with_runtime_run" or s == "with_runtime_run_one_step" or s == "with_runtime_shutdown" or s == "with_runtime_configure_fibers" or s == "with_runtime_has_fibers" or s == "with_runtime_request_cancel":
+        return true
+    if s.starts_with("with_runtime_core_") or s.starts_with("with_runtime_fiber_") or s.starts_with("with_runtime_take_") or s.starts_with("with_runtime_current_") or s.starts_with("with_runtime_completed_"):
+        return true
+    false
+
+fn find_forbidden_nm_sym(nm_output: &str) -> str:
+    for raw_line in nm_output.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0:
+            continue
+        var last_sp = -1
+        var i = 0
+        for b in line.bytes():
+            if b == ' ' or b == '\t':
+                last_sp = i
+            i += 1
+        let sym = if last_sp >= 0 and last_sp + 1 < line.len(): line.slice(last_sp + 1, line.len()) else: line
+        if is_forbidden_b2_sym(sym):
+            return sym
+    ""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0, "WITH_TEST_COMPILER must be set")
+    let base = temp_root() ++ f"/with-behav-b2-rt-{pid()}"
+    let _c = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    // 1. Rich Profile B2 program: OS-thread scope (>16 entries to test scope growth!),
+    // std.thread.spawn_os, std.sync (Mutex, RwLock, Once, Barrier), std.time (Duration,
+    // Instant, now, now_ns), std.regex (.wo corpus!), Box, Rc, List, HashMap, args.
+    let prog_src =
+        "use std.process\n" ++
+        "use std.sync.{Mutex, RwLock, Once, Barrier}\n" ++
+        "use std.time\n" ++
+        "use std.thread.spawn_os\n" ++
+        "use std.box.Box\n" ++
+        "use std.rc.Rc\n" ++
+        "use std.collections.{List, HashMap}\n" ++
+        "use std.regex.Regex\n\n" ++
+        "fn main:\n" ++
+        "    let t0 = Instant.now()\n" ++
+        "    let d = 5.millis()\n" ++
+        "    assert(d.as_micros() == 5000)\n" ++
+        "    assert(now() > 0 and now_ns() > 0)\n" ++
+        "    let m = Mutex.new(0i32)\n" ++
+        "    let once = Once.new()\n" ++
+        "    let bar = Barrier.new(1)\n" ++
+        "    let total = scope s =>:\n" ++
+        "        var hs = List.new()\n" ++
+        "        for i in 0..20:\n" ++
+        "            let v = i as i32\n" ++
+        "            hs.push(s.spawn(move () => v))\n" ++
+        "        var sum = 0i32\n" ++
+        "        for h in hs:\n" ++
+        "            sum += h.join()\n" ++
+        "        sum\n" ++
+        "    assert(total == 190)\n" ++
+        "    let os_h = spawn_os(move () => 7i32)\n" ++
+        "    assert(os_h.join() == 7)\n" ++
+        "    once.call_once(() =>\n" ++
+        "        with m.lock() as mut v:\n" ++
+        "            v += 10\n" ++
+        "    )\n" ++
+        "    once.call_once(() =>\n" ++
+        "        with m.lock() as mut v:\n" ++
+        "            v += 999\n" ++
+        "    )\n" ++
+        "    assert(bar.wait())\n" ++
+        "    let mv = with m.lock() as v: *v\n" ++
+        "    assert(mv == 10)\n" ++
+        "    let rw = RwLock.new(3i32)\n" ++
+        "    with rw.write() as mut r:\n" ++
+        "        r += 4\n" ++
+        "    assert((with rw.read() as r: *r) == 7)\n" ++
+        "    let b = Box.new(11i64)\n" ++
+        "    let rc = Rc.new(13i64)\n" ++
+        "    var hm: HashMap[str, i64] = [:]\n" ++
+        "    hm.insert(\"k\", b.as_ref() + rc.as_ref())\n" ++
+        "    let re = Regex.compile(\"^[a-z]+-[0-9]+$\").unwrap()\n" ++
+        "    assert(re.is_match(\"ok-42\") and not re.is_match(\"nope\"))\n" ++
+        "    assert(t0.elapsed().as_nanos() >= 0)\n" ++
+        "    assert(args().len() >= 1)\n" ++
+        "    print(f\"ok={total + mv + (hm.get(\"k\") ?? 0) as i32}\")\n"
+    let prog = base ++ "/b2_full.with"
+    assert(write_file(prog, prog_src).is_ok())
+
+    // Frontend & MIR isolation checks: no fiber modules resolved, no async bodies in MIR.
+    let r_res = run_to_files(&[compiler, "check", "--no-runtime", "--dump-resolved", prog], base ++ "/res.out", base ++ "/res.err", 60000)
+    assert(r_res.code == 0, f"B2 --dump-resolved failed: {read_file(base ++ "/res.err") ?? ""}")
+    let res_out = read_file(base ++ "/res.out") ?? ""
+    assert(not res_out.contains("std/task.with"), "B2 resolved std/task.with")
+    assert(not res_out.contains("std/channel.with"), "B2 resolved std/channel.with")
+    assert(not res_out.contains("fiber_core"), "B2 resolved fiber_core")
+    assert(not res_out.contains("fiber_runtime"), "B2 resolved fiber_runtime")
+    assert(not res_out.contains("channel_runtime"), "B2 resolved channel_runtime")
+
+    let mir_pos = base ++ "/mir_pos.with"
+    assert(write_file(mir_pos, "use std.time\nfn main:\n    sleep(Duration.zero()).await\n    timeout(Duration.zero()).await\n").is_ok())
+    let r_mir_c = run_to_files(&[compiler, "check", "--dump-mir", mir_pos], base ++ "/mir_c.out", base ++ "/mir_c.err", 60000)
+    assert(r_mir_c.code == 0, f"Profile C --dump-mir positive control failed: {read_file(base ++ "/mir_c.err") ?? ""}")
+    let mir_c_out = read_file(base ++ "/mir_c.out") ?? ""
+    assert(mir_c_out.contains("(sleep) {") and mir_c_out.contains("(timeout) {"), "MIR positive control expected (sleep) and (timeout) in Profile C dump")
+
+    let r_mir = run_to_files(&[compiler, "check", "--no-runtime", "--dump-mir", prog], base ++ "/mir.out", base ++ "/mir.err", 60000)
+    assert(r_mir.code == 0, f"B2 --dump-mir failed: {read_file(base ++ "/mir.err") ?? ""}")
+    let mir_out = read_file(base ++ "/mir.out") ?? ""
+    assert(mir_out.contains("(sleep_secs) {"), "B2 MIR expected non-async std.time.sleep_secs to be lowered")
+    assert(not mir_out.contains("rt_sleep_until"), "B2 MIR retained std.time async sleep/timeout call to rt_sleep_until")
+    assert(not mir_out.contains("(sleep) {"), "B2 MIR lowered dead std.time.sleep async fn")
+    assert(not mir_out.contains("(timeout) {"), "B2 MIR lowered dead std.time.timeout async fn")
+
+    // Build & inspect FINAL LINKED EXECUTABLE under CGU=1 and CGU=2!
+    let bin1 = base ++ "/b2_cgu1"
+    let r_b1 = run_to_files(&[compiler, "build", "--no-runtime", "-O1", prog, "-o", bin1], base ++ "/b1.out", base ++ "/b1.err", 60000)
+    assert(r_b1.code == 0, f"B2 CGU=1 build failed: {read_file(base ++ "/b1.err") ?? ""}")
+    let r_run1 = run_to_files(&[bin1], base ++ "/r1.out", base ++ "/r1.err", 20000)
+    assert(r_run1.code == 0 and (read_file(base ++ "/r1.out") ?? "").trim() == "ok=224", f"B2 CGU=1 run failed rc={r_run1.code}: {read_file(base ++ "/r1.out") ?? ""} / {read_file(base ++ "/r1.err") ?? ""}")
+
+    let r_nm1 = run_to_files(&["nm", bin1], base ++ "/nm1.out", base ++ "/nm1.err", 20000)
+    assert(r_nm1.code == 0, "nm on B2 CGU=1 binary failed")
+    let bad1 = find_forbidden_nm_sym(read_file(base ++ "/nm1.out") ?? "")
+    assert(bad1.len() == 0, f"final B2 CGU=1 binary contains forbidden fiber/scheduler/sigaltstack symbol: {bad1}")
+
+    let prev_cgu = env("WITH_CODEGEN_UNITS")
+    let _sc1 = set_env("WITH_CODEGEN_UNITS", "2")
+    let bin2 = base ++ "/b2_cgu2"
+    let r_b2 = run_to_files(&[compiler, "build", "--no-runtime", "-O1", prog, "-o", bin2], base ++ "/b2.out", base ++ "/b2.err", 60000)
+    let _sc2 = set_env("WITH_CODEGEN_UNITS", prev_cgu)
+    assert(r_b2.code == 0, f"B2 CGU=2 build failed: {read_file(base ++ "/b2.err") ?? ""}")
+    let r_run2 = run_to_files(&[bin2], base ++ "/r2.out", base ++ "/r2.err", 20000)
+    assert(r_run2.code == 0 and (read_file(base ++ "/r2.out") ?? "").trim() == "ok=224", f"B2 CGU=2 run failed rc={r_run2.code}")
+    let r_nm2 = run_to_files(&["nm", bin2], base ++ "/nm2.out", base ++ "/nm2.err", 20000)
+    assert(r_nm2.code == 0)
+    let bad2 = find_forbidden_nm_sym(read_file(base ++ "/nm2.out") ?? "")
+    assert(bad2.len() == 0, f"final B2 CGU=2 binary contains forbidden fiber/scheduler/sigaltstack symbol: {bad2}")
+
+    // 2. Real panic under --no-runtime: prints panic message, exits 134, zero fiber symbols in final binary.
+    let panic_src = "fn main:\n    panic(\"b2 boom\")\n"
+    let panic_file = base ++ "/b2_panic.with"
+    let panic_bin = base ++ "/b2_panic_bin"
+    assert(write_file(panic_file, panic_src).is_ok())
+    let r_pb = run_to_files(&[compiler, "build", "--no-runtime", "-O1", panic_file, "-o", panic_bin], base ++ "/pb.out", base ++ "/pb.err", 60000)
+    assert(r_pb.code == 0, f"B2 panic build failed: {read_file(base ++ "/pb.err") ?? ""}")
+    let r_pr = run_to_files(&[panic_bin], base ++ "/pr.out", base ++ "/pr.err", 20000)
+    let pr_err = read_file(base ++ "/pr.err") ?? ""
+    assert(r_pr.code == 134 and pr_err.contains("b2 boom"), f"B2 panic expected rc=134 with 'b2 boom', got rc={r_pr.code}: {pr_err}")
+    let r_pnm = run_to_files(&["nm", panic_bin], base ++ "/pnm.out", base ++ "/pnm.err", 20000)
+    assert(r_pnm.code == 0)
+    let bad_p = find_forbidden_nm_sym(read_file(base ++ "/pnm.out") ?? "")
+    assert(bad_p.len() == 0, f"final B2 panic binary contains forbidden symbol: {bad_p}")
+
+    // 3. C backend (--emit-c --no-runtime) links ONLY against rt_no_runtime.o (NO fiber_asm.o!).
+    let lib_dir = find_runtime_lib_dir(compiler)
+    assert(lib_dir.len() > 0, "could not locate rt_no_runtime.{o,manifest}")
+    let nr_manifest = read_file(lib_dir ++ "/rt_no_runtime.manifest") ?? ""
+    assert(nr_manifest.contains("profile hosted-no-runtime"), f"rt_no_runtime.manifest missing profile hosted-no-runtime:\n{nr_manifest}")
+    for line in nr_manifest.split("\n"):
+        if line.starts_with("provides\t"):
+            let rest = line.slice(9, line.len())
+            var tab = -1
+            var ci = 0
+            for b in rest.bytes():
+                if b == '\t':
+                    tab = ci
+                    break
+                ci += 1
+            let psym = if tab >= 0: rest.slice(0, tab) else: rest
+            assert(not is_forbidden_b2_sym(psym), f"rt_no_runtime.manifest provides forbidden B2 symbol: {psym}")
+
+    let c_prog_src =
+        "use std.sync.Mutex\n" ++
+        "use std.time\n" ++
+        "fn main:\n" ++
+        "    let m = Mutex.new(40i32)\n" ++
+        "    let mv = with m.lock() as x: *x\n" ++
+        "    let v = scope s =>:\n" ++
+        "        let h = s.spawn(move () => mv + 2)\n" ++
+        "        h.join()\n" ++
+        "    assert(now_ns() > 0)\n" ++
+        "    print(f\"c_b2={v}\")\n"
+    let c_prog = base ++ "/c_b2.with"
+    let c_out = base ++ "/c_b2.c"
+    let c_obj = base ++ "/c_b2.o"
+    let c_bin = base ++ "/c_b2_bin"
+    assert(write_file(c_prog, c_prog_src).is_ok())
+    let r_ec = run_to_files(&[compiler, "build", "--no-runtime", "--emit-c", c_prog, "-o", c_out], base ++ "/ec.out", base ++ "/ec.err", 60000)
+    assert(r_ec.code == 0, f"B2 --emit-c failed: {read_file(base ++ "/ec.err") ?? ""}")
+    let r_cc = run_to_files(&[compiler, "cc", "-c", "-O1", "-Werror=implicit-function-declaration", "-I", "runtime", c_out, "-o", c_obj], base ++ "/cc.out", base ++ "/cc.err", 60000)
+    assert(r_cc.code == 0, f"B2 C compile failed: {read_file(base ++ "/cc.err") ?? ""}")
+    let r_clk = run_to_files(&[compiler, "cc", "-O1", c_obj, lib_dir ++ "/rt_no_runtime.o", "-lm", "-o", c_bin], base ++ "/clk.out", base ++ "/clk.err", 60000)
+    assert(r_clk.code == 0, f"B2 C link against rt_no_runtime.o (without fiber_asm.o) failed: {read_file(base ++ "/clk.err") ?? ""}")
+    let r_cr = run_to_files(&[c_bin], base ++ "/cr.out", base ++ "/cr.err", 20000)
+    assert(r_cr.code == 0 and (read_file(base ++ "/cr.out") ?? "").trim() == "c_b2=42", f"B2 C binary run failed rc={r_cr.code}")
+    let r_cnm = run_to_files(&["nm", c_bin], base ++ "/cnm.out", base ++ "/cnm.err", 20000)
+    assert(r_cnm.code == 0)
+    let bad_c = find_forbidden_nm_sym(read_file(base ++ "/cnm.out") ?? "")
+    assert(bad_c.len() == 0, f"final B2 C-linked binary contains forbidden symbol: {bad_c}")
+
+    // 4. D30 rt_no_runtime tamper & profile-swap negative controls via WITH_RUNTIME_ROOT.
+    let swap_root = base ++ "/swap_root"
+    assert(mkdir_p(swap_root).is_ok())
+    let rt_o_bytes = read_bytes(lib_dir ++ "/rt.o").unwrap()
+    assert(rt_o_bytes.len() > 8)
+    assert(write_bytes(swap_root ++ "/rt_no_runtime.o", rt_o_bytes).is_ok())
+    assert(write_file(swap_root ++ "/rt_no_runtime.wi", read_file(lib_dir ++ "/rt.wi").unwrap()).is_ok())
+    assert(write_file(swap_root ++ "/rt_no_runtime.manifest", read_file(lib_dir ++ "/rt.manifest").unwrap()).is_ok())
+    let prev_rroot = env("WITH_RUNTIME_ROOT")
+    let _sr1 = set_env("WITH_RUNTIME_ROOT", swap_root)
+    let r_swap = run_to_files(&[compiler, "build", "--no-runtime", "-O1", c_prog, "-o", base ++ "/swap_bin"], base ++ "/swap.out", base ++ "/swap.err", 60000)
+    let _sr2 = set_env("WITH_RUNTIME_ROOT", prev_rroot)
+    let swap_err = read_file(base ++ "/swap.err") ?? ""
+    assert(r_swap.code != 0 and swap_err.contains("profile mismatch"), f"profile-swapped rt_no_runtime must fail with profile mismatch, got rc={r_swap.code}: {swap_err}")
+
+    let tamp_root = base ++ "/tamp_root"
+    assert(mkdir_p(tamp_root).is_ok())
+    var orig_o = read_bytes(lib_dir ++ "/rt_no_runtime.o").unwrap()
+    assert(orig_o.len() > 8)
+    orig_o.push(88u8)
+    assert(write_bytes(tamp_root ++ "/rt_no_runtime.o", orig_o).is_ok())
+    assert(write_file(tamp_root ++ "/rt_no_runtime.wi", read_file(lib_dir ++ "/rt_no_runtime.wi").unwrap()).is_ok())
+    assert(write_file(tamp_root ++ "/rt_no_runtime.manifest", nr_manifest).is_ok())
+    let _sr3 = set_env("WITH_RUNTIME_ROOT", tamp_root)
+    let r_tamp = run_to_files(&[compiler, "build", "--no-runtime", "-O1", c_prog, "-o", base ++ "/tamp_bin"], base ++ "/tamp.out", base ++ "/tamp.err", 60000)
+    let _sr4 = set_env("WITH_RUNTIME_ROOT", prev_rroot)
+    let tamp_err = read_file(base ++ "/tamp.err") ?? ""
+    assert(r_tamp.code != 0 and tamp_err.contains("object-sha mismatch"), f"tampered rt_no_runtime.o must fail object-sha mismatch, got rc={r_tamp.code}: {tamp_err}")
+
+    // D132 object-only root with rt.o + cimport_stubs.o (missing rt_no_runtime.o) must NOT bless B2!
+    let d132_root = base ++ "/d132_root"
+    assert(mkdir_p(d132_root).is_ok())
+    assert(write_bytes(d132_root ++ "/rt.o", rt_o_bytes).is_ok())
+    if file_exists(lib_dir ++ "/cimport_stubs.o"):
+        let cs_bytes = read_bytes(lib_dir ++ "/cimport_stubs.o").unwrap()
+        assert(write_bytes(d132_root ++ "/cimport_stubs.o", cs_bytes).is_ok())
+    let _sr5 = set_env("WITH_RUNTIME_ROOT", d132_root)
+    let r_d132 = run_to_files(&[compiler, "build", "--no-runtime", "-O1", c_prog, "-o", base ++ "/d132_bin"], base ++ "/d132.out", base ++ "/d132.err", 60000)
+    let _sr6 = set_env("WITH_RUNTIME_ROOT", prev_rroot)
+    assert(r_d132.code != 0, "D132 object-only root lacking rt_no_runtime.o must fail B2 build")
+
+    // 5. Link-purity negative controls: defined-only, internally satisfied archive, nested @rsp, --shared-runtime.
+    let def_c = base ++ "/def_fib.c"
+    let def_o = base ++ "/def_fib.o"
+    assert(write_file(def_c, "void with_fiber_switch(void) {}\nvoid call_it(void) { with_fiber_switch(); }\n").is_ok())
+    assert(run_to_files(&[compiler, "cc", "-c", "-O1", def_c, "-o", def_o], base ++ "/dc.out", base ++ "/dc.err", 60000).code == 0)
+    let r_def = run_to_files(&[compiler, "build", "--no-runtime", "-O1", "--link-object", def_o, c_prog, "-o", base ++ "/def_bin"], base ++ "/def.out", base ++ "/def.err", 60000)
+    let def_err = read_file(base ++ "/def.err") ?? ""
+    assert(r_def.code != 0 and def_err.contains("with_fiber_switch"), f"object defining with_fiber_switch must fail in B2, got rc={r_def.code}: {def_err}")
+
+    let def_a = base ++ "/libdeffib.a"
+    assert(run_to_files(&["ar", "rcs", def_a, def_o], base ++ "/ar.out", base ++ "/ar.err", 20000).code == 0)
+    let r_ar = run_to_files(&[compiler, "build", "--no-runtime", "-O1", "--link-object", def_a, c_prog, "-o", base ++ "/ar_bin"], base ++ "/arb.out", base ++ "/arb.err", 60000)
+    let ar_err = read_file(base ++ "/arb.err") ?? ""
+    assert(r_ar.code != 0 and ar_err.contains("with_fiber_switch"), f"archive defining+calling with_fiber_switch must fail in B2, got rc={r_ar.code}: {ar_err}")
+
+    let rsp_proj = base ++ "/rsp_proj"
+    let rsp_dep = rsp_proj ++ "/.with/deps/c/rspdep/1.0.0"
+    assert(mkdir_p(rsp_proj ++ "/src").is_ok())
+    assert(mkdir_p(rsp_dep).is_ok())
+    let rsp2 = base ++ "/inner.rsp"
+    let rsp1 = base ++ "/outer.rsp"
+    assert(write_file(rsp2, "\"" ++ def_o ++ "\"\n").is_ok())
+    assert(write_file(rsp1, "@" ++ rsp2 ++ "\n").is_ok())
+    assert(write_file(rsp_proj ++ "/with.toml", "[package]\nname = \"rspproj\"\nversion = \"0.1.0\"\nruntime = false\n\n[deps]\nc.rspdep = \"1.0.0\"\n").is_ok())
+    assert(write_file(rsp_dep ++ "/metadata.json", "{\"link_args\": [\"@" ++ rsp1 ++ "\"]}\n").is_ok())
+    assert(write_file(rsp_proj ++ "/src/main.with", "fn main:\n    print(\"rsp\")\n").is_ok())
+    let r_rsp = run_to_files(&[compiler, "build", "-O1", rsp_proj ++ "/src/main.with", "-o", base ++ "/rsp_bin"], base ++ "/rsp.out", base ++ "/rsp.err", 60000)
+    let rsp_err = read_file(base ++ "/rsp.err") ?? ""
+    assert(r_rsp.code != 0 and rsp_err.contains("with_fiber_switch"), f"nested @rsp referencing forbidden object must fail in B2, got rc={r_rsp.code}: {rsp_err}")
+
+    // -Wl,@inner.rsp forwarded response file must also be expanded and rejected.
+    assert(write_file(rsp_dep ++ "/metadata.json", "{\"link_args\": [\"-Wl,@" ++ rsp2 ++ "\"]}\n").is_ok())
+    let r_wlrsp = run_to_files(&[compiler, "build", "-O1", rsp_proj ++ "/src/main.with", "-o", base ++ "/wlrsp_bin"], base ++ "/wlrsp.out", base ++ "/wlrsp.err", 60000)
+    let wlrsp_err = read_file(base ++ "/wlrsp.err") ?? ""
+    assert(r_wlrsp.code != 0 and wlrsp_err.contains("with_fiber_switch"), f"-Wl,@rsp referencing forbidden object must fail in B2, got rc={r_wlrsp.code}: {wlrsp_err}")
+
+    // Common symbol definition (-fcommon) named with_fiber_switch must not evade Mach-O/ELF scans.
+    let com_c = base ++ "/com_fib.c"
+    let com_o = base ++ "/com_fib.o"
+    assert(write_file(com_c, "int with_fiber_switch;\n").is_ok())
+    assert(run_to_files(&[compiler, "cc", "-c", "-O1", "-fcommon", com_c, "-o", com_o], base ++ "/cccom.out", base ++ "/cccom.err", 60000).code == 0)
+    let r_com = run_to_files(&[compiler, "build", "--no-runtime", "-O1", "--link-object", com_o, c_prog, "-o", base ++ "/com_bin"], base ++ "/com.out", base ++ "/com.err", 60000)
+    let com_err = read_file(base ++ "/com.err") ?? ""
+    assert(r_com.code != 0 and com_err.contains("with_fiber_switch"), f"common symbol with_fiber_switch must fail in B2, got rc={r_com.code}: {com_err}")
+
+    let r_sr_bin = run_to_files(&[compiler, "build", "--no-runtime", "--shared-runtime", base ++ "/dummy.dylib", "-O1", c_prog, "-o", base ++ "/sr_bin"], base ++ "/srb.out", base ++ "/srb.err", 60000)
+    let srb_err = read_file(base ++ "/srb.err") ?? ""
+    assert(r_sr_bin.code != 0 and srb_err.contains("hosted-no-runtime"), f"--shared-runtime must fail in B2, got rc={r_sr_bin.code}: {srb_err}")
+
+    let r_sr_sh = run_to_files(&[compiler, "build", "--no-runtime", "--emit-shared", "--shared-runtime", base ++ "/dummy.dylib", "-O1", c_prog, "-o", base ++ "/sr.dylib"], base ++ "/srs.out", base ++ "/srs.err", 60000)
+    let srs_err = read_file(base ++ "/srs.err") ?? ""
+    assert(r_sr_sh.code != 0 and srs_err.contains("hosted-no-runtime"), f"--emit-shared --shared-runtime must fail in B2, got rc={r_sr_sh.code}: {srs_err}")
+
+    // 6. D282 llhttp corpus incompatibility check under --no-runtime.
+    var abi_sha = ""
+    var target_name = ""
+    for line in nr_manifest.split("\n"):
+        if line.starts_with("abi-sha "): abi_sha = line.slice(8, line.len()).trim()
+        if line.starts_with("target "): target_name = line.slice(7, line.len()).trim()
+    let ll_src = "use std.http.parse\nfn main:\n    let _ = parse_request(\"GET / HTTP/1.1\\r\\n\\r\\n\")\n"
+    let ll_file = base ++ "/b2_llhttp.with"
+    assert(write_file(ll_file, ll_src).is_ok())
+    let ll_store = env("HOME") ++ "/.local/with-wo/llhttp/" ++ target_name ++ "-" ++ abi_sha ++ "/llhttp"
+    if file_exists(ll_store ++ ".manifest"):
+        let r_ll_exp = run_to_files(&[compiler, "build", "--no-runtime", "--link-bundle", ll_store, "-O1", ll_file, "-o", base ++ "/ll_exp_bin"], base ++ "/lle.out", base ++ "/lle.err", 60000)
+        let lle_err = read_file(base ++ "/lle.err") ?? ""
+        assert(r_ll_exp.code != 0 and lle_err.contains("llhttp") and lle_err.contains(target_name) and lle_err.contains(abi_sha) and lle_err.contains("with_fiber_wait_cancelled") and lle_err.contains("with_fiber_set_cancelled_return"), f"explicit llhttp .wo under B2 must report corpus/target/abi/all forbidden symbols, got rc={r_ll_exp.code}: {lle_err}")
+    let r_ll = run_to_files(&[compiler, "build", "--no-runtime", "-O1", ll_file, "-o", base ++ "/ll_bin"], base ++ "/ll.out", base ++ "/ll.err", 60000)
+    let ll_err = read_file(base ++ "/ll.err") ?? ""
+    if not ll_err.contains("carries no bundle for") or not ll_err.contains("llhttp"):
+        assert(r_ll.code != 0 and ll_err.contains("llhttp") and ll_err.contains(target_name) and ll_err.contains(abi_sha) and ll_err.contains("with_fiber_wait_cancelled") and ll_err.contains("with_fiber_set_cancelled_return"), f"embedded llhttp under B2 must report corpus/target/abi/all forbidden symbols, got rc={r_ll.code}: {ll_err}")
+
+    // 7. One-liner (-e), with.toml (runtime = false + rpath + one-liner), and wasm32 --dump-async-mir.
+    let r_e = run_to_files(&[compiler, "--no-runtime", "-e", "print(\"eval-b2\")"], base ++ "/e.out", base ++ "/e.err", 60000)
+    assert(r_e.code == 0 and (read_file(base ++ "/e.out") ?? "").trim() == "eval-b2", f"with -e --no-runtime failed rc={r_e.code}: {read_file(base ++ "/e.err") ?? ""}")
+
+    let proj_dir = base ++ "/b2_proj"
+    let rpath_dir = proj_dir ++ "/extra_rpath"
+    assert(mkdir_p(proj_dir ++ "/src").is_ok())
+    assert(mkdir_p(rpath_dir).is_ok())
+    assert(write_file(proj_dir ++ "/with.toml", "[package]\nname = \"b2proj\"\nversion = \"0.1.0\"\nruntime = false\n\n[link]\nrpath = [\"" ++ rpath_dir ++ "\"]\n").is_ok())
+    assert(write_file(proj_dir ++ "/src/main.with", "fn main:\n    print(\"toml-b2\")\n").is_ok())
+    let toml_bin = base ++ "/toml_b2_bin"
+    let r_toml = run_to_files(&[compiler, "build", "-O1", proj_dir ++ "/src/main.with", "-o", toml_bin], base ++ "/tb.out", base ++ "/tb.err", 60000)
+    assert(r_toml.code == 0, f"with.toml runtime=false + rpath build failed: {read_file(base ++ "/tb.err") ?? ""}")
+    let r_tnm = run_to_files(&["nm", toml_bin], base ++ "/tnm.out", base ++ "/tnm.err", 20000)
+    assert(r_tnm.code == 0)
+    let bad_t = find_forbidden_nm_sym(read_file(base ++ "/tnm.out") ?? "")
+    assert(bad_t.len() == 0, f"with.toml runtime=false binary contains forbidden symbol: {bad_t}")
+
+    let r_te = run_to_files_in(proj_dir, &[compiler, "-e", "print(\"toml-e-b2\")"], base ++ "/te.out", base ++ "/te.err")
+    assert(r_te.code == 0 and (read_file(base ++ "/te.out") ?? "").trim() == "toml-e-b2", f"with -e inside runtime=false project failed rc={r_te.code}: {read_file(base ++ "/te.err") ?? ""}")
+
+    let wasm_src = "fn main:\n    let x = 21 + 21\n    assert(x == 42)\n"
+    let wasm_file = base ++ "/b2_wasm.with"
+    assert(write_file(wasm_file, wasm_src).is_ok())
+    let r_w = run_to_files(&[compiler, "check", "--target=wasm32", "--no-runtime", wasm_file], base ++ "/w.out", base ++ "/w.err", 60000)
+    assert(r_w.code == 0, f"--target=wasm32 --no-runtime check failed: {read_file(base ++ "/w.err") ?? ""}")
+
+    let wasm_sleep = base ++ "/wasm_sleep.with"
+    assert(write_file(wasm_sleep, "use std.time\nfn main:\n    let _ = sleep(Duration.zero())\n").is_ok())
+    let r_ws = run_to_files(&[compiler, "check", "--target=wasm32", "--dump-async-mir", wasm_sleep], base ++ "/ws.out", base ++ "/ws.err", 60000)
+    assert(r_ws.code != 0 and (read_file(base ++ "/ws.err") ?? "").contains("requires the fiber runtime"), f"--target=wasm32 --dump-async-mir must reject sleep(), got rc={r_ws.code}: {read_file(base ++ "/ws.err") ?? ""}")
+
+    let _cleanup = remove_tree(base)
+    print("ok profile-b2-rt-no-runtime")

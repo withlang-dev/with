@@ -1,0 +1,78 @@
+// rt/fiber_platform_darwin.with -- Darwin fiber stack guard & sigaltstack helpers.
+//
+// Included only in the hosted-runtime (Profile C) D30 bundle, never in
+// hosted-no-runtime (`rt_no_runtime`).
+
+extern fn rt_page_size() -> i64
+extern fn rt_platform_handle_interrupt_signal(signo: i32)
+@[link_name("sigaltstack")]
+extern fn rt_libc_sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
+@[link_name("sigaction")]
+extern fn rt_libc_sigaction(sig: i32, act: *const u8, old_act: *mut u8) -> i32
+
+pub fn rt_fiber_page_size() -> i64:
+    rt_page_size()
+
+pub fn rt_fiber_mmap_flags() -> i32:
+    // Darwin: MAP_PRIVATE | MAP_ANON.
+    0x1002
+
+pub fn rt_fiber_fault_addr(info: *const u8) -> i64:
+    if info as i64 == 0:
+        return 0
+    unsafe:
+        *((info as i64 + 24) as *const i64)
+
+fn darwin_fiber_store_i64(base: i64, offset: i64, value: i64):
+    unsafe:
+        *((base + offset) as *mut i64) = value
+
+fn darwin_fiber_store_i32(base: i64, offset: i64, value: i32):
+    unsafe:
+        *((base + offset) as *mut i32) = value
+
+pub fn rt_fiber_reset_signal_handler(sig: i32):
+    var sa: [16]u8 = [0 as u8; 16]
+    let sa_base = (&raw mut sa) as *mut [16]u8 as i64
+    rt_libc_sigaction(sig, sa_base as *const u8, 0 as *mut u8)
+
+pub fn rt_fiber_install_signal_handlers(alt_stack: *mut u8, alt_stack_size: i64, handler: i64):
+    var ss: [24]u8 = [0 as u8; 24]
+    let ss_base = (&raw mut ss) as *mut [24]u8 as i64
+    darwin_fiber_store_i64(ss_base, 0, alt_stack as i64)
+    darwin_fiber_store_i64(ss_base, 8, alt_stack_size)
+    darwin_fiber_store_i32(ss_base, 16, 0)
+    rt_libc_sigaltstack(ss_base as *const u8, 0 as *mut u8)
+
+    var sa: [16]u8 = [0 as u8; 16]
+    let sa_base = (&raw mut sa) as *mut [16]u8 as i64
+    darwin_fiber_store_i64(sa_base, 0, handler)
+    darwin_fiber_store_i32(sa_base, 12, 0x0040 | 0x0001)
+    rt_libc_sigaction(11, sa_base as *const u8, 0 as *mut u8)
+    rt_libc_sigaction(10, sa_base as *const u8, 0 as *mut u8)
+
+fn posix_interrupt_signal_handler(signo: i32):
+    rt_platform_handle_interrupt_signal(signo)
+
+pub fn rt_compat_install_interrupt_handlers():
+    var sa: [16]u8 = [0 as u8; 16]
+    let sa_base = (&raw mut sa) as *mut [16]u8 as i64
+    darwin_fiber_store_i64(sa_base, 0, posix_interrupt_signal_handler as i64)
+    rt_libc_sigaction(2, sa_base as *const u8, 0 as *mut u8)
+    rt_libc_sigaction(15, sa_base as *const u8, 0 as *mut u8)
+    rt_libc_sigaction(1, sa_base as *const u8, 0 as *mut u8)
+
+contract libc:
+    domain errno thread
+    domain environ process written by any
+    domain locale process written by any
+    // POSIX sigaltstack(2): sets or reads the calling thread's alternate
+    // signal stack; does not modify the process environment or locale.
+    fn rt_libc_sigaltstack
+        preserves domain environ
+        preserves domain locale
+    // POSIX sigaction(2): sets or reads one signal's disposition; does not
+    // modify the process environment or locale.
+    fn rt_libc_sigaction
+        preserves domain environ
+        preserves domain locale

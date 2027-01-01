@@ -67,8 +67,6 @@ extern fn rt_libc_time(t: *mut i64) -> i64
 extern fn rt_libc_error() -> *mut i32
 @[link_name("arc4random_buf")]
 extern fn rt_libc_arc4random_buf(buf: *mut u8, len: u64)
-@[link_name("sigaltstack")]
-extern fn rt_libc_sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
 @[link_name("sigaction")]
 extern fn rt_libc_sigaction(sig: i32, act: *const u8, old_act: *mut u8) -> i32
 extern var __stdinp: *mut c_void
@@ -170,52 +168,11 @@ pub fn rt_setrlimit(resource: i32, lim: *const u8) -> i32: rt_libc_setrlimit(res
 pub fn rt_mkstemp(template_path: *mut c_char) -> i32: rt_libc_mkstemp(template_path)
 pub fn rt_realpath(path: *const c_char, resolved_path: *mut c_char) -> *mut c_char: rt_libc_realpath(path, resolved_path)
 
-pub fn rt_fiber_page_size() -> i64:
+pub fn rt_page_size() -> i64:
     let page_size = rt_libc_sysconf(29)
     if page_size > 0:
         return page_size
     16384
-
-pub fn rt_fiber_mmap_flags() -> i32:
-    // Darwin: MAP_PRIVATE | MAP_ANON.
-    0x1002
-
-pub fn rt_fiber_fault_addr(info: *const u8) -> i64:
-    if info as i64 == 0:
-        return 0
-    unsafe:
-        *((info as i64 + 24) as *const i64)
-
-fn darwin_store_i64(base: i64, offset: i64, value: i64):
-    unsafe:
-        *((base + offset) as *mut i64) = value
-
-fn darwin_store_i32(base: i64, offset: i64, value: i32):
-    unsafe:
-        *((base + offset) as *mut i32) = value
-
-fn darwin_zero_sigaction(sig: i32) -> Unit:
-    var sa: [16]u8 = [0 as u8; 16]
-    let sa_base = (&raw mut sa) as *mut [16]u8 as i64
-    rt_libc_sigaction(sig, sa_base as *const u8, 0 as *mut u8)
-
-pub fn rt_fiber_reset_signal_handler(sig: i32):
-    darwin_zero_sigaction(sig)
-
-pub fn rt_fiber_install_signal_handlers(alt_stack: *mut u8, alt_stack_size: i64, handler: i64) -> Unit:
-    var ss: [24]u8 = [0 as u8; 24]
-    let ss_base = (&raw mut ss) as *mut [24]u8 as i64
-    darwin_store_i64(ss_base, 0, alt_stack as i64)
-    darwin_store_i64(ss_base, 8, alt_stack_size)
-    darwin_store_i32(ss_base, 16, 0)
-    rt_libc_sigaltstack(ss_base as *const u8, 0 as *mut u8)
-
-    var sa: [16]u8 = [0 as u8; 16]
-    let sa_base = (&raw mut sa) as *mut [16]u8 as i64
-    darwin_store_i64(sa_base, 0, handler)
-    darwin_store_i32(sa_base, 12, 0x0040 | 0x0001)
-    rt_libc_sigaction(11, sa_base as *const u8, 0 as *mut u8)
-    rt_libc_sigaction(10, sa_base as *const u8, 0 as *mut u8)
 
 // ── I/O ─────────────────────────────────────────────────────────
 
@@ -366,7 +323,7 @@ pub fn rt_unmap_returns_pages() -> bool: true
 // msync refuses a range that holds an unmapped page and, asked for
 // MS_ASYNC, does nothing to a mapped one.
 pub fn rt_address_is_mapped(addr: i64) -> bool:
-    let page = rt_fiber_page_size()
+    let page = rt_page_size()
     rt_libc_msync((addr & (-page)) as *mut u8, page as u64, 1) == 0
 
 pub fn rt_munmap(ptr: *mut u8, size: i64) -> Unit:
@@ -1652,7 +1609,7 @@ fn posix_run_argv(blob: *const u8, len: i64, stdout_path: *const c_char, stderr_
     posix_active_child_grouped = 0
     rc
 
-fn posix_interrupt_signal_handler(signo: i32):
+pub fn rt_platform_handle_interrupt_signal(signo: i32):
     posix_interrupt_flag = 1
     if posix_active_child_pgid > 0:
         let target = if posix_active_child_grouped != 0: -posix_active_child_pgid else: posix_active_child_pgid
@@ -1676,15 +1633,6 @@ pub fn rt_compat_setenv_str(name: &str, value: &str) -> i32:
     with_free(name_buf)
     with_free(value_buf)
     rc
-
-pub fn rt_compat_install_interrupt_handlers() -> Unit:
-    var sa: [16]u8 = [0 as u8; 16]
-    let sa_base = (&raw mut sa) as *mut [16]u8 as i64
-    with_memset(sa_base as *mut u8, 0, POSIX_SIGACTION_SIZE)
-    posix_store_i64(sa_base, 0, posix_interrupt_signal_handler as i64)
-    rt_libc_sigaction(POSIX_SIGINT, sa_base as *const u8, 0 as *mut u8)
-    rt_libc_sigaction(POSIX_SIGTERM, sa_base as *const u8, 0 as *mut u8)
-    rt_libc_sigaction(POSIX_SIGHUP, sa_base as *const u8, 0 as *mut u8)
 
 pub fn rt_compat_raise_stack_limit():
     var lim: [16]u8 = [0 as u8; 16]
@@ -2268,11 +2216,6 @@ contract libsystem:
     // arc4random_buf(3): fills the caller's buffer with random bytes; does
     // not modify the process environment or locale.
     fn rt_libc_arc4random_buf
-        preserves domain environ
-        preserves domain locale
-    // POSIX sigaltstack(2): sets or reads the calling thread's alternate
-    // signal stack; does not modify the process environment or locale.
-    fn rt_libc_sigaltstack
         preserves domain environ
         preserves domain locale
     // POSIX sigaction(2): sets or reads one signal's disposition; does not

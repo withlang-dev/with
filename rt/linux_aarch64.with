@@ -51,8 +51,6 @@ extern fn rt_libc_getrandom(buf: *mut u8, len: u64, flags: u32) -> i64
 extern fn rt_libc_sysconf(name: i32) -> i64
 @[link_name("gethostname")]
 extern fn rt_libc_gethostname(name: *mut u8, len: u64) -> i32
-@[link_name("sigaltstack")]
-extern fn rt_libc_sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
 @[link_name("sigaction")]
 extern fn rt_libc_sigaction(sig: i32, act: *const u8, old_act: *mut u8) -> i32
 extern var stdin: *mut c_void
@@ -155,52 +153,16 @@ pub fn rt_setrlimit(resource: i32, lim: *const u8) -> i32: rt_libc_setrlimit(res
 pub fn rt_mkstemp(template_path: *mut c_char) -> i32: rt_libc_mkstemp(template_path)
 pub fn rt_realpath(path: *const c_char, resolved_path: *mut c_char) -> *mut c_char: rt_libc_realpath(path, resolved_path)
 
-pub fn rt_fiber_page_size() -> i64:
+pub fn rt_page_size() -> i64:
     let page_size = rt_libc_sysconf(30)
     if page_size > 0:
         return page_size
     4096
 
-pub fn rt_fiber_mmap_flags() -> i32:
-    // Linux: MAP_PRIVATE | MAP_ANONYMOUS.
-    0x22
-
-pub fn rt_fiber_fault_addr(info: *const u8) -> i64:
-    if info as i64 == 0:
-        return 0
-    unsafe:
-        *((info as i64 + 16) as *const i64)
-
-fn linux_store_i64(base: i64, offset: i64, value: i64):
-    unsafe:
-        *((base + offset) as *mut i64) = value
-
-fn linux_store_i32(base: i64, offset: i64, value: i32):
-    unsafe:
-        *((base + offset) as *mut i32) = value
-
-fn linux_zero_sigaction(sig: i32) -> Unit:
+fn linux_zero_sigaction(sig: i32):
     var sa: [152]u8 = [0 as u8; 152]
     let sa_base = (&raw mut sa) as *mut [152]u8 as i64
     rt_libc_sigaction(sig, sa_base as *const u8, 0 as *mut u8)
-
-pub fn rt_fiber_reset_signal_handler(sig: i32) -> Unit:
-    linux_zero_sigaction(sig)
-
-pub fn rt_fiber_install_signal_handlers(alt_stack: *mut u8, alt_stack_size: i64, handler: i64) -> Unit:
-    var ss: [24]u8 = [0 as u8; 24]
-    let ss_base = (&raw mut ss) as *mut [24]u8 as i64
-    linux_store_i64(ss_base, 0, alt_stack as i64)
-    linux_store_i32(ss_base, 8, 0)
-    linux_store_i64(ss_base, 16, alt_stack_size)
-    rt_libc_sigaltstack(ss_base as *const u8, 0 as *mut u8)
-
-    var sa: [152]u8 = [0 as u8; 152]
-    let sa_base = (&raw mut sa) as *mut [152]u8 as i64
-    linux_store_i64(sa_base, 0, handler)
-    linux_store_i32(sa_base, 136, 134217728 | 4)
-    rt_libc_sigaction(11, sa_base as *const u8, 0 as *mut u8)
-    rt_libc_sigaction(7, sa_base as *const u8, 0 as *mut u8)
 
 pub fn __open(path: *const c_char, flags: i32, mode: i32) -> i32:
     var native = flags & 3
@@ -367,7 +329,7 @@ pub fn rt_unmap_returns_pages() -> bool: true
 // msync refuses a range that holds an unmapped page and, asked for
 // MS_ASYNC, does nothing to a mapped one.
 pub fn rt_address_is_mapped(addr: i64) -> bool:
-    let page = rt_fiber_page_size()
+    let page = rt_page_size()
     rt_libc_msync((addr & (-page)) as *mut u8, page as u64, 1) == 0
 
 pub fn rt_munmap(ptr: *mut u8, size: i64) -> Unit:
@@ -1556,7 +1518,7 @@ fn posix_run_argv(blob: *const u8, len: i64, stdout_path: *const c_char, stderr_
     posix_active_child_grouped = 0
     rc
 
-fn posix_interrupt_signal_handler(signo: i32):
+pub fn rt_platform_handle_interrupt_signal(signo: i32):
     posix_interrupt_flag = 1
     if posix_active_child_pgid > 0:
         let target = if posix_active_child_grouped != 0: -posix_active_child_pgid else: posix_active_child_pgid
@@ -1583,14 +1545,6 @@ pub fn rt_compat_setenv_str(name: &str, value: &str) -> i32:
     with_free(name_buf)
     with_free(value_buf)
     rc
-
-pub fn rt_compat_install_interrupt_handlers() -> Unit:
-    var sa: [152]u8 = [0 as u8; 152]
-    let sa_base = (&raw mut sa) as *mut [152]u8 as i64
-    posix_store_i64(sa_base, 0, posix_interrupt_signal_handler as i64)
-    rt_libc_sigaction(POSIX_SIGINT, sa_base as *const u8, 0 as *mut u8)
-    rt_libc_sigaction(POSIX_SIGTERM, sa_base as *const u8, 0 as *mut u8)
-    rt_libc_sigaction(POSIX_SIGHUP, sa_base as *const u8, 0 as *mut u8)
 
 pub fn rt_compat_raise_stack_limit() -> Unit:
     var lim: [16]u8 = [0 as u8; 16]
@@ -2161,11 +2115,6 @@ contract libc:
     // POSIX gethostname(2): copies the host's name into the caller's buffer;
     // does not modify the process environment or locale.
     fn rt_libc_gethostname
-        preserves domain environ
-        preserves domain locale
-    // POSIX sigaltstack(2): sets or reads the calling thread's alternate
-    // signal stack; does not modify the process environment or locale.
-    fn rt_libc_sigaltstack
         preserves domain environ
         preserves domain locale
     // POSIX sigaction(2): sets or reads one signal's disposition; does not

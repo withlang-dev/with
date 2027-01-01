@@ -1,0 +1,19 @@
+// std.prelude_no_runtime — ambient imports for Profile B2 (--no-runtime) builds.
+// Identical to std.prelude without std.task or std.channel.
+
+use core.alloc.Allocator
+use core.sync.CriticalCell
+use std.system_alloc
+use std.string
+use std.builtins
+use std.numeric
+use std.fixed_string
+use std.collections
+use std.regex
+use std.option
+use std.result
+use std.traits
+use std.algorithms
+use std.box
+use std.rc
+use std.thread

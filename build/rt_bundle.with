@@ -49,9 +49,10 @@ fn rb_first_line(text: &str) -> str:
 // always pick up inventory edits without stale graph-plan args.
 pub fn run_rt_bundle_root_action(ctx: ActionCtx) -> i32:
     let target_tag = wo_arg_value(ctx.args(), "target=")
+    let no_runtime = wo_arg_value(ctx.args(), "no_runtime=") == "1"
     var modules = wo_arg_value(ctx.args(), "modules=")
     if target_tag.len() > 0:
-        modules = br_rt_modules_for_target(ctx.fs(), target_tag)
+        modules = if no_runtime: br_rt_no_runtime_modules_for_target(ctx.fs(), target_tag) else: br_rt_modules_for_target(ctx.fs(), target_tag)
         if modules.len() == 0:
             return rb_fail(ctx, "unknown or invalid runtime inventory target '" ++ target_tag ++ "' in rt/modules.tsv")
     if modules.len() == 0:
@@ -78,6 +79,9 @@ pub fn run_rt_bundle_build_action(ctx: ActionCtx) -> i32:
     // A cross target's bundle: compiled and checked for that triple, as
     // its runtime objects are (cross_object_target_with).
     let triple = wo_arg_value(args, "target=")
+    let raw_stem = wo_arg_value(args, "stem=")
+    let stem = if raw_stem.len() > 0: raw_stem else: "rt"
+    let no_runtime = wo_arg_value(args, "no_runtime=") == "1"
     if compiler.len() == 0 or dir.len() == 0 or root_path.len() == 0:
         return rb_fail(ctx, "requires compiler=, dir= and root= arguments")
     let fs = ctx.fs()
@@ -85,17 +89,18 @@ pub fn run_rt_bundle_build_action(ctx: ActionCtx) -> i32:
     let capture_dir = "out/command/" ++ ctx.target_name()
     if fs.mkdir_all(dir) != 0 or fs.mkdir_all(capture_dir) != 0:
         return rb_fail(ctx, "could not create " ++ dir)
-    let obj = dir ++ "/rt.o"
-    let wi = dir ++ "/rt.wi"
-    let manifest = dir ++ "/rt.manifest"
-    let fp_source = dir ++ "/rt.fp"
-    let fp_wi = dir ++ "/rt.wi.fp"
+    let obj = dir ++ "/" ++ stem ++ ".o"
+    let wi = dir ++ "/" ++ stem ++ ".wi"
+    let manifest = dir ++ "/" ++ stem ++ ".manifest"
+    let fp_source = dir ++ "/" ++ stem ++ ".fp"
+    let fp_wi = dir ++ "/" ++ stem ++ ".wi.fp"
     var build_args: List[str] = List.new()
     build_args.push(rb_abs(root, compiler))
     build_args.push("build")
     build_args.push(rb_abs(root, root_path))
     build_args.push("--emit-obj")
     build_args.push("--no-prelude")
+    if no_runtime: build_args.push("--no-runtime")
     if triple.len() > 0: build_args.push("--target=" ++ triple)
     build_args.push("--bundle-corpus")
     build_args.push("rt")
@@ -120,6 +125,7 @@ pub fn run_rt_bundle_build_action(ctx: ActionCtx) -> i32:
     check_args.push("check")
     check_args.push(rb_abs(root, wi))
     check_args.push("--no-prelude")
+    if no_runtime: check_args.push("--no-runtime")
     if triple.len() > 0: check_args.push("--target=" ++ triple)
     check_args.push("--bundle-corpus")
     check_args.push("rt")
@@ -134,26 +140,28 @@ pub fn run_rt_bundle_build_action(ctx: ActionCtx) -> i32:
         return rb_fail(ctx, "fingerprint of the runtime interface (" ++ wi_fp ++ ") differs from the source fingerprint (" ++ source_fp ++ "); diff " ++ fp_source ++ ".tsv against " ++ fp_wi ++ ".tsv")
     0
 
-// args: left=<dir> right=<dir>. The bundle stage1 built (stage2 embeds it)
-// and the one stage2 built (stage3 embeds it) are the same bytes, object
-// and interface: D30's cache rule, proven at the fixpoint tier.
+// args: left=<dir> right=<dir> [stem=<name>]. The bundle stage1 built (stage2
+// embeds it) and the one stage2 built (stage3 embeds it) are the same bytes,
+// object and interface: D30's cache rule, proven at the fixpoint tier.
 pub fn run_rt_bundle_fixpoint_action(ctx: ActionCtx) -> i32:
     let args = ctx.args()
     let left = wo_arg_value(args, "left=")
     let right = wo_arg_value(args, "right=")
+    let raw_stem = wo_arg_value(args, "stem=")
+    let stem = if raw_stem.len() > 0: raw_stem else: "rt"
     if left.len() == 0 or right.len() == 0:
         return rb_fail(ctx, "requires left= and right= arguments")
     let fs = ctx.fs()
     for kind in ["o", "wi", "manifest"]:
-        let a = left ++ "/rt." ++ kind
-        let b = right ++ "/rt." ++ kind
+        let a = left ++ "/" ++ stem ++ "." ++ kind
+        let b = right ++ "/" ++ stem ++ "." ++ kind
         let sa = fs.sha256_file(a)
         let sb = fs.sha256_file(b)
         if sa.len() == 0 or sb.len() == 0:
             return rb_fail(ctx, "missing " ++ a ++ " or " ++ b)
         if sa != sb:
             return rb_fail(ctx, "RUNTIME BUNDLE FIXPOINT FAILED: " ++ a ++ " (" ++ sa ++ ") differs from " ++ b ++ " (" ++ sb ++ "): the runtime stage1 compiled is not the one stage2 compiled (D30 §10: a cache hit is the in-unit result, byte for byte)")
-    print("[rt-bundle-fixpoint] stage1 == stage2 over rt.o, rt.wi and rt.manifest")
+    print("[rt-bundle-fixpoint] stage1 == stage2 over " ++ stem ++ ".o, " ++ stem ++ ".wi and " ++ stem ++ ".manifest")
     if fs.write_text(ctx.output(), "ok\n") != 0:
         return rb_fail(ctx, "cannot write " ++ ctx.output())
     0

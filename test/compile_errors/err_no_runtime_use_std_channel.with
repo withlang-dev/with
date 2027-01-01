@@ -1,0 +1,7 @@
+//! args: --no-runtime
+//! expect-check-fail: requires the fiber runtime
+
+use std.channel
+
+fn main:
+    ()

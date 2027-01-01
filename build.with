@@ -79,10 +79,22 @@ fn runtime_producer_target(name: &str, compiler: &str, dir: &str, object_targets
 fn rt_bundle_root_target(host_runtime: &HostRuntimeSpec) -> Target:
     rt_bundle_root_target_named("rt-bundle-root", "out/gen/rt_bundle.with", wo_host_target())
 
+fn rt_no_runtime_bundle_root_target(host_runtime: &HostRuntimeSpec) -> Target:
+    rt_no_runtime_bundle_root_target_named("rt-no-runtime-bundle-root", "out/gen/rt_no_runtime_bundle.with", wo_host_target())
+
 fn rt_bundle_root_target_named(name: &str, output: &str, target_tag: &str) -> Target:
     var target = target_new(.Action, build_owned_text(name), "").output(build_owned_text(output))
     target.action = run_rt_bundle_root_action
     target = target.arg("target=" ++ target_tag)
+    target = target.input("rt/modules.tsv")
+    target = target.input("build/rt_bundle.with")
+    target.write_scope("out/gen")
+
+fn rt_no_runtime_bundle_root_target_named(name: &str, output: &str, target_tag: &str) -> Target:
+    var target = target_new(.Action, build_owned_text(name), "").output(build_owned_text(output))
+    target.action = run_rt_bundle_root_action
+    target = target.arg("target=" ++ target_tag)
+    target = target.arg("no_runtime=1")
     target = target.input("rt/modules.tsv")
     target = target.input("build/rt_bundle.with")
     target.write_scope("out/gen")
@@ -104,6 +116,30 @@ fn rt_bundle_target(name: &str, compiler: &str, dir: &str, dep: &str, ctx: &Buil
     target = target.extra_output(dir ++ "/rt.fp.tsv")
     target = target.extra_output(dir ++ "/rt.wi.fp")
     target = target.extra_output(dir ++ "/rt.wi.fp.tsv")
+    target = target.write_scope(build_owned_text(dir))
+    target = target.write_scope("out/command/" ++ name)
+    target = target.timeout(1800000)
+    target.dep(build_owned_text(dep))
+
+fn rt_no_runtime_bundle_target(name: &str, compiler: &str, dir: &str, dep: &str, ctx: &BuildCtx) -> Target:
+    var target = target_new(.Action, build_owned_text(name), "").output(dir ++ "/rt_no_runtime.o")
+    target.action = run_rt_bundle_build_action
+    target = target.compiler(compiler)
+    target = target.input(build_owned_text(compiler))
+    target = target.arg("compiler=" ++ compiler)
+    target = target.arg("dir=" ++ dir)
+    target = target.arg("root=out/gen/rt_no_runtime_bundle.with")
+    target = target.arg("stem=rt_no_runtime")
+    target = target.arg("no_runtime=1")
+    target = target.input("out/gen/rt_no_runtime_bundle.with")
+    target = target.dep("rt-no-runtime-bundle-root")
+    target = target_with_embedded_runtime_inputs(target, ctx)
+    target = target.extra_output(dir ++ "/rt_no_runtime.wi")
+    target = target.extra_output(dir ++ "/rt_no_runtime.manifest")
+    target = target.extra_output(dir ++ "/rt_no_runtime.fp")
+    target = target.extra_output(dir ++ "/rt_no_runtime.fp.tsv")
+    target = target.extra_output(dir ++ "/rt_no_runtime.wi.fp")
+    target = target.extra_output(dir ++ "/rt_no_runtime.wi.fp.tsv")
     target = target.write_scope(build_owned_text(dir))
     target = target.write_scope("out/command/" ++ name)
     target = target.timeout(1800000)
@@ -232,17 +268,26 @@ fn target_with_compiler_layer_bundles(target: Target, ctx: &BuildCtx, stage_name
 
 // The runtime bundle as the `wo_rt_*` blobs of an embed target.
 fn target_with_rt_bundle_blobs(target: Target, dir: &str, dep: &str) -> Target:
-    target_with_rt_bundle_blobs_as(target, dir, dep, "rt")
+    target_with_rt_bundle_blobs_named(target, dir, dep, "rt", "rt")
+
+fn target_with_rt_no_runtime_bundle_blobs(target: Target, dir: &str, dep: &str) -> Target:
+    target_with_rt_bundle_blobs_named(target, dir, dep, "rt_no_runtime", "rt_no_runtime")
 
 // ...under the symbol base `wo_<symbol>_*`: `rt` for the compiler's own
 // target, `rt_wasm32` for the wasm32 bundle carried beside it (#2131's
 // shape for the corpus bundles; the index names it `rt@wasm32`).
 fn target_with_rt_bundle_blobs_as(target: Target, dir: &str, dep: &str, symbol: &str) -> Target:
+    target_with_rt_bundle_blobs_named(target, dir, dep, "rt", symbol)
+
+fn target_with_rt_no_runtime_bundle_blobs_as(target: Target, dir: &str, dep: &str, symbol: &str) -> Target:
+    target_with_rt_bundle_blobs_named(target, dir, dep, "rt_no_runtime", symbol)
+
+fn target_with_rt_bundle_blobs_named(target: Target, dir: &str, dep: &str, file_stem: &str, symbol: &str) -> Target:
     var out = target
     let kinds = wo_blob_kinds()
     for ki in 0..kinds.len():
         let kind = kinds[ki]
-        out = out.input(dir ++ "/rt." ++ kind)
+        out = out.input(dir ++ "/" ++ file_stem ++ "." ++ kind)
         out = out.arg("wo_" ++ symbol ++ "_" ++ kind)
     out.dep(build_owned_text(dep))
 
@@ -265,6 +310,12 @@ fn stage_rt_bundle_tags() -> List[str]:
         tags.push(build_owned_text(tag))
     tags
 
+fn stage_hosted_rt_bundle_tags() -> List[str]:
+    let tags = []
+    for tag in "linux_x86_64 linux_aarch64 windows_x86_64 windows_aarch64".split(" "):
+        tags.push(build_owned_text(tag))
+    tags
+
 // #2703: every target beside the host whose corpus bundles the release
 // carries as `<name>@<tag>` slots: a cross build outside a checkout reads
 // its target's engines (pcre2, mlib, ...) from them, as it reads that
@@ -278,8 +329,14 @@ fn carried_bundle_tags() -> List[str]:
 fn tag_rt_bundle_root(tag: &str) -> str:
     "out/gen/rt_bundle_" ++ tag ++ "_stage.with"
 
+fn tag_rt_no_runtime_bundle_root(tag: &str) -> str:
+    "out/gen/rt_no_runtime_bundle_" ++ tag ++ "_stage.with"
+
 fn tag_rt_bundle_root_target(tag: &str) -> Target:
     rt_bundle_root_target_named("rt-bundle-root-" ++ tag, tag_rt_bundle_root(tag), tag)
+
+fn tag_rt_no_runtime_bundle_root_target(tag: &str) -> Target:
+    rt_no_runtime_bundle_root_target_named("rt-no-runtime-bundle-root-" ++ tag, tag_rt_no_runtime_bundle_root(tag), tag)
 
 fn tag_rt_bundle_target(tag: &str, name: &str, compiler: &str, dir: &str, dep: &str, ctx: &BuildCtx) -> Target:
     let root = tag_rt_bundle_root(tag)
@@ -305,6 +362,32 @@ fn tag_rt_bundle_target(tag: &str, name: &str, compiler: &str, dir: &str, dep: &
     target = target.timeout(1800000)
     target.dep(build_owned_text(dep))
 
+fn tag_rt_no_runtime_bundle_target(tag: &str, name: &str, compiler: &str, dir: &str, dep: &str, ctx: &BuildCtx) -> Target:
+    let root = tag_rt_no_runtime_bundle_root(tag)
+    var target = target_new(.Action, build_owned_text(name), "").output(dir ++ "/rt_no_runtime.o")
+    target.action = run_rt_bundle_build_action
+    target = target.compiler(compiler)
+    target = target.input(build_owned_text(compiler))
+    target = target.arg("compiler=" ++ compiler)
+    target = target.arg("dir=" ++ dir)
+    target = target.arg("root=" ++ root)
+    target = target.arg("target=" ++ cross_triple(tag))
+    target = target.arg("stem=rt_no_runtime")
+    target = target.arg("no_runtime=1")
+    target = target.input(build_owned_text(root))
+    target = target.dep("rt-no-runtime-bundle-root-" ++ tag)
+    target = target_with_embedded_runtime_inputs(target, ctx)
+    target = target.extra_output(dir ++ "/rt_no_runtime.wi")
+    target = target.extra_output(dir ++ "/rt_no_runtime.manifest")
+    target = target.extra_output(dir ++ "/rt_no_runtime.fp")
+    target = target.extra_output(dir ++ "/rt_no_runtime.fp.tsv")
+    target = target.extra_output(dir ++ "/rt_no_runtime.wi.fp")
+    target = target.extra_output(dir ++ "/rt_no_runtime.wi.fp.tsv")
+    target = target.write_scope(build_owned_text(dir))
+    target = target.write_scope("out/command/" ++ name)
+    target = target.timeout(1800000)
+    target.dep(build_owned_text(dep))
+
 // The stage1 and stage2 bundles of a tag are the same bytes (the host's
 // rule, rt-bundle-fixpoint).
 fn tag_rt_bundle_fixpoint_target(tag: &str) -> Target:
@@ -318,18 +401,33 @@ fn tag_rt_bundle_fixpoint_target(tag: &str) -> Target:
     target = target.write_scope("out/.build-state")
     target.dep("stage1-rt-bundle-" ++ tag).dep("rt-bundle-" ++ tag)
 
-// The empty `rt@<tag>` slots of a compiler that carries no other target's
-// runtime bundle (the bootstrap embedding, the cross compilers).
+fn tag_rt_no_runtime_bundle_fixpoint_target(tag: &str) -> Target:
+    let left = "out/bootstrap/lib/cross/" ++ tag
+    let right = "out/lib/cross/" ++ tag
+    var target = target_new(.Action, "rt-no-runtime-bundle-" ++ tag ++ "-fixpoint", "").output("out/.build-state/rt-no-runtime-bundle-" ++ tag ++ "-fixpoint.txt")
+    target.action = run_rt_bundle_fixpoint_action
+    target = target.arg("left=" ++ left).arg("right=" ++ right).arg("stem=rt_no_runtime")
+    for kind in "o,wi,manifest".split(","):
+        target = target.input(left ++ "/rt_no_runtime." ++ kind).input(right ++ "/rt_no_runtime." ++ kind)
+    target = target.write_scope("out/.build-state")
+    target.dep("stage1-rt-no-runtime-bundle-" ++ tag).dep("rt-no-runtime-bundle-" ++ tag)
+
+// The empty `rt@<tag>` and `rt_no_runtime@<tag>` slots of a compiler that
+// carries no other target's runtime bundle (bootstrap embedding, cross compilers).
 fn add_empty_rt_bundle_slot_targets(out0: Build, prefix: &str, dir: &str) -> Build:
     var out = out0
     for tag in stage_rt_bundle_tags():
         out = add_empty_wo_blob_targets(out, prefix, dir, "rt_" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        out = add_empty_wo_blob_targets(out, prefix, dir, "rt_no_runtime_" ++ tag)
     out
 
 fn target_with_empty_rt_bundle_slots(target: Target, prefix: &str, dir: &str) -> Target:
     var out = target
     for tag in stage_rt_bundle_tags():
         out = target_with_empty_wo_blobs(out, prefix, dir, "rt_" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        out = target_with_empty_wo_blobs(out, prefix, dir, "rt_no_runtime_" ++ tag)
     out
 
 fn run_cross_unsupported_action(ctx: ActionCtx) -> i32:
@@ -504,6 +602,7 @@ fn add_cross_rt_targets(out0: Build, ctx: &BuildCtx, tag: &str, p: &str, group_n
     // which the release embeds as its `rt@<tag>` slot): the cross
     // compiler's `rt` slot carries the same bytes.
     cross_embedded = target_with_rt_bundle_blobs(cross_embedded, dir, "rt-bundle-" ++ tag)
+    cross_embedded = target_with_rt_no_runtime_bundle_blobs(cross_embedded, dir, "rt-no-runtime-bundle-" ++ tag)
     // A cross compiler carries no wasm32 runtime bundle (its `rt@wasm32`
     // slot is empty, as its corpus wasm32 slots are).
     out = add_empty_rt_bundle_slot_targets(out, p, dir)
@@ -544,6 +643,7 @@ fn add_cross_rt_targets(out0: Build, ctx: &BuildCtx, tag: &str, p: &str, group_n
     for suffix in "cimport-stubs-object fiber-asm-object llvm-bridge-object clang-bridge-object embedded-objects-object llvm-link-metadata".split(" "):
         objects.push(p ++ suffix)
     objects.push("rt-bundle-" ++ tag)
+    objects.push("rt-no-runtime-bundle-" ++ tag)
     out = out.add_target(runtime_producer_target(p ++ "runtime-producer", release_compiler_bin("with"), dir, &objects))
 
     var cross_rt = target_new(.Group, build_owned_text(group_name), "")
@@ -612,9 +712,14 @@ fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundl
     objects.push("stage1-fiber-asm-object")
     out = out.add_target(rt_bundle_target("stage1-rt-bundle", stage1, dir, "stage1", ctx))
     objects.push("stage1-rt-bundle")
+    out = out.add_target(rt_no_runtime_bundle_target("stage1-rt-no-runtime-bundle", stage1, dir, "stage1", ctx))
+    objects.push("stage1-rt-no-runtime-bundle")
     for tag in stage_rt_bundle_tags():
         out = out.add_target(tag_rt_bundle_target(tag, "stage1-rt-bundle-" ++ tag, stage1, dir ++ "/cross/" ++ tag, "stage1", ctx))
         objects.push("stage1-rt-bundle-" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        out = out.add_target(tag_rt_no_runtime_bundle_target(tag, "stage1-rt-no-runtime-bundle-" ++ tag, stage1, dir ++ "/cross/" ++ tag, "stage1", ctx))
+        objects.push("stage1-rt-no-runtime-bundle-" ++ tag)
     out = out.add_target(with_object_target("stage1-llvm-bridge-object", stage1, "src/compiler/LlvmBridge.with", dir ++ "/llvm_bridge.o", "-O1", "stage1-rt-bundle"))
     objects.push("stage1-llvm-bridge-object")
     out = out.add_target(with_object_target("stage1-clang-bridge-object", stage1, "src/compiler/ClangBridge.with", dir ++ "/clang_bridge.o", "-O1", "stage1-rt-bundle"))
@@ -655,8 +760,11 @@ fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundl
         embedded = embedded.input(dir ++ "/" ++ names[ni] ++ ".o")
         embedded = embedded.arg(names[ni] ++ "_o")
     embedded = target_with_rt_bundle_blobs(embedded, dir, "stage1-rt-bundle")
+    embedded = target_with_rt_no_runtime_bundle_blobs(embedded, dir, "stage1-rt-no-runtime-bundle")
     for tag in stage_rt_bundle_tags():
         embedded = target_with_rt_bundle_blobs_as(embedded, dir ++ "/cross/" ++ tag, "stage1-rt-bundle-" ++ tag, "rt_" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        embedded = target_with_rt_no_runtime_bundle_blobs_as(embedded, dir ++ "/cross/" ++ tag, "stage1-rt-no-runtime-bundle-" ++ tag, "rt_no_runtime_" ++ tag)
     for oi in 0..objects.len():
         embedded = embedded.dep(build_owned_text(objects[oi]))
     embedded = target_with_compiler_wo_blobs(embedded, bundles)
@@ -675,8 +783,11 @@ fn add_stage1_runtime_targets(out0: Build, host_runtime: &HostRuntimeSpec, bundl
         stage1_embedded = stage1_embedded.input(dir ++ "/" ++ name ++ ".o")
         stage1_embedded = stage1_embedded.arg(name ++ "_o")
     stage1_embedded = target_with_rt_bundle_blobs(stage1_embedded, dir, "stage1-rt-bundle")
+    stage1_embedded = target_with_rt_no_runtime_bundle_blobs(stage1_embedded, dir, "stage1-rt-no-runtime-bundle")
     for tag in stage_rt_bundle_tags():
         stage1_embedded = target_with_rt_bundle_blobs_as(stage1_embedded, dir ++ "/cross/" ++ tag, "stage1-rt-bundle-" ++ tag, "rt_" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        stage1_embedded = target_with_rt_no_runtime_bundle_blobs_as(stage1_embedded, dir ++ "/cross/" ++ tag, "stage1-rt-no-runtime-bundle-" ++ tag, "rt_no_runtime_" ++ tag)
     for obj in objects:
         stage1_embedded = stage1_embedded.dep(build_owned_text(obj))
     for plan in corpus_plans:
@@ -3815,10 +3926,14 @@ pub fn build(ctx: BuildCtx) -> Build:
     for platform in bundles:
         for plan in platform.plans:
             compat_runtime = compat_runtime.arg(if plan.triple.len() == 0: plan.name else: plan.name ++ "@" ++ plan.target)
-    // D30 R3: the runtime bundle's slot, and the wasm32 runtime's beside it.
+    // D30 R3: the runtime bundle's slot, the fiber-less hosted-no-runtime
+    // sibling, and the carried cross runtime slots beside them.
     compat_runtime = compat_runtime.arg("rt")
+    compat_runtime = compat_runtime.arg("rt_no_runtime")
     for tag in stage_rt_bundle_tags():
         compat_runtime = compat_runtime.arg("rt@" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        compat_runtime = compat_runtime.arg("rt_no_runtime@" ++ tag)
     // ...and the corpus directories the embedded stdlib leaves out.
     compat_runtime = corpora_exclude_args(compat_runtime)
     compat_runtime = compat_runtime.input(build_owned_text(host_runtime.compat_source))
@@ -4158,6 +4273,8 @@ pub fn build(ctx: BuildCtx) -> Build:
     bootstrap_embedded_objects = bootstrap_embedded_objects.arg("fiber_asm_o")
     out = add_empty_wo_blob_targets(out, "bootstrap-", "out/bootstrap-lib", "rt")
     bootstrap_embedded_objects = target_with_empty_wo_blobs(bootstrap_embedded_objects, "bootstrap-", "out/bootstrap-lib", "rt")
+    out = add_empty_wo_blob_targets(out, "bootstrap-", "out/bootstrap-lib", "rt_no_runtime")
+    bootstrap_embedded_objects = target_with_empty_wo_blobs(bootstrap_embedded_objects, "bootstrap-", "out/bootstrap-lib", "rt_no_runtime")
     out = add_empty_rt_bundle_slot_targets(out, "bootstrap-", "out/bootstrap-lib")
     bootstrap_embedded_objects = target_with_empty_rt_bundle_slots(bootstrap_embedded_objects, "bootstrap-", "out/bootstrap-lib")
     // Every consumed object's producer, declared (#680 edge audit).
@@ -4528,12 +4645,26 @@ pub fn build(ctx: BuildCtx) -> Build:
     rt_fixpoint = rt_fixpoint.dep("stage1-rt-bundle").dep("rt-bundle")
     out = out.add_target(rt_fixpoint)
 
+    var rt_no_runtime_fixpoint = target_new(.Action, "rt-no-runtime-bundle-fixpoint", "").output("out/.build-state/rt-no-runtime-bundle-fixpoint.txt")
+    rt_no_runtime_fixpoint.action = run_rt_bundle_fixpoint_action
+    rt_no_runtime_fixpoint = rt_no_runtime_fixpoint.arg("left=out/bootstrap/lib").arg("right=out/lib").arg("stem=rt_no_runtime")
+    rt_no_runtime_fixpoint = rt_no_runtime_fixpoint.input("out/bootstrap/lib/rt_no_runtime.o").input("out/lib/rt_no_runtime.o")
+    rt_no_runtime_fixpoint = rt_no_runtime_fixpoint.input("out/bootstrap/lib/rt_no_runtime.wi").input("out/lib/rt_no_runtime.wi")
+    rt_no_runtime_fixpoint = rt_no_runtime_fixpoint.input("out/bootstrap/lib/rt_no_runtime.manifest").input("out/lib/rt_no_runtime.manifest")
+    rt_no_runtime_fixpoint = rt_no_runtime_fixpoint.write_scope("out/.build-state")
+    rt_no_runtime_fixpoint = rt_no_runtime_fixpoint.dep("stage1-rt-no-runtime-bundle").dep("rt-no-runtime-bundle")
+    out = out.add_target(rt_no_runtime_fixpoint)
+
     var fixpoint = target_new(.Group, "fixpoint", "")
     fixpoint = fixpoint.dep("fixpoint-compare")
     fixpoint = fixpoint.dep("rt-bundle-fixpoint")
+    fixpoint = fixpoint.dep("rt-no-runtime-bundle-fixpoint")
     for tag in stage_rt_bundle_tags():
         out = out.add_target(tag_rt_bundle_fixpoint_target(tag))
         fixpoint = fixpoint.dep("rt-bundle-" ++ tag ++ "-fixpoint")
+    for tag in stage_hosted_rt_bundle_tags():
+        out = out.add_target(tag_rt_no_runtime_bundle_fixpoint_target(tag))
+        fixpoint = fixpoint.dep("rt-no-runtime-bundle-" ++ tag ++ "-fixpoint")
     fixpoint = fixpoint.dep("stage2-debug-lines")
     fixpoint = fixpoint.dep("bless-manifest")
     fixpoint = fixpoint.dep("fixpoint-evidence")
@@ -4565,9 +4696,14 @@ pub fn build(ctx: BuildCtx) -> Build:
     out = out.add_target(fiber_asm)
     out = out.add_target(rt_bundle_root_target(&host_runtime))
     out = out.add_target(rt_bundle_target("rt-bundle", stage_compiler_bin("with-stage2"), "out/lib", "stage2", &ctx))
+    out = out.add_target(rt_no_runtime_bundle_root_target(&host_runtime))
+    out = out.add_target(rt_no_runtime_bundle_target("rt-no-runtime-bundle", stage_compiler_bin("with-stage2"), "out/lib", "stage2", &ctx))
     for tag in stage_rt_bundle_tags():
         out = out.add_target(tag_rt_bundle_root_target(tag))
         out = out.add_target(tag_rt_bundle_target(tag, "rt-bundle-" ++ tag, stage_compiler_bin("with-stage2"), "out/lib/cross/" ++ tag, "stage2", &ctx))
+    for tag in stage_hosted_rt_bundle_tags():
+        out = out.add_target(tag_rt_no_runtime_bundle_root_target(tag))
+        out = out.add_target(tag_rt_no_runtime_bundle_target(tag, "rt-no-runtime-bundle-" ++ tag, stage_compiler_bin("with-stage2"), "out/lib/cross/" ++ tag, "stage2", &ctx))
 
     var embedded_objects = target_new(.EmbedObjectFiles, "embedded-objects-asm", "").output("out/lib/embedded_objects.s")
     embedded_objects = embedded_objects.input("out/lib/cimport_stubs.o")
@@ -4580,8 +4716,11 @@ pub fn build(ctx: BuildCtx) -> Build:
     embedded_objects = embedded_objects.dep("cimport-stubs-object")
     embedded_objects = embedded_objects.dep("fiber-asm-object")
     embedded_objects = target_with_rt_bundle_blobs(embedded_objects, "out/lib", "rt-bundle")
+    embedded_objects = target_with_rt_no_runtime_bundle_blobs(embedded_objects, "out/lib", "rt-no-runtime-bundle")
     for tag in stage_rt_bundle_tags():
         embedded_objects = target_with_rt_bundle_blobs_as(embedded_objects, "out/lib/cross/" ++ tag, "rt-bundle-" ++ tag, "rt_" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        embedded_objects = target_with_rt_no_runtime_bundle_blobs_as(embedded_objects, "out/lib/cross/" ++ tag, "rt-no-runtime-bundle-" ++ tag, "rt_no_runtime_" ++ tag)
     let embedded_objects_obj = embedded_objects_object("embedded-objects-object", &embedded_objects, "")
     out = out.add_target(embedded_objects)
     out = out.add_target(embedded_objects_obj)
@@ -4591,8 +4730,11 @@ pub fn build(ctx: BuildCtx) -> Build:
     lib_objects.push("embedded-objects-object")
     lib_objects.push("llvm-link-metadata")
     lib_objects.push("rt-bundle")
+    lib_objects.push("rt-no-runtime-bundle")
     for tag in stage_rt_bundle_tags():
         lib_objects.push("rt-bundle-" ++ tag)
+    for tag in stage_hosted_rt_bundle_tags():
+        lib_objects.push("rt-no-runtime-bundle-" ++ tag)
     out = out.add_target(runtime_producer_target("runtime-producer", stage_compiler_bin("with-stage2"), "out/lib", &lib_objects))
 
     var runtime = target_new(.Group, "runtime", "")
@@ -4648,6 +4790,7 @@ pub fn build(ctx: BuildCtx) -> Build:
             out = add_empty_wo_blob_targets(out, "cross-win-", cross_windows_dir(), slot)
             cross_win_embedded = target_with_empty_wo_blobs(cross_win_embedded, "cross-win-", cross_windows_dir(), slot)
     cross_win_embedded = target_with_rt_bundle_blobs(cross_win_embedded, cross_windows_dir(), "rt-bundle-windows_x86_64")
+    cross_win_embedded = target_with_rt_no_runtime_bundle_blobs(cross_win_embedded, cross_windows_dir(), "rt-no-runtime-bundle-windows_x86_64")
     out = add_empty_rt_bundle_slot_targets(out, "cross-win-", cross_windows_dir())
     cross_win_embedded = target_with_empty_rt_bundle_slots(cross_win_embedded, "cross-win-", cross_windows_dir())
     out = add_empty_darwin_sysroot_blob_target(out, "cross-win-", cross_windows_dir())
@@ -4702,6 +4845,7 @@ pub fn build(ctx: BuildCtx) -> Build:
             out = add_empty_wo_blob_targets(out, "cross-winarm-", cross_windows_aarch64_dir(), slot)
             cross_winarm_embedded = target_with_empty_wo_blobs(cross_winarm_embedded, "cross-winarm-", cross_windows_aarch64_dir(), slot)
     cross_winarm_embedded = target_with_rt_bundle_blobs(cross_winarm_embedded, cross_windows_aarch64_dir(), "rt-bundle-windows_aarch64")
+    cross_winarm_embedded = target_with_rt_no_runtime_bundle_blobs(cross_winarm_embedded, cross_windows_aarch64_dir(), "rt-no-runtime-bundle-windows_aarch64")
     out = add_empty_rt_bundle_slot_targets(out, "cross-winarm-", cross_windows_aarch64_dir())
     cross_winarm_embedded = target_with_empty_rt_bundle_slots(cross_winarm_embedded, "cross-winarm-", cross_windows_aarch64_dir())
     out = add_empty_darwin_sysroot_blob_target(out, "cross-winarm-", cross_windows_aarch64_dir())
@@ -6045,6 +6189,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     out = out.add_target(install_file_target("install-rt-bundle", "out/lib/rt.o", "$INSTALL_LIBDIR/rt.o", "0644", "runtime"))
     out = out.add_target(install_file_target("install-rt-bundle-interface", "out/lib/rt.wi", "$INSTALL_LIBDIR/rt.wi", "0644", "runtime"))
     out = out.add_target(install_file_target("install-rt-bundle-manifest", "out/lib/rt.manifest", "$INSTALL_LIBDIR/rt.manifest", "0644", "runtime"))
+    out = out.add_target(install_file_target("install-rt-no-runtime-bundle", "out/lib/rt_no_runtime.o", "$INSTALL_LIBDIR/rt_no_runtime.o", "0644", "runtime"))
+    out = out.add_target(install_file_target("install-rt-no-runtime-bundle-interface", "out/lib/rt_no_runtime.wi", "$INSTALL_LIBDIR/rt_no_runtime.wi", "0644", "runtime"))
+    out = out.add_target(install_file_target("install-rt-no-runtime-bundle-manifest", "out/lib/rt_no_runtime.manifest", "$INSTALL_LIBDIR/rt_no_runtime.manifest", "0644", "runtime"))
     out = out.add_target(install_file_target("install-fiber-asm", "out/lib/fiber_asm.o", "$INSTALL_LIBDIR/fiber_asm.o", "0644", "runtime"))
     out = out.add_target(install_file_target("install-embedded-objects", "out/lib/embedded_objects.o", "$INSTALL_LIBDIR/embedded_objects.o", "0644", "runtime"))
     out = out.add_target(install_file_target("install-embedded-objects-asm", "out/lib/embedded_objects.s", "$INSTALL_LIBDIR/embedded_objects.s", "0644", "runtime"))
@@ -6060,6 +6207,9 @@ pub fn build(ctx: BuildCtx) -> Build:
     install = install.dep("install-rt-bundle")
     install = install.dep("install-rt-bundle-interface")
     install = install.dep("install-rt-bundle-manifest")
+    install = install.dep("install-rt-no-runtime-bundle")
+    install = install.dep("install-rt-no-runtime-bundle-interface")
+    install = install.dep("install-rt-no-runtime-bundle-manifest")
     install = install.dep("install-fiber-asm")
     install = install.dep("install-embedded-objects")
     install = install.dep("install-embedded-objects-asm")

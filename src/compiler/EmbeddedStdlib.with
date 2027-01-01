@@ -64,7 +64,7 @@ fn embedded_std_is_fallback_module(rel: &str) -> bool:
         return false
     if rel.starts_with("std/engines/") or rel.starts_with("std/internal/") or rel.starts_with("std/conventions/"):
         return false
-    if rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/libc.with":
+    if rel == "std/prelude.with" or rel == "std/prelude_core.with" or rel == "std/prelude_alloc.with" or rel == "std/prelude_no_runtime.with" or rel == "std/libc.with":
         return false
     if rel.ends_with("/bundle.with"):
         return false
@@ -168,18 +168,39 @@ fn embedded_std_is_compiler_builtin(name: &str) -> bool:
         return true
     math_fn_lookup(name) >= 0
 
-fn embedded_std_fallback_unique_module(name: &str) -> str:
+fn embedded_std_module_requires_fiber_runtime(dotted: &str) -> bool:
+    dotted == "std.task" or dotted == "std.channel"
+
+fn embedded_std_fallback_unique_module_for_fibers(name: &str, allow_fibers: bool) -> str:
     if name.len() == 0 or embedded_std_is_compiler_builtin(name):
         return ""
     embedded_std_ensure_fallback_index()
     if not g_std_fallback_mods.contains(name):
         return ""
     let joined = g_std_fallback_mods.get(name).unwrap()
-    if joined.contains("|"):
-        return ""
-    joined
+    if allow_fibers:
+        if joined.contains("|"):
+            return ""
+        return joined
+    var kept = ""
+    var count = 0
+    var start: isize = 0
+    var i: isize = 0
+    let n = joined.len()
+    while i <= n:
+        if i == n or joined[i] == 124:
+            if i > start:
+                let item = joined.slice(start, i)
+                if not embedded_std_module_requires_fiber_runtime(item):
+                    count += 1
+                    if count > 1:
+                        return ""
+                    kept = item
+            start = i + 1
+        i += 1
+    if count == 1: kept else: ""
 
-fn embedded_std_fallback_candidates(name: &str) -> List[str]:
+fn embedded_std_fallback_candidates_for_fibers(name: &str, allow_fibers: bool) -> List[str]:
     if name.len() == 0 or embedded_std_is_compiler_builtin(name):
         return []
     embedded_std_ensure_fallback_index()
@@ -193,7 +214,9 @@ fn embedded_std_fallback_candidates(name: &str) -> List[str]:
     while i <= n:
         if i == n or joined[i] == 124:
             if i > start:
-                raw.push(joined.slice(start, i))
+                let item = joined.slice(start, i)
+                if allow_fibers or not embedded_std_module_requires_fiber_runtime(item):
+                    raw.push(item)
             start = i + 1
         i += 1
     let taken = []
