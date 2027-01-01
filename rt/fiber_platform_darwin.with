@@ -23,6 +23,10 @@ extern fn rt_fiber_libc_pthread_key_create(key: *mut u64, destructor: *const u8)
 extern fn rt_fiber_libc_pthread_getspecific(key: u64) -> *mut u8
 @[link_name("pthread_setspecific")]
 extern fn rt_fiber_libc_pthread_setspecific(key: u64, value: *const u8) -> i32
+@[link_name("pthread_cond_init")]
+extern fn rt_fiber_libc_pthread_cond_init(cond: *mut u8, attr: *const u8) -> i32
+@[link_name("pthread_cond_timedwait_relative_np")]
+extern fn rt_fiber_libc_pthread_cond_timedwait_rel(cond: *mut u8, mutex: *mut u8, rel: *const u8) -> i32
 
 let DARWIN_SS_ONSTACK: i32 = 1
 let DARWIN_SS_DISABLE: i32 = 4
@@ -101,6 +105,17 @@ pub fn rt_fiber_tls_set(val: *mut u8) -> i32:
     if rt_fiber_tls_key_state.load(.Acquire) != 1:
         return -1
     if rt_fiber_libc_pthread_setspecific(rt_fiber_tls_key, val as *const u8) == 0: 0 else: -1
+
+pub fn rt_fiber_cond_init(cond: *mut u8) -> i32:
+    rt_fiber_libc_pthread_cond_init(cond, 0 as *const u8)
+
+pub fn rt_fiber_cond_timedwait_ms(cond: *mut u8, mutex: *mut u8, ms: i64) -> i32:
+    let clamped = if ms > 0: ms else: 1
+    var ts: [16]u8 = [0 as u8; 16]
+    let ts_base = (&raw mut ts) as *mut [16]u8 as i64
+    darwin_fiber_store_i64(ts_base, 0, clamped / 1000)
+    darwin_fiber_store_i64(ts_base, 8, (clamped % 1000) * 1000000)
+    rt_fiber_libc_pthread_cond_timedwait_rel(cond, mutex, ts_base as *const u8)
 
 pub fn rt_fiber_install_thread_alt_stack(alt_stack: *mut u8, alt_stack_size: i64, saved_old_out: *mut u8) -> i32:
     let page_sz = rt_page_size()
@@ -220,5 +235,16 @@ contract libc:
     // POSIX pthread_setspecific(3): stores the calling thread's value for a
     // key; does not modify the process environment or locale.
     fn rt_fiber_libc_pthread_setspecific
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_cond_init(3): initializes a condition variable; does not
+    // modify the process environment or locale.
+    fn rt_fiber_libc_pthread_cond_init
+        preserves domain environ
+        preserves domain locale
+    // Darwin pthread_cond_timedwait_relative_np(3): waits on a condition
+    // variable with a relative timeout; does not modify the process
+    // environment or locale.
+    fn rt_fiber_libc_pthread_cond_timedwait_rel
         preserves domain environ
         preserves domain locale

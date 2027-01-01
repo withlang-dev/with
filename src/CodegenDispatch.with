@@ -9986,20 +9986,23 @@ impl Codegen:
             let aa: List[i64] = []
             aa.push(fid)
             wl_build_call(builder, await_ft, await_fn, list_data_i64(aa), 1)
-            var await_after_cancel_bb: i64 = 0
+            var await_outcome_val: i64 = 0
+            var await_free_check_bb: i64 = 0
+            var await_done_bb: i64 = 0
             if intrinsic == MirIntrinsic.FIBER_AWAIT:
-                var ic_fn = wl_get_named_function(llmod, "with_runtime_current_cancel_requested")
-                if ic_fn == 0:
-                    let icp: List[i64] = []
-                    let icft = wl_function_type(wl_i32_type(context), list_data_i64(icp), 0, 0)
-                    ic_fn = wl_add_function(llmod, "with_runtime_current_cancel_requested", icft)
-                let icft2 = wl_global_get_value_type(ic_fn)
-                let ic_args: List[i64] = []
-                let is_cancelled = wl_build_call(builder, icft2, ic_fn, list_data_i64(ic_args), 0)
-                let is_cancelled_bool = wl_build_icmp(builder, wl_int_ne(), is_cancelled, wl_const_int(wl_i32_type(context), 0, 0))
+                var ao_fn = wl_get_named_function(llmod, "with_fiber_await_outcome")
+                if ao_fn == 0:
+                    let aop = [wl_i32_type(context)]
+                    let aoft = wl_function_type(wl_i32_type(context), list_data_i64(aop), 1, 0)
+                    ao_fn = wl_add_function(llmod, "with_fiber_await_outcome", aoft)
+                let aoft2 = wl_global_get_value_type(ao_fn)
+                let ao_args = [fid]
+                await_outcome_val = wl_build_call(builder, aoft2, ao_fn, list_data_i64(ao_args), 1)
+                let is_ok_bool = wl_build_icmp(builder, wl_int_eq(), await_outcome_val, wl_const_int(wl_i32_type(context), 0, 0))
                 let await_load_bb = wl_append_bb(context, current_function, "await.load_result")
-                await_after_cancel_bb = wl_append_bb(context, current_function, "await.after_cancel")
-                wl_build_cond_br(builder, is_cancelled_bool, await_after_cancel_bb, await_load_bb)
+                await_free_check_bb = wl_append_bb(context, current_function, "await.free_check")
+                await_done_bb = wl_append_bb(context, current_function, "await.done")
+                wl_build_cond_br(builder, is_ok_bool, await_load_bb, await_free_check_bb)
                 wl_position_at_end(builder, await_load_bb)
             var ignore_result = false
             if dest_place >= 0 and dest_place < body.place_locals.len():
@@ -10025,12 +10028,20 @@ impl Codegen:
                 let dst_local = body.place_locals[dest_place]
                 mir_local_ptrs.insert(dst_local, dst_alloca)
                 mir_local_types.insert(dst_local, dst_llvm_ty)
+            if await_free_check_bb != 0:
+                wl_build_br(builder, await_free_check_bb)
+                wl_position_at_end(builder, await_free_check_bb)
             var await_frees_buf = intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT
             if intrinsic == MirIntrinsic.FIBER_AWAIT:
                 let ao_val = mir_intrinsic_arg(body, args_id, 1)
                 if not is_const_int_value(ao_val) or wl_const_int_sext_val(ao_val) != 0:
                     await_frees_buf = true
             if not scoped_task_await and await_frees_buf:
+                if await_done_bb != 0:
+                    let not_self_cancel = wl_build_icmp(builder, wl_int_ne(), await_outcome_val, wl_const_int(wl_i32_type(context), 2, 0))
+                    let await_free_bb = wl_append_bb(context, current_function, "await.free_buf")
+                    wl_build_cond_br(builder, not_self_cancel, await_free_bb, await_done_bb)
+                    wl_position_at_end(builder, await_free_bb)
                 var free_fn = wl_get_named_function(llmod, "with_free")
                 if free_fn == 0:
                     let fp: List[i64] = []
@@ -10041,9 +10052,9 @@ impl Codegen:
                 let fa: List[i64] = []
                 fa.push(rbuf)
                 wl_build_call(builder, free_ft, free_fn, list_data_i64(fa), 1)
-            if await_after_cancel_bb != 0:
-                wl_build_br(builder, await_after_cancel_bb)
-                wl_position_at_end(builder, await_after_cancel_bb)
+            if await_done_bb != 0:
+                wl_build_br(builder, await_done_bb)
+                wl_position_at_end(builder, await_done_bb)
             if next_bb >= 0 and next_bb < mir_bb_values.len():
                 wl_build_br(builder, mir_bb_values[next_bb])
             return true
@@ -10799,6 +10810,17 @@ impl Codegen:
                 wc_fn = wl_add_function(llmod, "with_fiber_wait_cancelled", wcft)
             let wcft2 = wl_global_get_value_type(wc_fn)
             result = wl_build_call(builder, wcft2, wc_fn, 0, 0)
+
+        else if intrinsic == MirIntrinsic.FIBER_AWAIT_OUTCOME:
+            let ao_fid = mir_intrinsic_arg(body, args_id, 0)
+            var ao_fn = wl_get_named_function(llmod, "with_fiber_await_outcome")
+            if ao_fn == 0:
+                let aop = [wl_i32_type(context)]
+                let aoft = wl_function_type(wl_i32_type(context), list_data_i64(aop), 1, 0)
+                ao_fn = wl_add_function(llmod, "with_fiber_await_outcome", aoft)
+            let aoft2 = wl_global_get_value_type(ao_fn)
+            let aoa = [ao_fid]
+            result = wl_build_call(builder, aoft2, ao_fn, list_data_i64(aoa), 1)
 
         else if intrinsic == MirIntrinsic.FIBER_WAS_CANCELLED_RETURN:
             let wcr_fid = mir_intrinsic_arg(body, args_id, 0)

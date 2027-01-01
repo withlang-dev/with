@@ -18,6 +18,38 @@ pub fn str_data(s: &str) -> *const u8:
 type RtRawStr { ptr: *const u8, len: i64 }
 fn rt_str_len(s: &str) -> i64: unsafe (*(s as *const str as *const RtRawStr)).len
 
+fn panic_buf_push_bytes(buf: *mut u8, pos: i64, cap: i64, ptr: *const u8, len: i64) -> i64:
+    var p = pos
+    var i: i64 = 0
+    while i < len and p < cap:
+        unsafe { *((buf as i64 + p) as *mut u8) = *((ptr as i64 + i) as *const u8) }
+        p = p + 1
+        i = i + 1
+    p
+
+fn panic_buf_push_str(buf: *mut u8, pos: i64, cap: i64, s: &str) -> i64:
+    panic_buf_push_bytes(buf, pos, cap, str_data(s), rt_str_len(s))
+
+fn panic_buf_push_i32(buf: *mut u8, pos: i64, cap: i64, n: i32) -> i64:
+    var p = pos
+    var v = n as i64
+    if v < 0:
+        p = panic_buf_push_str(buf, p, cap, "-")
+        v = 0 - v
+    if v == 0:
+        return panic_buf_push_str(buf, p, cap, "0")
+    var digits: [20]u8 = [0u8; 20]
+    var d: i64 = 0
+    while v > 0 and d < 20:
+        digits[d] = (48 + (v % 10)) as u8
+        v = v / 10
+        d = d + 1
+    while d > 0 and p < cap:
+        d = d - 1
+        unsafe { *((buf as i64 + p) as *mut u8) = digits[d] }
+        p = p + 1
+    p
+
 fn panic_render(msg: &str, file: &str, line: i32) -> str:
     if rt_str_len(file) > 0:
         if line > 0:
@@ -29,6 +61,30 @@ pub fn with_panic(msg: str, file: str, line: i32) -> Never:
     with_panic_ref(msg, file, line)
 
 pub fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never:
+    let file_len = rt_str_len(file)
+    let msg_len = rt_str_len(msg)
+    if file_len + msg_len + 32 <= 1024:
+        var stack_buf: [1024]u8 = [0u8; 1024]
+        let dst = (&raw mut stack_buf) as *mut [1024]u8 as *mut u8
+        var pos: i64 = 0
+        if file_len > 0:
+            pos = panic_buf_push_str(dst, pos, 1024, "panic at ")
+            pos = panic_buf_push_str(dst, pos, 1024, file)
+            if line > 0:
+                pos = panic_buf_push_str(dst, pos, 1024, ":")
+                pos = panic_buf_push_i32(dst, pos, 1024, line)
+            pos = panic_buf_push_str(dst, pos, 1024, ": ")
+            pos = panic_buf_push_str(dst, pos, 1024, msg)
+        else:
+            pos = panic_buf_push_str(dst, pos, 1024, "panic: ")
+            pos = panic_buf_push_str(dst, pos, 1024, msg)
+        if rt_panic_try_capture(dst as *const u8, pos as i32) != 0:
+            rt_libc_exit(134)
+        let raw_view = RtRawStr { ptr: dst as *const u8, len: pos }
+        with_ewrite(unsafe { &*(&raw const raw_view as *const str) })
+        with_ewrite("\n")
+        rt_backtrace_print()
+        rt_libc_exit(134)
     let rendered = panic_render(msg, file, line)
     if rt_panic_try_capture(str_data(rendered), rt_str_len(rendered) as i32) != 0:
         rt_libc_exit(134)

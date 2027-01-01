@@ -2967,6 +2967,15 @@ fn rt_closure_env_release(ctx: *mut u8):
 fn rt_thread_lifecycle(start: *mut RtThreadStart) -> *mut Atomic[i32]:
     unsafe { (&raw mut (*start).lifecycle) as *mut Atomic[i32] }
 
+var rt_user_os_thread_count: Atomic[i32]
+var rt_user_os_thread_epoch: Atomic[u64]
+
+pub fn rt_live_user_os_threads() -> i32:
+    rt_user_os_thread_count.load(.SeqCst)
+
+pub fn rt_user_os_thread_epoch_load() -> u64:
+    rt_user_os_thread_epoch.load(.SeqCst)
+
 pub fn with_thread_detached_live_count() -> i64:
     rt_thread_detached_live.load(.Acquire)
 
@@ -2980,6 +2989,8 @@ fn rt_thread_entry(arg: *mut u8) -> *mut u8:
     let _spent: RtThreadClosureRaw = unsafe transmute[RtThreadClosureRaw](worker)
     rt_closure_env_release(ctx)
     rt_os_thread_runtime_exit(alt_tok)
+    let _ = rt_user_os_thread_epoch.fetch_add(1u64, .SeqCst)
+    let _ = rt_user_os_thread_count.fetch_sub(1, .SeqCst)
     let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_WORKER_DONE, .AcqRel) }
     if (prev & RT_THREAD_DETACHED) != 0:
         rt_free(start as *mut u8)
@@ -2998,8 +3009,12 @@ pub fn with_thread_spawn(fn_ptr: *mut u8, ctx: *mut u8) -> i64:
     (unsafe *start).ctx = ctx
     (unsafe *start).result = 0
     (unsafe *start).lifecycle = 0
+    let _ = rt_user_os_thread_count.fetch_add(1, .SeqCst)
+    let _ = rt_user_os_thread_epoch.fetch_add(1u64, .SeqCst)
     let handle = rt_thread_spawn(rt_thread_entry as *mut u8, start as *mut u8)
     if handle <= 0:
+        let _ = rt_user_os_thread_epoch.fetch_add(1u64, .SeqCst)
+        let _ = rt_user_os_thread_count.fetch_sub(1, .SeqCst)
         rt_closure_env_release(ctx)
         rt_free(start as *mut u8)
         return if handle < 0: handle else: -1

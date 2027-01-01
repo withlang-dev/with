@@ -1,0 +1,228 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Bundle 0D-2a TDD test:
+// 1. M2 2-worker work-stealing works on BOTH even and odd scheduler rounds.
+// 2. C2 external queue bounded service: tight local yield loop on Worker 0
+//    cannot starve a movable task submitted by a foreign OS thread.
+// 3. OS-thread-to-OS-thread bounded channel send/recv with ZERO fibers works
+//    (does not falsely panic with "deadlock: recv on an empty, open channel").
+// 4. Negative control: single-thread empty channel recv with zero fibers AND
+//    zero user OS threads STILL panics with the deadlock diagnostic.
+// 5. Multi-OS-thread Mutex contention with zero fibers completes cleanly.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const TWO_WORKER_PROG: str = """use std.process
+use std.sync
+use std.thread
+use std.time
+
+extern fn with_fiber_yield()
+extern fn with_fiber_worker_count() -> i32
+extern fn with_fiber_current_worker_index() -> i32
+extern fn with_fiber_steal_events() -> i64
+extern fn with_fiber_steal_attempts() -> i64
+extern fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, result_size: i32, stack_size: i32) -> i32
+extern fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32
+
+var g_steal_done: Atomic[i32]
+var g_steal_worker: Atomic[i32]
+var g_ext_done: Atomic[i32]
+var g_w1_hold: Atomic[i32]
+var g_w1_entered: Atomic[i32]
+var g_local_stop: Atomic[i32]
+
+fn steal_probe_entry(_arg: *mut u8, _res: *mut u8):
+    g_steal_worker.store(with_fiber_current_worker_index(), .Release)
+    g_steal_done.store(1, .Release)
+
+fn ext_probe_entry(_arg: *mut u8, _res: *mut u8):
+    g_ext_done.store(1, .Release)
+
+async fn hold_worker1() -> i32:
+    if with_fiber_current_worker_index() == 1:
+        g_w1_entered.store(1, .Release)
+        while g_w1_hold.load(.Acquire) == 0:
+            ()
+    1
+
+async fn local_yield_hog() -> i32:
+    var i = 0
+    while g_local_stop.load(.Acquire) == 0 and i < 20000:
+        with_fiber_yield()
+        i = i + 1
+    i
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+    assert(with_fiber_worker_count() == 2)
+
+    if mode == "m2_odd_even":
+        // Spawn one raw fiber per round while main (worker 0) never calls
+        // run_one_step — ONLY Worker 1 can steal and execute it. Before the M2
+        // fix, every odd scheduler_round skipped Worker 0 and stalled Worker 1.
+        let steals_before = with_fiber_steal_events()
+        let attempts_before = with_fiber_steal_attempts()
+        for round in 0..16:
+            g_steal_done.store(0, .Release)
+            g_steal_worker.store(-1, .Release)
+            let fid = unsafe { with_fiber_spawn(steal_probe_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0) }
+            assert(fid > 0)
+            let deadline = now_ns() + 5000000000
+            while g_steal_done.load(.Acquire) == 0 and now_ns() < deadline:
+                ()
+            assert(g_steal_done.load(.Acquire) == 1, f"M2 stall on round {round}: worker 1 failed to steal")
+            assert(g_steal_worker.load(.Acquire) == 1, f"expected worker 1, got {g_steal_worker.load(.Acquire)}")
+            var pm: *const u8 = 0 as *const u8
+            var pl: i32 = 0
+            var cr: i32 = 0
+            var took: i32 = 0
+            let take_deadline = now_ns() + 5000000000
+            while took == 0 and now_ns() < take_deadline:
+                took = unsafe { with_runtime_take_completed_fiber(fid, &raw mut pm, &raw mut pl, &raw mut cr) }
+            assert(took == 1)
+        assert(with_fiber_steal_events() >= steals_before + 16)
+        assert(with_fiber_steal_attempts() >= attempts_before + 16)
+        print("m2-ok")
+    else if mode == "ext_fairness":
+        // Occupy Worker 1, keep Worker 0 busy in a local-yield hog, and submit
+        // a movable fiber from a foreign OS thread that does NOT pump the
+        // scheduler itself. Worker 0's bounded external-queue check must run it.
+        g_w1_hold.store(0, .Release)
+        g_w1_entered.store(0, .Release)
+        g_local_stop.store(0, .Release)
+        g_ext_done.store(0, .Release)
+
+        let hold = hold_worker1()
+        let hog = local_yield_hog()
+        let h = spawn_os(() =>
+            let wait_w1 = now_ns() + 5000000000
+            while g_w1_entered.load(.Acquire) == 0 and now_ns() < wait_w1:
+                ()
+            let fid = unsafe { with_fiber_spawn(ext_probe_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0) }
+            assert(fid > 0)
+            let deadline = now_ns() + 5000000000
+            while g_ext_done.load(.Acquire) == 0 and now_ns() < deadline:
+                ()
+            let ok = g_ext_done.load(.Acquire)
+            g_local_stop.store(1, .Release)
+            g_w1_hold.store(1, .Release)
+            var pm: *const u8 = 0 as *const u8
+            var pl: i32 = 0
+            var cr: i32 = 0
+            var took: i32 = 0
+            let td = now_ns() + 5000000000
+            while took == 0 and now_ns() < td:
+                took = unsafe { with_runtime_take_completed_fiber(fid, &raw mut pm, &raw mut pl, &raw mut cr) }
+            if ok == 1 and took == 1: 1i32 else: 0i32
+        )
+        let _ = hog.await
+        let _ = hold.await
+        assert(h.join() == 1, "external queue submission starved under local yield loop")
+        print("ext-fair-ok")
+    else:
+        print("unknown-mode")
+"""
+
+const OS_CHAN_SYNC_PROG: str = """use std.channel
+use std.process
+use std.sync
+use std.thread
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+    if mode == "os_chan":
+        let (tx, rx) = chan[i64](4)
+        let h = spawn_os(move () =>
+            for i in 1..65:
+                tx.send(i as i64)
+            tx.close()
+            0i32
+        )
+        var sum: i64 = 0
+        for _ in 0..64:
+            sum = sum + rx.recv().unwrap()
+        assert(h.join() == 0)
+        assert(sum == 2080, f"unexpected channel sum: {sum}")
+        print("os-chan-ok")
+    else if mode == "os_mutex":
+        let m = Mutex.new(0i64)
+        let mref = &m
+        scope s =>:
+            let h1 = s.spawn(() =>
+                for _ in 0..200:
+                    with mref.lock() as mut v:
+                        v += 1
+                0i32
+            )
+            let h2 = s.spawn(() =>
+                for _ in 0..200:
+                    with mref.lock() as mut v:
+                        v += 1
+                0i32
+            )
+            for _ in 0..200:
+                with mref.lock() as mut v:
+                    v += 1
+            assert(h1.join() == 0 and h2.join() == 0)
+        let final_v = with m.lock() as v: *v
+        assert(final_v == 600, f"unexpected mutex sum: {final_v}")
+        print("os-mutex-ok")
+    else if mode == "sync_deadlock":
+        let (_tx, rx) = chan[i64](2)
+        let _ = rx.recv()
+        print("did-not-deadlock")
+    else:
+        print("unknown-mode")
+"""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-0d2-m2ext-{pid()}"
+    let _clean = remove_tree(base)
+
+    // 1. Two-worker M2 + external queue fairness binary
+    let w2_dir = base ++ "/w2"
+    assert(mkdir_p(w2_dir ++ "/src").is_ok())
+    assert(write_file(w2_dir ++ "/with.toml", "[package]\nname = \"w20d2\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 2\n").is_ok())
+    assert(write_file(w2_dir ++ "/src/main.with", TWO_WORKER_PROG).is_ok())
+    let w2_bin = w2_dir ++ "/w20d2.bin"
+    let b1 = run_to_files_in(w2_dir, &[compiler, "build", "src/main.with", "-O1", "-o", w2_bin], w2_dir ++ "/b.out", w2_dir ++ "/b.err")
+    assert(b1.code == 0, f"w2 build failed: {read_file(w2_dir ++ "/b.err") ?? ""}")
+
+    let r_m2 = run_to_files(&[w2_bin, "m2_odd_even"], w2_dir ++ "/m2.out", w2_dir ++ "/m2.err", 15000)
+    assert(r_m2.code == 0 and (read_file(w2_dir ++ "/m2.out") ?? "").trim() == "m2-ok", f"m2_odd_even failed rc={r_m2.code} out={read_file(w2_dir ++ "/m2.out") ?? ""} err={read_file(w2_dir ++ "/m2.err") ?? ""}")
+
+    let r_ext = run_to_files(&[w2_bin, "ext_fairness"], w2_dir ++ "/ext.out", w2_dir ++ "/ext.err", 15000)
+    assert(r_ext.code == 0 and (read_file(w2_dir ++ "/ext.out") ?? "").trim() == "ext-fair-ok", f"ext_fairness failed rc={r_ext.code} out={read_file(w2_dir ++ "/ext.out") ?? ""} err={read_file(w2_dir ++ "/ext.err") ?? ""}")
+
+    // 2. OS-thread channel & mutex with zero fibers + deadlock negative control
+    let cs_src = base ++ "/cs.with"
+    let cs_bin = base ++ "/cs.bin"
+    assert(write_file(cs_src, OS_CHAN_SYNC_PROG).is_ok())
+    let b2 = run_to_files(&[compiler, "build", cs_src, "-O1", "-o", cs_bin], base ++ "/b2.out", base ++ "/b2.err", 60000)
+    assert(b2.code == 0, f"cs build failed: {read_file(base ++ "/b2.err") ?? ""}")
+
+    let r_ch = run_to_files(&[cs_bin, "os_chan"], base ++ "/ch.out", base ++ "/ch.err", 15000)
+    assert(r_ch.code == 0 and (read_file(base ++ "/ch.out") ?? "").trim() == "os-chan-ok", f"os_chan failed rc={r_ch.code} out={read_file(base ++ "/ch.out") ?? ""} err={read_file(base ++ "/ch.err") ?? ""}")
+
+    let r_mx = run_to_files(&[cs_bin, "os_mutex"], base ++ "/mx.out", base ++ "/mx.err", 15000)
+    assert(r_mx.code == 0 and (read_file(base ++ "/mx.out") ?? "").trim() == "os-mutex-ok", f"os_mutex failed rc={r_mx.code} out={read_file(base ++ "/mx.out") ?? ""} err={read_file(base ++ "/mx.err") ?? ""}")
+
+    let r_dl = run_to_files(&[cs_bin, "sync_deadlock"], base ++ "/dl.out", base ++ "/dl.err", 15000)
+    let dl_err = read_file(base ++ "/dl.err") ?? ""
+    assert(r_dl.code != 0 and dl_err.contains("deadlock: recv on an empty, open channel"), f"sync_deadlock negative control failed rc={r_dl.code} err={dl_err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")
