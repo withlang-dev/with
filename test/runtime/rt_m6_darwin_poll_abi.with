@@ -1,0 +1,72 @@
+//! expect-stdout: ok
+
+// Phase 0.6 M6: verify Darwin rt_libc_poll declares nfds_t as u32 (i32 in LLVM IR)
+// AND exercise with_net_poll on zero fds, timeout, independent multi-fd readiness,
+// and invalid fd NVAL.
+use rt.platform
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+fn main:
+    // 1. Check emitted Darwin IR for rt/darwin_aarch64.with declares `@poll(ptr, i32, i32)`
+    if os() == "Macos":
+        let compiler = env("WITH_TEST_COMPILER")
+        assert(compiler.len() > 0)
+        let base = temp_root() ++ f"/with-m6-poll-abi-{pid()}"
+        let _clean = remove_tree(base)
+        assert(mkdir_p(base).is_ok())
+        let created_root = not file_exists("out/gen/rt_bundle.with")
+        let root_path = if created_root: f"out/gen/rt_m6_poll_{pid()}.with" else: "out/gen/rt_bundle.with"
+        if created_root:
+            assert(mkdir_p("out/gen").is_ok())
+            assert(write_file(root_path, "use rt.rt_core\nuse rt.darwin_aarch64\nuse rt.panic_runtime\nuse rt.channel_runtime\nuse rt.fiber_runtime\nuse rt.fiber_core_darwin\nuse rt.compat_runtime\n").is_ok())
+        let r = run_to_files(&[compiler, "ir", root_path, "--no-prelude", "--bundle-corpus", "rt"], base ++ "/ir.out", base ++ "/ir.err", 120000)
+        if created_root:
+            let _rm = remove_file(root_path)
+        assert(r.code == 0, read_file(base ++ "/ir.err") ?? "")
+        let ir = read_file(base ++ "/ir.out") ?? ""
+        assert(ir.contains("declare i32 @poll(ptr, i32, i32)"), "Darwin @poll must declare nfds_t as i32 (u32), not i64")
+        assert(not ir.contains("declare i32 @poll(ptr, i64, i32)"), "Darwin @poll must not declare i64 nfds")
+        let _clean2 = remove_tree(base)
+
+    // 2. Runtime behavior checks on with_net_poll:
+    var fds0: [1]i32 = [0]
+    var ev0: [1]i32 = [1]
+    var rev0: [1]i32 = [0]
+    assert(with_net_poll(&fds0[0], &ev0[0], &raw mut rev0[0], 0, 5) == 0)
+
+    var fds_bad: [1]i32 = [99999]
+    var ev_bad: [1]i32 = [1]
+    var rev_bad: [1]i32 = [0]
+    let r_bad = with_net_poll(&fds_bad[0], &ev_bad[0], &raw mut rev_bad[0], 1, 5)
+    assert(r_bad == 1 and (rev_bad[0] & 16) != 0, f"expected NVAL on bad fd, got r={r_bad} rev={rev_bad[0]}")
+
+    let srv = with_net_tcp_listen_loopback(0, 8)
+    assert(srv >= 0)
+    let port = with_net_sock_port(srv)
+    assert(port > 0)
+    let cli = with_net_tcp_connect("127.0.0.1", port)
+    assert(cli >= 0)
+    let acc = with_net_tcp_accept(srv)
+    assert(acc >= 0)
+
+    var fds2: [2]i32 = [cli, acc]
+    var ev2: [2]i32 = [1, 1]
+    var rev2: [2]i32 = [0, 0]
+    assert(with_net_poll(&fds2[0], &ev2[0], &raw mut rev2[0], 2, 10) == 0)
+    assert(rev2[0] == 0 and rev2[1] == 0)
+
+    assert(with_net_send(cli, "A") == 1)
+    let r_ready = with_net_poll(&fds2[0], &ev2[0], &raw mut rev2[0], 2, 1000)
+    assert(r_ready == 1 and rev2[0] == 0 and (rev2[1] & 1) != 0, f"expected only fd[1] readable, got r={r_ready} rev=({rev2[0]},{rev2[1]})")
+
+    let _c1 = with_net_close(acc)
+    let _c2 = with_net_close(cli)
+    let _c3 = with_net_close(srv)
+    print("ok")

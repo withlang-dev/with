@@ -1,0 +1,26 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use std.thread
+
+type OwnedBox { tag: i32, items: List[i32] }
+
+fn main:
+    // Consuming join with owned move closure captures
+    let b1 = OwnedBox { tag: -11, items: [1, 2, 3] }
+    assert(spawn_os(move () => b1.tag - (b1.items.len() as i32)).join() == -14)
+
+    // Consuming try_join
+    let b2 = OwnedBox { tag: 20, items: [4, 5] }
+    assert(spawn_os(move () => b2.tag + (b2.items.len() as i32)).try_join().unwrap() == 22)
+
+    // Legacy borrowed join(&h) frees RtThreadStart on JoinHandle drop
+    let h = spawn_os(() => -3)
+    assert(join(&h) == -3)
+
+    // Borrowed join followed by consuming try_join cleans up record without leaking
+    let h2 = spawn_os(() => 8)
+    assert(join(&h2) == 8)
+    assert(h2.try_join().is_err())
+
+    print("ok")

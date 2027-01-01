@@ -1,0 +1,158 @@
+//! expect-stdout: ok
+
+// Phase 0.6 M4: verify with_realloc across normal, WITH_DEBUG_ALLOC=1 (with scribble),
+// and WITH_ALLOC_SYSTEM=1 using self-reexec so runtime symbols come straight from rt.rt_core.
+use rt.rt_core
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+unsafe fn fill_bytes(p: *mut u8, n: i64, b: u8):
+    for i in 0..n:
+        *((p as i64 + i) as *mut u8) = b
+
+unsafe fn check_bytes(p: *mut u8, lo: i64, hi: i64, expect: u8):
+    for i in lo..hi:
+        let got = *((p as i64 + i) as *const u8)
+        assert(got == expect, f"byte {i} expected {expect} got {got}")
+
+fn run_child():
+    unsafe:
+        // Poison recycled 64B and 32B freelist blocks first
+        let dirty64 = with_alloc(64)
+        fill_bytes(dirty64, 64, 0x5Au8)
+        with_free(dirty64 as *mut c_void)
+        let dirty32 = with_alloc(32)
+        fill_bytes(dirty32, 32, 0xA5u8)
+        with_free(dirty32 as *mut c_void)
+
+        // 1. 48 -> 64 (same 64B slab class; catches WITH_ALLOC_SYSTEM=1 overrun + stale tail)
+        let p1 = with_alloc(48)
+        fill_bytes(p1, 48, 0x11u8)
+        let p1b = with_realloc(p1, 48, 64)
+        let hdr_sz = *((p1b as i64 - 16) as *const i64)
+        assert(hdr_sz >= 64, f"48->64 realloc left stale header size {hdr_sz} < 64")
+        check_bytes(p1b, 0, 48, 0x11u8)
+        check_bytes(p1b, 48, 64, 0u8)
+        fill_bytes(p1b, 64, 0x22u8)
+        with_free(p1b as *mut c_void)
+
+        // 2. 24 -> 32 partial tail zeroing (byte-accurate, must not clobber beyond 32B)
+        let p2 = with_alloc(24)
+        fill_bytes(p2, 24, 0x33u8)
+        let p2b = with_realloc(p2, 24, 32)
+        check_bytes(p2b, 0, 24, 0x33u8)
+        check_bytes(p2b, 24, 32, 0u8)
+        with_free(p2b as *mut c_void)
+
+        // 3. Shrink/regrow within same class (63 -> 49 -> 63)
+        let p3 = with_alloc(63)
+        fill_bytes(p3, 63, 0x77u8)
+        let p3s = with_realloc(p3, 63, 49)
+        check_bytes(p3s, 0, 49, 0x77u8)
+        let p3g = with_realloc(p3s, 49, 63)
+        check_bytes(p3g, 0, 49, 0x77u8)
+        check_bytes(p3g, 49, 63, 0u8)
+        with_free(p3g as *mut c_void)
+
+        // 4. Large shrink/regrow (8191 -> 8181 -> 8191)
+        let p4 = with_alloc(8191)
+        fill_bytes(p4, 8191, 0x44u8)
+        let p4s = with_realloc(p4, 8191, 8181)
+        check_bytes(p4s, 0, 8181, 0x44u8)
+        let p4g = with_realloc(p4s, 8181, 8191)
+        check_bytes(p4g, 0, 8181, 0x44u8)
+        check_bytes(p4g, 8181, 8191, 0u8)
+        with_free(p4g as *mut c_void)
+
+        // 5. Unknown old_size == 0 (std.mem.realloc) must not copy unzeroed freelist slack
+        let dirty_u = with_alloc(64)
+        fill_bytes(dirty_u, 64, 0xCCu8)
+        with_free(dirty_u as *mut c_void)
+        let p5 = with_alloc(48)
+        fill_bytes(p5, 48, 0x2Au8)
+        let p5b = with_realloc(p5, 0, 64)
+        let hdr_sz5 = *((p5b as i64 - 16) as *const i64)
+        assert(hdr_sz5 >= 64, f"old_size=0 realloc left stale header size {hdr_sz5}")
+        check_bytes(p5b, 0, 48, 0x2Au8)
+        check_bytes(p5b, 48, 64, 0u8)
+        with_free(p5b as *mut c_void)
+
+        // 5b. Unaligned old_size (17 -> 25) and cross-class / small<->large transitions
+        let p_u = with_alloc(17)
+        fill_bytes(p_u, 17, 0x55u8)
+        let p_u2 = with_realloc(p_u, 17, 25)
+        check_bytes(p_u2, 0, 17, 0x55u8)
+        check_bytes(p_u2, 17, 25, 0u8)
+        let p_big = with_realloc(p_u2, 25, 8192)
+        check_bytes(p_big, 0, 17, 0x55u8)
+        check_bytes(p_big, 17, 8192, 0u8)
+        let p_back = with_realloc(p_big, 8192, 48)
+        check_bytes(p_back, 0, 17, 0x55u8)
+        check_bytes(p_back, 17, 48, 0u8)
+        with_free(p_back as *mut c_void)
+
+        // 6. Null and zero-size realloc
+        let p6 = with_realloc(0 as *mut u8, 0, 40)
+        check_bytes(p6, 0, 40, 0u8)
+        let p6z = with_realloc(p6, 40, 0)
+        assert(p6z as i64 == 0)
+
+    print("m4-child-ok")
+
+fn run_mode(bin: &str, base: &str, tag: &str, alloc_sys: &str, dbg_alloc: &str, dbg_scribble: &str, expect_leak0: bool):
+    let saved_sys = env("WITH_ALLOC_SYSTEM")
+    let saved_dbg = env("WITH_DEBUG_ALLOC")
+    let saved_scr = env("WITH_DEBUG_ALLOC_SCRIBBLE")
+    assert(set_env("WITH_ALLOC_SYSTEM", alloc_sys) == 0)
+    assert(set_env("WITH_DEBUG_ALLOC", dbg_alloc) == 0)
+    assert(set_env("WITH_DEBUG_ALLOC_SCRIBBLE", dbg_scribble) == 0)
+    let r = run_to_files(&[bin, "--child"], base ++ "/" ++ tag ++ ".out", base ++ "/" ++ tag ++ ".err", 60000)
+    assert(set_env("WITH_ALLOC_SYSTEM", saved_sys) == 0)
+    assert(set_env("WITH_DEBUG_ALLOC", saved_dbg) == 0)
+    assert(set_env("WITH_DEBUG_ALLOC_SCRIBBLE", saved_scr) == 0)
+    let out = read_file(base ++ "/" ++ tag ++ ".out") ?? ""
+    let err = read_file(base ++ "/" ++ tag ++ ".err") ?? ""
+    assert(r.code == 0 and out.trim() == "m4-child-ok", f"mode {tag} failed rc={r.code} out={out} err={err}")
+    if expect_leak0:
+        assert(err.contains("leak count=0"), f"mode {tag} leaked: {err}")
+
+fn main:
+    let argv = args()
+    if argv.len() >= 2 and argv[1] == "--child":
+        run_child()
+        return
+    if argv.len() >= 2 and argv[1] == "--child-placed":
+        let p = with_alloc_aligned(64, 128)
+        let _ = with_realloc(p, 64, 128)
+        return
+    if argv.len() >= 2 and argv[1] == "--child-nonowned":
+        var stack_buf: [64]u8 = [0u8; 64]
+        let _ = with_realloc(&raw mut stack_buf as *mut [64]u8 as *mut u8, 32, 64)
+        return
+
+    let base = temp_root() ++ f"/with-m4-realloc-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let self_bin = argv[0]
+    run_mode(self_bin, base, "normal", "", "", "", false)
+    run_mode(self_bin, base, "debug", "", "1", "1", true)
+    run_mode(self_bin, base, "system", "1", "", "", false)
+    run_mode(self_bin, base, "system_debug", "1", "1", "1", true)
+
+    let pr = run_to_files(&[self_bin, "--child-placed"], base ++ "/pr.out", base ++ "/pr.err", 60000)
+    let pr_err = read_file(base ++ "/pr.err") ?? ""
+    assert(pr.code == 134 and pr_err.contains("over-aligned"), f"placed realloc not rejected: rc={pr.code} err={pr_err}")
+
+    let nr = run_to_files(&[self_bin, "--child-nonowned"], base ++ "/nr.out", base ++ "/nr.err", 60000)
+    let nr_err = read_file(base ++ "/nr.err") ?? ""
+    assert(nr.code == 134 and nr_err.contains("not an allocated payload"), f"non-owned realloc not rejected: rc={nr.code} err={nr_err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

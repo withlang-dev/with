@@ -1,0 +1,14 @@
+//! expect-check-fail: cannot mutate
+
+type Counter { value: i32 }
+
+impl Counter:
+    mut fn bump():
+        self.value += 1
+
+fn main:
+    var c = Counter { value: 1 }
+    scope s =>
+        let h = s.spawn(() => c.value)
+        c.bump()
+        let _ = h.join()

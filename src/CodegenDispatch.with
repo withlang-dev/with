@@ -2702,7 +2702,7 @@ impl Codegen:
         let name = sema.get_type_name(hasher)
         name != 0 and sema.pool_resolve(name) == "Minted" and sema.type_tid_std_tier(hasher as i32)
 
-    mut fn mir_emit_hashmap_new(key_sema: i32, key_ty: i64, key_size: i64, val_size: i64, minted: bool) -> i64:
+    mut fn mir_emit_hashmap_new(key_sema: i32, key_ty: i64, key_size: i64, val_size: i64, key_align: i64, val_align: i64, minted: bool) -> i64:
         let i64_ty = wl_i64_type(context)
         let ptr_ty = wl_ptr_type(context)
         let kind = if minted: 3 else: mir_map_key_kind(key_sema)
@@ -2711,9 +2711,9 @@ impl Codegen:
         if kind == 2 and key_ty != 0:
             hash_fn = mir_map_key_hash_fn(key_sema, key_ty)
             eq_fn = mir_map_key_eq_fn(key_sema, key_ty)
-        let params: List[i64] = [i64_ty, i64_ty, i64_ty, ptr_ty, ptr_ty]
-        let args: List[i64] = [wl_const_int(i64_ty, key_size, 0), wl_const_int(i64_ty, val_size, 0), wl_const_int(i64_ty, kind, 0), hash_fn, eq_fn]
-        call_runtime_checked("with_hashmap_new_keyed", ptr_ty, params, args)
+        let params: List[i64] = [i64_ty, i64_ty, i64_ty, i64_ty, i64_ty, ptr_ty, ptr_ty]
+        let args: List[i64] = [wl_const_int(i64_ty, key_size, 0), wl_const_int(i64_ty, val_size, 0), wl_const_int(i64_ty, key_align, 0), wl_const_int(i64_ty, val_align, 0), wl_const_int(i64_ty, kind, 0), hash_fn, eq_fn]
+        call_runtime_checked("with_hashmap_new_keyed_aligned", ptr_ty, params, args)
 
     mut fn mir_map_key_hash_fn(key_sema: i32, key_ty: i64) -> i64:
         let resolved = mir_eq_live_type(key_sema)
@@ -5443,18 +5443,30 @@ impl Codegen:
         let entry = wl_append_bb(context, fn_val, "entry")
         wl_position_at_end(builder, entry)
         let slot_ptr = wl_get_param(fn_val, 0)
-        let mu_fn = ensure_hm_fn("with_hashmap_make_unique", i64_ty)
-        let mu_ty = wl_function_type(i64_ty, list_data_i64(make_ptr_list()), 1, 0)
-        let mu_args: List[i64] = []
-        mu_args.push(slot_ptr)
-        let copied = wl_build_call(builder, mu_ty, mu_fn, list_data_i64(mu_args), 1)
-        let did_copy = wl_build_icmp(builder, wl_int_ne(), copied, wl_const_int(i64_ty, 0, 0))
+        let mu_fn = ensure_hm_fn("with_hashmap_clone_for_cow", ptr_ty)
+        let mu_ty = wl_function_type(ptr_ty, list_data_i64(make_ptr_list()), 1, 0)
+        let mu_args: List[i64] = [slot_ptr]
+        let old_handle = wl_build_call(builder, mu_ty, mu_fn, list_data_i64(mu_args), 1)
+        let did_copy = wl_build_icmp(builder, wl_int_ne(), old_handle, wl_const_null(ptr_ty))
         let glue_bb = wl_append_bb(context, fn_val, "cow.map.glue")
+        let drop_old_bb = wl_append_bb(context, fn_val, "cow.map.drop_old")
         let after_bb = wl_append_bb(context, fn_val, "cow.map.done")
         wl_build_cond_br(builder, did_copy, glue_bb, after_bb)
         wl_position_at_end(builder, glue_bb)
         let handle = wl_build_load(builder, ptr_ty, slot_ptr)
         mir_emit_hash_collection_element_glue(handle, resolved, collection_kind, true)
+        let release_fn = ensure_hm_fn("with_hashmap_release_last", i64_ty)
+        let release_ty = wl_function_type(i64_ty, list_data_i64(make_ptr_list()), 1, 0)
+        let rel_args: List[i64] = [old_handle]
+        let is_last = wl_build_call(builder, release_ty, release_fn, list_data_i64(rel_args), 1)
+        let drop_old = wl_build_icmp(builder, wl_int_ne(), is_last, wl_const_int(i64_ty, 0, 0))
+        wl_build_cond_br(builder, drop_old, drop_old_bb, after_bb)
+        wl_position_at_end(builder, drop_old_bb)
+        mir_emit_hash_collection_element_glue(old_handle, resolved, collection_kind, false)
+        let free_fn = ensure_hm_fn("with_hashmap_free", void_ty)
+        let free_ty = wl_function_type(void_ty, list_data_i64(make_ptr_list()), 1, 0)
+        let free_args: List[i64] = [old_handle]
+        wl_build_call(builder, free_ty, free_fn, list_data_i64(free_args), 1)
         wl_build_br(builder, after_bb)
         wl_position_at_end(builder, after_bb)
         wl_build_ret_void(builder)
@@ -6699,6 +6711,8 @@ impl Codegen:
                     if final_ty_opt.is_some():
                         final_ty = final_ty_opt.unwrap() as i64
             if final_ty == 0: return false
+            if has_projections and (wl_get_type_kind(final_ty) == wl_void_type_kind() or (dst_sema_ty > 0 and mir_type_kind_at(mir_resolve_alias_at(dst_sema_ty)) == TypeKind.TY_VOID)):
+                return true
             var coerced = value
             if wl_type_of(value) != final_ty:
                 var src_unsigned = false
@@ -9196,6 +9210,8 @@ impl Codegen:
         if intrinsic == MirIntrinsic.MAP_NEW:
             var hm_key_size: i64 = 8
             var hm_val_size: i64 = 8
+            var hm_key_align = 8 as i64
+            var hm_val_align = 8 as i64
             var hm_ty: i64 = 0
             var hm_base_sym = 0
             var hm_key_sema: i32 = 0
@@ -9220,6 +9236,8 @@ impl Codegen:
                             hm_key_llvm = key_llvm
                             hm_key_size = abi_size_of(key_llvm)
                             hm_val_size = abi_size_of(val_llvm)
+                            hm_key_align = declared_align_of(key_llvm)
+                            hm_val_align = declared_align_of(val_llvm)
                             hm_ty = get_or_create_hashmap_type(dest_sema, key_llvm, val_llvm)
                     else if hm_base_sym == sym_hashset and gi_arg_count >= 1:
                         let args_start = mir_type_d1_at(resolved)
@@ -9230,8 +9248,10 @@ impl Codegen:
                             hm_key_llvm = elem_llvm
                             hm_key_size = abi_size_of(elem_llvm)
                             hm_val_size = 1
+                            hm_key_align = declared_align_of(elem_llvm)
+                            hm_val_align = 1
                             hm_ty = get_or_create_hashset_type(dest_sema, elem_llvm)
-            let handle = mir_emit_hashmap_new(hm_key_sema, hm_key_llvm, hm_key_size, hm_val_size, hm_minted)
+            let handle = mir_emit_hashmap_new(hm_key_sema, hm_key_llvm, hm_key_size, hm_val_size, hm_key_align, hm_val_align, hm_minted)
             if hm_ty == 0:
                 if hm_base_sym == sym_hashset:
                     hm_ty = get_or_create_hashset_type(0, i64_ty)
@@ -9319,9 +9339,12 @@ impl Codegen:
                     result = mir_ref_from_slot_ptr(slot_ptr, dest_sema)
                 else:
                     let dest_llvm = mir_dest_llvm_type(body, dest_place)
-                    if dest_place >= 0:
-                        mir_emit_copy_glue_ptr(slot_ptr, dest_llvm, dest_sema)
-                    result = wl_build_load(builder, dest_llvm, slot_ptr)
+                    if wl_get_type_kind(dest_llvm) == wl_void_type_kind():
+                        result = wl_const_int(i32_ty, 0, 0)
+                    else:
+                        if dest_place >= 0:
+                            mir_emit_copy_glue_ptr(slot_ptr, dest_llvm, dest_sema)
+                        result = wl_build_load(builder, dest_llvm, slot_ptr)
 
         else if intrinsic == MirIntrinsic.SLOTMAP_NEW:
             var sm_elem_ty = i64_ty
@@ -9336,13 +9359,9 @@ impl Codegen:
                     if sm_elem_llvm != 0:
                         sm_elem_ty = sm_elem_llvm
                         sm_ty = get_or_create_slotmap_type(sm_dest_sema, sm_elem_ty)
-            let sm_new_fn = ensure_c_fn("with_slotmap_new", ptr_ty, 1)
-            let sm_params: List[i64] = []
-            sm_params.push(i64_ty)
-            let sm_fn_ty = wl_function_type(ptr_ty, list_data_i64(sm_params), 1, 0)
-            let sm_args: List[i64] = []
-            sm_args.push(wl_const_int(i64_ty, abi_size_of(sm_elem_ty), 0))
-            let sm_handle = wl_build_call(builder, sm_fn_ty, sm_new_fn, list_data_i64(sm_args), 1)
+            let sm_params: List[i64] = [i64_ty, i64_ty]
+            let sm_args: List[i64] = [wl_const_int(i64_ty, abi_size_of(sm_elem_ty), 0), wl_const_int(i64_ty, declared_align_of(sm_elem_ty), 0)]
+            let sm_handle = call_runtime_checked("with_slotmap_new_aligned", ptr_ty, sm_params, sm_args)
             if sm_ty == 0:
                 sm_ty = get_or_create_slotmap_type(0, sm_elem_ty)
             result = wl_build_insert_value(builder, build_default_value(sm_ty), sm_handle, 0)
@@ -9766,6 +9785,9 @@ impl Codegen:
                     had_error = 1
                     return false
                 let result_val = wl_build_load(builder, dst_llvm_ty, rbuf)
+                let result_align = option_payload_access_align(dst_llvm_ty)
+                if result_align > 0:
+                    wl_set_alignment(result_val, result_align)
                 let dst_alloca = create_entry_alloca(dst_llvm_ty)
                 wl_build_store(builder, result_val, dst_alloca)
                 let dst_local = body.place_locals[dest_place]
@@ -10036,7 +10058,9 @@ impl Codegen:
             let map_ty = if map_ty0 != 0: map_ty0 else: if base_sym == sym_hashset: get_or_create_hashset_type(0, key_ty) else: get_or_create_hashmap_type(0, key_ty, val_ty)
             let key_size = abi_size_of(key_ty)
             let val_size = abi_size_of(val_ty)
-            let handle = mir_emit_hashmap_new(first_tid, key_ty, key_size, val_size, map_type_is_minted(mir_intrinsic_dest_sema_type(body, dest_place)))
+            let key_align = declared_align_of(key_ty)
+            let val_align = declared_align_of(val_ty)
+            let handle = mir_emit_hashmap_new(first_tid, key_ty, key_size, val_size, key_align, val_align, map_type_is_minted(mir_intrinsic_dest_sema_type(body, dest_place)))
             let map_value = wl_build_insert_value(builder, build_default_value(map_ty), handle, 0)
             let insert_params: List[i64] = []
             insert_params.push(ptr_ty)
@@ -10377,8 +10401,9 @@ impl Codegen:
 
         else if intrinsic == MirIntrinsic.CHAN_CREATE:
             let create_cap = mir_intrinsic_arg(body, args_id, 0)
-            var chan_elem_size: i64 = 8
-            var chan_elem_sema_ty: i32 = 0
+            var chan_elem_size = 8 as i64
+            var chan_elem_align = 16 as i64
+            var chan_elem_sema_ty = 0
             let dest_sema_ch = mir_intrinsic_dest_sema_type(body, dest_place)
             if dest_sema_ch > 0:
                 let resolved_ch = mir_resolve_alias_at(dest_sema_ch)
@@ -10390,28 +10415,19 @@ impl Codegen:
                         if elem_tid > 0:
                             chan_elem_sema_ty = elem_tid
                             let sema_size = sema.type_layout_size_of_frozen(elem_tid)
-                            if sema_size > 0:
+                            if sema_size >= 0:
                                 chan_elem_size = sema_size
+                            let sema_align = sema.type_layout_align_of_frozen(elem_tid)
+                            if sema_align > 0:
+                                chan_elem_align = sema_align
             var chan_drop_fn = wl_const_null(ptr_ty)
             if chan_elem_sema_ty > 0:
                 let elem_llvm_ty = mir_sema_type_to_llvm(chan_elem_sema_ty)
                 if elem_llvm_ty != 0:
                     chan_drop_fn = ensure_channel_drop_fn_for_type(chan_elem_sema_ty, elem_llvm_ty)
-            let ccr_fn_name = "with_channel_create"
-            var ccr_fn = wl_get_named_function(llmod, ccr_fn_name)
-            if ccr_fn == 0:
-                let ccrp: List[i64] = []
-                ccrp.push(wl_i32_type(context))
-                ccrp.push(wl_i32_type(context))
-                ccrp.push(ptr_ty)
-                let ccrft = wl_function_type(wl_i64_type(context), list_data_i64(ccrp), 3, 0)
-                ccr_fn = wl_add_function(llmod, ccr_fn_name, ccrft)
-            let ccrft2 = wl_global_get_value_type(ccr_fn)
-            let ccra: List[i64] = []
-            ccra.push(create_cap)
-            ccra.push(wl_const_int(wl_i32_type(context), chan_elem_size, 0))
-            ccra.push(chan_drop_fn)
-            let chan_handle = wl_build_call(builder, ccrft2, ccr_fn, list_data_i64(ccra), 3)
+            let ccrp: List[i64] = [wl_i32_type(context), wl_i32_type(context), wl_i32_type(context), ptr_ty]
+            let ccra: List[i64] = [create_cap, wl_const_int(wl_i32_type(context), chan_elem_size, 0), wl_const_int(wl_i32_type(context), chan_elem_align, 0), chan_drop_fn]
+            let chan_handle = call_runtime_checked("with_channel_create_aligned", i64_ty, ccrp, ccra)
             let chan_struct_fields: List[i64] = []
             chan_struct_fields.push(wl_i64_type(context))
             let chan_struct_ty = wl_struct_type(context, list_data_i64(chan_struct_fields), 1, 0)
@@ -11345,8 +11361,9 @@ impl Codegen:
 
                     if gc_builtin == CallBuiltin.Chan:
                         ensure_async_runtime_declared()
-                        var chan_elem_size: i64 = 4
-                        var chan_elem_sema_ty: i32 = 0
+                        var chan_elem_size = 4 as i64
+                        var chan_elem_align = 16 as i64
+                        var chan_elem_sema_ty = 0
                         let chan_dest_sema = mir_intrinsic_dest_sema_type(body, dest_place)
                         if chan_dest_sema > 0:
                             let chan_resolved = mir_resolve_alias_at(chan_dest_sema)
@@ -11365,28 +11382,20 @@ impl Codegen:
                                                 if chan_t_tid > 0:
                                                     chan_elem_sema_ty = chan_t_tid
                                                     let chan_t_size = sema.type_layout_size_of_frozen(chan_t_tid)
-                                                    if chan_t_size > 0:
+                                                    if chan_t_size >= 0:
                                                         chan_elem_size = chan_t_size
+                                                    let chan_t_align = sema.type_layout_align_of_frozen(chan_t_tid)
+                                                    if chan_t_align > 0:
+                                                        chan_elem_align = chan_t_align
                         let chan_cap_val = mir_intrinsic_arg(body, args_id, 0)
                         var chan_drop_fn = wl_const_null(wl_ptr_type(context))
                         if chan_elem_sema_ty > 0:
                             let chan_elem_llvm_ty = mir_sema_type_to_llvm(chan_elem_sema_ty)
                             if chan_elem_llvm_ty != 0:
                                 chan_drop_fn = ensure_channel_drop_fn_for_type(chan_elem_sema_ty, chan_elem_llvm_ty)
-                        var chan_create_fn = wl_get_named_function(llmod, "with_channel_create")
-                        if chan_create_fn == 0:
-                            let ccp: List[i64] = []
-                            ccp.push(wl_i32_type(context))
-                            ccp.push(wl_i32_type(context))
-                            ccp.push(wl_ptr_type(context))
-                            let ccft = wl_function_type(wl_i64_type(context), list_data_i64(ccp), 3, 0)
-                            chan_create_fn = wl_add_function(llmod, "with_channel_create", ccft)
-                        let ccft2 = wl_global_get_value_type(chan_create_fn)
-                        let cca: List[i64] = []
-                        cca.push(chan_cap_val)
-                        cca.push(wl_const_int(wl_i32_type(context), chan_elem_size, 0))
-                        cca.push(chan_drop_fn)
-                        let chan_handle = wl_build_call(builder, ccft2, chan_create_fn, list_data_i64(cca), 3)
+                        let ccp: List[i64] = [wl_i32_type(context), wl_i32_type(context), wl_i32_type(context), wl_ptr_type(context)]
+                        let cca: List[i64] = [chan_cap_val, wl_const_int(wl_i32_type(context), chan_elem_size, 0), wl_const_int(wl_i32_type(context), chan_elem_align, 0), chan_drop_fn]
+                        let chan_handle = call_runtime_checked("with_channel_create_aligned", wl_i64_type(context), ccp, cca)
                         let chan_inner_fields: List[i64] = []
                         chan_inner_fields.push(wl_i64_type(context))
                         let chan_sender_ty = wl_struct_type(context, list_data_i64(chan_inner_fields), 1, 0)
@@ -14891,30 +14900,28 @@ impl Codegen:
         for ai in 0..arg_count:
             arg_types.push(wl_type_of(args[ai]))
         let args_struct_ty = if arg_count > 0:
-            wl_struct_type(ctx, list_data_i64(arg_types), arg_count, 0)
+            tuple_type_from_elems(arg_types)
         else:
             wl_struct_type(ctx, 0, 0, 0)
 
-        let args_size = if arg_count > 0: wl_abi_size_of(wl_get_module_data_layout(llmod), args_struct_ty) else: 8
-        var alloc_fn = wl_get_named_function(llmod, "with_alloc")
-        if alloc_fn == 0:
-            let alloc_params: List[i64] = []
-            alloc_params.push(i64_ty)
-            let alloc_ft = wl_function_type(ptr_ty, list_data_i64(alloc_params), 1, 0)
-            alloc_fn = wl_add_function(llmod, "with_alloc", alloc_ft)
+        let args_size = if arg_count > 0: abi_size_of(args_struct_ty) else: 8
+        let args_align = if arg_count > 0: declared_align_of(args_struct_ty) else: 8
+        let alloc_fn = ensure_box_alloc_aligned_fn()
         let alloc_ft = wl_global_get_value_type(alloc_fn)
-        let alloc_args: List[i64] = []
-        alloc_args.push(wl_const_int(i64_ty, args_size, 0))
-        let env_ptr = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(alloc_args), 1)
+        let alloc_args: List[i64] = [wl_const_int(i64_ty, if args_size > 0: args_size else: 1, 0), wl_const_int(i64_ty, args_align, 0)]
+        let env_ptr = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(alloc_args), 2)
 
         for ai in 0..arg_count:
-            let field_ptr = wl_build_struct_gep(builder, args_struct_ty, env_ptr, ai as i32)
-            wl_build_store(builder, args[ai], field_ptr)
+            let field_ptr = tuple_elem_ptr(args_struct_ty, env_ptr, ai)
+            let store_inst = wl_build_store(builder, args[ai], field_ptr)
+            let field_align = option_payload_access_align(arg_types[ai])
+            if field_align > 0:
+                wl_set_alignment(store_inst, field_align)
 
-        let result_size = if ret_ty != void_ty: wl_abi_size_of(wl_get_module_data_layout(llmod), ret_ty) else: 0
-        let rbuf_alloc_args: List[i64] = []
-        rbuf_alloc_args.push(wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0))
-        let result_buf = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(rbuf_alloc_args), 1)
+        let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
+        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
+        let rbuf_alloc_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
+        let result_buf = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(rbuf_alloc_args), 2)
 
         var trampoline = 0 as i64
         if async_trampolines.contains(fn_sym):
@@ -14966,31 +14973,28 @@ impl Codegen:
         for ai in 0..arg_count:
             arg_types.push(wl_type_of(args[ai]))
         let args_struct_ty = if arg_count > 0:
-            wl_struct_type(ctx, list_data_i64(arg_types), arg_count, 0)
+            tuple_type_from_elems(arg_types)
         else:
             wl_struct_type(ctx, 0, 0, 0)
 
-        let args_size = if arg_count > 0: wl_abi_size_of(wl_get_module_data_layout(llmod),args_struct_ty) else: 8
-        let alloc_fn_name = "with_alloc"
-        var alloc_fn = wl_get_named_function(llmod, alloc_fn_name)
-        if alloc_fn == 0:
-            let alloc_params: List[i64] = []
-            alloc_params.push(i64_ty)
-            let alloc_ft = wl_function_type(ptr_ty, list_data_i64(alloc_params), 1, 0)
-            alloc_fn = wl_add_function(llmod, alloc_fn_name, alloc_ft)
+        let args_size = if arg_count > 0: abi_size_of(args_struct_ty) else: 8
+        let args_align = if arg_count > 0: declared_align_of(args_struct_ty) else: 8
+        let alloc_fn = ensure_box_alloc_aligned_fn()
         let alloc_ft = wl_global_get_value_type(alloc_fn)
-        let alloc_args: List[i64] = []
-        alloc_args.push(wl_const_int(i64_ty, args_size, 0))
-        let env_ptr = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(alloc_args), 1)
+        let alloc_args: List[i64] = [wl_const_int(i64_ty, if args_size > 0: args_size else: 1, 0), wl_const_int(i64_ty, args_align, 0)]
+        let env_ptr = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(alloc_args), 2)
 
         for ai in 0..arg_count:
-            let field_ptr = wl_build_struct_gep(builder, args_struct_ty, env_ptr, ai as i32)
-            wl_build_store(builder, args[ai], field_ptr)
+            let field_ptr = tuple_elem_ptr(args_struct_ty, env_ptr, ai)
+            let store_inst = wl_build_store(builder, args[ai], field_ptr)
+            let field_align = option_payload_access_align(arg_types[ai])
+            if field_align > 0:
+                wl_set_alignment(store_inst, field_align)
 
-        let result_size = if ret_ty != void_ty: wl_abi_size_of(wl_get_module_data_layout(llmod),ret_ty) else: 0
-        let rbuf_alloc_args: List[i64] = []
-        rbuf_alloc_args.push(wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0))
-        let result_buf = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(rbuf_alloc_args), 1)
+        let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
+        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
+        let rbuf_alloc_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
+        let result_buf = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(rbuf_alloc_args), 2)
 
         var trampoline = 0 as i64
         if async_trampolines.contains(fn_sym):
@@ -15040,7 +15044,7 @@ impl Codegen:
             wl_build_br(builder, mir_bb_values[next_bb])
         true
 
-    fn generate_async_trampoline(fn_sym: i32, callee: i64, call_ft: i64, args_struct_ty: i64, arg_types: &List[i64]) -> i64:
+    mut fn generate_async_trampoline(fn_sym: i32, callee: i64, call_ft: i64, args_struct_ty: i64, arg_types: &List[i64]) -> i64:
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let void_ty = wl_void_type(ctx)
@@ -15069,9 +15073,12 @@ impl Codegen:
 
         let call_args: List[i64] = []
         for pi in 0..param_count:
-            let field_ptr = wl_build_struct_gep(builder, args_struct_ty, env_arg, pi as i32)
+            let field_ptr = tuple_elem_ptr(args_struct_ty, env_arg, pi)
             let param_ty = arg_types[pi]
             let val = wl_build_load(builder, param_ty, field_ptr)
+            let param_align = option_payload_access_align(param_ty)
+            if param_align > 0:
+                wl_set_alignment(val, param_align)
             call_args.push(val)
 
         let free_fn_name = "with_free"
@@ -15100,7 +15107,10 @@ impl Codegen:
             let wg_after = wl_append_bb(ctx, tramp_fn, "after_store")
             wl_build_cond_br(builder, wg_is_cancel, wg_after, wg_do_store)
             wl_position_at_end(builder, wg_do_store)
-            wl_build_store(builder, result, rbuf_arg)
+            let store_inst = wl_build_store(builder, result, rbuf_arg)
+            let ret_align = option_payload_access_align(ret_ty)
+            if ret_align > 0:
+                wl_set_alignment(store_inst, ret_align)
             wl_build_br(builder, wg_after)
             wl_position_at_end(builder, wg_after)
         wl_build_ret_void(builder)
@@ -15183,6 +15193,9 @@ impl Codegen:
                 let cap_ty = cap_types[ci]
                 let field_ptr = tuple_elem_ptr(cap_struct_type, env_arg, ci)
                 let val = wl_build_load(builder, cap_ty, field_ptr)
+                let cap_align = option_payload_access_align(cap_ty)
+                if cap_align > 0:
+                    wl_set_alignment(val, cap_align)
                 let alloca = create_entry_alloca(cap_ty)
                 wl_build_store(builder, val, alloca)
                 local_allocas.insert(sym, alloca)
@@ -15269,21 +15282,19 @@ impl Codegen:
                     let cap_ty = cap_types[ci]
                     let val = wl_build_load(builder, cap_ty, src_opt.unwrap() as i64)
                     let fld = tuple_elem_ptr(cap_struct_type, env_ptr, ci)
-                    wl_build_store(builder, val, fld)
+                    let store_inst = wl_build_store(builder, val, fld)
+                    let cap_align = option_payload_access_align(cap_ty)
+                    if cap_align > 0:
+                        wl_set_alignment(store_inst, cap_align)
                     if sema.closure_capture_consumes(node, ci) and sema.type_needs_drop_frozen(ab_body.local_type_ids[ci + 1]) != 0:
                         emit_memset_zero(src_opt.unwrap() as i64, abi_size_of(cap_ty))
 
-        let result_size = abi_size_of(ret_ty)
-        var alloc_fn2 = wl_get_named_function(llmod, "with_alloc")
-        if alloc_fn2 == 0:
-            let ap2: List[i64] = []
-            ap2.push(i64_ty)
-            let aft2 = wl_function_type(ptr_ty, list_data_i64(ap2), 1, 0)
-            alloc_fn2 = wl_add_function(llmod, "with_alloc", aft2)
+        let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
+        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
+        let alloc_fn2 = ensure_box_alloc_aligned_fn()
         let alloc_ft2 = wl_global_get_value_type(alloc_fn2)
-        let rbuf_args: List[i64] = []
-        rbuf_args.push(wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0))
-        let result_buf = wl_build_call(builder, alloc_ft2, alloc_fn2, list_data_i64(rbuf_args), 1)
+        let rbuf_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
+        let result_buf = wl_build_call(builder, alloc_ft2, alloc_fn2, list_data_i64(rbuf_args), 2)
 
         var spawn_fn = wl_get_named_function(llmod, "with_fiber_spawn")
         if spawn_fn == 0:

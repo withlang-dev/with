@@ -41332,14 +41332,110 @@ impl Sema:
             return expr_is_join_on_symbol(ast.get_data2(node as NodeId), handle_sym)
         0
 
+    fn expr_is_direct_join_on_symbol(node: i32, handle_sym: i32) -> i32:
+        if node == 0 or handle_sym == 0:
+            return 0
+        let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:
+            return expr_is_direct_join_on_symbol(ast.get_data0(node as NodeId), handle_sym)
+        if kind == NodeKind.NK_CALL:
+            let callee = ast.get_data0(node as NodeId)
+            if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                let recv = ast.get_data0(callee as NodeId)
+                if ast.kind(recv as NodeId) == NodeKind.NK_IDENT and ast.get_data0(recv as NodeId) == handle_sym and ast.get_data1(callee as NodeId) == syms.join:
+                    return 1
+        0
+
+    mut fn expr_uses_before_join(node: i32, cap_sym: i32, mutating_capture: i32, handle_sym: i32) -> i32:
+        if node == 0:
+            return 0
+        if expr_is_direct_join_on_symbol(node, handle_sym) != 0:
+            return 2
+        let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:
+            return expr_uses_before_join(ast.get_data0(node as NodeId), cap_sym, mutating_capture, handle_sym)
+        if kind == NodeKind.NK_LET_BINDING or kind == NodeKind.NK_LET_DECL:
+            return expr_uses_before_join(ast.get_data1(node as NodeId), cap_sym, mutating_capture, handle_sym)
+        if kind == NodeKind.NK_ASSIGN:
+            let lhs = ast.get_data0(node as NodeId)
+            let rhs = ast.get_data1(node as NodeId)
+            let rhs_r = expr_uses_before_join(rhs, cap_sym, mutating_capture, handle_sym)
+            if rhs_r == 1 or rhs_r == 2:
+                return rhs_r
+            if mutating_capture != 0:
+                if expr_uses_symbol(lhs, cap_sym) != 0:
+                    return 1
+            else:
+                if expr_mutates_place(node, cap_sym) != 0:
+                    return 1
+            if handle_sym != 0 and (rhs_r == 3 or (ast.kind(lhs as NodeId) == NodeKind.NK_IDENT and ast.get_data0(lhs as NodeId) == handle_sym)):
+                return 3
+            return 0
+        if kind == NodeKind.NK_CALL:
+            let callee_r = expr_uses_before_join(ast.get_data0(node as NodeId), cap_sym, mutating_capture, handle_sym)
+            if callee_r == 1 or callee_r == 2:
+                return callee_r
+            var cur_handle = if callee_r == 3: 0 else: handle_sym
+            let args_start = ast.get_data1(node as NodeId)
+            let arg_count = ast.get_data2(node as NodeId)
+            for ai in 0..arg_count:
+                let arg_r = expr_uses_before_join(ast.get_extra(args_start + ai), cap_sym, mutating_capture, cur_handle)
+                if arg_r == 1 or arg_r == 2:
+                    return arg_r
+                if arg_r == 3:
+                    cur_handle = 0
+            if mutating_capture == 0 and expr_mutates_place(node, cap_sym) != 0:
+                return 1
+            if handle_sym != 0 and (cur_handle == 0 or expr_mutates_place(node, handle_sym) != 0):
+                return 3
+            return 0
+        if kind == NodeKind.NK_BLOCK:
+            var cur_handle = handle_sym
+            let extra_start = ast.get_data0(node as NodeId)
+            let stmt_count = ast.get_data1(node as NodeId)
+            for si in 0..stmt_count:
+                let sr = expr_uses_before_join(ast.get_extra(extra_start + si), cap_sym, mutating_capture, cur_handle)
+                if sr == 1 or sr == 2:
+                    return sr
+                if sr == 3:
+                    cur_handle = 0
+            let tr = expr_uses_before_join(ast.get_data2(node as NodeId), cap_sym, mutating_capture, cur_handle)
+            if tr == 1 or tr == 2:
+                return tr
+            if handle_sym != 0 and (cur_handle == 0 or tr == 3):
+                return 3
+            return 0
+        if mutating_capture != 0:
+            if expr_uses_symbol(node, cap_sym) != 0:
+                return 1
+        else:
+            if expr_mutates_place(node, cap_sym) != 0:
+                return 1
+        if handle_sym != 0 and expr_mutates_place(node, handle_sym) != 0:
+            return 3
+        if expr_is_join_on_symbol(node, handle_sym) != 0:
+            return 2
+        0
+
     mut fn check_sync_scope_capture_rest(cap_sym: i32, mutating_capture: i32, handle_sym: i32, extra_start: i32, stmt_count: i32, next_stmt_index: i32, tail: i32, err_node: i32):
         let cap_name = with_str_clone_ref(pool_resolve(cap_sym))
+        var active_handle = handle_sym
         var si = next_stmt_index
         while si < stmt_count:
             let stmt = ast.get_extra(extra_start + si)
-            if handle_sym != 0 and expr_is_join_on_symbol(stmt, handle_sym) != 0:
-                return
-            if mutating_capture != 0:
+            if active_handle != 0:
+                let st = expr_uses_before_join(stmt, cap_sym, mutating_capture, active_handle)
+                if st == 2:
+                    return
+                if st == 1:
+                    if mutating_capture != 0:
+                        emit_error("scoped thread worker mutably captures `" ++ cap_name ++ "`; use it after join or after the scope", stmt)
+                    else:
+                        emit_error("cannot mutate `" ++ cap_name ++ "` before scoped thread worker joins", stmt)
+                    return
+                if st == 3:
+                    active_handle = 0
+            else if mutating_capture != 0:
                 if expr_uses_symbol(stmt, cap_sym) != 0:
                     emit_error("scoped thread worker mutably captures `" ++ cap_name ++ "`; use it after join or after the scope", stmt)
                     return
@@ -41349,9 +41445,17 @@ impl Sema:
                     return
             si = si + 1
         if tail != 0:
-            if handle_sym != 0 and expr_is_join_on_symbol(tail, handle_sym) != 0:
-                return
-            if mutating_capture != 0:
+            if active_handle != 0:
+                let tt = expr_uses_before_join(tail, cap_sym, mutating_capture, active_handle)
+                if tt == 2:
+                    return
+                if tt == 1:
+                    if mutating_capture != 0:
+                        emit_error("scoped thread worker mutably captures `" ++ cap_name ++ "`; use it after join or after the scope", tail)
+                    else:
+                        emit_error("cannot mutate `" ++ cap_name ++ "` before scoped thread worker joins", tail)
+                    return
+            else if mutating_capture != 0:
                 if expr_uses_symbol(tail, cap_sym) != 0:
                     emit_error("scoped thread worker mutably captures `" ++ cap_name ++ "`; use it after join or after the scope", tail)
             else:

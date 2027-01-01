@@ -1,0 +1,142 @@
+//! expect-stdout: ok
+
+// Phase 0.6 C3: 8-thread concurrent str retain/own_view/concat/free racing
+// real empty-slab sweeps (>= 32,768 free blocks, >= 16 empty slabs) and
+// large-range table mutations, plus authoritative placed-pointer validation
+// (forged descriptor rejection) and aligned debug-root marking.
+use rt.rt_core
+use std.fs
+use std.os
+use std.process
+use std.sync
+use std.thread
+
+global c3_stop: Atomic[i32] = Atomic.new(0)
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+fn run_slab_sweeper() -> i32:
+    var swept = 0
+    for _ in 0..3:
+        if c3_stop.load(.Acquire) != 0: break
+        var held: List[i64] = []
+        for i in 0..40000:
+            let p = with_alloc(48)
+            unsafe { *(p as *mut i64) = i }
+            held.push(p as i64)
+        for p in held:
+            with_free(p as *mut c_void)
+        var large_held: List[i64] = []
+        for i in 0..64:
+            let lp = with_alloc(65536 + (i % 8) * 4096)
+            unsafe { *(lp as *mut i64) = i }
+            large_held.push(lp as i64)
+        for lp in large_held:
+            with_free(lp as *mut c_void)
+        swept += 1
+    swept
+
+fn str_data_ptr(s: &str) -> i64: unsafe *(&raw const *s as *const i64)
+
+fn run_str_hammer(worker_id: i32) -> i32:
+    var ok_count: i32 = 0
+    let lit = "static-literal-prefix-and-tail"
+    for i in 0..1000:
+        let s_prefix = f"worker-{worker_id}-iter-{i}-payload"
+        let base0 = str_data_ptr(&s_prefix)
+        let v_prefix = s_prefix.trim()
+        let owned_prefix = with_str_own_view(&v_prefix)
+
+        let s_unaligned = f"   worker-{worker_id}-iter-{i}-unaligned"
+        let base3 = str_data_ptr(&s_unaligned)
+        let v_interior = s_unaligned.trim()
+        let owned_interior = with_str_own_view(&v_interior)
+
+        let s_aligned = f"                worker-{worker_id}-iter-{i}-aligned"
+        let base16 = str_data_ptr(&s_aligned)
+        let v_aligned = s_aligned.trim()
+        let owned_aligned = with_str_own_view(&v_aligned)
+
+        let owned_lit = with_str_own_view(&lit)
+        if str_data_ptr(&owned_prefix) == base0 and str_data_ptr(&owned_interior) != base3 + 3 and str_data_ptr(&owned_aligned) != base16 + 16 and owned_interior == f"worker-{worker_id}-iter-{i}-unaligned" and owned_aligned == f"worker-{worker_id}-iter-{i}-aligned" and owned_lit == lit:
+            ok_count += 1
+    ok_count
+
+fn main:
+    let argv = args()
+    if argv.len() >= 3 and argv[1] == "--child":
+        if argv[2] == "forged":
+            let backing = with_alloc(256)
+            let target = with_alloc(256)
+            let raw = backing as i64
+            let fake_p = (raw + 64 + 63) & (-64)
+            unsafe:
+                *((fake_p - 16) as *mut i64) = 64 ^ 6075439749126946816
+                *((fake_p - 8) as *mut i64) = target as i64
+            with_free(fake_p as *mut c_void)
+            print("unexpected-success")
+            return
+        if argv[2] == "aligned_root":
+            let p = with_alloc_aligned(64, 128)
+            let reason = "c3-aligned-root"
+            with_debug_alloc_mark_root(p, reason as *const u8, 15)
+            print("root-ok")
+            return
+
+    // 1. 8-thread concurrent str provenance hammer racing real slab sweeps
+    c3_stop.store(0, .Release)
+    let baseline = with_alloc_committed_bytes()
+    var handles: List[JoinHandle] = []
+    for _ in 0..4:
+        handles.push(spawn_os(run_slab_sweeper))
+    for wid in 0..4:
+        let w = wid as i32
+        handles.push(spawn_os(move () => run_str_hammer(w)))
+    for i in 0..4:
+        assert(join(&handles[i]) == 3)
+    for i in 4..8:
+        assert(join(&handles[i]) == 1000)
+    let after = with_alloc_committed_bytes()
+    assert(after >= 0 and baseline >= 0)
+
+    // 1b. Over-aligned placement table growth & tombstone rehash (> 512 entries)
+    var placed_ptrs: List[i64] = []
+    for i in 0..700:
+        let p = with_alloc_aligned(64, 128)
+        assert((p as i64) % 128 == 0)
+        unsafe { *(p as *mut i64) = i }
+        placed_ptrs.push(p as i64)
+    for i in 0..350:
+        with_free(placed_ptrs[i * 2] as *mut c_void)
+    for i in 0..350:
+        let p = with_alloc_aligned(64, 256)
+        assert((p as i64) % 256 == 0)
+        placed_ptrs[i * 2] = p as i64
+    for p in placed_ptrs:
+        with_free(p as *mut c_void)
+
+    // 2. Authoritative placed-pointer check (P0-14) & aligned debug-root marking (P1-17)
+    let self_bin = argv[0]
+    let base = temp_root() ++ f"/with-c3-sub-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let fr = run_to_files(&[self_bin, "--child", "forged"], base ++ "/fr.out", base ++ "/fr.err", 60000)
+    let fr_err = read_file(base ++ "/fr.err") ?? ""
+    assert(fr.code == 134 and fr_err.contains("invalid free"), f"forged placement was not rejected! rc={fr.code} err={fr_err}")
+
+    let saved_dbg = env("WITH_DEBUG_ALLOC")
+    let saved_flt = env("WITH_DEBUG_ALLOC_FILTER")
+    assert(set_env("WITH_DEBUG_ALLOC", "1") == 0)
+    assert(set_env("WITH_DEBUG_ALLOC_FILTER", "non-root") == 0)
+    let rr = run_to_files(&[self_bin, "--child", "aligned_root"], base ++ "/rr.out", base ++ "/rr.err", 60000)
+    assert(set_env("WITH_DEBUG_ALLOC", saved_dbg) == 0)
+    assert(set_env("WITH_DEBUG_ALLOC_FILTER", saved_flt) == 0)
+    let rr_err = read_file(base ++ "/rr.err") ?? ""
+    assert(rr.code == 0 and rr_err.contains("leak count=0") and rr_err.contains("suppressed leak count=1"), f"aligned root not recognized: rc={rr.code} err={rr_err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

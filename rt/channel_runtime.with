@@ -6,6 +6,7 @@
 
 extern fn with_alloc(size: i64) -> *mut u8
 extern fn with_alloc_origin(size: i64, origin: i64) -> *mut u8
+extern fn with_alloc_aligned_origin(size: i64, align: i64, origin: i64) -> *mut u8
 use std.builtins.c_void
 extern fn with_free(ptr: *mut c_void)
 extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
@@ -35,7 +36,8 @@ type ChannelDropFn = *const fn(*mut u8) -> Unit
 //   48 i32 senders
 //   52 i32 receivers
 //   56 i32 lock (#991)
-// Total size rounded to 64 bytes for 8-byte alignment.
+//   60 i32 elem_align (Phase 0.6 M5)
+// Total size 64 bytes.
 let CHAN_OFF_BUFFER: i64 = 0
 let CHAN_OFF_ELEM_SIZE: i64 = 8
 let CHAN_OFF_HEAD: i64 = 12
@@ -48,7 +50,9 @@ let CHAN_OFF_DROP_FN: i64 = 40
 let CHAN_OFF_SENDERS: i64 = 48
 let CHAN_OFF_RECEIVERS: i64 = 52
 let CHAN_OFF_LOCK: i64 = 56
+let CHAN_OFF_ELEM_ALIGN: i64 = 60
 let CHAN_SIZE: i64 = 64
+let CHAN_ZST_SENTINEL: i64 = 65536
 
 fn chan_field_i32(ch: i64, offset: i64) -> i32:
     unsafe:
@@ -91,6 +95,25 @@ fn chan_unlock(ch: i64):
     unsafe:
         (*word).store(0, .Release)
 
+fn chan_elem_align_default(es: i32) -> i32:
+    if es <= 0:
+        return 65536
+    var align: i32 = 16
+    while align < 65536 and es % (align * 2) == 0:
+        align = align * 2
+    align
+
+fn chan_alloc_buf(cap: i32, elem_size: i32, elem_align: i32) -> *mut u8:
+    if elem_size <= 0:
+        return CHAN_ZST_SENTINEL as *mut u8
+    let align: i64 = if elem_align > 16: elem_align as i64 else: 16
+    with_alloc_aligned_origin(elem_size as i64 * cap as i64, align, DBG_ALLOC_ORIGIN_CHANNEL)
+
+fn chan_free_buf(buf: *mut u8, elem_size: i32):
+    if buf as i64 == 0 or buf as i64 == CHAN_ZST_SENTINEL or elem_size <= 0:
+        return
+    with_free(buf as *mut c_void)
+
 fn channel_drop_queued(handle: i64):
     let drop_fn = chan_drop_fn(handle)
     if drop_fn as i64 == 0:
@@ -112,11 +135,11 @@ fn channel_drop_queued(handle: i64):
 
 fn channel_free(handle: i64):
     channel_drop_queued(handle)
+    let elem_size = chan_field_i32(handle, CHAN_OFF_ELEM_SIZE)
     let buffer = chan_buffer(handle)
-    if buffer as i64 != 0:
-        with_free(buffer)
-        chan_set_buffer(handle, null)
-    with_free(handle as *mut u8)
+    chan_free_buf(buffer, elem_size)
+    chan_set_buffer(handle, null)
+    with_free(handle as *mut c_void)
 
 // The last sender and the last receiver are gone; read under the lock.
 fn channel_unreferenced(handle: i64) -> bool:
@@ -134,22 +157,23 @@ fn channel_grow(handle: i64) -> i32:
         new_cap = CHAN_INITIAL_CAPACITY
 
     let elem_size = chan_field_i32(handle, CHAN_OFF_ELEM_SIZE)
-    let new_buf = with_alloc_origin(elem_size as i64 * new_cap as i64, DBG_ALLOC_ORIGIN_CHANNEL)
+    let elem_align = chan_field_i32(handle, CHAN_OFF_ELEM_ALIGN)
+    let new_buf = chan_alloc_buf(new_cap, elem_size, elem_align)
     if new_buf as i64 == 0:
         return 0
 
     let old_buf = chan_buffer(handle)
     let count = chan_field_i32(handle, CHAN_OFF_COUNT)
     let head = chan_field_i32(handle, CHAN_OFF_HEAD)
-    var i = 0
-    while i < count:
-        let src_idx = (head + i) % old_cap
-        let dst = (new_buf as i64 + i as i64 * elem_size as i64) as *mut u8
-        let src = (old_buf as i64 + src_idx as i64 * elem_size as i64) as *const u8
-        with_memcpy(dst, src, elem_size as i64)
-        i = i + 1
-
-    with_free(old_buf)
+    if elem_size > 0:
+        var i = 0
+        while i < count:
+            let src_idx = (head + i) % old_cap
+            let dst = (new_buf as i64 + i as i64 * elem_size as i64) as *mut u8
+            let src = (old_buf as i64 + src_idx as i64 * elem_size as i64) as *const u8
+            with_memcpy(dst, src, elem_size as i64)
+            i = i + 1
+        chan_free_buf(old_buf, elem_size)
     chan_set_buffer(handle, new_buf)
     chan_set_i32(handle, CHAN_OFF_CAPACITY, new_cap)
     chan_set_i32(handle, CHAN_OFF_HEAD, 0)
@@ -163,33 +187,29 @@ fn channel_block_until_progress():
     if with_runtime_has_fibers() != 0:
         with_runtime_run_one_step()
 
-// §14.7: send/recv are current-fiber suspension points. A fiber whose
-// cancellation was requested does not park here: the wait is cut short, the
-// fiber's return is marked cancelled, and the caller's lowering unwinds right
-// after the call (#1293: a select loser parked in recv() never returned to
-// the scheduler's cleanup join). The channel itself is untouched, so a later
-// send/recv still works. A send/recv that needs no wait is not affected.
 fn channel_wait_cut_short() -> bool:
     if with_fiber_in_fiber() == 0 or with_runtime_current_cancel_requested() == 0:
         return false
     with_runtime_current_set_cancelled_return()
     true
 
-pub fn with_channel_create(capacity: i32, elem_size: i32, drop_fn: *const fn(*mut u8) -> Unit) -> i64:
+pub fn with_channel_create_aligned(capacity: i32, elem_size: i32, elem_align: i32, drop_fn: *const fn(*mut u8) -> Unit) -> i64:
     let ch = with_alloc_origin(CHAN_SIZE, DBG_ALLOC_ORIGIN_CHANNEL)
     if ch as i64 == 0:
         return 0
     with_memset(ch, 0, CHAN_SIZE)
 
-    let actual_elem_size = if elem_size > 0: elem_size else: 1
+    let actual_elem_size = if elem_size > 0: elem_size else: 0
+    let actual_elem_align = if elem_align > 16: elem_align else: 16
     let actual_cap = if capacity > 0: capacity else: CHAN_INITIAL_CAPACITY
-    let buffer = with_alloc_origin(actual_elem_size as i64 * actual_cap as i64, DBG_ALLOC_ORIGIN_CHANNEL)
+    let buffer = chan_alloc_buf(actual_cap, actual_elem_size, actual_elem_align)
     if buffer as i64 == 0:
-        with_free(ch)
+        with_free(ch as *mut c_void)
         return 0
 
     chan_set_buffer(ch as i64, buffer)
     chan_set_i32(ch as i64, CHAN_OFF_ELEM_SIZE, actual_elem_size)
+    chan_set_i32(ch as i64, CHAN_OFF_ELEM_ALIGN, actual_elem_align)
     chan_set_i32(ch as i64, CHAN_OFF_CAPACITY, actual_cap)
     chan_set_i32(ch as i64, CHAN_OFF_BOUNDED_CAPACITY, if capacity > 0: capacity else: 0)
     chan_set_drop_fn(ch as i64, drop_fn)
@@ -197,22 +217,23 @@ pub fn with_channel_create(capacity: i32, elem_size: i32, drop_fn: *const fn(*mu
     chan_set_i32(ch as i64, CHAN_OFF_RECEIVERS, 1)
     ch as i64
 
+pub fn with_channel_create(capacity: i32, elem_size: i32, drop_fn: *const fn(*mut u8) -> Unit) -> i64:
+    with_channel_create_aligned(capacity, elem_size, chan_elem_align_default(elem_size), drop_fn)
+
 pub fn with_channel_send(ch_handle: i64, value_ptr: *const u8):
     if ch_handle == 0:
         return
-    let buffer = chan_buffer(ch_handle)
-    if buffer as i64 == 0:
-        return
 
     chan_lock(ch_handle)
+    if chan_buffer(ch_handle) as i64 == 0:
+        chan_unlock(ch_handle)
+        return
     while chan_field_i32(ch_handle, CHAN_OFF_COUNT) >= chan_field_i32(ch_handle, CHAN_OFF_CAPACITY):
         if chan_field_i32(ch_handle, CHAN_OFF_CLOSED) != 0:
             chan_unlock(ch_handle)
             return
         if channel_wait_cut_short():
             chan_unlock(ch_handle)
-            // The value was moved into this call and never entered the
-            // channel: destroy it here, the way the queue drops its payloads.
             let drop_fn = chan_drop_fn(ch_handle)
             if drop_fn as i64 != 0:
                 drop_fn(value_ptr as *mut u8)
@@ -223,9 +244,6 @@ pub fn with_channel_send(ch_handle: i64, value_ptr: *const u8):
         chan_unlock(ch_handle)
         channel_block_until_progress()
         chan_lock(ch_handle)
-        // #1000: outside a fiber, with no fiber left to receive, the wait
-        // §14.7 says suspends would never end. Returning dropped the value
-        // without a word; a deadlock says so.
         if with_fiber_in_fiber() == 0 and with_runtime_has_fibers() == 0 and chan_field_i32(ch_handle, CHAN_OFF_COUNT) >= chan_field_i32(ch_handle, CHAN_OFF_CAPACITY):
             chan_unlock(ch_handle)
             with_panic_ref("deadlock: send on a full channel, and no task is left that could receive from it", "", 0)
@@ -236,8 +254,9 @@ pub fn with_channel_send(ch_handle: i64, value_ptr: *const u8):
     let elem_size = chan_field_i32(ch_handle, CHAN_OFF_ELEM_SIZE)
     let tail = chan_field_i32(ch_handle, CHAN_OFF_TAIL)
     let cap = chan_field_i32(ch_handle, CHAN_OFF_CAPACITY)
-    let dst = (chan_buffer(ch_handle) as i64 + tail as i64 * elem_size as i64) as *mut u8
-    with_memcpy(dst, value_ptr, elem_size as i64)
+    if elem_size > 0:
+        let dst = (chan_buffer(ch_handle) as i64 + tail as i64 * elem_size as i64) as *mut u8
+        with_memcpy(dst, value_ptr, elem_size as i64)
     chan_set_i32(ch_handle, CHAN_OFF_TAIL, (tail + 1) % cap)
     chan_set_i32(ch_handle, CHAN_OFF_COUNT, chan_field_i32(ch_handle, CHAN_OFF_COUNT) + 1)
     chan_unlock(ch_handle)
@@ -245,11 +264,11 @@ pub fn with_channel_send(ch_handle: i64, value_ptr: *const u8):
 pub fn with_channel_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
     if ch_handle == 0:
         return -1
-    let buffer = chan_buffer(ch_handle)
-    if buffer as i64 == 0:
-        return -1
 
     chan_lock(ch_handle)
+    if chan_buffer(ch_handle) as i64 == 0:
+        chan_unlock(ch_handle)
+        return -1
     while chan_field_i32(ch_handle, CHAN_OFF_COUNT) == 0:
         if chan_field_i32(ch_handle, CHAN_OFF_CLOSED) != 0:
             chan_unlock(ch_handle)
@@ -259,8 +278,6 @@ pub fn with_channel_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
             return -1
         channel_block_until_progress()
         chan_lock(ch_handle)
-        // #1000: None means closed and drained (channels.md); an open, empty
-        // channel with no task left to send to it is a deadlock, not None.
         if with_fiber_in_fiber() == 0 and with_runtime_has_fibers() == 0 and chan_field_i32(ch_handle, CHAN_OFF_COUNT) == 0 and chan_field_i32(ch_handle, CHAN_OFF_CLOSED) == 0:
             chan_unlock(ch_handle)
             with_panic_ref("deadlock: recv on an empty, open channel, and no task is left that could send to it", "", 0)
@@ -268,8 +285,9 @@ pub fn with_channel_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
     let elem_size = chan_field_i32(ch_handle, CHAN_OFF_ELEM_SIZE)
     let head = chan_field_i32(ch_handle, CHAN_OFF_HEAD)
     let cap = chan_field_i32(ch_handle, CHAN_OFF_CAPACITY)
-    let src = (chan_buffer(ch_handle) as i64 + head as i64 * elem_size as i64) as *const u8
-    with_memcpy(out_ptr, src, elem_size as i64)
+    if elem_size > 0:
+        let src = (chan_buffer(ch_handle) as i64 + head as i64 * elem_size as i64) as *const u8
+        with_memcpy(out_ptr, src, elem_size as i64)
     chan_set_i32(ch_handle, CHAN_OFF_HEAD, (head + 1) % cap)
     chan_set_i32(ch_handle, CHAN_OFF_COUNT, chan_field_i32(ch_handle, CHAN_OFF_COUNT) - 1)
     chan_unlock(ch_handle)
@@ -278,18 +296,17 @@ pub fn with_channel_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
 pub fn with_channel_try_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
     if ch_handle == 0:
         return 0
-    let buffer = chan_buffer(ch_handle)
-    if buffer as i64 == 0:
-        return 0
     chan_lock(ch_handle)
-    if chan_field_i32(ch_handle, CHAN_OFF_COUNT) == 0:
+    let buffer = chan_buffer(ch_handle)
+    if buffer as i64 == 0 or chan_field_i32(ch_handle, CHAN_OFF_COUNT) == 0:
         chan_unlock(ch_handle)
         return 0
     let elem_size = chan_field_i32(ch_handle, CHAN_OFF_ELEM_SIZE)
     let head = chan_field_i32(ch_handle, CHAN_OFF_HEAD)
     let cap = chan_field_i32(ch_handle, CHAN_OFF_CAPACITY)
-    let src = (buffer as i64 + head as i64 * elem_size as i64) as *const u8
-    with_memcpy(out_ptr, src, elem_size as i64)
+    if elem_size > 0:
+        let src = (buffer as i64 + head as i64 * elem_size as i64) as *const u8
+        with_memcpy(out_ptr, src, elem_size as i64)
     chan_set_i32(ch_handle, CHAN_OFF_HEAD, (head + 1) % cap)
     chan_set_i32(ch_handle, CHAN_OFF_COUNT, chan_field_i32(ch_handle, CHAN_OFF_COUNT) - 1)
     chan_unlock(ch_handle)

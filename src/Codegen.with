@@ -1431,6 +1431,8 @@ impl Codegen:
         if ty == 0:
             return 1
         let kind = wl_get_type_kind(ty)
+        if kind == wl_void_type_kind():
+            return 1
         if kind == wl_array_type_kind():
             return declared_align_of(wl_get_element_type(ty))
         if kind == wl_struct_type_kind():
@@ -1456,6 +1458,8 @@ impl Codegen:
         let dl = wl_get_module_data_layout(llmod)
         if ty == 0 or dl == 0:
             had_error = 1
+            return 1
+        if wl_get_type_kind(ty) == wl_void_type_kind():
             return 1
         if not layout_is_complete(ty):
             return 1
@@ -4390,8 +4394,8 @@ impl Codegen:
         let unit = enum_payload_unit_type(align)
         let shape = type_layout_enum_shape(abi_size_of(tag_ty), abi_align_of(tag_ty), 0, align)
         let units = (size - shape.payload_offset) / align
-        if units > 0:
-            body.push(wl_array_type(unit, units))
+        if units > 0 or align > abi_align_of(tag_ty):
+            body.push(wl_array_type(unit, if units > 0: units else: 0))
         body
 
     mut fn check_enum_layout(what: &str, sema_tid: i32, enum_ty: i64):

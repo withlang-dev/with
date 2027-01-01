@@ -1,0 +1,99 @@
+//! expect-stdout: ok
+
+// Phase 0.6 C4 runtime invariants:
+// - unjoined JoinHandle Drop detaches cleanly (both completion orders) and
+//   reclaims RtThreadStart deterministically (with_thread_detached_live_count() == 0)
+// - unjoined Drop under WITH_DEBUG_ALLOC=1 reports leak count=0 after reclamation
+// - with_thread_scope_join rejects invalid scope/index/handle fatally (exit 134)
+use rt.rt_core
+use std.fs
+use std.os
+use std.process
+use std.sync
+use std.thread
+
+global c4_done1: Atomic[i32] = Atomic.new(0)
+global c4_gate2: Atomic[i32] = Atomic.new(0)
+global c4_ran2: Atomic[i32] = Atomic.new(0)
+global c4_child_gate: Atomic[i32] = Atomic.new(0)
+
+type DetachedPayload { v: i32, xs: List[i32] }
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+fn main:
+    let argv = args()
+    if argv.len() >= 3 and argv[1] == "--child":
+        if argv[2] == "detached_leak":
+            c4_child_gate.store(0, .Release)
+            if true:
+                let p = DetachedPayload { v: 13, xs: [1, 2, 3, 4] }
+                let _h = spawn_os(move () =>
+                    while c4_child_gate.load(.Acquire) == 0: ()
+                    p.v + (p.xs.len() as i32)
+                )
+            c4_child_gate.store(1, .Release)
+            while with_thread_detached_live_count() != 0: ()
+            print("detached-ok")
+            return
+        if argv[2] == "bad_scope_join":
+            let _ = with_thread_scope_join(0, 0, -22)
+            print("unexpected-return")
+            return
+        if argv[2] == "destroy_live_scope":
+            let sc = with_thread_scope_create()
+            let _idx = with_thread_scope_track(sc, 12345)
+            with_thread_scope_destroy(sc)
+            print("unexpected-destroy")
+            return
+
+    // 1. Unjoined JoinHandle dropped AFTER worker already finished
+    c4_done1.store(0, .Release)
+    if true:
+        let _unjoined1 = spawn_os(() =>
+            c4_done1.store(1, .Release)
+            7
+        )
+        while c4_done1.load(.Acquire) == 0: ()
+    while with_thread_detached_live_count() != 0: ()
+
+    // 2. Unjoined JoinHandle dropped BEFORE worker finishes
+    c4_gate2.store(0, .Release)
+    c4_ran2.store(0, .Release)
+    if true:
+        let _unjoined2 = spawn_os(() =>
+            while c4_gate2.load(.Acquire) == 0: ()
+            c4_ran2.store(1, .Release)
+            11
+        )
+    c4_gate2.store(1, .Release)
+    while c4_ran2.load(.Acquire) == 0: ()
+    while with_thread_detached_live_count() != 0: ()
+
+    // 3. Subprocess checks (self-reexec)
+    let self_bin = argv[0]
+    let base = temp_root() ++ f"/with-c4-rt-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let saved_dbg = env("WITH_DEBUG_ALLOC")
+    assert(set_env("WITH_DEBUG_ALLOC", "1") == 0)
+    let dr = run_to_files(&[self_bin, "--child", "detached_leak"], base ++ "/dr.out", base ++ "/dr.err", 60000)
+    assert(set_env("WITH_DEBUG_ALLOC", saved_dbg) == 0)
+    let dr_out = read_file(base ++ "/dr.out") ?? ""
+    let dr_err = read_file(base ++ "/dr.err") ?? ""
+    assert(dr.code == 0 and dr_out.trim() == "detached-ok" and dr_err.contains("leak count=0"), f"detached drop leaked: rc={dr.code} out={dr_out} err={dr_err}")
+
+    let sr = run_to_files(&[self_bin, "--child", "bad_scope_join"], base ++ "/sr.out", base ++ "/sr.err", 60000)
+    let sr_err = read_file(base ++ "/sr.err") ?? ""
+    assert(sr.code == 134 and sr_err.contains("scope"), f"invalid scope join must abort fatally rc=134, got rc={sr.code} err={sr_err}")
+
+    let dsr = run_to_files(&[self_bin, "--child", "destroy_live_scope"], base ++ "/dsr.out", base ++ "/dsr.err", 60000)
+    let dsr_err = read_file(base ++ "/dsr.err") ?? ""
+    assert(dsr.code == 134 and dsr_err.contains("unjoined"), f"destroy live scope must abort fatally rc=134, got rc={dsr.code} err={dsr_err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

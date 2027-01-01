@@ -10,6 +10,8 @@
 
 extern fn with_alloc(size: i64) -> *mut u8
 extern fn with_alloc_origin(size: i64, origin: i64) -> *mut u8
+extern fn with_alloc_reserve_bytes(bytes: i64)
+extern fn with_alloc_release_bytes(bytes: i64)
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 use std.builtins.c_void
 extern fn with_free(ptr: *mut c_void)
@@ -179,17 +181,24 @@ fn ffi_target_ctx_ptr(worker: i32) -> *mut u8:
 fn scheduler_ctx_ptr(worker: i32) -> *mut u8:
     (worker_ctx_base() + worker as i64 * FIBER_CTX_SIZE) as *mut u8
 
-fn current_worker_index() -> i32:
+fn current_worker_index_strict() -> i32:
     let tid = GetCurrentThreadId()
     var i: i32 = 0
     while i < active_worker_count:
         if worker_thread_ids[i] == tid:
             return i
         i = i + 1
-    0
+    -1
+
+fn current_worker_index() -> i32:
+    let w = current_worker_index_strict()
+    if w >= 0: w else: 0
 
 fn current_worker_fiber() -> i64:
-    worker_current_fibers[current_worker_index()]
+    let w = current_worker_index_strict()
+    if w < 0:
+        return 0
+    worker_current_fibers[w]
 
 fn alt_stack_ptr() -> *mut u8:
     (&raw mut fiber_alt_stack_buf) as *mut [131072]u8 as *mut u8
@@ -509,12 +518,24 @@ fn fiber_effective_stack_size() -> i64:
 fn fiber_effective_pool_limit() -> i32:
     if fiber_pool_limit > 0: fiber_pool_limit else: MAX_FIBERS
 
+fn align_stack_size(size: i64, page_sz: i64) -> i64:
+    if size <= 0 or page_sz <= 0:
+        return 0
+    if size > 9223372036854775807 - FIBER_GUARD_HEADROOM - page_sz - (page_sz - 1):
+        return 0
+    ((size + page_sz - 1) / page_sz) * page_sz
+
 fn allocate_stack_region(size: i64) -> *mut u8:
     let page_sz = guard_page_size()
-    let total = FIBER_GUARD_HEADROOM + page_sz + size
+    let aligned_size = align_stack_size(size, page_sz)
+    if aligned_size <= 0:
+        return 0 as *mut u8
+    let total = FIBER_GUARD_HEADROOM + page_sz + aligned_size
+    with_alloc_reserve_bytes(total)
     rt_fiber_mmap_flags()
     let region = rt_mmap(total)
     if region as i64 == 0 or region as i64 == MAP_FAILED:
+        with_alloc_release_bytes(total)
         return 0 as *mut u8
     // Guard page sits above the committed headroom: [region+headroom, +page_sz).
     // Usable stack is above the guard; the returned pointer is its low end, so
@@ -522,7 +543,7 @@ fn allocate_stack_region(size: i64) -> *mut u8:
     rt_fiber_protect_guard((region as i64 + FIBER_GUARD_HEADROOM) as *mut u8, page_sz)
     (region as i64 + FIBER_GUARD_HEADROOM + page_sz) as *mut u8
 
-fn acquire_fiber() -> i64:
+fn acquire_fiber(wanted_stack_size: i64) -> i64:
     if free_pool_head != 0:
         let f = free_pool_head
         free_pool_head = fiber_next(f)
@@ -542,10 +563,10 @@ fn acquire_fiber() -> i64:
     if f == 0:
         return 0
     with_memset(f as *mut u8, 0, FIBER_SIZE)
-    let default_stack_size = fiber_effective_stack_size()
-    fiber_set_stack_size(f, default_stack_size)
+    let alloc_stack_size = if wanted_stack_size > 0: wanted_stack_size else: fiber_effective_stack_size()
+    fiber_set_stack_size(f, alloc_stack_size)
     fiber_set_slot(f, -1)
-    let stack = allocate_stack_region(default_stack_size)
+    let stack = allocate_stack_region(alloc_stack_size)
     if stack as i64 == 0:
         with_free(f as *mut u8)
         return 0
@@ -558,8 +579,10 @@ fn free_fiber_stack(f: i64):
     if stack as i64 == 0:
         return
     let page_sz = guard_page_size()
+    let total = FIBER_GUARD_HEADROOM + page_sz + align_stack_size(fiber_stack_size(f), page_sz)
     let region = (stack as i64 - page_sz - FIBER_GUARD_HEADROOM) as *mut u8
-    rt_munmap(region, FIBER_GUARD_HEADROOM + page_sz + fiber_stack_size(f))
+    rt_munmap(region, total)
+    with_alloc_release_bytes(total)
     fiber_set_stack(f, 0 as *mut u8)
 
 fn recycle_fiber(f: i64):
@@ -810,6 +833,7 @@ pub fn with_runtime_core_init():
         i = i + 1
     worker_thread_ids[0] = GetCurrentThreadId()
     scheduler_unlock()
+    let _warm_clock = rt_clock_ns()
     fiber_install_signal_handlers()
     scheduler_start_workers()
 
@@ -839,14 +863,14 @@ pub fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, 
     let slot = allocate_fiber_slot()
     if slot < 0:
         scheduler_unlock()
-        return -1
-    let f = acquire_fiber()
+        with_panic_ref("spawn: no free fiber slot available", "", 0)
+    let wanted_stack_size = if stack_size > 0: stack_size as i64 else: fiber_effective_stack_size()
+    let f = acquire_fiber(wanted_stack_size)
     if f == 0:
         release_fiber_slot(slot)
         scheduler_unlock()
-        return -1
+        with_panic_ref("spawn: failed to allocate fiber stack", "", 0)
 
-    let wanted_stack_size = if stack_size > 0: stack_size as i64 else: fiber_effective_stack_size()
     if wanted_stack_size > 0 and fiber_stack_size(f) != wanted_stack_size:
         free_fiber_stack(f)
         fiber_set_stack_size(f, wanted_stack_size)
@@ -855,7 +879,7 @@ pub fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, 
             release_fiber_slot(slot)
             with_free(f as *mut u8)
             scheduler_unlock()
-            return -1
+            with_panic_ref("spawn: failed to allocate fiber stack", "", 0)
         fiber_set_stack(f, stack)
 
     with_memset(f as *mut u8, 0, FIBER_CTX_SIZE)
@@ -1014,7 +1038,7 @@ fn coro_fatal_state(what: &str):
 /// fiber stack can be had.
 pub fn with_fiber_coro_new(entry: *const u8, arg: *mut u8) -> i64:
     scheduler_lock()
-    let f = acquire_fiber()
+    let f = acquire_fiber(0)
     scheduler_unlock()
     if f == 0:
         return 0
@@ -1191,7 +1215,9 @@ pub fn with_runtime_current_set_cancel_requested():
         fiber_set_cancel_requested(current, 1)
 
 pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
-    let worker = current_worker_index()
+    let worker = current_worker_index_strict()
+    if worker < 0:
+        return
     worker_ffi_depth[worker] = 0
     worker_ffi_starting[worker] = 0
     let current = worker_current_fibers[worker]
@@ -1251,8 +1277,10 @@ pub fn with_runtime_core_shutdown():
         let ffi_stack = worker_ffi_stacks[i]
         if ffi_stack != 0:
             let page_sz = guard_page_size()
+            let total = FIBER_GUARD_HEADROOM + page_sz + FFI_STACK_SIZE
             let region = (ffi_stack - page_sz - FIBER_GUARD_HEADROOM) as *mut u8
-            rt_munmap(region, FIBER_GUARD_HEADROOM + page_sz + FFI_STACK_SIZE)
+            rt_munmap(region, total)
+            with_alloc_release_bytes(total)
             worker_ffi_stacks[i] = 0
         worker_ffi_depth[i] = 0
         worker_ffi_starting[i] = 0

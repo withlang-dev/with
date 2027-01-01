@@ -2116,6 +2116,8 @@ test/behavior/behav_retained_cstring_owned_ok.with	*	excluded: ffi-runtime: call
 test/behavior/behav_return_temporary_cleanup.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_reverse_dispatch.with	*	evaluator
 test/behavior/behav_rotate.with	*	evaluator
+test/behavior/behav_rt_c4_join_handle_lifecycle.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_rt_m5_overaligned_containers.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_run_absolute_source_leaves_no_path.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_run_concurrent_same_program.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_runtime_artifact_negative_controls.with	*	excluded: subprocess: spawns compiler or host process

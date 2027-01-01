@@ -1,0 +1,12 @@
+//! expect-check-fail: scoped thread worker mutably captures
+
+fn take_two(a: i32, b: i32) -> i32: a + b
+
+fn main:
+    var total: i32 = 10
+    scope s =>
+        let h = s.spawn(() =>
+            total = 25
+            1
+        )
+        let _ = take_two(total, h.join())

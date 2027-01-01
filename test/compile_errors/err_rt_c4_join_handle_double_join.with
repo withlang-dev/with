@@ -1,0 +1,8 @@
+//! expect-check-fail: use of moved value
+
+use std.thread
+
+fn main:
+    let h = spawn_os(() => 42)
+    let _a = h.join()
+    let _b = h.join()
