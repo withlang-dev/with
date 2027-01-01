@@ -1967,11 +1967,10 @@ impl AstPool:
         let holders = []
         for n in below + 1..fn_node as i32:
             let node = n as NodeId
+            if self.file(node) as i32 != file:
+                continue
             let kind = kind(node)
-            if kind == NodeKind.NK_FN_DECL:
-                nested_starts.push(get_start(node))
-                nested_ends.push(get_end(node))
-            else if kind == NodeKind.NK_PIPELINE:
+            if kind == NodeKind.NK_PIPELINE:
                 let target = get_data1(node) as NodeId
                 piped.insert(if self.kind(target) == NodeKind.NK_CALL: get_data0(target) else: target as i32, 1)
             else if kind == NodeKind.NK_MOVE_ARG:
@@ -1989,9 +1988,12 @@ impl AstPool:
                 let callee_kind = self.kind(callee)
                 let names_offsetof = offsetof_sym != 0 and ((callee_kind == NodeKind.NK_TYPE_GENERIC and get_data0(callee) == offsetof_sym) or (callee_kind == NodeKind.NK_INDEX and self.kind(get_data0(callee) as NodeId) == NodeKind.NK_IDENT and get_data0(get_data0(callee) as NodeId) == offsetof_sym))
                 if names_offsetof and get_data2(node) == 1: field_names.insert(get_extra(get_data1(node)), 1)
-            if self.file(node) as i32 != file or get_start(node) < body_start or get_end(node) > body_end:
+            if get_start(node) < body_start or get_end(node) > body_end:
                 continue
-            if kind == NodeKind.NK_BLOCK or kind == NodeKind.NK_MATCH_ARM or kind == NodeKind.NK_LET_ELSE or kind == NodeKind.NK_FOR or kind == NodeKind.NK_CLOSURE or kind == NodeKind.NK_ARRAY_COMPREHENSION or kind == NodeKind.NK_MAP_COMPREHENSION:
+            if kind == NodeKind.NK_FN_DECL:
+                nested_starts.push(get_start(node))
+                nested_ends.push(get_end(node))
+            else if kind == NodeKind.NK_BLOCK or kind == NodeKind.NK_MATCH_ARM or kind == NodeKind.NK_LET_ELSE or kind == NodeKind.NK_FOR or kind == NodeKind.NK_CLOSURE or kind == NodeKind.NK_ARRAY_COMPREHENSION or kind == NodeKind.NK_MAP_COMPREHENSION:
                 holders.push(ReceiverScope { kind, node: n, start: get_start(node), end: get_end(node) })
         let bound = []
         for n in below + 1..fn_node as i32:

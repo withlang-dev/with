@@ -2904,12 +2904,13 @@ impl Sema:
 
         if has_user_decl == 0:
             return
+        let is_lib_obj = emit_object_only != 0 and has_no_main != 0 and has_entry == 0
         validate_no_std_import_tiers(fallback_node)
-        if has_panic_handler == 0:
+        if not is_lib_obj and has_panic_handler == 0:
             emit_error("no_std requires @[panic_handler]", fallback_node)
         if has_no_main == 0 and has_entry == 0:
             emit_error("no_std requires @[entry] or @[no_main]", fallback_node)
-        if alloc != 0 and has_global_allocator == 0:
+        if not is_lib_obj and alloc != 0 and has_global_allocator == 0:
             emit_error("alloc in no_std requires @[global_allocator]", fallback_node)
         if first_global_allocator_decl != 0:
             global_allocator_decl_node = first_global_allocator_decl
@@ -2925,6 +2926,15 @@ impl Sema:
         let saved_file_id = local_file_id
         let saved_module_path = move self.current_module_path
         let saved_module_has_ci = current_module_has_ci
+        has_program_entry = 0
+        for di in 0..ast.decl_count():
+            if decl_is_lazy_skipped(di):
+                continue
+            let decl = ast.get_decl(di)
+            if ast.kind(decl) == NodeKind.NK_FN_DECL and not ast.fn_decl_body_is_interface(decl):
+                let flags = ast.get_data2(decl)
+                if fn_decl_is_main(decl as i32) or (flags / FnFlags.ENTRY) % 2 == 1:
+                    has_program_entry = 1
         if global_allocator_decl_node == 0:
             var seen_ga = 0
             for di in 0..ast.decl_count():
@@ -2940,6 +2950,23 @@ impl Sema:
                 else:
                     global_allocator_decl_node = decl as i32
                     global_allocator_sym = ast.get_data0(decl)
+                    global_allocator_is_hosted_default = 0
+        if global_allocator_decl_node == 0 and no_std == 0:
+            for di in 0..ast.decl_count():
+                if decl_is_lazy_skipped(di):
+                    continue
+                let decl = ast.get_decl(di)
+                if ast.kind(decl) != NodeKind.NK_LET_DECL:
+                    continue
+                let dsym = ast.get_data0(decl)
+                if pool_resolve(dsym) != "SYSTEM_ALLOCATOR":
+                    continue
+                let dpath = if di < decl_source_paths.len(): decl_source_paths[di] else: ""
+                if dpath.ends_with("/std/system_alloc.with") or dpath.ends_with("\\std\\system_alloc.with") or dpath == "lib/std/system_alloc.with" or dpath == "<embedded-std>/std/system_alloc.with":
+                    global_allocator_decl_node = decl as i32
+                    global_allocator_sym = dsym
+                    global_allocator_is_hosted_default = 1
+                    break
         if global_allocator_decl_node == 0:
             local_file_id = saved_file_id
             current_module_path = saved_module_path
@@ -2990,6 +3017,20 @@ impl Sema:
         current_module_path = saved_module_path
         current_module_has_ci = saved_module_has_ci
 
+    mut fn record_global_allocator_method(slot: i32, fn_sym: i32, sig: i32):
+        if slot == 0:
+            global_allocator_alloc_sym = fn_sym
+            global_allocator_alloc_sig = sig
+        else if slot == 1:
+            global_allocator_dealloc_sym = fn_sym
+            global_allocator_dealloc_sig = sig
+        else if slot == 2:
+            global_allocator_alloc_zeroed_sym = fn_sym
+            global_allocator_alloc_zeroed_sig = sig
+        else if slot == 3:
+            global_allocator_realloc_sym = fn_sym
+            global_allocator_realloc_sig = sig
+
     mut fn validate_global_allocator_methods(ga_ty: i32, sym: i32, decl: i32, alloc_tidx: i32):
         let usize_ty = ty_usize as i32
         let ptr_u8_ty = ensure_exact_type(TypeKind.TY_PTR, ty_u8 as i32, 1, 0) as i32
@@ -2997,29 +3038,30 @@ impl Sema:
         let ga_resolved = resolve_alias(ga_ty as TypeId) as i32
         let is_gen = get_type_kind(ga_resolved as TypeId) == TypeKind.TY_GENERIC_INST
         let base_sym = if is_gen: get_generic_inst_base(ga_resolved) else: owner_sym
-        let req_names = ["alloc", "dealloc"]
-        for m_name in req_names:
+        let method_names = ["alloc", "dealloc", "alloc_zeroed", "realloc"]
+        for (slot_idx, m_name) in method_names.enumerate():
+            let slot = slot_idx as i32
             let m_sym = pool_intern(m_name)
-            var fn_sym = lookup_trait_method_fn(owner_sym, alloc_tidx, m_sym)
-            if fn_sym == 0:
-                fn_sym = lookup_method_fn(owner_sym, m_sym)
-            var sig = if fn_sym != 0: get_sig(fn_sym) else: -1
+            let fn_sym = lookup_trait_method_fn(owner_sym, alloc_tidx, m_sym)
+            let sig = if fn_sym != 0: get_sig(fn_sym) else: -1
             if sig >= 0:
                 let ok_unsafe = fn_symbol_is_unsafe(fn_sym)
                 let ok_recv = sig_receiver_mode(sig) == ReceiverMode.Read
                 let pcount = sig_get_param_count(sig)
                 let ret_ty = resolve_alias(sig_return_type(sig) as TypeId) as i32
                 var sig_ok = ok_unsafe and ok_recv
-                if m_name == "alloc":
+                if slot == 0 or slot == 2:
                     sig_ok = sig_ok and pcount == 3 and types_identical(usize_ty, sig_param_type(sig, 1)) and types_identical(usize_ty, sig_param_type(sig, 2)) and types_identical(ptr_u8_ty, ret_ty)
-                else:
+                else if slot == 1:
                     sig_ok = sig_ok and pcount == 4 and types_identical(ptr_u8_ty, sig_param_type(sig, 1)) and types_identical(usize_ty, sig_param_type(sig, 2)) and types_identical(usize_ty, sig_param_type(sig, 3)) and get_type_kind(ret_ty as TypeId) == TypeKind.TY_VOID
+                else:
+                    sig_ok = sig_ok and pcount == 5 and types_identical(ptr_u8_ty, sig_param_type(sig, 1)) and types_identical(usize_ty, sig_param_type(sig, 2)) and types_identical(usize_ty, sig_param_type(sig, 3)) and types_identical(usize_ty, sig_param_type(sig, 4)) and types_identical(ptr_u8_ty, ret_ty)
                 if not sig_ok:
                     emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' has incompatible core.alloc.Allocator.{m_name} signature", decl)
+                else:
+                    record_global_allocator_method(slot, fn_sym, sig)
                 continue
-            var gfn = lookup_trait_method_fn(base_sym, alloc_tidx, m_sym)
-            if gfn == 0:
-                gfn = lookup_generic_method_fn(base_sym, m_sym)
+            let gfn = lookup_trait_method_fn(base_sym, alloc_tidx, m_sym)
             let gnode = if gfn != 0: generic_fn_node_for_symbol(gfn) else: 0
             if gnode == 0:
                 emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' does not implement required method core.alloc.Allocator.{m_name}", decl)
@@ -3049,7 +3091,7 @@ impl Sema:
             var sig_ok = ok_unsafe and rmode == ReceiverMode.Read
             let ret_nd = ast.fn_meta_ret(meta)
             let ret_ty = if ret_nd != 0: resolve_alias(resolve_type_expr(ret_nd)) as i32 else: ty_void as i32
-            if m_name == "alloc":
+            if slot == 0 or slot == 2:
                 if pcount != 3:
                     sig_ok = false
                 else:
@@ -3058,7 +3100,7 @@ impl Sema:
                     let p1_ok = pn1 == 0 or types_identical(usize_ty, resolve_type_expr(pn1) as i32)
                     let p2_ok = pn2 == 0 or types_identical(usize_ty, resolve_type_expr(pn2) as i32)
                     sig_ok = sig_ok and p1_ok and p2_ok and types_identical(ptr_u8_ty, ret_ty)
-            else:
+            else if slot == 1:
                 if pcount != 4:
                     sig_ok = false
                 else:
@@ -3069,6 +3111,19 @@ impl Sema:
                     let p2_ok = pn2 == 0 or types_identical(usize_ty, resolve_type_expr(pn2) as i32)
                     let p3_ok = pn3 == 0 or types_identical(usize_ty, resolve_type_expr(pn3) as i32)
                     sig_ok = sig_ok and p1_ok and p2_ok and p3_ok and get_type_kind(ret_ty as TypeId) == TypeKind.TY_VOID
+            else:
+                if pcount != 5:
+                    sig_ok = false
+                else:
+                    let pn1 = ast.fn_param_type(pstart, 1)
+                    let pn2 = ast.fn_param_type(pstart, 2)
+                    let pn3 = ast.fn_param_type(pstart, 3)
+                    let pn4 = ast.fn_param_type(pstart, 4)
+                    let p1_ok = pn1 == 0 or types_identical(ptr_u8_ty, resolve_type_expr(pn1) as i32)
+                    let p2_ok = pn2 == 0 or types_identical(usize_ty, resolve_type_expr(pn2) as i32)
+                    let p3_ok = pn3 == 0 or types_identical(usize_ty, resolve_type_expr(pn3) as i32)
+                    let p4_ok = pn4 == 0 or types_identical(usize_ty, resolve_type_expr(pn4) as i32)
+                    sig_ok = sig_ok and p1_ok and p2_ok and p3_ok and p4_ok and types_identical(ptr_u8_ty, ret_ty)
             if saved_self != 0:
                 named_types.insert(syms.self_type, saved_self)
             else:
@@ -3077,6 +3132,12 @@ impl Sema:
             generic_subst_type_ids = saved_tys
             if not sig_ok:
                 emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' has incompatible core.alloc.Allocator.{m_name} signature", decl)
+            else:
+                let mono_sig = concrete_owner_method_sig(base_sym, ga_resolved, gfn)
+                if mono_sig >= 0:
+                    record_global_allocator_method(slot, sig_names[mono_sig], mono_sig)
+                else:
+                    emit_error(f"@[global_allocator] binding '{pool_resolve(sym)}' of type '{type_name(ga_ty)}' failed to specialize core.alloc.Allocator.{m_name}", decl)
 
     fn automatic_json_methods() -> HashMap[i32, i32, Minted]:
         let automatic = sema_new_map_i32_i32()
@@ -4482,6 +4543,14 @@ impl Sema:
                             emit_script_nonescaping_helper_error(sig_names[target], ab_view, call_node, call_file)
 
     mut fn order_global_initializers():
+        if global_allocator_sym != 0:
+            var ai = 0
+            while ai < global_alloc_records.len():
+                global_read_records.push(global_alloc_records[ai])
+                global_read_records.push(global_allocator_sym)
+                global_read_records.push(global_alloc_records[ai + 1])
+                global_read_records.push(global_alloc_records[ai + 2])
+                ai = ai + 3
         let inits: List[i32] = []
         let sym_head: HashMap[i32, isize, Minted] = [:]
         let sym_next: List[isize] = []
@@ -4866,6 +4935,12 @@ impl Sema:
     mut fn note_call_global_effects(call_node: i32, callee: i32, first_param: i32, recv_node: i32, recv_by_place: bool, args: &List[i32], args_by_place: &List[bool]):
         if call_node <= 0:
             return
+        if callee >= 0 and callee < sig_names.len():
+            let cname = pool_resolve(sig_names[callee])
+            if cname == "__with_global_alloc" or cname == "__with_global_dealloc" or cname == "__with_global_alloc_zeroed" or cname == "__with_global_realloc" or cname == "with_alloc" or cname == "with_alloc_aligned" or cname == "with_alloc_zeroed" or cname == "with_free" or cname == "with_realloc":
+                global_alloc_records.push(global_effect_body())
+                global_alloc_records.push(call_node)
+                global_alloc_records.push(local_file_id as i32)
         let call = global_calls.len() as i32 / GLOBAL_CALL_STRIDE
         let target_start = global_call_targets.len() as i32 / GLOBAL_TARGET_STRIDE
         var target_count: i32 = 0
@@ -17657,7 +17732,7 @@ impl Sema:
             return if comptime_callable_memo.get(fn_sym).unwrap() != 0: "" else: comptime_callable_chain.get(fn_sym).unwrap()
         if comptime_callable_visiting.contains(fn_sym): return ""
         let name = pool_resolve(fn_sym)
-        if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(name): return ""
+        if fn_comptime_answer_is_compilers(fn_sym) or is_comptime_arena_builtin(name): return ""
         if extern_fn_names.contains(fn_sym) or fn_is_in_unit_runtime_abi_def(fn_sym):
             return name ++ " (an extern)"
         if is_intrinsic_fn_sym(fn_sym):
@@ -17814,9 +17889,6 @@ impl Sema:
             return true
         false
 
-fn sema_is_comptime_arena_builtin(name: &str) -> bool:
-    name == "with_alloc" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or name == "with_memset"
-
 fn sema_comptime_answer_is_compilers(name: &str, path: &str) -> bool:
     if (name == "with_sysinfo_os" or name == "with_sysinfo_arch") and sema_path_is_runtime_implementation(path): return true
     if not (sema_path_is_std_module(path, "string") or sema_path_is_std_module(path, "collections") or sema_path_is_std_module(path, "option") or sema_path_is_std_module(path, "result")): return false
@@ -17871,7 +17943,7 @@ impl Sema:
     mut fn check_comptime_call_restriction(fn_sym: i32, node: i32) -> bool:
         if in_comptime_fn == 0 or fn_sym == 0:
             return false
-        if fn_comptime_answer_is_compilers(fn_sym) or sema_is_comptime_arena_builtin(pool_resolve(fn_sym)): return false
+        if fn_comptime_answer_is_compilers(fn_sym) or is_comptime_arena_builtin(pool_resolve(fn_sym)): return false
         if extern_fn_names.contains(fn_sym):
             emit_error("comptime call of extern function", node)
             return true
@@ -32511,6 +32583,11 @@ impl Sema:
         let path = decl_source_paths[di]
         sema_tier_path_is_std_implementation(path) and (path.ends_with("/std/task.with") or path.ends_with("\\std\\task.with") or path.ends_with("/std/channel.with") or path.ends_with("\\std\\channel.with"))
 
+    fn decl_is_std_implementation(di: isize) -> bool:
+        if di < 0 or di >= decl_source_paths.len():
+            return false
+        sema_tier_path_is_std_implementation(decl_source_paths[di])
+
     fn sym_is_program_main(sym: i32) -> bool: sym != 0 and sym == pool_lookup_symbol("main")
 
     fn impl_method_symbol_text(impl_node: i32, method_sym: i32) -> str: pool_resolve(impl_owner_key_symbol(impl_node)) ++ "." ++ pool_resolve(method_sym)
@@ -33692,11 +33769,14 @@ impl Sema:
         0
 
     mut fn select_trait_impl_for_generic_inst(tid: i32, trait_sym: i32) -> i32:
+        let resolved = resolve_alias(tid as TypeId) as i32
         let trait_key = trait_identity_key_for_query(trait_sym)
-        let gi_key = sema_pair_key(tid, trait_key)
+        let gi_key = sema_pair_key(resolved, trait_key)
         if impl_generic_inst.contains(gi_key):
             return 1
-        select_blanket_impl_for_generic_inst(tid, trait_sym)
+        let found = select_blanket_impl_for_generic_inst(resolved, trait_sym)
+        generic_inst_blanket_impls.insert(gi_key, found)
+        found
 
     fn is_std_traits_trait(trait_sym: i32, name: &str) -> bool:
         let sym = pool_lookup_symbol(name)
@@ -33821,7 +33901,11 @@ impl Sema:
                 return false
             if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
                 let gi_key = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
-                return if impl_generic_inst.contains(gi_key): true else: false
+                if impl_generic_inst.contains(gi_key):
+                    return true
+                if generic_inst_blanket_impls.contains(gi_key):
+                    return generic_inst_blanket_impls.get(gi_key).unwrap() != 0
+                return false
             return select_trait_impl_for_type(resolved as i32, trait_sym) != 0
         if observing_trait_through_reference(resolved, trait_sym):
             return type_implements_trait_frozen(get_type_d0(resolved), trait_sym)
@@ -33832,10 +33916,17 @@ impl Sema:
         if get_type_kind(resolved) == TypeKind.TY_REF:
             return select_trait_impl_for_ref_frozen(resolved as i32, trait_sym) != 0
         if get_type_kind(resolved) == TypeKind.TY_GENERIC_INST:
-            let gi_key2 = sema_pair_key(resolved as i32, trait_identity_key_for_query(trait_sym))
+            let trait_key = trait_identity_key_for_query(trait_sym)
+            let gi_key2 = sema_pair_key(resolved as i32, trait_key)
             if impl_generic_inst.contains(gi_key2):
                 return true
-            sema_phase_bug("BUG: type_implements_trait_frozen generic blanket path needs preregistered answer")
+            if generic_inst_blanket_impls.contains(gi_key2):
+                return generic_inst_blanket_impls.get(gi_key2).unwrap() != 0
+            let base_sym = get_generic_inst_base(resolved as i32)
+            for (bi, b_trait_id) in blanket_trait_identities.enumerate():
+                if b_trait_id == trait_key and (blanket_target_base_syms[bi] == 0 or blanket_target_base_syms[bi] == base_sym):
+                    sema_phase_bug("BUG: type_implements_trait_frozen generic blanket path needs preregistered answer")
+            return false
         select_trait_impl_for_type(resolved as i32, trait_sym) != 0
 
     mut fn type_struct_fields_satisfy_thread_trait(struct_tid: i32, trait_sym: i32) -> bool:

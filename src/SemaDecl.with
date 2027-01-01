@@ -2883,6 +2883,7 @@ impl Sema:
             add_sig(fn_sym, fn_tid, ret_tid, sig_param_start, param_count, 0)
             let sig_idx = get_sig(fn_sym)
             if sig_idx >= 0:
+                set_sig_receiver_mode(sig_idx, receiver_mode_from_param(param_start, param_count))
                 for pi in 0..param_count:
                     if fn_param_uses_value_ref_abi(param_start, pi, impl_type_sym, impl_type_tid):
                         set_sig_param_value_ref_abi(sig_idx, pi, 1)

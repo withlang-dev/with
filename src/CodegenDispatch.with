@@ -96,6 +96,8 @@ impl Codegen:
                 continue
             if not sema.generator_mir_only_fns.contains(raw_sym) and not sema.debug_fmt_synth_syms.contains(raw_sym):
                 continue
+            if mir_fn_unreached(raw_sym):
+                continue
             let body = mir_body_at(bi)
             let cg_sym = codegen_sym_for_sema_sym(raw_sym)
             gen_function_mir_mono(cg_sym, 0, body)
@@ -1789,6 +1791,12 @@ impl Codegen:
                 if expected_ty != 0 and wl_get_type_kind(expected_ty) != wl_void_type_kind():
                     return build_default_value(expected_ty)
                 return wl_const_int(wl_i32_type(context), 0, 0)
+            let deref_sema_ty = if p_count > 0 and body.proj_kinds[(body.place_proj_starts[od] + p_count - 1)] == ProjKind.PK_DEREF: mir_place_sema_type(body, od) else: 0
+            if deref_sema_ty > 0 and sema.type_layout_size_of_frozen(deref_sema_ty) == 0:
+                let zst_ty = if expected_ty != 0 and wl_get_type_kind(expected_ty) != wl_void_type_kind(): expected_ty else: ptr_ty
+                if zst_ty != 0 and wl_get_type_kind(zst_ty) != wl_void_type_kind():
+                    return build_default_value(zst_ty)
+                return wl_const_int(wl_i32_type(context), 0, 0)
             let reads_indirect_local = p_count == 0 and mode_decide(MODE_SITE_EVAL_INDIRECT_LOCAL, mir_indirect_value_local_types.contains(local_id), wl_get_type_kind(ptr_ty) == wl_pointer_type_kind() and mir_indirect_value_local_types.contains(local_id), body.fn_sym, local_id)
             let bp_proj = bitpacked_place_proj.get(od)
             if bp_proj.is_some():
@@ -1932,10 +1940,11 @@ impl Codegen:
             return 0
         if not sema.type_is_std_box_inst(source_resolved):
             return 0
-        let payload_info = mir_dyn_arg_info_from_sema_type(mir_type_extra_at(mir_type_d1_at(source_resolved)), 1)
+        let payload_sema = mir_type_extra_at(mir_type_d1_at(source_resolved))
+        let payload_info = mir_dyn_arg_info_from_sema_type(payload_sema, 1)
         if payload_info.type_sym == 0 or wl_get_type_kind(wl_type_of(val)) != wl_pointer_type_kind():
             return 0
-        build_dyn_trait_value_from_ptr(val, payload_info.type_sym, trait_sym)
+        build_dyn_trait_value_from_ptr_sema(val, payload_info.type_sym, trait_sym, payload_sema)
 
     mut fn mir_coerce_operand_to_dyn_trait_target(body: &MirBody, operand_id: i32, val: i64, target_ty: i64, target_sema_ty: i32) -> i64:
         if val == 0 or target_ty == 0:
@@ -4921,25 +4930,117 @@ impl Codegen:
         wl_add_param_attr(context, function, 0, "captures")
         function
 
-    fn mir_emit_with_free_ptr(ptr: i64):
-        if ptr == 0:
+    mut fn ensure_global_alloc_fn() -> i64:
+        let usize_ty = target_intptr_llvm_type()
+        let params = [usize_ty, usize_ty]
+        let fn_ty = wl_function_type(wl_ptr_type(context), list_data_i64(params), 2, 0)
+        let fn_val = wl_get_named_function(llmod, "__with_global_alloc")
+        if fn_val != 0:
+            if wl_global_get_value_type(fn_val) != fn_ty:
+                with_eprint("error: conflicting declaration of compiler-owned symbol '__with_global_alloc'")
+                had_error = 1
+                return 0
+            return fn_val
+        let added = wl_add_function(llmod, "__with_global_alloc", fn_ty)
+        wl_set_call_conv(added, wl_cc_c())
+        added
+
+    mut fn ensure_global_dealloc_fn() -> i64:
+        let usize_ty = target_intptr_llvm_type()
+        let params = [wl_ptr_type(context), usize_ty, usize_ty]
+        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), 3, 0)
+        let fn_val = wl_get_named_function(llmod, "__with_global_dealloc")
+        if fn_val != 0:
+            if wl_global_get_value_type(fn_val) != fn_ty:
+                with_eprint("error: conflicting declaration of compiler-owned symbol '__with_global_dealloc'")
+                had_error = 1
+                return 0
+            return fn_val
+        let added = wl_add_function(llmod, "__with_global_dealloc", fn_ty)
+        wl_set_call_conv(added, wl_cc_c())
+        added
+
+    mut fn ensure_oom_panic_fn() -> i64:
+        let fn_ty = wl_function_type(wl_void_type(context), 0, 0, 0)
+        let fn_val = wl_get_named_function(llmod, "__with_oom_panic")
+        if fn_val != 0:
+            if wl_global_get_value_type(fn_val) != fn_ty:
+                with_eprint("error: conflicting declaration of compiler-owned symbol '__with_oom_panic'")
+                had_error = 1
+                return 0
+            return fn_val
+        let added = wl_add_function(llmod, "__with_oom_panic", fn_ty)
+        wl_set_call_conv(added, wl_cc_c())
+        added
+
+    mut fn ensure_no_std_panic_extern_fn() -> i64:
+        let params = [wl_ptr_type(context), target_intptr_llvm_type()]
+        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), 2, 0)
+        let fn_val = wl_get_named_function(llmod, "__with_no_std_panic")
+        if fn_val != 0:
+            if wl_global_get_value_type(fn_val) != fn_ty:
+                with_eprint("error: conflicting declaration of compiler-owned symbol '__with_no_std_panic'")
+                had_error = 1
+                return 0
+            return fn_val
+        let added = wl_add_function(llmod, "__with_no_std_panic", fn_ty)
+        wl_set_call_conv(added, wl_cc_c())
+        added
+
+    fn ensure_debug_alloc_note_drop_origin_fn() -> i64:
+        let fn_val = wl_get_named_function(llmod, "with_debug_alloc_note_drop_origin")
+        if fn_val != 0:
+            return fn_val
+        let params: List[i64] = [wl_ptr_type(context), wl_ptr_type(context), wl_i64_type(context)]
+        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), 3, 0)
+        wl_add_function(llmod, "with_debug_alloc_note_drop_origin", fn_ty)
+
+    mut fn emit_oom_panic():
+        if sema.no_std != 0 and sema.panic_handler_fn_sym != 0:
+            let msg_val = if sema.panic_handler_param_count == 1: gen_string_literal_raw("out of memory") else: 0
+            emit_no_std_panic_handler(msg_val)
             return
-        if mir_drop_origin_active():
-            let free_fn = ensure_with_free_drop_origin_fn()
-            if free_fn == 0:
-                return
-            let args: List[i64] = []
-            args.push(ptr)
-            args.push(current_drop_origin_ptr)
-            args.push(current_drop_origin_len)
-            wl_build_call(builder, wl_global_get_value_type(free_fn), free_fn, list_data_i64(args), 3)
+        let oom_fn = ensure_oom_panic_fn()
+        if oom_fn == 0:
+            wl_build_unreachable(builder)
             return
-        let free_fn = ensure_box_free_fn()
-        if free_fn == 0:
+        let call = wl_build_call(builder, wl_global_get_value_type(oom_fn), oom_fn, 0, 0)
+        wl_add_call_attr(context, call, "noreturn")
+        wl_build_unreachable(builder)
+
+    mut fn mir_emit_global_alloc_or_oom(size: i64, align: i64) -> i64:
+        let usize_ty = target_intptr_llvm_type()
+        let eff_align = if align > 0: align else: 1
+        let alloc_fn = ensure_global_alloc_fn()
+        if alloc_fn == 0:
+            return wl_const_null(wl_ptr_type(context))
+        let alloc_args = [wl_const_int(usize_ty, size, 0), wl_const_int(usize_ty, eff_align, 0)]
+        let raw_ptr = wl_build_call(builder, wl_global_get_value_type(alloc_fn), alloc_fn, list_data_i64(alloc_args), 2)
+        let is_null = wl_build_icmp(builder, wl_int_eq(), raw_ptr, wl_const_null(wl_ptr_type(context)))
+        let active_fn = wl_get_insert_function(builder)
+        let oom_bb = wl_append_bb(context, active_fn, "alloc.oom")
+        let ok_bb = wl_append_bb(context, active_fn, "alloc.ok")
+        wl_build_cond_br(builder, is_null, oom_bb, ok_bb)
+        wl_position_at_end(builder, oom_bb)
+        emit_oom_panic()
+        wl_position_at_end(builder, ok_bb)
+        raw_ptr
+
+    mut fn mir_emit_global_dealloc_ptr(ptr: i64, size: i64, align: i64):
+        if ptr == 0 or size <= 0:
             return
-        let args2: List[i64] = []
-        args2.push(ptr)
-        wl_build_call(builder, wl_global_get_value_type(free_fn), free_fn, list_data_i64(args2), 1)
+        if sema.no_std == 0 and mir_drop_origin_active():
+            let note_fn = ensure_debug_alloc_note_drop_origin_fn()
+            if note_fn != 0:
+                let note_args = [ptr, current_drop_origin_ptr, current_drop_origin_len]
+                wl_build_call(builder, wl_global_get_value_type(note_fn), note_fn, list_data_i64(note_args), 3)
+        let usize_ty = target_intptr_llvm_type()
+        let eff_align = if align > 0: align else: 1
+        let dealloc_fn = ensure_global_dealloc_fn()
+        if dealloc_fn == 0:
+            return
+        let dealloc_args = [ptr, wl_const_int(usize_ty, size, 0), wl_const_int(usize_ty, eff_align, 0)]
+        let _call = wl_build_call(builder, wl_global_get_value_type(dealloc_fn), dealloc_fn, list_data_i64(dealloc_args), 3)
 
     mut fn mir_call_drop(ptr: i64, ty: i64, function: i64, fn_type: i64):
         let index = fn_abi_values.get(function) ?? -1
@@ -5171,21 +5272,89 @@ impl Codegen:
         let len_ptr = wl_build_gep(builder, wl_i8_type(context), recv_ptr, list_data_i64(indices), 1)
         wl_build_load(builder, i64_ty, len_ptr)
 
+    mut fn ensure_inline_value_is_zero_fn() -> i64:
+        let existing = wl_get_named_function(llmod, "__with_inline_value_is_zero")
+        if existing != 0:
+            return existing
+        let ptr_ty = wl_ptr_type(context)
+        let usize_ty = target_intptr_llvm_type()
+        let i32_ty = wl_i32_type(context)
+        let i8_ty = wl_i8_type(context)
+        let params: List[i64] = [ptr_ty, usize_ty]
+        let ft = wl_function_type(i32_ty, list_data_i64(params), 2, 0)
+        let fn_val = wl_add_function(llmod, "__with_inline_value_is_zero", ft)
+        wl_set_linkage(fn_val, wl_internal_linkage())
+        let saved_fn = current_function
+        let saved_bb = wl_get_insert_block(builder)
+        current_function = fn_val
+        let entry_bb = wl_append_bb(context, fn_val, "entry")
+        let loop_bb = wl_append_bb(context, fn_val, "loop")
+        let check_bb = wl_append_bb(context, fn_val, "check")
+        let nz_bb = wl_append_bb(context, fn_val, "nonzero")
+        let done_bb = wl_append_bb(context, fn_val, "zero")
+        wl_position_at_end(builder, entry_bb)
+        let base_ptr = wl_get_param(fn_val, 0)
+        let total = wl_get_param(fn_val, 1)
+        let idx_slot = wl_build_alloca(builder, usize_ty)
+        wl_build_store(builder, wl_const_int(usize_ty, 0, 0), idx_slot)
+        wl_build_br(builder, loop_bb)
+        wl_position_at_end(builder, loop_bb)
+        let idx = wl_build_load(builder, usize_ty, idx_slot)
+        let cont = wl_build_icmp(builder, wl_int_ult(), idx, total)
+        wl_build_cond_br(builder, cont, check_bb, done_bb)
+        wl_position_at_end(builder, check_bb)
+        let gep_idx: List[i64] = [idx]
+        let bptr = wl_build_gep(builder, i8_ty, base_ptr, list_data_i64(gep_idx), 1)
+        let bval = wl_build_load(builder, i8_ty, bptr)
+        let is_nz = wl_build_icmp(builder, wl_int_ne(), bval, wl_const_int(i8_ty, 0, 0))
+        let next_idx = wl_build_add(builder, idx, wl_const_int(usize_ty, 1, 0))
+        wl_build_store(builder, next_idx, idx_slot)
+        wl_build_cond_br(builder, is_nz, nz_bb, loop_bb)
+        wl_position_at_end(builder, nz_bb)
+        wl_build_ret(builder, wl_const_int(i32_ty, 0, 0))
+        wl_position_at_end(builder, done_bb)
+        wl_build_ret(builder, wl_const_int(i32_ty, 1, 0))
+        current_function = saved_fn
+        if saved_bb != 0:
+            wl_position_at_end(builder, saved_bb)
+        fn_val
+
     mut fn mir_value_is_zero_flag(ptr: i64, ty: i64) -> i64:
         let i64_ty = wl_i64_type(context)
         let i32_ty = wl_i32_type(context)
         let size = wl_abi_size_of(wl_get_module_data_layout(llmod), ty)
+        if size == 0:
+            return wl_const_int(i32_ty, 0, 0)
+        if size == 1:
+            let b = wl_build_load(builder, wl_i8_type(context), ptr)
+            let zero = wl_build_icmp(builder, wl_int_eq(), b, wl_const_int(wl_i8_type(context), 0, 0))
+            return wl_build_zext(builder, zero, i32_ty)
+        if size == 2:
+            let h = wl_build_load(builder, wl_i16_type(context), ptr)
+            wl_set_alignment(h, 1)
+            let zero = wl_build_icmp(builder, wl_int_eq(), h, wl_const_int(wl_i16_type(context), 0, 0))
+            return wl_build_zext(builder, zero, i32_ty)
+        if size == 4:
+            let w = wl_build_load(builder, i32_ty, ptr)
+            wl_set_alignment(w, 1)
+            let zero = wl_build_icmp(builder, wl_int_eq(), w, wl_const_int(i32_ty, 0, 0))
+            return wl_build_zext(builder, zero, i32_ty)
         if size == 8 or size == 16:
             let first = wl_build_load(builder, i64_ty, ptr)
+            wl_set_alignment(first, 1)
             var word = first
             if size == 16:
-                let indices: List[i64] = []
-                indices.push(wl_const_int(i64_ty, 8, 0))
+                let indices = [wl_const_int(i64_ty, 8, 0)]
                 let second_ptr = wl_build_gep(builder, wl_i8_type(context), ptr, list_data_i64(indices), 1)
                 let second = wl_build_load(builder, i64_ty, second_ptr)
+                wl_set_alignment(second, 1)
                 word = wl_build_or(builder, first, second)
             let zero = wl_build_icmp(builder, wl_int_eq(), word, wl_const_int(i64_ty, 0, 0))
             return wl_build_zext(builder, zero, i32_ty)
+        if sema.no_std != 0:
+            let helper = ensure_inline_value_is_zero_fn()
+            let hargs: List[i64] = [ptr, wl_const_int(target_intptr_llvm_type(), size, 0)]
+            return wl_build_call(builder, wl_global_get_value_type(helper), helper, list_data_i64(hargs), 2)
         let ptr_ty = wl_ptr_type(context)
         let zparams: List[i64] = []
         zparams.push(ptr_ty)
@@ -6352,7 +6521,7 @@ impl Codegen:
             return false
 
         let ptr_ty = wl_ptr_type(context)
-        var heap_ptr: i64 = 0
+        var heap_ptr = 0i64
         if wl_get_type_kind(handle_ty) == wl_pointer_type_kind():
             heap_ptr = wl_build_load(builder, handle_ty, handle_ptr)
         else:
@@ -6396,8 +6565,15 @@ impl Codegen:
         let payload_ptr_slot = wl_build_struct_gep(builder, inner_ty, heap_ptr, 1)
         let payload_ptr = wl_build_load(builder, ptr_ty, payload_ptr_slot)
         mir_emit_drop_ptr_for_sema_type(payload_ptr, payload_ty, payload_sema_ty)
-        mir_emit_with_free_ptr(payload_ptr)
-        mir_emit_with_free_ptr(heap_ptr)
+        let payload_size = sema.type_layout_size_of_frozen(payload_sema_ty)
+        let payload_align = sema.type_layout_align_of_frozen(payload_sema_ty)
+        if payload_size > 0:
+            mir_emit_global_dealloc_ptr(payload_ptr, payload_size, payload_align)
+        let rc_ctrl_sym = sema.pool_lookup_symbol("RcControl")
+        let rc_ctrl_tid = if rc_ctrl_sym != 0: sema.lookup_named_type_visible(rc_ctrl_sym) else: 0
+        let ctrl_size = if rc_ctrl_tid > 0 and sema.layout_size_cache.contains(rc_ctrl_tid): sema.type_layout_size_of_frozen(rc_ctrl_tid) else: abi_size_of(inner_ty)
+        let ctrl_align = if rc_ctrl_tid > 0 and sema.layout_align_cache.contains(rc_ctrl_tid): sema.type_layout_align_of_frozen(rc_ctrl_tid) else: declared_align_of(inner_ty)
+        mir_emit_global_dealloc_ptr(heap_ptr, ctrl_size, ctrl_align)
         wl_build_br(builder, done_bb)
         wl_position_at_end(builder, done_bb)
         if needs_null_guard:
@@ -6445,16 +6621,12 @@ impl Codegen:
         wl_build_cond_br(builder, live, live_bb, done_bb)
         wl_position_at_end(builder, live_bb)
         mir_emit_dyn_payload_drop(fat, payload_sema_ty)
-        mir_emit_with_free_ptr(heap_ptr)
         wl_build_br(builder, done_bb)
         wl_position_at_end(builder, done_bb)
         true
 
     mut fn mir_emit_box_drop_place(body: &MirBody, place_id: i32, sema_ty: i32) -> bool:
         if not mir_sema_type_is_box(sema_ty):
-            return false
-        let free_fn = ensure_box_free_fn()
-        if free_fn == 0:
             return false
         let box_ty = mir_sema_type_to_llvm(sema_ty)
         if box_ty == 0:
@@ -6468,7 +6640,8 @@ impl Codegen:
         let resolved = mir_resolve_alias_at(sema_ty)
         let arg_start = mir_type_d1_at(resolved)
         let payload_sema_ty = mir_type_extra_at(arg_start)
-        if llvm_type_is_dyn_fat_ptr(box_ty):
+        let is_dyn_box = llvm_type_is_dyn_fat_ptr(box_ty)
+        if is_dyn_box:
             heap_ptr = wl_build_extract_value(builder, value, 0)
         else:
             payload_ty = mir_sema_type_to_llvm(payload_sema_ty)
@@ -6480,14 +6653,18 @@ impl Codegen:
             box_done_bb = wl_append_bb(context, current_function, "drop.box.done")
             wl_build_cond_br(builder, live, live_bb, box_done_bb)
             wl_position_at_end(builder, live_bb)
-        if payload_ty != 0:
-            if payload_sema_ty > 0:
-                mir_emit_drop_ptr_for_sema_type(heap_ptr, payload_ty, payload_sema_ty)
-            else:
-                mir_emit_drop_ptr(heap_ptr, payload_ty)
-        else:
+        if is_dyn_box:
             mir_emit_dyn_payload_drop(value, payload_sema_ty)
-        mir_emit_with_free_ptr(heap_ptr)
+        else:
+            if payload_ty != 0:
+                if payload_sema_ty > 0:
+                    mir_emit_drop_ptr_for_sema_type(heap_ptr, payload_ty, payload_sema_ty)
+                else:
+                    mir_emit_drop_ptr(heap_ptr, payload_ty)
+            let payload_size = if payload_sema_ty > 0: sema.type_layout_size_of_frozen(payload_sema_ty) else: abi_size_of(payload_ty)
+            let payload_align = if payload_sema_ty > 0: sema.type_layout_align_of_frozen(payload_sema_ty) else: declared_align_of(payload_ty)
+            if payload_size > 0:
+                mir_emit_global_dealloc_ptr(heap_ptr, payload_size, payload_align)
         if needs_null_guard:
             wl_build_br(builder, box_done_bb)
             wl_position_at_end(builder, box_done_bb)
@@ -6585,6 +6762,9 @@ impl Codegen:
             let has_projections = body.place_proj_counts[d0] > 0
             let dst_sema_ty = mir_place_sema_type(body, d0)
             var dst_ty = mir_dest_llvm_type(body, d0)
+            if has_projections and body.proj_kinds[(body.place_proj_starts[d0] + body.place_proj_counts[d0] - 1)] == ProjKind.PK_DEREF and dst_sema_ty > 0 and sema.type_layout_size_of_frozen(dst_sema_ty) == 0:
+                mir_eval_rvalue(body, d1, dst_ty, dst_sema_ty)
+                return true
             if not has_projections:
                 let indirect_dst_ptr = mir_indirect_value_local_ptr(dst_local, dst_ptr)
                 if indirect_dst_ptr != 0:
@@ -8788,38 +8968,32 @@ impl Codegen:
         let fn_ty = wl_function_type(wl_ptr_type(context), list_data_i64(params), 2, 0)
         wl_add_function(llmod, "with_alloc_aligned", fn_ty)
 
-    fn ensure_box_free_fn() -> i64:
-        let free_fn = wl_get_named_function(llmod, "with_free")
-        if free_fn != 0:
-            return free_fn
-        let params: List[i64] = []
-        params.push(wl_ptr_type(context))
-        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0)
-        wl_add_function(llmod, "with_free", fn_ty)
-
     mut fn mir_emit_box_new_call(body: &MirBody, args_id: i32, dest_place: i32, next_bb: i32) -> bool:
         let arg_count = body.call_arg_counts[args_id]
         if arg_count != 1:
             return false
         let arg_start = body.call_arg_starts[args_id]
         let value_op = body.call_arg_operands[arg_start]
-        let value = mir_eval_operand(body, value_op, 0)
-        if value == 0:
-            return false
-        let value_ty = wl_type_of(value)
-        if value_ty == 0 or value_ty == wl_void_type(context):
-            return false
         let value_sema = mir_operand_sema_type(body, value_op)
         if value_sema <= 0:
             with_eprint("error: internal: Box.new payload has no Sema type (#2039)")
             had_error = 1
             return false
-        let alloc_fn = ensure_box_alloc_aligned_fn()
-        let alloc_args: List[i64] = []
-        alloc_args.push(wl_const_int(wl_i64_type(context), abi_size_of(value_ty), 0))
-        alloc_args.push(wl_const_int(wl_i64_type(context), sema.type_layout_align_of_frozen(value_sema), 0))
-        let heap_ptr = wl_build_call(builder, wl_global_get_value_type(alloc_fn), alloc_fn, list_data_i64(alloc_args), 2)
-        wl_build_store(builder, value, heap_ptr)
+        let value_size = sema.type_layout_size_of_frozen(value_sema)
+        let value_align_raw = sema.type_layout_align_of_frozen(value_sema)
+        let value_align = if value_align_raw > 0: value_align_raw else: 1
+        let value = mir_eval_operand(body, value_op, 0)
+        var heap_ptr: i64 = 0
+        if value_size == 0:
+            heap_ptr = wl_build_int_to_ptr(builder, wl_const_int(target_intptr_llvm_type(), value_align, 0), wl_ptr_type(context))
+        else:
+            if value == 0:
+                return false
+            let value_ty = wl_type_of(value)
+            if value_ty == 0 or value_ty == wl_void_type(context):
+                return false
+            heap_ptr = mir_emit_global_alloc_or_oom(value_size, value_align)
+            wl_build_store(builder, value, heap_ptr)
 
         var result = heap_ptr
         let dest_ty = mir_dest_llvm_type(body, dest_place)
@@ -8834,7 +9008,7 @@ impl Codegen:
                 had_error = 1
                 result = wl_get_undef(dest_ty)
             else:
-                result = build_dyn_trait_value_from_ptr(heap_ptr, info.type_sym, trait_sym)
+                result = build_dyn_trait_value_from_ptr_sema(heap_ptr, info.type_sym, trait_sym, value_sema)
 
         mir_finish_intrinsic_call(body, dest_place, next_bb, result)
         true
@@ -8856,16 +9030,20 @@ impl Codegen:
             return false
         let arg_extra = mir_type_d1_at(box_resolved)
         let payload_sema_ty = mir_type_extra_at(arg_extra)
+        let payload_size = sema.type_layout_size_of_frozen(payload_sema_ty)
+        let payload_align = sema.type_layout_align_of_frozen(payload_sema_ty)
         let payload_ty = mir_sema_type_to_llvm(payload_sema_ty)
-        if payload_ty == 0:
-            return false
-        let payload = wl_build_load(builder, payload_ty, box_ptr)
-        let free_fn = ensure_box_free_fn()
-        if free_fn == 0:
-            return false
-        let free_args: List[i64] = []
-        free_args.push(box_ptr)
-        wl_build_call(builder, wl_global_get_value_type(free_fn), free_fn, list_data_i64(free_args), 1)
+        var payload = 0i64
+        if payload_size == 0:
+            if payload_ty != 0 and wl_get_type_kind(payload_ty) != wl_void_type_kind():
+                payload = build_default_value(payload_ty)
+            else:
+                payload = wl_const_int(wl_i32_type(context), 0, 0)
+        else:
+            if payload_ty == 0:
+                return false
+            payload = wl_build_load(builder, payload_ty, box_ptr)
+            mir_emit_global_dealloc_ptr(box_ptr, payload_size, payload_align)
         mir_finish_intrinsic_call(body, dest_place, next_bb, payload)
         true
 
@@ -10815,7 +10993,7 @@ impl Codegen:
             let cap_sema_ty = cap_sema_type
             if cap_sema_ty <= 0:
                 return 0
-            if sema.is_copy_frozen(cap_sema_ty as TypeId) == 0 and sema.get_type_kind(sema.resolve_alias(cap_sema_ty as TypeId)) != TypeKind.TY_STR:
+            if sema.is_copy_frozen(cap_sema_ty as TypeId) == 0 and (sema.no_std != 0 or sema.get_type_kind(sema.resolve_alias(cap_sema_ty as TypeId)) != TypeKind.TY_STR):
                 return 0
         let fn_name = f"__closure_env_clone_{closure_counter}"
         let params: List[i64] = []
@@ -10835,18 +11013,17 @@ impl Codegen:
         let entry = wl_append_bb(context, clone_fn, "entry")
         wl_position_at_end(builder, entry)
         let old_cell = wl_get_param(clone_fn, 0)
-        let alloc_fn = ensure_box_alloc_aligned_fn()
         let cell_size = abi_size_of(cell_ty)
-        let alloc_args: List[i64] = [wl_const_int(i64_ty, cell_size, 0), wl_const_int(i64_ty, declared_align_of(cell_ty), 0)]
-        let new_cell = wl_build_call(builder, wl_global_get_value_type(alloc_fn), alloc_fn, list_data_i64(alloc_args), 2)
+        let new_cell = mir_emit_global_alloc_or_oom(cell_size, declared_align_of(cell_ty))
         emit_llvm_memcpy(new_cell, old_cell, cell_size)
         let old_env = tuple_elem_ptr(cell_ty, old_cell, 2)
         let new_env = tuple_elem_ptr(cell_ty, new_cell, 2)
-        for ci in 0..cap_sema_types.len():
-            if sema.get_type_kind(sema.resolve_alias(cap_sema_types[ci] as TypeId)) == TypeKind.TY_STR:
-                let old_slot = tuple_elem_ptr(cap_struct_type, old_env, ci)
-                let new_slot = tuple_elem_ptr(cap_struct_type, new_env, ci)
-                wl_build_store(builder, gen_str_clone_ref(wl_build_load(builder, str_llvm_type(), old_slot)), new_slot)
+        if sema.no_std == 0:
+            for ci in 0..cap_sema_types.len():
+                if sema.get_type_kind(sema.resolve_alias(cap_sema_types[ci] as TypeId)) == TypeKind.TY_STR:
+                    let old_slot = tuple_elem_ptr(cap_struct_type, old_env, ci)
+                    let new_slot = tuple_elem_ptr(cap_struct_type, new_env, ci)
+                    wl_build_store(builder, gen_str_clone_ref(wl_build_load(builder, str_llvm_type(), old_slot)), new_slot)
         wl_build_ret(builder, new_cell)
         current_function = saved_fn
         current_function_name_sym = saved_fn_name_sym
@@ -13741,7 +13918,7 @@ impl Codegen:
             if cap_sema_ty > 0 and sema.type_needs_drop_frozen(cap_sema_ty) != 0:
                 let slot = tuple_elem_ptr(cap_struct_type, env_ptr, ci as i32)
                 mir_emit_drop_ptr_for_sema_type(slot, cap_llvm_types[ci], cap_sema_ty)
-        mir_emit_with_free_ptr(cell)
+        mir_emit_global_dealloc_ptr(cell, abi_size_of(cell_ty), declared_align_of(cell_ty))
         wl_build_ret_void(builder)
 
         current_function = saved_fn
@@ -14143,9 +14320,7 @@ impl Codegen:
             else if owned_cell:
                 let env_drop_fn = gen_closure_env_drop_fn(cell_ty, cap_struct_type, cap_sema_types, cap_orig_types)
                 let env_clone_fn = gen_closure_env_clone_fn(cell_ty, cap_struct_type, cap_sema_types, cap_orig_types)
-                let alloc_fn = ensure_box_alloc_aligned_fn()
-                let alloc_args: List[i64] = [wl_const_int(i64_ty, abi_size_of(cell_ty), 0), wl_const_int(i64_ty, declared_align_of(cell_ty), 0)]
-                let cell = wl_build_call(builder, wl_global_get_value_type(alloc_fn), alloc_fn, list_data_i64(alloc_args), 2)
+                let cell = mir_emit_global_alloc_or_oom(abi_size_of(cell_ty), declared_align_of(cell_ty))
                 wl_build_store(builder, env_drop_fn, tuple_elem_ptr(cell_ty, cell, 0))
                 wl_build_store(builder, if env_clone_fn != 0: env_clone_fn else: wl_const_null(ptr_ty), tuple_elem_ptr(cell_ty, cell, 1))
                 emit_llvm_memcpy(tuple_elem_ptr(cell_ty, cell, 2), cap_alloca, env_size)
@@ -14676,11 +14851,28 @@ impl Codegen:
                     return
                 emit_llvm_trap_and_unreachable()
                 return
+        if sema.emit_object_only != 0 and handler == 0:
+            let np_fn = ensure_no_std_panic_extern_fn()
+            if np_fn == 0:
+                emit_llvm_trap_and_unreachable()
+                return
+            let usize_ty = target_intptr_llvm_type()
+            var msg_ptr = wl_const_null(wl_ptr_type(context))
+            var msg_len = wl_const_int(usize_ty, 0, 0)
+            if msg_val != 0:
+                let sv = str_view_arg(msg_val)
+                msg_ptr = wl_build_extract_value(builder, sv, 0)
+                msg_len = coerce_value_to_type(wl_build_extract_value(builder, sv, 1), usize_ty)
+            let np_args = [msg_ptr, msg_len]
+            let call = wl_build_call(builder, wl_global_get_value_type(np_fn), np_fn, list_data_i64(np_args), 2)
+            wl_add_call_attr(context, call, "noreturn")
+            wl_build_unreachable(builder)
+            return
         emit_llvm_trap_and_unreachable()
 
     mut fn emit_runtime_panic(msg: &str) -> Unit:
         if sema.no_std != 0:
-            let msg_val = if sema.panic_handler_param_count == 1: gen_string_literal_raw(msg) else: 0
+            let msg_val = if sema.panic_handler_param_count == 1 or (sema.emit_object_only != 0 and sema.panic_handler_fn_sym == 0): gen_string_literal_raw(msg) else: 0
             emit_no_std_panic_handler(msg_val)
             return
         emit_runtime_panic_value(gen_string_literal_raw(msg), gen_string_literal_raw(""))

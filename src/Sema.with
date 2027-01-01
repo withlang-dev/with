@@ -959,6 +959,7 @@ type Sema {
     generic_alias_inst_targets: HashMap[i32, i32, Minted],
     type_sym_tier_mask: HashMap[i32, i32, Minted],
     impl_generic_inst: HashMap[i64, i32, Minted],
+    generic_inst_blanket_impls: HashMap[i64, i32, Minted],
     blanket_trait_syms: List[i32],
     blanket_bound_syms: List[i32],
     blanket_bound_starts: List[isize],
@@ -1117,6 +1118,7 @@ type Sema {
     global_race_off_main_reason: str,
     global_write_records: List[i32],
     global_read_records: List[i32],
+    global_alloc_records: List[i32],
     global_init_order: List[i32],
     global_init_rank: HashMap[i32, isize, Minted],
     global_calls: List[i32],
@@ -1760,6 +1762,17 @@ type Sema {
     global_allocator_decl_node: i32,
     global_allocator_sym: i32,
     global_allocator_type: i32,
+    global_allocator_is_hosted_default: i32,
+    global_allocator_alloc_sym: i32,
+    global_allocator_alloc_sig: i32,
+    global_allocator_dealloc_sym: i32,
+    global_allocator_dealloc_sig: i32,
+    global_allocator_alloc_zeroed_sym: i32,
+    global_allocator_alloc_zeroed_sig: i32,
+    global_allocator_realloc_sym: i32,
+    global_allocator_realloc_sig: i32,
+    emit_object_only: i32,
+    has_program_entry: i32,
     runtime_fiber_stack_size: i64,
     runtime_fiber_pool_size: i32,
     runtime_fiber_worker_count: i32,
@@ -3018,6 +3031,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         impl_type_syms: [],
         impl_lookup: [:],
         impl_generic_inst: [:],
+        generic_inst_blanket_impls: [:],
         blanket_trait_syms: [],
         blanket_bound_syms: [],
         blanket_bound_starts: [],
@@ -3174,6 +3188,7 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         global_race_off_main_reason: "",
         global_write_records: [],
         global_read_records: [],
+        global_alloc_records: [],
         global_init_order: [],
         global_init_rank: [:],
         global_calls: [],
@@ -3805,6 +3820,17 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         global_allocator_decl_node: 0,
         global_allocator_sym: 0,
         global_allocator_type: 0,
+        global_allocator_is_hosted_default: 0,
+        global_allocator_alloc_sym: 0,
+        global_allocator_alloc_sig: -1,
+        global_allocator_dealloc_sym: 0,
+        global_allocator_dealloc_sig: -1,
+        global_allocator_alloc_zeroed_sym: 0,
+        global_allocator_alloc_zeroed_sig: -1,
+        global_allocator_realloc_sym: 0,
+        global_allocator_realloc_sig: -1,
+        emit_object_only: 0,
+        has_program_entry: 0,
         runtime_fiber_stack_size: 0,
         runtime_fiber_pool_size: 0,
         runtime_fiber_worker_count: 0,
@@ -10584,6 +10610,23 @@ impl Sema:
             return option_pointer_payload_type(exp_r)
         0
 
+    fn unit_emits_global_allocator_provider(bundle_corpus: &str) -> bool:
+        if bundle_corpus.len() > 0:
+            return false
+        if global_allocator_decl_node == 0 or global_allocator_alloc_sym == 0 or global_allocator_dealloc_sym == 0 or global_allocator_alloc_zeroed_sym == 0 or global_allocator_realloc_sym == 0:
+            return false
+        if no_std != 0:
+            return alloc != 0
+        if global_allocator_is_hosted_default == 0:
+            return true
+        has_program_entry != 0
+
+    fn unit_emits_no_std_panic_provider(bundle_corpus: &str) -> bool:
+        bundle_corpus.len() == 0 and no_std != 0 and panic_handler_fn_sym != 0
+
+    fn is_comptime_arena_builtin(name: &str) -> bool:
+        name == "with_alloc" or name == "with_alloc_zeroed" or name == "with_alloc_aligned" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or name == "with_memset" or name == "__with_global_alloc" or name == "__with_global_dealloc" or name == "__with_global_alloc_zeroed" or name == "__with_global_realloc" or name == "__with_oom_panic"
+
     fn box_to_dyn_trait_symbol(exp_r: TypeId, act_r: TypeId) -> i32:
         if not (type_is_std_box_inst(exp_r as i32) and type_is_std_box_inst(act_r as i32)):
             return 0
@@ -10635,6 +10678,10 @@ impl Sema:
                 if gi_ac == get_type_d2(act_r):
                     let dyn_trait = box_to_dyn_trait_symbol(exp_r, act_r)
                     if dyn_trait != 0 and type_implements_trait(get_generic_inst_arg(act_r, 0), dyn_trait):
+                        let act_p_res = resolve_alias(get_generic_inst_arg(act_r, 0) as TypeId) as i32
+                        if get_type_kind(act_p_res as TypeId) == TypeKind.TY_GENERIC_INST:
+                            let box_exp_arg_r = resolve_alias(get_generic_inst_arg(exp_r, 0) as TypeId)
+                            register_dyn_impl_specializations(act_p_res, get_type_d0(box_exp_arg_r))
                         return true
                     var gi_all_match = true
                     for gi_i in 0..gi_ac:
@@ -10695,6 +10742,10 @@ impl Sema:
                 if gi_ec == get_type_d2(act_r):
                     let dyn_trait = box_to_dyn_trait_symbol(exp_r, act_r)
                     if dyn_trait != 0 and type_implements_trait(get_generic_inst_arg(act_r, 0), dyn_trait):
+                        let act_p_res = resolve_alias(get_generic_inst_arg(act_r, 0) as TypeId) as i32
+                        if get_type_kind(act_p_res as TypeId) == TypeKind.TY_GENERIC_INST:
+                            let box_exp_arg_r = resolve_alias(get_generic_inst_arg(exp_r, 0) as TypeId)
+                            register_dyn_impl_specializations(act_p_res, get_type_d0(box_exp_arg_r))
                         return true
                     var gi_all_ok = true
                     for gi_i in 0..gi_ec:

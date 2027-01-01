@@ -2160,7 +2160,14 @@ impl Codegen:
         build_dyn_trait_value_from_ptr(alloca, type_sym, trait_sym)
 
     mut fn build_dyn_trait_value_from_ptr(data_ptr: i64, type_sym: i32, trait_sym: i32) -> i64:
-        ensure_monomorphized_trait_vtable(type_sym, trait_sym)
+        build_dyn_trait_value_from_ptr_sema(data_ptr, type_sym, trait_sym, 0)
+
+    mut fn build_dyn_trait_value_from_ptr_sema(data_ptr: i64, type_sym: i32, trait_sym: i32, concrete_sema_ty: i32) -> i64:
+        if concrete_sema_ty > 0:
+            let resolved_c = sema.resolve_alias(concrete_sema_ty as TypeId) as i32
+            if sema.get_type_kind(resolved_c as TypeId) == TypeKind.TY_GENERIC_INST:
+                ensure_generic_inst_trait_vtable(resolved_c, type_sym, trait_sym)
+        ensure_monomorphized_trait_vtable_sema(type_sym, trait_sym, concrete_sema_ty)
         let vg = lookup_trait_vtable_global(type_sym, trait_sym)
         if vg == 0:
             with_eprint("error: missing vtable for type '" ++ intern.resolve(type_sym as Symbol) ++ "' implementing trait '" ++ intern.resolve(trait_sym as Symbol) ++ "'")
@@ -5461,7 +5468,7 @@ impl Codegen:
     mut fn declare_mir_only_functions():
         for bi in 0..mir_fn_syms_len() as i32:
             let body_sym = mir_fn_sym_at(bi)
-            if body_sym == 0:
+            if body_sym == 0 or mir_fn_unreached(body_sym):
                 continue
             if not mir_body_is_generated_function_clause(body_sym):
                 continue
@@ -5497,7 +5504,7 @@ impl Codegen:
             return
         for bi in 0..mir_fn_syms_len():
             let body_sym = mir_fn_sym_at(bi)
-            if body_sym == 0 or not unit_owns(body_sym):
+            if body_sym == 0 or not unit_owns(body_sym) or mir_fn_unreached(body_sym):
                 continue
             let specialization = sema.concrete_specialization_by_sym.get(body_sym)
             if specialization.is_none() or fn_values.contains(codegen_sym_for_sema_sym(body_sym)):
@@ -5508,7 +5515,7 @@ impl Codegen:
     mut fn gen_mir_only_functions():
         for bi in 0..mir_fn_syms_len() as i32:
             let body_sym = mir_fn_sym_at(bi)
-            if body_sym == 0:
+            if body_sym == 0 or mir_fn_unreached(body_sym):
                 continue
             let decl_index = generated_body_decl_index(body_sym)
             let is_carried = module_object_mode != 0 and decl_index >= 0 and decl_path_is_bundle_carried(decl_source_path(decl_index))
@@ -6894,6 +6901,9 @@ impl Codegen:
 
         if unit_total <= 1 or unit_index == 0:
             emit_module_runtime_init_helpers()
+            emit_rt_weak_global_allocator_shims()
+            emit_global_allocator_provider_shims()
+            emit_no_std_panic_provider_shims()
             emit_bundle_initializer()
         if had_error != 0:
             return 1
@@ -6953,6 +6963,242 @@ impl Codegen:
             let init_value = wl_build_call(builder, wl_global_get_value_type(init_fn), init_fn, 0, 0)
             if init_global != 0:
                 wl_build_store(builder, init_value, init_global)
+
+    mut fn emit_rt_weak_forward_shim(shim_name: &str, shim_ft: i64, target_name: &str, returns_void: bool):
+        let target_fn = wl_get_named_function(llmod, target_name)
+        if target_fn == 0:
+            return
+        var shim = wl_get_named_function(llmod, shim_name)
+        if shim != 0 and wl_fn_is_declaration(shim) == 0:
+            with_eprint("error: conflicting definition of compiler-owned runtime symbol '" ++ shim_name ++ "'")
+            had_error = 1
+            return
+        if shim != 0 and wl_global_get_value_type(shim) != shim_ft:
+            wl_set_value_name(shim, shim_name ++ "__stale_decl")
+            let displaced = shim
+            shim = wl_add_function(llmod, shim_name, shim_ft)
+            wl_replace_all_uses_with(displaced, shim)
+            redirect_fn_value(displaced, shim)
+        else if shim == 0:
+            shim = wl_add_function(llmod, shim_name, shim_ft)
+        wl_set_linkage(shim, wl_weak_any_linkage())
+        wl_set_call_conv(shim, wl_cc_c())
+        let saved = enter_synthesized_fn_state(shim, 0, wl_get_return_type(shim_ft), 0)
+        let target_ft = wl_global_get_value_type(target_fn)
+        let pc = wl_count_param_types(shim_ft)
+        let call_args = []
+        var pi = 0i32
+        while pi < pc:
+            let arg = wl_get_param(shim, pi)
+            let want_ty = wl_type_of(wl_get_param(target_fn, pi))
+            call_args.push(coerce_value_to_type(arg, want_ty))
+            pi = pi + 1
+        let res = wl_build_call(builder, target_ft, target_fn, if pc > 0: list_data_i64(call_args) else: 0, pc)
+        if returns_void:
+            wl_build_ret_void(builder)
+        else:
+            wl_build_ret(builder, coerce_value_to_type(res, wl_get_return_type(shim_ft)))
+        saved.restore_into(self)
+
+    mut fn emit_rt_weak_global_allocator_shims():
+        if bundle_corpus != "rt":
+            return
+        let ptr_ty = wl_ptr_type(context)
+        let usize_ty = target_intptr_llvm_type()
+        let void_ty = wl_void_type(context)
+        let p_alloc = [usize_ty, usize_ty]
+        let ft_alloc = wl_function_type(ptr_ty, list_data_i64(p_alloc), 2, 0)
+        emit_rt_weak_forward_shim("__with_global_alloc", ft_alloc, "rt_alloc_aligned_sized", false)
+        let p_dealloc = [ptr_ty, usize_ty, usize_ty]
+        let ft_dealloc = wl_function_type(void_ty, list_data_i64(p_dealloc), 3, 0)
+        emit_rt_weak_forward_shim("__with_global_dealloc", ft_dealloc, "rt_dealloc_sized", true)
+        emit_rt_weak_forward_shim("__with_global_alloc_zeroed", ft_alloc, "rt_alloc_zeroed_sized", false)
+        let p_realloc = [ptr_ty, usize_ty, usize_ty, usize_ty]
+        let ft_realloc = wl_function_type(ptr_ty, list_data_i64(p_realloc), 4, 0)
+        emit_rt_weak_forward_shim("__with_global_realloc", ft_realloc, "rt_realloc_sized", false)
+        let ft_oom = wl_function_type(void_ty, 0, 0, 0)
+        emit_rt_weak_forward_shim("__with_oom_panic", ft_oom, "with_oom_panic", true)
+
+    mut fn emit_global_allocator_provider_shim(shim_name: &str, shim_ft: i64, ga_gv: i64, ga_sema_ty: i32, method_sym: i32, method_sig: i32, returns_void: bool):
+        if method_sym == 0:
+            return
+        var callee_fn = 0i64
+        var callee_ft = 0i64
+        if sema.concrete_specialization_by_sym.contains(method_sym) and method_sig >= 0:
+            let cmf = ensure_concrete_mir_function(0, method_sig, method_sym, 0, "global allocator " ++ shim_name)
+            callee_fn = cmf.value
+            callee_ft = cmf.fn_type
+        else:
+            let cg_sym = codegen_sym_for_sema_sym(method_sym)
+            let fv_opt = fn_values.get(cg_sym)
+            let ft_opt = fn_fn_types.get(cg_sym)
+            if fv_opt.is_some() and ft_opt.is_some():
+                callee_fn = fv_opt.unwrap() as i64
+                callee_ft = ft_opt.unwrap() as i64
+            else if method_sig >= 0:
+                let cmf = ensure_concrete_mir_function(0, method_sig, method_sym, 0, "global allocator " ++ shim_name)
+                callee_fn = cmf.value
+                callee_ft = cmf.fn_type
+        if callee_fn == 0 or callee_ft == 0:
+            with_eprint("error: global allocator method missing for provider shim " ++ shim_name)
+            had_error = 1
+            return
+        var shim = wl_get_named_function(llmod, shim_name)
+        if shim != 0 and wl_fn_is_declaration(shim) == 0:
+            with_eprint("error: conflicting definition of compiler-owned allocator symbol '" ++ shim_name ++ "'")
+            had_error = 1
+            return
+        var displaced = 0i64
+        if shim != 0 and wl_global_get_value_type(shim) != shim_ft:
+            wl_set_value_name(shim, shim_name ++ "__stale_decl")
+            displaced = shim
+            shim = 0
+        if shim == 0:
+            shim = wl_add_function(llmod, shim_name, shim_ft)
+        if displaced != 0:
+            wl_replace_all_uses_with(displaced, shim)
+            redirect_fn_value(displaced, shim)
+        wl_set_linkage(shim, wl_external_linkage())
+        wl_set_call_conv(shim, wl_cc_c())
+        let saved = enter_synthesized_fn_state(shim, 0, wl_get_return_type(shim_ft), 0)
+        let callee_pc = wl_count_param_types(callee_ft)
+        let ga_is_zst = ga_sema_ty > 0 and sema.layout_size_cache.contains(ga_sema_ty) and sema.type_layout_size_of_frozen(ga_sema_ty) == 0
+        let call_args = []
+        if callee_pc > 0:
+            let p0_ty = wl_type_of(wl_get_param(callee_fn, 0))
+            if wl_get_type_kind(p0_ty) == wl_pointer_type_kind():
+                if ga_gv != 0:
+                    call_args.push(wl_build_bitcast(builder, ga_gv, p0_ty))
+                else if ga_is_zst:
+                    call_args.push(wl_build_int_to_ptr(builder, wl_const_int(target_intptr_llvm_type(), 1, 0), p0_ty))
+                else:
+                    with_eprint("error: missing global storage for @[global_allocator] in provider shim " ++ shim_name)
+                    had_error = 1
+                    saved.restore_into(self)
+                    return
+            else if ga_is_zst:
+                call_args.push(build_default_value(p0_ty))
+            else if ga_gv != 0:
+                call_args.push(wl_build_load(builder, p0_ty, ga_gv))
+            else:
+                with_eprint("error: missing global storage for @[global_allocator] in provider shim " ++ shim_name)
+                had_error = 1
+                saved.restore_into(self)
+                return
+        var pi = 1i32
+        while pi < callee_pc:
+            let target_ty = wl_type_of(wl_get_param(callee_fn, pi))
+            let arg_val = wl_get_param(shim, pi - 1)
+            call_args.push(coerce_value_to_type(arg_val, target_ty))
+            pi = pi + 1
+        let res = wl_build_call(builder, callee_ft, callee_fn, list_data_i64(call_args), callee_pc)
+        if returns_void:
+            wl_build_ret_void(builder)
+        else:
+            wl_build_ret(builder, coerce_value_to_type(res, wl_get_return_type(shim_ft)))
+        saved.restore_into(self)
+
+    mut fn emit_hosted_default_forward_shim(shim_name: &str, shim_ft: i64, target_name: &str, returns_void: bool):
+        var target_fn = wl_get_named_function(llmod, target_name)
+        if target_fn == 0:
+            target_fn = wl_add_function(llmod, target_name, shim_ft)
+            wl_set_call_conv(target_fn, wl_cc_c())
+        var shim = wl_get_named_function(llmod, shim_name)
+        if shim != 0 and wl_fn_is_declaration(shim) == 0:
+            with_eprint("error: conflicting definition of compiler-owned allocator symbol '" ++ shim_name ++ "'")
+            had_error = 1
+            return
+        if shim != 0 and wl_global_get_value_type(shim) != shim_ft:
+            wl_set_value_name(shim, shim_name ++ "__stale_decl")
+            let displaced = shim
+            shim = wl_add_function(llmod, shim_name, shim_ft)
+            wl_replace_all_uses_with(displaced, shim)
+            redirect_fn_value(displaced, shim)
+        else if shim == 0:
+            shim = wl_add_function(llmod, shim_name, shim_ft)
+        wl_set_linkage(shim, wl_external_linkage())
+        wl_set_call_conv(shim, wl_cc_c())
+        let saved = enter_synthesized_fn_state(shim, 0, wl_get_return_type(shim_ft), 0)
+        let target_ft = wl_global_get_value_type(target_fn)
+        let pc = wl_count_param_types(shim_ft)
+        let call_args = []
+        var pi = 0i32
+        while pi < pc:
+            let arg = wl_get_param(shim, pi)
+            let want_ty = wl_type_of(wl_get_param(target_fn, pi))
+            call_args.push(coerce_value_to_type(arg, want_ty))
+            pi = pi + 1
+        let res = wl_build_call(builder, target_ft, target_fn, if pc > 0: list_data_i64(call_args) else: 0, pc)
+        if returns_void:
+            wl_build_ret_void(builder)
+        else:
+            wl_build_ret(builder, coerce_value_to_type(res, wl_get_return_type(shim_ft)))
+        saved.restore_into(self)
+
+    mut fn emit_global_allocator_provider_shims():
+        let ptr_ty = wl_ptr_type(context)
+        let usize_ty = target_intptr_llvm_type()
+        let void_ty = wl_void_type(context)
+        let p_alloc = [usize_ty, usize_ty]
+        let ft_alloc = wl_function_type(ptr_ty, list_data_i64(p_alloc), 2, 0)
+        let p_dealloc = [ptr_ty, usize_ty, usize_ty]
+        let ft_dealloc = wl_function_type(void_ty, list_data_i64(p_dealloc), 3, 0)
+        let p_realloc = [ptr_ty, usize_ty, usize_ty, usize_ty]
+        let ft_realloc = wl_function_type(ptr_ty, list_data_i64(p_realloc), 4, 0)
+        if not sema.unit_emits_global_allocator_provider(bundle_corpus):
+            if bundle_corpus.len() == 0 and sema.no_std == 0 and sema.has_program_entry != 0 and sema.global_allocator_decl_node == 0:
+                emit_hosted_default_forward_shim("__with_global_alloc", ft_alloc, "rt_alloc_aligned_sized", false)
+                emit_hosted_default_forward_shim("__with_global_dealloc", ft_dealloc, "rt_dealloc_sized", true)
+                emit_hosted_default_forward_shim("__with_global_alloc_zeroed", ft_alloc, "rt_alloc_zeroed_sized", false)
+                emit_hosted_default_forward_shim("__with_global_realloc", ft_realloc, "rt_realloc_sized", false)
+            return
+        let ga_cg_sym = codegen_sym_for_sema_sym(sema.global_allocator_sym)
+        var ga_gv = 0i64
+        let mc_opt = module_constants.get(ga_cg_sym)
+        if mc_opt.is_some():
+            ga_gv = mc_opt.unwrap() as i64
+        else if sema.global_allocator_type > 0:
+            let ga_ty = sema_type_to_llvm(sema.global_allocator_type)
+            if ga_ty != 0 and ga_ty != void_ty:
+                ga_gv = define_module_binding_global(ga_cg_sym, ga_ty, build_default_value(ga_ty), 0)
+        emit_global_allocator_provider_shim("__with_global_alloc", ft_alloc, ga_gv, sema.global_allocator_type, sema.global_allocator_alloc_sym, sema.global_allocator_alloc_sig, false)
+        emit_global_allocator_provider_shim("__with_global_dealloc", ft_dealloc, ga_gv, sema.global_allocator_type, sema.global_allocator_dealloc_sym, sema.global_allocator_dealloc_sig, true)
+        emit_global_allocator_provider_shim("__with_global_alloc_zeroed", ft_alloc, ga_gv, sema.global_allocator_type, sema.global_allocator_alloc_zeroed_sym, sema.global_allocator_alloc_zeroed_sig, false)
+        emit_global_allocator_provider_shim("__with_global_realloc", ft_realloc, ga_gv, sema.global_allocator_type, sema.global_allocator_realloc_sym, sema.global_allocator_realloc_sig, false)
+
+    mut fn emit_no_std_panic_provider_shims():
+        if not sema.unit_emits_no_std_panic_provider(bundle_corpus):
+            return
+        let void_ty = wl_void_type(context)
+        let ptr_ty = wl_ptr_type(context)
+        let usize_ty = target_intptr_llvm_type()
+        let oom_ft = wl_function_type(void_ty, 0, 0, 0)
+        var oom_fn = wl_get_named_function(llmod, "__with_oom_panic")
+        if oom_fn == 0 or wl_fn_is_declaration(oom_fn) != 0:
+            if oom_fn == 0:
+                oom_fn = wl_add_function(llmod, "__with_oom_panic", oom_ft)
+            wl_set_linkage(oom_fn, wl_external_linkage())
+            wl_set_call_conv(oom_fn, wl_cc_c())
+            let saved = enter_synthesized_fn_state(oom_fn, 0, void_ty, 0)
+            let msg_val = if sema.panic_handler_param_count == 1: gen_string_literal_raw("out of memory") else: 0
+            emit_no_std_panic_handler(msg_val)
+            saved.restore_into(self)
+        let np_params = [ptr_ty, usize_ty]
+        let np_ft = wl_function_type(void_ty, list_data_i64(np_params), 2, 0)
+        var np_fn = wl_get_named_function(llmod, "__with_no_std_panic")
+        if np_fn == 0 or wl_fn_is_declaration(np_fn) != 0:
+            if np_fn == 0:
+                np_fn = wl_add_function(llmod, "__with_no_std_panic", np_ft)
+            wl_set_linkage(np_fn, wl_external_linkage())
+            wl_set_call_conv(np_fn, wl_cc_c())
+            let saved2 = enter_synthesized_fn_state(np_fn, 0, void_ty, 0)
+            let msg_val2 = if sema.panic_handler_param_count == 1:
+                let raw_len = coerce_value_to_type(wl_get_param(np_fn, 1), wl_i64_type(context))
+                build_str_value(wl_get_param(np_fn, 0), raw_len)
+            else:
+                0
+            emit_no_std_panic_handler(msg_val2)
+            saved2.restore_into(self)
 
     mut fn emit_bundle_initializer():
         if module_object_mode == 0 or not bundle_corpus_is_tree(bundle_corpus): return

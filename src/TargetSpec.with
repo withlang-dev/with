@@ -300,7 +300,7 @@ fn runtime_profile_name(profile: i32) -> str:
     "unknown"
 
 fn runtime_profile_allows_rt_bundle(profile: i32) -> bool:
-    profile == RT_PROFILE_CORE_ALLOC() or profile == RT_PROFILE_HOSTED_NO_RUNTIME() or profile == RT_PROFILE_HOSTED_RUNTIME()
+    profile == RT_PROFILE_HOSTED_NO_RUNTIME() or profile == RT_PROFILE_HOSTED_RUNTIME()
 
 fn runtime_profile_allows_fibers(profile: i32) -> bool:
     profile == RT_PROFILE_HOSTED_RUNTIME()

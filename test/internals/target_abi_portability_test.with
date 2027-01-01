@@ -15,7 +15,7 @@ fn main:
     assert(runtime_profile_name(RT_PROFILE_HOSTED_NO_RUNTIME()) == "hosted-no-runtime")
     assert(runtime_profile_name(RT_PROFILE_HOSTED_RUNTIME()) == "hosted-runtime")
     assert(not runtime_profile_allows_rt_bundle(RT_PROFILE_FREESTANDING()))
-    assert(runtime_profile_allows_rt_bundle(RT_PROFILE_CORE_ALLOC()))
+    assert(not runtime_profile_allows_rt_bundle(RT_PROFILE_CORE_ALLOC()))
     assert(runtime_profile_allows_rt_bundle(RT_PROFILE_HOSTED_NO_RUNTIME()))
     assert(runtime_profile_allows_rt_bundle(RT_PROFILE_HOSTED_RUNTIME()))
     assert(not runtime_profile_allows_fibers(RT_PROFILE_FREESTANDING()))

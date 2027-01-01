@@ -729,6 +729,8 @@ impl Compilation:
             out.no_std = true
         if config.alloc_mode:
             out.alloc_mode = true
+        if config.emit_object_only:
+            out.emit_object_only = true
         if not config.runtime_available:
             out.runtime_available = false
         if out.no_std:
@@ -1356,12 +1358,16 @@ impl Compilation:
         let unit_objects = codegen_unit_extra_objects(obj_path, zcu.last_codegen_unit_count)
         for loi in 0..link_objects.len():
             unit_objects.push(with_str_clone_ref(link_objects[loi]))
+        let link_profile = project_config_runtime_profile(zcu.project_config)
         if config.shared_runtime_path.len() > 0:
+            if not runtime_profile_allows_rt_bundle(link_profile):
+                runtime_eprint("error: --shared-runtime is not allowed in " ++ runtime_profile_name(link_profile) ++ " profile")
+                compilation_cleanup_build_products(obj_path, bin_path)
+                return compilation_binary_link_plan_fail()
             if unit_objects.len() > 0 or all_link_libs.len() > 0 or zcu.project_config.link_search_paths.len() > 0 or _sp_dla.len() > 0:
                 runtime_eprint("error: --shared-runtime worker links do not yet support extra link objects, libraries, search paths or rpaths")
                 compilation_cleanup_build_products(obj_path, bin_path)
                 return compilation_binary_link_plan_fail()
-        let link_profile = project_config_runtime_profile(zcu.project_config)
         var link_plan = if config.shared_runtime_path.len() > 0:
             link_stage_link_shared_rt_worker_plan(obj_path, bin_path, config.shared_runtime_path)
         else:
@@ -1449,7 +1455,10 @@ impl Compilation:
             if root.len() > 0 and name.len() > 0:
                 runtime_setenv("WITH_FILE_PREFIX_MAP", root ++ "=/tree/" ++ name)
                 scoped_prefix_map = true
+        let prev_emit_obj = config.emit_object_only
+        config.emit_object_only = true
         let out = emit_object_to_path_inner(source_path, obj_path)
+        config.emit_object_only = prev_emit_obj
         if scoped_prefix_map:
             runtime_setenv("WITH_FILE_PREFIX_MAP", prev_prefix_map)
         out
@@ -1596,6 +1605,19 @@ impl Compilation:
                     with_eprint("error: --emit-bundle-manifest: the runtime symbol `" ++ export.name ++ "` has no contract spelling")
                     return "<failed>"
                 text = text ++ "provides\t" ++ export.name ++ "\t" ++ contract ++ "\n"
+            let ga_pairs = [
+                ("__with_global_alloc", "rt_alloc_aligned_sized"),
+                ("__with_global_dealloc", "rt_dealloc_sized"),
+                ("__with_global_alloc_zeroed", "rt_alloc_zeroed_sized"),
+                ("__with_global_realloc", "rt_realloc_sized"),
+                ("__with_oom_panic", "with_oom_panic"),
+            ]
+            for pair in ga_pairs:
+                let c = bundle_symbol_contract(sema, pair.1)
+                if c.len() == 0:
+                    with_eprint("error: --emit-bundle-manifest: runtime symbol `" ++ pair.1 ++ "` missing contract for `" ++ pair.0 ++ "`")
+                    return "<failed>"
+                text = text ++ "provides\t" ++ pair.0 ++ "\t" ++ c ++ "\n"
             return text
         let undef = link_stage_undefined_symbols_for_object(obj_path)
         if undef == "<probe-failed>":
@@ -1633,7 +1655,7 @@ impl Compilation:
             if provided.len() == 0:
                 text = text ++ "import\t" ++ symbol ++ "\tforeign\t" ++ (if contract.len() > 0: contract else: "-") ++ "\n"
                 continue
-            let compiler_emitted_rt = symbol == "with_fiber_wait_cancelled" or symbol == "with_fiber_set_cancelled_return" or symbol == "with_fiber_was_cancelled_return" or symbol == "with_fiber_is_cancelled"
+            let compiler_emitted_rt = symbol == "with_fiber_wait_cancelled" or symbol == "with_fiber_set_cancelled_return" or symbol == "with_fiber_was_cancelled_return" or symbol == "with_fiber_is_cancelled" or symbol == "__with_global_alloc" or symbol == "__with_global_dealloc" or symbol == "__with_global_alloc_zeroed" or symbol == "__with_global_realloc" or symbol == "__with_oom_panic" or symbol == "with_debug_alloc_note_drop_origin" or symbol == "with_oom_panic"
             if contract.len() == 0 and (bundle_corpus_is_tree(bundle_corpus) or compiler_emitted_rt):
                 text = text ++ "import\t" ++ symbol ++ "\trt\t" ++ provided ++ "\n"
                 continue
@@ -1652,6 +1674,7 @@ impl Compilation:
             return ""
 
         let cfg = project_config_for_source(source_path)
+        cfg.emit_object_only = true
         for include_path in include_paths:
             cfg.c_import_include_paths.push(with_str_clone_ref(include_path))
         for define in defines:
@@ -1687,6 +1710,10 @@ impl Compilation:
         ar
 
     mut fn emit_shared_from_pool_to_path(pool: &AstPool, source_path: &str, out_path: &str) -> str:
+        let shared_profile = compilation_config_runtime_profile(config)
+        if not runtime_profile_allows_rt_bundle(shared_profile):
+            runtime_eprint("error: --shared-runtime is not allowed in " ++ runtime_profile_name(shared_profile) ++ " profile")
+            return ""
         if config.shared_runtime_path.len() == 0:
             runtime_eprint("error: --emit-shared requires --shared-runtime <path>")
             return ""
@@ -1727,10 +1754,18 @@ impl Compilation:
         with_str_clone_ref(out_path)
 
     mut fn emit_shared_to_path(source_path: &str, out_path: &str) -> str:
+        let shared_profile = compilation_config_runtime_profile(config)
+        if not runtime_profile_allows_rt_bundle(shared_profile):
+            runtime_eprint("error: --shared-runtime is not allowed in " ++ runtime_profile_name(shared_profile) ++ " profile")
+            return ""
         let pool = compile_entry_file(source_path)
         emit_shared_from_pool_to_path(pool, source_path, out_path)
 
     mut fn emit_shared_from_source_to_path(source_path: &str, source_text: &str, out_path: &str) -> str:
+        let shared_profile = compilation_config_runtime_profile(config)
+        if not runtime_profile_allows_rt_bundle(shared_profile):
+            runtime_eprint("error: --shared-runtime is not allowed in " ++ runtime_profile_name(shared_profile) ++ " profile")
+            return ""
         let pool = compile_source_text(source_path, source_text)
         emit_shared_from_pool_to_path(pool, source_path, out_path)
 
@@ -1898,6 +1933,8 @@ impl Compilation:
             sema.no_std = 1
         if taken_zcu.project_config.alloc_mode or config.alloc_mode:
             sema.alloc = 1
+        if taken_zcu.project_config.emit_object_only or config.emit_object_only:
+            sema.emit_object_only = 1
         sema.check_module()
 
         taken_zcu.diagnostics = move sema.diags
@@ -2201,6 +2238,8 @@ impl Compilation:
                 sema.no_std = 1
             if zcu.project_config.alloc_mode or config.alloc_mode:
                 sema.alloc = 1
+            if zcu.project_config.emit_object_only or config.emit_object_only:
+                sema.emit_object_only = 1
         compilation_debug_pool_flow("run_mir_lower:after_init", zcu.pool, active_pool, sema)
         let t_sema = profile_now()
         if not reuse_checked_sema:

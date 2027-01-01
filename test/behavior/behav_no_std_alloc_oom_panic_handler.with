@@ -1,0 +1,183 @@
+//! expect-stdout: ok b1-oom-panic-handler
+
+use std.fs
+use std.os
+use std.process
+use std.sysinfo
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn nm_has_forbidden_rt_symbol(nm_out: &str) -> str:
+    let forbidden_prefixes = [
+        "with_alloc", "with_free", "with_realloc", "with_panic", "with_oom_panic",
+        "with_fiber_", "with_runtime_", "rt_alloc", "rt_dealloc", "rt_free",
+        "rt_realloc", "rt_value_is_zero", "rt_backtrace_",
+    ]
+    for raw_line in nm_out.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0:
+            continue
+        let parts = line.split(" ")
+        var sym = ""
+        for p in parts:
+            if p.len() > 0:
+                sym = p
+        if os() == "Macos" and sym.starts_with("_"):
+            sym = sym.slice(1, sym.len())
+        for pref in forbidden_prefixes:
+            if sym.starts_with(pref):
+                return sym
+    ""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let bin = if compiler.len() > 0: compiler else: "with"
+    let tmp = temp_root() ++ f"/with-behav-b1-oom-{pid()}"
+    let _c = remove_tree(tmp)
+    assert(mkdir_p(tmp).is_ok())
+
+    let prog =
+        "use std.box.Box\n" ++
+        "use std.rc.Rc\n" ++
+        "use std.rc.Arc\n" ++
+        "extern fn _exit(code: i32) -> Never\n" ++
+        "var HEAP: [48]u8 = [0u8; 48]\n" ++
+        "type TinyState { offset: usize, cap: usize, mode: i32, drops: i64, deallocs: i64 }\n" ++
+        "pub type TinyAllocator { state: CriticalCell[TinyState] }\n" ++
+        "pub comptime fn TinyAllocator.new() -> TinyAllocator:\n" ++
+        "    TinyAllocator { state: CriticalCell.new(TinyState { offset: 0usize, cap: 48usize, mode: 0, drops: 0, deallocs: 0 }) }\n" ++
+        "impl Allocator for TinyAllocator:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8:\n" ++
+        "        let base = &raw mut HEAP as *mut [48]u8 as *mut u8 as usize\n" ++
+        "        state.update((s) =>\n" ++
+        "            let cur = base + s.offset\n" ++
+        "            let mask = align - 1\n" ++
+        "            let aligned = (cur + mask) & ~mask\n" ++
+        "            let next_off = (aligned - base) + size\n" ++
+        "            if aligned >= cur and next_off <= s.cap:\n" ++
+        "                (TinyState { offset: next_off, cap: s.cap, mode: s.mode, drops: s.drops, deallocs: s.deallocs }, aligned as *mut u8)\n" ++
+        "            else:\n" ++
+        "                (s, null as *mut u8)\n" ++
+        "        )\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize):\n" ++
+        "        let _ = (ptr, size, align)\n" ++
+        "        let _ = state.update((s) => (TinyState { offset: s.offset, cap: s.cap, mode: s.mode, drops: s.drops, deallocs: s.deallocs + 1 }, 0i32))\n" ++
+        "@[global_allocator]\n" ++
+        "global ALLOC: TinyAllocator = TinyAllocator.new()\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never:\n" ++
+        "    let st = ALLOC.state.update((s) => (s, s))\n" ++
+        "    if st.mode == 3 and st.drops == 1 and st.deallocs == 1:\n" ++
+        "        unsafe { _exit(43) }\n" ++
+        "    if st.mode == 4 and st.drops == 1 and st.deallocs == 1:\n" ++
+        "        unsafe { _exit(44) }\n" ++
+        "    if st.mode == 6:\n" ++
+        "        unsafe { _exit(45) }\n" ++
+        "    if st.mode == 8 and st.drops == 1 and st.deallocs == 0:\n" ++
+        "        unsafe { _exit(46) }\n" ++
+        "    unsafe { _exit(42) }\n" ++
+        "@[repr(C)]\n" ++
+        "type ZstTracked {}\n" ++
+        "impl Drop for ZstTracked:\n" ++
+        "    move fn drop():\n" ++
+        "        let _ = ALLOC.state.update((s) => (TinyState { offset: s.offset, cap: s.cap, mode: s.mode, drops: s.drops + 1, deallocs: s.deallocs }, 0i32))\n" ++
+        "type Tracked { a: i64, b: i64 }\n" ++
+        "impl Drop for Tracked:\n" ++
+        "    move fn drop():\n" ++
+        "        let _ = ALLOC.state.update((s) => (TinyState { offset: s.offset, cap: s.cap, mode: s.mode, drops: s.drops + 1, deallocs: s.deallocs }, 0i32))\n" ++
+        "type Cap3 { a: i64, b: i64, c: i64 }\n" ++
+        "impl Copy for Cap3\n" ++
+        "type Big128 { data: [16]u64 }\n" ++
+        "fn set_cfg(m: i32, c: usize):\n" ++
+        "    let _ = ALLOC.state.update((s) => (TinyState { offset: s.offset, cap: c, mode: m, drops: s.drops, deallocs: s.deallocs }, 0i32))\n" ++
+        "@[entry]\n" ++
+        "fn start(argc: i32, argv: *const *const u8) -> i32:\n" ++
+        "    let _ = argv\n" ++
+        "    let mode = argc - 1\n" ++
+        "    set_cfg(mode, 48usize)\n" ++
+        "    if mode == 1:\n" ++
+        "        // Box.new OOM\n" ++
+        "        let ok = Box.new(123i64)\n" ++
+        "        if ok.as_ref() != 123: return 1\n" ++
+        "        let arr: [16]u64 = [0u64; 16]\n" ++
+        "        let _fail = Box.new(Big128 { data: arr })\n" ++
+        "        return 2\n" ++
+        "    if mode == 2:\n" ++
+        "        // Rc.new 1st-alloc OOM\n" ++
+        "        let arr: [16]u64 = [0u64; 16]\n" ++
+        "        let _fail = Rc.new(Big128 { data: arr })\n" ++
+        "        return 2\n" ++
+        "    if mode == 3:\n" ++
+        "        // Rc.new 2nd-alloc (RcControl) OOM: cap fits 16B payload, rejects 16B RcControl!\n" ++
+        "        set_cfg(mode, 24usize)\n" ++
+        "        let _fail = Rc.new(Tracked { a: 1, b: 2 })\n" ++
+        "        return 2\n" ++
+        "    if mode == 4:\n" ++
+        "        // Arc.new 2nd-alloc (RcControl) OOM: must rollback payload Drop + dealloc!\n" ++
+        "        set_cfg(mode, 24usize)\n" ++
+        "        let _fail = Arc.new(Tracked { a: 3, b: 4 })\n" ++
+        "        return 2\n" ++
+        "    if mode == 5:\n" ++
+        "        // Closure creation OOM (cell header 16B + Cap3 24B = 40B > 24B)\n" ++
+        "        set_cfg(mode, 24usize)\n" ++
+        "        let cap = Cap3 { a: 1, b: 2, c: 3 }\n" ++
+        "        let f: fn(i64) -> i64 = move (x: i64) => cap.a + cap.b + cap.c + x\n" ++
+        "        if f(1) == 7: return 2\n" ++
+        "        return 3\n" ++
+        "    if mode == 6:\n" ++
+        "        // Closure clone OOM (1st cell 40B fits in 48B, clone needs another 40B -> OOM!)\n" ++
+        "        set_cfg(mode, 48usize)\n" ++
+        "        let cap = Cap3 { a: 1, b: 2, c: 3 }\n" ++
+        "        let f: fn(i64) -> i64 = move (x: i64) => cap.a + cap.b + cap.c + x\n" ++
+        "        if f(1) != 7: return 1\n" ++
+        "        let g = f.clone()\n" ++
+        "        if g(2) == 8: return 2\n" ++
+        "        return 3\n" ++
+        "    if mode == 7:\n" ++
+        "        // Arc.new 1st-alloc OOM\n" ++
+        "        let arr: [16]u64 = [0u64; 16]\n" ++
+        "        let _fail = Arc.new(Big128 { data: arr })\n" ++
+        "        return 2\n" ++
+        "    if mode == 8:\n" ++
+        "        // ZST Rc.new control-alloc OOM: ZstTracked Drop must run with 0 deallocs!\n" ++
+        "        set_cfg(mode, 8usize)\n" ++
+        "        let _fail = Rc.new(ZstTracked {})\n" ++
+        "        return 2\n" ++
+        "    0\n"
+
+    let src = tmp ++ "/oom.with"
+    let exe = tmp ++ "/oom_bin"
+    assert(write_file(src, prog).is_ok())
+    let r_b = run_to_files(&[bin, "build", src, "--no-std", "--alloc", "-O1", "-o", exe], tmp ++ "/b.out", tmp ++ "/b.err", 60000)
+    let b_err = read_file(tmp ++ "/b.err") ?? ""
+    assert(r_b.code == 0, f"B1 OOM test build failed: {b_err}")
+
+    // Verify link purity
+    let r_nm = run_to_files(&["nm", "-g", exe], tmp ++ "/nm.out", tmp ++ "/nm.err", 20000)
+    assert(r_nm.code == 0, "nm failed")
+    let bad = nm_has_forbidden_rt_symbol(read_file(tmp ++ "/nm.out") ?? "")
+    assert(bad.len() == 0, f"OOM binary leaked runtime symbol: {bad}")
+
+    // Run each OOM scenario in its own process!
+    let r1 = run_to_files(&[exe, "1"], tmp ++ "/r1.out", tmp ++ "/r1.err", 20000)
+    assert(r1.code == 42, f"Box.new OOM expected exit 42, got {r1.code}")
+    let r2 = run_to_files(&[exe, "1", "2"], tmp ++ "/r2.out", tmp ++ "/r2.err", 20000)
+    assert(r2.code == 42, f"Rc.new 1st-alloc OOM expected exit 42, got {r2.code}")
+    let r3 = run_to_files(&[exe, "1", "2", "3"], tmp ++ "/r3.out", tmp ++ "/r3.err", 20000)
+    assert(r3.code == 43, f"Rc.new 2nd-alloc OOM rollback expected exit 43, got {r3.code}")
+    let r4 = run_to_files(&[exe, "1", "2", "3", "4"], tmp ++ "/r4.out", tmp ++ "/r4.err", 20000)
+    assert(r4.code == 44, f"Arc.new 2nd-alloc OOM rollback expected exit 44, got {r4.code}")
+    let r5 = run_to_files(&[exe, "1", "2", "3", "4", "5"], tmp ++ "/r5.out", tmp ++ "/r5.err", 20000)
+    assert(r5.code == 42, f"Closure create OOM expected exit 42, got {r5.code}")
+    let r6 = run_to_files(&[exe, "1", "2", "3", "4", "5", "6"], tmp ++ "/r6.out", tmp ++ "/r6.err", 20000)
+    assert(r6.code == 45, f"Closure clone OOM expected exit 45, got {r6.code}")
+    let r7 = run_to_files(&[exe, "1", "2", "3", "4", "5", "6", "7"], tmp ++ "/r7.out", tmp ++ "/r7.err", 20000)
+    assert(r7.code == 42, f"Arc.new 1st-alloc OOM expected exit 42, got {r7.code}")
+    let r8 = run_to_files(&[exe, "1", "2", "3", "4", "5", "6", "7", "8"], tmp ++ "/r8.out", tmp ++ "/r8.err", 20000)
+    assert(r8.code == 46, f"ZST Rc.new control-alloc OOM rollback expected exit 46, got {r8.code}")
+
+    let _cleanup = remove_tree(tmp)
+    print("ok b1-oom-panic-handler")

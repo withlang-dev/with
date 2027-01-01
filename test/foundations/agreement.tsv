@@ -712,6 +712,7 @@ test/behavior/behav_box_deref_explicit.with	*	evaluator
 test/behavior/behav_box_drop.with	test_box_drops_payload_at_scope_exit	evaluator
 test/behavior/behav_box_drop.with	test_box_into_inner_returns_payload	evaluator
 test/behavior/behav_box_dyn_param_accepts_objects.with	*	evaluator
+test/behavior/behav_box_dyn_sized_dealloc_matrix.with	*	evaluator
 test/behavior/behav_box_ptr_field_read.with	*	evaluator
 test/behavior/behav_brace_blocks.with	*	evaluator
 test/behavior/behav_branch_move_state_snapshot.with	*	evaluator
@@ -1699,6 +1700,7 @@ test/behavior/behav_generic_struct_lit.with	*	evaluator
 test/behavior/behav_generic_struct_method.with	*	evaluator
 test/behavior/behav_generic_struct_nested_field_inference.with	*	evaluator
 test/behavior/behav_generics.with	*	evaluator
+test/behavior/behav_global_allocator_separate_link.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_global_atomic_concurrent.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_global_init_literal_arith_folds.with	*	evaluator
 test/behavior/behav_global_init_overflow_panics.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -1987,6 +1989,9 @@ test/behavior/behav_net_would_block_after_free.with	*	excluded: bundle-abi: std.
 test/behavior/behav_no_alloc_arena_approved.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_no_alloc_elided_literal.with	*	evaluator
 test/behavior/behav_no_alloc_str_view.with	*	evaluator
+test/behavior/behav_no_std_alloc_bump_box_rc_dyn.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_no_std_alloc_oom_panic_handler.with	*	excluded: subprocess: spawns compiler or host process
+test/behavior/behav_no_std_alloc_wasm32_box.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_no_std_critical_cell_global_init.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_noalias_attr.with	*	evaluator
 test/behavior/behav_nonassoc_parenthesized.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
@@ -2256,6 +2261,7 @@ test/behavior/behav_struct_usize_fields.with	*	evaluator
 test/behavior/behav_survey_skips_dependents_of_a_failure.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_sys_info.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_sysinfo_contract.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
+test/behavior/behav_system_allocator_direct.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_tagged_union.with	*	evaluator
 test/behavior/behav_tail_element_read_before_drop.with	*	evaluator
 test/behavior/behav_tail_float_element_return.with	*	evaluator

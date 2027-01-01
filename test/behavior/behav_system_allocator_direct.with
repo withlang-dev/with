@@ -1,0 +1,135 @@
+//! expect-stdout: ok system-allocator-direct
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let bin = if compiler.len() > 0: compiler else: "with"
+    let tmp = temp_root() ++ f"/with-behav-sysalloc-{pid()}"
+    let _c = remove_tree(tmp)
+    assert(mkdir_p(tmp).is_ok())
+
+    let helper_src =
+        "use std.alloc\n" ++
+        "use std.box.Box\n" ++
+        "use std.os\n" ++
+        "type Big4M { data: [4194304]u8 }\n" ++
+        "fn main:\n" ++
+        "    let mode = env(\"SYSALLOC_MODE\")\n" ++
+        "    if mode == \"oom_box\":\n" ++
+        "        // Tight memory limit: hosted Box.new must hit with_oom_panic (exit 134, not 125!)\n" ++
+        "        let arr: [4194304]u8 = [0u8; 4194304]\n" ++
+        "        let _b = Box.new(Big4M { data: arr })\n" ++
+        "        print(\"unexpected\")\n" ++
+        "        return\n" ++
+        "    if mode == \"oom_direct\":\n" ++
+        "        // Direct SystemAllocator calls must return null on memory limit breach (NOT exit 125!)\n" ++
+        "        let small = unsafe { SYSTEM_ALLOCATOR.alloc(64usize, 16usize) }\n" ++
+        "        assert(small as usize != 0usize)\n" ++
+        "        unsafe { *small = 0x5Au8 }\n" ++
+        "        unsafe { *((small as usize + 63usize) as *mut u8) = 0xA5u8 }\n" ++
+        "        let big = unsafe { SYSTEM_ALLOCATOR.alloc(16777216usize, 64usize) }\n" ++
+        "        assert(big as usize == 0usize, \"limit-exceeding alloc must return null\")\n" ++
+        "        let grown = unsafe { SYSTEM_ALLOCATOR.realloc(small, 64usize, 16usize, 16777216usize) }\n" ++
+        "        assert(grown as usize == 0usize, \"limit-exceeding realloc must return null\")\n" ++
+        "        // Old block must still be intact and cleanly deallocatable!\n" ++
+        "        assert(unsafe *small == 0x5Au8 and unsafe *((small as usize + 63usize) as *const u8) == 0xA5u8)\n" ++
+        "        unsafe { SYSTEM_ALLOCATOR.dealloc(small, 64usize, 16usize) }\n" ++
+        "        print(\"oom_direct_ok\")\n" ++
+        "        return\n" ++
+        "    // Normal 2x2 matrix: standard, over-aligned (64 & 131072 > 65536), alloc_zeroed, realloc grow/shrink, overflow\n" ++
+        "    let p1 = unsafe { SYSTEM_ALLOCATOR.alloc(32usize, 8usize) }\n" ++
+        "    assert(p1 as usize != 0usize and (p1 as usize) % 8usize == 0usize)\n" ++
+        "    unsafe { SYSTEM_ALLOCATOR.dealloc(p1, 32usize, 8usize) }\n" ++
+        "    let p64 = unsafe { SYSTEM_ALLOCATOR.alloc(96usize, 64usize) }\n" ++
+        "    assert(p64 as usize != 0usize and (p64 as usize) % 64usize == 0usize)\n" ++
+        "    unsafe { *p64 = 11u8 }\n" ++
+        "    let p64_g = unsafe { SYSTEM_ALLOCATOR.realloc(p64, 96usize, 64usize, 256usize) }\n" ++
+        "    assert(p64_g as usize != 0usize and (p64_g as usize) % 64usize == 0usize and unsafe *p64_g == 11u8)\n" ++
+        "    let p64_s = unsafe { SYSTEM_ALLOCATOR.realloc(p64_g, 256usize, 64usize, 32usize) }\n" ++
+        "    assert(p64_s as usize != 0usize and (p64_s as usize) % 64usize == 0usize and unsafe *p64_s == 11u8)\n" ++
+        "    unsafe { SYSTEM_ALLOCATOR.dealloc(p64_s, 32usize, 64usize) }\n" ++
+        "    // Over-alignment > 65536 (131072 = 128 KiB)\n" ++
+        "    let p128k = unsafe { SYSTEM_ALLOCATOR.alloc(128usize, 131072usize) }\n" ++
+        "    assert(p128k as usize != 0usize and (p128k as usize) % 131072usize == 0usize)\n" ++
+        "    unsafe { *p128k = 77u8 }\n" ++
+        "    assert(unsafe *p128k == 77u8)\n" ++
+        "    unsafe { SYSTEM_ALLOCATOR.dealloc(p128k, 128usize, 131072usize) }\n" ++
+        "    // alloc_zeroed\n" ++
+        "    let pz = unsafe { SYSTEM_ALLOCATOR.alloc_zeroed(128usize, 64usize) }\n" ++
+        "    assert(pz as usize != 0usize and (pz as usize) % 64usize == 0usize)\n" ++
+        "    var i: usize = 0usize\n" ++
+        "    while i < 128usize:\n" ++
+        "        assert(unsafe *((pz as usize + i) as *const u8) == 0u8)\n" ++
+        "        i = i + 1usize\n" ++
+        "    unsafe { SYSTEM_ALLOCATOR.dealloc(pz, 128usize, 64usize) }\n" ++
+        "    // Overflow size + align must return null cleanly\n" ++
+        "    let huge = (9223372036854775807i64 as usize)\n" ++
+        "    let pov = unsafe { SYSTEM_ALLOCATOR.alloc(huge, 64usize) }\n" ++
+        "    assert(pov as usize == 0usize, \"overflow alloc must return null\")\n" ++
+        "    print(\"matrix_ok\")\n"
+
+    let src = tmp ++ "/helper.with"
+    let exe = tmp ++ "/helper"
+    assert(write_file(src, helper_src).is_ok())
+    let r_b = run_to_files(&[bin, "build", src, "-O1", "-o", exe], tmp ++ "/b.out", tmp ++ "/b.err", 60000)
+    assert(r_b.code == 0, f"build failed: {read_file(tmp ++ "/b.err") ?? ""}")
+
+    let prev_sys = env("WITH_ALLOC_SYSTEM")
+    let prev_dbg = env("WITH_DEBUG_ALLOC")
+    let prev_lim = env("WITH_MEMORY_LIMIT_BYTES")
+    let prev_mode = env("SYSALLOC_MODE")
+
+    // 2x2 matrix: WITH_ALLOC_SYSTEM={"","1"} x WITH_DEBUG_ALLOC={"","1"} (nonempty enables!)
+    for sys_val in ["", "1"]:
+        for dbg_val in ["", "1"]:
+            let tag = (if sys_val == "1": "sys" else: "slab") ++ "_" ++ (if dbg_val == "1": "dbg" else: "nodbg")
+            let _sa = set_env("WITH_ALLOC_SYSTEM", sys_val)
+            let _sb = set_env("WITH_DEBUG_ALLOC", dbg_val)
+            let _sc = set_env("WITH_MEMORY_LIMIT_BYTES", "")
+            let _sd = set_env("SYSALLOC_MODE", "matrix")
+            let r = run_to_files(&[exe], tmp ++ f"/m_{tag}.out", tmp ++ f"/m_{tag}.err", 20000)
+            let out = (read_file(tmp ++ f"/m_{tag}.out") ?? "").trim()
+            let err = read_file(tmp ++ f"/m_{tag}.err") ?? ""
+            assert(r.code == 0 and out == "matrix_ok", f"matrix ({tag}) failed rc={r.code} out={out} err={err}")
+            if dbg_val == "1":
+                assert(err.contains("leak count=0"), f"leak in matrix ({tag}):\n{err}")
+            else:
+                assert(not err.contains("debug-alloc:"), f"debug-alloc should be disabled in ({tag}):\n{err}")
+
+    // Forced memory-limit breach in BOTH slab and system allocator modes!
+    for sys_val in ["", "1"]:
+        let tag = if sys_val == "1": "sys" else: "slab"
+        let _e1 = set_env("WITH_ALLOC_SYSTEM", sys_val)
+        let _e2 = set_env("WITH_DEBUG_ALLOC", "1")
+        let _e3 = set_env("WITH_MEMORY_LIMIT_BYTES", "2097152")
+        let _e4 = set_env("SYSALLOC_MODE", "oom_direct")
+        let r_od = run_to_files(&[exe], tmp ++ f"/od_{tag}.out", tmp ++ f"/od_{tag}.err", 20000)
+        let od_out = (read_file(tmp ++ f"/od_{tag}.out") ?? "").trim()
+        let od_err = read_file(tmp ++ f"/od_{tag}.err") ?? ""
+        assert(r_od.code == 0 and od_out == "oom_direct_ok", f"oom_direct ({tag}) failed rc={r_od.code} out={od_out} err={od_err}")
+        assert(od_err.contains("leak count=0"), f"oom_direct ({tag}) leaked:\n{od_err}")
+
+    let _e5 = set_env("WITH_ALLOC_SYSTEM", "")
+    let _e6 = set_env("WITH_DEBUG_ALLOC", "")
+    let _e7 = set_env("WITH_MEMORY_LIMIT_BYTES", "2097152")
+    let _e8 = set_env("SYSALLOC_MODE", "oom_box")
+    let r_ob = run_to_files(&[exe], tmp ++ "/ob.out", tmp ++ "/ob.err", 20000)
+    let ob_err = read_file(tmp ++ "/ob.err") ?? ""
+    assert(r_ob.code == 134, f"hosted Box.new OOM expected exit 134, got {r_ob.code}\n{ob_err}")
+    assert(ob_err.contains("out of memory"), f"hosted Box.new OOM missing message:\n{ob_err}")
+
+    let _r1 = set_env("WITH_ALLOC_SYSTEM", prev_sys)
+    let _r2 = set_env("WITH_DEBUG_ALLOC", prev_dbg)
+    let _r3 = set_env("WITH_MEMORY_LIMIT_BYTES", prev_lim)
+    let _r4 = set_env("SYSALLOC_MODE", prev_mode)
+
+    let _cleanup = remove_tree(tmp)
+    print("ok system-allocator-direct")

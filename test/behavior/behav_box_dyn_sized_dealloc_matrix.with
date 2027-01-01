@@ -1,0 +1,143 @@
+//! expect-stdout: ok box-dyn-sized-dealloc-matrix
+
+use std.box.Box
+use std.rc.Rc
+use std.rc.Arc
+
+var DROPS: i64 = 0
+var ZST_DROPS: i64 = 0
+var WRAP_DROPS: i64 = 0
+
+type PodItem { v: i64 }
+
+type DropItem { v: i64 }
+impl Drop for DropItem:
+    move fn drop():
+        DROPS = DROPS + self.v
+
+type Align64Item { @[align(64)] x: i64 }
+impl Drop for Align64Item:
+    move fn drop():
+        DROPS = DROPS + self.x
+
+@[repr(C)]
+type ZstDropItem {}
+impl Drop for ZstDropItem:
+    move fn drop():
+        ZST_DROPS = ZST_DROPS + 1
+
+type NestedItem { inner: Box[DropItem] }
+
+type Big4 { a: i64, b: i64, c: i64, d: i64 }
+impl Copy for Big4
+
+type Wrap[T] { val: T, tag: i64 }
+impl[T] Drop for Wrap[T]:
+    move fn drop():
+        WRAP_DROPS = WRAP_DROPS + self.tag
+
+trait Act:
+    fn read(self: &Self) -> i64
+    move fn take() -> i64
+
+impl Act for PodItem:
+    fn read() -> i64: self.v
+    move fn take() -> i64: self.v + 1
+
+impl Act for DropItem:
+    fn read() -> i64: self.v
+    move fn take() -> i64: self.v + 2
+
+impl Act for Align64Item:
+    fn read() -> i64: self.x
+    move fn take() -> i64: self.x + 3
+
+impl Act for ZstDropItem:
+    fn read() -> i64: 77
+    move fn take() -> i64: 78
+
+impl Act for NestedItem:
+    fn read() -> i64: self.inner.as_ref().v
+    move fn take() -> i64: self.inner.as_ref().v + 4
+
+impl[T] Act for Wrap[T]:
+    fn read() -> i64: self.tag
+    move fn take() -> i64: self.tag + 5
+
+fn main:
+    assert(sizeof[Unit]() == 0)
+    assert(sizeof[ZstDropItem]() == 0)
+    assert(alignof[Align64Item]() == 64)
+
+    // Thin ZST Box, Rc, Arc
+    let bu = Box.new(())
+    let _u = bu.into_inner()
+    let bz = Box.new(ZstDropItem {})
+    drop(bz)
+    assert(ZST_DROPS == 1)
+
+    let rz = Rc.new(ZstDropItem {})
+    let rz2 = rz.clone()
+    drop(rz)
+    assert(ZST_DROPS == 1)
+    drop(rz2)
+    assert(ZST_DROPS == 2)
+
+    let az = Arc.new(ZstDropItem {})
+    drop(az)
+    assert(ZST_DROPS == 3)
+
+    // Box[dyn Act] drop matrix (POD, Drop, over-aligned, ZST-with-Drop, nested, distinct generics)
+    let p: Box[dyn Act] = Box.new(PodItem { v: 10 })
+    assert(p.read() == 10)
+    drop(p)
+
+    let d: Box[dyn Act] = Box.new(DropItem { v: 5 })
+    assert(d.read() == 5)
+    drop(d)
+    assert(DROPS == 5)
+
+    let a: Box[dyn Act] = Box.new(Align64Item { x: 11 })
+    assert(a.read() == 11)
+    drop(a)
+    assert(DROPS == 16)
+
+    let z: Box[dyn Act] = Box.new(ZstDropItem {})
+    assert(z.read() == 77)
+    drop(z)
+    assert(ZST_DROPS == 4)
+
+    let n: Box[dyn Act] = Box.new(NestedItem { inner: Box.new(DropItem { v: 9 }) })
+    assert(n.read() == 9)
+    drop(n)
+    assert(DROPS == 25)
+
+    let w1: Box[dyn Act] = Box.new(Wrap { val: 1i64, tag: 3 })
+    let w2: Box[dyn Act] = Box.new(Wrap { val: Big4 { a: 1, b: 2, c: 3, d: 4 }, tag: 4 })
+    assert(w1.read() == 3 and w2.read() == 4)
+    drop(w1)
+    drop(w2)
+    assert(WRAP_DROPS == 7)
+
+    // Consuming move fn across POD, Drop, over-aligned, ZST-with-Drop, and distinct generic instantiations
+    let cp: Box[dyn Act] = Box.new(PodItem { v: 20 })
+    assert(cp.take() == 21)
+
+    let cd: Box[dyn Act] = Box.new(DropItem { v: 7 })
+    assert(cd.take() == 9)
+    assert(DROPS == 32)
+
+    let ca: Box[dyn Act] = Box.new(Align64Item { x: 13 })
+    assert(ca.take() == 16)
+    assert(DROPS == 45)
+
+    let cz: Box[dyn Act] = Box.new(ZstDropItem {})
+    assert(cz.take() == 78)
+    assert(ZST_DROPS == 5)
+
+    let cw1: Box[dyn Act] = Box.new(Wrap { val: 2i64, tag: 6 })
+    let cw2: Box[dyn Act] = Box.new(Wrap { val: Big4 { a: 5, b: 6, c: 7, d: 8 }, tag: 8 })
+    assert(cw1.take() == 11 and cw2.take() == 13)
+    assert(WRAP_DROPS == 21)
+
+    print("ok box-dyn-sized-dealloc-matrix")

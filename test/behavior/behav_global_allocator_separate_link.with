@@ -1,0 +1,265 @@
+//! expect-stdout: ok global-allocator-separate-link
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn path_parent(path: &str) -> str:
+    var cut = -1
+    var i = 0
+    for b in path.bytes():
+        if b == '/' or b == '\\':
+            cut = i
+        i += 1
+    if cut <= 0: return "."
+    path.slice(0, cut)
+
+fn find_runtime_lib_dir(compiler: &str) -> str:
+    let c1 = path_parent(path_parent(compiler)) ++ "/lib"
+    if file_exists(c1 ++ "/rt.o") and file_exists(c1 ++ "/fiber_asm.o"):
+        return c1
+    if file_exists("out/bootstrap/lib/rt.o") and file_exists("out/bootstrap/lib/fiber_asm.o"):
+        return "out/bootstrap/lib"
+    if file_exists("out/lib/rt.o") and file_exists("out/lib/fiber_asm.o"):
+        return "out/lib"
+    ""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let bin = if compiler.len() > 0: compiler else: "with"
+    let tmp = temp_root() ++ f"/with-behav-ga-seplink-{pid()}"
+    let _c = remove_tree(tmp)
+    assert(mkdir_p(tmp).is_ok())
+
+    // (a) Profile B1 library object (@[no_main], NO @[global_allocator], NO @[panic_handler])
+    // linked with Profile B1 root object (@[entry], @[global_allocator], @[panic_handler]).
+    let b1_lib =
+        "use std.box.Box\n" ++
+        "type Big512 { data: [64]u64 }\n" ++
+        "@[no_main]\n" ++
+        "@[c_export(\"b1_lib_box_sum\")]\n" ++
+        "pub fn b1_lib_box_sum(a: i64, b: i64) -> i64:\n" ++
+        "    let x = Box.new(a)\n" ++
+        "    let y = Box.new(b)\n" ++
+        "    x.as_ref() + y.as_ref()\n" ++
+        "@[c_export(\"b1_lib_oom\")]\n" ++
+        "pub fn b1_lib_oom() -> i64:\n" ++
+        "    let arr: [64]u64 = [0u64; 64]\n" ++
+        "    let big = Box.new(Big512 { data: arr })\n" ++
+        "    big.as_ref().data[0] as i64\n"
+    let b1_root =
+        "extern fn _exit(code: i32) -> Never\n" ++
+        "extern fn b1_lib_box_sum(a: i64, b: i64) -> i64\n" ++
+        "extern fn b1_lib_oom() -> i64\n" ++
+        "var HEAP: [64]u8 = [0u8; 64]\n" ++
+        "type S { off: usize }\n" ++
+        "pub type RootAlloc { state: CriticalCell[S] }\n" ++
+        "pub comptime fn RootAlloc.new() -> RootAlloc:\n" ++
+        "    RootAlloc { state: CriticalCell.new(S { off: 0usize }) }\n" ++
+        "impl Allocator for RootAlloc:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8:\n" ++
+        "        let base = &raw mut HEAP as *mut [64]u8 as *mut u8 as usize\n" ++
+        "        state.update((s) =>\n" ++
+        "            let cur = base + s.off\n" ++
+        "            let mask = align - 1\n" ++
+        "            let aligned = (cur + mask) & ~mask\n" ++
+        "            let next_off = (aligned - base) + size\n" ++
+        "            if aligned >= cur and next_off <= 64usize:\n" ++
+        "                (S { off: next_off }, aligned as *mut u8)\n" ++
+        "            else:\n" ++
+        "                (s, null as *mut u8)\n" ++
+        "        )\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()\n" ++
+        "@[global_allocator]\n" ++
+        "global ALLOC: RootAlloc = RootAlloc.new()\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never:\n" ++
+        "    unsafe { _exit(42) }\n" ++
+        "@[entry]\n" ++
+        "fn start(argc: i32, argv: *const *const u8) -> i32:\n" ++
+        "    let _ = argv\n" ++
+        "    if argc > 1:\n" ++
+        "        let _ = unsafe { b1_lib_oom() }\n" ++
+        "        return 9\n" ++
+        "    let sum = unsafe { b1_lib_box_sum(19, 23) }\n" ++
+        "    if sum != 42: return 1\n" ++
+        "    0\n"
+    let b1_lib_src = tmp ++ "/b1_lib.with"
+    let b1_root_src = tmp ++ "/b1_root.with"
+    let b1_lib_o = tmp ++ "/b1_lib.o"
+    let b1_root_o = tmp ++ "/b1_root.o"
+    let b1_exe = tmp ++ "/b1_linked"
+    assert(write_file(b1_lib_src, b1_lib).is_ok())
+    assert(write_file(b1_root_src, b1_root).is_ok())
+
+    let r_lo = run_to_files(&[bin, "build", b1_lib_src, "--no-std", "--alloc", "--emit-obj", "-O1", "-o", b1_lib_o], tmp ++ "/lo.out", tmp ++ "/lo.err", 60000)
+    assert(r_lo.code == 0, f"B1 library --emit-obj failed: {read_file(tmp ++ "/lo.err") ?? ""}")
+    let r_ro = run_to_files(&[bin, "build", b1_root_src, "--no-std", "--alloc", "--emit-obj", "-O1", "-o", b1_root_o], tmp ++ "/ro.out", tmp ++ "/ro.err", 60000)
+    assert(r_ro.code == 0, f"B1 root --emit-obj failed: {read_file(tmp ++ "/ro.err") ?? ""}")
+    let r_lk = run_to_files(&[bin, "cc", "-O1", b1_root_o, b1_lib_o, "-o", b1_exe], tmp ++ "/lk.out", tmp ++ "/lk.err", 60000)
+    assert(r_lk.code == 0, f"B1 separate link failed: {read_file(tmp ++ "/lk.err") ?? ""}")
+    let r_ok = run_to_files(&[b1_exe], tmp ++ "/ok.out", tmp ++ "/ok.err", 20000)
+    assert(r_ok.code == 0, f"B1 separate link normal run exited {r_ok.code}")
+    // OOM originating inside the separately compiled library must reach the root's @[panic_handler]!
+    let r_oom = run_to_files(&[b1_exe, "oom"], tmp ++ "/oom.out", tmp ++ "/oom.err", 20000)
+    assert(r_oom.code == 42, f"B1 library-originated OOM expected exit 42, got {r_oom.code}")
+
+    // (b) Missing provider: B1 library linked with C main (no @[global_allocator]) must fail link!
+    let c_missing = tmp ++ "/c_missing.c"
+    assert(write_file(c_missing, "extern long long b1_lib_box_sum(long long, long long);\nint main(void) { return (int)b1_lib_box_sum(1, 2); }\n").is_ok())
+    let r_miss = run_to_files(&[bin, "cc", "-O1", c_missing, b1_lib_o, "-o", tmp ++ "/miss_bin"], tmp ++ "/miss.out", tmp ++ "/miss.err", 60000)
+    let miss_err = read_file(tmp ++ "/miss.err") ?? ""
+    assert(r_miss.code != 0 and miss_err.contains("__with_global_"), f"linking B1 library with no global allocator provider must fail on __with_global_*, got rc={r_miss.code}: {miss_err}")
+
+    // (c) Duplicate provider: second B1 object also declaring @[global_allocator] must fail link!
+    // Include b1_lib_o so failure MUST be duplicate allocator symbols, not unresolved library symbols.
+    let b1_dup =
+        "pub type DupAlloc {}\n" ++
+        "impl Allocator for DupAlloc:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8: null as *mut u8\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()\n" ++
+        "@[global_allocator]\n" ++
+        "global DUP_ALLOC: DupAlloc = DupAlloc {}\n" ++
+        "@[no_main]\n" ++
+        "fn dup_anchor -> i32: 0\n"
+    let b1_dup_src = tmp ++ "/b1_dup.with"
+    let b1_dup_o = tmp ++ "/b1_dup.o"
+    assert(write_file(b1_dup_src, b1_dup).is_ok())
+    let r_do = run_to_files(&[bin, "build", b1_dup_src, "--no-std", "--alloc", "--emit-obj", "-O1", "-o", b1_dup_o], tmp ++ "/do.out", tmp ++ "/do.err", 60000)
+    assert(r_do.code == 0, f"B1 dup object compile failed: {read_file(tmp ++ "/do.err") ?? ""}")
+    let r_dup = run_to_files(&[bin, "cc", "-O1", b1_root_o, b1_lib_o, b1_dup_o, "-o", tmp ++ "/dup_bin"], tmp ++ "/dup.out", tmp ++ "/dup.err", 60000)
+    let dup_err = read_file(tmp ++ "/dup.err") ?? ""
+    assert(r_dup.code != 0 and dup_err.contains("__with_global_"), f"linking two B1 @[global_allocator] providers must fail with duplicate __with_global_* symbols, got rc={r_dup.code}: {dup_err}")
+
+    // (d) Forced CGU=1 and CGU=2 hosted AND B1 (@[entry] + runtime allocator init before allocating global)!
+    let hosted_cgu =
+        "use std.box.Box\n" ++
+        "use std.rc.Rc\n" ++
+        "fn helper_a(x: i64) -> i64:\n" ++
+        "    let b = Box.new(x + 1)\n" ++
+        "    b.as_ref()\n" ++
+        "fn helper_b(x: i64) -> i64:\n" ++
+        "    let r = Rc.new(x * 2)\n" ++
+        "    r.as_ref()\n" ++
+        "fn main:\n" ++
+        "    assert(helper_a(10) + helper_b(5) == 21)\n"
+    let b1_cgu =
+        "use std.box.Box\n" ++
+        "var HEAP: [256]u8 = [0u8; 256]\n" ++
+        "type CS { off: usize, ready: i64 }\n" ++
+        "pub type CguAlloc { state: CriticalCell[CS] }\n" ++
+        "fn make_cgu_alloc() -> CguAlloc:\n" ++
+        "    CguAlloc { state: CriticalCell.new(CS { off: 0usize, ready: 1 }) }\n" ++
+        "impl Allocator for CguAlloc:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8:\n" ++
+        "        let base = &raw mut HEAP as *mut [256]u8 as *mut u8 as usize\n" ++
+        "        state.update((s) =>\n" ++
+        "            let cur = base + s.off\n" ++
+        "            let mask = align - 1\n" ++
+        "            let aligned = (cur + mask) & ~mask\n" ++
+        "            let next_off = (aligned - base) + size\n" ++
+        "            if s.ready == 1 and aligned >= cur and next_off <= 256usize: (CS { off: next_off, ready: 1 }, aligned as *mut u8) else: (s, null as *mut u8)\n" ++
+        "        )\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()\n" ++
+        "let PRE_BOX: Box[i64] = Box.new(35i64)\n" ++
+        "@[global_allocator]\n" ++
+        "global CGU_ALLOC: CguAlloc = make_cgu_alloc()\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never: unreachable()\n" ++
+        "fn b1_helper(v: i64) -> i64:\n" ++
+        "    let b = Box.new(v)\n" ++
+        "    b.as_ref()\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    if PRE_BOX.as_ref() + b1_helper(7i64) != 42: return 1\n" ++
+        "    0\n"
+    let hc_src = tmp ++ "/hosted_cgu.with"
+    let bc_src = tmp ++ "/b1_cgu.with"
+    assert(write_file(hc_src, hosted_cgu).is_ok())
+    assert(write_file(bc_src, b1_cgu).is_ok())
+    let prev_cgu = env("WITH_CODEGEN_UNITS")
+    for cgu in ["1", "2"]:
+        let _s = set_env("WITH_CODEGEN_UNITS", cgu)
+        let hbin = tmp ++ f"/hc_{cgu}"
+        let herr_path = tmp ++ f"/h_{cgu}.err"
+        let r_h = run_to_files(&[bin, "build", hc_src, "-O1", "-o", hbin], tmp ++ f"/h_{cgu}.out", herr_path, 60000)
+        let herr = read_file(herr_path) ?? ""
+        assert(r_h.code == 0, f"hosted CGU={cgu} build failed: {herr}")
+        let r_hr = run_to_files(&[hbin], tmp ++ f"/hr_{cgu}.out", tmp ++ f"/hr_{cgu}.err", 20000)
+        assert(r_hr.code == 0, f"hosted CGU={cgu} run failed")
+        let bbin = tmp ++ f"/bc_{cgu}"
+        let berr_path = tmp ++ f"/bc_{cgu}.err"
+        let r_b = run_to_files(&[bin, "build", bc_src, "--no-std", "--alloc", "-O1", "-o", bbin], tmp ++ f"/bc_{cgu}.out", berr_path, 60000)
+        let berr = read_file(berr_path) ?? ""
+        assert(r_b.code == 0, f"B1 CGU={cgu} build failed: {berr}")
+        let r_br = run_to_files(&[bbin], tmp ++ f"/bcr_{cgu}.out", tmp ++ f"/bcr_{cgu}.err", 20000)
+        assert(r_br.code == 0, f"B1 CGU={cgu} run exited {r_br.code}")
+    let _s2 = set_env("WITH_CODEGEN_UNITS", prev_cgu)
+
+    // (d2) Hosted --no-prelude executable still emits all 4 strong __with_global_* providers!
+    let np_src = tmp ++ "/hosted_no_prelude.with"
+    let np_ir = tmp ++ "/hosted_no_prelude.ll"
+    assert(write_file(np_src, "use std.box.Box\nfn main -> i32:\n    let b = Box.new(7i32)\n    b.into_inner() - 7i32\n").is_ok())
+    let r_np = run_to_files(&[bin, "ir", np_src, "--no-prelude", "-O1"], np_ir, tmp ++ "/np.err", 60000)
+    assert(r_np.code == 0, f"hosted --no-prelude ir failed: {read_file(tmp ++ "/np.err") ?? ""}")
+    let np_text = read_file(np_ir) ?? ""
+    assert(np_text.contains("define ") and np_text.contains("@__with_global_alloc(") and np_text.contains("@__with_global_dealloc(") and np_text.contains("@__with_global_alloc_zeroed(") and np_text.contains("@__with_global_realloc("), f"hosted --no-prelude must define all 4 strong __with_global_* providers")
+
+    // (d3) Exact B1 link purity: allows unrelated user symbol `with_allocator_stats`, rejects `with_memcpy`!
+    let good_user_c = tmp ++ "/good_user.c"
+    let good_user_o = tmp ++ "/good_user.o"
+    assert(write_file(good_user_c, "long long with_allocator_stats(void) { return 7; }\n").is_ok())
+    let r_gu = run_to_files(&[bin, "cc", "-O1", "-c", good_user_c, "-o", good_user_o], tmp ++ "/gu.out", tmp ++ "/gu.err", 60000)
+    assert(r_gu.code == 0, "compile good_user.c failed")
+    let r_ok_u = run_to_files(&[bin, "build", bc_src, "--no-std", "--alloc", "--link-object", good_user_o, "-O1", "-o", tmp ++ "/bc_good_u"], tmp ++ "/bgu.out", tmp ++ "/bgu.err", 60000)
+    assert(r_ok_u.code == 0, f"unrelated user symbol with_allocator_stats must not be false-rejected: {read_file(tmp ++ "/bgu.err") ?? ""}")
+    let bad_user_c = tmp ++ "/bad_user.c"
+    let bad_user_o = tmp ++ "/bad_user.o"
+    assert(write_file(bad_user_c, "void* with_memcpy(void* d, const void* s, long long n) { (void)s; (void)n; return d; }\n").is_ok())
+    let r_bu = run_to_files(&[bin, "cc", "-O1", "-c", bad_user_c, "-o", bad_user_o], tmp ++ "/bu.out", tmp ++ "/bu.err", 60000)
+    assert(r_bu.code == 0, "compile bad_user.c failed")
+    let r_bad_u = run_to_files(&[bin, "build", bc_src, "--no-std", "--alloc", "--link-object", bad_user_o, "-O1", "-o", tmp ++ "/bc_bad_u"], tmp ++ "/bbu.out", tmp ++ "/bbu.err", 60000)
+    let bbu_err = read_file(tmp ++ "/bbu.err") ?? ""
+    assert(r_bad_u.code != 0 and bbu_err.contains("with_memcpy"), f"forbidden rt symbol with_memcpy must be rejected in B1, got rc={r_bad_u.code}: {bbu_err}")
+
+    // (e) C main() linking TWO hosted @[c_export] With libraries + rt.o + fiber_asm.o
+    // Exercises weak __with_global_* in rt.o with zero duplicate symbol errors!
+    let lib1 =
+        "use std.box.Box\n" ++
+        "@[c_export(\"with_lib1_box\")]\n" ++
+        "pub fn with_lib1_box(v: i64) -> i64:\n" ++
+        "    let b = Box.new(v + 3)\n" ++
+        "    b.as_ref()\n"
+    let lib2 =
+        "use std.rc.Rc\n" ++
+        "@[c_export(\"with_lib2_rc\")]\n" ++
+        "pub fn with_lib2_rc(v: i64) -> i64:\n" ++
+        "    let r = Rc.new(v * 4)\n" ++
+        "    r.as_ref()\n"
+    let lib1_src = tmp ++ "/lib1.with"
+    let lib2_src = tmp ++ "/lib2.with"
+    let lib1_o = tmp ++ "/lib1.o"
+    let lib2_o = tmp ++ "/lib2.o"
+    assert(write_file(lib1_src, lib1).is_ok())
+    assert(write_file(lib2_src, lib2).is_ok())
+    let r_l1 = run_to_files(&[bin, "build", lib1_src, "--emit-obj", "-O1", "-o", lib1_o], tmp ++ "/l1.out", tmp ++ "/l1.err", 60000)
+    assert(r_l1.code == 0, f"hosted lib1 compile failed: {read_file(tmp ++ "/l1.err") ?? ""}")
+    let r_l2 = run_to_files(&[bin, "build", lib2_src, "--emit-obj", "-O1", "-o", lib2_o], tmp ++ "/l2.out", tmp ++ "/l2.err", 60000)
+    assert(r_l2.code == 0, f"hosted lib2 compile failed: {read_file(tmp ++ "/l2.err") ?? ""}")
+    let lib_dir = find_runtime_lib_dir(bin)
+    assert(lib_dir.len() > 0, "could not locate rt.o and fiber_asm.o")
+    let c_host = tmp ++ "/c_host.c"
+    assert(write_file(c_host, "extern long long with_lib1_box(long long);\nextern long long with_lib2_rc(long long);\nint main(void) { return (with_lib1_box(7) == 10 && with_lib2_rc(5) == 20) ? 0 : 1; }\n").is_ok())
+    let c_host_bin = tmp ++ "/c_host_bin"
+    let r_ch = run_to_files(&[bin, "cc", "-O1", c_host, lib1_o, lib2_o, lib_dir ++ "/rt.o", lib_dir ++ "/fiber_asm.o", "-lm", "-o", c_host_bin], tmp ++ "/ch.out", tmp ++ "/ch.err", 60000)
+    assert(r_ch.code == 0, f"C host linking two With libs + rt.o failed: {read_file(tmp ++ "/ch.err") ?? ""}")
+    let r_chr = run_to_files(&[c_host_bin], tmp ++ "/chr.out", tmp ++ "/chr.err", 20000)
+    assert(r_chr.code == 0, f"C host executable exited {r_chr.code}")
+
+    let _cleanup = remove_tree(tmp)
+    print("ok global-allocator-separate-link")

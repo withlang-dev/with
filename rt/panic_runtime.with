@@ -10,6 +10,8 @@ extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32) -> Unit
 @[link_name("_exit")]
 extern fn rt_libc_exit(code: i32) -> Never
 extern fn rt_backtrace_print()
+extern fn rt_backtrace_capture(buf: *mut i64, cap: i32) -> i32
+extern fn rt_backtrace_print_frames(buf: *const i64, n: i32)
 
 pub fn str_data(s: &str) -> *const u8:
     unsafe *(s as *const str as *const *const u8)
@@ -46,6 +48,14 @@ pub fn with_main_error_exit(msg: str) -> Never:
     with_ewrite(msg)
     with_ewrite("\n")
     rt_libc_exit(1)
+
+pub fn with_oom_panic() -> Never:
+    with_ewrite("panic: out of memory\n")
+    var frames: [64]i64 = [0 as i64; 64]
+    let n = rt_backtrace_capture(&raw mut frames as *mut [64]i64 as *mut i64, 64)
+    if n > 0:
+        rt_backtrace_print_frames(&raw const frames as *const [64]i64 as *const i64, n)
+    rt_libc_exit(134)
 
 
 // ── Foreign-state domain rows (ruling §52, spec §16.2b.14) ────────────────

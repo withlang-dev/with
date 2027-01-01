@@ -333,14 +333,28 @@ impl Codegen:
                 return decl as i32
         0
 
-    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32) -> i64:
+    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32, concrete_sema_ty: i32) -> i64:
         let type_name = intern.resolve(impl_type_sym as Symbol)
         let trait_name = intern.resolve(trait_sym as Symbol)
         let method_name = intern.resolve(method_sym as Symbol)
-        let wrapper_name = "__dynwrap_" ++ type_name ++ "_" ++ trait_name ++ "_" ++ method_name
+        var wrapper_name = "__dynwrap_" ++ type_name ++ "_" ++ trait_name ++ "_" ++ method_name
+        if consumes_self != 0 and concrete_sema_ty > 0:
+            wrapper_name = wrapper_name ++ f"_{concrete_sema_ty}"
         let existing = wl_get_named_function(llmod, wrapper_name)
         if existing != 0:
             return existing
+
+        var resolved_sema_ty = concrete_sema_ty
+        if resolved_sema_ty <= 0:
+            resolved_sema_ty = cg_sym_sema_tids.get(impl_type_sym) ?? 0
+        if resolved_sema_ty <= 0:
+            let sema_sym = codegen_sema_sym_for(impl_type_sym)
+            if sema_sym != 0:
+                resolved_sema_ty = sema.lookup_named_type_visible(sema_sym)
+        if resolved_sema_ty > 0:
+            resolved_sema_ty = sema.resolve_alias(resolved_sema_ty as TypeId) as i32
+        let concrete_size = if resolved_sema_ty > 0 and sema.layout_size_cache.contains(resolved_sema_ty): sema.type_layout_size_of_frozen(resolved_sema_ty) else: -1
+        let concrete_align = if resolved_sema_ty > 0 and sema.layout_align_cache.contains(resolved_sema_ty): sema.type_layout_align_of_frozen(resolved_sema_ty) else: 1
 
         let ptr_ty = wl_ptr_type(context)
         let orig_param_count = wl_count_param_types(method_ft)
@@ -380,6 +394,8 @@ impl Codegen:
         let self_param_ty = if orig_param_count > 0: wl_type_of(wl_get_param(method_fn, 0)) else: ptr_ty
         let self_arg = if wl_get_type_kind(self_param_ty) == wl_pointer_type_kind():
             wl_build_bitcast(builder, data_ptr, self_param_ty)
+        else if concrete_size == 0:
+            build_default_value(self_param_ty)
         else:
             wl_build_load(builder, self_param_ty, data_ptr)
 
@@ -404,11 +420,18 @@ impl Codegen:
         else:
             call_val = wl_build_call(builder, method_ft, method_fn, list_data_i64(call_args), orig_param_count)
         if consumes_self != 0:
-            let free_fn = ensure_box_free_fn()
-            if free_fn != 0:
-                let free_args: List[i64] = []
-                free_args.push(data_ptr)
-                wl_build_call(builder, wl_global_get_value_type(free_fn), free_fn, list_data_i64(free_args), 1)
+            if concrete_size > 0:
+                let saved_origin_ptr = current_drop_origin_ptr
+                let saved_origin_len = current_drop_origin_len
+                let consume_origin = "drop#dyn_consume " ++ wrapper_name
+                current_drop_origin_ptr = const_c_string_pointer(consume_origin, ptr_ty)
+                current_drop_origin_len = wl_const_int(wl_i64_type(context), consume_origin.len(), 0)
+                mir_emit_global_dealloc_ptr(data_ptr, concrete_size, concrete_align)
+                current_drop_origin_ptr = saved_origin_ptr
+                current_drop_origin_len = saved_origin_len
+            else if concrete_size < 0:
+                with_eprint("error: consuming dyn method wrapper '" ++ wrapper_name ++ "' missing frozen concrete layout")
+                had_error = 1
         if has_sret:
             wl_build_store(builder, call_val, wl_get_param(wrapper_fn, 0))
             wl_build_ret_void(builder)
@@ -474,6 +497,8 @@ impl Codegen:
         let method_name = intern.resolve(method_sym as Symbol)
         let mangled = impl_method_name_text(impl_node, method_name)
         let fn_sym = intern.intern(mangled) as i32
+        if mir_fn_unreached(fn_sym):
+            return
         if fn_values.get(fn_sym).is_some():
             return
 
@@ -600,11 +625,11 @@ impl Codegen:
         let param_count = trait_method_param_counts[trait_method_idx]
         (param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0) as i32
 
-    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, fv: i64, ft: i64) -> i64:
+    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, fv: i64, ft: i64, concrete_sema_ty: i32) -> i64:
         var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
         if dyn_ft == 0:
             dyn_ft = ft
-        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx))
+        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx), concrete_sema_ty)
 
     mut fn finalize_trait_vtable_global(impl_type_sym: i32, trait_sym: i32, vtable_ty: i64, entries: &List[i64], method_count: i32):
         let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
@@ -630,6 +655,7 @@ impl Codegen:
         let method_count: i32 = trait_method_counts[trait_idx]
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
 
+        let impl_target_tid = sema.impl_decl_target_types.get(impl_node) ?? 0
         let entries = []
         for mi in 0..method_count:
             let trait_method_idx = method_start + mi
@@ -659,14 +685,13 @@ impl Codegen:
                 let fv_val = fv.unwrap() as i64
                 let ft_val = ft.unwrap() as i64
                 let wrap_trait = if origin_trait_sym != 0: origin_trait_sym else: trait_sym
-                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val))
+                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val, impl_target_tid))
             else:
                 entries.push(wl_const_null(wl_ptr_type(context)))
 
         let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
         if vtable_globals.get(key).is_some():
             return
-        let impl_target_tid = sema.impl_decl_target_types.get(impl_node) ?? 0
         entries.push(dyn_drop_slot(impl_type_sym, impl_target_tid))
         finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
@@ -695,6 +720,9 @@ impl Codegen:
         0
 
     mut fn ensure_monomorphized_trait_vtable(impl_type_sym: i32, trait_sym: i32):
+        ensure_monomorphized_trait_vtable_sema(impl_type_sym, trait_sym, 0)
+
+    mut fn ensure_monomorphized_trait_vtable_sema(impl_type_sym: i32, trait_sym: i32, concrete_sema_ty: i32):
         if lookup_trait_vtable_global(impl_type_sym, trait_sym) != 0:
             return
         let base_opt = mono_struct_base.get(impl_type_sym)
@@ -713,6 +741,7 @@ impl Codegen:
         let vtable_ty: i64 = trait_vtable_types[trait_idx]
         let type_name = intern.resolve(impl_type_sym as Symbol)
         let trait_name = intern.resolve(trait_sym as Symbol)
+        let eff_sema_ty = if concrete_sema_ty > 0: concrete_sema_ty else: (cg_sym_sema_tids.get(impl_type_sym) ?? 0)
 
         let entries = []
         for mi in 0..method_count:
@@ -728,8 +757,8 @@ impl Codegen:
                 return
             let fv_val = fv.unwrap() as i64
             let ft_val = ft.unwrap() as i64
-            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, fv_val, ft_val))
-        entries.push(dyn_drop_slot(impl_type_sym, 0))
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, fv_val, ft_val, eff_sema_ty))
+        entries.push(dyn_drop_slot(impl_type_sym, eff_sema_ty))
         finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
     mut fn ensure_generic_inst_trait_vtable(concrete_sema_ty: i32, impl_type_sym: i32, trait_sym: i32):
@@ -774,7 +803,7 @@ impl Codegen:
                 with_eprint("error: missing monomorphized trait method '" ++ type_name ++ "." ++ method_text ++ "' for trait '" ++ trait_text ++ "' (dyn generic inst)")
                 had_error = 1
                 return
-            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, fv, ft))
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, fv, ft, concrete_sema_ty))
         if used_row == 0:
             return
         entries.push(dyn_drop_slot(impl_type_sym, concrete_sema_ty))
@@ -792,7 +821,15 @@ impl Codegen:
         if sema_ty <= 0:
             return null_slot
         sema_ty = sema.resolve_alias(sema_ty as TypeId) as i32
-        if sema.type_needs_drop_frozen(sema_ty) == 0:
+        if not sema.layout_size_cache.contains(sema_ty):
+            let tk = sema.get_type_kind(sema_ty as TypeId)
+            if tk != TypeKind.TY_ERR and sema.type_has_unresolved_parts(sema_ty) == 0:
+                with_eprint("error: dyn drop slot missing frozen layout for type id " ++ f"{sema_ty}")
+                had_error = 1
+            return null_slot
+        let size = sema.type_layout_size_of_frozen(sema_ty)
+        let needs_drop = sema.type_needs_drop_frozen(sema_ty)
+        if size == 0 and needs_drop == 0:
             return null_slot
         let fn_name = "__dyn_drop_" ++ f"{sema_ty}"
         let existing = wl_get_named_function(llmod, fn_name)
@@ -836,8 +873,13 @@ impl Codegen:
             current_drop_origin_len = wl_const_int(wl_i64_type(context), origin_text.len(), 0)
             let entry = wl_append_bb(context, thunk, "entry")
             wl_position_at_end(builder, entry)
-            if llvm_ty != 0:
-                mir_emit_drop_ptr_for_sema_type(wl_get_param(thunk, 0), llvm_ty, sema_ty)
+            let data_ptr = wl_get_param(thunk, 0)
+            if sema.type_needs_drop_frozen(sema_ty) != 0 and llvm_ty != 0:
+                mir_emit_drop_ptr_for_sema_type(data_ptr, llvm_ty, sema_ty)
+            let size = sema.type_layout_size_of_frozen(sema_ty)
+            let align = sema.type_layout_align_of_frozen(sema_ty)
+            if size > 0:
+                mir_emit_global_dealloc_ptr(data_ptr, size, align)
             wl_build_ret_void(builder)
             current_function = saved_fn
             current_function_name_sym = saved_fn_name_sym
@@ -853,6 +895,8 @@ impl Codegen:
     mut fn generate_trait_vtables():
         for i in 0..pool.decl_count():
             if sema.decl_is_lazy_skipped(i):
+                continue
+            if sema.no_std != 0 and sema.decl_is_std_implementation(i):
                 continue
             let decl = pool.get_decl(i)
             if pool.kind(decl) == NodeKind.NK_IMPL_DECL:
