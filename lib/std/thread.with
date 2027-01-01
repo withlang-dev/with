@@ -37,9 +37,9 @@ pub fn spawn_os(worker: fn() -> i32) -> JoinHandle:
 impl JoinHandle:
     /// Consume the handle, wait for the thread to finish, and return its result.
     pub move fn join() -> i32:
-        let h = self.handle
-        self.handle = 0
-        var out: i32 = 0
+        let h = handle
+        handle = 0
+        var out = 0i32
         let rc = with_thread_join_consuming(h, &raw mut out)
         if rc == -16:
             with_panic_ref("JoinHandle.join: thread handle was already joined", "", 0)
@@ -49,9 +49,9 @@ impl JoinHandle:
 
     /// Consume the handle, returning Ok(result) or Err(os_error_code).
     pub move fn try_join() -> Result[i32, i32]:
-        let h = self.handle
-        self.handle = 0
-        var out: i32 = 0
+        let h = handle
+        handle = 0
+        var out = 0i32
         let rc = with_thread_join_consuming(h, &raw mut out)
         if rc != 0:
             return Err(rc)
@@ -59,15 +59,15 @@ impl JoinHandle:
 
 impl Drop for JoinHandle:
     move fn drop():
-        if self.handle != 0:
-            let h = self.handle
-            self.handle = 0
+        if handle != 0:
+            let h = handle
+            handle = 0
             with_thread_drop(h)
 
 /// Wait for a thread to finish and return its result (compatibility wrapper;
 /// prefer consuming `handle.join()`).
 pub fn join(handle: &JoinHandle) -> i32:
-    var out: i32 = 0
+    var out = 0i32
     let rc = with_thread_join_borrowed(handle.handle, &raw mut out)
     if rc == -16:
         with_panic_ref("std.thread.join: JoinHandle was already joined", "", 0)

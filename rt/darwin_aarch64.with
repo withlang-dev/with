@@ -2627,22 +2627,28 @@ contract libsystem:
     fn rt_libc_dlsym
     fn rt_libc_dlclose
     fn rt_libc_dlerror
-    // POSIX pthread_key_create/getspecific/setspecific(3): thread-specific
-    // storage for per-thread loader errors; does not modify environ or locale.
+    // POSIX pthread_key_create(3): allocates a thread-specific data key; does
+    // not modify the process environment or locale.
     fn rt_libc_pthread_key_create
         preserves domain environ
         preserves domain locale
+    // POSIX pthread_getspecific(3): reads the calling thread's value for a
+    // key; does not modify the process environment or locale.
     fn rt_libc_pthread_getspecific
         preserves domain environ
         preserves domain locale
+    // POSIX pthread_setspecific(3): stores the calling thread's value for a
+    // key; does not modify the process environment or locale.
     fn rt_libc_pthread_setspecific
         preserves domain environ
         preserves domain locale
-    // C malloc/free (C11 7.22.3): allocates and frees per-thread loader error
-    // storage; does not modify environ or locale.
+    // C11 7.22.3.4 malloc: allocates storage for per-thread loader error
+    // text; does not modify the process environment or locale.
     fn rt_darwin_libc_malloc
         preserves domain environ
         preserves domain locale
+    // C11 7.22.3.3 free: releases storage allocated by malloc; does not
+    // modify the process environment or locale.
     fn rt_darwin_libc_free
         preserves domain environ
         preserves domain locale
