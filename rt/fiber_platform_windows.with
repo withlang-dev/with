@@ -26,10 +26,10 @@ pub fn rt_fiber_reset_signal_handler(_sig: i32) {}
 // to run its diagnostic on — the Windows analogue of POSIX sigaltstack.
 pub fn rt_fiber_protect_guard(region: *mut u8, len: i64):
     var old: u32 = 0
-    VirtualProtect(region, len as u64, WIN_FIBER_PAGE_READWRITE | WIN_FIBER_PAGE_GUARD, &raw mut old)
+    let _ = VirtualProtect(region, len as u64, WIN_FIBER_PAGE_READWRITE | WIN_FIBER_PAGE_GUARD, &raw mut old)
 
 pub fn rt_fiber_install_signal_handlers(_alt_stack: *mut u8, _alt_stack_size: i64, handler: i64):
-    AddVectoredExceptionHandler(1 as u32, handler as *mut u8)
+    let _ = AddVectoredExceptionHandler(1 as u32, handler as *mut u8)
 
 pub fn rt_compat_install_interrupt_handlers():
     let _wsa = rt_net_wsa_ensure()
