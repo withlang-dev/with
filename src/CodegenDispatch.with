@@ -10006,6 +10006,13 @@ impl Codegen:
             let await_task_sema_ty = mir_operand_sema_type(body, await_op_id)
             if mir_generic_base_name(await_task_sema_ty) == "ScopedTask":
                 scoped_task_await = true
+            var cleanup_skip_bb: i64 = 0
+            if intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT:
+                let live_cell = wl_build_icmp(builder, wl_int_ne(), rbuf, wl_const_null(wl_ptr_type(context)))
+                let live_bb = wl_append_bb(context, current_function, "cleanup.live")
+                cleanup_skip_bb = wl_append_bb(context, current_function, "cleanup.done")
+                wl_build_cond_br(builder, live_cell, live_bb, cleanup_skip_bb)
+                wl_position_at_end(builder, live_bb)
             let await_fn_name = if intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT: "with_fiber_cleanup_await" else: "with_fiber_await"
             var await_fn = wl_get_named_function(llmod, await_fn_name)
             if await_fn == 0:
@@ -10085,6 +10092,9 @@ impl Codegen:
             if await_done_bb != 0:
                 wl_build_br(builder, await_done_bb)
                 wl_position_at_end(builder, await_done_bb)
+            if cleanup_skip_bb != 0:
+                wl_build_br(builder, cleanup_skip_bb)
+                wl_position_at_end(builder, cleanup_skip_bb)
             if next_bb >= 0 and next_bb < mir_bb_values.len():
                 wl_build_br(builder, mir_bb_values[next_bb])
             return true
@@ -10149,6 +10159,13 @@ impl Codegen:
             wl_build_store(builder, task_op, task_alloca)
             let fid_ptr = wl_build_struct_gep(builder, task_ty, task_alloca, 0)
             let fid = wl_build_load(builder, wl_i32_type(context), fid_ptr)
+            let rbuf_ptr = wl_build_struct_gep(builder, task_ty, task_alloca, 1)
+            let rbuf = wl_build_load(builder, wl_ptr_type(context), rbuf_ptr)
+            let live_cell = wl_build_icmp(builder, wl_int_ne(), rbuf, wl_const_null(wl_ptr_type(context)))
+            let cancel_live_bb = wl_append_bb(context, current_function, "cancel.live")
+            let cancel_done_bb = wl_append_bb(context, current_function, "cancel.done")
+            wl_build_cond_br(builder, live_cell, cancel_live_bb, cancel_done_bb)
+            wl_position_at_end(builder, cancel_live_bb)
 
             let cancel_fn_name = "with_fiber_cancel"
             var cancel_fn = wl_get_named_function(llmod, cancel_fn_name)
@@ -10160,7 +10177,9 @@ impl Codegen:
             let cft = wl_global_get_value_type(cancel_fn)
             let ca: List[i64] = []
             ca.push(fid)
-            result = wl_build_call(builder, cft, cancel_fn, list_data_i64(ca), 1)
+            wl_build_call(builder, cft, cancel_fn, list_data_i64(ca), 1)
+            wl_build_br(builder, cancel_done_bb)
+            wl_position_at_end(builder, cancel_done_bb)
 
             if next_bb >= 0 and next_bb < mir_bb_values.len():
                 wl_build_br(builder, mir_bb_values[next_bb])

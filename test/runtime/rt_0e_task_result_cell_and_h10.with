@@ -24,7 +24,7 @@ fn temp_root() -> str:
 const CELL_PROG: str = """use std.box.Box
 use std.process
 use std.sync
-use std.task.Task
+use std.task
 use std.time
 
 extern fn with_fiber_yield()
@@ -207,6 +207,21 @@ fn main:
         assert(g_drops.load(.Acquire) == 3, f"aligned64_cell expected 3 drops, got {g_drops.load(.Acquire)}")
         print("aligned64-ok")
 
+    else if mode == "await_combinators":
+        g_drops.store(0, .Release)
+        if true:
+            for i in 0..8:
+                let tag = (i + 1) as i32
+                let ts: List[Task[Tracked]] = [fast_tracked(tag), slow_tracked(tag + 100, 10)]
+                let win = await_first(ts)
+                assert(win.tag == tag or win.tag == tag + 100)
+            let all_ts: List[Task[Tracked]] = [fast_tracked(501), slow_tracked(502, 4)]
+            let all_got = await_all(all_ts)
+            assert(all_got.len() == 2 and all_got[0].tag == 501 and all_got[1].tag == 502)
+        with_runtime_run()
+        assert(g_drops.load(.Acquire) == 18, f"await_combinators expected 18, got {g_drops.load(.Acquire)}")
+        print("await-combinators-ok")
+
     else if mode == "scope_oom":
         async scope s =>:
             for i in 0..64:
@@ -247,9 +262,11 @@ fn main:
     run_mode(bin, base, "cancel_return_race", "cancel-return-race-ok")
     run_mode(bin, base, "cancel_unwind_no_drop", "cancel-unwind-ok")
     run_mode(bin, base, "aligned64_cell", "aligned64-ok")
+    run_mode(bin, base, "await_combinators", "await-combinators-ok")
 
     let r_oom = run_to_files(&["/usr/bin/env", "WITH_MEMORY_LIMIT_BYTES=131072", bin, "scope_oom"], base ++ "/oom.out", base ++ "/oom.err", 20000)
-    assert(r_oom.code != 0, f"scope_oom should fail loudly on OOM, got rc=0 out={read_file(base ++ "/oom.out") ?? ""}")
+    let oom_err = read_file(base ++ "/oom.err") ?? ""
+    assert(r_oom.code == 125 and oom_err.contains("memory limit exceeded"), f"scope_oom should fail loudly on memory limit, got rc={r_oom.code} err={oom_err}")
 
     let r_panic = run_to_files(&[bin, "panic_no_uninit_drop"], base ++ "/pan.out", base ++ "/pan.err", 20000)
     let pan_err = read_file(base ++ "/pan.err") ?? ""

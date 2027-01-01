@@ -12601,6 +12601,7 @@ impl Sema:
                     if task_ty != 0 and not type_is_task(task_ty as i32):
                         record_global_concurrency_evidence(task, "select await arm")
                         note_allocation_site(task, AllocConstructKind.ASYNC_FIBER, false, 0)
+                        mark_async_block_tail_moved(task, task_ty as i32)
                         record_async_block_captures(task, task, arm_outer_count, arm_states_before)
                         record_async_body_mobility(task, task_ty as i32)
                         let spawn_args = [task_ty as i32]
@@ -34134,13 +34135,6 @@ impl Sema:
             return true
         false
 
-    mut fn type_generic_inst_explicit_thread_impl(resolved: i32, prop: ThreadProp) -> bool:
-        if prop == ThreadProp.Send:
-            return select_trait_impl_for_generic_inst(resolved, syms.send_trait) != 0
-        if prop == ThreadProp.Sync or prop == ThreadProp.TaskShareable or prop == ThreadProp.ScopedShareable:
-            return select_trait_impl_for_generic_inst(resolved, syms.sync_trait) != 0
-        select_trait_impl_for_generic_inst(resolved, syms.scoped_send_trait) != 0 or select_trait_impl_for_generic_inst(resolved, syms.send_trait) != 0
-
     mut fn type_generic_inst_thread_prop(tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
         let resolved = resolve_alias(tid as TypeId) as i32
         let base = get_generic_inst_base(resolved)
@@ -34210,8 +34204,6 @@ impl Sema:
                 if not type_thread_prop_eval(get_generic_inst_arg(resolved, ai), prop, mut active):
                     return false
             return true
-        if type_generic_inst_explicit_thread_impl(resolved, prop):
-            return true
         type_generic_inst_decl_thread_prop(resolved, prop, mut active)
 
     mut fn type_thread_prop_eval(tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
@@ -34266,12 +34258,6 @@ impl Sema:
                 if prop == ThreadProp.Sync or prop == ThreadProp.TaskShareable or prop == ThreadProp.ScopedShareable:
                     return (caps & 4) != 0
                 return (caps & 2) != 0
-            if prop == ThreadProp.Send and select_trait_impl(name, syms.send_trait) != 0:
-                return true
-            if (prop == ThreadProp.Sync or prop == ThreadProp.TaskShareable or prop == ThreadProp.ScopedShareable) and select_trait_impl(name, syms.sync_trait) != 0:
-                return true
-            if (prop == ThreadProp.ScopedSend or prop == ThreadProp.TaskMovable) and (select_trait_impl(name, syms.scoped_send_trait) != 0 or select_trait_impl(name, syms.send_trait) != 0):
-                return true
             return type_struct_fields_thread_prop(resolved_i32, prop, mut active)
         if tk == TypeKind.TY_ENUM:
             return type_enum_payloads_thread_prop(resolved_i32, prop, mut active)

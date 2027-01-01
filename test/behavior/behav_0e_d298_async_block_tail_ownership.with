@@ -14,6 +14,9 @@ impl Drop for Tracked:
     move fn drop():
         let _ = g_drops.fetch_add(1, .AcqRel)
 
+async fn slow_tag() -> Tracked:
+    Tracked { id: 99, payload: Box.new(990i32) }
+
 fn main:
     g_drops.store(0, .Release)
     if true:
@@ -38,5 +41,12 @@ fn main:
         let got3 = t3.await
         assert(c.id == 3 and *c.payload.as_ref() == 30i32)
         assert(got3.id == 4 and *got3.payload.as_ref() == 40i32)
-    assert(g_drops.load(.Acquire) == 4, f"expected 4 drops, got {g_drops.load(.Acquire)}")
+
+        let s1 = Tracked { id: 5, payload: Box.new(50i32) }
+        let s2 = slow_tag()
+        let picked = select await:
+            x = s1 => x
+            y = s2 => y
+        assert(picked.id == 5 or picked.id == 99)
+    assert(g_drops.load(.Acquire) == 6, f"expected 6 drops, got {g_drops.load(.Acquire)}")
     print("ok")

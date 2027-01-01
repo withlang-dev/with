@@ -97,6 +97,11 @@ fn task_cell_drop_fn(cell: *mut u8) -> TaskCellDropFn:
 fn task_cell_payload_off(cell: *mut u8) -> i64:
     unsafe { *((cell as i64 + TASK_CELL_OFF_PAYLOAD_OFF) as *const i64) }
 
+fn task_cell_verify_magic(cell: *mut u8):
+    let m = unsafe { *((cell as i64 + TASK_CELL_OFF_MAGIC) as *const u64) }
+    if m != TASK_CELL_MAGIC:
+        with_panic_ref("task cell: corrupted or already-freed task result cell", "", 0)
+
 fn task_cell_invoke_drop(cell: *mut u8):
     let df = task_cell_drop_fn(cell)
     if df as i64 == 0:
@@ -109,6 +114,8 @@ fn task_cell_release(cell: *mut u8):
         return
     let prev = unsafe { (*task_cell_refs_ptr(cell)).fetch_sub(1u32, .AcqRel) }
     if prev == 1u32:
+        unsafe:
+            *((cell as i64 + TASK_CELL_OFF_MAGIC) as *mut u64) = 0u64
         with_free(cell as *mut c_void)
 
 pub fn with_fiber_cell_alloc(payload_size: i64, payload_align: i64, drop_fn: *const fn(*mut u8) -> Unit) -> *mut u8:
@@ -130,11 +137,13 @@ pub fn with_fiber_cell_alloc(payload_size: i64, payload_align: i64, drop_fn: *co
 pub fn with_fiber_cell_payload(cell: *mut u8) -> *mut u8:
     if cell as i64 == 0:
         return 0 as *mut u8
+    task_cell_verify_magic(cell)
     (cell as i64 + task_cell_payload_off(cell)) as *mut u8
 
 pub fn with_fiber_cell_publish(cell: *mut u8, has_payload: i32):
     if cell as i64 == 0:
         return
+    task_cell_verify_magic(cell)
     if has_payload != 0:
         let prev = unsafe { (*task_cell_bits_ptr(cell)).fetch_or(CELL_BIT_PRODUCED, .AcqRel) }
         if (prev & CELL_BIT_ABANDONED) != 0u32:
@@ -144,17 +153,20 @@ pub fn with_fiber_cell_publish(cell: *mut u8, has_payload: i32):
 pub fn with_fiber_cell_producer_abort(cell: *mut u8):
     if cell as i64 == 0:
         return
+    task_cell_verify_magic(cell)
     task_cell_release(cell)
 
 pub fn with_fiber_cell_take(cell: *mut u8) -> i32:
     if cell as i64 == 0:
         return 0
+    task_cell_verify_magic(cell)
     let prev = unsafe { (*task_cell_bits_ptr(cell)).fetch_or(CELL_BIT_CLAIMED, .AcqRel) }
     ((prev & CELL_BIT_PRODUCED) != 0u32 and (prev & CELL_BIT_CLAIMED) == 0u32) as i32
 
 pub fn with_fiber_cell_abandon_release(cell: *mut u8):
     if cell as i64 == 0:
         return
+    task_cell_verify_magic(cell)
     let prev = unsafe { (*task_cell_bits_ptr(cell)).fetch_or(CELL_BIT_CLAIMED | CELL_BIT_ABANDONED, .AcqRel) }
     if (prev & CELL_BIT_CLAIMED) == 0u32 and (prev & CELL_BIT_PRODUCED) != 0u32:
         task_cell_invoke_drop(cell)
@@ -577,6 +589,8 @@ pub fn with_scope_create() -> i64:
     ptr as i64
 
 pub fn with_scope_track(handle: i64, fiber_id: i32, result_buf: *mut u8):
+    if result_buf as i64 != 0:
+        task_cell_verify_magic(result_buf)
     if handle == 0:
         let _ = with_fiber_cancel(fiber_id)
         with_fiber_cleanup_await(fiber_id)
