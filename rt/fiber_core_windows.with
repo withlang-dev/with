@@ -94,6 +94,7 @@ let FIBER_GUARD_HEADROOM: i64 = 65536
 var fiber_veh_handle: i64 = 0
 var runtime_lifecycle_state: i32 = 0
 var runtime_owner_tid: i64 = 0
+var runtime_wrapper_nesting: i32 = 0
 var workers_ready_count: i32 = 0
 var scheduler_mutex: [16]i64 = [0 as i64; 16]
 var scheduler_cond: [16]i64 = [0 as i64; 16]
@@ -811,6 +812,26 @@ fn scheduler_start_workers():
         scheduler_wait()
     scheduler_unlock()
 
+pub fn with_runtime_core_try_enter_nested() -> i32:
+    scheduler_init_primitives()
+    scheduler_lock()
+    if runtime_lifecycle_state == 2 and (GetCurrentThreadId() as i64) == runtime_owner_tid:
+        runtime_wrapper_nesting = runtime_wrapper_nesting + 1
+        scheduler_unlock()
+        return 1
+    scheduler_unlock()
+    0
+
+pub fn with_runtime_core_try_leave_nested() -> i32:
+    scheduler_init_primitives()
+    scheduler_lock()
+    if runtime_lifecycle_state == 2 and (GetCurrentThreadId() as i64) == runtime_owner_tid and runtime_wrapper_nesting > 0:
+        runtime_wrapper_nesting = runtime_wrapper_nesting - 1
+        scheduler_unlock()
+        return 1
+    scheduler_unlock()
+    0
+
 pub fn with_runtime_core_init():
     scheduler_init_primitives()
     scheduler_lock()
@@ -820,6 +841,7 @@ pub fn with_runtime_core_init():
         abort()
     runtime_lifecycle_state = 1
     runtime_owner_tid = GetCurrentThreadId() as i64
+    runtime_wrapper_nesting = 0
     scheduler_shutdown_requested = 0
     scheduler_running_fibers = 0
     worker_threads_started = 0
@@ -1358,6 +1380,7 @@ pub fn with_runtime_core_shutdown():
             abort()
     scheduler_lock()
     runtime_owner_tid = 0
+    runtime_wrapper_nesting = 0
     runtime_lifecycle_state = 0
     scheduler_unlock()
 

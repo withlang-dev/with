@@ -8,8 +8,10 @@ extern fn with_fiber_sleep_until(wake_at: i64) -> i32
 extern fn with_alloc(size: i64) -> *mut u8
 extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
 extern fn with_runtime_core_init() -> Unit
+extern fn with_runtime_core_try_enter_nested() -> i32
 extern fn rt_compat_install_interrupt_handlers()
 extern fn with_runtime_core_shutdown() -> Unit
+extern fn with_runtime_core_try_leave_nested() -> i32
 extern fn with_runtime_note_init()
 extern fn with_runtime_note_shutdown()
 extern fn with_debug_alloc_report_leaks() -> Unit
@@ -94,6 +96,8 @@ pub fn with_install_interrupt_handlers():
 
 pub fn with_runtime_init():
     with_runtime_note_init()
+    if with_runtime_core_try_enter_nested() != 0:
+        return
     // A program that runs a child passes SIGINT, SIGTERM and SIGHUP on to it
     // (the child runs in a process group of its own) and exits 128 + the
     // signal. Only the compiler installed this: a timed-out `with run`
@@ -103,6 +107,8 @@ pub fn with_runtime_init():
 
 pub fn with_runtime_shutdown():
     with_runtime_note_shutdown()
+    if with_runtime_core_try_leave_nested() != 0:
+        return
     fiber_drain_detached_ready()
     fiber_clear_detached_buffers()
     // Tear down the runtime (which recycles every remaining fiber and frees the

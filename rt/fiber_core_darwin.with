@@ -145,6 +145,7 @@ let RT_STATE_SHUTTING_DOWN: i32 = 3
 var runtime_lifecycle_lock: Atomic[i32]
 var runtime_lifecycle_state: i32 = 0
 var runtime_owner_tid: i64 = 0
+var runtime_wrapper_nesting: i32 = 0
 var workers_ready_count: i32 = 0
 
 var fiber_guard_entries: [256]Atomic[u64]
@@ -1111,6 +1112,24 @@ fn scheduler_start_workers():
         scheduler_wait()
     scheduler_unlock()
 
+pub fn with_runtime_core_try_enter_nested() -> i32:
+    lifecycle_lock()
+    if runtime_lifecycle_state == RT_STATE_ACTIVE and rt_libc_pthread_self() == runtime_owner_tid:
+        runtime_wrapper_nesting = runtime_wrapper_nesting + 1
+        lifecycle_unlock()
+        return 1
+    lifecycle_unlock()
+    0
+
+pub fn with_runtime_core_try_leave_nested() -> i32:
+    lifecycle_lock()
+    if runtime_lifecycle_state == RT_STATE_ACTIVE and rt_libc_pthread_self() == runtime_owner_tid and runtime_wrapper_nesting > 0:
+        runtime_wrapper_nesting = runtime_wrapper_nesting - 1
+        lifecycle_unlock()
+        return 1
+    lifecycle_unlock()
+    0
+
 pub fn with_runtime_core_init():
     if FIBER_CTX_SIZE != 168 or FIBER_OFF_STATE != 168:
         fiber_write_stderr_str("fatal: fiber context layout mismatch\n")
@@ -1122,6 +1141,7 @@ pub fn with_runtime_core_init():
         rt_libc_abort()
     runtime_lifecycle_state = RT_STATE_INITIALIZING
     runtime_owner_tid = rt_libc_pthread_self()
+    runtime_wrapper_nesting = 0
     lifecycle_unlock()
     if rt_fiber_tls_init(fiber_foreign_tls_dtor as *const u8) != 0:
         lifecycle_lock()
@@ -1678,6 +1698,7 @@ pub fn with_runtime_core_shutdown():
     teardown_worker_exec_rec(0)
     lifecycle_lock()
     runtime_owner_tid = 0
+    runtime_wrapper_nesting = 0
     runtime_lifecycle_state = RT_STATE_INACTIVE
     lifecycle_unlock()
 
