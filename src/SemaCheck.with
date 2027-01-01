@@ -12489,7 +12489,7 @@ impl Sema:
                 scope_set_is_task(arm_name, false)
                 result = check_expr(arm_body)
                 pop_scope()
-            return result
+            return typed_as(node, result)
 
         if kind == NodeKind.NK_ARRAY_COMPREHENSION:
             note_allocation_site(node, AllocConstructKind.COMPREHENSION, false, 0)

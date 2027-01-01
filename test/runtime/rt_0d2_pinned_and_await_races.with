@@ -1,0 +1,512 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Bundle 0D-2a TDD test:
+// 1. Pinned spawn (with_fiber_spawn_ex flags=1) from Worker 0 never migrates
+//    to Workers 1..7, while unpinned siblings ARE stolen across 8 workers.
+// 2. Pinned spawn from a foreign OS thread executes strictly on that creator
+//    OS thread and quiesces cleanly on thread exit (no orphaned pinned fibers).
+// 3. Single-worker (fiber_worker_count = 1) foreign pinned parent awaiting a
+//    movable child does NOT deadlock (bounded foreign alternation, Codex P0 #1).
+// 4. Race-free target-state await, select, and concurrent detached drain.
+// 5. Panic-ring compaction: consuming >1100 panics inside one subprocess via
+//    raw completion takes does not saturate the 1024-entry panic ring; a final
+//    unhandled panic still reports and exits non-zero.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const EIGHT_WORKER_PROG: str = """use std.process
+use std.sync
+use std.thread
+use std.time
+
+@[link_name("pthread_self")]
+extern fn libc_pthread_self() -> i64
+
+extern fn with_fiber_yield()
+extern fn with_fiber_current_worker_index() -> i32
+extern fn with_fiber_live_fibers() -> i32
+extern fn with_fiber_spawn_ex(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, result_size: i32, stack_size: i32, flags: i32) -> i32
+extern fn with_fiber_await(fiber_id: i32)
+extern fn with_fiber_cleanup_await(fiber_id: i32)
+extern fn with_fiber_select_mode(fiber_ids: *const i32, count: i32, biased: i32, result_index: *mut i32)
+extern fn with_runtime_fiber_is_selectable(fiber_id: i32) -> i32
+extern fn with_fiber_cancel(fiber_id: i32) -> i32
+extern fn with_fiber_is_cancelled() -> i32
+extern fn with_fiber_detach(fiber_id: i32, result_buf: *mut u8) -> i32
+extern fn with_runtime_run()
+extern fn with_runtime_run_one_step()
+extern fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32
+extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32)
+extern fn with_alloc(size: i64) -> *mut u8
+use std.builtins.c_void
+extern fn with_free(ptr: *mut c_void)
+
+var g_expect_tid: Atomic[i64]
+var g_pin_violations: Atomic[i32]
+var g_pin_completed: Atomic[i32]
+var g_foreign_quiesce_done: Atomic[i32]
+var g_unpinned_on_other: Atomic[i32]
+
+fn pinned_worker_entry(_arg: *mut u8, _res: *mut u8):
+    let want = g_expect_tid.load(.Acquire)
+    if libc_pthread_self() != want:
+        let _ = g_pin_violations.fetch_add(1, .AcqRel)
+    for _ in 0..8:
+        with_fiber_yield()
+        if libc_pthread_self() != want:
+            let _ = g_pin_violations.fetch_add(1, .AcqRel)
+    let _ = g_pin_completed.fetch_add(1, .AcqRel)
+
+fn unpinned_worker_entry(_arg: *mut u8, _res: *mut u8):
+    for _ in 0..4:
+        if with_fiber_current_worker_index() > 0:
+            let _ = g_unpinned_on_other.fetch_add(1, .AcqRel)
+        with_fiber_yield()
+
+fn foreign_quiesce_entry(_arg: *mut u8, _res: *mut u8):
+    let want = g_expect_tid.load(.Acquire)
+    if libc_pthread_self() != want:
+        let _ = g_pin_violations.fetch_add(1, .AcqRel)
+    with_fiber_yield()
+    if libc_pthread_self() != want:
+        let _ = g_pin_violations.fetch_add(1, .AcqRel)
+    g_foreign_quiesce_done.store(1, .Release)
+
+fn panic_fiber_entry(_arg: *mut u8, _res: *mut u8):
+    panic("ring-panic-test")
+
+unsafe fn noop_fiber_entry(_arg: *mut u8, res: *mut u8):
+    if res as i64 != 0:
+        *(res as *mut i64) = 42
+
+var g_select_started: Atomic[i32]
+var g_select_done: Atomic[i32]
+var g_select_arm_ran: Atomic[i32]
+var g_select_defer_ran: Atomic[i32]
+
+fn wait_cancel_arm_entry(_arg: *mut u8, _res: *mut u8):
+    while with_fiber_is_cancelled() == 0:
+        with_fiber_yield()
+
+fn selector_cancel_entry(_arg: *mut u8, _res: *mut u8):
+    var ids: [2]i32 = [0, 0]
+    ids[0] = unsafe { with_fiber_spawn_ex(wait_cancel_arm_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+    ids[1] = unsafe { with_fiber_spawn_ex(wait_cancel_arm_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+    g_select_started.store(1, .Release)
+    var winner: i32 = 99
+    unsafe { with_fiber_select_mode(&raw const ids as *const i32, 2, 0, &raw mut winner) }
+    assert(winner == -1, f"cancelled raw select must return -1, got {winner}")
+    let _ = with_fiber_cancel(ids[0])
+    let _ = with_fiber_cancel(ids[1])
+    with_fiber_cleanup_await(ids[0])
+    with_fiber_cleanup_await(ids[1])
+    g_select_done.store(1, .Release)
+
+async fn slow_select_str(tag: str) -> str:
+    defer: let _ = g_select_defer_ran.fetch_add(1, .AcqRel)
+    let _ = g_select_started.fetch_add(1, .AcqRel)
+    sleep(500.millis()).await
+    tag ++ "-done"
+
+async fn lang_select_cancelled_outer() -> str:
+    select await:
+        a = slow_select_str("arm-a") =>
+            let _ = g_select_arm_ran.fetch_add(1, .AcqRel)
+            a
+        b = slow_select_str("arm-b") =>
+            let _ = g_select_arm_ran.fetch_add(1, .AcqRel)
+            b
+
+async fn fast_select_val(v: i64) -> i64:
+    with_fiber_yield()
+    v
+
+async fn slow_select_loser() -> i64:
+    sleep(200.millis()).await
+    -1
+
+async fn concurrent_select_worker(base: i64) -> i64:
+    var sum: i64 = 0
+    for i in 0..40:
+        let expected = base + (i as i64) + 1
+        let got = select await:
+            x = fast_select_val(expected) => x
+            y = slow_select_loser() => y
+        assert(got == expected, f"concurrent select returned {got}, expected {expected}")
+        sum = sum + got
+    sum
+
+async fn racy_cancel_select(v: i64) -> i64:
+    select await:
+        x = fast_select_val(v) => x
+        y = slow_select_loser() => y
+
+async fn quick_val(x: i32) -> i32:
+    x + 1
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+
+    if mode == "pinned_w0":
+        let w0_tid = libc_pthread_self()
+        g_expect_tid.store(w0_tid, .Release)
+        g_pin_violations.store(0, .Release)
+        g_pin_completed.store(0, .Release)
+        g_unpinned_on_other.store(0, .Release)
+        var fids: List[i32] = []
+        var ufids: List[i32] = []
+        for _ in 0..32:
+            fids.push(unsafe { with_fiber_spawn_ex(pinned_worker_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 1) })
+            ufids.push(unsafe { with_fiber_spawn_ex(unpinned_worker_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) })
+        for fid in &fids:
+            with_fiber_await(fid)
+        for fid in &ufids:
+            with_fiber_await(fid)
+        assert(g_pin_completed.load(.Acquire) == 32)
+        assert(g_pin_violations.load(.Acquire) == 0, f"pinned fiber migrated off worker 0: {g_pin_violations.load(.Acquire)}")
+        assert(g_unpinned_on_other.load(.Acquire) > 0, "unpinned siblings never ran on workers 1..7")
+        print("pinned-w0-ok")
+    else if mode == "pinned_foreign_quiesce":
+        g_pin_violations.store(0, .Release)
+        g_foreign_quiesce_done.store(0, .Release)
+        let h = spawn_os(() =>
+            let my_tid = libc_pthread_self()
+            g_expect_tid.store(my_tid, .Release)
+            // Spawn a foreign-pinned fiber and detach it WITHOUT awaiting —
+            // thread exit must quiesce and run it on my_tid before freeing TLS.
+            let fid = unsafe { with_fiber_spawn_ex(foreign_quiesce_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 1) }
+            assert(fid > 0)
+            let _ = unsafe { with_fiber_detach(fid, 0 as *mut u8) }
+            0i32
+        )
+        assert(h.join() == 0)
+        assert(g_foreign_quiesce_done.load(.Acquire) == 1, "foreign pinned fiber was orphaned on thread exit")
+        assert(g_pin_violations.load(.Acquire) == 0, f"foreign pinned fiber ran on wrong thread: {g_pin_violations.load(.Acquire)}")
+        print("pinned-foreign-ok")
+    else if mode == "await_detach_stress":
+        for i in 0..300:
+            let t1 = quick_val(i)
+            let t2 = quick_val(i + 1)
+            let v1 = t1.await
+            let v2 = t2.await
+            assert(v1 == i + 1 and v2 == i + 2)
+        let h1 = spawn_os(() =>
+            for i in 0..100:
+                let t = quick_val(i)
+                assert(t.await == i + 1)
+            0i32
+        )
+        let h2 = spawn_os(() =>
+            for i in 0..100:
+                let t = quick_val(i + 50)
+                assert(t.await == i + 51)
+            0i32
+        )
+        assert(h1.join() == 0 and h2.join() == 0)
+        assert(with_fiber_live_fibers() == 0, f"leaked fibers: {with_fiber_live_fibers()}")
+        print("await-stress-ok")
+    else if mode == "select_3arm_fairness":
+        var wins: [3]i32 = [0, 0, 0]
+        for _ in 0..90:
+            var ids: [3]i32 = [0, 0, 0]
+            for a in 0..3:
+                ids[a] = unsafe { with_fiber_spawn_ex(noop_fiber_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+                assert(ids[a] > 0)
+            while with_runtime_fiber_is_selectable(ids[0]) == 0 or with_runtime_fiber_is_selectable(ids[1]) == 0 or with_runtime_fiber_is_selectable(ids[2]) == 0:
+                with_runtime_run_one_step()
+            var winner: i32 = -1
+            unsafe { with_fiber_select_mode(&raw const ids as *const i32, 3, 0, &raw mut winner) }
+            assert(winner >= 0 and winner < 3, f"bad winner {winner}")
+            wins[winner] = wins[winner] + 1
+            for a in 0..3:
+                with_fiber_await(ids[a])
+        assert(wins[0] > 0 and wins[1] > 0 and wins[2] > 0, f"select 3-arm starvation: {wins[0]}, {wins[1]}, {wins[2]}")
+        // Cancelled selector (raw select_mode returns -1 cleanly).
+        g_select_started.store(0, .Release)
+        g_select_done.store(0, .Release)
+        let sfid = unsafe { with_fiber_spawn_ex(selector_cancel_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+        assert(sfid > 0)
+        while g_select_started.load(.Acquire) == 0:
+            with_runtime_run_one_step()
+        let _ = with_fiber_cancel(sfid)
+        with_fiber_await(sfid)
+        assert(g_select_done.load(.Acquire) == 1, "cancelled raw selector hung")
+        // Language-level cancelled `select await` (Codex P0 #3): must unwind
+        // cleanly without executing either arm body or binding uninit str,
+        // running arm defers and freeing all buffers cleanly.
+        g_select_started.store(0, .Release)
+        g_select_arm_ran.store(0, .Release)
+        g_select_defer_ran.store(0, .Release)
+        if true:
+            let lt = lang_select_cancelled_outer()
+            while g_select_started.load(.Acquire) < 2:
+                with_runtime_run_one_step()
+            for _ in 0..4:
+                with_runtime_run_one_step()
+            lt.cancel()
+        with_runtime_run()
+        assert(g_select_arm_ran.load(.Acquire) == 0, f"cancelled select await ran an arm body: {g_select_arm_ran.load(.Acquire)}")
+        assert(g_select_defer_ran.load(.Acquire) == 2, f"cancelled select await skipped arm defers: {g_select_defer_ran.load(.Acquire)}")
+        assert(with_fiber_live_fibers() == 0, f"leaked fibers after cancelled select: {with_fiber_live_fibers()}")
+        // Concurrent 8-worker select stress (Claude P1-2: losing arms unwind
+        // with cancelled_return=1 on peer workers while uncancelled winners
+        // complete normally — zero cross-thread last_await_* corruption!).
+        var ctasks: List[Task[i64]] = []
+        for w in 0..8:
+            ctasks.push(concurrent_select_worker((w as i64) * 1000))
+        var csum: i64 = 0
+        while ctasks.len() > 0:
+            let ct = ctasks.pop().unwrap()
+            csum = csum + ct.await
+        // Sum over w=0..8, i=0..40 of (w*1000 + i + 1) = 8*(40*41/2) + 40*(28*1000) = 6560 + 1120000 = 1126560
+        assert(csum == 1126560, f"concurrent select sum corrupted (false cancel unwind?): {csum}")
+        // Cancel-during-select-await race stress (Claude P1-1: single authoritative
+        // await outcome prevents double-free of result_buf when cancel races await).
+        for r in 0..80:
+            if true:
+                let rt = racy_cancel_select(r as i64)
+                if (r & 1) == 0:
+                    with_runtime_run_one_step()
+                rt.cancel()
+        with_runtime_run()
+        assert(with_fiber_live_fibers() == 0, f"leaked fibers after racy cancel select: {with_fiber_live_fibers()}")
+        print("select-3arm-ok")
+    else if mode == "concurrent_detach_and_drain":
+        let h1 = spawn_os(() =>
+            for _ in 0..64:
+                let buf = unsafe { with_alloc(16) }
+                let fid = unsafe { with_fiber_spawn_ex(noop_fiber_entry as *const u8, 0 as *mut u8, buf, 16, 0, 0) }
+                assert(fid > 0)
+                let _ = unsafe { with_fiber_detach(fid, buf) }
+            0i32
+        )
+        let h2 = spawn_os(() =>
+            for _ in 0..64:
+                let buf = unsafe { with_alloc(16) }
+                let fid = unsafe { with_fiber_spawn_ex(noop_fiber_entry as *const u8, 0 as *mut u8, buf, 16, 0, 0) }
+                assert(fid > 0)
+                let _ = unsafe { with_fiber_detach(fid, buf) }
+            0i32
+        )
+        for _ in 0..64:
+            let buf = unsafe { with_alloc(16) }
+            let fid = unsafe { with_fiber_spawn_ex(noop_fiber_entry as *const u8, 0 as *mut u8, buf, 16, 0, 0) }
+            assert(fid > 0)
+            let _ = unsafe { with_fiber_detach(fid, buf) }
+            with_runtime_run_one_step()
+        assert(h1.join() == 0 and h2.join() == 0)
+        with_runtime_run()
+        assert(with_fiber_live_fibers() == 0, f"leaked detached fibers: {with_fiber_live_fibers()}")
+        print("detach-drain-ok")
+    else if mode == "panic_ring_consume_clean":
+        // Clean-exit variant so WITH_DEBUG_ALLOC=1 directly verifies leak count=0
+        // across 1100 consumed panicking fibers.
+        for _ in 0..1100:
+            let fid = unsafe { with_fiber_spawn_ex(panic_fiber_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 1) }
+            assert(fid > 0)
+            var pm: *const u8 = 0 as *const u8
+            var pl: i32 = 0
+            var cr: i32 = 0
+            var took: i32 = 0
+            while took == 0:
+                with_runtime_run_one_step()
+                took = unsafe { with_runtime_take_completed_fiber(fid, &raw mut pm, &raw mut pl, &raw mut cr) }
+            if pm as i64 != 0:
+                unsafe { with_free(pm as *mut c_void) }
+        assert(with_fiber_live_fibers() == 0)
+        print("panic-ring-clean-ok")
+    else if mode == "panic_ring_saturation":
+        // Consume 1100 panicking fibers via raw completion takes (> MAX_FIBERS = 1024),
+        // then spawn one unhandled panicking fiber and call with_runtime_run().
+        for _ in 0..1100:
+            let fid = unsafe { with_fiber_spawn_ex(panic_fiber_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 1) }
+            assert(fid > 0)
+            var pm: *const u8 = 0 as *const u8
+            var pl: i32 = 0
+            var cr: i32 = 0
+            var took: i32 = 0
+            while took == 0:
+                with_runtime_run_one_step()
+                took = unsafe { with_runtime_take_completed_fiber(fid, &raw mut pm, &raw mut pl, &raw mut cr) }
+            if pm as i64 != 0:
+                unsafe { with_free(pm as *mut c_void) }
+        // Final unhandled panic: must still be enqueued and cause with_runtime_run() to exit(1).
+        let last_fid = unsafe { with_fiber_spawn_ex(panic_fiber_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 1) }
+        assert(last_fid > 0)
+        with_runtime_run()
+        print("panic-ring-dropped-unhandled")
+    else:
+        print("unknown-mode")
+"""
+
+const SINGLE_WORKER_PINNED_PROG: str = """use std.sync
+use std.thread
+use std.time
+
+extern fn with_fiber_yield()
+extern fn with_fiber_spawn_ex(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, result_size: i32, stack_size: i32, flags: i32) -> i32
+extern fn with_fiber_await(fiber_id: i32)
+
+var g_child_done: Atomic[i32]
+var g_w0_movable_done: Atomic[i32]
+var g_after_join_gate: Atomic[i32]
+var g_inv_a_done: Atomic[i32]
+var g_inv_sleeper_done: Atomic[i32]
+
+fn movable_child_entry(_arg: *mut u8, _res: *mut u8):
+    g_child_done.store(1, .Release)
+
+fn pinned_parent_entry(_arg: *mut u8, _res: *mut u8):
+    // Spawn a movable child into external_queue, then yield until it runs.
+    // Under fiber_worker_count = 1 while Worker 0 is blocked in h.join(),
+    // pinned-first without alternation would deadlock forever (Codex P0 #1).
+    let child = unsafe { with_fiber_spawn_ex(movable_child_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+    assert(child > 0)
+    while g_child_done.load(.Acquire) == 0:
+        with_fiber_yield()
+    with_fiber_await(child)
+
+fn w0_movable_entry(_arg: *mut u8, _res: *mut u8):
+    g_w0_movable_done.store(1, .Release)
+
+fn foreign_wait_w0_entry(_arg: *mut u8, _res: *mut u8):
+    // Yield until Worker 0's queued movable fiber is stolen and completed
+    // (Codex P0 #4: foreign external requeue must not starve stealing W0).
+    while g_w0_movable_done.load(.Acquire) == 0:
+        with_fiber_yield()
+
+fn inverse_wait_after_join_entry(_arg: *mut u8, _res: *mut u8):
+    // Codex Round 2 P0 #1: Worker 0 queues movable A waiting for a flag set
+    // AFTER h3.join(); foreign thread h3 steals A during B's yields and must
+    // return A to external_queue (NOT pin A to h3), otherwise h3 exit deadlocks!
+    while g_after_join_gate.load(.Acquire) == 0:
+        with_fiber_yield()
+    g_inv_a_done.store(1, .Release)
+
+async fn inverse_sleeper_after_join() -> i32:
+    // Movable sleeper that can take its first sleep yield on foreign thread h3
+    // and then resume on Worker 0 AFTER h3 exits and frees its ThreadExecRec.
+    while g_after_join_gate.load(.Acquire) == 0:
+        sleep(1.millis()).await
+    g_inv_sleeper_done.store(1, .Release)
+    7
+
+fn yielding_b_entry(_arg: *mut u8, _res: *mut u8):
+    for _ in 0..8:
+        with_fiber_yield()
+
+fn main:
+    g_child_done.store(0, .Release)
+    let h = spawn_os(() =>
+        let parent = unsafe { with_fiber_spawn_ex(pinned_parent_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 1) }
+        assert(parent > 0)
+        with_fiber_await(parent)
+        g_child_done.load(.Acquire)
+    )
+    assert(h.join() == 1)
+
+    // Codex P0 #4: Worker 0 queues movable A and blocks in h2.join();
+    // foreign thread spawns external B that yields waiting for A.
+    g_w0_movable_done.store(0, .Release)
+    let fid_a = unsafe { with_fiber_spawn_ex(w0_movable_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+    assert(fid_a > 0)
+    let h2 = spawn_os(() =>
+        let fid_b = unsafe { with_fiber_spawn_ex(foreign_wait_w0_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+        assert(fid_b > 0)
+        with_fiber_await(fid_b)
+        g_w0_movable_done.load(.Acquire)
+    )
+    assert(h2.join() == 1)
+    with_fiber_await(fid_a)
+
+    // Codex Round 2 P0 #1 (inverse dependency + foreign-sleeper TLS migration):
+    // Worker 0 queues movable A + movable sleeper waiting on g_after_join_gate
+    // set AFTER h3.join(); foreign thread h3 runs yielding movable B, exits
+    // cleanly without pinning A, and Worker 0 resumes both A and sleeper!
+    g_after_join_gate.store(0, .Release)
+    g_inv_a_done.store(0, .Release)
+    g_inv_sleeper_done.store(0, .Release)
+    let inv_a = unsafe { with_fiber_spawn_ex(inverse_wait_after_join_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+    assert(inv_a > 0)
+    let inv_s = inverse_sleeper_after_join()
+    let h3 = spawn_os(() =>
+        let fid_b = unsafe { with_fiber_spawn_ex(yielding_b_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0, 0) }
+        assert(fid_b > 0)
+        with_fiber_await(fid_b)
+        1i32
+    )
+    assert(h3.join() == 1)
+    g_after_join_gate.store(1, .Release)
+    with_fiber_await(inv_a)
+    assert(inv_s.await == 7)
+    assert(g_inv_a_done.load(.Acquire) == 1)
+    assert(g_inv_sleeper_done.load(.Acquire) == 1)
+    print("single-worker-alt-ok")
+"""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-0d2-pin-{pid()}"
+    let _clean = remove_tree(base)
+
+    let w8_dir = base ++ "/w8"
+    assert(mkdir_p(w8_dir ++ "/src").is_ok())
+    assert(write_file(w8_dir ++ "/with.toml", "[package]\nname = \"w80d2\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 8\n").is_ok())
+    assert(write_file(w8_dir ++ "/src/main.with", EIGHT_WORKER_PROG).is_ok())
+    let w8_bin = w8_dir ++ "/w80d2.bin"
+    let b1 = run_to_files_in(w8_dir, &[compiler, "build", "src/main.with", "-O1", "-o", w8_bin], w8_dir ++ "/b.out", w8_dir ++ "/b.err")
+    assert(b1.code == 0, f"w8 build failed: {read_file(w8_dir ++ "/b.err") ?? ""}")
+
+    let r1 = run_to_files(&[w8_bin, "pinned_w0"], w8_dir ++ "/p0.out", w8_dir ++ "/p0.err", 20000)
+    assert(r1.code == 0 and (read_file(w8_dir ++ "/p0.out") ?? "").trim() == "pinned-w0-ok", f"pinned_w0 failed rc={r1.code} out={read_file(w8_dir ++ "/p0.out") ?? ""} err={read_file(w8_dir ++ "/p0.err") ?? ""}")
+
+    let r2 = run_to_files(&[w8_bin, "pinned_foreign_quiesce"], w8_dir ++ "/pf.out", w8_dir ++ "/pf.err", 20000)
+    assert(r2.code == 0 and (read_file(w8_dir ++ "/pf.out") ?? "").trim() == "pinned-foreign-ok", f"pinned_foreign_quiesce failed rc={r2.code} out={read_file(w8_dir ++ "/pf.out") ?? ""} err={read_file(w8_dir ++ "/pf.err") ?? ""}")
+
+    let r3 = run_to_files(&[w8_bin, "await_detach_stress"], w8_dir ++ "/as.out", w8_dir ++ "/as.err", 20000)
+    assert(r3.code == 0 and (read_file(w8_dir ++ "/as.out") ?? "").trim() == "await-stress-ok", f"await_detach_stress failed rc={r3.code} out={read_file(w8_dir ++ "/as.out") ?? ""} err={read_file(w8_dir ++ "/as.err") ?? ""}")
+
+    let r3b = run_to_files(&[w8_bin, "select_3arm_fairness"], w8_dir ++ "/s3.out", w8_dir ++ "/s3.err", 20000)
+    let s3_err = read_file(w8_dir ++ "/s3.err") ?? ""
+    assert(r3b.code == 0 and (read_file(w8_dir ++ "/s3.out") ?? "").trim() == "select-3arm-ok", f"select_3arm_fairness failed rc={r3b.code} out={read_file(w8_dir ++ "/s3.out") ?? ""} err={s3_err}")
+    assert(not s3_err.contains("leak count=") or s3_err.contains("leak count=0"), f"select_3arm_fairness leaked: {s3_err}")
+
+    let r3c = run_to_files(&[w8_bin, "concurrent_detach_and_drain"], w8_dir ++ "/cd.out", w8_dir ++ "/cd.err", 20000)
+    let cd_err = read_file(w8_dir ++ "/cd.err") ?? ""
+    assert(r3c.code == 0 and (read_file(w8_dir ++ "/cd.out") ?? "").trim() == "detach-drain-ok", f"concurrent_detach_and_drain failed rc={r3c.code} out={read_file(w8_dir ++ "/cd.out") ?? ""} err={cd_err}")
+    assert(not cd_err.contains("leak count=") or cd_err.contains("leak count=0"), f"concurrent_detach_and_drain leaked: {cd_err}")
+
+    let r3d = run_to_files(&[w8_bin, "panic_ring_consume_clean"], w8_dir ++ "/prc.out", w8_dir ++ "/prc.err", 20000)
+    let prc_err = read_file(w8_dir ++ "/prc.err") ?? ""
+    assert(r3d.code == 0 and (read_file(w8_dir ++ "/prc.out") ?? "").trim() == "panic-ring-clean-ok", f"panic_ring_consume_clean failed rc={r3d.code} out={read_file(w8_dir ++ "/prc.out") ?? ""} err={prc_err}")
+    assert(not prc_err.contains("leak count=") or prc_err.contains("leak count=0"), f"panic_ring_consume_clean leaked: {prc_err}")
+
+    let r4 = run_to_files(&[w8_bin, "panic_ring_saturation"], w8_dir ++ "/pr.out", w8_dir ++ "/pr.err", 20000)
+    let pr_err = read_file(w8_dir ++ "/pr.err") ?? ""
+    assert(r4.code == 1 and pr_err.contains("ring-panic-test"), f"panic_ring_saturation failed rc={r4.code} out={read_file(w8_dir ++ "/pr.out") ?? ""} err={pr_err}")
+
+    // Single-worker bounded foreign alternation test
+    let sw_dir = base ++ "/sw"
+    assert(mkdir_p(sw_dir ++ "/src").is_ok())
+    assert(write_file(sw_dir ++ "/with.toml", "[package]\nname = \"sw0d2\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 1\n").is_ok())
+    assert(write_file(sw_dir ++ "/src/main.with", SINGLE_WORKER_PINNED_PROG).is_ok())
+    let sw_bin = sw_dir ++ "/sw0d2.bin"
+    let b2 = run_to_files_in(sw_dir, &[compiler, "build", "src/main.with", "-O1", "-o", sw_bin], sw_dir ++ "/b.out", sw_dir ++ "/b.err")
+    assert(b2.code == 0, f"sw build failed: {read_file(sw_dir ++ "/b.err") ?? ""}")
+
+    let r5 = run_to_files(&[sw_bin], sw_dir ++ "/sw.out", sw_dir ++ "/sw.err", 15000)
+    let sw_err = read_file(sw_dir ++ "/sw.err") ?? ""
+    assert(r5.code == 0 and (read_file(sw_dir ++ "/sw.out") ?? "").trim() == "single-worker-alt-ok", f"single_worker_alt failed rc={r5.code} out={read_file(sw_dir ++ "/sw.out") ?? ""} err={sw_err}")
+    assert(not sw_err.contains("leak count=") or sw_err.contains("leak count=0"), f"single_worker_alt leaked: {sw_err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

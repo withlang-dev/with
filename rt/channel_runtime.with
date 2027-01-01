@@ -17,6 +17,9 @@ extern fn with_runtime_has_fibers() -> i32
 extern fn with_runtime_run_one_step() -> Unit
 extern fn with_runtime_current_cancel_requested() -> i32
 extern fn with_runtime_current_set_cancelled_return() -> Unit
+extern fn rt_live_user_os_threads() -> i32
+extern fn rt_user_os_thread_epoch_load() -> u64
+extern fn rt_nanosleep(ns: i64) -> i32
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 
 let CHAN_INITIAL_CAPACITY: i32 = 16
@@ -180,12 +183,31 @@ fn channel_grow(handle: i64) -> i32:
     chan_set_i32(handle, CHAN_OFF_TAIL, count)
     1
 
+fn channel_is_quiescent_deadlock() -> bool:
+    if with_fiber_in_fiber() != 0:
+        return false
+    // Linearized SeqCst epoch-bracketed quiescence check (immune to ABA):
+    // with_thread_spawn increments count then epoch; rt_thread_entry exit
+    // increments epoch then decrements count. If e1 == e2 and count == 0 on
+    // both sides, zero user OS threads existed at any point across the
+    // scheduler has_fibers() snapshot.
+    let e1 = rt_user_os_thread_epoch_load()
+    if rt_live_user_os_threads() > 0:
+        return false
+    if with_runtime_has_fibers() != 0:
+        return false
+    if rt_live_user_os_threads() > 0:
+        return false
+    rt_user_os_thread_epoch_load() == e1
+
 fn channel_block_until_progress():
     if with_fiber_in_fiber() != 0:
         with_fiber_yield()
         return
     if with_runtime_has_fibers() != 0:
         with_runtime_run_one_step()
+    else:
+        let _ = rt_nanosleep(1000)
 
 fn channel_wait_cut_short() -> bool:
     if with_fiber_in_fiber() == 0 or with_runtime_current_cancel_requested() == 0:
@@ -244,7 +266,7 @@ pub fn with_channel_send(ch_handle: i64, value_ptr: *const u8):
         chan_unlock(ch_handle)
         channel_block_until_progress()
         chan_lock(ch_handle)
-        if with_fiber_in_fiber() == 0 and with_runtime_has_fibers() == 0 and chan_field_i32(ch_handle, CHAN_OFF_COUNT) >= chan_field_i32(ch_handle, CHAN_OFF_CAPACITY):
+        if channel_is_quiescent_deadlock() and chan_field_i32(ch_handle, CHAN_OFF_CLOSED) == 0 and chan_field_i32(ch_handle, CHAN_OFF_COUNT) >= chan_field_i32(ch_handle, CHAN_OFF_CAPACITY):
             chan_unlock(ch_handle)
             with_panic_ref("deadlock: send on a full channel, and no task is left that could receive from it", "", 0)
 
@@ -278,7 +300,7 @@ pub fn with_channel_recv(ch_handle: i64, out_ptr: *mut u8) -> i32:
             return -1
         channel_block_until_progress()
         chan_lock(ch_handle)
-        if with_fiber_in_fiber() == 0 and with_runtime_has_fibers() == 0 and chan_field_i32(ch_handle, CHAN_OFF_COUNT) == 0 and chan_field_i32(ch_handle, CHAN_OFF_CLOSED) == 0:
+        if channel_is_quiescent_deadlock() and chan_field_i32(ch_handle, CHAN_OFF_COUNT) == 0 and chan_field_i32(ch_handle, CHAN_OFF_CLOSED) == 0:
             chan_unlock(ch_handle)
             with_panic_ref("deadlock: recv on an empty, open channel, and no task is left that could send to it", "", 0)
 

@@ -1,0 +1,91 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Bundle 0D-2a TDD test: M1 permanent fiber slot retirement at generation
+// 0x1FFFFF (2,097,151) with zero ABA, cross-reinit generation monotonicity,
+// generation-0 / future-generation rejection, and selectable vs completed distinction.
+
+extern fn with_fiber_spawn(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u8, result_size: i32, stack_size: i32) -> i32
+extern fn with_runtime_core_run_one_step()
+extern fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32
+extern fn with_runtime_request_cancel(fiber_id: i32) -> i32
+extern fn with_runtime_fiber_is_completed(fiber_id: i32) -> i32
+extern fn with_runtime_fiber_is_live(fiber_id: i32) -> i32
+extern fn with_runtime_fiber_is_selectable(fiber_id: i32) -> i32
+extern fn with_runtime_core_shutdown()
+extern fn with_runtime_core_init()
+
+fn noop_entry(_arg: *mut u8, _res: *mut u8):
+    ()
+
+fn main:
+    // Reject generation 0 and fabricated future-generation IDs up front.
+    assert(with_runtime_fiber_is_live(0) == 0)
+    assert(with_runtime_fiber_is_completed(0) == 0)
+    assert(with_runtime_fiber_is_selectable(0) == 0)
+    assert(with_runtime_fiber_is_completed(5) == 0, "gen-0 id must not report completed")
+    let future_id = (50000 << 10) | 1
+    assert(with_runtime_fiber_is_completed(future_id) == 0, "unallocated future generation must not report completed")
+    assert(with_runtime_fiber_is_selectable(future_id) == 0)
+
+    // LIFO free-slot list repeatedly allocates the same top slot (slot 0).
+    // Drive that slot all the way to FIBER_MAX_GENERATION (0x1FFFFF = 2097151).
+    let max_gen: i32 = 2097151
+    var first_id: i32 = 0
+    var target_slot: i32 = -1
+    var max_gen_id: i32 = 0
+
+    var pm: *const u8 = 0 as *const u8
+    var pl: i32 = 0
+    var cr: i32 = 0
+
+    for g in 1..(max_gen + 1):
+        let fid = unsafe { with_fiber_spawn(noop_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0) }
+        assert(fid > 0, f"non-positive fiber id at gen {g}: {fid}")
+        let slot = fid & 1023
+        let gen = fid >> 10
+        if g == 1:
+            first_id = fid
+            target_slot = slot
+        assert(slot == target_slot, f"expected LIFO reuse of slot {target_slot} at gen {g}, got {slot}")
+        assert(gen == g, f"expected gen {g}, got {gen}")
+        if g == max_gen:
+            max_gen_id = fid
+        with_runtime_core_run_one_step()
+        if g == max_gen:
+            assert(with_runtime_fiber_is_selectable(fid) == 1, "completed unconsumed max-gen fiber must be selectable")
+        let took = unsafe { with_runtime_take_completed_fiber(fid, &raw mut pm, &raw mut pl, &raw mut cr) }
+        assert(took == 1, f"failed to take completed fiber at gen {g}")
+
+    // Reaped max-gen handle is completed, NOT selectable, NOT live.
+    assert(with_runtime_fiber_is_live(max_gen_id) == 0)
+    assert(with_runtime_fiber_is_completed(max_gen_id) == 1)
+    assert(with_runtime_fiber_is_selectable(max_gen_id) == 0)
+
+    // Next spawn MUST permanently retire target_slot and allocate a DIFFERENT slot!
+    let next_id = unsafe { with_fiber_spawn(noop_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0) }
+    assert(next_id > 0, f"spawn after slot retirement returned {next_id}")
+    let next_slot = next_id & 1023
+    assert(next_slot != target_slot, f"ABA bug: slot {target_slot} was reused instead of permanently retired (next_id={next_id})")
+
+    // Old handles cannot cancel, take, or observe the new fiber.
+    assert(with_runtime_request_cancel(first_id) == 0)
+    assert(with_runtime_request_cancel(max_gen_id) == 0)
+    assert(unsafe { with_runtime_take_completed_fiber(first_id, &raw mut pm, &raw mut pl, &raw mut cr) } == 0)
+    assert(unsafe { with_runtime_take_completed_fiber(max_gen_id, &raw mut pm, &raw mut pl, &raw mut cr) } == 0)
+
+    with_runtime_core_run_one_step()
+    assert(unsafe { with_runtime_take_completed_fiber(next_id, &raw mut pm, &raw mut pl, &raw mut cr) } == 1)
+
+    // Cross-reinit ABA check: shutdown -> init MUST NOT reset slot generations
+    // back to 0 or un-retire target_slot!
+    with_runtime_core_shutdown()
+    with_runtime_core_init()
+    let after_reinit_id = unsafe { with_fiber_spawn(noop_entry as *const u8, 0 as *mut u8, 0 as *mut u8, 0, 0) }
+    assert(after_reinit_id > 0)
+    assert((after_reinit_id & 1023) != target_slot, f"re-init resurrected retired slot {target_slot}")
+    assert(after_reinit_id != next_id, f"re-init repeated old handle {next_id}")
+    with_runtime_core_run_one_step()
+    assert(unsafe { with_runtime_take_completed_fiber(after_reinit_id, &raw mut pm, &raw mut pl, &raw mut cr) } == 1)
+
+    print("ok")

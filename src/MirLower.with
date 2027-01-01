@@ -9405,27 +9405,27 @@ impl MirBuilder:
         terminate(TermKind.TK_CALL, await_unit, await_args_id, result_place, after_await)
         switch_to(after_await)
 
-        let ic_args: List[i32] = []
-        let ic_args_id = body.new_call_args(ic_args)
-        body.set_call_intrinsic(ic_args_id, MirIntrinsic.FIBER_IS_CANCELLED)
-        let ic_result = new_temp(sema.ty_i32 as i32)
-        let ic_place = place_for_local(ic_result)
-        let check_self_bb = new_block()
-        let ic_unit = unit_operand()
-        terminate(TermKind.TK_CALL, ic_unit, ic_args_id, ic_place, check_self_bb)
-        switch_to(check_self_bb)
+        let task_place = materialize_operand(observing_operand(task_op), task_ty, span)
+        let fid_place = body.new_field_place(task_place, 0, sema.ty_i32 as i32)
+        let fid_op = body.new_operand(OperandKind.OK_COPY, fid_place)
+        let ao_args = [fid_op]
+        let ao_args_id = body.new_call_args(ao_args)
+        body.set_call_intrinsic(ao_args_id, MirIntrinsic.FIBER_AWAIT_OUTCOME)
+        let ao_result = new_temp(sema.ty_i32 as i32)
+        let ao_place = place_for_local(ao_result)
+        let check_outcome_bb = new_block()
+        let ao_unit = unit_operand()
+        terminate(TermKind.TK_CALL, ao_unit, ao_args_id, ao_place, check_outcome_bb)
+        switch_to(check_outcome_bb)
 
-        let check_child_bb = new_block()
         let self_cancel_bb = new_block()
         let unwind_bb = new_block()
         let normal_bb = new_block()
-        let sw_vals1: List[i64] = []
-        sw_vals1.push(0)
-        let sw_tgts1: List[i32] = []
-        sw_tgts1.push(check_child_bb as i32)
-        let sw1 = body.new_switch_table(sw_vals1, sw_tgts1)
-        let ic_op = body.new_operand(OperandKind.OK_COPY, ic_place)
-        terminate(TermKind.TK_SWITCH_INT, ic_op, sw1, self_cancel_bb, 0)
+        let sw_vals = [0i64, 1i64]
+        let sw_tgts = [normal_bb as i32, unwind_bb as i32]
+        let sw = body.new_switch_table(sw_vals, sw_tgts)
+        let ao_op = body.new_operand(OperandKind.OK_COPY, ao_place)
+        terminate(TermKind.TK_SWITCH_INT, ao_op, sw, self_cancel_bb, 0)
 
         switch_to(self_cancel_bb)
         let cancel_args: List[i32] = []
@@ -9441,29 +9441,6 @@ impl MirBuilder:
         switch_to(after_cancel_bb)
         lower_cleanup_await(task_op, node)
         terminate(TermKind.TK_GOTO, unwind_bb, 0, 0, 0)
-
-        switch_to(check_child_bb)
-        let task_place = materialize_operand(task_op, task_ty, span)
-        let fid_place = body.new_field_place(task_place, 0, sema.ty_i32 as i32)
-        let fid_op = body.new_operand(OperandKind.OK_COPY, fid_place)
-        let wcr_args: List[i32] = []
-        wcr_args.push(fid_op)
-        let wcr_args_id = body.new_call_args(wcr_args)
-        body.set_call_intrinsic(wcr_args_id, MirIntrinsic.FIBER_WAS_CANCELLED_RETURN)
-        let wcr_result = new_temp(sema.ty_i32 as i32)
-        let wcr_place = place_for_local(wcr_result)
-        let check_child_cont = new_block()
-        let wcr_unit = unit_operand()
-        terminate(TermKind.TK_CALL, wcr_unit, wcr_args_id, wcr_place, check_child_cont)
-        switch_to(check_child_cont)
-
-        let sw_vals2: List[i64] = []
-        sw_vals2.push(0)
-        let sw_tgts2: List[i32] = []
-        sw_tgts2.push(normal_bb as i32)
-        let sw2 = body.new_switch_table(sw_vals2, sw_tgts2)
-        let wcr_op = body.new_operand(OperandKind.OK_COPY, wcr_place)
-        terminate(TermKind.TK_SWITCH_INT, wcr_op, sw2, unwind_bb, 0)
 
         switch_to(unwind_bb)
         emit_cleanup_awaits_from(sibling_ops, next_sibling, node)
@@ -15985,6 +15962,7 @@ impl MirBuilder:
             let span = ast.get_start(node as NodeId)
 
             let task_ops: List[i32] = []
+            let task_tys: List[i32] = []
             let sel_owns: List[bool] = []
             for ai in 0..arm_count:
                 let task_node = ast.get_extra(extra_start + ai * 3 + 1)
@@ -15992,11 +15970,13 @@ impl MirBuilder:
                     let spawn_ty: i32 = sema.select_arm_spawn_types.get(task_node).unwrap()
                     sel_owns.push(true)
                     task_ops.push(lower_async_body(task_node, task_node, spawn_ty))
+                    task_tys.push(spawn_ty)
                     continue
                 sel_owns.push(await_task_owns_result(task_node))
                 cancel_scheduled_value_drop_for_receiver_expr(task_node)
                 let task_op = lower_expr(task_node)
                 task_ops.push(task_op)
+                task_tys.push(expr_type(task_node))
 
             let select_args: List[i32] = []
             for ai in 0..arm_count:
@@ -16012,6 +15992,41 @@ impl MirBuilder:
             let select_unit = unit_operand()
             terminate(TermKind.TK_CALL, select_unit, select_call_id, select_result_place, switch_bb)
             switch_to(switch_bb)
+
+            let sel_ic_call = body.new_call_args([])
+            body.set_call_intrinsic(sel_ic_call, MirIntrinsic.FIBER_IS_CANCELLED)
+            let sel_ic_local = new_temp(sema.ty_i32 as i32)
+            let sel_ic_place = place_for_local(sel_ic_local)
+            let sel_check_bb = new_block()
+            let sel_ic_unit = unit_operand()
+            terminate(TermKind.TK_CALL, sel_ic_unit, sel_ic_call, sel_ic_place, sel_check_bb)
+            switch_to(sel_check_bb)
+
+            let sel_dispatch_bb = new_block()
+            let sel_cancel_bb = new_block()
+            let sel_sw_vals = [0i64]
+            let sel_sw_tgts = [sel_dispatch_bb as i32]
+            let sel_sw = body.new_switch_table(sel_sw_vals, sel_sw_tgts)
+            let sel_ic_op = body.new_operand(OperandKind.OK_COPY, sel_ic_place)
+            terminate(TermKind.TK_SWITCH_INT, sel_ic_op, sel_sw, sel_cancel_bb, 0)
+
+            switch_to(sel_cancel_bb)
+            for ci in 0..arm_count:
+                let arm_task = task_ops[ci]
+                let c_args = [observing_operand(arm_task)]
+                let c_call_id = body.new_call_args(c_args)
+                body.set_call_intrinsic(c_call_id, MirIntrinsic.FIBER_CANCEL)
+                body.set_call_ast_node(c_call_id, node)
+                let c_res_local = new_temp(sema.ty_i32)
+                let c_res_place = place_for_local(c_res_local)
+                let c_after_bb = new_block()
+                let c_unit = unit_operand()
+                terminate(TermKind.TK_CALL, c_unit, c_call_id, c_res_place, c_after_bb)
+                switch_to(c_after_bb)
+                lower_cleanup_await(observing_operand(arm_task), node)
+            emit_cancelled_return()
+
+            switch_to(sel_dispatch_bb)
 
             let arm_bbs: List[i32] = []
             let switch_vals: List[i64] = []
@@ -16036,7 +16051,7 @@ impl MirBuilder:
                 let arm_body = ast.get_extra(extra_start + ai * 3 + 2)
 
                 let await_args: List[i32] = []
-                await_args.push(task_ops[ai])
+                await_args.push(observing_operand(task_ops[ai]))
                 await_args.push(const_operand(ConstKind.CK_INT, sel_owns[ai] as i32, sema.ty_i32))
                 let await_call_id = body.new_call_args(await_args)
                 body.set_call_intrinsic(await_call_id, MirIntrinsic.FIBER_AWAIT)
@@ -16053,6 +16068,62 @@ impl MirBuilder:
                 terminate(TermKind.TK_CALL, await_unit, await_call_id, await_result_place, after_await_bb)
                 switch_to(after_await_bb)
 
+                let win_task_place = materialize_operand(observing_operand(task_ops[ai]), task_tys[ai], span)
+                let win_fid_place = body.new_field_place(win_task_place, 0, sema.ty_i32 as i32)
+                let win_fid_op = body.new_operand(OperandKind.OK_COPY, win_fid_place)
+                let arm_ao_args = [win_fid_op]
+                let arm_ao_call = body.new_call_args(arm_ao_args)
+                body.set_call_intrinsic(arm_ao_call, MirIntrinsic.FIBER_AWAIT_OUTCOME)
+                let arm_ao_local = new_temp(sema.ty_i32 as i32)
+                let arm_ao_place = place_for_local(arm_ao_local)
+                let arm_check_bb = new_block()
+                let arm_ao_unit = unit_operand()
+                terminate(TermKind.TK_CALL, arm_ao_unit, arm_ao_call, arm_ao_place, arm_check_bb)
+                switch_to(arm_check_bb)
+
+                let arm_self_cancel_bb = new_block()
+                let arm_child_cancel_bb = new_block()
+                let arm_normal_bb = new_block()
+                let arm_sw_vals = [0i64, 1i64]
+                let arm_sw_tgts = [arm_normal_bb as i32, arm_child_cancel_bb as i32]
+                let arm_sw = body.new_switch_table(arm_sw_vals, arm_sw_tgts)
+                let arm_ao_op = body.new_operand(OperandKind.OK_COPY, arm_ao_place)
+                terminate(TermKind.TK_SWITCH_INT, arm_ao_op, arm_sw, arm_self_cancel_bb, 0)
+
+                switch_to(arm_self_cancel_bb)
+                for ci in 0..arm_count:
+                    let arm_task = task_ops[ci]
+                    let c_args = [observing_operand(arm_task)]
+                    let c_call_id = body.new_call_args(c_args)
+                    body.set_call_intrinsic(c_call_id, MirIntrinsic.FIBER_CANCEL)
+                    body.set_call_ast_node(c_call_id, node)
+                    let c_res_local = new_temp(sema.ty_i32)
+                    let c_res_place = place_for_local(c_res_local)
+                    let c_after_bb = new_block()
+                    let c_unit = unit_operand()
+                    terminate(TermKind.TK_CALL, c_unit, c_call_id, c_res_place, c_after_bb)
+                    switch_to(c_after_bb)
+                    lower_cleanup_await(observing_operand(arm_task), node)
+                emit_cancelled_return()
+
+                switch_to(arm_child_cancel_bb)
+                for li in 0..arm_count:
+                    if li != ai:
+                        let loser_task = task_ops[li]
+                        let cancel_args = [observing_operand(loser_task)]
+                        let cancel_call_id = body.new_call_args(cancel_args)
+                        body.set_call_intrinsic(cancel_call_id, MirIntrinsic.FIBER_CANCEL)
+                        body.set_call_ast_node(cancel_call_id, node)
+                        let cancel_result_local = new_temp(sema.ty_i32)
+                        let cancel_result_place = place_for_local(cancel_result_local)
+                        let after_cancel_bb = new_block()
+                        let cancel_unit = unit_operand()
+                        terminate(TermKind.TK_CALL, cancel_unit, cancel_call_id, cancel_result_place, after_cancel_bb)
+                        switch_to(after_cancel_bb)
+                        lower_cleanup_await(observing_operand(loser_task), node)
+                emit_cancelled_return()
+
+                switch_to(arm_normal_bb)
                 let bind_local = body.new_local(await_result_ty, 0, arm_name, 1)
                 self.bind_local(arm_name, bind_local)
                 let bind_place = place_for_local(bind_local)
@@ -16073,7 +16144,7 @@ impl MirBuilder:
                         let cancel_unit = unit_operand()
                         terminate(TermKind.TK_CALL, cancel_unit, cancel_call_id, cancel_result_place, after_cancel_bb)
                         switch_to(after_cancel_bb)
-                        lower_cleanup_await(loser_task, node)
+                        lower_cleanup_await(observing_operand(loser_task), node)
 
                 let arm_temp_frame = push_stmt_temp_frame()
                 let arm_scoped = enter_body_scope(arm_body)

@@ -1,10 +1,13 @@
 // rt/fiber_runtime.with -- migrated fiber helpers that do not need direct context
 // switching or queue ownership.
 
+use rt.rt_core
+
 extern fn with_fiber_in_fiber() -> i32
 extern fn with_fiber_yield() -> Unit
 extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32)
 extern fn with_fiber_sleep_until(wake_at: i64) -> i32
+extern fn rt_nanosleep(ns: i64) -> i32
 extern fn with_alloc(size: i64) -> *mut u8
 extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
 extern fn with_runtime_core_init() -> Unit
@@ -19,6 +22,7 @@ extern fn with_runtime_core_has_fibers() -> i32
 extern fn with_runtime_core_run_one_step() -> Unit
 extern fn with_runtime_fiber_is_completed(fiber_id: i32) -> i32
 extern fn with_runtime_fiber_is_live(fiber_id: i32) -> i32
+extern fn with_runtime_fiber_is_selectable(fiber_id: i32) -> i32
 extern fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32
 extern fn with_runtime_take_panicked_fiber(fiber_id_out: *mut i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32) -> i32
 extern fn with_runtime_request_cancel(fiber_id: i32) -> i32
@@ -26,10 +30,13 @@ extern fn with_runtime_current_cancel_requested() -> i32
 extern fn with_runtime_current_set_cancel_requested() -> Unit
 extern fn with_runtime_current_set_cancelled_return() -> Unit
 extern fn with_runtime_current_cancelled_return() -> i32
+extern fn with_runtime_record_last_await(fid: i32, status: i32)
+extern fn with_runtime_last_await_status(fid: i32) -> i32
 extern fn with_runtime_completed_cancelled_return(fiber_id: i32) -> i32
 use std.builtins.c_void
 extern fn with_free(ptr: *mut c_void)
 extern fn with_ewrite(s: &str) -> Unit
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 extern fn with_i64_to_str(n: i64) -> str
 @[link_name("_exit")]
 extern fn rt_libc_exit(code: i32) -> Never
@@ -55,17 +62,29 @@ pub fn make_str(ptr: *const u8, len: i64) -> str:
     // read of a str is a copy, one more holder, and these parts hold nothing.
     unsafe { transmute[str](raw) }
 
-var last_await_fiber_id: i32 = 0
-var last_await_cancelled_return: i32 = 0
-var select_rng_state: u32 = 1 as u32
+let AWAIT_STATUS_OK: i32 = 0
+let AWAIT_STATUS_CHILD_CANCELLED: i32 = 1
+let AWAIT_STATUS_SELF_CANCELLED: i32 = 2
+var select_rng_state: Atomic[u32]
 let MAX_DETACHED_FIBERS: i32 = 1024
+var detached_lock: Atomic[i32]
+var detached_closed: i32 = 0
 var detached_fiber_ids: [1024]i32 = [0 as i32; 1024]
 var detached_result_bufs: [1024]i64 = [0 as i64; 1024]
 var detached_fiber_count: i32 = 0
 
+fn detached_lock_acquire():
+    while detached_lock.swap(1, .Acquire) != 0:
+        let _ = rt_nanosleep(1000)
+
+fn detached_lock_release():
+    detached_lock.store(0, .Release)
+
 fn select_next_u32() -> u32:
-    select_rng_state = (select_rng_state *% (1664525 as u32)) +% (1013904223 as u32)
-    select_rng_state
+    var x = select_rng_state.fetch_add(1u32, .AcqRel) +% 1u32
+    x = (x ^ (x >> 16u32)) *% 2246822519u32
+    x = (x ^ (x >> 13u32)) *% 3266489917u32
+    x ^ (x >> 16u32)
 
 fn fiber_report_unhandled_panics() -> i32:
     var had_unhandled: i32 = 0
@@ -103,6 +122,9 @@ pub fn with_runtime_init():
     // signal. Only the compiler installed this: a timed-out `with run`
     // program died and its own child ran on, orphaned.
     with_install_interrupt_handlers()
+    detached_lock_acquire()
+    detached_closed = 0
+    detached_lock_release()
     with_runtime_core_init()
 
 pub fn with_runtime_shutdown():
@@ -110,13 +132,12 @@ pub fn with_runtime_shutdown():
     if with_runtime_core_try_leave_nested() != 0:
         return
     fiber_drain_detached_ready()
-    fiber_clear_detached_buffers()
-    // Tear down the runtime (which recycles every remaining fiber and frees the
-    // fiber pool) BEFORE walking the debug-alloc ledger. Otherwise pooled fiber
-    // control blocks are still live during the leak walk and get reported as
-    // leaks even though core shutdown frees them moments later. Reporting last
-    // keeps true leaks visible while excluding runtime structures we do free.
+    // Tear down the runtime (closing admission and joining every scheduler
+    // worker) BEFORE freeing uncompleted detached result buffers so running
+    // producers never write into freed memory, and BEFORE walking the
+    // debug-alloc ledger so pooled blocks are not reported as leaks.
     with_runtime_core_shutdown()
+    fiber_clear_detached_buffers()
     with_debug_alloc_report_leaks()
 
 pub fn with_runtime_has_fibers() -> i32:
@@ -163,16 +184,31 @@ fn fiber_remove_detached_at(index: isize):
     detached_result_bufs[detached_fiber_count] = 0
 
 fn fiber_drain_detached_ready():
+    detached_lock_acquire()
     var i = 0
     while i < detached_fiber_count:
         let fid = detached_fiber_ids[i]
         let rbuf = detached_result_bufs[i] as *mut u8
-        if fiber_take_detached_completed(fid, rbuf) != 0:
+        var panic_msg: *const u8 = 0 as *const u8
+        var panic_msg_len: i32 = 0
+        var cancelled_return: i32 = 0
+        let took = unsafe { fiber_take_completed(fid, &raw mut panic_msg as *mut *const u8, &raw mut panic_msg_len as *mut i32, &raw mut cancelled_return as *mut i32) }
+        if took != 0:
             fiber_remove_detached_at(i)
+            if rbuf as i64 != 0:
+                with_free(rbuf)
+            if panic_msg as i64 != 0 and panic_msg_len > 0:
+                detached_lock_release()
+                with_ewrite(make_str(panic_msg, panic_msg_len as i64))
+                with_ewrite("\n")
+                rt_libc_exit(134)
         else:
             i = i + 1
+    detached_lock_release()
 
 fn fiber_clear_detached_buffers():
+    detached_lock_acquire()
+    detached_closed = 1
     var i = 0
     while i < detached_fiber_count:
         let rbuf = detached_result_bufs[i] as *mut u8
@@ -182,6 +218,7 @@ fn fiber_clear_detached_buffers():
         detached_result_bufs[i] = 0
         i = i + 1
     detached_fiber_count = 0
+    detached_lock_release()
 
 unsafe fn fiber_select_ready_index(fiber_ids: *const i32, count: i32, biased: i32) -> i32:
     var chosen: i32 = -1
@@ -189,7 +226,7 @@ unsafe fn fiber_select_ready_index(fiber_ids: *const i32, count: i32, biased: i3
     var i: i32 = 0
     while i < count:
         let fid = *((fiber_ids as i64 + i as i64 * 4) as *const i32)
-        if with_runtime_fiber_is_completed(fid) != 0:
+        if with_runtime_fiber_is_selectable(fid) != 0:
             if biased != 0:
                 return i
             ready_seen = ready_seen + 1
@@ -200,20 +237,32 @@ unsafe fn fiber_select_ready_index(fiber_ids: *const i32, count: i32, biased: i3
         i = i + 1
     chosen
 
+unsafe fn fiber_select_any_live(fiber_ids: *const i32, count: i32) -> bool:
+    var i: i32 = 0
+    while i < count:
+        let fid = *((fiber_ids as i64 + i as i64 * 4) as *const i32)
+        if with_runtime_fiber_is_live(fid) != 0:
+            return true
+        i = i + 1
+    false
+
 pub unsafe fn with_fiber_select_mode(fiber_ids: *const i32, count: i32, biased: i32, result_index: *mut i32):
     while true:
+        if with_fiber_in_fiber() != 0 and with_runtime_current_cancel_requested() != 0:
+            *result_index = -1
+            return
         let selected = fiber_select_ready_index(fiber_ids, count, biased)
         if selected >= 0:
             *result_index = selected
             return
+        if not fiber_select_any_live(fiber_ids, count):
+            *result_index = -1
+            return
 
         if with_fiber_in_fiber() != 0:
             with_fiber_yield()
-        else if with_runtime_core_has_fibers() != 0:
-            with_runtime_core_run_one_step()
         else:
-            *result_index = -1
-            return
+            with_runtime_core_run_one_step()
 
 pub unsafe fn with_fiber_select(fiber_ids: *const i32, count: i32, result_index: *mut i32):
     with_fiber_select_mode(fiber_ids, count, 0, result_index)
@@ -225,8 +274,8 @@ pub fn with_fiber_await(fiber_id: i32):
         var cancelled_return: i32 = 0
         let took = unsafe { fiber_take_completed(fiber_id, &raw mut panic_msg as *mut *const u8, &raw mut panic_msg_len as *mut i32, &raw mut cancelled_return as *mut i32) }
         if took != 0:
-            last_await_fiber_id = fiber_id
-            last_await_cancelled_return = cancelled_return
+            let outcome = if cancelled_return != 0: AWAIT_STATUS_CHILD_CANCELLED else: AWAIT_STATUS_OK
+            with_runtime_record_last_await(fiber_id, outcome)
             if panic_msg as i64 != 0 and panic_msg_len > 0:
                 with_ewrite(make_str(panic_msg, panic_msg_len as i64))
                 with_ewrite("\n")
@@ -235,22 +284,18 @@ pub fn with_fiber_await(fiber_id: i32):
                 rt_libc_exit(134)
             return
         if with_runtime_fiber_is_live(fiber_id) == 0:
-            last_await_fiber_id = fiber_id
-            last_await_cancelled_return = 0
+            if with_runtime_fiber_is_completed(fiber_id) == 0:
+                with_panic_ref("await: awaited fiber was terminated without completing", "", 0)
+            with_runtime_record_last_await(fiber_id, AWAIT_STATUS_OK)
             return
 
         if with_fiber_in_fiber() != 0:
             if with_runtime_current_cancel_requested() != 0:
-                last_await_fiber_id = fiber_id
-                last_await_cancelled_return = 0
+                with_runtime_record_last_await(fiber_id, AWAIT_STATUS_SELF_CANCELLED)
                 return
             with_fiber_yield()
-        else if with_runtime_core_has_fibers() != 0:
-            with_runtime_core_run_one_step()
         else:
-            last_await_fiber_id = fiber_id
-            last_await_cancelled_return = 0
-            return
+            with_runtime_core_run_one_step()
 
 pub fn with_fiber_cleanup_await(fiber_id: i32):
     while true:
@@ -259,8 +304,6 @@ pub fn with_fiber_cleanup_await(fiber_id: i32):
         var cancelled_return: i32 = 0
         let took = unsafe { fiber_take_completed(fiber_id, &raw mut panic_msg as *mut *const u8, &raw mut panic_msg_len as *mut i32, &raw mut cancelled_return as *mut i32) }
         if took != 0:
-            last_await_fiber_id = fiber_id
-            last_await_cancelled_return = cancelled_return
             if panic_msg as i64 != 0 and panic_msg_len > 0:
                 with_ewrite(make_str(panic_msg, panic_msg_len as i64))
                 with_ewrite("\n")
@@ -269,23 +312,52 @@ pub fn with_fiber_cleanup_await(fiber_id: i32):
                 rt_libc_exit(134)
             return
         if with_runtime_fiber_is_live(fiber_id) == 0:
-            last_await_fiber_id = fiber_id
-            last_await_cancelled_return = 0
             return
 
         if with_fiber_in_fiber() != 0:
             with_fiber_yield()
-        else if with_runtime_core_has_fibers() != 0:
-            with_runtime_core_run_one_step()
         else:
-            last_await_fiber_id = fiber_id
-            last_await_cancelled_return = 0
-            return
+            with_runtime_core_run_one_step()
 
 pub fn with_fiber_cancel(fiber_id: i32) -> i32:
     if with_runtime_fiber_is_completed(fiber_id) != 0:
         return 1
     with_runtime_request_cancel(fiber_id)
+
+fn fiber_register_detached_locked(fiber_id: i32, result_buf: *mut u8) -> i32:
+    detached_lock_acquire()
+    if detached_closed != 0:
+        detached_lock_release()
+        if result_buf as i64 != 0:
+            with_free(result_buf)
+        return 0
+    var panic_msg: *const u8 = 0 as *const u8
+    var panic_msg_len: i32 = 0
+    var cancelled_return: i32 = 0
+    let took = unsafe { fiber_take_completed(fiber_id, &raw mut panic_msg as *mut *const u8, &raw mut panic_msg_len as *mut i32, &raw mut cancelled_return as *mut i32) }
+    if took != 0:
+        detached_lock_release()
+        if result_buf as i64 != 0:
+            with_free(result_buf)
+        if panic_msg as i64 != 0 and panic_msg_len > 0:
+            with_ewrite(make_str(panic_msg, panic_msg_len as i64))
+            with_ewrite("\n")
+            rt_libc_exit(134)
+        return 1
+    if with_runtime_fiber_is_live(fiber_id) == 0:
+        detached_lock_release()
+        if result_buf as i64 != 0:
+            with_free(result_buf)
+        return 0
+    if detached_fiber_count >= MAX_DETACHED_FIBERS:
+        detached_lock_release()
+        with_ewrite("fatal: too many detached fibers\n")
+        rt_libc_abort()
+    detached_fiber_ids[detached_fiber_count] = fiber_id
+    detached_result_bufs[detached_fiber_count] = result_buf as i64
+    detached_fiber_count = detached_fiber_count + 1
+    detached_lock_release()
+    1
 
 pub fn with_fiber_detach(fiber_id: i32, result_buf: *mut u8) -> i32:
     if fiber_id <= 0:
@@ -299,13 +371,7 @@ pub fn with_fiber_detach(fiber_id: i32, result_buf: *mut u8) -> i32:
             with_free(result_buf)
         return 0
     fiber_drain_detached_ready()
-    if detached_fiber_count >= MAX_DETACHED_FIBERS:
-        with_ewrite("fatal: too many detached fibers\n")
-        rt_libc_abort()
-    detached_fiber_ids[detached_fiber_count] = fiber_id
-    detached_result_bufs[detached_fiber_count] = result_buf as i64
-    detached_fiber_count = detached_fiber_count + 1
-    1
+    fiber_register_detached_locked(fiber_id, result_buf)
 
 pub fn with_fiber_detach_cancel(fiber_id: i32, result_buf: *mut u8) -> i32:
     if fiber_id <= 0:
@@ -322,13 +388,7 @@ pub fn with_fiber_detach_cancel(fiber_id: i32, result_buf: *mut u8) -> i32:
             with_free(result_buf)
         return 0
     fiber_drain_detached_ready()
-    if detached_fiber_count >= MAX_DETACHED_FIBERS:
-        with_ewrite("fatal: too many detached fibers\n")
-        rt_libc_abort()
-    detached_fiber_ids[detached_fiber_count] = fiber_id
-    detached_result_bufs[detached_fiber_count] = result_buf as i64
-    detached_fiber_count = detached_fiber_count + 1
-    1
+    fiber_register_detached_locked(fiber_id, result_buf)
 
 pub fn with_fiber_is_cancelled() -> i32:
     with_runtime_current_cancel_requested()
@@ -343,9 +403,16 @@ pub fn with_fiber_set_cancelled_return():
 pub fn with_fiber_wait_cancelled() -> i32:
     with_runtime_current_cancelled_return()
 
+pub fn with_fiber_await_outcome(fiber_id: i32) -> i32:
+    let st = with_runtime_last_await_status(fiber_id)
+    if st >= 0:
+        return st
+    if with_runtime_completed_cancelled_return(fiber_id) != 0: AWAIT_STATUS_CHILD_CANCELLED else: AWAIT_STATUS_OK
+
 pub fn with_fiber_was_cancelled_return(fiber_id: i32) -> i32:
-    if last_await_fiber_id == fiber_id:
-        return last_await_cancelled_return
+    let st = with_runtime_last_await_status(fiber_id)
+    if st >= 0:
+        return (st == AWAIT_STATUS_CHILD_CANCELLED) as i32
     with_runtime_completed_cancelled_return(fiber_id)
 
 pub fn with_fiber_request_cancel_self():
@@ -363,6 +430,8 @@ pub fn with_sync_wait_for_progress():
         return
     if with_runtime_has_fibers() != 0:
         with_runtime_run_one_step()
+    else:
+        let _ = rt_nanosleep(1000)
 
 pub fn with_runtime_sleep_until(wake_at: i64) -> i32:
     with_fiber_sleep_until(wake_at)

@@ -143,6 +143,7 @@ enum CcBuiltin: i32:
     FIBER_WAIT_CANCELLED
     FIBER_SET_CANCELLED_RETURN
     FIBER_WAS_CANCELLED_RETURN
+    FIBER_AWAIT_OUTCOME
     THREAD_SCOPE_CREATE
     THREAD_SCOPE_JOIN_ALL
     THREAD_SCOPE_DESTROY
@@ -5577,7 +5578,7 @@ impl CCodegen:
             return sema.ty_void as i32
         if kind == CcBuiltin.THREAD_SCOPE_CREATE:
             return sema.ty_i64 as i32
-        if kind == CcBuiltin.FIBER_IS_CANCELLED or kind == CcBuiltin.FIBER_WAIT_CANCELLED or kind == CcBuiltin.FIBER_WAS_CANCELLED_RETURN:
+        if kind == CcBuiltin.FIBER_IS_CANCELLED or kind == CcBuiltin.FIBER_WAIT_CANCELLED or kind == CcBuiltin.FIBER_WAS_CANCELLED_RETURN or kind == CcBuiltin.FIBER_AWAIT_OUTCOME:
             return sema.ty_i32 as i32
         if kind == CcBuiltin.STR_LEN:
             return sema.ty_usize as i32
@@ -6291,6 +6292,7 @@ fn cc_builtin_from_mir_intrinsic(intrinsic: MirIntrinsic) -> CcBuiltin:
     if intrinsic == MirIntrinsic.FIBER_WAIT_CANCELLED: return CcBuiltin.FIBER_WAIT_CANCELLED
     if intrinsic == MirIntrinsic.FIBER_SET_CANCELLED_RETURN: return CcBuiltin.FIBER_SET_CANCELLED_RETURN
     if intrinsic == MirIntrinsic.FIBER_WAS_CANCELLED_RETURN: return CcBuiltin.FIBER_WAS_CANCELLED_RETURN
+    if intrinsic == MirIntrinsic.FIBER_AWAIT_OUTCOME: return CcBuiltin.FIBER_AWAIT_OUTCOME
     if intrinsic == MirIntrinsic.THREAD_SCOPE_CREATE: return CcBuiltin.THREAD_SCOPE_CREATE
     if intrinsic == MirIntrinsic.THREAD_SCOPE_JOIN_ALL: return CcBuiltin.THREAD_SCOPE_JOIN_ALL
     if intrinsic == MirIntrinsic.THREAD_SCOPE_DESTROY: return CcBuiltin.THREAD_SCOPE_DESTROY
@@ -6730,7 +6732,7 @@ impl CCodegen:
             out = out ++ f"    goto bb{next_bb};"
             return out
 
-        if kind == CcBuiltin.FIBER_IS_CANCELLED or kind == CcBuiltin.FIBER_WAIT_CANCELLED or kind == CcBuiltin.FIBER_SET_CANCELLED_RETURN or kind == CcBuiltin.FIBER_WAS_CANCELLED_RETURN:
+        if kind == CcBuiltin.FIBER_IS_CANCELLED or kind == CcBuiltin.FIBER_WAIT_CANCELLED or kind == CcBuiltin.FIBER_SET_CANCELLED_RETURN or kind == CcBuiltin.FIBER_WAS_CANCELLED_RETURN or kind == CcBuiltin.FIBER_AWAIT_OUTCOME:
             var call = if kind == CcBuiltin.FIBER_IS_CANCELLED: "with_fiber_is_cancelled()"
                 else if kind == CcBuiltin.FIBER_WAIT_CANCELLED: "with_fiber_wait_cancelled()"
                 else if kind == CcBuiltin.FIBER_SET_CANCELLED_RETURN: "with_fiber_set_cancelled_return()"
@@ -6740,6 +6742,11 @@ impl CCodegen:
                     fail("was_cancelled expects the task's fiber id")
                     return "    abort();"
                 call = "with_fiber_was_cancelled_return(" ++ operand_text(body, call_arg_operand(body, args_id, 0)) ++ ")"
+            else if kind == CcBuiltin.FIBER_AWAIT_OUTCOME:
+                if argc < 1:
+                    fail("await_outcome expects the task's fiber id")
+                    return "    abort();"
+                call = "with_fiber_await_outcome(" ++ operand_text(body, call_arg_operand(body, args_id, 0)) ++ ")"
             var out = if has_ret != 0 and kind != CcBuiltin.FIBER_SET_CANCELLED_RETURN: "    " ++ place_text(body, dest_place) ++ " = " ++ call ++ ";\n" else: "    " ++ call ++ ";\n"
             out = out ++ f"    goto bb{next_bb};"
             return out
@@ -10035,6 +10042,7 @@ impl CCodegen:
                 out.write("extern int32_t with_runtime_configure_fibers(int64_t, int32_t, int32_t);\n")
                 out.write("extern int32_t with_fiber_in_fiber(void);\n")
                 out.write("extern void with_fiber_await(int32_t);\n")
+                out.write("extern int32_t with_fiber_await_outcome(int32_t);\n")
                 out.write("extern void with_fiber_cleanup_await(int32_t);\n")
                 out.write("extern int32_t with_fiber_cancel(int32_t);\n")
         out.write("#endif\n")

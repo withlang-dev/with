@@ -36,6 +36,9 @@ pub fn with_runtime_fiber_is_completed(fiber_id: i32) -> i32:
 pub fn with_runtime_fiber_is_live(fiber_id: i32) -> i32:
     0
 
+pub fn with_runtime_fiber_is_selectable(fiber_id: i32) -> i32:
+    0
+
 pub unsafe fn with_runtime_take_completed_fiber(fiber_id: i32, panic_msg_out: *mut *const u8, panic_msg_len_out: *mut i32, cancelled_return_out: *mut i32) -> i32:
     *panic_msg_out = 0 as *const u8
     *panic_msg_len_out = 0
@@ -50,7 +53,15 @@ pub unsafe fn with_runtime_take_panicked_fiber(fiber_id_out: *mut i32, panic_msg
 
 pub fn with_fiber_await(fiber_id: i32) {}
 
+pub fn with_fiber_await_outcome(fiber_id: i32) -> i32:
+    0
+
 pub fn with_fiber_cleanup_await(fiber_id: i32) {}
+
+pub fn with_runtime_record_last_await(_fid: i32, _status: i32) {}
+
+pub fn with_runtime_last_await_status(_fid: i32) -> i32:
+    -1
 
 pub fn with_fiber_cancel(fiber_id: i32) -> i32:
     0
