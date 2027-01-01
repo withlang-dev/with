@@ -14748,8 +14748,10 @@ impl MirBuilder:
                 let capture_local = child.body.new_local(capture_ty, 0, sym, 1)
                 child.bind_local(sym, capture_local)
                 child.body.anonymous_capture_sources.push(local)
+                let async_consumed = has_summary and sema.closure_capture_consumes(node, ci as i32)
                 child.body.anonymous_capture_kinds.push(MIR_CAPTURE_LOCAL)
-                if has_summary and sema.closure_capture_consumes(node, ci as i32) and not copy_is_bits(capture_ty):
+                child.body.anonymous_capture_consumed.push(async_consumed)
+                if async_consumed and not copy_is_bits(capture_ty):
                     child.schedule_drop(capture_local, DropKind.DK_VALUE)
             else:
                 child.bind_capture(sym, capture_sources[ci])
@@ -14788,7 +14790,8 @@ impl MirBuilder:
         let body_sym = prepare_anonymous_body_of(node, body_node, ab_ty, true)
         let ab_tmp = new_temp(ab_ty)
         let ab_place = place_for_local(ab_tmp)
-        let ab_const = body.new_const(ConstKind.CK_ASYNC_BLOCK, node, body_sym, 0, ab_ty)
+        let pinned = sema.async_body_pinned_nodes.get(node) ?? 1
+        let ab_const = body.new_const(ConstKind.CK_ASYNC_BLOCK, node, body_sym, pinned, ab_ty)
         let ab_op = body.new_operand(OperandKind.OK_CONSTANT, ab_const)
         let ab_rv = body.new_rvalue(RvalueKind.RK_USE, ab_op, 0, 0)
         body.push_stmt(cur_bb, StmtKind.Assign, ab_place, ab_rv, ast.get_start(node as NodeId))
@@ -18465,7 +18468,7 @@ fn lower_default_trait_method_bodies(sema: &Sema, ast_pool: &AstPool, pool: &Int
             seen.insert(fn_sym, 1)
             let body_node = ast_pool.impl_default_body(impl_node, trait_body)
             let builder = MirBuilder.init(sema, ast_pool, pool, fn_sym)
-            out.push(lower_fn_shape(builder, sig_idx, FnLowerShape { flags: 0, body: body_node, has_params: true, param_start, param_count, drop_body: false, pattern_node: 0, start: ast_pool.get_start(body_node as NodeId), end: ast_pool.get_end(body_node as NodeId) }))
+            out.push(lower_fn_shape(builder, sig_idx, FnLowerShape { flags: sema.trait_method_flags[method_idx], body: body_node, has_params: true, param_start, param_count, drop_body: false, pattern_node: 0, start: ast_pool.get_start(body_node as NodeId), end: ast_pool.get_end(body_node as NodeId) }))
     out
 
 type TempIterUnwrap {
@@ -18509,6 +18512,7 @@ fn mir_clone_body(src: &MirBody, new_fn_sym: i32) -> MirBody:
         anonymous_capture_count: src.anonymous_capture_count,
         anonymous_capture_sources: src.anonymous_capture_sources,
         anonymous_capture_kinds: src.anonymous_capture_kinds,
+        anonymous_capture_consumed: src.anonymous_capture_consumed,
         is_callable_adapter: src.is_callable_adapter,
         callable_adapter_owned: src.callable_adapter_owned,
         local_type_ids: src.local_type_ids,

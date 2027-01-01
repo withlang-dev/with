@@ -1,0 +1,21 @@
+//! expect-check-fail: non-Send
+
+use std.channel
+use std.rc.Rc
+use std.task.Task
+
+async fn use_rc(x: Rc[i32]) -> i32:
+    x.strong_count() as i32
+
+async fn use_i32(x: i32) -> i32:
+    x + 1
+
+fn main:
+    let (tx, _rx) = chan[Task[i32]](4)
+    let owned = Rc.new(9i32)
+    let flag = true
+    let task = if flag:
+        use_rc(move owned)
+    else:
+        use_i32(1)
+    tx.send(move task)

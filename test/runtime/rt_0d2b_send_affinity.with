@@ -1,0 +1,575 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Bundle 0D-2b TDD test:
+// Verifies Sema-owned task mobility (ScopedSend / task-movable) across ALL 5
+// LLVM spawn routes + first-execution affinity (Proposal §3.2) under 8 workers:
+// 1. Direct async fn (Rc, &Rc, *mut u8, &Interior, non-Send return -> Rc,
+//    Task[Rc], fn(), Arc[fn()], CriticalCell[fn()], EphRc) + movable i32 / &Mutex / Mutex.
+// 2. Generic monomorphized async fn (same body: i32 migrates, Rc[i32] pins).
+// 3. Async fn fat-ptr function-value thunk (i32 migrates, Rc[i32] pins).
+// 4. dyn Trait async methods (explicit impl AND default trait async fn:
+//    SendWorker migrates, LocalWorker holding Rc pins).
+// 5. NK_ASYNC_BLOCK & synthetic select await arms (owned/borrowed Rc, &Rc,
+//    &Interior, returning Rc, generic async{} block for i32 vs Rc[i32]).
+// 6. First-execution affinity: movable async fn creating local Rc across yields
+//    stays on its starting OS thread for every resumption and local Drop.
+// 7. Foreign OS thread (spawn_os) owned non-Send launches pin strictly to the
+//    creator foreign OS thread.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const AFFINITY_PROG: str = """use core.cell.Interior
+use core.sync.CriticalCell
+use std.process
+use std.rc.{Rc, Arc}
+use std.sync.Mutex
+use std.task.Task
+use std.thread
+
+@[link_name("pthread_self")]
+extern fn libc_pthread_self() -> i64
+
+extern fn with_fiber_yield()
+extern fn with_fiber_current_worker_index() -> i32
+extern fn with_fiber_steal_events() -> i64
+
+var g_expect_tid: Atomic[i64]
+var g_pin_violations: Atomic[i32]
+var g_drop_violations: Atomic[i32]
+var g_drops_seen: Atomic[i32]
+var g_migrated_count: Atomic[i32]
+
+fn check_pinned():
+    if libc_pthread_self() != g_expect_tid.load(.Acquire):
+        let _ = g_pin_violations.fetch_add(1, .AcqRel)
+
+fn note_if_migrated(creator_tid: i64):
+    if libc_pthread_self() != creator_tid:
+        let _ = g_migrated_count.fetch_add(1, .AcqRel)
+
+type PinDropGuard {
+    rc: Rc[i32],
+}
+
+impl Drop for PinDropGuard:
+    move fn drop():
+        if libc_pthread_self() != g_expect_tid.load(.Acquire):
+            let _ = g_drop_violations.fetch_add(1, .AcqRel)
+        let _ = g_drops_seen.fetch_add(1, .AcqRel)
+
+type StartTidDropGuard {
+    rc: Rc[i32],
+    expected_tid: i64,
+}
+
+impl Drop for StartTidDropGuard:
+    move fn drop():
+        if libc_pthread_self() != expected_tid:
+            let _ = g_drop_violations.fetch_add(1, .AcqRel)
+        let _ = g_drops_seen.fetch_add(1, .AcqRel)
+
+type EphRc ephemeral {
+    rc: Rc[i32],
+}
+
+fn plain_cb() -> i32:
+    7
+
+// Route 1: Direct async fns (pinned)
+async fn r1_rc(g: PinDropGuard) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    g.rc.strong_count() as i32
+
+async fn r1_ref_rc(r: &Rc[i32]) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    r.strong_count() as i32
+
+async fn r1_raw_ptr(p: *mut u8) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    (p as i64 == 0) as i32
+
+async fn r1_ref_interior(c: &Interior[i32]) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    let _ = c
+    1
+
+async fn r1_return_rc(v: i32) -> Rc[i32]:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    Rc.new(v)
+
+async fn r1_task_rc(t: Task[Rc[i32]]) -> i32:
+    check_pinned()
+    for _ in 0..12:
+        with_fiber_yield()
+        check_pinned()
+    let got = t.await
+    check_pinned()
+    got.strong_count() as i32
+
+async fn r1_fn_param(cb: fn() -> i32) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    cb()
+
+async fn r1_arc_fn(a: Arc[fn() -> i32]) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    let _ = a
+    1
+
+async fn r1_cell_fn(c: CriticalCell[fn() -> i32]) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    let _ = c
+    1
+
+async fn r1_eph_rc(e: EphRc) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    e.rc.strong_count() as i32
+
+// Route 1: Direct async fns (movable)
+async fn r1_mov_i32(creator_tid: i64, x: i32) -> i32:
+    note_if_migrated(creator_tid)
+    var acc = x
+    for i in 0..400:
+        acc = acc + ((i & 3) as i32)
+        if i % 32 == 0:
+            with_fiber_yield()
+    acc
+
+async fn r1_mov_ref_mutex(creator_tid: i64, m: &Mutex[i32]) -> i32:
+    note_if_migrated(creator_tid)
+    for _ in 0..12:
+        with_fiber_yield()
+    let g = m.enter()
+    g.exit()
+
+async fn r1_mov_mutex(creator_tid: i64, m: Mutex[i32]) -> i32:
+    note_if_migrated(creator_tid)
+    for _ in 0..12:
+        with_fiber_yield()
+    let g = m.enter()
+    g.exit()
+
+// Route 2: Generic monomorphized async fn (same body, two specializations)
+async fn r2_generic[T](x: T, creator_tid: i64, expect_pinned: bool) -> i32:
+    if expect_pinned:
+        check_pinned()
+    else:
+        note_if_migrated(creator_tid)
+    for _ in 0..24:
+        with_fiber_yield()
+        if expect_pinned:
+            check_pinned()
+    let _ = x
+    1
+
+// Route 3: async fn fat-ptr function-value thunks
+async fn r3_pin_fn(g: PinDropGuard) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    g.rc.strong_count() as i32
+
+async fn r3_mov_fn(creator_tid: i64) -> i32:
+    note_if_migrated(creator_tid)
+    for _ in 0..12:
+        with_fiber_yield()
+    1
+
+// Route 4: dyn Trait async methods (explicit + default trait async fn)
+trait AsyncWork:
+    async fn run(self: &Self, creator_tid: i64) -> i32
+    async fn run_default(self: &Self, creator_tid: i64, expect_pinned: bool) -> i32:
+        if expect_pinned:
+            check_pinned()
+        else:
+            note_if_migrated(creator_tid)
+        for _ in 0..24:
+            with_fiber_yield()
+            if expect_pinned:
+                check_pinned()
+        11i32
+
+type SendWorker {
+    tag: i32,
+}
+
+impl AsyncWork for SendWorker:
+    async fn run(creator_tid: i64) -> i32:
+        note_if_migrated(creator_tid)
+        for _ in 0..12:
+            with_fiber_yield()
+        self.tag
+
+type LocalWorker {
+    rc: Rc[i32],
+}
+
+impl AsyncWork for LocalWorker:
+    async fn run(creator_tid: i64) -> i32:
+        let _ = creator_tid
+        check_pinned()
+        for _ in 0..24:
+            with_fiber_yield()
+            check_pinned()
+        self.rc.strong_count() as i32
+
+async fn call_dyn_run(w: &dyn AsyncWork, creator_tid: i64) -> i32:
+    w.run(creator_tid).await
+
+// Route 5: Generic async{} block
+fn r5_generic_block[T](x: T, creator_tid: i64, expect_pinned: bool) -> Task[i32]:
+    async:
+        let held = move x
+        if expect_pinned:
+            check_pinned()
+        else:
+            note_if_migrated(creator_tid)
+        for _ in 0..24:
+            with_fiber_yield()
+            if expect_pinned:
+                check_pinned()
+        let _ = held
+        1i32
+
+fn synth_select_rc_probe(r: &Rc[i32]) -> i32:
+    check_pinned()
+    for _ in 0..24:
+        with_fiber_yield()
+        check_pinned()
+    r.strong_count() as i32
+
+// First-execution affinity (P0 #1): pure i32 signature, allocates Rc inside
+async fn first_exec_local_rc(creator_tid: i64, x: i32) -> i32:
+    note_if_migrated(creator_tid)
+    let start_tid = libc_pthread_self()
+    let guard = StartTidDropGuard { rc: Rc.new(x), expected_tid: start_tid }
+    for _ in 0..40:
+        with_fiber_yield()
+        if libc_pthread_self() != start_tid:
+            let _ = g_pin_violations.fetch_add(1, .AcqRel)
+    guard.rc.strong_count() as i32
+
+fn reset_counters(tid: i64):
+    g_expect_tid.store(tid, .Release)
+    g_pin_violations.store(0, .Release)
+    g_drop_violations.store(0, .Release)
+    g_drops_seen.store(0, .Release)
+    g_migrated_count.store(0, .Release)
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+    let w0_tid = libc_pthread_self()
+
+    if mode == "route1_pinned":
+        reset_counters(w0_tid)
+        let r = Rc.new(10i32)
+        let cell = unsafe { Interior.new(5i32) }
+        var tasks: List[Task[i32]] = []
+        var rc_tasks: List[Task[Rc[i32]]] = []
+        for _ in 0..8:
+            let cb1: fn() -> i32 = () => 7i32
+            let cb2: fn() -> i32 = () => 7i32
+            let cb3: fn() -> i32 = () => 7i32
+            tasks.push(r1_rc(PinDropGuard { rc: Rc.new(1i32) }))
+            rc_tasks.push(r1_return_rc(2))
+            tasks.push(r1_task_rc(r1_return_rc(3)))
+            tasks.push(r1_fn_param(cb1))
+            tasks.push(r1_arc_fn(Arc.new(cb2)))
+            tasks.push(r1_cell_fn(CriticalCell.new(cb3)))
+        // Borrowed / ephemeral cases awaited within scope
+        for _ in 0..8:
+            let t1 = r1_ref_rc(&r)
+            let t2 = r1_ref_interior(&cell)
+            let t3 = r1_raw_ptr(0 as *mut u8)
+            let t4 = r1_eph_rc(EphRc { rc: Rc.new(4i32) })
+            assert(t1.await >= 1)
+            assert(t2.await == 1)
+            assert(t3.await == 1)
+            assert(t4.await == 1)
+        while tasks.len() > 0:
+            let _ = tasks.pop().unwrap().await
+        while rc_tasks.len() > 0:
+            let got = rc_tasks.pop().unwrap().await
+            assert(got.strong_count() == 1)
+        assert(g_pin_violations.load(.Acquire) == 0, f"route1 pin violations={g_pin_violations.load(.Acquire)}")
+        assert(g_drop_violations.load(.Acquire) == 0, f"route1 drop violations={g_drop_violations.load(.Acquire)}")
+        assert(g_drops_seen.load(.Acquire) == 8)
+        print("route1-pinned-ok")
+
+    else if mode == "route1_movable":
+        reset_counters(w0_tid)
+        let steals_before = with_fiber_steal_events()
+        let m = Mutex.new(42i32)
+        var tasks: List[Task[i32]] = []
+        for i in 0..32:
+            tasks.push(r1_mov_i32(w0_tid, i))
+            tasks.push(r1_mov_mutex(w0_tid, Mutex.new(i)))
+        let tm1 = r1_mov_ref_mutex(w0_tid, &m)
+        let tm2 = r1_mov_ref_mutex(w0_tid, &m)
+        let tm3 = r1_mov_ref_mutex(w0_tid, &m)
+        let tm4 = r1_mov_ref_mutex(w0_tid, &m)
+        assert(tm1.await == 42)
+        assert(tm2.await == 42)
+        assert(tm3.await == 42)
+        assert(tm4.await == 42)
+        while tasks.len() > 0:
+            let _ = tasks.pop().unwrap().await
+        assert(g_migrated_count.load(.Acquire) > 0, "expected movable route1 tasks to migrate to other workers")
+        assert(with_fiber_steal_events() > steals_before, "expected steals for movable route1 tasks")
+        print("route1-movable-ok")
+
+    else if mode == "route2_generic":
+        reset_counters(w0_tid)
+        var pin_tasks: List[Task[i32]] = []
+        var mov_tasks: List[Task[i32]] = []
+        for i in 0..24:
+            pin_tasks.push(r2_generic(PinDropGuard { rc: Rc.new(i) }, w0_tid, true))
+            mov_tasks.push(r2_generic(i, w0_tid, false))
+        while pin_tasks.len() > 0:
+            let _ = pin_tasks.pop().unwrap().await
+        while mov_tasks.len() > 0:
+            let _ = mov_tasks.pop().unwrap().await
+        assert(g_pin_violations.load(.Acquire) == 0, f"route2 pin violations={g_pin_violations.load(.Acquire)}")
+        assert(g_drop_violations.load(.Acquire) == 0, f"route2 drop violations={g_drop_violations.load(.Acquire)}")
+        assert(g_drops_seen.load(.Acquire) == 24)
+        assert(g_migrated_count.load(.Acquire) > 0, "expected generic[i32] specialization to migrate")
+        print("route2-generic-ok")
+
+    else if mode == "route3_thunk":
+        reset_counters(w0_tid)
+        let f_pin: fn(PinDropGuard) -> Task[i32] = r3_pin_fn
+        let f_mov: fn(i64) -> Task[i32] = r3_mov_fn
+        var pin_tasks: List[Task[i32]] = []
+        var mov_tasks: List[Task[i32]] = []
+        for i in 0..24:
+            pin_tasks.push(f_pin(PinDropGuard { rc: Rc.new(i) }))
+            mov_tasks.push(f_mov(w0_tid))
+        while pin_tasks.len() > 0:
+            let _ = pin_tasks.pop().unwrap().await
+        while mov_tasks.len() > 0:
+            let _ = mov_tasks.pop().unwrap().await
+        assert(g_pin_violations.load(.Acquire) == 0, f"route3 pin violations={g_pin_violations.load(.Acquire)}")
+        assert(g_drop_violations.load(.Acquire) == 0, f"route3 drop violations={g_drop_violations.load(.Acquire)}")
+        assert(g_drops_seen.load(.Acquire) == 24)
+        assert(g_migrated_count.load(.Acquire) > 0, "expected movable thunk tasks to migrate")
+        print("route3-thunk-ok")
+
+    else if mode == "route4_dyn":
+        reset_counters(w0_tid)
+        let sw = SendWorker { tag: 7 }
+        let lw = LocalWorker { rc: Rc.new(9i32) }
+        let dyn_sw: &dyn AsyncWork = &sw
+        let dyn_lw: &dyn AsyncWork = &lw
+        // Launch many dyn_sw tasks in parallel to trigger worker steals
+        let mut_tasks_ok = true
+        for _ in 0..16:
+            let p1 = dyn_lw.run(w0_tid)
+            let p2 = dyn_lw.run_default(w0_tid, true)
+            let m1 = dyn_sw.run(w0_tid)
+            let m2 = dyn_sw.run(w0_tid)
+            let m3 = dyn_sw.run(w0_tid)
+            let m4 = dyn_sw.run(w0_tid)
+            let m5 = dyn_sw.run_default(w0_tid, false)
+            assert(p1.await >= 1)
+            assert(p2.await == 11)
+            assert(m1.await == 7)
+            assert(m2.await == 7)
+            assert(m3.await == 7)
+            assert(m4.await == 7)
+            assert(m5.await == 11)
+        assert(mut_tasks_ok)
+        assert(g_pin_violations.load(.Acquire) == 0, f"route4 pin violations={g_pin_violations.load(.Acquire)}")
+        assert(g_migrated_count.load(.Acquire) > 0, "expected SendWorker dyn calls to migrate")
+        print("route4-dyn-ok")
+
+    else if mode == "route5_blocks":
+        reset_counters(w0_tid)
+        let shared_rc = Rc.new(55i32)
+        let shared_cell = unsafe { Interior.new(66i32) }
+        let shared_m = Mutex.new(77i32)
+        var pin_tasks: List[Task[i32]] = []
+        var mov_tasks: List[Task[i32]] = []
+        var rc_ret_tasks: List[Task[Rc[i32]]] = []
+        for i in 0..16:
+            let ii = i as i32
+            let g = PinDropGuard { rc: Rc.new(ii) }
+            pin_tasks.push(async:
+                let owned_g = move g
+                check_pinned()
+                for _ in 0..24:
+                    with_fiber_yield()
+                    check_pinned()
+                owned_g.rc.strong_count() as i32
+            )
+            rc_ret_tasks.push(async:
+                check_pinned()
+                for _ in 0..24:
+                    with_fiber_yield()
+                    check_pinned()
+                Rc.new(ii)
+            )
+            pin_tasks.push(r5_generic_block(PinDropGuard { rc: Rc.new(ii) }, w0_tid, true))
+            mov_tasks.push(r5_generic_block(ii, w0_tid, false))
+            mov_tasks.push(async:
+                note_if_migrated(w0_tid)
+                for _ in 0..12:
+                    with_fiber_yield()
+                ii + 1i32
+            )
+        // Borrowed captures & synthetic select arm with Rc
+        for _ in 0..8:
+            let tb_rc = async:
+                check_pinned()
+                for _ in 0..24:
+                    with_fiber_yield()
+                    check_pinned()
+                shared_rc.strong_count() as i32
+            let tb_cell = async:
+                check_pinned()
+                for _ in 0..24:
+                    with_fiber_yield()
+                    check_pinned()
+                let _ = &shared_cell
+                1
+            let tb_m = async:
+                note_if_migrated(w0_tid)
+                for _ in 0..12:
+                    with_fiber_yield()
+                let g = shared_m.enter()
+                g.exit()
+            assert(tb_rc.await >= 1)
+            assert(tb_cell.await == 1)
+            assert(tb_m.await == 77)
+            let sel_got = select await:
+                a = synth_select_rc_probe(&shared_rc) => a
+                b = synth_select_rc_probe(&shared_rc) => b
+            assert(sel_got >= 1)
+        while pin_tasks.len() > 0:
+            let _ = pin_tasks.pop().unwrap().await
+        while mov_tasks.len() > 0:
+            let _ = mov_tasks.pop().unwrap().await
+        while rc_ret_tasks.len() > 0:
+            let got = rc_ret_tasks.pop().unwrap().await
+            assert(got.strong_count() == 1)
+        assert(g_pin_violations.load(.Acquire) == 0, f"route5 pin violations={g_pin_violations.load(.Acquire)}")
+        assert(g_drop_violations.load(.Acquire) == 0, f"route5 drop violations={g_drop_violations.load(.Acquire)}")
+        assert(g_drops_seen.load(.Acquire) == 32)
+        assert(g_migrated_count.load(.Acquire) > 0, "expected movable async blocks and generic[i32] blocks to migrate")
+        print("route5-blocks-ok")
+
+    else if mode == "first_exec_affinity":
+        reset_counters(w0_tid)
+        var tasks: List[Task[i32]] = []
+        for i in 0..32:
+            tasks.push(first_exec_local_rc(w0_tid, i))
+        while tasks.len() > 0:
+            let _ = tasks.pop().unwrap().await
+        assert(g_pin_violations.load(.Acquire) == 0, f"first_exec violations={g_pin_violations.load(.Acquire)}")
+        assert(g_drop_violations.load(.Acquire) == 0, f"first_exec drop violations={g_drop_violations.load(.Acquire)}")
+        assert(g_drops_seen.load(.Acquire) == 32)
+        assert(g_migrated_count.load(.Acquire) > 0, "expected initial dispatch of first_exec tasks to spread across workers")
+        print("first-exec-ok")
+
+    else if mode == "foreign_owned":
+        let h = spawn_os(() =>
+            let ftid = libc_pthread_self()
+            reset_counters(ftid)
+            var tasks: List[Task[i32]] = []
+            var rc_tasks: List[Task[Rc[i32]]] = []
+            let f_pin: fn(PinDropGuard) -> Task[i32] = r3_pin_fn
+            for i in 0..8:
+                let ii = i as i32
+                tasks.push(r1_rc(PinDropGuard { rc: Rc.new(ii) }))
+                rc_tasks.push(r1_return_rc(ii))
+                tasks.push(r2_generic(PinDropGuard { rc: Rc.new(ii) }, ftid, true))
+                tasks.push(f_pin(PinDropGuard { rc: Rc.new(ii) }))
+                let g = PinDropGuard { rc: Rc.new(ii) }
+                tasks.push(async:
+                    let owned_g = move g
+                    check_pinned()
+                    for _ in 0..16:
+                        with_fiber_yield()
+                        check_pinned()
+                    owned_g.rc.strong_count() as i32
+                )
+            while tasks.len() > 0:
+                let _ = tasks.pop().unwrap().await
+            while rc_tasks.len() > 0:
+                let got = rc_tasks.pop().unwrap().await
+                assert(got.strong_count() == 1)
+            let pv = g_pin_violations.load(.Acquire)
+            let dv = g_drop_violations.load(.Acquire)
+            let ds = g_drops_seen.load(.Acquire)
+            if pv == 0 and dv == 0 and ds == 32: 1i32 else: 0i32
+        )
+        assert(h.join() == 1, "foreign_owned pinned launches violated creator thread affinity")
+        print("foreign-owned-ok")
+    else:
+        assert(false, f"unknown mode {mode}")
+"""
+
+fn run_mode(bin: &str, dir: &str, mode: &str, want: &str):
+    let r = run_to_files(&[bin, mode], dir ++ "/" ++ mode ++ ".out", dir ++ "/" ++ mode ++ ".err", 20000)
+    let out = (read_file(dir ++ "/" ++ mode ++ ".out") ?? "").trim()
+    let err = read_file(dir ++ "/" ++ mode ++ ".err") ?? ""
+    assert(r.code == 0 and out == want, f"{mode} failed rc={r.code} out={out} err={err}")
+    assert(not err.contains("leak count=") or err.contains("leak count=0"), f"{mode} leaked: {err}")
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-0d2b-aff-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base ++ "/src").is_ok())
+    assert(write_file(base ++ "/with.toml", "[package]\nname = \"aff0d2b\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 8\n").is_ok())
+    assert(write_file(base ++ "/src/main.with", AFFINITY_PROG).is_ok())
+    let bin = base ++ "/aff0d2b.bin"
+    let b = run_to_files_in(base, &[compiler, "build", "src/main.with", "-O1", "-o", bin], base ++ "/b.out", base ++ "/b.err")
+    assert(b.code == 0, f"build failed: {read_file(base ++ "/b.err") ?? ""}")
+
+    run_mode(bin, base, "route1_pinned", "route1-pinned-ok")
+    run_mode(bin, base, "route1_movable", "route1-movable-ok")
+    run_mode(bin, base, "route2_generic", "route2-generic-ok")
+    run_mode(bin, base, "route3_thunk", "route3-thunk-ok")
+    run_mode(bin, base, "route4_dyn", "route4-dyn-ok")
+    run_mode(bin, base, "route5_blocks", "route5-blocks-ok")
+    run_mode(bin, base, "first_exec_affinity", "first-exec-ok")
+    run_mode(bin, base, "foreign_owned", "foreign-owned-ok")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

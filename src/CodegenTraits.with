@@ -333,7 +333,7 @@ impl Codegen:
                 return decl as i32
         0
 
-    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32, concrete_sema_ty: i32) -> i64:
+    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, impl_sema_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32, concrete_sema_ty: i32) -> i64:
         let type_name = intern.resolve(impl_type_sym as Symbol)
         let trait_name = intern.resolve(trait_sym as Symbol)
         let method_name = intern.resolve(method_sym as Symbol)
@@ -416,7 +416,7 @@ impl Codegen:
                 task_fields.push(wl_i32_type(context))
                 task_fields.push(ptr_ty)
                 async_task_ty = wl_struct_type(context, list_data_i64(task_fields), 2, 0)
-            call_val = emit_async_fn_spawn_task_value(impl_fn_sym, method_fn, method_ft, call_args, async_task_ty)
+            call_val = emit_async_fn_spawn_task_value(impl_fn_sym, impl_sema_sym, method_fn, method_ft, call_args, async_task_ty)
         else:
             call_val = wl_build_call(builder, method_ft, method_fn, list_data_i64(call_args), orig_param_count)
         if consumes_self != 0:
@@ -522,8 +522,13 @@ impl Codegen:
         for pi in 0..param_count:
             param_types.push(abi_param_source_type(sig_idx, pi))
             param_flags.push(sig_abi_param_flags(sig_idx, pi))
-        let final_ret_ty = sema_type_to_llvm(sema.sig_return_type(sig_idx))
-        let abi_index = compute_fn_abi(final_ret_ty, param_types, param_flags, FN_ABI_WITH, 0)
+        let is_async = (trait_method_flags[method_idx] / FnFlags.ASYNC) % 2 == 1
+        if is_async:
+            ensure_async_runtime_declared()
+        let sig_ret_tid = sema.sig_return_type(sig_idx)
+        let final_ret_tid = if is_async: sema.unwrap_task_type(sig_ret_tid as TypeId) as i32 else: sig_ret_tid
+        let final_ret_ty = sema_type_to_llvm(final_ret_tid)
+        let abi_index = compute_fn_abi(final_ret_ty, param_types, param_flags, if is_async: FN_ABI_ASYNC else: FN_ABI_WITH, 0)
         let abi: FnAbi = fn_abis[abi_index]
         let param_offset = (abi.ret.pass == PM_INDIRECT) as i32
         let fn_ty = abi.llvm_ty
@@ -544,6 +549,8 @@ impl Codegen:
                 wl_set_linkage(function, wl_internal_linkage())
         fn_values.insert(fn_sym, function)
         fn_fn_types.insert(fn_sym, fn_ty)
+        if is_async:
+            async_fn_ret_types.insert(fn_sym, final_ret_ty)
         bind_fn_abi(fn_sym, abi_index, function)
         if not unit_owns(fn_sym): return
 
@@ -625,11 +632,11 @@ impl Codegen:
         let param_count = trait_method_param_counts[trait_method_idx]
         (param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0) as i32
 
-    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, fv: i64, ft: i64, concrete_sema_ty: i32) -> i64:
+    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, impl_sema_sym: i32, fv: i64, ft: i64, concrete_sema_ty: i32) -> i64:
         var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
         if dyn_ft == 0:
             dyn_ft = ft
-        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx), concrete_sema_ty)
+        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, impl_sema_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx), concrete_sema_ty)
 
     mut fn finalize_trait_vtable_global(impl_type_sym: i32, trait_sym: i32, vtable_ty: i64, entries: &List[i64], method_count: i32):
         let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
@@ -685,7 +692,8 @@ impl Codegen:
                 let fv_val = fv.unwrap() as i64
                 let ft_val = ft.unwrap() as i64
                 let wrap_trait = if origin_trait_sym != 0: origin_trait_sym else: trait_sym
-                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val, impl_target_tid))
+                let impl_sema_sym = if registered != 0: registered else: codegen_sema_sym_for(impl_fn_sym)
+                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, impl_sema_sym, fv_val, ft_val, impl_target_tid))
             else:
                 entries.push(wl_const_null(wl_ptr_type(context)))
 
@@ -757,7 +765,9 @@ impl Codegen:
                 return
             let fv_val = fv.unwrap() as i64
             let ft_val = ft.unwrap() as i64
-            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, fv_val, ft_val, eff_sema_ty))
+            let row = if eff_sema_ty > 0: sema.dyn_impl_method_row(eff_sema_ty, trait_name, method_name) else: -1
+            let concrete_sema_sym = if row >= 0: sema.dyn_impl_row_mono_sym(row) else: codegen_sema_sym_for(concrete_sym)
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, concrete_sema_sym, fv_val, ft_val, eff_sema_ty))
         entries.push(dyn_drop_slot(impl_type_sym, eff_sema_ty))
         finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
@@ -785,11 +795,13 @@ impl Codegen:
             var fv: i64 = 0
             var ft: i64 = 0
             var wrapper_fn_sym: i32 = 0
+            var wrapper_sema_sym: i32 = 0
             if row >= 0:
                 let cmf = ensure_concrete_mir_function(0, sema.dyn_impl_row_sig(row), sema.dyn_impl_row_mono_sym(row), 0, "dyn trait method " ++ type_name ++ "." ++ method_text)
                 fv = cmf.value
                 ft = cmf.fn_type
                 wrapper_fn_sym = cmf.sym
+                wrapper_sema_sym = cmf.sema_sym
                 used_row = 1
             else:
                 let concrete_sym = intern.intern(type_name ++ "." ++ method_text) as i32
@@ -799,11 +811,12 @@ impl Codegen:
                     fv = ofv.unwrap() as i64
                     ft = oft.unwrap() as i64
                     wrapper_fn_sym = concrete_sym
+                    wrapper_sema_sym = codegen_sema_sym_for(concrete_sym)
             if fv == 0 or ft == 0:
                 with_eprint("error: missing monomorphized trait method '" ++ type_name ++ "." ++ method_text ++ "' for trait '" ++ trait_text ++ "' (dyn generic inst)")
                 had_error = 1
                 return
-            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, fv, ft, concrete_sema_ty))
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, wrapper_sema_sym, fv, ft, concrete_sema_ty))
         if used_row == 0:
             return
         entries.push(dyn_drop_slot(impl_type_sym, concrete_sema_ty))

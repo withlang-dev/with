@@ -1653,7 +1653,7 @@ impl Codegen:
                     let ab_sema_ty = body.local_type_ids[ab_li]
                     if ab_sema_ty != 0:
                         local_sema_types.insert(ab_name_sym, ab_sema_ty)
-            return gen_async_block(ab_node, body, body.const_d1[const_id])
+            return gen_async_block(ab_node, body, body.const_d1[const_id], body.const_d2[const_id] != 0)
 
         if ck == ConstKind.CK_FN:
             let fn_sym = cd
@@ -1664,6 +1664,7 @@ impl Codegen:
             let callable_value = body.const_d1[const_id] == 1
             let callable_ty = if callable_value: mir_sema_type_to_llvm(body.const_types[const_id]) else: 0
             let spawn_sym = if callable_value and sema.task_fns.contains(fn_sym): translated_sym else: 0
+            let spawn_sema_sym = if spawn_sym != 0: fn_sym else: 0
             let task_ty = if spawn_sym != 0: mir_sema_type_to_llvm(sema.get_type_d2(sema.resolve_alias(body.const_types[const_id] as TypeId)) as i32) else: 0
             let fv_opt = fn_values.get(translated_sym)
             if fv_opt.is_some():
@@ -1672,7 +1673,7 @@ impl Codegen:
                     with_eprint(f"[ck-fn] sym={fn_sym} -> {fn_name}")
                 let fn_val = fv_opt.unwrap() as i64
                 if callable_value:
-                    return gen_fn_to_fat_ptr_thunk(fn_val, callable_ty, spawn_sym, task_ty)
+                    return gen_fn_to_fat_ptr_thunk(fn_val, callable_ty, spawn_sym, spawn_sema_sym, task_ty)
                 return fn_val
             let fn_name = function_link_name_for_sym(translated_sym)
             let found = wl_get_named_function(llmod, fn_name)
@@ -1680,14 +1681,14 @@ impl Codegen:
                 if debug_mir_codegen_enabled():
                     with_eprint(f"[ck-fn] sym={fn_sym} -> {fn_name} (llmod)")
                 if callable_value:
-                    return gen_fn_to_fat_ptr_thunk(found, callable_ty, spawn_sym, task_ty)
+                    return gen_fn_to_fat_ptr_thunk(found, callable_ty, spawn_sym, spawn_sema_sym, task_ty)
                 return found
             let spec_sig = sema.get_sig(fn_sym)
             if spec_sig >= 0 and sema.concrete_specialization_by_sym.contains(fn_sym):
                 let spec = ensure_concrete_mir_function(0, spec_sig, fn_sym, 0, "function value")
                 if spec.sym != 0 and spec.value != 0:
                     if callable_value:
-                        return gen_fn_to_fat_ptr_thunk(spec.value, callable_ty, spawn_sym, task_ty)
+                        return gen_fn_to_fat_ptr_thunk(spec.value, callable_ty, spawn_sym, spawn_sema_sym, task_ty)
                     return spec.value
             sema_phase_bug(f"BUG: function constant names no function: sym={fn_sym} name={fn_name} (not in fn_values or the LLVM module)")
 
@@ -12479,10 +12480,13 @@ impl Codegen:
             free_call_temp_ptrs(call_temp_cleanups)
             return true
 
-        if callee_fn_sym != 0 and sema.task_fns.contains(callee_fn_sym):
-            let spawn_result = emit_async_fn_spawn(callee_fn_sym, callee, call_ft, args, dest_place, body, next_bb)
+        let spawn_sema_sym = if callee_raw_fn_sym != 0: callee_raw_fn_sym else: codegen_sema_sym_for(callee_fn_sym)
+        if spawn_sema_sym != 0 and sema.task_fns.contains(spawn_sema_sym):
+            let spawn_result = emit_async_fn_spawn(callee_fn_sym, spawn_sema_sym, callee, call_ft, args, dest_place, body, next_bb)
             free_call_temp_ptrs(call_temp_cleanups)
             return spawn_result
+        if abi.convention == FN_ABI_ASYNC:
+            sema_phase_bug(f"BUG: direct call reached FN_ABI_ASYNC without spawning: {call_context}")
 
         let call_val = wl_build_call(builder, call_ft, actual_callee, list_data_i64(args), actual_arg_count)
         apply_c_abi_call_attrs(call_val, abi_has_sret, abi_sret_ty, abi_byval_types, arg_count, (is_indirect) as i32)
@@ -14388,15 +14392,7 @@ impl Codegen:
             let ft = wl_function_type(void_ty, list_data_i64(no_params), 0, 0)
             wl_add_function(llmod, "with_runtime_shutdown", ft)
 
-        if wl_get_named_function(llmod, "with_fiber_spawn") == 0:
-            let params: List[i64] = []
-            params.push(ptr_ty)
-            params.push(ptr_ty)
-            params.push(ptr_ty)
-            params.push(i32_ty)
-            params.push(i32_ty)
-            let ft = wl_function_type(i32_ty, list_data_i64(params), 5, 0)
-            wl_add_function(llmod, "with_fiber_spawn", ft)
+        ensure_fiber_spawn_ex_fn()
 
         if wl_get_named_function(llmod, "with_fiber_await") == 0:
             let params: List[i64] = []
@@ -14504,6 +14500,9 @@ impl Codegen:
             return
         let ret_ty = sema_type_to_llvm(sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId))
         async_fn_ret_types.insert(name_sym, ret_ty)
+        let cg_name_sym = codegen_sym_for_sema_sym(name_sym)
+        if cg_name_sym != name_sym:
+            async_fn_ret_types.insert(cg_name_sym, ret_ty)
         let cc_name = fn_callconv_name(meta)
 
         let param_types: List[i64] = []
@@ -15159,7 +15158,37 @@ impl Codegen:
             type_name = "unknown"
         gen_string_literal_raw(type_name)
 
-    mut fn emit_async_fn_spawn_task_value(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], task_ty: i64) -> i64:
+    mut fn ensure_fiber_spawn_ex_fn() -> i64:
+        var spawn_fn = wl_get_named_function(llmod, "with_fiber_spawn_ex")
+        if spawn_fn == 0:
+            let ptr_ty = wl_ptr_type(context)
+            let i32_ty = wl_i32_type(context)
+            let params = [ptr_ty, ptr_ty, ptr_ty, i32_ty, i32_ty, i32_ty]
+            let ft = wl_function_type(i32_ty, list_data_i64(params), 6, 0)
+            spawn_fn = wl_add_function(llmod, "with_fiber_spawn_ex", ft)
+        spawn_fn
+
+    fn sema_fn_is_task_pinned(sema_sym: i32) -> bool:
+        if sema_sym == 0:
+            return true
+        (sema.task_fn_mobility.get(sema_sym) ?? 0) != 1
+
+    mut fn emit_fiber_spawn_ex(trampoline: i64, env_ptr: i64, result_buf: i64, result_size: i64, stack_size: i32, pinned: bool) -> i64:
+        let i32_ty = wl_i32_type(context)
+        let spawn_fn = ensure_fiber_spawn_ex_fn()
+        let spawn_ft = wl_global_get_value_type(spawn_fn)
+        let flags = pinned as i32
+        let spawn_args = [
+            trampoline,
+            env_ptr,
+            result_buf,
+            wl_const_int(i32_ty, result_size, 0),
+            wl_const_int(i32_ty, stack_size, 0),
+            wl_const_int(i32_ty, flags, 0),
+        ]
+        wl_build_call(builder, spawn_ft, spawn_fn, list_data_i64(spawn_args), 6)
+
+    mut fn emit_async_fn_spawn_task_value(fn_sym: i32, sema_sym: i32, callee: i64, call_ft: i64, args: &List[i64], task_ty: i64) -> i64:
         if not sema.has_fiber_runtime():
             with_eprint("internal error: codegen attempted to spawn an async task without a fiber runtime")
             had_error = 1
@@ -15210,34 +15239,17 @@ impl Codegen:
             trampoline = generate_async_trampoline(fn_sym, callee, call_ft, args_struct_ty, arg_types)
             async_trampolines.insert(fn_sym, trampoline)
 
-        var spawn_fn = wl_get_named_function(llmod, "with_fiber_spawn")
-        if spawn_fn == 0:
-            let spawn_params: List[i64] = []
-            spawn_params.push(ptr_ty)
-            spawn_params.push(ptr_ty)
-            spawn_params.push(ptr_ty)
-            spawn_params.push(i32_ty)
-            spawn_params.push(i32_ty)
-            let spawn_ft = wl_function_type(i32_ty, list_data_i64(spawn_params), 5, 0)
-            spawn_fn = wl_add_function(llmod, "with_fiber_spawn", spawn_ft)
-        let spawn_ft = wl_global_get_value_type(spawn_fn)
-        let spawn_args: List[i64] = []
-        spawn_args.push(trampoline)
-        spawn_args.push(env_ptr)
-        spawn_args.push(result_buf)
-        spawn_args.push(wl_const_int(i32_ty, result_size, 0))
         var spawn_stack_size = 0
-        if sema.fn_stack_sizes.contains(fn_sym):
-            spawn_stack_size = sema.fn_stack_sizes.get(fn_sym).unwrap()
-        spawn_args.push(wl_const_int(i32_ty, spawn_stack_size, 0))
-        let fiber_id = wl_build_call(builder, spawn_ft, spawn_fn, list_data_i64(spawn_args), 5)
+        if sema_sym != 0 and sema.fn_stack_sizes.contains(sema_sym):
+            spawn_stack_size = sema.fn_stack_sizes.get(sema_sym).unwrap()
+        let fiber_id = emit_fiber_spawn_ex(trampoline, env_ptr, result_buf, result_size, spawn_stack_size, sema_fn_is_task_pinned(sema_sym))
 
         var task_value = wl_get_undef(task_ty)
         task_value = wl_build_insert_value(builder, task_value, fiber_id, 0)
         task_value = wl_build_insert_value(builder, task_value, result_buf, 1)
         task_value
 
-    mut fn emit_async_fn_spawn(fn_sym: i32, callee: i64, call_ft: i64, args: &List[i64], dest_place: i32, body: &MirBody, next_bb: i32) -> bool:
+    mut fn emit_async_fn_spawn(fn_sym: i32, sema_sym: i32, callee: i64, call_ft: i64, args: &List[i64], dest_place: i32, body: &MirBody, next_bb: i32) -> bool:
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
         let i32_ty = wl_i32_type(ctx)
@@ -15283,28 +15295,10 @@ impl Codegen:
             trampoline = generate_async_trampoline(fn_sym, callee, call_ft, args_struct_ty, arg_types)
             async_trampolines.insert(fn_sym, trampoline)
 
-        let spawn_fn_name = "with_fiber_spawn"
-        var spawn_fn = wl_get_named_function(llmod, spawn_fn_name)
-        if spawn_fn == 0:
-            let spawn_params: List[i64] = []
-            spawn_params.push(ptr_ty)
-            spawn_params.push(ptr_ty)
-            spawn_params.push(ptr_ty)
-            spawn_params.push(i32_ty)
-            spawn_params.push(i32_ty)
-            let spawn_ft = wl_function_type(i32_ty, list_data_i64(spawn_params), 5, 0)
-            spawn_fn = wl_add_function(llmod, spawn_fn_name, spawn_ft)
-        let spawn_ft = wl_global_get_value_type(spawn_fn)
-        let spawn_args: List[i64] = []
-        spawn_args.push(trampoline)
-        spawn_args.push(env_ptr)
-        spawn_args.push(result_buf)
-        spawn_args.push(wl_const_int(i32_ty, result_size, 0))
         var spawn_stack_size = 0
-        if sema.fn_stack_sizes.contains(fn_sym):
-            spawn_stack_size = sema.fn_stack_sizes.get(fn_sym).unwrap()
-        spawn_args.push(wl_const_int(i32_ty, spawn_stack_size, 0))
-        let fiber_id = wl_build_call(builder, spawn_ft, spawn_fn, list_data_i64(spawn_args), 5)
+        if sema_sym != 0 and sema.fn_stack_sizes.contains(sema_sym):
+            spawn_stack_size = sema.fn_stack_sizes.get(sema_sym).unwrap()
+        let fiber_id = emit_fiber_spawn_ex(trampoline, env_ptr, result_buf, result_size, spawn_stack_size, sema_fn_is_task_pinned(sema_sym))
 
         if dest_place >= 0 and dest_place < body.place_locals.len():
             let dst_local = body.place_locals[dest_place]
@@ -15400,7 +15394,7 @@ impl Codegen:
 
         tramp_fn
 
-    mut fn gen_async_block(node: i32, parent: &MirBody, body_sym: i32 = 0) -> i64:
+    mut fn gen_async_block(node: i32, parent: &MirBody, body_sym: i32 = 0, pinned: bool = true) -> i64:
         let ab_body = prepared_anonymous_body(parent, node, ConstKind.CK_ASYNC_BLOCK, body_sym)
         let ctx = context
         let ptr_ty = wl_ptr_type(ctx)
@@ -15566,7 +15560,8 @@ impl Codegen:
                     let cap_align = option_payload_access_align(cap_ty)
                     if cap_align > 0:
                         wl_set_alignment(store_inst, cap_align)
-                    if sema.closure_capture_consumes(node, ci) and sema.type_needs_drop_frozen(ab_body.local_type_ids[ci + 1]) != 0:
+                    let cap_consumed = ci < ab_body.anonymous_capture_consumed.len() and ab_body.anonymous_capture_consumed[ci]
+                    if cap_consumed and sema.type_needs_drop_frozen(ab_body.local_type_ids[ci + 1]) != 0:
                         emit_memset_zero(src_opt.unwrap() as i64, abi_size_of(cap_ty))
 
         let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
@@ -15576,24 +15571,7 @@ impl Codegen:
         let rbuf_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
         let result_buf = wl_build_call(builder, alloc_ft2, alloc_fn2, list_data_i64(rbuf_args), 2)
 
-        var spawn_fn = wl_get_named_function(llmod, "with_fiber_spawn")
-        if spawn_fn == 0:
-            let sp: List[i64] = []
-            sp.push(ptr_ty)
-            sp.push(ptr_ty)
-            sp.push(ptr_ty)
-            sp.push(i32_ty)
-            sp.push(i32_ty)
-            let sft = wl_function_type(i32_ty, list_data_i64(sp), 5, 0)
-            spawn_fn = wl_add_function(llmod, "with_fiber_spawn", sft)
-        let spawn_ft = wl_global_get_value_type(spawn_fn)
-        let spawn_args: List[i64] = []
-        spawn_args.push(tramp_fn)
-        spawn_args.push(env_ptr)
-        spawn_args.push(result_buf)
-        spawn_args.push(wl_const_int(i32_ty, result_size, 0))
-        spawn_args.push(wl_const_int(i32_ty, 0, 0))
-        let fiber_id = wl_build_call(builder, spawn_ft, spawn_fn, list_data_i64(spawn_args), 5)
+        let fiber_id = emit_fiber_spawn_ex(tramp_fn, env_ptr, result_buf, result_size, 0, pinned)
 
         let task_fields: List[i64] = []
         task_fields.push(i32_ty)

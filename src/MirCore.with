@@ -118,6 +118,7 @@ type MirBody {
     anonymous_capture_count: isize,
     anonymous_capture_sources: List[i32],
     anonymous_capture_kinds: List[i32],
+    anonymous_capture_consumed: List[bool],
     is_callable_adapter: bool,
     callable_adapter_owned: bool,
 
@@ -367,6 +368,7 @@ fn MirBody.init_for_fn(fn_sym: i32) -> MirBody:
         anonymous_capture_count: 0,
         anonymous_capture_sources: [],
         anonymous_capture_kinds: [],
+        anonymous_capture_consumed: [],
         is_callable_adapter: false,
         callable_adapter_owned: false,
         local_type_ids: [],
@@ -3152,7 +3154,12 @@ fn validate_mir_body(body: &MirBody) -> str:
 
     for ci in 0..const_count:
         let ck = body.const_kinds[ci]
-        if ck == ConstKind.CK_INT or ck == ConstKind.CK_BOOL or ck == ConstKind.CK_STR or ck == ConstKind.CK_C_STR or ck == ConstKind.CK_UNIT or ck == ConstKind.CK_FLOAT or ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_ZEROED or ck == ConstKind.CK_FN or ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_ASYNC_BLOCK or ck == ConstKind.CK_INT_EXACT or ck == ConstKind.CK_REGEX_LIT:
+        if ck == ConstKind.CK_ASYNC_BLOCK:
+            let pin_flag = body.const_d2[ci]
+            if pin_flag != 0 and pin_flag != 1:
+                return f"const{ci}: invalid async_block pin flag {pin_flag}"
+            continue
+        if ck == ConstKind.CK_INT or ck == ConstKind.CK_BOOL or ck == ConstKind.CK_STR or ck == ConstKind.CK_C_STR or ck == ConstKind.CK_UNIT or ck == ConstKind.CK_FLOAT or ck == ConstKind.CK_ZERO_SIZED or ck == ConstKind.CK_ZEROED or ck == ConstKind.CK_FN or ck == ConstKind.CK_CLOSURE or ck == ConstKind.CK_INT_EXACT or ck == ConstKind.CK_REGEX_LIT:
             continue
         return f"const{ci}: unknown const kind {ck}"
 

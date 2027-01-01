@@ -1746,13 +1746,13 @@ impl Codegen:
 
         val
 
-    mut fn gen_fn_to_fat_ptr_thunk(fn_val: i64, fat_ty: i64, spawn_sym: i32, task_ty: i64) -> i64:
+    mut fn gen_fn_to_fat_ptr_thunk(fn_val: i64, fat_ty: i64, spawn_sym: i32, spawn_sema_sym: i32, task_ty: i64) -> i64:
         let abi = fn_abi_values.get(fn_val) ?? -1
         if abi < 0:
             sema_phase_bug("BUG: function-value adapter has no FnAbi descriptor")
         if (spawn_sym != 0) != (fn_abis[abi].convention == FN_ABI_ASYNC):
             sema_phase_bug("BUG: a function value's async-ness disagrees with its FnAbi convention (§24.1)")
-        gen_fn_abi_thunk(fn_val, fat_ty, abi, spawn_sym, task_ty)
+        gen_fn_abi_thunk(fn_val, fat_ty, abi, spawn_sym, spawn_sema_sym, task_ty)
 
     fn coerce_struct_value(val: i64, target_ty: i64) -> i64:
         if val == 0 or target_ty == 0:
@@ -5222,7 +5222,7 @@ impl Codegen:
         fn_abi_cache.insert(key, index)
         index
 
-    mut fn gen_fn_abi_thunk(fn_val: i64, fat_ty: i64, target_index: i32, spawn_sym: i32, task_ty: i64) -> i64:
+    mut fn gen_fn_abi_thunk(fn_val: i64, fat_ty: i64, target_index: i32, spawn_sym: i32, spawn_sema_sym: i32, task_ty: i64) -> i64:
         let target: FnAbi = fn_abis[target_index]
         let sources: List[i64] = []
         let places: List[i32] = []
@@ -5257,7 +5257,7 @@ impl Codegen:
                 value = wl_build_load(builder, incoming.source_ty, value)
             args.push(push_call_arg(target_index, pi, value, if outgoing.pass == PM_INDIRECT_PLACE: value else: 0))
         if spawn_sym != 0:
-            wl_build_ret(builder, emit_async_fn_spawn_task_value(spawn_sym, fn_val, target.llvm_ty, args, task_ty))
+            wl_build_ret(builder, emit_async_fn_spawn_task_value(spawn_sym, spawn_sema_sym, fn_val, target.llvm_ty, args, task_ty))
         else:
             let call = wl_build_call(builder, target.llvm_ty, fn_val, list_data_i64(args), args.len())
             let target_byval = fn_abi_byval_attr_types(target_index)
@@ -6465,6 +6465,7 @@ impl Codegen:
 
 type ConcreteMirFunction {
     sym: i32,
+    sema_sym: i32,
     value: i64,
     fn_type: i64,
     sig: i32,
@@ -6472,7 +6473,7 @@ type ConcreteMirFunction {
 
 impl Codegen:
     fn invalid_concrete_mir_function() -> ConcreteMirFunction:
-        ConcreteMirFunction { sym: 0, value: 0, fn_type: 0, sig: -1 }
+        ConcreteMirFunction { sym: 0, sema_sym: 0, value: 0, fn_type: 0, sig: -1 }
 
     mut fn ensure_concrete_mir_function(call_node: i32, recorded_sig: i32, recorded_mono_sym: i32, fallback_sym: i32, label: &str) -> ConcreteMirFunction:
         var sema_sym = fallback_sym
@@ -6497,7 +6498,7 @@ impl Codegen:
         let cached_value = fn_values.get(mono_sym)
         let cached_type = fn_fn_types.get(mono_sym)
         if cached_value.is_some() and cached_type.is_some():
-            return ConcreteMirFunction { sym: mono_sym, value: cached_value.unwrap() as i64, fn_type: cached_type.unwrap() as i64, sig: sig_idx }
+            return ConcreteMirFunction { sym: mono_sym, sema_sym, value: cached_value.unwrap() as i64, fn_type: cached_type.unwrap() as i64, sig: sig_idx }
 
         let body_idx = mir_find_body_idx(sema_sym)
         if body_idx < 0:
@@ -6557,10 +6558,10 @@ impl Codegen:
             async_fn_ret_types.insert(mono_sym, ret_ty)
         if unit_owns(sema_sym):
             gen_function_mir_mono(mono_sym, 0, body)
-        ConcreteMirFunction { sym: mono_sym, value: function, fn_type, sig: sig_idx }
+        ConcreteMirFunction { sym: mono_sym, sema_sym, value: function, fn_type, sig: sig_idx }
 
     mut fn call_concrete_mir_function(concrete: &ConcreteMirFunction, args_start: i32, arg_node_base_index: i32, args: &List[i64], arg_count: i32, call_context: &str, call_node: i32) -> i64:
-        if sema.task_fns.contains(concrete.sym):
+        if sema.task_fns.contains(concrete.sema_sym):
             let task_sema = sema.sig_return_type(concrete.sig)
             let task_ty = sema_type_to_llvm(task_sema)
             if task_ty == 0:
@@ -6568,7 +6569,7 @@ impl Codegen:
                 had_error = 1
                 return wl_get_undef(wl_i32_type(context))
             let coerced = coerce_call_args_for_fn_value(concrete.sym, concrete.value, args_start, arg_node_base_index, args, arg_count, call_context, call_node)
-            return emit_async_fn_spawn_task_value(concrete.sym, concrete.value, concrete.fn_type, coerced, task_ty)
+            return emit_async_fn_spawn_task_value(concrete.sym, concrete.sema_sym, concrete.value, concrete.fn_type, coerced, task_ty)
         build_call_fn_value(concrete.sym, concrete.value, concrete.fn_type, args_start, arg_node_base_index, args, arg_count, call_context, call_node)
 
     mut fn monomorphize_struct_method_core(mono_type_sym: i32, method_name: &str, _decl: i32, obj: i64, obj_ptr: i64, obj_node: i32, obj_ty: i64, args_start: i32, arg_count: i32, call_node: i32, concrete_sig: i32, concrete_sym: i32, pre_args: &List[i64]) -> i64:

@@ -1027,6 +1027,8 @@ type Sema {
     builtin_suspending_methods: HashMap[i64, i32, Minted],
     result_option_fns: HashMap[i32, i32, Minted],
     task_fns: HashMap[i32, i32, Minted],
+    task_fn_mobility: HashMap[i32, i32, Minted],
+    async_body_pinned_nodes: HashMap[i32, i32, Minted],
     no_alloc_fns: HashMap[i32, i32, Minted],
     fn_may_alloc: HashMap[i32, i32, Minted],
     fn_stack_sizes: HashMap[i32, i32, Minted],
@@ -1618,6 +1620,8 @@ type Sema {
     needs_drop_result_cache: Memo[i32, i32],
     carries_user_drop_cache: Memo[i32, i32],
     unwrapped_type_cache: Memo[i32, i32],
+    task_movable_cache: Memo[i32, i32],
+    task_shareable_cache: Memo[i32, i32],
     generic_struct_field_type_cache: Memo[i64, i32],
     generic_struct_field_index_type_cache: Memo[i64, i32],
     builtin_method_return_memo: Memo[(i32, i32, i32), i32],
@@ -2112,6 +2116,54 @@ impl Sema:
             return false
         let di = find_decl_index(decl)
         di >= 0 and di < decl_source_paths.len() and sema_path_is_core_module_file(decl_source_paths[di], "sync.with")
+
+    fn generic_inst_is_std_file_type(resolved: i32, file: &str, expected: &str) -> bool:
+        let base = get_type_d0(resolved as TypeId)
+        if pool_resolve_symbol(base) != expected:
+            return false
+        let decl = generic_inst_decl_node(resolved)
+        if decl != 0:
+            return sema_path_is_std_module_file(decl_source_path_for_node(decl), file)
+        sema_path_is_std_module_file(type_decl_source_path(base), file)
+
+    fn generic_inst_is_std_builtin_file_type(resolved: i32, file: &str, expected: &str) -> bool:
+        let base = get_type_d0(resolved as TypeId)
+        if pool_resolve_symbol(base) != expected:
+            return false
+        let decl = generic_inst_decl_node(resolved)
+        if decl != 0:
+            return sema_path_is_std_module_file(decl_source_path_for_node(decl), file)
+        let path = type_decl_source_path(base)
+        path.len() == 0 or sema_path_is_std_module_file(path, file)
+
+    fn struct_is_std_sync_type(resolved: i32, expected: &str) -> bool:
+        let name = get_type_d0(resolved as TypeId)
+        if pool_resolve_symbol(name) != expected:
+            return false
+        let decl = type_decl_node_of(resolved)
+        if decl != 0:
+            return sema_path_is_std_module_file(decl_source_path_for_node(decl), "sync.with")
+        sema_path_is_std_module_file(type_decl_source_path(name), "sync.with")
+
+    fn type_is_task_movable_frozen(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        if task_movable_cache.contains(resolved):
+            return task_movable_cache.get(resolved).unwrap() != 0
+        if task_movable_cache.contains(tid):
+            return task_movable_cache.get(tid).unwrap() != 0
+        false
+
+    fn type_ref_target_is_task_shareable_frozen(tid: i32) -> bool:
+        if tid <= 0:
+            return false
+        let resolved = resolve_alias(tid as TypeId) as i32
+        if task_shareable_cache.contains(resolved):
+            return task_shareable_cache.get(resolved).unwrap() != 0
+        if task_shareable_cache.contains(tid):
+            return task_shareable_cache.get(tid).unwrap() != 0
+        false
 
     fn trait_idx_is_core_allocator(trait_idx: i32) -> bool:
         if trait_idx < 0 or trait_idx >= trait_name_syms.len() or trait_idx >= trait_decl_paths.len():
@@ -2704,6 +2756,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
     let builtin_suspending_methods: HashMap[i64, i32, Minted] = [:]
     let result_option_fns = sema_new_map_i32_i32()
     let task_fns = sema_new_map_i32_i32()
+    let task_fn_mobility = sema_new_map_i32_i32()
+    let async_body_pinned_nodes = sema_new_map_i32_i32()
     let no_alloc_fns = sema_new_map_i32_i32()
     let fn_may_alloc = sema_new_map_i32_i32()
     let fn_stack_sizes = sema_new_map_i32_i32()
@@ -3097,6 +3151,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         builtin_suspending_methods,
         result_option_fns,
         task_fns,
+        task_fn_mobility,
+        async_body_pinned_nodes,
         no_alloc_fns,
         fn_may_alloc,
         fn_stack_sizes,
@@ -3681,6 +3737,8 @@ fn sema_empty_state(pool: &InternPool, diags: DiagnosticList, ast: &AstPool) -> 
         needs_drop_result_cache: Memo.new(),
         carries_user_drop_cache: Memo.new(),
         unwrapped_type_cache: Memo.new(),
+        task_movable_cache: Memo.new(),
+        task_shareable_cache: Memo.new(),
         generic_struct_field_type_cache: Memo.new(),
         generic_struct_field_index_type_cache: Memo.new(),
         builtin_method_return_memo: Memo.new(),
@@ -5836,6 +5894,7 @@ impl Sema:
         id as TypeId
 
     mut fn freeze_types():
+        compute_task_fn_mobility()
         types_frozen = 1
 
     fn type_extra_matches(extra_start: i32, values: &List[i32], count: isize) -> bool:
@@ -6596,6 +6655,7 @@ impl Sema:
         let _vi_str = ensure_generic_inst_type(vi_sym, str_args, 1)
 
         eager_type_caches_pass()
+        compute_task_fn_mobility()
 
     mut fn eager_type_caches_pass():
         if with_getenv_str("WITH_TRACE_INST").len() > 0:
@@ -6621,6 +6681,8 @@ impl Sema:
                     needs_drop_result_cache.insert(lti as i32, lt_nd)
                     carries_user_drop_cache.insert(lti as i32, type_carries_user_drop(lti as i32))
                     unwrapped_type_cache.insert(lti as i32, lt_uw)
+                    task_movable_cache.insert(lti as i32, type_is_task_movable(lti as i32) as i32)
+                    task_shareable_cache.insert(lti as i32, type_ref_target_is_task_shareable(lti as i32) as i32)
                     let field_count = type_reflection_field_count(lti as i32)
                     for fi in 0..field_count:
                         layout_field_offset_cache.insert(sema_pair_key(lti as i32, fi), logical_field_offset(lti as i32, fi))

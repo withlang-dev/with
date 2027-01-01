@@ -853,6 +853,8 @@ fn finish_scheduler_turn(worker: i32, f: i64):
     worker_current_fibers[worker] = 0
     let st = fiber_state(f)
     if st == FIBER_STATE_SUSPENDED:
+        fiber_set_flags(f, fiber_flags(f) | FIBER_FLAG_PINNED)
+        fiber_set_owner_worker(f, worker)
         enqueue_worker_front(worker, f)
     else if st == FIBER_STATE_FINISHING:
         completion_sequence = completion_sequence + 1
@@ -1034,6 +1036,10 @@ pub fn with_fiber_spawn_ex(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u
     if scheduler_shutdown_requested != 0:
         scheduler_unlock()
         with_panic_ref("spawn: cannot spawn fiber while runtime is shutting down", "", 0)
+    let strict_w = current_worker_index_strict()
+    if (flags & FIBER_SPAWN_PINNED_TO_CREATOR) != 0 and strict_w < 0:
+        scheduler_unlock()
+        with_panic_ref("spawn: creator-pinned fibers from foreign OS threads are not yet supported on Windows", "", 0)
     if live_fiber_count >= MAX_FIBERS:
         scheduler_unlock()
         with_panic_ref("spawn: as many tasks are running as one program holds at once (MAX_FIBERS); await some before spawning more", "", 0)

@@ -1314,7 +1314,12 @@ fn finish_scheduler_turn(rec: i64, f: i64):
         if (flags & FIBER_FLAG_FOREIGN_PINNED) != 0:
             enqueue_foreign_pinned(f)
         else if worker >= 0:
+            fiber_set_flags(f, flags | FIBER_FLAG_PINNED)
+            fiber_set_owner_worker(f, worker)
             enqueue_worker_front(worker, f)
+        else if fiber_owner_exec_id(f) == load_i64(rec, THREAD_OFF_EXEC_ID):
+            fiber_set_flags(f, flags | FIBER_FLAG_PINNED | FIBER_FLAG_FOREIGN_PINNED)
+            enqueue_foreign_pinned(f)
         else:
             enqueue_external(f)
     else if st == FIBER_STATE_FINISHING:
