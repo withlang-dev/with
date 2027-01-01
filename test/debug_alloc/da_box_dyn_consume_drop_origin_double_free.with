@@ -1,0 +1,23 @@
+//! expect-debug-alloc: first_drop=drop#dyn_consume
+// Duplicate a Box[dyn Consume] header so a consuming move fn frees the backing
+// block first (with a synthetic drop#dyn_consume origin) and the second Box
+// drop triggers a double-free naming that consuming wrapper origin.
+use std.box.Box
+extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
+
+trait Consume:
+    move fn take() -> i64
+
+type OverConsume { @[align(64)] x: i64 }
+impl Consume for OverConsume:
+    move fn take() -> i64: self.x
+
+type BoxConsume = Box[dyn Consume]
+
+fn main:
+    let a: Box[dyn Consume] = Box.new(OverConsume { x: 42 })
+    var b: Box[dyn Consume] = Box.new(OverConsume { x: 99 })
+    unsafe:
+        let _ = with_memcpy(&raw mut b as *mut u8, &raw const a as *const u8, sizeof[BoxConsume]())
+    let _v = a.take()
+    drop(b)

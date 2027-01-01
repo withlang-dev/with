@@ -1,18 +1,26 @@
 // std.box — single-owner heap allocation.
 
 use std.traits
-use rt.rt_core
 
+extern fn __with_global_alloc(size: usize, align: usize) -> *mut u8
+extern fn __with_global_dealloc(ptr: *mut u8, size: usize, align: usize)
+extern fn __with_oom_panic() -> Never
 
 /// `Box[T]` owns one heap-allocated `T`.
 pub type Box[T] { ptr: *mut T }
 
 pub fn Box.new[T](value: T) -> Box[T]:
-    let ptr = with_alloc_aligned(sizeof[T](), alignof[T]()) as *mut T
+    let size = sizeof[T]() as usize
+    let align = alignof[T]() as usize
+    var ptr = align as *mut T
+    if size > 0usize:
+        let raw = __with_global_alloc(size, align)
+        if raw as usize == 0usize:
+            __with_oom_panic()
+        ptr = raw as *mut T
     // Move-assign through the pointer: consumes `value` without running its
-    // drop (the heap slot now owns it). The old memcpy of `&raw const value`
-    // left `value` owned on this side, so the payload was dropped while the
-    // heap kept the same bytes — behav_box_drop's double-drop.
+    // drop (the heap slot now owns it). For zero-sized `T`, codegen elides
+    // the memory store while preserving ownership transfer.
     unsafe:
         *ptr = value
         ptr as Box[T]
@@ -38,7 +46,9 @@ impl[T] Box[T]:
     pub move fn into_inner() -> T:
         let cell = self.into_raw()
         let value = unsafe { *cell }
-        with_free(cell as *mut u8)
+        let size = sizeof[T]() as usize
+        if size > 0usize:
+            __with_global_dealloc(cell as *mut u8, size, alignof[T]() as usize)
         value
 
 impl[T] Deref[T] for Box[T]:
@@ -50,4 +60,6 @@ impl[T] Drop for Box[T]:
         let cell = self as *mut T
         let value = unsafe { *cell }
         drop(value)
-        with_free(cell as *mut u8)
+        let size = sizeof[T]() as usize
+        if size > 0usize:
+            __with_global_dealloc(cell as *mut u8, size, alignof[T]() as usize)

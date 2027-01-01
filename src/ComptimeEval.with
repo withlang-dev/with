@@ -339,6 +339,7 @@ type ComptimeEvaluator ephemeral {
     test_resources: List[ComptimeResource],
     test_drop_sigs: HashMap[i32, i32, Minted],
     test_temporaries: List[ComptimeValue],
+    zst_heap_values: List[ComptimeValue],
     had_error: i32,
     last_error_msg: str,
     runtime_exit_code: i32,
@@ -450,6 +451,7 @@ fn ComptimeEvaluator.init(sema: Sema, ast: &AstPool, pool: &InternPool, require_
         test_resources: [],
         test_drop_sigs: [:],
         test_temporaries: [],
+        zst_heap_values: [],
         had_error: 0,
         last_error_msg: "",
         runtime_exit_code: 0,
@@ -2466,7 +2468,7 @@ impl ComptimeEvaluator:
         if offset < 0 or offset + size > arena_allocs[idx].byte_size:
             return fail(node, f"out-of-bounds comptime memory read: offset {offset}..{offset + size} outside allocation of {arena_allocs[idx].byte_size} bytes")
         if size == 0:
-            return comptime_control_value(comptime_value_void(type_id))
+            return load_zst_value(type_id, node)
         let resolved = sema.resolve_alias(type_id as TypeId)
         let tk = sema.get_type_kind(resolved)
         if tk == TypeKind.TY_INT:
@@ -3205,10 +3207,42 @@ impl ComptimeEvaluator:
                     return comptime_control_value(comptime_value_void(sema.ty_void as i32))
         fail(node, "assignment target is not available at comptime")
 
+    mut fn zst_value_has_live_heap_resource(v: &ComptimeValue) -> bool:
+        if (v.kind == ComptimeValueKind.CV_STRUCT or v.kind == ComptimeValueKind.CV_ENUM) and v.data1 > 0:
+            let id = v.data1 - 1
+            if id >= 0 and id < test_resources.len() and test_resources[id].owner == CT_HEAP:
+                return true
+        for i in 0..test_owned_count(v):
+            let child = extra_value_at(v.extra_start + i)
+            if zst_value_has_live_heap_resource(child):
+                return true
+        false
+
+    mut fn load_zst_value(elem_ty: i32, node: i32) -> ComptimeControl:
+        if elem_ty != 0:
+            let want = sema.resolve_alias(elem_ty as TypeId) as i32
+            var zi = zst_heap_values.len() - 1
+            while zi >= 0:
+                let cand = &zst_heap_values[zi]
+                if cand.type_id != 0 and (sema.resolve_alias(cand.type_id as TypeId) as i32) == want and zst_value_has_live_heap_resource(cand):
+                    return comptime_control_value(comptime_value_share(cand))
+                zi = zi - 1
+            let defv = default_value_for_type(want, node)
+            if defv.kind != ComptimeValueKind.CV_INVALID:
+                return comptime_control_value(defv)
+            return comptime_control_value(comptime_value_void(want))
+        comptime_control_value(comptime_value_void(sema.ty_void as i32))
+
     mut fn store_through_ptr(ptr: &ComptimeValue, elem_index: i64, value: &ComptimeValue, node: i32) -> ComptimeControl:
         let pt_res = sema.resolve_alias(ptr.type_id as TypeId)
         let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: comptime_value_semantic_type(value)
         let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
+        if es == 0:
+            if test_resources.len() > 0:
+                test_transfer(value, CT_HEAP, CT_TEMPORARY)
+                if zst_value_has_live_heap_resource(value):
+                    zst_heap_values.push(comptime_value_clone(value))
+            return comptime_control_value(comptime_value_void(sema.ty_void as i32))
         let off = arena_check_access(ptr.data0 + elem_index * es, ptr.prov_alloc, ptr.prov_op, es, "write", node)
         if off < 0:
             return comptime_control_error()
@@ -3222,6 +3256,8 @@ impl ComptimeEvaluator:
         let pt_res = sema.resolve_alias(ptr.type_id as TypeId)
         let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: node_type_or(fallback_node, 0)
         let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
+        if es == 0:
+            return load_zst_value(elem_ty, node)
         let off = arena_check_access(ptr.data0 + elem_index * es, ptr.prov_alloc, ptr.prov_op, es, "read", node)
         if off < 0:
             return comptime_control_error()
@@ -8705,13 +8741,7 @@ impl ComptimeEvaluator:
             return test_try(node, inner.value)
         if op == UnaryOp.UOP_DEREF:
             if inner.value.kind == ComptimeValueKind.CV_PTR:
-                let pt_res = sema.resolve_alias(inner.value.type_id as TypeId)
-                let elem_ty = if sema.get_type_kind(pt_res) == TypeKind.TY_PTR: sema.get_type_d0(pt_res) else: node_type_or(node, 0)
-                let es = if elem_ty != 0: sema.type_layout_size_of(elem_ty) else: 1
-                let off = arena_check_access(inner.value.data0, inner.value.prov_alloc, inner.value.prov_op, es, "read", node)
-                if off < 0:
-                    return comptime_control_error()
-                return arena_load_value(inner.value.prov_alloc, off, elem_ty, node)
+                return load_through_ptr(inner.value, 0, node, node)
             if inner.value.kind == ComptimeValueKind.CV_REF:
                 return deref_ref_value(inner.value, node)
             return comptime_control_value(inner.value)
@@ -10218,7 +10248,7 @@ impl ComptimeEvaluator:
             return eval_variant_constructor_call(fn_sym, ast.get_data1(node as NodeId), arg_count, node)
         if sema.precondition_form_calls.contains(node):
             return eval_precondition_form(fn_sym, ast.get_data1(node as NodeId), arg_count, node)
-        if find_fn_decl_node(fn_sym) == 0 and fn_sym != sema.syms.src and fn_sym != sema.syms.embed_file:
+        if find_fn_decl_node(fn_sym) == 0 and fn_sym != sema.syms.src and fn_sym != sema.syms.embed_file and not sema.is_comptime_arena_builtin(pool.resolve(fn_sym as Symbol)):
             let self_slot = lookup_slot_index(pool.intern("self") as i32)
             if self_slot >= 0:
                 let self_sig = read_slot_value(self_slot, node)
@@ -10627,7 +10657,7 @@ impl ComptimeEvaluator:
         last_call_has_mut_receiver = 0
         last_call_mut_receiver = comptime_value_invalid()
         let fn_name = with_str_clone_ref(pool.resolve(fn_sym as Symbol))
-        if fn_name == "with_alloc" or fn_name == "with_alloc_zeroed" or fn_name == "with_alloc_aligned":
+        if fn_name == "with_alloc" or fn_name == "with_alloc_zeroed" or fn_name == "with_alloc_aligned" or fn_name == "__with_global_alloc" or fn_name == "__with_global_alloc_zeroed":
             let argc = if fn_name == "with_alloc": 1 else: 2
             if arg_values.len() != argc: return fail(node, "wrong allocation argument count")
             for arg in arg_values:
@@ -10641,7 +10671,7 @@ impl ComptimeEvaluator:
                 if size < 0 or (sz > 0 and size > 67108864 / sz):
                     return fail(node, "invalid zeroed allocation size")
                 sz *= size
-            else if fn_name == "with_alloc_aligned":
+            else if fn_name == "with_alloc_aligned" or fn_name == "__with_global_alloc" or fn_name == "__with_global_alloc_zeroed":
                 alignment = comptime_value_intlike(arg_values[1])
                 if alignment <= 0 or alignment > 67108864 or (alignment & (alignment - 1)) != 0:
                     return fail(node, "invalid allocation alignment")
@@ -10650,13 +10680,44 @@ impl ComptimeEvaluator:
                 return comptime_control_error()
             let ptr_ty = sema.ensure_exact_type(TypeKind.TY_PTR, sema.ty_u8 as i32, 1, 0) as i32
             return comptime_control_value(comptime_value_ptr(ptr_ty, arena_allocs[aid - 1].base_addr, aid, 0))
-        if fn_name == "with_free":
-            if arg_values.len() != 1:
-                return fail(node, "with_free expects one pointer argument in comptime")
+        if fn_name == "with_free" or fn_name == "__with_global_dealloc":
+            let want_argc = if fn_name == "with_free": 1 else: 3
+            if arg_values.len() != want_argc:
+                return fail(node, fn_name ++ " wrong argument count in comptime")
             let pval = arg_values[0]
             if pval.kind != ComptimeValueKind.CV_PTR and not comptime_value_is_intlike(pval):
-                return fail(node, "with_free argument must be a pointer in comptime")
+                return fail(node, fn_name ++ " argument must be a pointer in comptime")
+            if fn_name == "__with_global_dealloc":
+                let dsz = comptime_value_intlike(arg_values[1])
+                let dal = comptime_value_intlike(arg_values[2])
+                if dsz <= 0 or dal <= 0 or (dal & (dal - 1)) != 0:
+                    return fail(node, "invalid __with_global_dealloc size or alignment in comptime")
             return arena_free(pval, node)
+        if fn_name == "__with_global_realloc":
+            if arg_values.len() != 4:
+                return fail(node, "__with_global_realloc expects four arguments in comptime")
+            let pval = arg_values[0]
+            let old_sz = comptime_value_intlike(arg_values[1])
+            let alignment = comptime_value_intlike(arg_values[2])
+            let new_sz = comptime_value_intlike(arg_values[3])
+            if new_sz <= 0 or alignment <= 0 or (alignment & (alignment - 1)) != 0:
+                return fail(node, "invalid __with_global_realloc arguments")
+            let aid = arena_alloc(new_sz, ComptimeArenaKind.ARENA_HEAP, 0, node, alignment)
+            if aid <= 0:
+                return comptime_control_error()
+            let ptr_ty = sema.ensure_exact_type(TypeKind.TY_PTR, sema.ty_u8 as i32, 1, 0) as i32
+            let new_ptr = comptime_value_ptr(ptr_ty, arena_allocs[aid - 1].base_addr, aid, 0)
+            let copy_n = if old_sz < new_sz: old_sz else: new_sz
+            if copy_n > 0:
+                let mc = arena_memcpy(new_ptr, pval, copy_n, node)
+                if mc.kind == ComptimeControlKind.CTL_ERROR:
+                    return mc
+            let fr = arena_free(pval, node)
+            if fr.kind == ComptimeControlKind.CTL_ERROR:
+                return fr
+            return comptime_control_value(new_ptr)
+        if fn_name == "__with_oom_panic":
+            return fail(node, "out of memory")
         if fn_name == "with_memcpy" or fn_name == "with_memmove":
             if arg_values.len() != 3:
                 return fail(node, fn_name ++ " expects three arguments in comptime")

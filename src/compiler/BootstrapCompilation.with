@@ -186,6 +186,8 @@ impl BootstrapCompilation:
                 sema.no_std = 1
             if zcu.project_config.alloc_mode or config.alloc_mode:
                 sema.alloc = 1
+            if zcu.project_config.emit_object_only or config.emit_object_only:
+                sema.emit_object_only = 1
         if not reuse_checked_sema:
             sema.check_module()
         sema.preregister_mir_types()

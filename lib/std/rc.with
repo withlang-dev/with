@@ -1,9 +1,10 @@
 // std.rc — explicit reference-counted ownership.
 
-use std.collections
 use std.traits
-use rt.rt_core
 
+extern fn __with_global_alloc(size: usize, align: usize) -> *mut u8
+extern fn __with_global_dealloc(ptr: *mut u8, size: usize, align: usize)
+extern fn __with_oom_panic() -> Never
 
 type RcControl {
     strong: i64,
@@ -14,13 +15,26 @@ type RcControl {
 pub type Rc[T] { ptr: *mut u8 }
 
 pub fn Rc.new[T](value: T) -> Rc[T]:
-    let value_ptr = with_alloc(sizeof[T]() as i64) as *mut T
+    let size = sizeof[T]() as usize
+    let align = alignof[T]() as usize
+    var value_ptr = align as *mut T
+    if size > 0usize:
+        let raw = __with_global_alloc(size, align)
+        if raw as usize == 0usize:
+            __with_oom_panic()
+        value_ptr = raw as *mut T
     // Move-assign through the pointer: consumes `value` without running its
-    // drop (the heap slot now owns it) — the memcpy-of-&raw idiom left the
-    // caller's copy owned and double-dropped the payload (std.box had the
-    // identical bug).
+    // drop (the heap slot now owns it).
     unsafe { *value_ptr = value }
-    let ptr = with_alloc(sizeof[RcControl]() as i64) as *mut RcControl
+    let ctrl_size = sizeof[RcControl]() as usize
+    let ctrl_align = alignof[RcControl]() as usize
+    let ptr = __with_global_alloc(ctrl_size, ctrl_align) as *mut RcControl
+    if ptr as usize == 0usize:
+        let rolled = unsafe { *value_ptr }
+        drop(rolled)
+        if size > 0usize:
+            __with_global_dealloc(value_ptr as *mut u8, size, align)
+        __with_oom_panic()
     unsafe { (*ptr).strong = 1 }
     unsafe { (*ptr).value = value_ptr as *mut u8 }
     Rc { ptr: ptr as *mut u8 }
@@ -52,16 +66,33 @@ impl[T] Drop for Rc[T]:
             let value_ptr = unsafe { (*control).value } as *mut T
             let value = unsafe { *value_ptr }
             drop(value)
-            with_free(value_ptr as *mut u8)
-            with_free(control as *mut u8)
+            let size = sizeof[T]() as usize
+            if size > 0usize:
+                __with_global_dealloc(value_ptr as *mut u8, size, alignof[T]() as usize)
+            __with_global_dealloc(control as *mut u8, sizeof[RcControl]() as usize, alignof[RcControl]() as usize)
 
 /// `Arc[T]` is a thread-safe, explicitly cloned shared owner.
 pub type Arc[T] { ptr: *mut u8 }
 
 pub fn Arc.new[T](value: T) -> Arc[T]:
-    let value_ptr = with_alloc(sizeof[T]() as i64) as *mut T
+    let size = sizeof[T]() as usize
+    let align = alignof[T]() as usize
+    var value_ptr = align as *mut T
+    if size > 0usize:
+        let raw = __with_global_alloc(size, align)
+        if raw as usize == 0usize:
+            __with_oom_panic()
+        value_ptr = raw as *mut T
     unsafe { *value_ptr = value }
-    let ptr = with_alloc(sizeof[RcControl]() as i64) as *mut RcControl
+    let ctrl_size = sizeof[RcControl]() as usize
+    let ctrl_align = alignof[RcControl]() as usize
+    let ptr = __with_global_alloc(ctrl_size, ctrl_align) as *mut RcControl
+    if ptr as usize == 0usize:
+        let rolled = unsafe { *value_ptr }
+        drop(rolled)
+        if size > 0usize:
+            __with_global_dealloc(value_ptr as *mut u8, size, align)
+        __with_oom_panic()
     unsafe { (*ptr).value = value_ptr as *mut u8 }
     let strong_ptr = &raw mut (unsafe *ptr).strong as *mut i64
     unsafe *strong_ptr = 1
@@ -97,5 +128,7 @@ impl[T] Drop for Arc[T]:
             let value_ptr = unsafe { (*control).value } as *mut T
             let value = unsafe { *value_ptr }
             drop(value)
-            with_free(value_ptr as *mut u8)
-            with_free(control as *mut u8)
+            let size = sizeof[T]() as usize
+            if size > 0usize:
+                __with_global_dealloc(value_ptr as *mut u8, size, alignof[T]() as usize)
+            __with_global_dealloc(control as *mut u8, sizeof[RcControl]() as usize, alignof[RcControl]() as usize)

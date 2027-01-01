@@ -110,14 +110,20 @@ impl Zcu:
         let mir_ptr = &raw const backend_mir as i64
         let assign = codegen_units_assign_from_mir(mir_ptr, unit_count)
         let main_sym = last_sema.pool_lookup_symbol("main")
-        if main_sym != 0:
-            var mi = 0
-            while mi < assign.fn_syms.len():
-                if assign.fn_syms[mi] == main_sym:
-                    let main_slot = mi as i64
-                    with assign.units.slot(main_slot) as mut unit_slot:
-                        unit_slot.set(0)
-                mi = mi + 1
+        let start_sym = last_sema.pool_lookup_symbol("_start")
+        var mi = 0
+        while mi < assign.fn_syms.len():
+            let fsym = assign.fn_syms[mi]
+            var pin_u0 = (main_sym != 0 and fsym == main_sym) or (start_sym != 0 and fsym == start_sym)
+            if not pin_u0:
+                let fnode = last_sema.fn_symbol_decl_node(fsym)
+                if fnode != 0 and pool.kind(fnode as NodeId) == NodeKind.NK_FN_DECL and (pool.get_data2(fnode as NodeId) / FnFlags.ENTRY) % 2 == 1:
+                    pin_u0 = true
+            if pin_u0:
+                let main_slot = mi as i64
+                with assign.units.slot(main_slot) as mut unit_slot:
+                    unit_slot.set(0)
+            mi = mi + 1
         let t_codegen = runtime_clock_nanos()
         let emit_window = codegen_units_emit_width(unit_count, assign.total_cost)
         if do_profile:

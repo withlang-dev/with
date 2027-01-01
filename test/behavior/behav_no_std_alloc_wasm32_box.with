@@ -1,0 +1,148 @@
+//! expect-stdout: ok wasm32-box-global-alloc
+
+use std.fs
+use std.os
+use std.process
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn bytes_contains_ascii(hay: &List[u8], needle: &str) -> bool:
+    let nlen = needle.len()
+    if nlen == 0 or hay.len() < nlen:
+        return false
+    var i: isize = 0
+    while i <= hay.len() - nlen:
+        var j: isize = 0
+        var ok = true
+        while j < nlen:
+            if hay[i + j] != needle[j]:
+                ok = false
+                break
+            j += 1
+        if ok:
+            return true
+        i += 1
+    false
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let bin = if compiler.len() > 0: compiler else: "with"
+    let tmp = temp_root() ++ f"/with-behav-wasm32-box-{pid()}"
+    let _c = remove_tree(tmp)
+    assert(mkdir_p(tmp).is_ok())
+
+    let common =
+        "use std.box.Box\n" ++
+        "type BumpState { cursor: usize, end: usize }\n" ++
+        "pub type BumpAllocator { state: CriticalCell[BumpState] }\n" ++
+        "pub comptime fn BumpAllocator.new(start: usize, size: usize) -> BumpAllocator:\n" ++
+        "    BumpAllocator { state: CriticalCell.new(BumpState { cursor: start, end: start + size }) }\n" ++
+        "impl Allocator for BumpAllocator:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8:\n" ++
+        "        state.update((s) =>\n" ++
+        "            let mask = align - 1\n" ++
+        "            let aligned = (s.cursor + mask) & ~mask\n" ++
+        "            if aligned >= s.cursor and aligned <= s.end and size <= s.end - aligned:\n" ++
+        "                (BumpState { cursor: aligned + size, end: s.end }, aligned as *mut u8)\n" ++
+        "            else:\n" ++
+        "                (s, null as *mut u8)\n" ++
+        "        )\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize): ()\n" ++
+        "@[global_allocator]\n" ++
+        "global ALLOC: BumpAllocator = BumpAllocator.new(0x10000usize, 0x10000usize)\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never: unreachable()\n"
+
+    // Full LLVM wasm32 test (Box[i64], Box[Unit], Box[dyn])
+    let prog_llvm = common ++
+        "trait Measure:\n" ++
+        "    fn size_val(self: &Self) -> i32\n" ++
+        "type Item { x: i32, y: i32 }\n" ++
+        "impl Measure for Item:\n" ++
+        "    fn size_val() -> i32: self.x + self.y\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    let b = Box.new(123i32)\n" ++
+        "    let v = b.into_inner()\n" ++
+        "    let bu = Box.new(())\n" ++
+        "    drop(bu)\n" ++
+        "    let bd: Box[dyn Measure] = Box.new(Item { x: 10, y: 20 })\n" ++
+        "    let s = bd.size_val()\n" ++
+        "    drop(bd)\n" ++
+        "    v + s\n"
+
+    let src_llvm = tmp ++ "/llvm.with"
+    let ir_path = tmp ++ "/llvm.ll"
+    let obj_path = tmp ++ "/llvm.o"
+    assert(write_file(src_llvm, prog_llvm).is_ok())
+
+    let r_ir = run_to_files(&[bin, "ir", src_llvm, "--no-std", "--alloc", "--target=wasm32", "-O1"], ir_path, tmp ++ "/ir.err", 60000)
+    let ir_err = read_file(tmp ++ "/ir.err") ?? ""
+    assert(r_ir.code == 0, f"wasm32 ir failed: {ir_err}")
+    let ir = read_file(ir_path) ?? ""
+    // Target-width 32-bit i32 signatures for all 4 __with_global_* shims!
+    assert(ir.contains("@__with_global_alloc(i32") and not ir.contains("@__with_global_alloc(i64"), f"missing 32-bit __with_global_alloc in wasm32 IR:\n{ir}")
+    assert(ir.contains("@__with_global_dealloc(ptr") and not ir.contains("@__with_global_dealloc(ptr, i64"), f"missing 32-bit __with_global_dealloc in wasm32 IR")
+    assert(ir.contains("@__with_global_alloc_zeroed(i32") and not ir.contains("@__with_global_alloc_zeroed(i64"), f"missing 32-bit __with_global_alloc_zeroed in wasm32 IR")
+    assert(ir.contains("@__with_global_realloc(ptr") and not ir.contains("@__with_global_realloc(ptr, i64"), f"missing 32-bit __with_global_realloc in wasm32 IR")
+    var saw_dealloc_i32 = false
+    var saw_realloc_i32 = false
+    for line in ir.split("\n"):
+        if line.contains("define ") and line.contains("@__with_global_dealloc(") and line.contains(", i32") and not line.contains("i64"):
+            saw_dealloc_i32 = true
+        if line.contains("define ") and line.contains("@__with_global_realloc(") and line.contains(", i32") and not line.contains("i64"):
+            saw_realloc_i32 = true
+    assert(saw_dealloc_i32, f"__with_global_dealloc definition must take i32 size/align in wasm32 IR")
+    assert(saw_realloc_i32, f"__with_global_realloc definition must take i32 sizes/align in wasm32 IR")
+    // No atomics, no TLS owner, no rt_core calls!
+    assert(ir.contains("fence syncscope(\"singlethread\") seq_cst"), "missing singlethread fence")
+    assert(not ir.contains("cmpxchg"), "unexpected cmpxchg")
+    assert(not ir.contains("atomicrmw"), "unexpected atomicrmw")
+    assert(not ir.contains("__with.critical.tls_owner"), "unexpected TLS owner")
+    assert(ir.contains("call ptr @__with_global_alloc(i32"), "missing 32-bit __with_global_alloc call in wasm32 IR")
+    assert(ir.contains("call void @__with_global_dealloc(ptr"), "missing __with_global_dealloc call in wasm32 IR")
+    assert(not ir.contains("call ptr @with_alloc_aligned"), "unexpected with_alloc_aligned call in wasm32 IR")
+    assert(not ir.contains("@rt_value_is_zero"), "unexpected rt_value_is_zero in wasm32 IR")
+    assert(not ir.contains("call void @with_panic_ref"), "unexpected with_panic_ref call in wasm32 IR")
+    assert(not ir.contains("@with_fiber_"), "unexpected with_fiber_ in wasm32 IR")
+
+    let r_obj = run_to_files(&[bin, "build", src_llvm, "--no-std", "--alloc", "--target=wasm32", "--emit-obj", "-O1", "-o", obj_path], tmp ++ "/obj.out", tmp ++ "/obj.err", 60000)
+    let obj_err = read_file(tmp ++ "/obj.err") ?? ""
+    assert(r_obj.code == 0, f"wasm32 --emit-obj failed: {obj_err}")
+    let obj_bytes: List[u8] = match read_bytes(obj_path):
+        Ok(bs) => bs
+        Err(_) => []
+    assert(obj_bytes.len() > 8 and obj_bytes[0] == 0u8 and obj_bytes[1] == 97u8 and obj_bytes[2] == 115u8 and obj_bytes[3] == 109u8, "invalid wasm object")
+    assert(not bytes_contains_ascii(&obj_bytes, "with_alloc_aligned"))
+    assert(not bytes_contains_ascii(&obj_bytes, "with_free"))
+    assert(not bytes_contains_ascii(&obj_bytes, "rt_value_is_zero"))
+    assert(not bytes_contains_ascii(&obj_bytes, "with_panic_ref"))
+    assert(not bytes_contains_ascii(&obj_bytes, "with_fiber_"))
+
+    // C backend wasm32 test (thin Box + ZST Box, no dyn)
+    let prog_c = common ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    let b = Box.new(123i32)\n" ++
+        "    let v = b.into_inner()\n" ++
+        "    let bu = Box.new(())\n" ++
+        "    drop(bu)\n" ++
+        "    v\n"
+    let src_c = tmp ++ "/c_test.with"
+    let c_path = tmp ++ "/c_test.c"
+    assert(write_file(src_c, prog_c).is_ok())
+    let r_c = run_to_files(&[bin, "build", src_c, "--no-std", "--alloc", "--target=wasm32", "--emit-c", "-O1", "-o", c_path], tmp ++ "/c.out", tmp ++ "/c.err", 60000)
+    let c_err = read_file(tmp ++ "/c.err") ?? ""
+    assert(r_c.code == 0, f"wasm32 --emit-c failed: {c_err}")
+    let c_src = read_file(c_path) ?? ""
+    assert(c_src.contains("__atomic_signal_fence"))
+    assert(c_src.contains("__with_global_alloc("))
+    assert(c_src.contains("__with_global_dealloc("))
+    assert(not c_src.contains("__atomic_compare_exchange_n"))
+    assert(not c_src.contains("abort()"))
+
+    let _cleanup = remove_tree(tmp)
+    print("ok wasm32-box-global-alloc")

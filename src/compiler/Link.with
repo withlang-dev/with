@@ -1315,7 +1315,7 @@ fn link_stage_undef_contains_symbol(undef: &str, name: &str) -> bool:
 fn link_stage_undef_strip_abi_prefix(sym: &str) -> str:
     if sym.starts_with("__imp_"):
         return sym.slice(6, sym.len())
-    if sym.len() > 0 and sym[0] == '_':
+    if target_spec_os() == "Macos" and sym.len() > 0 and sym[0] == '_':
         return sym.slice(1, sym.len())
     sym.to_owned()
 
@@ -1437,12 +1437,11 @@ fn link_stage_read_u64_le_small(data: &str, offset: i32) -> i64:
     let high = link_stage_read_u32_le(data, offset + 4)
     if high != 0: -1 else: link_stage_read_u32_le(data, offset)
 
-fn link_stage_wasm_undefined_symbols(path: &str) -> str:
-    let data = runtime_read_file(path)
+fn link_stage_wasm_undefined_symbols_bytes(data: &str) -> str:
     if data.len() < 8 or data[0] != 0 or data[1] != 'a' or data[2] != 's' or data[3] != 'm':
         return "<not-wasm>"
     let size = data.len()
-    var offset: i64 = 8
+    var offset = 8i64
     let out = StringBuilder.new()
     while offset < size:
         let id = data[offset] as i32
@@ -1490,6 +1489,9 @@ fn link_stage_wasm_undefined_symbols(path: &str) -> str:
                 return "<probe-failed>"
         return out.to_str()
     out.to_str()
+
+fn link_stage_wasm_undefined_symbols(path: &str) -> str:
+    link_stage_wasm_undefined_symbols_bytes(runtime_read_file(path))
 
 fn link_stage_read_uleb(data: &str, offset: i64) -> (i64, i64):
     var result: i64 = 0
@@ -1622,11 +1624,20 @@ fn link_stage_archive_undefined_symbols_bytes(data: &str) -> str:
             else if member.len() >= 4 and member[0] == 0x7f and member[1] == 'E' and member[2] == 'L' and member[3] == 'F':
                 member_undef = link_stage_elf_undefined_symbols_bytes(member)
                 member_defs = extract_elf_symbols(member)
+            else if member.len() >= 8 and member[0] == 0 and member[1] == 'a' and member[2] == 's' and member[3] == 'm':
+                member_undef = link_stage_wasm_undefined_symbols_bytes(member)
+                let wdefs = link_stage_wasm_defined_symbols_bytes(member)
+                if not wdefs.ok:
+                    return "<probe-failed>"
+                member_defs = wdefs.symbols
             else if member.len() >= 20:
                 let machine = link_stage_read_u16_le(member, 0)
                 if machine == 0x8664 or machine == 0xaa64 or machine == 0x14c or (machine == 0 and link_stage_read_u16_le(member, 2) == 0xffff):
                     member_undef = link_stage_coff_undefined_symbols_bytes(member)
-                    member_defs = extract_coff_symbols(member)
+                    let cdefs = link_stage_coff_defined_symbols_bytes(member)
+                    if not cdefs.ok:
+                        return "<probe-failed>"
+                    member_defs = cdefs.symbols
             if member_undef == "<probe-failed>" or member_undef == "<not-elf>":
                 return "<probe-failed>"
             for def_sym in member_defs:
@@ -1681,8 +1692,371 @@ fn link_stage_undefined_symbols_for_object_for_profile(obj_path: &str, runtime_p
         with_eprint(f"warning: link: {obj_path} is no Mach-O, COFF, ELF or wasm object this compiler can read for undefined symbols; linking every embedded bundle\n")
     "<probe-failed>"
 
+type LinkDefinedSymbols {
+    ok: bool,
+    symbols: List[str],
+}
+
+type LinkRestrictedInputs {
+    ok: bool,
+    paths: List[str],
+    error: str,
+}
+
+fn link_stage_symbol_is_compiler_owned_alloc_abi(clean: &str) -> bool:
+    clean == "__with_global_alloc" or clean == "__with_global_dealloc" or clean == "__with_global_alloc_zeroed" or clean == "__with_global_realloc" or clean == "__with_oom_panic" or clean == "__with_no_std_panic"
+
 fn link_stage_symbol_is_forbidden_in_no_runtime(clean: &str) -> bool:
     clean.starts_with("with_fiber_") or clean.starts_with("with_channel_") or clean.starts_with("with_scope_") or clean == "with_runtime_init" or clean == "with_runtime_run" or clean == "with_runtime_run_one_step" or clean == "with_runtime_shutdown" or clean == "with_runtime_configure_fibers" or clean == "with_runtime_core_init" or clean == "with_runtime_has_fibers" or clean == "with_runtime_fiber_is_completed" or clean == "with_runtime_fiber_completion_sequence"
+
+fn link_stage_build_forbidden_core_alloc_set() -> HashSet[str]:
+    var out: HashSet[str] = []
+    var manifest = link_stage_runtime_manifest_text()
+    if manifest.len() == 0:
+        let variant_dir = link_stage_runtime_variant_dir()
+        if variant_dir.len() > 0:
+            manifest = runtime_read_file(variant_dir ++ "/rt.manifest")
+    if manifest.len() == 0:
+        let emb_bi = link_stage_embedded_rt_slot_index()
+        if emb_bi >= 0:
+            manifest = link_stage_embedded_obj_slice(embedded_bundle_manifest_start(emb_bi) as *const u8, embedded_bundle_manifest_end(emb_bi) as *const u8)
+    for row in bundle_manifest_rows(manifest, "provides"):
+        let sym = bundle_row_field(row, 0)
+        if sym.len() > 0 and not link_stage_symbol_is_compiler_owned_alloc_abi(sym):
+            out.insert(sym)
+    for baseline in ["with_fiber_switch", "with_fiber_prepare_initial_context", "with_alloc", "with_alloc_aligned", "with_alloc_zeroed", "with_free", "with_free_sized", "with_realloc", "with_panic", "with_panic_core", "with_panic_ref", "with_oom_panic", "with_memcpy", "with_memmove", "with_memset", "with_memcmp", "with_ewrite", "with_eprint", "with_write", "with_println_str", "with_debug_alloc_note_drop_origin", "with_debug_alloc_report_leaks", "with_vec_new_out", "with_vec_release_last", "with_vec_free_buffer_at", "with_runtime_request_cancel", "rt_alloc_aligned_sized", "rt_dealloc_sized", "rt_alloc_zeroed_sized", "rt_realloc_sized", "rt_value_is_zero", "rt_backtrace_capture", "rt_backtrace_print", "rt_env_lock", "rt_exit", "rt_mmap", "rt_munmap"]:
+        out.insert(baseline)
+    out
+
+fn link_stage_symbol_is_forbidden_in_core_alloc(clean: &str, forbidden_rt: &HashSet[str]) -> bool:
+    if link_stage_symbol_is_compiler_owned_alloc_abi(clean):
+        return false
+    if link_stage_symbol_is_forbidden_in_no_runtime(clean):
+        return true
+    forbidden_rt.contains(clean)
+
+fn link_stage_coff_bigobj_defined_symbols_bytes(data: &str) -> LinkDefinedSymbols:
+    let out = List[str].with_capacity(0)
+    if data.len() < 56:
+        return LinkDefinedSymbols { ok: false, symbols: out }
+    let version = link_stage_read_u16_le(data, 4)
+    if version < 2:
+        return LinkDefinedSymbols { ok: false, symbols: out }
+    let symtab = link_stage_read_u32_le(data, 44) as i64
+    let count = link_stage_read_u32_le(data, 48) as i64
+    if symtab == 0 or count == 0:
+        return LinkDefinedSymbols { ok: true, symbols: out }
+    if symtab < 0 or count < 0 or symtab + count * 20 > data.len():
+        return LinkDefinedSymbols { ok: false, symbols: out }
+    let strtab = symtab + count * 20
+    var i = 0i64
+    while i < count:
+        let at = symtab + i * 20
+        let value = link_stage_read_u32_le(data, at + 8)
+        let sec_raw = link_stage_read_u32_le(data, at + 12)
+        let section = if sec_raw >= 0x80000000: sec_raw - 0x100000000 else: sec_raw
+        let class = data[at + 18] as i32
+        let aux = data[at + 19] as i64
+        let defined = (class == 2 and (section > 0 or (section == 0 and value != 0))) or class == 105
+        if defined:
+            let z = link_stage_read_u32_le(data, at)
+            var nm = ""
+            if z == 0:
+                let off = link_stage_read_u32_le(data, at + 4) as i64
+                if off < 4 or strtab + off >= data.len():
+                    return LinkDefinedSymbols { ok: false, symbols: out }
+                nm = link_stage_coff_str_at(data, strtab + off)
+            else:
+                nm = link_stage_coff_short_name(data, at)
+            if nm.len() > 0:
+                out.push(nm)
+        i = i + 1 + aux
+    LinkDefinedSymbols { ok: true, symbols: out }
+
+fn link_stage_coff_defined_symbols_bytes(data: &str) -> LinkDefinedSymbols:
+    if data.len() < 20:
+        return LinkDefinedSymbols { ok: false, symbols: List[str].with_capacity(0) }
+    let machine = link_stage_read_u16_le(data, 0)
+    if machine == 0 and link_stage_read_u16_le(data, 2) == 0xffff:
+        return link_stage_coff_bigobj_defined_symbols_bytes(data)
+    if machine != 0x8664 and machine != 0xaa64 and machine != 0xa641 and machine != 0x14c and machine != 0x1c4:
+        return LinkDefinedSymbols { ok: false, symbols: List[str].with_capacity(0) }
+    LinkDefinedSymbols { ok: true, symbols: extract_coff_symbols(data) }
+
+fn link_stage_wasm_defined_symbols_bytes(data: &str) -> LinkDefinedSymbols:
+    let out = List[str].with_capacity(0)
+    if data.len() < 8 or data[0] != 0 or data[1] != 'a' or data[2] != 's' or data[3] != 'm':
+        return LinkDefinedSymbols { ok: false, symbols: out }
+    let size = data.len()
+    var offset = 8i64
+    while offset < size:
+        let id = data[offset] as i32
+        let (section_len, after_len) = link_stage_read_uleb(data, offset + 1)
+        if section_len < 0 or after_len < 0 or after_len + section_len > size:
+            return LinkDefinedSymbols { ok: false, symbols: out }
+        let section_end = after_len + section_len
+        if id == 7:
+            let (count, after_count) = link_stage_read_uleb(data, after_len)
+            if count < 0:
+                return LinkDefinedSymbols { ok: false, symbols: out }
+            var p = after_count
+            for _ in 0..count:
+                let (nlen, after_nlen) = link_stage_read_uleb(data, p)
+                if nlen < 0 or after_nlen + nlen >= section_end:
+                    return LinkDefinedSymbols { ok: false, symbols: out }
+                let nm = data.slice(after_nlen, after_nlen + nlen)
+                p = after_nlen + nlen + 1
+                let (_, after_idx) = link_stage_read_uleb(data, p)
+                if after_idx < 0 or after_idx > section_end:
+                    return LinkDefinedSymbols { ok: false, symbols: out }
+                p = after_idx
+                if nm.len() > 0:
+                    out.push(nm)
+        else if id == 0:
+            let (cname_len, after_cn) = link_stage_read_uleb(data, after_len)
+            if cname_len < 0 or after_cn + cname_len > section_end:
+                return LinkDefinedSymbols { ok: false, symbols: out }
+            let cname = data.slice(after_cn, after_cn + cname_len)
+            if cname == "linking":
+                let (ver, after_ver) = link_stage_read_uleb(data, after_cn + cname_len)
+                if ver != 2 or after_ver < 0 or after_ver > section_end:
+                    return LinkDefinedSymbols { ok: false, symbols: out }
+                var sp = after_ver
+                while sp < section_end:
+                    let sub_id = data[sp] as i32
+                    let (sub_len, after_sl) = link_stage_read_uleb(data, sp + 1)
+                    if sub_len < 0 or after_sl + sub_len > section_end:
+                        return LinkDefinedSymbols { ok: false, symbols: out }
+                    let sub_end = after_sl + sub_len
+                    if sub_id == 8:
+                        let (scount, after_sc) = link_stage_read_uleb(data, after_sl)
+                        if scount < 0:
+                            return LinkDefinedSymbols { ok: false, symbols: out }
+                        var tp = after_sc
+                        for _ in 0..scount:
+                            if tp >= sub_end:
+                                return LinkDefinedSymbols { ok: false, symbols: out }
+                            let skind = data[tp] as i32
+                            let (sflags, after_sf) = link_stage_read_uleb(data, tp + 1)
+                            if sflags < 0:
+                                return LinkDefinedSymbols { ok: false, symbols: out }
+                            tp = after_sf
+                            let is_undef = (sflags & 0x10) != 0
+                            let has_explicit = (sflags & 0x40) != 0
+                            if skind == 0 or skind == 2 or skind == 4 or skind == 5:
+                                let (_, after_i) = link_stage_read_uleb(data, tp)
+                                if after_i < 0 or after_i > sub_end:
+                                    return LinkDefinedSymbols { ok: false, symbols: out }
+                                tp = after_i
+                                if not is_undef or has_explicit:
+                                    let (slen, after_sn) = link_stage_read_uleb(data, tp)
+                                    if slen < 0 or after_sn + slen > sub_end:
+                                        return LinkDefinedSymbols { ok: false, symbols: out }
+                                    let snm = data.slice(after_sn, after_sn + slen)
+                                    tp = after_sn + slen
+                                    if not is_undef and snm.len() > 0:
+                                        out.push(snm)
+                            else if skind == 1:
+                                let (slen, after_sn) = link_stage_read_uleb(data, tp)
+                                if slen < 0 or after_sn + slen > sub_end:
+                                    return LinkDefinedSymbols { ok: false, symbols: out }
+                                let snm = data.slice(after_sn, after_sn + slen)
+                                tp = after_sn + slen
+                                if not is_undef:
+                                    if snm.len() > 0:
+                                        out.push(snm)
+                                    let (_, a1) = link_stage_read_uleb(data, tp)
+                                    let (_, a2) = link_stage_read_uleb(data, a1)
+                                    let (_, a3) = link_stage_read_uleb(data, a2)
+                                    if a3 < 0 or a3 > sub_end:
+                                        return LinkDefinedSymbols { ok: false, symbols: out }
+                                    tp = a3
+                            else if skind == 3:
+                                let (_, after_sec) = link_stage_read_uleb(data, tp)
+                                if after_sec < 0 or after_sec > sub_end:
+                                    return LinkDefinedSymbols { ok: false, symbols: out }
+                                tp = after_sec
+                            else:
+                                return LinkDefinedSymbols { ok: false, symbols: out }
+                    sp = sub_end
+        offset = section_end
+    LinkDefinedSymbols { ok: true, symbols: out }
+
+fn link_stage_defined_symbols_for_archive_bytes(data: &str) -> LinkDefinedSymbols:
+    let out = List[str].with_capacity(0)
+    var long_names = ""
+    var at = 8i64
+    while at + 60 <= data.len():
+        if runtime_raw_slice(data, at + 58, at + 60) != "`\n":
+            return LinkDefinedSymbols { ok: false, symbols: out }
+        var name = runtime_raw_slice(data, at, at + 16).trim().to_owned()
+        let size = ar_parse_decimal(runtime_raw_slice(data, at + 48, at + 58))
+        var body = at + 60
+        var body_len = size
+        if size < 0 or size > data.len() - body:
+            return LinkDefinedSymbols { ok: false, symbols: out }
+        if name.starts_with("#1/"):
+            let name_len = ar_parse_decimal(name.slice(3, name.len()))
+            if name_len < 0 or name_len > size:
+                return LinkDefinedSymbols { ok: false, symbols: out }
+            let raw = runtime_raw_slice(data, body, body + name_len)
+            let nul = raw.find("\0")
+            name = (if nul >= 0: raw.slice(0, nul) else: raw).to_owned()
+            body = body + name_len
+            body_len = size - name_len
+        else if name == "//":
+            long_names = runtime_raw_slice(data, body, body + size)
+            name = ""
+        else if name == "/" or name == "/SYM64/":
+            name = ""
+        else if name.starts_with("/"):
+            let offset = ar_parse_decimal(name.slice(1, name.len()))
+            if offset < 0 or offset >= long_names.len():
+                return LinkDefinedSymbols { ok: false, symbols: out }
+            let rest = long_names.slice(offset, long_names.len())
+            let end = rest.find("/\n")
+            name = (if end >= 0: rest.slice(0, end) else: rest.trim()).to_owned()
+        else if name.ends_with("/"):
+            name = name.slice(0, name.len() - 1).to_owned()
+        if name.len() > 0 and not name.starts_with("__.SYMDEF"):
+            let member = runtime_raw_slice(data, body, body + body_len)
+            var member_defs = List[str].with_capacity(0)
+            var member_ok = false
+            if member.len() >= 4 and link_stage_read_u32_le(member, 0) == 0xfeedfacf:
+                member_defs = extract_macho_symbols(member)
+                member_ok = true
+            else if member.len() >= 4 and member[0] == 0x7f and member[1] == 'E' and member[2] == 'L' and member[3] == 'F':
+                member_defs = extract_elf_symbols(member)
+                member_ok = true
+            else if member.len() >= 8 and member[0] == 0 and member[1] == 'a' and member[2] == 's' and member[3] == 'm':
+                let wd = link_stage_wasm_defined_symbols_bytes(member)
+                member_defs = wd.symbols
+                member_ok = wd.ok
+            else if member.len() >= 20:
+                let machine = link_stage_read_u16_le(member, 0)
+                if machine == 0x8664 or machine == 0xaa64 or machine == 0x14c or (machine == 0 and link_stage_read_u16_le(member, 2) == 0xffff):
+                    let cd = link_stage_coff_defined_symbols_bytes(member)
+                    member_defs = cd.symbols
+                    member_ok = cd.ok
+            if not member_ok:
+                return LinkDefinedSymbols { ok: false, symbols: out }
+            for s in member_defs:
+                out.push(s)
+        at = at + 60 + size + (size % 2)
+        while at % 8 != 0 and at + 60 <= data.len() and runtime_raw_slice(data, at + 58, at + 60) != "`\n":
+            at = at + 2
+    LinkDefinedSymbols { ok: true, symbols: out }
+
+fn link_stage_defined_symbols_for_object(obj_path: &str) -> LinkDefinedSymbols:
+    let raw = runtime_read_file(obj_path)
+    if raw.len() == 0:
+        return LinkDefinedSymbols { ok: false, symbols: List[str].with_capacity(0) }
+    if raw.starts_with("!<arch>\n"):
+        return link_stage_defined_symbols_for_archive_bytes(raw)
+    if raw.len() >= 4 and link_stage_read_u32_le(raw, 0) == 0xfeedfacf:
+        return LinkDefinedSymbols { ok: true, symbols: extract_macho_symbols(raw) }
+    if raw.len() >= 4 and raw[0] == 0x7f and raw[1] == 'E' and raw[2] == 'L' and raw[3] == 'F':
+        return LinkDefinedSymbols { ok: true, symbols: extract_elf_symbols(raw) }
+    if raw.len() >= 8 and raw[0] == 0 and raw[1] == 'a' and raw[2] == 's' and raw[3] == 'm':
+        return link_stage_wasm_defined_symbols_bytes(raw)
+    if raw.len() >= 20:
+        let machine = link_stage_read_u16_le(raw, 0)
+        if machine == 0x8664 or machine == 0xaa64 or machine == 0x14c or (machine == 0 and link_stage_read_u16_le(raw, 2) == 0xffff):
+            return link_stage_coff_defined_symbols_bytes(raw)
+    LinkDefinedSymbols { ok: false, symbols: List[str].with_capacity(0) }
+
+fn link_stage_resolve_restricted_lib(name: &str, search_paths: &List[str]) -> str:
+    for dir in search_paths:
+        let a_path = dir ++ "/lib" ++ name ++ ".a"
+        if link_stage_file_exists(a_path):
+            return a_path
+        let lib_path = dir ++ "/" ++ name ++ ".lib"
+        if link_stage_file_exists(lib_path):
+            return lib_path
+    ""
+
+fn link_stage_collect_restricted_inputs(obj_path: &str, extra_objects: &List[str], link_libs: &List[str], link_search_paths: &List[str], link_args: &List[str]) -> LinkRestrictedInputs:
+    let paths = [with_str_clone_ref(obj_path)]
+    for eo in extra_objects:
+        paths.push(with_str_clone_ref(eo))
+    let search_dirs = []
+    for sp in link_search_paths:
+        search_dirs.push(with_str_clone_ref(sp))
+    let expanded = []
+    for la in link_args:
+        if la.starts_with("@") and la.len() > 1:
+            let rsp_path = la.slice(1, la.len())
+            if not link_stage_file_exists(rsp_path):
+                return LinkRestrictedInputs { ok: false, paths, error: "unreadable response file '" ++ rsp_path ++ "'" }
+            let rsp_text = runtime_read_file(rsp_path)
+            for tok in rsp_text.split("\n"):
+                let trimmed = tok.trim()
+                if trimmed.len() > 0:
+                    for part in trimmed.split(" "):
+                        let p = part.trim()
+                        if p.len() > 0:
+                            expanded.push(p.to_owned())
+        else:
+            expanded.push(with_str_clone_ref(la))
+    var i = 0
+    while i < expanded.len():
+        let arg = expanded[i]
+        if arg == "-L" and i + 1 < expanded.len():
+            search_dirs.push(with_str_clone_ref(expanded[i + 1]))
+            i = i + 2
+            continue
+        if arg.starts_with("-L") and arg.len() > 2:
+            search_dirs.push(arg.slice(2, arg.len()).to_owned())
+            i = i + 1
+            continue
+        if (arg == "-force_load" or arg == "-Wl,-force_load") and i + 1 < expanded.len():
+            paths.push(with_str_clone_ref(expanded[i + 1]))
+            i = i + 2
+            continue
+        if arg.starts_with("-Wl,"):
+            for part in arg.slice(4, arg.len()).split(","):
+                if part.len() == 0 or part.starts_with("-"):
+                    continue
+                if link_stage_file_exists(part) and (part.ends_with(".o") or part.ends_with(".obj") or part.ends_with(".a") or part.ends_with(".lib")):
+                    paths.push(part.to_owned())
+            i = i + 1
+            continue
+        if arg == "-l" and i + 1 < expanded.len():
+            let resolved = link_stage_resolve_restricted_lib(expanded[i + 1], search_dirs)
+            if resolved.len() > 0:
+                paths.push(resolved)
+            i = i + 2
+            continue
+        if arg.starts_with("-l") and arg.len() > 2:
+            let resolved = link_stage_resolve_restricted_lib(arg.slice(2, arg.len()), search_dirs)
+            if resolved.len() > 0:
+                paths.push(resolved)
+            i = i + 1
+            continue
+        if not arg.starts_with("-") and (arg.ends_with(".o") or arg.ends_with(".obj") or arg.ends_with(".a") or arg.ends_with(".lib") or link_stage_file_exists(arg)):
+            paths.push(with_str_clone_ref(arg))
+        i = i + 1
+    for lib in link_libs:
+        let resolved = link_stage_resolve_restricted_lib(lib, search_dirs)
+        if resolved.len() > 0:
+            paths.push(resolved)
+    LinkRestrictedInputs { ok: true, paths, error: "" }
+
+fn link_stage_undef_find_forbidden_core_alloc_symbol(undef: &str, forbidden_rt: &HashSet[str]) -> str:
+    if undef.len() == 0 or undef == "<probe-failed>":
+        return ""
+    var start = 0
+    let n = undef.len()
+    while start < n:
+        var end = start
+        while end < n and undef[end] != '\n':
+            end = end + 1
+        if end > start:
+            let clean = link_stage_undef_strip_abi_prefix(undef.slice(start, end))
+            if link_stage_symbol_is_forbidden_in_core_alloc(clean, forbidden_rt):
+                return clean
+        start = end + 1
+    ""
 
 fn link_stage_undef_find_forbidden_fiber_symbol(undef: &str) -> str:
     if undef.len() == 0 or undef == "<probe-failed>":
@@ -1716,6 +2090,10 @@ fn link_stage_undefined_symbols_need_helpers_runtime(undef: &str) -> bool:
     if undef.len() == 0:
         return false
     if link_stage_undef_has_symbol_prefix(undef, "with_"):
+        return true
+    if link_stage_undef_has_symbol_prefix(undef, "__with_global_"):
+        return true
+    if link_stage_undef_has_exact_symbol(undef, "__with_oom_panic"):
         return true
     if link_stage_undef_contains_symbol(undef, "int_to_string"):
         return true
@@ -2346,6 +2724,10 @@ fn link_stage_should_use_rt_core_from_undef(undef: &str) -> bool:
         return false
     if link_stage_undef_has_symbol_prefix(undef, "with_"):
         return true
+    if link_stage_undef_has_symbol_prefix(undef, "__with_global_"):
+        return true
+    if link_stage_undef_has_exact_symbol(undef, "__with_oom_panic"):
+        return true
     false
 
 fn link_stage_undefined_symbols_need_llvm_bridge(undef: &str):
@@ -2430,6 +2812,33 @@ fn link_stage_link_object_to_binary_plan_with_units_profile(obj_path: &str, extr
             with_eprint("error: link: input references forbidden fiber/scheduler runtime " ++ why ++ " in " ++ runtime_profile_name(runtime_profile) ++ " profile")
             return link_stage_plan_fail()
     if not runtime_profile_allows_rt_bundle(runtime_profile):
+        let forbidden_rt = link_stage_build_forbidden_core_alloc_set()
+        let bad_core_undef = link_stage_undef_find_forbidden_core_alloc_symbol(undef, forbidden_rt)
+        if bad_core_undef.len() > 0:
+            with_eprint("error: link: input references forbidden runtime symbol '" ++ bad_core_undef ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+            return link_stage_plan_fail()
+        let collected = link_stage_collect_restricted_inputs(obj_path, extra_objects, link_libs, link_search_paths, link_args)
+        if not collected.ok:
+            with_eprint("error: link: " ++ collected.error ++ " in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+            return link_stage_plan_fail()
+        for chk_obj in collected.paths:
+            let inp_undef = link_stage_undefined_symbols_for_object_for_profile(chk_obj, runtime_profile)
+            if inp_undef == "<probe-failed>":
+                with_eprint("error: link: unreadable undefined-symbol table in '" ++ chk_obj ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                return link_stage_plan_fail()
+            let bad_inp_undef = link_stage_undef_find_forbidden_core_alloc_symbol(inp_undef, forbidden_rt)
+            if bad_inp_undef.len() > 0:
+                with_eprint("error: link: input '" ++ chk_obj ++ "' references forbidden runtime symbol '" ++ bad_inp_undef ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                return link_stage_plan_fail()
+            let defs = link_stage_defined_symbols_for_object(chk_obj)
+            if not defs.ok:
+                with_eprint("error: link: unreadable object or archive format in '" ++ chk_obj ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                return link_stage_plan_fail()
+            for raw_sym in defs.symbols:
+                let clean = link_stage_undef_strip_abi_prefix(raw_sym)
+                if link_stage_symbol_is_forbidden_in_core_alloc(clean, forbidden_rt):
+                    with_eprint("error: link: input '" ++ chk_obj ++ "' defines forbidden runtime symbol '" ++ clean ++ "' in " ++ runtime_profile_name(runtime_profile) ++ " profile")
+                    return link_stage_plan_fail()
         return link_stage_link_with_extras_libs_args_plan(obj_path, bin_path, extras, link_libs, link_args)
     var needs_fiber_runtime = if needs_async_runtime: 1 else: link_stage_undefined_symbols_need_fiber_runtime(undef)
     if target_spec_is_wasm():

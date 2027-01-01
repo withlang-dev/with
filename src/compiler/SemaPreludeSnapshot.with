@@ -15,7 +15,7 @@ use std.collections.Minted
 use rt.rt_core
 
 const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
-const SEMA_PRELUDE_SNAP_VERSION: i32 = 6
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 7
 
 fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
     if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
@@ -413,6 +413,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_i32_list(sema.impl_counts)
     w.write_sym_list(sema.impl_type_syms, base_sym_count)
     w.write_map_i64_pair_i32(sema.impl_generic_inst, false, true, false, base_sym_count)
+    w.write_map_i64_pair_i32(sema.generic_inst_blanket_impls, false, true, false, base_sym_count)
 
     w.write_sym_list(sema.blanket_trait_syms, base_sym_count)
     w.write_sym_list(sema.blanket_bound_syms, base_sym_count)
@@ -736,6 +737,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let impl_counts = r.read_i32_list()
     let impl_type_syms = r.read_sym_list(remap)
     let impl_generic_inst = r.read_map_i64_pair_i32(false, true, false, remap)
+    let generic_inst_blanket_impls = r.read_map_i64_pair_i32(false, true, false, remap)
 
     let blanket_trait_syms = r.read_sym_list(remap)
     let blanket_bound_syms = r.read_sym_list(remap)
@@ -1022,6 +1024,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
         sema.impl_lookup.insert(isym, ii)
     sema.impl_type_syms = impl_type_syms
     sema.impl_generic_inst = impl_generic_inst
+    sema.generic_inst_blanket_impls = generic_inst_blanket_impls
 
     sema.blanket_trait_syms = blanket_trait_syms
     sema.blanket_bound_syms = blanket_bound_syms

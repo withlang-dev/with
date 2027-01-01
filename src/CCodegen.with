@@ -869,6 +869,8 @@ impl CCodegen:
 
     mut fn find_panic_handler_c_call(msg_expr: &str) -> str:
         if sema.panic_handler_fn_sym == 0:
+            if sema.emit_object_only != 0:
+                return "__with_no_std_panic((" ++ msg_expr ++ ").ptr, (size_t)(" ++ msg_expr ++ ").len)"
             return "__builtin_trap()"
         let cname = fn_c_name(sema.panic_handler_fn_sym)
         if sema.panic_handler_param_count == 0:
@@ -3423,6 +3425,11 @@ impl CCodegen:
         let ok = body.operand_kinds[operand_id]
         let od = body.operand_d0[operand_id]
         if ok == OperandKind.OK_COPY or ok == OperandKind.OK_MOVE:
+            let p_cnt = body.place_proj_counts[od]
+            if p_cnt > 0 and body.proj_kinds[(body.place_proj_starts[od] + p_cnt - 1)] == ProjKind.PK_DEREF:
+                let deref_tid = place_sema_tid(body, od)
+                if deref_tid > 0 and sema.layout_size_cache.contains(deref_tid) and sema.type_layout_size_of_frozen(deref_tid) == 0:
+                    return zero_value_text(deref_tid)
             let text = place_text(body, od)
             let hold = if hold_active: body.operand_hold(operand_id) else: 0
             return if hold != 0: held_operand_text(body, operand_id, od, hold, text) else: text
@@ -7895,6 +7902,13 @@ impl CCodegen:
                     return "    /* dead aggregate temp */"
             let dst_place = place_text(body, d0)
             let dst_tid = place_tid(body, d0)
+            let dst_sema_tid = place_sema_tid(body, d0)
+            let d0_cnt = body.place_proj_counts[d0]
+            if d0_cnt > 0 and body.proj_kinds[(body.place_proj_starts[d0] + d0_cnt - 1)] == ProjKind.PK_DEREF and dst_sema_tid > 0 and sema.layout_size_cache.contains(dst_sema_tid) and sema.type_layout_size_of_frozen(dst_sema_tid) == 0:
+                if is_unit_rvalue(body, d1):
+                    return "    /* zero-sized deref store */"
+                let rval_zst = rvalue_text(body, d1)
+                return "    (void)(" ++ rval_zst ++ ");"
             let dst_resolved = sema.resolve_alias(dst_tid as TypeId)
             let dst_tk = sema.get_type_kind(dst_resolved)
             if rvalue_is_zero_const(body, d1):
@@ -8081,7 +8095,7 @@ impl CCodegen:
                 if body.fn_sym == sema.panic_handler_fn_sym:
                     return "    __builtin_trap();"
                 let msg_expr = if body.call_arg_counts[d1] >= 1: operand_text(body, call_arg_operand(body, d1, 0)) else: "WITH_STR_LIT(\"panic\")"
-                return "    __with_no_std_panic(" ++ msg_expr ++ ");\n    __builtin_trap();"
+                return "    __with_no_std_panic_str(" ++ msg_expr ++ ");\n    __builtin_trap();"
             if callee == "/*unresolved_call*/" or callee == "/*ambiguous_call*/" or callee == "/*ambiguous_method*/":
                 return "    abort();"
             call_lends = []
@@ -8740,7 +8754,8 @@ impl CCodegen:
                 if ast.kind(decl) != NodeKind.NK_LET_DECL:
                     continue
                 let sym = ast.get_data0(decl)
-                if prepared.contains(sym) or (ast.get_data2(decl) % 2 == 0 and not used_globals.contains(sym)):
+                let is_ga_global = sema.unit_emits_global_allocator_provider("") and sym == sema.global_allocator_sym
+                if prepared.contains(sym) or (ast.get_data2(decl) % 2 == 0 and not used_globals.contains(sym) and not is_ga_global):
                     continue
                 prepared.insert(sym, 1)
                 let tid = global_decl_tid(decl)
@@ -8859,7 +8874,8 @@ impl CCodegen:
             if kind == NodeKind.NK_LET_DECL:
                 let sym = ast.get_data0(decl)
                 let flags = ast.get_data2(decl)
-                if flags % 2 == 0 and not used_globals.contains(sym):
+                let is_ga_global = sema.unit_emits_global_allocator_provider("") and sym == sema.global_allocator_sym
+                if flags % 2 == 0 and not used_globals.contains(sym) and not is_ga_global:
                     continue
                 out.push(CGlobalDef { sym, name: global_c_name(sym), text: global_var_definition(decl) })
                 continue
@@ -8976,6 +8992,7 @@ impl CCodegen:
         name == "with_fiber_in_fiber" or name == "with_fiber_await" or name == "with_fiber_cleanup_await" or
         name == "with_fiber_cancel" or name == "with_fiber_panic_capture" or cc_str_starts_with(name, "with_println_") or
         name == "with_alloc" or name == "with_alloc_aligned" or name == "with_free" or name == "with_memcpy" or name == "with_memmove" or
+        name == "__with_global_alloc" or name == "__with_global_dealloc" or name == "__with_global_alloc_zeroed" or name == "__with_global_realloc" or name == "__with_oom_panic" or name == "__with_no_std_panic" or
         name == "with_memset" or name == "with_memcmp" or name == "with_hashmap_get_ptr" or
         name == "with_hashmap_capacity" or name == "with_hashmap_slot_occupied" or
         name == "with_hashmap_key_ptr_at" or name == "with_hashmap_value_ptr_at" or name == "with_hashmap_take_at" or
@@ -9458,7 +9475,7 @@ impl CCodegen:
         let body = closure_body_at(idx)
         for ci in 0..body.anonymous_capture_count:
             let tid = body.local_type_ids[ci + 1]
-            if sema.is_copy_frozen(tid as TypeId) == 0 and sema.get_type_kind(sema.resolve_alias(tid as TypeId)) != TypeKind.TY_STR:
+            if sema.is_copy_frozen(tid as TypeId) == 0 and (sema.no_std != 0 or sema.get_type_kind(sema.resolve_alias(tid as TypeId)) != TypeKind.TY_STR):
                 return false
         true
 
@@ -9503,9 +9520,9 @@ impl CCodegen:
                     let call = drop_call_text(f"c->env.c{ci}", body.local_type_ids[ci + 1], true)
                     if call.len() > 0:
                         drops = drops ++ " " ++ call
-                out = out ++ "static void " ++ name ++ "_drop(void* cell) " ++ cc_lbrace() ++ " " ++ cell ++ "* c = (" ++ cell ++ "*)cell; (void)c;" ++ drops ++ " with_free(cell); " ++ cc_rbrace() ++ "\n"
+                out = out ++ "static void " ++ name ++ "_drop(void* cell) " ++ cc_lbrace() ++ " " ++ cell ++ "* c = (" ++ cell ++ "*)cell; (void)c;" ++ drops ++ " __with_global_dealloc(cell, sizeof(" ++ cell ++ "), _Alignof(" ++ cell ++ ")); " ++ cc_rbrace() ++ "\n"
                 if closure_cell_clonable(idx):
-                    out = out ++ "static void* " ++ name ++ "_clone(void* old) " ++ cc_lbrace() ++ " " ++ cell ++ "* c = (" ++ cell ++ "*)with_alloc_aligned((int64_t)sizeof(" ++ cell ++ "), (int64_t)_Alignof(" ++ cell ++ ")); memcpy(c, old, sizeof(" ++ cell ++ "));"
+                    out = out ++ "static void* " ++ name ++ "_clone(void* old) " ++ cc_lbrace() ++ " " ++ cell ++ "* c = (" ++ cell ++ "*)__with_global_alloc(sizeof(" ++ cell ++ "), _Alignof(" ++ cell ++ ")); if (!c) __with_oom_panic(); memcpy(c, old, sizeof(" ++ cell ++ "));"
                     for ci in 0..count:
                         let call = copy_call_text(f"c->env.c{ci}", body.local_type_ids[ci + 1])
                         if call.len() > 0:
@@ -9571,7 +9588,7 @@ impl CCodegen:
                 out = out ++ f" memcpy(&__with_env.c{ci}, &(" ++ src ++ f"), sizeof(__with_env.c{ci}));"
             return out ++ " (" ++ pair_ty ++ ")" ++ cc_lbrace() ++ " " ++ fn_name ++ ", __with_closure_inline_ctx(&__with_env, sizeof(__with_env)) " ++ cc_rbrace() ++ "; " ++ cc_rbrace() ++ ")"
         let cell = closure_cell_struct(idx)
-        out = out ++ " " ++ cell ++ "* __with_cell = (" ++ cell ++ "*)with_alloc_aligned((int64_t)sizeof(" ++ cell ++ "), (int64_t)_Alignof(" ++ cell ++ "));"
+        out = out ++ " " ++ cell ++ "* __with_cell = (" ++ cell ++ "*)__with_global_alloc(sizeof(" ++ cell ++ "), _Alignof(" ++ cell ++ ")); if (!__with_cell) __with_oom_panic();"
         out = out ++ " __with_cell->hdr.drop_fn = " ++ fn_name ++ "_drop;"
         out = out ++ " __with_cell->hdr.clone_fn = " ++ (if closure_cell_clonable(idx): fn_name ++ "_clone;" else: "0;")
         for ci in 0..count:
@@ -9910,8 +9927,8 @@ impl CCodegen:
         out.write("#include <sys/stat.h>\n")
         out.write("#include \"with_runtime.h\"\n\n")
         if sema.no_std != 0:
-            out.write("static void __with_no_std_panic(with_str _m);\n")
-            out.write("#define with_panic(_m, _f, _l) __with_no_std_panic(_m)\n\n")
+            out.write("static void __with_no_std_panic_str(with_str _m);\n")
+            out.write("#define with_panic(_m, _f, _l) __with_no_std_panic_str(_m)\n\n")
         out.write("typedef struct { void (*drop_fn)(void*); void* (*clone_fn)(void*); } WithClosureCellHeader;\n\n")
         out.write(cc_emit_checked_arith_helpers())
         out.write(cc_emit_str_range_view_helper())
@@ -9932,6 +9949,19 @@ impl CCodegen:
             out.write("extern void* with_alloc_aligned(int64_t, int64_t);\n")
         if module_exports_c_name("with_free") == false:
             out.write("extern void with_free(void*);\n")
+        if module_exports_c_name("__with_global_alloc") == false:
+            out.write("extern void* __with_global_alloc(size_t, size_t);\n")
+        if module_exports_c_name("__with_global_dealloc") == false:
+            out.write("extern void __with_global_dealloc(void*, size_t, size_t);\n")
+        if module_exports_c_name("__with_global_alloc_zeroed") == false:
+            out.write("extern void* __with_global_alloc_zeroed(size_t, size_t);\n")
+        if module_exports_c_name("__with_global_realloc") == false:
+            out.write("extern void* __with_global_realloc(void*, size_t, size_t, size_t);\n")
+        if module_exports_c_name("__with_oom_panic") == false:
+            out.write("extern void __with_oom_panic(void);\n")
+        if sema.no_std != 0 and module_exports_c_name("__with_no_std_panic") == false:
+            out.write("extern void __with_no_std_panic(const uint8_t*, size_t);\n")
+        out.write("typedef struct " ++ cc_lbrace() ++ " int64_t strong; uint8_t* value; " ++ cc_rbrace() ++ " __with_rc_control;\n")
         if module_exports_c_name("with_memcpy") == false:
             out.write("extern void* with_memcpy(void*, const void*, int64_t);\n")
         if module_exports_c_name("with_memset") == false:
@@ -10045,8 +10075,11 @@ impl CCodegen:
         let init_of_global: HashMap[i32, i32, Minted] = [:]
         let body_count = mir_mod.bodies.len()
         let reach = CReach.new(body_count + global_defs.len())
+        let emits_ga_provider = sema.unit_emits_global_allocator_provider("")
+        let emits_no_std_panic = sema.unit_emits_no_std_panic_provider("")
         for gi in 0..global_defs.len():
-            if global_defs[gi].name.len() == 0 or emit_all: reach.mark((body_count + gi) as i32) else: reach.name(global_defs[gi].name, (body_count + gi) as i32)
+            let is_ga_global = emits_ga_provider and global_defs[gi].sym == sema.global_allocator_sym
+            if global_defs[gi].name.len() == 0 or emit_all or is_ga_global: reach.mark((body_count + gi) as i32) else: reach.name(global_defs[gi].name, (body_count + gi) as i32)
         for i in 0..mir_mod.bodies.len():
             let fn_sym = mir_body_at(i).fn_sym
             let init_global = global_init_target(fn_sym)
@@ -10055,7 +10088,8 @@ impl CCodegen:
                 if not emit_all and init_body_is_pure(init_body): init_of_global.insert(init_global, i as i32) else: reach.mark(i as i32)
                 continue
             if decls[i].len() == 0: continue
-            if emit_all or fn_sym == main_sym or not fn_c_name_is_internal(fn_sym) or (sema.no_std != 0 and (fn_sym == sema.panic_handler_fn_sym or fn_sym_has_flag(fn_sym, FnFlags.ENTRY))): reach.mark(i as i32) else: reach.name(fn_c_name(fn_sym), i as i32)
+            let is_ga_method = emits_ga_provider and (fn_sym == sema.global_allocator_alloc_sym or fn_sym == sema.global_allocator_dealloc_sym or fn_sym == sema.global_allocator_alloc_zeroed_sym or fn_sym == sema.global_allocator_realloc_sym)
+            if emit_all or is_ga_method or fn_sym == main_sym or not fn_c_name_is_internal(fn_sym) or (sema.no_std != 0 and (fn_sym == sema.panic_handler_fn_sym or fn_sym_has_flag(fn_sym, FnFlags.ENTRY))): reach.mark(i as i32) else: reach.name(fn_c_name(fn_sym), i as i32)
         reach.scan(struct_defs)
         reach.scan(closure_decls)
         let closure_texts: List[str] = []
@@ -10120,7 +10154,32 @@ impl CCodegen:
         if any_decl:
             out.write("\n")
         if sema.no_std != 0:
-            out.write("static void __with_no_std_panic(with_str _m) " ++ cc_lbrace() ++ " (void)_m; " ++ find_panic_handler_c_call("_m") ++ "; __builtin_trap(); " ++ cc_rbrace() ++ "\n\n")
+            if emits_no_std_panic:
+                out.write("void __with_no_std_panic(const uint8_t* _p, size_t _n) " ++ cc_lbrace() ++ " with_str _m = " ++ cc_lbrace() ++ " (uint8_t*)_p, (int64_t)_n " ++ cc_rbrace() ++ "; (void)_m; " ++ find_panic_handler_c_call("_m") ++ "; __builtin_trap(); " ++ cc_rbrace() ++ "\n")
+                out.write("void __with_oom_panic(void) " ++ cc_lbrace() ++ " __with_no_std_panic((const uint8_t*)\"out of memory\", 13); __builtin_trap(); " ++ cc_rbrace() ++ "\n")
+            out.write("static void __with_no_std_panic_str(with_str _m) " ++ cc_lbrace() ++ " (void)_m; " ++ find_panic_handler_c_call("_m") ++ "; __builtin_trap(); " ++ cc_rbrace() ++ "\n\n")
+        if emits_ga_provider:
+            out.write(emit_c_global_allocator_providers())
+        else if sema.no_std == 0 and sema.has_program_entry != 0 and sema.global_allocator_decl_node == 0:
+            if module_exports_c_name("rt_alloc_aligned_sized") == false:
+                out.write("extern uint8_t* rt_alloc_aligned_sized(uintptr_t, uintptr_t);\n")
+            if module_exports_c_name("rt_dealloc_sized") == false:
+                out.write("extern void rt_dealloc_sized(uint8_t*, uintptr_t, uintptr_t);\n")
+            if module_exports_c_name("rt_alloc_zeroed_sized") == false:
+                out.write("extern uint8_t* rt_alloc_zeroed_sized(uintptr_t, uintptr_t);\n")
+            if module_exports_c_name("rt_realloc_sized") == false:
+                out.write("extern uint8_t* rt_realloc_sized(uint8_t*, uintptr_t, uintptr_t, uintptr_t);\n")
+            out.write("void* __with_global_alloc(size_t size, size_t align) " ++ cc_lbrace() ++ " return (void*)rt_alloc_aligned_sized((uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n")
+            out.write("void __with_global_dealloc(void* ptr, size_t size, size_t align) " ++ cc_lbrace() ++ " rt_dealloc_sized((uint8_t*)ptr, (uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n")
+            out.write("void* __with_global_alloc_zeroed(size_t size, size_t align) " ++ cc_lbrace() ++ " return (void*)rt_alloc_zeroed_sized((uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n")
+            out.write("void* __with_global_realloc(void* ptr, size_t old_size, size_t align, size_t new_size) " ++ cc_lbrace() ++ " return (void*)rt_realloc_sized((uint8_t*)ptr, (uintptr_t)old_size, (uintptr_t)align, (uintptr_t)new_size); " ++ cc_rbrace() ++ "\n\n")
+        else if module_exports_c_name("rt_alloc_aligned_sized") and module_exports_c_name("rt_dealloc_sized") and module_exports_c_name("rt_alloc_zeroed_sized") and module_exports_c_name("rt_realloc_sized"):
+            out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\nvoid* __with_global_alloc(size_t size, size_t align) " ++ cc_lbrace() ++ " return (void*)rt_alloc_aligned_sized((uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n")
+            out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\nvoid __with_global_dealloc(void* ptr, size_t size, size_t align) " ++ cc_lbrace() ++ " rt_dealloc_sized((uint8_t*)ptr, (uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n")
+            out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\nvoid* __with_global_alloc_zeroed(size_t size, size_t align) " ++ cc_lbrace() ++ " return (void*)rt_alloc_zeroed_sized((uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n")
+            out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\nvoid* __with_global_realloc(void* ptr, size_t old_size, size_t align, size_t new_size) " ++ cc_lbrace() ++ " return (void*)rt_realloc_sized((uint8_t*)ptr, (uintptr_t)old_size, (uintptr_t)align, (uintptr_t)new_size); " ++ cc_rbrace() ++ "\n\n")
+        if not emits_no_std_panic and module_exports_c_name("with_oom_panic"):
+            out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\nvoid __with_oom_panic(void) " ++ cc_lbrace() ++ " with_oom_panic(); " ++ cc_rbrace() ++ "\n\n")
         if uses_critical_tls_owner:
             out.write("#if defined(__GNUC__) || defined(__clang__)\n__attribute__((weak))\n#endif\n_Thread_local unsigned char __with_critical_tls_owner = 0;\n\n")
         for proto in glue_protos: out.write(proto)
@@ -10169,6 +10228,26 @@ impl CCodegen:
         let lv = place_text(body, place_id)
         "    " ++ drop_call_text(lv, tid, guarded)
 
+    mut fn emit_c_global_allocator_providers() -> str:
+        let ga_gname = global_c_name(sema.global_allocator_sym)
+        var out = ""
+        let alloc_fn = fn_c_name(sema.global_allocator_alloc_sym)
+        let dealloc_fn = fn_c_name(sema.global_allocator_dealloc_sym)
+        let zeroed_fn = fn_c_name(sema.global_allocator_alloc_zeroed_sym)
+        let realloc_fn = fn_c_name(sema.global_allocator_realloc_sym)
+        let alloc_sig = body_sig_index(sema.global_allocator_alloc_sym)
+        let recv_is_val = alloc_sig >= 0 and sema.sig_param_uses_value_ref_abi(alloc_sig, 0)
+        let recv_arg = if recv_is_val: ga_gname else: "&" ++ ga_gname
+        if sema.global_allocator_alloc_sym != 0:
+            out = out ++ "void* __with_global_alloc(size_t size, size_t align) " ++ cc_lbrace() ++ " return (void*)" ++ alloc_fn ++ "(" ++ recv_arg ++ ", (uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n"
+        if sema.global_allocator_dealloc_sym != 0:
+            out = out ++ "void __with_global_dealloc(void* ptr, size_t size, size_t align) " ++ cc_lbrace() ++ " " ++ dealloc_fn ++ "(" ++ recv_arg ++ ", (uint8_t*)ptr, (uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n"
+        if sema.global_allocator_alloc_zeroed_sym != 0:
+            out = out ++ "void* __with_global_alloc_zeroed(size_t size, size_t align) " ++ cc_lbrace() ++ " return (void*)" ++ zeroed_fn ++ "(" ++ recv_arg ++ ", (uintptr_t)size, (uintptr_t)align); " ++ cc_rbrace() ++ "\n"
+        if sema.global_allocator_realloc_sym != 0:
+            out = out ++ "void* __with_global_realloc(void* ptr, size_t old_size, size_t align, size_t new_size) " ++ cc_lbrace() ++ " return (void*)" ++ realloc_fn ++ "(" ++ recv_arg ++ ", (uint8_t*)ptr, (uintptr_t)old_size, (uintptr_t)align, (uintptr_t)new_size); " ++ cc_rbrace() ++ "\n"
+        out ++ "\n"
+
     mut fn drop_call_text(lv: &str, tid: i32, guarded: bool) -> str:
         if not glue_needed(tid):
             return ""
@@ -10176,7 +10255,8 @@ impl CCodegen:
         if name.len() == 0:
             return ""
         let call = name ++ "(" ++ glue_arg(lv, tid) ++ ");"
-        if guarded: "if (!__with_is_zero(&(" ++ lv ++ "), sizeof(" ++ lv ++ "))) " ++ call else: call
+        let is_zst = sema.layout_size_cache.contains(tid) and sema.type_layout_size_of_frozen(tid) == 0
+        if guarded and not is_zst: "if (!__with_is_zero(&(" ++ lv ++ "), sizeof(" ++ lv ++ "))) " ++ call else: call
 
     fn glue_arg(lv: &str, tid: i32) -> str:
         if sema.get_type_kind(sema.resolve_alias(tid as TypeId)) == TypeKind.TY_ARRAY: "(" ++ lv ++ ")" else: "&(" ++ lv ++ ")"
@@ -10311,12 +10391,37 @@ impl CCodegen:
             if sema.get_type_kind(sema.resolve_alias(box_pointee as TypeId)) == TypeKind.TY_TRAIT_OBJ:
                 fail("emit-c: dropping a Box[dyn " ++ sema.type_name(box_pointee) ++ "] needs the trait's vtable drop slot, which the C backend does not lower (#1847)")
                 return "    abort();\n"
-            return "    if ((" ++ lv ++ ") != NULL) " ++ cc_lbrace() ++ " " ++ drop_call_text("(*(" ++ lv ++ "))", box_pointee, true) ++ " with_free((void*)(" ++ lv ++ ")); " ++ cc_rbrace() ++ "\n"
+            if not sema.layout_size_cache.contains(box_pointee) or not sema.layout_align_cache.contains(box_pointee):
+                fail("emit-c: Box payload missing frozen layout")
+                return "    abort();\n"
+            let b_size = sema.type_layout_size_of_frozen(box_pointee)
+            let b_align = sema.type_layout_align_of_frozen(box_pointee)
+            if b_size == 0:
+                if glue_needed(box_pointee):
+                    let zc = c_type(box_pointee, 0)
+                    return "    if ((" ++ lv ++ ") != NULL) " ++ cc_lbrace() ++ " " ++ zc ++ " __zst = " ++ zero_value_text(box_pointee) ++ "; " ++ drop_call_text("__zst", box_pointee, false) ++ " " ++ cc_rbrace() ++ "\n"
+                return "    (void)(" ++ lv ++ ");\n"
+            return "    if ((" ++ lv ++ ") != NULL) " ++ cc_lbrace() ++ " " ++ drop_call_text("(*(" ++ lv ++ "))", box_pointee, false) ++ " __with_global_dealloc((void*)(" ++ lv ++ "), (size_t)" ++ f"{b_size}" ++ ", (size_t)" ++ f"{b_align}" ++ "); " ++ cc_rbrace() ++ "\n"
         if sema.type_is_std_rc_inst(resolved):
             let payload = sema.get_generic_inst_arg(resolved, 0)
             let payload_c = c_type(payload, 0)
-            let dec = if cc_intern_resolve(intern, base) == "Arc": "__atomic_sub_fetch((int64_t*)__c, 1, __ATOMIC_ACQ_REL) == 0" else: "--(*(int64_t*)__c) == 0"
-            return "    " ++ cc_lbrace() ++ " uint8_t* __c = (uint8_t*)(" ++ lv ++ ").ptr; if (__c != NULL && " ++ dec ++ ") " ++ cc_lbrace() ++ " " ++ payload_c ++ "* __v = *(" ++ payload_c ++ "**)(__c + 8); " ++ drop_call_text("(*__v)", payload, false) ++ " with_free((void*)__v); with_free((void*)__c); " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
+            if not sema.layout_size_cache.contains(payload) or not sema.layout_align_cache.contains(payload):
+                fail("emit-c: Rc/Arc payload missing frozen layout")
+                return "    abort();\n"
+            let p_size = sema.type_layout_size_of_frozen(payload)
+            let p_align = sema.type_layout_align_of_frozen(payload)
+            let rc_ctrl_sym = sema.pool_lookup_symbol("RcControl")
+            let rc_ctrl_tid = if rc_ctrl_sym != 0: sema.lookup_named_type_visible(rc_ctrl_sym) else: 0
+            let ctrl_size_expr = if rc_ctrl_tid > 0 and sema.layout_size_cache.contains(rc_ctrl_tid): "(size_t)" ++ f"{sema.type_layout_size_of_frozen(rc_ctrl_tid)}" else: "sizeof(__with_rc_control)"
+            let ctrl_align_expr = if rc_ctrl_tid > 0 and sema.layout_align_cache.contains(rc_ctrl_tid): "(size_t)" ++ f"{sema.type_layout_align_of_frozen(rc_ctrl_tid)}" else: "_Alignof(__with_rc_control)"
+            let dec = if cc_intern_resolve(intern, base) == "Arc": "__atomic_sub_fetch(&(__c->strong), 1, __ATOMIC_ACQ_REL) == 0" else: "--(__c->strong) == 0"
+            var payload_drop = ""
+            if p_size == 0:
+                if glue_needed(payload):
+                    payload_drop = payload_c ++ " __zst = " ++ zero_value_text(payload) ++ "; " ++ drop_call_text("__zst", payload, false) ++ " "
+            else:
+                payload_drop = payload_c ++ "* __v = (" ++ payload_c ++ "*)__c->value; " ++ drop_call_text("(*__v)", payload, false) ++ " __with_global_dealloc((void*)__v, (size_t)" ++ f"{p_size}" ++ ", (size_t)" ++ f"{p_align}" ++ "); "
+            return "    " ++ cc_lbrace() ++ " __with_rc_control* __c = (__with_rc_control*)(" ++ lv ++ ").ptr; if (__c != NULL && " ++ dec ++ ") " ++ cc_lbrace() ++ " " ++ payload_drop ++ "__with_global_dealloc((void*)__c, " ++ ctrl_size_expr ++ ", " ++ ctrl_align_expr ++ "); " ++ cc_rbrace() ++ " " ++ cc_rbrace() ++ "\n"
         let sg = sema.std_generic_of(resolved)
         if sg == StdGeneric.List:
             let elem = sema.get_generic_inst_arg(resolved, 0)

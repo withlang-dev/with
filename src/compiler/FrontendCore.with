@@ -690,6 +690,8 @@ impl Zcu:
             sema.no_std = 1
         if project_config.alloc_mode:
             sema.alloc = 1
+        if project_config.emit_object_only:
+            sema.emit_object_only = 1
         if prelude_sema_intact and prelude_sema_decls > 0:
             sema.prelude_sema_decls = prelude_sema_decls
             sema.prelude_comptime_done = prelude_comptime_done
@@ -937,6 +939,8 @@ impl Zcu:
                 pre_sema.no_std = 1
             if project_config.alloc_mode:
                 pre_sema.alloc = 1
+            if project_config.emit_object_only:
+                pre_sema.emit_object_only = 1
             pre_sema.runtime_fiber_stack_size = project_config.runtime_fiber_stack_size
             pre_sema.runtime_fiber_pool_size = project_config.runtime_fiber_pool_size
             pre_sema.runtime_fiber_worker_count = project_config.runtime_fiber_worker_count

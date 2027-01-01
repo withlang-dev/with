@@ -1,0 +1,21 @@
+// std.system_alloc — hosted default Allocator implementation (D302, §18.7).
+
+use core.alloc.Allocator
+use rt.rt_core
+
+pub type SystemAllocator {}
+
+impl Allocator for SystemAllocator:
+    unsafe fn alloc(size: usize, align: usize) -> *mut u8:
+        rt_alloc_aligned_sized(size, align)
+
+    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize):
+        rt_dealloc_sized(ptr, size, align)
+
+    unsafe fn alloc_zeroed(size: usize, align: usize) -> *mut u8:
+        rt_alloc_zeroed_sized(size, align)
+
+    unsafe fn realloc(ptr: *mut u8, old_size: usize, align: usize, new_size: usize) -> *mut u8:
+        rt_realloc_sized(ptr, old_size, align, new_size)
+
+pub global SYSTEM_ALLOCATOR: SystemAllocator = SystemAllocator {}

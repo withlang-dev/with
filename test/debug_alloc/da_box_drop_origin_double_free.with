@@ -1,0 +1,16 @@
+//! expect-debug-alloc: first_drop=drop#
+// Duplicate an over-aligned Box header so two compiler-emitted Box drops free
+// the same allocation through __with_global_dealloc -> rt_dealloc_sized.
+// The debug allocator must preserve drop origins across the uniform allocator ABI.
+use std.box.Box
+extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
+
+type OverBox { @[align(64)] x: i64 }
+
+fn main:
+    let a = Box.new(OverBox { x: 42 })
+    var b = Box.new(OverBox { x: 99 })
+    unsafe:
+        let _ = with_memcpy(&raw mut b as *mut u8, &raw const a as *const u8, sizeof[Box[OverBox]]())
+    drop(a)
+    drop(b)

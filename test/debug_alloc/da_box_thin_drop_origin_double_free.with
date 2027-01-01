@@ -1,0 +1,13 @@
+//! expect-debug-alloc: first_drop=drop#
+// Duplicate an ordinary Box[i64] header so two compiler-emitted Box drops free
+// the same allocation through __with_global_dealloc -> rt_dealloc_sized.
+use std.box.Box
+extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
+
+fn main:
+    let a = Box.new(42i64)
+    var b = Box.new(99i64)
+    unsafe:
+        let _ = with_memcpy(&raw mut b as *mut u8, &raw const a as *const u8, sizeof[Box[i64]]())
+    drop(a)
+    drop(b)

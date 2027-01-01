@@ -18273,12 +18273,18 @@ fn global_initializer_creates_bodies(sema: &Sema, ast_pool: &AstPool, di: i32) -
         n = n + 1
     false
 
-fn mir_body_fn_refs(body: &MirBody):
+fn mir_body_fn_refs(sema: &Sema, pool: &InternPool, body: &MirBody):
     let out = []
     var ci = 0
     for kind in body.const_kinds:
         if kind == ConstKind.CK_FN: out.push(body.const_d0[ci])
         ci += 1
+    for msym in body.call_mono_syms:
+        if msym != 0: out.push(mir_symbol_for_pool(sema, pool, msym))
+    for sig in body.call_sig_indices:
+        if sig >= 0 and sig < sema.sig_names.len():
+            let ssym = sema.sig_names[sig]
+            if ssym != 0: out.push(mir_symbol_for_pool(sema, pool, ssym))
     out
 
 fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, mir_mod: &MirModule) -> HashMap[i32, i32, Minted]:
@@ -18304,15 +18310,48 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         if mir_mod.find_body(body_sym) < 0: continue
         let flags = ast_pool.get_data2(decl)
         let meta = ast_pool.find_fn_meta(decl)
-        var root = sema.fn_decl_is_main(decl as i32) or sema.fn_sym_is_codegen_named(fn_sym) or (flags / FnFlags.ENTRY) % 2 == 1 or (flags / FnFlags.TEST) % 2 == 1 or (flags / FnFlags.BENCH) % 2 == 1 or (flags / FnFlags.BEFORE) % 2 == 1 or (flags / FnFlags.AFTER) % 2 == 1 or (flags / FnFlags.PANIC_HANDLER) % 2 == 1 or (meta >= 0 and ast_pool.fn_meta_tp_count(meta) == 0 and ast_pool.fn_meta_tp_start(meta) != 0)
+        let skip_std_prelude_root = (not sema.has_fiber_runtime() and sema.decl_requires_fiber_runtime(di)) or (sema.no_std != 0 and sema.decl_is_std_implementation(di))
+        var root = sema.fn_decl_is_main(decl as i32) or (not skip_std_prelude_root and sema.fn_sym_is_codegen_named(fn_sym)) or (flags / FnFlags.ENTRY) % 2 == 1 or (flags / FnFlags.TEST) % 2 == 1 or (flags / FnFlags.BENCH) % 2 == 1 or (flags / FnFlags.BEFORE) % 2 == 1 or (flags / FnFlags.AFTER) % 2 == 1 or (flags / FnFlags.PANIC_HANDLER) % 2 == 1 or (meta >= 0 and ast_pool.fn_meta_tp_count(meta) == 0 and ast_pool.fn_meta_tp_start(meta) != 0)
         var s = 0
-        let skip_fiber_prelude_root = not sema.has_fiber_runtime() and sema.decl_requires_fiber_runtime(di)
-        while not root and not skip_fiber_prelude_root and s + 2 < impl_spans.len():
+        while not root and not skip_std_prelude_root and s + 2 < impl_spans.len():
             root = impl_spans[s] == ast_pool.state.files[decl] and ast_pool.get_start(decl) >= impl_spans[s + 1] and ast_pool.get_end(decl) <= impl_spans[s + 2]
             s = s + 3
         if root: pending.push(body_sym) else: unreached.insert(body_sym, 1)
+    if sema.no_std != 0:
+        for dfn in sema.debug_fmt_fns:
+            if dfn != 0:
+                unreached.insert(mir_symbol_for_pool(sema, pool, dfn), 1)
+        let keep_spec = sema_new_map_i32_i32()
+        for dpair in sema.concrete_drop_mono_syms:
+            if dpair.1 != 0:
+                keep_spec.insert(mir_symbol_for_pool(sema, pool, dpair.1), 1)
+        for msym in sema.dyn_impl_flat_mono_syms:
+            if msym != 0:
+                keep_spec.insert(mir_symbol_for_pool(sema, pool, msym), 1)
+        for bsym in mir_mod.body_fn_syms:
+            if sema.concrete_specialization_by_sym.contains(bsym) and not keep_spec.contains(bsym):
+                unreached.insert(bsym, 1)
+        for di in 0..ast_pool.decl_count():
+            if sema.decl_is_lazy_skipped(di as i32) or not sema.decl_is_std_implementation(di): continue
+            let impl_node = ast_pool.get_decl(di) as i32
+            if ast_pool.kind(impl_node as NodeId) != NodeKind.NK_IMPL_DECL or ast_pool.get_data2(impl_node as NodeId) == 0: continue
+            let trait_idx = sema.trait_idx_for_impl(impl_node)
+            if trait_idx < 0: continue
+            let first = sema.trait_method_starts[trait_idx]
+            let count = sema.trait_method_counts[trait_idx]
+            for method_idx in first..first + count:
+                let method_sym = sema.trait_method_names[method_idx]
+                if sema.trait_method_default_bodies[method_idx] != 0 and not sema.impl_decl_has_method(impl_node, method_sym):
+                    let dsym = pool.intern(sema.impl_method_symbol_text(impl_node, method_sym)) as i32
+                    if mir_mod.find_body(dsym) >= 0:
+                        unreached.insert(dsym, 1)
     for sym in mir_mod.body_fn_syms:
         if not unreached.contains(sym): pending.push(sym)
+    let ga_roots = [sema.global_allocator_alloc_sym, sema.global_allocator_dealloc_sym, sema.global_allocator_alloc_zeroed_sym, sema.global_allocator_realloc_sym, sema.panic_handler_fn_sym]
+    for gsym in ga_roots:
+        if gsym == 0: continue
+        let bsym = mir_symbol_for_pool(sema, pool, gsym)
+        if unreached.remove(bsym).is_some(): pending.push(bsym)
     for di in sema.global_init_order:
         let decl = ast_pool.get_decl(di)
         let value = ast_pool.get_data1(decl)
@@ -18320,7 +18359,7 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         if tid == 0 or mir_mod.global_init_body_syms.contains(value): continue
         let builder = MirBuilder.init(sema, ast_pool, pool, pool.intern(f"__with_init_body_{decl as i32}"))
         builder.lower_global_initializer(value, tid)
-        for named in mir_body_fn_refs(builder.body):
+        for named in mir_body_fn_refs(sema, pool, builder.body):
             if unreached.remove(named).is_some(): pending.push(named)
 
     var next = 0
@@ -18328,7 +18367,7 @@ fn mir_unreached_functions(sema: &Sema, ast_pool: &AstPool, pool: &InternPool, m
         let at = mir_mod.find_body(pending[next])
         next += 1
         if at < 0: continue
-        for named in mir_body_fn_refs(mir_mod.bodies[at]):
+        for named in mir_body_fn_refs(sema, pool, mir_mod.bodies[at]):
             if unreached.remove(named).is_some(): pending.push(named)
     unreached
 

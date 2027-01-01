@@ -1,0 +1,355 @@
+//! expect-stdout: ok b1-bump-box-rc-dyn-purity
+
+use std.fs
+use std.os
+use std.process
+use std.sysinfo
+
+fn temp_root() -> str:
+    let tmpdir = env("TMPDIR")
+    if tmpdir.len() > 0: return tmpdir
+    "/tmp"
+
+fn strip_abi_underscore(raw: &str) -> str:
+    if os() == "Macos" and raw.starts_with("_"):
+        return raw.slice(1, raw.len())
+    raw
+
+fn nm_has_forbidden_rt_symbol(nm_out: &str) -> str:
+    let forbidden_prefixes = [
+        "with_alloc", "with_free", "with_realloc", "with_panic", "with_oom_panic",
+        "with_debug_alloc_", "with_fiber_", "with_runtime_", "with_channel_",
+        "with_thread_", "with_vec_", "with_hashmap_", "with_slotmap_",
+        "with_str_", "with_arena_", "with_memcpy", "with_ewrite",
+        "rt_alloc", "rt_dealloc", "rt_free",
+        "rt_realloc", "rt_value_is_zero", "rt_backtrace_", "rt_fiber_", "rt_env_lock",
+    ]
+    for raw_line in nm_out.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0:
+            continue
+        let parts = line.split(" ")
+        var sym = ""
+        for p in parts:
+            if p.len() > 0:
+                sym = p
+        if sym.len() == 0:
+            continue
+        sym = strip_abi_underscore(sym)
+        if sym == "rt_exit" or sym == "rt_mmap" or sym == "rt_munmap":
+            return sym
+        for pref in forbidden_prefixes:
+            if sym.starts_with(pref):
+                return sym
+    ""
+
+fn nm_has_defined_symbol(nm_out: &str, name: &str) -> bool:
+    for raw_line in nm_out.split("\n"):
+        let line = raw_line.trim()
+        if line.len() == 0 or line.starts_with("U ") or line.contains(" U "):
+            continue
+        let parts = line.split(" ")
+        var sym = ""
+        for p in parts:
+            if p.len() > 0:
+                sym = p
+        sym = strip_abi_underscore(sym)
+        if sym == name:
+            return true
+    false
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    let bin = if compiler.len() > 0: compiler else: "with"
+    let tmp = temp_root() ++ f"/with-behav-b1-purity-{pid()}"
+    let _c = remove_tree(tmp)
+    assert(mkdir_p(tmp).is_ok())
+
+    // Program A: CriticalCell-backed BumpAllocator exercising Box, over-aligned Box,
+    // genuine ZSTs (Unit, EmptyZst, @[repr(C)] ZstDrop), Box[dyn Show] (POD, Drop,
+    // over-aligned, ZST-with-Drop, consuming move fn), Rc/Arc, and 24-byte move closure + clone.
+    let prog_a =
+        "use std.box.Box\n" ++
+        "use std.rc.Rc\n" ++
+        "use std.rc.Arc\n" ++
+        "var HEAP: [65536]u8 = [0u8; 65536]\n" ++
+        "global DROPS: CriticalCell[i64] = CriticalCell.new(0i64)\n" ++
+        "global ZST_DROPS: CriticalCell[i64] = CriticalCell.new(0i64)\n" ++
+        "type BumpState {\n" ++
+        "    offset: usize,\n" ++
+        "    allocs: usize,\n" ++
+        "    deallocs: usize,\n" ++
+        "    last_alloc_align: usize,\n" ++
+        "    last_dealloc_size: usize,\n" ++
+        "    last_dealloc_align: usize,\n" ++
+        "}\n" ++
+        "pub type BumpAllocator { state: CriticalCell[BumpState] }\n" ++
+        "pub comptime fn BumpAllocator.new() -> BumpAllocator:\n" ++
+        "    BumpAllocator { state: CriticalCell.new(BumpState { offset: 0usize, allocs: 0usize, deallocs: 0usize, last_alloc_align: 0usize, last_dealloc_size: 0usize, last_dealloc_align: 0usize }) }\n" ++
+        "impl Allocator for BumpAllocator:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8:\n" ++
+        "        let base = &raw mut HEAP as *mut [65536]u8 as *mut u8 as usize\n" ++
+        "        state.update((s) =>\n" ++
+        "            let cur = base + s.offset\n" ++
+        "            let mask = align - 1\n" ++
+        "            let aligned = (cur + mask) & ~mask\n" ++
+        "            let next_off = (aligned - base) + size\n" ++
+        "            if aligned >= cur and next_off <= 65536usize:\n" ++
+        "                (BumpState { offset: next_off, allocs: s.allocs + 1usize, deallocs: s.deallocs, last_alloc_align: align, last_dealloc_size: s.last_dealloc_size, last_dealloc_align: s.last_dealloc_align }, aligned as *mut u8)\n" ++
+        "            else:\n" ++
+        "                (s, null as *mut u8)\n" ++
+        "        )\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize):\n" ++
+        "        let _ = ptr\n" ++
+        "        let _u = state.update((s) =>\n" ++
+        "            (BumpState { offset: s.offset, allocs: s.allocs, deallocs: s.deallocs + 1usize, last_alloc_align: s.last_alloc_align, last_dealloc_size: size, last_dealloc_align: align }, 0i32)\n" ++
+        "        )\n" ++
+        "@[global_allocator]\n" ++
+        "global ALLOC: BumpAllocator = BumpAllocator.new()\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never: unreachable()\n" ++
+        "fn stats() -> BumpState:\n" ++
+        "    ALLOC.state.update((s) => (s, s))\n" ++
+        "type EmptyZst {}\n" ++
+        "@[repr(C)]\n" ++
+        "type ZstDrop {}\n" ++
+        "impl Drop for ZstDrop:\n" ++
+        "    move fn drop():\n" ++
+        "        let _ = ZST_DROPS.update((n) => (n + 1, 0i32))\n" ++
+        "type Align64 { @[align(64)] x: i64 }\n" ++
+        "type PodVal { v: i64 }\n" ++
+        "type DropVal { v: i64 }\n" ++
+        "impl Drop for DropVal:\n" ++
+        "    move fn drop():\n" ++
+        "        let _ = DROPS.update((n) => (n + self.v, 0i32))\n" ++
+        "type Big3 { a: i64, b: i64, c: i64 }\n" ++
+        "impl Copy for Big3\n" ++
+        "type DropBig3 { a: u8, b: u8, c: u8 }\n" ++
+        "impl Drop for DropBig3:\n" ++
+        "    move fn drop():\n" ++
+        "        let _ = DROPS.update((n) => (n + (self.a as i64) + (self.b as i64) + (self.c as i64), 0i32))\n" ++
+        "trait Show:\n" ++
+        "    fn val(self: &Self) -> i64\n" ++
+        "    move fn consume() -> i64\n" ++
+        "impl Show for PodVal:\n" ++
+        "    fn val() -> i64: self.v\n" ++
+        "    move fn consume() -> i64: self.v + 1\n" ++
+        "impl Show for DropVal:\n" ++
+        "    fn val() -> i64: self.v\n" ++
+        "    move fn consume() -> i64: self.v + 2\n" ++
+        "impl Show for Align64:\n" ++
+        "    fn val() -> i64: self.x\n" ++
+        "    move fn consume() -> i64: self.x + 3\n" ++
+        "impl Show for ZstDrop:\n" ++
+        "    fn val() -> i64: 99\n" ++
+        "    move fn consume() -> i64: 100\n" ++
+        "fn get_drops() -> i64: DROPS.update((n) => (n, n))\n" ++
+        "fn get_zst_drops() -> i64: ZST_DROPS.update((n) => (n, n))\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    if sizeof[Unit]() != 0: return 1\n" ++
+        "    if sizeof[EmptyZst]() != 0: return 2\n" ++
+        "    if sizeof[ZstDrop]() != 0: return 3\n" ++
+        "    if alignof[Align64]() != 64: return 4\n" ++
+        "    // 1. Thin Box[i64] & Box.into_inner\n" ++
+        "    let b1 = Box.new(42i64)\n" ++
+        "    if b1.as_ref() != 42: return 5\n" ++
+        "    let v1 = b1.into_inner()\n" ++
+        "    if v1 != 42: return 6\n" ++
+        "    let s1 = stats()\n" ++
+        "    if s1.allocs != 1usize or s1.deallocs != 1usize or s1.last_dealloc_size != 8usize or s1.last_dealloc_align != 8usize: return 7\n" ++
+        "    // 2. Over-aligned Box[Align64]\n" ++
+        "    let ba = Box.new(Align64 { x: 77 })\n" ++
+        "    if (ba.as_ptr() as usize) % 64usize != 0usize: return 8\n" ++
+        "    if ba.as_ref().x != 77: return 9\n" ++
+        "    drop(ba)\n" ++
+        "    let s2 = stats()\n" ++
+        "    if s2.allocs != 2usize or s2.deallocs != 2usize or s2.last_dealloc_size != (sizeof[Align64]() as usize) or s2.last_dealloc_align != 64usize: return 10\n" ++
+        "    // 3. Genuine ZST Boxes: ZERO allocator calls, Drop still runs!\n" ++
+        "    let bu = Box.new(())\n" ++
+        "    let _u_in = bu.into_inner()\n" ++
+        "    let be = Box.new(EmptyZst {})\n" ++
+        "    drop(be)\n" ++
+        "    let bz = Box.new(ZstDrop {})\n" ++
+        "    drop(bz)\n" ++
+        "    let s3 = stats()\n" ++
+        "    if s3.allocs != 2usize or s3.deallocs != 2usize: return 11\n" ++
+        "    if get_zst_drops() != 1: return 12\n" ++
+        "    // 4. Box[dyn Show]: POD, Drop, over-aligned, ZST-with-Drop, and consuming move fn\n" ++
+        "    let dp: Box[dyn Show] = Box.new(PodVal { v: 10 })\n" ++
+        "    if dp.val() != 10: return 13\n" ++
+        "    drop(dp)\n" ++
+        "    let s4 = stats()\n" ++
+        "    if s4.allocs != 3usize or s4.deallocs != 3usize or s4.last_dealloc_size != (sizeof[PodVal]() as usize) or s4.last_dealloc_align != (alignof[PodVal]() as usize): return 14\n" ++
+        "    let dd: Box[dyn Show] = Box.new(DropVal { v: 5 })\n" ++
+        "    if dd.val() != 5: return 15\n" ++
+        "    drop(dd)\n" ++
+        "    if get_drops() != 5: return 16\n" ++
+        "    let s5 = stats()\n" ++
+        "    if s5.allocs != 4usize or s5.deallocs != 4usize or s5.last_dealloc_size != (sizeof[DropVal]() as usize): return 17\n" ++
+        "    let da: Box[dyn Show] = Box.new(Align64 { x: 11 })\n" ++
+        "    if da.val() != 11: return 18\n" ++
+        "    drop(da)\n" ++
+        "    let s6 = stats()\n" ++
+        "    if s6.allocs != 5usize or s6.deallocs != 5usize or s6.last_dealloc_size != (sizeof[Align64]() as usize) or s6.last_dealloc_align != 64usize: return 19\n" ++
+        "    let dz: Box[dyn Show] = Box.new(ZstDrop {})\n" ++
+        "    if dz.val() != 99: return 20\n" ++
+        "    drop(dz)\n" ++
+        "    let s7 = stats()\n" ++
+        "    if s7.allocs != 5usize or s7.deallocs != 5usize or get_zst_drops() != 2: return 21\n" ++
+        "    let dc: Box[dyn Show] = Box.new(Align64 { x: 20 })\n" ++
+        "    if dc.consume() != 23: return 22\n" ++
+        "    let s8 = stats()\n" ++
+        "    if s8.allocs != 6usize or s8.deallocs != 6usize or s8.last_dealloc_size != (sizeof[Align64]() as usize) or s8.last_dealloc_align != 64usize: return 23\n" ++
+        "    // 5. Rc & Arc (normal, over-aligned, ZST-with-Drop)\n" ++
+        "    let r1 = Rc.new(Align64 { x: 33 })\n" ++
+        "    let r2 = r1.clone()\n" ++
+        "    if r1.strong_count() != 2 or r2.as_ref().x != 33: return 24\n" ++
+        "    drop(r1)\n" ++
+        "    drop(r2)\n" ++
+        "    let rz = Rc.new(ZstDrop {})\n" ++
+        "    drop(rz)\n" ++
+        "    if get_zst_drops() != 3: return 25\n" ++
+        "    let a1 = Arc.new(Align64 { x: 44 })\n" ++
+        "    let a2 = a1.clone()\n" ++
+        "    if a1.strong_count() != 2 or a2.as_ref().x != 44: return 26\n" ++
+        "    drop(a1)\n" ++
+        "    drop(a2)\n" ++
+        "    let az = Arc.new(ZstDrop {})\n" ++
+        "    drop(az)\n" ++
+        "    if get_zst_drops() != 4: return 27\n" ++
+        "    // 6. Heap-capturing move closure (Copy 24B + clone, and non-Copy byte-aligned 3B Drop capture)\n" ++
+        "    let big = Big3 { a: 10, b: 20, c: 30 }\n" ++
+        "    let f: fn(i64) -> i64 = move (x: i64) => big.a + big.b + big.c + x\n" ++
+        "    let g = f.clone()\n" ++
+        "    if f(1) != 61 or g(2) != 62: return 28\n" ++
+        "    drop(f)\n" ++
+        "    drop(g)\n" ++
+        "    let db = DropBig3 { a: 1u8, b: 2u8, c: 4u8 }\n" ++
+        "    let fd: fn(i64) -> i64 = move (x: i64) => (db.a as i64) + (db.b as i64) + (db.c as i64) + x\n" ++
+        "    if fd(3) != 10: return 30\n" ++
+        "    let before_fd_drop = get_drops()\n" ++
+        "    drop(fd)\n" ++
+        "    if get_drops() != before_fd_drop + 7: return 31\n" ++
+        "    let s_end = stats()\n" ++
+        "    if s_end.allocs != s_end.deallocs: return 29\n" ++
+        "    0\n"
+
+    let src_a = tmp ++ "/prog_a.with"
+    let bin_a = tmp ++ "/prog_a"
+    assert(write_file(src_a, prog_a).is_ok())
+    let r_ba = run_to_files(&[bin, "build", src_a, "--no-std", "--alloc", "-O1", "-o", bin_a], tmp ++ "/ba.out", tmp ++ "/ba.err", 60000)
+    let ba_err = read_file(tmp ++ "/ba.err") ?? ""
+    assert(r_ba.code == 0, f"Program A build failed: {ba_err}")
+    let r_ra = run_to_files(&[bin_a], tmp ++ "/ra.out", tmp ++ "/ra.err", 20000)
+    let ra_err = read_file(tmp ++ "/ra.err") ?? ""
+    assert(r_ra.code == 0, f"Program A exited {r_ra.code}: {ra_err}")
+
+    // Check Mach-O symbol table purity for Program A!
+    let r_nma = run_to_files(&["nm", "-g", bin_a], tmp ++ "/nma.out", tmp ++ "/nma.err", 20000)
+    assert(r_nma.code == 0, "nm -g failed on Program A")
+    let nma = read_file(tmp ++ "/nma.out") ?? ""
+    let bad_a = nm_has_forbidden_rt_symbol(nma)
+    assert(bad_a.len() == 0, f"Program A leaked forbidden runtime symbol: {bad_a}\n{nma}")
+    assert(nm_has_defined_symbol(nma, "__with_global_alloc"), f"missing __with_global_alloc in Program A:\n{nma}")
+    assert(nm_has_defined_symbol(nma, "__with_global_dealloc"), f"missing __with_global_dealloc in Program A:\n{nma}")
+    assert(nm_has_defined_symbol(nma, "__with_oom_panic"), f"missing __with_oom_panic in Program A:\n{nma}")
+
+    // Program B: Generic @[global_allocator] relying on default alloc_zeroed and realloc
+    // WITHOUT calling concrete alloc_zeroed/realloc directly from user code!
+    let prog_b =
+        "extern fn __with_global_alloc(size: usize, align: usize) -> *mut u8\n" ++
+        "extern fn __with_global_dealloc(ptr: *mut u8, size: usize, align: usize) -> Unit\n" ++
+        "extern fn __with_global_alloc_zeroed(size: usize, align: usize) -> *mut u8\n" ++
+        "extern fn __with_global_realloc(ptr: *mut u8, old_size: usize, align: usize, new_size: usize) -> *mut u8\n" ++
+        "var HEAP_B: [512]u8 = [0xAAu8; 512]\n" ++
+        "type GenState { offset: usize, allocs: usize, deallocs: usize }\n" ++
+        "pub type GenBump[T] { state: CriticalCell[GenState], tag: T }\n" ++
+        "pub comptime fn GenBump.new[T](tag: T) -> GenBump[T]:\n" ++
+        "    GenBump { state: CriticalCell.new(GenState { offset: 0usize, allocs: 0usize, deallocs: 0usize }), tag }\n" ++
+        "impl[T] Allocator for GenBump[T]:\n" ++
+        "    unsafe fn alloc(size: usize, align: usize) -> *mut u8:\n" ++
+        "        let base = &raw mut HEAP_B as *mut [512]u8 as *mut u8 as usize\n" ++
+        "        state.update((s) =>\n" ++
+        "            let cur = base + s.offset\n" ++
+        "            let mask = align - 1\n" ++
+        "            let aligned = (cur + mask) & ~mask\n" ++
+        "            let next_off = (aligned - base) + size\n" ++
+        "            if aligned >= cur and next_off <= 512usize:\n" ++
+        "                (GenState { offset: next_off, allocs: s.allocs + 1usize, deallocs: s.deallocs }, aligned as *mut u8)\n" ++
+        "            else:\n" ++
+        "                (s, null as *mut u8)\n" ++
+        "        )\n" ++
+        "    unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize):\n" ++
+        "        let _ = (ptr, size, align)\n" ++
+        "        let _u = state.update((s) => (GenState { offset: s.offset, allocs: s.allocs, deallocs: s.deallocs + 1usize }, 0i32))\n" ++
+        "@[global_allocator]\n" ++
+        "global GALLOC: GenBump[i32] = GenBump.new(7i32)\n" ++
+        "@[panic_handler]\n" ++
+        "fn on_panic -> Never: unreachable()\n" ++
+        "@[entry]\n" ++
+        "fn start -> i32:\n" ++
+        "    // Exercise default alloc_zeroed through __with_global_alloc_zeroed (HEAP_B starts filled with 0xAA!)\n" ++
+        "    let p = unsafe { __with_global_alloc_zeroed(32usize, 16usize) }\n" ++
+        "    if p as usize == 0usize or (p as usize) % 16usize != 0usize: return 1\n" ++
+        "    var i: usize = 0usize\n" ++
+        "    while i < 32usize:\n" ++
+        "        if unsafe *((p as usize + i) as *const u8) != 0u8: return 2\n" ++
+        "        unsafe *((p as usize + i) as *mut u8) = (i + 1usize) as u8\n" ++
+        "        i = i + 1usize\n" ++
+        "    // Exercise default realloc grow (32 -> 64)\n" ++
+        "    let p2 = unsafe { __with_global_realloc(p, 32usize, 16usize, 64usize) }\n" ++
+        "    if p2 as usize == 0usize or (p2 as usize) % 16usize != 0usize: return 3\n" ++
+        "    var j: usize = 0usize\n" ++
+        "    while j < 32usize:\n" ++
+        "        if unsafe *((p2 as usize + j) as *const u8) != (j + 1usize) as u8: return 4\n" ++
+        "        j = j + 1usize\n" ++
+        "    // Exercise default realloc OOM failure: must return null and preserve p2 & not dealloc p2!\n" ++
+        "    let before_fail = GALLOC.state.update((s) => (s, s))\n" ++
+        "    let p3 = unsafe { __with_global_realloc(p2, 64usize, 16usize, 1024usize) }\n" ++
+        "    if p3 as usize != 0usize: return 5\n" ++
+        "    let after_fail = GALLOC.state.update((s) => (s, s))\n" ++
+        "    if after_fail.deallocs != before_fail.deallocs: return 6\n" ++
+        "    if unsafe *p2 != 1u8 or unsafe *((p2 as usize + 31usize) as *const u8) != 32u8: return 7\n" ++
+        "    unsafe { __with_global_dealloc(p2, 64usize, 16usize) }\n" ++
+        "    let st = GALLOC.state.update((s) => (s, s))\n" ++
+        "    if st.allocs != 2usize or st.deallocs != 2usize or GALLOC.tag != 7i32: return 8\n" ++
+        "    0\n"
+
+    let src_b = tmp ++ "/prog_b.with"
+    let bin_b = tmp ++ "/prog_b"
+    assert(write_file(src_b, prog_b).is_ok())
+    let r_bb = run_to_files(&[bin, "build", src_b, "--no-std", "--alloc", "-O1", "-o", bin_b], tmp ++ "/bb.out", tmp ++ "/bb.err", 60000)
+    let bb_err = read_file(tmp ++ "/bb.err") ?? ""
+    assert(r_bb.code == 0, f"Program B build failed: {bb_err}")
+    let r_rb = run_to_files(&[bin_b], tmp ++ "/rb.out", tmp ++ "/rb.err", 20000)
+    assert(r_rb.code == 0, f"Program B exited {r_rb.code}")
+    let r_nmb = run_to_files(&["nm", "-g", bin_b], tmp ++ "/nmb.out", tmp ++ "/nmb.err", 20000)
+    assert(r_nmb.code == 0, "nm -g failed on Program B")
+    let nmb = read_file(tmp ++ "/nmb.out") ?? ""
+    let bad_b = nm_has_forbidden_rt_symbol(nmb)
+    assert(bad_b.len() == 0, f"Program B leaked forbidden runtime symbol: {bad_b}\n{nmb}")
+    // Verify all 4 ABI provider symbols are defined in Program B's unstripped object (before -dead_strip / LTO inlining).
+    let obj_b = tmp ++ "/prog_b.o"
+    let r_ob = run_to_files(&[bin, "build", src_b, "--no-std", "--alloc", "--emit-obj", "-O1", "-o", obj_b], tmp ++ "/ob.out", tmp ++ "/ob.err", 60000)
+    assert(r_ob.code == 0, f"Program B --emit-obj failed: {read_file(tmp ++ "/ob.err") ?? ""}")
+    let r_nmob = run_to_files(&["nm", "-g", obj_b], tmp ++ "/nmob.out", tmp ++ "/nmob.err", 20000)
+    assert(r_nmob.code == 0, "nm -g failed on Program B .o")
+    let nmob = read_file(tmp ++ "/nmob.out") ?? ""
+    assert(nm_has_defined_symbol(nmob, "__with_global_alloc"), f"missing __with_global_alloc in Program B .o:\n{nmob}")
+    assert(nm_has_defined_symbol(nmob, "__with_global_dealloc"), f"missing __with_global_dealloc in Program B .o:\n{nmob}")
+    assert(nm_has_defined_symbol(nmob, "__with_global_alloc_zeroed"), f"missing __with_global_alloc_zeroed in Program B .o:\n{nmob}")
+    assert(nm_has_defined_symbol(nmob, "__with_global_realloc"), f"missing __with_global_realloc in Program B .o:\n{nmob}")
+
+    // Reject --shared-runtime in Profile B1 for BOTH binary and --emit-shared!
+    let fake_rt_dir = tmp ++ "/fake_rt_dir"
+    assert(mkdir_p(fake_rt_dir).is_ok())
+    let r_sr = run_to_files(&[bin, "build", src_a, "--no-std", "--alloc", "--shared-runtime", fake_rt_dir, "-O1", "-o", tmp ++ "/sr_bin"], tmp ++ "/sr.out", tmp ++ "/sr.err", 60000)
+    let sr_err = read_file(tmp ++ "/sr.err") ?? ""
+    assert(r_sr.code != 0 and sr_err.contains("--shared-runtime is not allowed"), f"--shared-runtime binary must fail with profile error, got rc={r_sr.code}: {sr_err}")
+    let r_sh = run_to_files(&[bin, "build", src_a, "--no-std", "--alloc", "--emit-shared", "--shared-runtime", fake_rt_dir, "-O1", "-o", tmp ++ "/sr_lib.dylib"], tmp ++ "/sh.out", tmp ++ "/sh.err", 60000)
+    let sh_err = read_file(tmp ++ "/sh.err") ?? ""
+    assert(r_sh.code != 0 and sh_err.contains("--shared-runtime is not allowed"), f"--emit-shared --shared-runtime must fail with profile error, got rc={r_sh.code}: {sh_err}")
+
+    let _cleanup = remove_tree(tmp)
+    print("ok b1-bump-box-rc-dyn-purity")
