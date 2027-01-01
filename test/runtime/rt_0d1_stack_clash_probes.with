@@ -1,0 +1,216 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Phase 0.4 (Bundle 0D-1): LLVM inline stack-clash probes on hosted MMU POSIX targets.
+// Verifies:
+// - Escaped, non-elidable frames of 20/32/48/64 KiB (and a user function named
+//   `test_rt_fiber_fault_sp_helper`, closing P0 #3 substring-exemption bug) on a
+//   16 KiB fiber stack at -O1 touch the guard page (exit 134, "fatal: fiber stack overflow").
+// - A fitting 4 KiB frame control succeeds with exit 0.
+// - Emitted -O1 arm64 disassembly of frame_64k and test_rt_fiber_fault_sp_helper
+//   contains exact 4096-byte probe decrements (not false-matching #0x10000).
+// - with_fiber_stack_overflow_handler disassembly contains zero with_panic_ref,
+//   pthread_getspecific, with_alloc, or pthread_mutex_lock calls.
+// - Freestanding (--freestanding -O1) IR does NOT emit probe-stack attributes.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const CLASH_PROG: str = """use std.process
+
+@[noinline]
+unsafe fn escape_buf(p: *mut u8, len: i64) -> i64:
+    *p = 7u8
+    *((p as i64 + len - 1) as *mut u8) = 13u8
+    (*p as i64) + (*((p as i64 + len - 1) as *const u8) as i64)
+
+@[noinline]
+fn frame_4k() -> i64:
+    var buf: [4096]u8 = [0u8; 4096]
+    unsafe { escape_buf(&raw mut buf as *mut u8, 4096) }
+
+@[noinline]
+fn frame_20k() -> i64:
+    var buf: [20480]u8 = [0u8; 20480]
+    unsafe { escape_buf(&raw mut buf as *mut u8, 20480) }
+
+@[noinline]
+fn frame_32k() -> i64:
+    var buf: [32768]u8 = [0u8; 32768]
+    unsafe { escape_buf(&raw mut buf as *mut u8, 32768) }
+
+@[noinline]
+fn frame_48k() -> i64:
+    var buf: [49152]u8 = [0u8; 49152]
+    unsafe { escape_buf(&raw mut buf as *mut u8, 49152) }
+
+@[noinline]
+fn frame_64k() -> i64:
+    var buf: [65536]u8 = [0u8; 65536]
+    unsafe { escape_buf(&raw mut buf as *mut u8, 65536) }
+
+@[noinline]
+fn test_rt_fiber_fault_sp_helper() -> i64:
+    var buf: [65536]u8 = [0u8; 65536]
+    unsafe { escape_buf(&raw mut buf as *mut u8, 65536) }
+
+@[stack_size(16384)]
+async fn run_4k() -> i64: frame_4k()
+
+@[stack_size(16384)]
+async fn run_20k() -> i64: frame_20k()
+
+@[stack_size(16384)]
+async fn run_32k() -> i64: frame_32k()
+
+@[stack_size(16384)]
+async fn run_48k() -> i64: frame_48k()
+
+@[stack_size(16384)]
+async fn run_64k() -> i64: frame_64k()
+
+@[stack_size(16384)]
+async fn run_named_64k() -> i64: test_rt_fiber_fault_sp_helper()
+
+async fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+    if mode == "fit":
+        let t = run_4k()
+        print(t.await)
+    else if mode == "20k":
+        let t = run_20k()
+        print(t.await)
+    else if mode == "32k":
+        let t = run_32k()
+        print(t.await)
+    else if mode == "48k":
+        let t = run_48k()
+        print(t.await)
+    else if mode == "64k":
+        let t = run_64k()
+        print(t.await)
+    else if mode == "named_64k":
+        let t = run_named_64k()
+        print(t.await)
+    else:
+        print("unknown-mode")
+"""
+
+const FREESTANDING_PROG: str = """@[panic_handler]
+fn my_panic() -> Never:
+    while true: ()
+
+@[entry]
+fn start() -> i32:
+    var buf: [4096]u8 = [0u8; 4096]
+    buf[0] as i32
+"""
+
+fn has_exact_4096_probe(dis_text: &str) -> bool:
+    var has_4096_sub = false
+    var has_probe_store = false
+    for line in dis_text.split("\n"):
+        if line.contains("sub") and line.contains("sp"):
+            if line.contains("#0x1, lsl #12") or line.contains("#4096") or line.contains("#0x1000 ") or line.contains("#0x1000,") or line.ends_with("#0x1000"):
+                has_4096_sub = true
+        if line.contains("str") and line.contains("[sp]"):
+            has_probe_store = true
+    has_4096_sub and has_probe_store
+
+fn handler_has_reachable_panic_branch(dis_text: &str) -> bool:
+    let lines = dis_text.split("\n")
+    var saw_mov_134 = false
+    var saw_exit_call = false
+    var post_exit_addrs: List[str] = []
+    var capturing_post_exit = false
+    for line in lines:
+        if line.contains("with_panic_ref"):
+            if not saw_exit_call:
+                return true
+            let colon = line.find(":")
+            if colon > 0:
+                post_exit_addrs.push(line.slice(0, colon).trim())
+            capturing_post_exit = false
+        else if capturing_post_exit:
+            let colon = line.find(":")
+            if colon > 0:
+                post_exit_addrs.push(line.slice(0, colon).trim())
+        if (line.contains("\tbl\t") or line.contains(" bl ")) and (line.contains("__exit") or saw_mov_134):
+            saw_exit_call = true
+            capturing_post_exit = true
+            saw_mov_134 = false
+        else:
+            saw_mov_134 = line.contains("#0x86") and line.contains("w0")
+    if post_exit_addrs.len() > 0:
+        for line in lines:
+            if line.contains("\tb\t") or line.contains("\tb.") or line.contains("\tcbz\t") or line.contains("\tcbnz\t") or line.contains("\ttbz\t") or line.contains("\ttbnz\t"):
+                for addr in &post_exit_addrs:
+                    if line.contains(addr):
+                        return true
+    false
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-0d1-clash-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    let src = base ++ "/clash.with"
+    let bin = base ++ "/clash.bin"
+    assert(write_file(src, CLASH_PROG).is_ok())
+
+    // 1. Hosted -O1 IR carries probe-stack on user functions (including user
+    //    functions whose name contains runtime handler substrings).
+    let ir_res = run_to_files(&[compiler, "ir", src, "-O1"], base ++ "/ir.out", base ++ "/ir.err", 60000)
+    assert(ir_res.code == 0, f"ir failed: {read_file(base ++ "/ir.err") ?? ""}")
+    let ir_text = read_file(base ++ "/ir.out") ?? ""
+    assert(ir_text.contains("\"probe-stack\"=\"inline-asm\""), "emitted -O1 LLVM IR is missing \"probe-stack\"=\"inline-asm\"")
+    assert(not ir_text.contains("with-no-stack-probe"), "user program must never receive with-no-stack-probe")
+
+    // 2. Freestanding -O1 IR must NOT emit probe-stack attributes.
+    let fs_src = base ++ "/fs.with"
+    assert(write_file(fs_src, FREESTANDING_PROG).is_ok())
+    let fs_ir = run_to_files(&[compiler, "ir", "--freestanding", fs_src, "-O1"], base ++ "/fs.out", base ++ "/fs.err", 60000)
+    assert(fs_ir.code == 0, f"freestanding ir failed: {read_file(base ++ "/fs.err") ?? ""}")
+    let fs_text = read_file(base ++ "/fs.out") ?? ""
+    assert(not fs_text.contains("probe-stack"), f"freestanding -O1 IR unexpectedly emitted probe-stack:\n{fs_text}")
+
+    // 3. Build hosted binary and verify machine code disassembly strictly (never skipped).
+    let built = run_to_files(&[compiler, "build", src, "-O1", "-o", bin], base ++ "/b.out", base ++ "/b.err", 60000)
+    assert(built.code == 0, f"build failed: {read_file(base ++ "/b.err") ?? ""}")
+
+    let dis_f64 = run_to_files(&["objdump", "-d", "--disassemble-symbols=_frame_64k", bin], base ++ "/dis64.out", base ++ "/dis64.err", 30000)
+    assert(dis_f64.code == 0, f"objdump frame_64k failed: {read_file(base ++ "/dis64.err") ?? ""}")
+    let asm64 = read_file(base ++ "/dis64.out") ?? ""
+    assert(asm64.contains("_frame_64k") and has_exact_4096_probe(&asm64), f"frame_64k missing exact 4096-byte probe step:\n{asm64}")
+
+    let dis_named = run_to_files(&["objdump", "-d", "--disassemble-symbols=_test_rt_fiber_fault_sp_helper", bin], base ++ "/disnm.out", base ++ "/disnm.err", 30000)
+    assert(dis_named.code == 0, f"objdump test_rt_fiber_fault_sp_helper failed: {read_file(base ++ "/disnm.err") ?? ""}")
+    let asmnm = read_file(base ++ "/disnm.out") ?? ""
+    assert(asmnm.contains("_test_rt_fiber_fault_sp_helper") and has_exact_4096_probe(&asmnm), f"user function named like rt helper lost stack probes:\n{asmnm}")
+
+    let dis_h = run_to_files(&["objdump", "-d", "--disassemble-symbols=_with_fiber_stack_overflow_handler", bin], base ++ "/dish.out", base ++ "/dish.err", 30000)
+    assert(dis_h.code == 0, f"objdump overflow handler failed: {read_file(base ++ "/dish.err") ?? ""}")
+    let asmh = read_file(base ++ "/dish.out") ?? ""
+    assert(asmh.contains("_with_fiber_stack_overflow_handler"), f"overflow handler missing from disassembly:\n{asmh}")
+    assert(not handler_has_reachable_panic_branch(&asmh) and not asmh.contains("pthread_getspecific") and not asmh.contains("with_alloc") and not asmh.contains("pthread_mutex_lock") and not asmh.contains("malloc"), f"overflow handler contains non-async-signal-safe call:\n{asmh}")
+
+    // 4. Fitting control frame succeeds
+    let rf = run_to_files(&[bin, "fit"], base ++ "/fit.out", base ++ "/fit.err", 30000)
+    assert(rf.code == 0 and (read_file(base ++ "/fit.out") ?? "").trim() == "20", f"fit control failed rc={rf.code} out={read_file(base ++ "/fit.out") ?? ""} err={read_file(base ++ "/fit.err") ?? ""}")
+
+    // 5. Stack-clash frames (20K, 32K, 48K, 64K, named_64k) all hit guard page cleanly
+    for tag in ["20k", "32k", "48k", "64k", "named_64k"]:
+        let r = run_to_files(&[bin, tag], base ++ "/" ++ tag ++ ".out", base ++ "/" ++ tag ++ ".err", 30000)
+        let err = read_file(base ++ "/" ++ tag ++ ".err") ?? ""
+        assert(r.code == 134 and err.contains("fatal: fiber stack overflow"), f"frame {tag} escaped guard page: rc={r.code} err={err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

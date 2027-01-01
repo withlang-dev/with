@@ -14,6 +14,11 @@ extern fn rt_clock_ns() -> i64
 
 pub fn with_install_interrupt_handlers() {}
 
+pub fn rt_os_thread_runtime_enter() -> i64:
+    0
+
+pub fn rt_os_thread_runtime_exit(_tok: i64) {}
+
 pub fn with_runtime_init():
     with_runtime_note_init()
 

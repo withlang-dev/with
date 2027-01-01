@@ -90,6 +90,8 @@ extern fn LLVMDisposeModule(m: *mut u8)
 extern fn LLVMCreateBuilderInContext(ctx: *mut u8) -> *mut u8
 extern fn LLVMDisposeBuilder(b: *mut u8)
 extern fn LLVMGetModuleContext(m: *mut u8) -> *mut u8
+extern fn LLVMGetModuleFlag(m: *mut u8, key: *const u8, key_len: u64) -> *mut u8
+extern fn LLVMGetStringAttributeAtIndex(f: *mut u8, idx: u32, key: *const u8, key_len: u32) -> *mut u8
 
 extern fn LLVMInitializeAArch64TargetInfo()
 extern fn LLVMInitializeAArch64Target()
@@ -1306,6 +1308,7 @@ fn wl_emit_object(tm: i64, m: i64, path: &str) -> i32:
         path_buf[n] = 0
         let err = 0 as *mut u8
         llvm_section_per_function(m as *mut u8)
+        llvm_posix_enable_stack_probes(m as *mut u8)
         let result = LLVMTargetMachineEmitToFile(tm as *mut u8, m as *mut u8, &path_buf as *mut u8, LLVM_ObjectFile, &raw mut err)
         if result != 0 and err as i64 != 0:
             let msg = "LLVM emit error\n"
@@ -1362,10 +1365,55 @@ fn llvm_windows_enable_uwtable(m: *mut u8):
                 LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_uw)
             f = LLVMGetNextFunction(f)
 
+fn llvm_cstr_contains_bytes(p: i64, n: i64, needle: *const u8, nlen: i64) -> bool:
+    unsafe:
+        if nlen <= 0 or n < nlen:
+            return false
+        var i: i64 = 0
+        while i + nlen <= n:
+            var ok = true
+            var j: i64 = 0
+            while j < nlen:
+                if *((p + i + j) as *const u8) != *((needle as i64 + j) as *const u8):
+                    ok = false
+                    break
+                j = j + 1
+            if ok:
+                return true
+            i = i + 1
+        false
+
+fn llvm_posix_enable_stack_probes(m: *mut u8):
+    unsafe:
+        if LLVMGetModuleFlag(m, c"with-no-stack-probes".ptr as *const u8, 20 as u64) as i64 != 0:
+            return
+        let triple = LLVMGetTarget(m)
+        if triple as i64 == 0:
+            return
+        let p = triple as i64
+        let n = c_strlen(triple)
+        let is_arch_ok = llvm_cstr_contains_bytes(p, n, c"aarch64".ptr as *const u8, 7) or llvm_cstr_contains_bytes(p, n, c"arm64".ptr as *const u8, 5) or llvm_cstr_contains_bytes(p, n, c"x86_64".ptr as *const u8, 6)
+        if not is_arch_ok:
+            return
+        let is_posix_os = llvm_cstr_contains_bytes(p, n, c"darwin".ptr as *const u8, 6) or llvm_cstr_contains_bytes(p, n, c"macosx".ptr as *const u8, 6) or llvm_cstr_contains_bytes(p, n, c"linux".ptr as *const u8, 5)
+        if not is_posix_os:
+            return
+        let ctx = LLVMGetModuleContext(m)
+        let a_probe = LLVMCreateStringAttribute(ctx, c"probe-stack".ptr as *const u8, 11 as u32, c"inline-asm".ptr as *const u8, 10 as u32)
+        let a_size = LLVMCreateStringAttribute(ctx, c"stack-probe-size".ptr as *const u8, 16 as u32, c"4096".ptr as *const u8, 4 as u32)
+        var f = LLVMGetFirstFunction(m)
+        while f as i64 != 0:
+            if LLVMIsDeclaration(f) == 0:
+                if LLVMGetStringAttributeAtIndex(f, 4294967295 as u32, c"with-no-stack-probe".ptr as *const u8, 19 as u32) as i64 == 0:
+                    LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_probe)
+                    LLVMAddAttributeAtIndex(f, 4294967295 as u32, a_size)
+            f = LLVMGetNextFunction(f)
+
 fn wl_optimize(m: i64, tm: i64, level: i32):
     unsafe:
         llvm_wasm_disable_lp64_libc_builtins(m as *mut u8)
         llvm_windows_enable_uwtable(m as *mut u8)
+        llvm_posix_enable_stack_probes(m as *mut u8)
         let passes = if level == 0: "default<O0>"
             else if level == 1: "default<O1>"
             else if level == 3: "default<O3>"
@@ -1442,6 +1490,7 @@ fn wl_dump_value(v: i64): unsafe { LLVMDumpValue(v as *mut u8) }
 
 fn wl_print_ir(m: i64):
     unsafe:
+        llvm_posix_enable_stack_probes(m as *mut u8)
         let ir = LLVMPrintModuleToString(m as *mut u8)
         if ir as i64 != 0:
             let len = c_strlen(ir as *const u8)

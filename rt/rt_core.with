@@ -70,6 +70,8 @@ extern fn rt_gethostname(name: *mut u8, len: u64) -> i32
 extern fn rt_thread_spawn(start_routine: *mut u8, arg: *mut u8) -> i64
 extern fn rt_thread_join(handle: i64) -> i32
 extern fn rt_thread_detach(handle: i64) -> i32
+extern fn rt_os_thread_runtime_enter() -> i64
+extern fn rt_os_thread_runtime_exit(tok: i64)
 // Prints the current call chain to stderr where the platform can walk the
 // stack without a frame-pointer chain (Windows x64 unwind tables); a no-op
 // elsewhere. Called by with_panic_core so a panic names its site unaided.
@@ -2969,6 +2971,7 @@ pub fn with_thread_detached_live_count() -> i64:
     rt_thread_detached_live.load(.Acquire)
 
 fn rt_thread_entry(arg: *mut u8) -> *mut u8:
+    let alt_tok = rt_os_thread_runtime_enter()
     let start = arg as *mut RtThreadStart
     let ctx = (unsafe *start).ctx
     let raw = RtThreadClosureRaw { fn_ptr: (unsafe *start).fn_ptr, ctx: ctx }
@@ -2976,6 +2979,7 @@ fn rt_thread_entry(arg: *mut u8) -> *mut u8:
     (unsafe *start).result = worker(0 as *mut u8)
     let _spent: RtThreadClosureRaw = unsafe transmute[RtThreadClosureRaw](worker)
     rt_closure_env_release(ctx)
+    rt_os_thread_runtime_exit(alt_tok)
     let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_WORKER_DONE, .AcqRel) }
     if (prev & RT_THREAD_DETACHED) != 0:
         rt_free(start as *mut u8)

@@ -1,0 +1,493 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Phase 0.4 (Bundle 0D-1):
+// 1. Fiber stack overflow on EVERY non-zero worker thread (workers 1..7) reports
+//    "fatal: fiber stack overflow" with exit 134 (per-worker mlock'd sigaltstack).
+// 2. Pulled generator stack overflow on a bare OS thread (spawn_os) reports
+//    "fatal: fiber stack overflow (pulled generator)" with exit 134.
+// 3. Normal bare-OS-thread pulled generator + @[ffi_stack] inside pulled generator
+//    + FFI -> coro -> FFI nesting + bare-OS-thread task spawn/await (P0 #1 / P1 #7).
+// 4. Nested pulled generator overflows IMMEDIATELY after inner completes (no yield)
+//    proving outer guard entry is genuinely restored.
+// 5. Negative control: unrelated SIGSEGV while a fiber guard is published (synchronized)
+//    is NOT misreported as "fatal: fiber stack overflow".
+// 6. Overlapping with_runtime_core_init() rejection + wrong-thread shutdown rejection
+//    + host sigaltstack preservation & serialized init -> shutdown -> init lifecycle.
+// 7. Profile B2 (--no-runtime) with spawn_os stays free of sigaltstack/mlock/with_fiber_/rt_fiber_.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const WORKER_PROG: str = """use std.thread
+use std.sync
+use std.process
+
+extern fn with_fiber_yield()
+extern fn with_fiber_current_worker_index() -> i32
+extern fn with_runtime_core_init()
+extern fn with_runtime_core_shutdown()
+extern fn sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
+extern fn mmap(addr: *mut u8, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8
+extern fn munmap(addr: *mut u8, len: u64) -> i32
+
+var g_target_worker: Atomic[i32]
+var g_stop: Atomic[i32]
+var g_fiber_guard_ready: Atomic[i32]
+
+@[noinline]
+fn opaque_bad_addr(seed: i64) -> i64:
+    if seed == 0: 0x1000 else: seed
+
+@[noinline]
+unsafe fn trigger_bad_write(addr: i64) -> i32:
+    *(addr as *mut i64) = 0x12345678
+    1i32
+
+@[noinline]
+unsafe fn sink_bytes(p: *const u8, n: i64) -> i64:
+    *((p as i64) as *const u8) as i64 + *((p as i64 + n - 1) as *const u8) as i64
+
+@[noinline]
+fn recurse_overflow(n: i64) -> i64:
+    var pad: [256]u8 = [0u8; 256]
+    pad[0] = (n & 255) as u8
+    pad[255] = ((n >> 3) & 255) as u8
+    if n <= 0: return unsafe { sink_bytes(&raw const pad as *const u8, 256) }
+    recurse_overflow(n - 1) + unsafe { sink_bytes(&raw const pad as *const u8, 256) }
+
+@[stack_size(16384)]
+async fn overflow_on_worker(id: i32) -> i64:
+    let want = g_target_worker.load(.Acquire)
+    var tries = 0
+    while tries < 4000:
+        let w = with_fiber_current_worker_index()
+        if w == want:
+            return recurse_overflow(20000)
+        with_fiber_yield()
+        tries = tries + 1
+    id as i64
+
+gen fn gen_overflow(n: i64) -> i64:
+    yield recurse_overflow(n)
+
+gen fn gen_inner(x: i64) -> i64:
+    yield x + 1
+    yield x + 2
+
+// Overflows IMMEDIATELY after inner completes with NO intervening yield so
+// the test genuinely checks restoration of the outer guard entry.
+gen fn gen_outer_nested_immediate() -> i64:
+    var inner = gen_inner(10).pull()
+    let a = inner.next().unwrap()
+    let b = inner.next().unwrap()
+    assert(inner.next().is_none())
+    yield a + b + recurse_overflow(20000)
+
+@[ffi_stack]
+fn ffi_large_frame(tag: u8) -> i64:
+    var big: [49152]u8 = [0u8; 49152]
+    big[0] = tag
+    big[49151] = (tag +% 5u8)
+    unsafe { sink_bytes(&raw const big as *const u8, 49152) }
+
+gen fn gen_calls_ffi(tag: u8) -> i64:
+    yield ffi_large_frame(tag)
+
+@[ffi_stack]
+fn outer_ffi_with_coro_and_inner_ffi() -> i64:
+    var outer_buf: [32768]u8 = [0u8; 32768]
+    outer_buf[0] = 31u8
+    outer_buf[32767] = 41u8
+    var g = gen_calls_ffi(17u8).pull()
+    let inner_v = g.next().unwrap()
+    assert(g.next().is_none())
+    let outer_v = unsafe { sink_bytes(&raw const outer_buf as *const u8, 32768) }
+    assert(outer_v == 72, f"outer FFI frame corrupted by nested coro->FFI: {outer_v}")
+    outer_v + inner_v
+
+async fn run_ffi_coro_ffi() -> i64:
+    outer_ffi_with_coro_and_inner_ffi()
+
+async fn hold_fiber_alive() -> i32:
+    g_fiber_guard_ready.store(1, .Release)
+    while g_stop.load(.Acquire) == 0:
+        with_fiber_yield()
+    1
+
+async fn simple_task(x: i32) -> i32:
+    with_fiber_yield()
+    x + 1
+
+type YieldOnDrop {
+    tag: i32
+}
+
+impl Drop for YieldOnDrop:
+    move fn drop():
+        for _ in 0..4:
+            with_fiber_yield()
+
+gen fn gen_yield_in_drop(x: i32) -> i32:
+    if true:
+        let _y = YieldOnDrop { tag: x }
+        yield x + 1
+    yield x + 2
+
+async fn task_coro_migration(x: i32) -> i32:
+    var g = gen_yield_in_drop(x).pull()
+    let a = g.next().unwrap()
+    let b = g.next().unwrap()
+    assert(g.next().is_none())
+    let fv = ffi_large_frame((x & 31) as u8)
+    a + b + (fv as i32)
+
+async fn nested_task(x: i32) -> i32:
+    let a = simple_task(x)
+    let b = simple_task(x + 10)
+    let va = a.await
+    let vb = b.await
+    let fv = ffi_large_frame((x & 31) as u8)
+    va + vb + (fv as i32)
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+    if mode.starts_with("worker_"):
+        let want = (mode[7] - '0') as i32
+        g_target_worker.store(want, .Release)
+        var tasks: List[Task[i64]] = []
+        for i in 0..48:
+            tasks.push(overflow_on_worker(i))
+        while tasks.len() > 0:
+            let t = tasks.pop().unwrap()
+            let _ = t.await
+        print("did-not-overflow")
+    else if mode == "os_thread_coro":
+        let h = spawn_os(() =>
+            var g = gen_overflow(20000).pull()
+            let _ = g.next()
+            0i32
+        )
+        let _ = h.join()
+        print("did-not-overflow")
+    else if mode == "os_thread_coro_clean_and_ffi":
+        let h = spawn_os(() =>
+            var g = gen_calls_ffi(20u8).pull()
+            let v = g.next().unwrap()
+            assert(g.next().is_none())
+            v as i32
+        )
+        assert(h.join() == 45)
+        let tf = run_ffi_coro_ffi()
+        assert(tf.await == 72 + 39)
+        print("os-coro-ffi-ok")
+    else if mode == "os_thread_task_await":
+        let h = spawn_os(() =>
+            let t = simple_task(41)
+            t.await
+        )
+        assert(h.join() == 42)
+        print("os-task-await-ok")
+    else if mode == "concurrent_os_and_w0":
+        let h1 = spawn_os(() =>
+            var acc: i32 = 0
+            for i in 0..8:
+                let t = nested_task(i)
+                acc = acc + t.await
+            acc
+        )
+        let h2 = spawn_os(() =>
+            var acc: i32 = 0
+            for i in 0..8:
+                let t = nested_task(i + 4)
+                acc = acc + t.await
+            acc
+        )
+        var w0_acc: i32 = 0
+        for i in 0..8:
+            let t = nested_task(i + 2)
+            w0_acc = w0_acc + t.await
+        let s1 = h1.join()
+        let s2 = h2.join()
+        assert(s1 > 0 and s2 > 0 and w0_acc > 0)
+        print("concurrent-os-w0-ok")
+    else if mode == "coro_yield_migration":
+        var tasks: List[Task[i32]] = []
+        for i in 0..32:
+            tasks.push(task_coro_migration(i))
+        var total: i32 = 0
+        while tasks.len() > 0:
+            let t = tasks.pop().unwrap()
+            total = total + t.await
+        assert(total > 0)
+        let h = spawn_os(() =>
+            let t = task_coro_migration(7)
+            t.await
+        )
+        assert(h.join() > 0)
+        print("coro-yield-migration-ok")
+    else if mode == "coro_between_shutdown_and_reinit":
+        with_runtime_core_shutdown()
+        var g = gen_calls_ffi(11u8).pull()
+        let v = g.next().unwrap()
+        assert(g.next().is_none() and v == 27)
+        with_runtime_core_init()
+        let t = simple_task(70)
+        assert(t.await == 71)
+        print("coro-between-lifecycle-ok")
+    else if mode == "nested_coro":
+        var g = gen_outer_nested_immediate().pull()
+        let _ = g.next()
+        print("did-not-overflow")
+    else if mode == "unrelated_sigsegv":
+        g_stop.store(0, .Release)
+        g_fiber_guard_ready.store(0, .Release)
+        let f = hold_fiber_alive()
+        let h = spawn_os(() =>
+            while g_fiber_guard_ready.load(.Acquire) == 0:
+                ()
+            let addr = opaque_bad_addr(0)
+            unsafe { trigger_bad_write(addr) }
+        )
+        let _ = h.join()
+        g_stop.store(1, .Release)
+        let _ = f.await
+        print("did-not-crash")
+    else if mode == "double_init":
+        with_runtime_core_init()
+        print("double-init-unexpected-ok")
+    else if mode == "wrong_thread_shutdown":
+        let h = spawn_os(() =>
+            with_runtime_core_shutdown()
+            0i32
+        )
+        let _ = h.join()
+        print("wrong-thread-shutdown-unexpected-ok")
+    else if mode == "host_altstack":
+        with_runtime_core_shutdown()
+        let host_mem = unsafe { mmap(0 as *mut u8, 65536u64, 3, 0x1002, -1, 0) }
+        assert(host_mem as i64 != -1)
+        var host_ss: [24]u8 = [0u8; 24]
+        unsafe:
+            *(((&raw mut host_ss) as i64 + 0) as *mut i64) = host_mem as i64
+            *(((&raw mut host_ss) as i64 + 8) as *mut i64) = 65536
+            *(((&raw mut host_ss) as i64 + 16) as *mut i32) = 0
+        assert(unsafe { sigaltstack(&raw const host_ss as *const u8, 0 as *mut u8) } == 0)
+
+        with_runtime_core_init()
+        // Verify active runtime replaced the altstack with our 32 KiB stack.
+        var active_ss: [24]u8 = [0u8; 24]
+        assert(unsafe { sigaltstack(0 as *const u8, &raw mut active_ss as *mut u8) } == 0)
+        let act_sz = unsafe *(((&raw const active_ss) as i64 + 8) as *const i64)
+        let act_fl = unsafe *(((&raw const active_ss) as i64 + 16) as *const i32)
+        assert(act_sz == 32768 and (act_fl & 4) == 0, f"active runtime altstack unexpected: sz={act_sz} fl={act_fl}")
+
+        let t1 = simple_task(41)
+        assert(t1.await == 42)
+        with_runtime_core_shutdown()
+
+        var after1: [24]u8 = [0u8; 24]
+        assert(unsafe { sigaltstack(0 as *const u8, &raw mut after1 as *mut u8) } == 0)
+        let sp1 = unsafe *(((&raw const after1) as i64 + 0) as *const i64)
+        let sz1 = unsafe *(((&raw const after1) as i64 + 8) as *const i64)
+        let fl1 = unsafe *(((&raw const after1) as i64 + 16) as *const i32)
+        assert(sp1 == host_mem as i64 and sz1 == 65536 and (fl1 & 4) == 0, f"host altstack not restored after 1st shutdown: sp={sp1} want={host_mem as i64} sz={sz1} fl={fl1}")
+
+        with_runtime_core_init()
+        let t2 = simple_task(99)
+        assert(t2.await == 100)
+        with_runtime_core_shutdown()
+
+        var after2: [24]u8 = [0u8; 24]
+        assert(unsafe { sigaltstack(0 as *const u8, &raw mut after2 as *mut u8) } == 0)
+        let sp2 = unsafe *(((&raw const after2) as i64 + 0) as *const i64)
+        let sz2 = unsafe *(((&raw const after2) as i64 + 8) as *const i64)
+        let fl2 = unsafe *(((&raw const after2) as i64 + 16) as *const i32)
+        assert(sp2 == host_mem as i64 and sz2 == 65536 and (fl2 & 4) == 0, f"host altstack not restored after 2nd shutdown: sp={sp2} sz={sz2} fl={fl2}")
+
+        var disable_ss: [24]u8 = [0u8; 24]
+        unsafe:
+            *(((&raw mut disable_ss) as i64 + 0) as *mut i64) = 0
+            *(((&raw mut disable_ss) as i64 + 8) as *mut i64) = 131072
+            *(((&raw mut disable_ss) as i64 + 16) as *mut i32) = 4
+        let _ = unsafe { sigaltstack(&raw const disable_ss as *const u8, 0 as *mut u8) }
+        let _ = unsafe { munmap(host_mem, 65536u64) }
+        with_runtime_core_init()
+        print("host-altstack-ok")
+    else:
+        print("unknown-mode")
+"""
+
+const SINGLE_WORKER_OS_PROG: str = """use std.thread
+use std.process
+
+@[noinline]
+unsafe fn sink_u8(p: *const u8, len: i64) -> i64:
+    (*p as i64) + (*((p as i64 + len - 1) as *const u8) as i64)
+
+@[ffi_stack]
+@[noinline]
+fn ffi_step(tag: u8) -> i64:
+    var buf: [32768]u8 = [0u8; 32768]
+    buf[0] = tag
+    buf[32767] = tag + 3u8
+    unsafe { sink_u8(&raw const buf as *const u8, 32768) }
+
+async fn leaf(x: i32) -> i32:
+    x + 5
+
+async fn outer_nested(x: i32) -> i32:
+    let a = leaf(x)
+    let b = leaf(x + 1)
+    let va = a.await
+    let vb = b.await
+    va + vb + (ffi_step(7u8) as i32)
+
+async fn panicking_nested() -> i32:
+    let _ = leaf(1).await
+    panic("foreign-task-panic")
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+    if mode == "nested_and_ffi":
+        let h = spawn_os(() =>
+            let t = outer_nested(10)
+            t.await
+        )
+        assert(h.join() == 15 + 16 + 17)
+        print("single-worker-os-nested-ok")
+    else if mode == "panic_capture":
+        let h = spawn_os(() =>
+            let t = panicking_nested()
+            t.await
+        )
+        let _ = h.join()
+        print("panic-not-captured")
+"""
+
+const B2_OS_THREAD_PROG: str = """use std.thread
+
+fn main:
+    let h = spawn_os(() => 77i32)
+    assert(h.join() == 77)
+    print("b2-thread-ok")
+"""
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-0d1-guard-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base ++ "/src").is_ok())
+    assert(write_file(base ++ "/with.toml", "[package]\nname = \"guard0d1\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 8\n").is_ok())
+    assert(write_file(base ++ "/src/main.with", WORKER_PROG).is_ok())
+
+    let bin = base ++ "/guard0d1.bin"
+    let built = run_to_files_in(base, &[compiler, "build", "src/main.with", "-O1", "-o", bin], base ++ "/build.out", base ++ "/build.err")
+    assert(built.code == 0, f"build failed rc={built.code}: {read_file(base ++ "/build.err") ?? ""}")
+
+    // 1. Overflow on EVERY non-zero worker thread 1..7
+    for w in 1..8:
+        let tag = f"worker_{w}"
+        let r = run_to_files(&[bin, tag], base ++ "/" ++ tag ++ ".out", base ++ "/" ++ tag ++ ".err", 30000)
+        let e = read_file(base ++ "/" ++ tag ++ ".err") ?? ""
+        assert(r.code == 134 and e.contains("fatal: fiber stack overflow"), f"worker {w} overflow failed rc={r.code} err={e}")
+
+    // 2. Pulled generator overflow on bare OS thread
+    let r2 = run_to_files(&[bin, "os_thread_coro"], base ++ "/os.out", base ++ "/os.err", 30000)
+    let e2 = read_file(base ++ "/os.err") ?? ""
+    assert(r2.code == 134 and e2.contains("fatal: fiber stack overflow (pulled generator)"), f"os-thread coro overflow failed rc={r2.code} err={e2}")
+
+    // 3. Clean OS-thread pulled generator + @[ffi_stack] inside coro + FFI -> coro -> FFI
+    let r3 = run_to_files(&[bin, "os_thread_coro_clean_and_ffi"], base ++ "/osclean.out", base ++ "/osclean.err", 30000)
+    let o3 = (read_file(base ++ "/osclean.out") ?? "").trim()
+    let e3 = read_file(base ++ "/osclean.err") ?? ""
+    assert(r3.code == 0 and o3 == "os-coro-ffi-ok", f"os_thread_coro_clean_and_ffi failed rc={r3.code} out={o3} err={e3}")
+
+    // 4. Foreign OS thread spawning and awaiting an async task (P0 #1 regression)
+    let r4 = run_to_files(&[bin, "os_thread_task_await"], base ++ "/ostask.out", base ++ "/ostask.err", 30000)
+    let o4 = (read_file(base ++ "/ostask.out") ?? "").trim()
+    let e4 = read_file(base ++ "/ostask.err") ?? ""
+    assert(r4.code == 0 and o4 == "os-task-await-ok", f"os_thread_task_await failed rc={r4.code} out={o4} err={e4}")
+
+    // 4b. Concurrent Worker 0 + two concurrent spawn_os threads driving nested tasks & FFI
+    let r4b = run_to_files(&[bin, "concurrent_os_and_w0"], base ++ "/concos.out", base ++ "/concos.err", 30000)
+    let o4b = (read_file(base ++ "/concos.out") ?? "").trim()
+    let e4b = read_file(base ++ "/concos.err") ?? ""
+    assert(r4b.code == 0 and o4b == "concurrent-os-w0-ok", f"concurrent_os_and_w0 failed rc={r4b.code} out={o4b} err={e4b}")
+
+    // 4b2. Fiber yielding inside a pulled generator's Drop across 8 workers + foreign OS thread
+    let r4b2 = run_to_files(&[bin, "coro_yield_migration"], base ++ "/coromig.out", base ++ "/coromig.err", 30000)
+    let o4b2 = (read_file(base ++ "/coromig.out") ?? "").trim()
+    let e4b2 = read_file(base ++ "/coromig.err") ?? ""
+    assert(r4b2.code == 0 and o4b2 == "coro-yield-migration-ok", f"coro_yield_migration failed rc={r4b2.code} out={o4b2} err={e4b2}")
+
+    // 4c. Pulled generator on main thread between shutdown and re-init cleans up TLS cleanly
+    let r4c = run_to_files(&[bin, "coro_between_shutdown_and_reinit"], base ++ "/corore.out", base ++ "/corore.err", 30000)
+    let o4c = (read_file(base ++ "/corore.out") ?? "").trim()
+    let e4c = read_file(base ++ "/corore.err") ?? ""
+    assert(r4c.code == 0 and o4c == "coro-between-lifecycle-ok", f"coro_between_shutdown_and_reinit failed rc={r4c.code} out={o4c} err={e4c}")
+
+    // 4d. Single-worker (fiber_worker_count = 1): foreign OS thread driving nested await + FFI + panic
+    let sw_dir = base ++ "/sw"
+    assert(mkdir_p(sw_dir ++ "/src").is_ok())
+    assert(write_file(sw_dir ++ "/with.toml", "[package]\nname = \"sw0d1\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 1\n").is_ok())
+    assert(write_file(sw_dir ++ "/src/main.with", SINGLE_WORKER_OS_PROG).is_ok())
+    let sw_bin = sw_dir ++ "/sw0d1.bin"
+    let sw_built = run_to_files_in(sw_dir, &[compiler, "build", "src/main.with", "-O1", "-o", sw_bin], sw_dir ++ "/b.out", sw_dir ++ "/b.err")
+    assert(sw_built.code == 0, f"sw build failed: {read_file(sw_dir ++ "/b.err") ?? ""}")
+    let r4d1 = run_to_files(&[sw_bin, "nested_and_ffi"], sw_dir ++ "/n.out", sw_dir ++ "/n.err", 30000)
+    let o4d1 = (read_file(sw_dir ++ "/n.out") ?? "").trim()
+    let e4d1 = read_file(sw_dir ++ "/n.err") ?? ""
+    assert(r4d1.code == 0 and o4d1 == "single-worker-os-nested-ok", f"single-worker nested_and_ffi failed rc={r4d1.code} out={o4d1} err={e4d1}")
+    let r4d2 = run_to_files(&[sw_bin, "panic_capture"], sw_dir ++ "/p.out", sw_dir ++ "/p.err", 30000)
+    let e4d2 = read_file(sw_dir ++ "/p.err") ?? ""
+    assert(r4d2.code == 134 and e4d2.contains("foreign-task-panic"), f"single-worker panic_capture failed rc={r4d2.code} err={e4d2}")
+
+    // 5. Nested pulled generator immediate overflow (no intervening yield)
+    let r5 = run_to_files(&[bin, "nested_coro"], base ++ "/nest.out", base ++ "/nest.err", 30000)
+    let e5 = read_file(base ++ "/nest.err") ?? ""
+    assert(r5.code == 134 and e5.contains("fatal: fiber stack overflow (pulled generator)"), f"nested coro overflow failed rc={r5.code} err={e5}")
+
+    // 6. Negative control: unrelated SIGSEGV while fiber guard is live
+    let r6 = run_to_files(&[bin, "unrelated_sigsegv"], base ++ "/segv.out", base ++ "/segv.err", 30000)
+    let e6 = read_file(base ++ "/segv.err") ?? ""
+    assert(r6.code != 0 and r6.code != 134 and not e6.contains("fatal: fiber stack overflow"), f"unrelated SIGSEGV misreported: rc={r6.code} err={e6}")
+
+    // 7. Overlapping init and wrong-thread shutdown both abort loudly
+    let r_dup = run_to_files(&[bin, "double_init"], base ++ "/dup.out", base ++ "/dup.err", 15000)
+    let e_dup = read_file(base ++ "/dup.err") ?? ""
+    assert(r_dup.code != 0 and e_dup.contains("already active"), f"double init not rejected: rc={r_dup.code} err={e_dup}")
+    let r_wt = run_to_files(&[bin, "wrong_thread_shutdown"], base ++ "/wt.out", base ++ "/wt.err", 15000)
+    let e_wt = read_file(base ++ "/wt.err") ?? ""
+    assert(r_wt.code != 0 and e_wt.contains("worker 0"), f"wrong-thread shutdown not rejected: rc={r_wt.code} err={e_wt}")
+
+    // 8. Host sigaltstack preservation & init -> shutdown -> init lifecycle
+    let r8 = run_to_files(&[bin, "host_altstack"], base ++ "/host.out", base ++ "/host.err", 30000)
+    let o8 = (read_file(base ++ "/host.out") ?? "").trim()
+    let e8 = read_file(base ++ "/host.err") ?? ""
+    assert(r8.code == 0 and o8 == "host-altstack-ok", f"host_altstack failed rc={r8.code} out={o8} err={e8}")
+
+    // 9. Profile B2 (--no-runtime) with spawn_os stays free of sigaltstack/mlock/with_fiber_/rt_fiber_
+    let b2_src = base ++ "/b2.with"
+    let b2_bin = base ++ "/b2.bin"
+    assert(write_file(b2_src, B2_OS_THREAD_PROG).is_ok())
+    let b2_built = run_to_files(&[compiler, "build", "--no-runtime", b2_src, "-O1", "-o", b2_bin], base ++ "/b2b.out", base ++ "/b2b.err", 60000)
+    assert(b2_built.code == 0, f"B2 build failed: {read_file(base ++ "/b2b.err") ?? ""}")
+    let b2_ran = run_to_files(&[b2_bin], base ++ "/b2r.out", base ++ "/b2r.err", 15000)
+    assert(b2_ran.code == 0 and (read_file(base ++ "/b2r.out") ?? "").trim() == "b2-thread-ok")
+    let nm = run_to_files(&["nm", b2_bin], base ++ "/nm.out", base ++ "/nm.err", 15000)
+    assert(nm.code == 0)
+    let syms = read_file(base ++ "/nm.out") ?? ""
+    assert(not syms.contains("sigaltstack") and not syms.contains("mlock") and not syms.contains("with_fiber_") and not syms.contains("rt_fiber_"), f"B2 binary leaked signal/mlock/fiber symbols:\n{syms}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")
