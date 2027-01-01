@@ -9390,11 +9390,10 @@ impl MirBuilder:
 
     mut fn lower_group_await(task_op: i32, result_ty: i32, task_ty: i32, node: i32, await_owns: bool, sibling_ops: &List[i32], next_sibling: i32) -> i32:
         let span = ast.get_start(node as NodeId)
-        let observe_op = observing_operand(task_op)
+        let task_place = materialize_operand(task_op, task_ty, span)
+        let observe_op = body.new_operand(OperandKind.OK_COPY, task_place)
 
-        let await_args: List[i32] = []
-        await_args.push(observe_op)
-        await_args.push(const_operand(ConstKind.CK_INT, await_owns as i32, sema.ty_i32))
+        let await_args = [observe_op, const_operand(ConstKind.CK_INT, await_owns as i32, sema.ty_i32)]
         let await_args_id = body.new_call_args(await_args)
         body.set_call_intrinsic(await_args_id, MirIntrinsic.FIBER_AWAIT)
         body.set_call_ast_node(await_args_id, node)
@@ -9405,7 +9404,6 @@ impl MirBuilder:
         terminate(TermKind.TK_CALL, await_unit, await_args_id, result_place, after_await)
         switch_to(after_await)
 
-        let task_place = materialize_operand(observing_operand(task_op), task_ty, span)
         let fid_place = body.new_field_place(task_place, 0, sema.ty_i32 as i32)
         let fid_op = body.new_operand(OperandKind.OK_COPY, fid_place)
         let ao_args = [fid_op]
@@ -9428,8 +9426,7 @@ impl MirBuilder:
         terminate(TermKind.TK_SWITCH_INT, ao_op, sw, self_cancel_bb, 0)
 
         switch_to(self_cancel_bb)
-        let cancel_args: List[i32] = []
-        cancel_args.push(observing_operand(task_op))
+        let cancel_args = [observe_op]
         let cancel_call_id = body.new_call_args(cancel_args)
         body.set_call_intrinsic(cancel_call_id, MirIntrinsic.FIBER_CANCEL)
         body.set_call_ast_node(cancel_call_id, node)
@@ -9439,7 +9436,7 @@ impl MirBuilder:
         let cancel_unit = unit_operand()
         terminate(TermKind.TK_CALL, cancel_unit, cancel_call_id, cancel_result_place, after_cancel_bb)
         switch_to(after_cancel_bb)
-        lower_cleanup_await(task_op, node)
+        lower_cleanup_await(observe_op, node)
         terminate(TermKind.TK_GOTO, unwind_bb, 0, 0, 0)
 
         switch_to(unwind_bb)
@@ -15962,21 +15959,24 @@ impl MirBuilder:
             let span = ast.get_start(node as NodeId)
 
             let task_ops: List[i32] = []
-            let task_tys: List[i32] = []
+            let task_places: List[i32] = []
             let sel_owns: List[bool] = []
             for ai in 0..arm_count:
                 let task_node = ast.get_extra(extra_start + ai * 3 + 1)
                 if sema.select_arm_spawn_types.contains(task_node):
                     let spawn_ty: i32 = sema.select_arm_spawn_types.get(task_node).unwrap()
                     sel_owns.push(true)
-                    task_ops.push(lower_async_body(task_node, task_node, spawn_ty))
-                    task_tys.push(spawn_ty)
+                    let spawned = lower_async_body(task_node, task_node, spawn_ty)
+                    let arm_place = materialize_operand(spawned, spawn_ty, span)
+                    task_places.push(arm_place)
+                    task_ops.push(body.new_operand(OperandKind.OK_COPY, arm_place))
                     continue
                 sel_owns.push(await_task_owns_result(task_node))
                 cancel_scheduled_value_drop_for_receiver_expr(task_node)
-                let task_op = lower_expr(task_node)
-                task_ops.push(task_op)
-                task_tys.push(expr_type(task_node))
+                let raw_task = lower_expr(task_node)
+                let arm_place = materialize_operand(raw_task, expr_type(task_node), span)
+                task_places.push(arm_place)
+                task_ops.push(body.new_operand(OperandKind.OK_COPY, arm_place))
 
             let select_args: List[i32] = []
             for ai in 0..arm_count:
@@ -16068,8 +16068,7 @@ impl MirBuilder:
                 terminate(TermKind.TK_CALL, await_unit, await_call_id, await_result_place, after_await_bb)
                 switch_to(after_await_bb)
 
-                let win_task_place = materialize_operand(observing_operand(task_ops[ai]), task_tys[ai], span)
-                let win_fid_place = body.new_field_place(win_task_place, 0, sema.ty_i32 as i32)
+                let win_fid_place = body.new_field_place(task_places[ai], 0, sema.ty_i32 as i32)
                 let win_fid_op = body.new_operand(OperandKind.OK_COPY, win_fid_place)
                 let arm_ao_args = [win_fid_op]
                 let arm_ao_call = body.new_call_args(arm_ao_args)
