@@ -3479,6 +3479,19 @@ impl ComptimeEvaluator:
         let generic = sema.generic_fn_node_for_symbol(sym)
         if generic != 0:
             return generic
+        let def_impl = sema.method_impl_nodes.get(sym) ?? 0
+        if def_impl != 0:
+            let def_m = sema.method_name_syms.get(sym) ?? 0
+            let tidx = sema.trait_idx_for_impl(def_impl)
+            if def_m != 0 and tidx >= 0:
+                let ms = sema.trait_method_starts[tidx]
+                for mi in 0..sema.trait_method_counts[tidx]:
+                    if sema.trait_method_names[ms + mi] == def_m:
+                        let dbody = sema.trait_method_default_bodies[ms + mi]
+                        if dbody != 0:
+                            let sfn = ast.impl_default_fn_node(def_impl, dbody)
+                            if sfn != 0:
+                                return sfn
         var di = ast.decl_count() as i32 - 1
         while di >= 0:
             let decl = ast.get_decl(di)
@@ -5136,17 +5149,23 @@ impl ComptimeEvaluator:
         if owner == 0:
             return fail(node, "method receiver type is unavailable in comptime")
 
-        var fn_sym = sema.lookup_generic_method_fn(owner, method)
-        if runtime_mode == EvaluatorMode.Test:
+        let static_recv_ty = if recv_node != 0: sema.recorded_expr_type_or_zero(recv_node) else: 0
+        let dyn_trait_sym = if static_recv_ty != 0: sema.dyn_trait_symbol_for_type(static_recv_ty) else: 0
+        let bound_tidx = if dyn_trait_sym != 0: sema.find_dyn_trait_method_origin_idx(dyn_trait_sym, method) else: -1
+        let trait_fn = if bound_tidx >= 0: sema.lookup_trait_method_fn(owner, bound_tidx, method) else: 0
+        let trait_sig = if bound_tidx >= 0: sema.lookup_trait_method_sig(owner, bound_tidx, method) else: -1
+
+        var fn_sym = if trait_fn != 0 and trait_sig >= 0: 0 else if trait_fn != 0 and sema.generic_fn_node_for_symbol(trait_fn) != 0: trait_fn else: sema.lookup_generic_method_fn(owner, method)
+        if runtime_mode == EvaluatorMode.Test and trait_sig < 0:
             let recorded = sema.resolved_call_sigs.get(node) ?? -1
             let template = sema.sig_specialization_template_node(recorded)
             if template != 0:
                 let selected = sema.fn_decl_semantic_symbol(template, ast.get_data0(template as NodeId))
                 if (sema.method_name_syms.get(selected) ?? 0) == method and checked_generic_method(node, selected, resolved_recv as i32) >= 0:
                     fn_sym = selected
-        if fn_sym == 0:
+        if fn_sym == 0 and trait_sig < 0:
             fn_sym = sema.view_blanket_method_for_type(resolved_recv as i32, method)
-        if fn_sym == 0:
+        if fn_sym == 0 and trait_sig < 0:
             fn_sym = sema.bare_blanket_method_for_type(resolved_recv as i32, method)
         var concrete_sig: i32 = -1
         var type_args = ComptimeGenericResolvedArgs { ok: 1, tp_syms: [], tp_tys: [] }
@@ -5166,8 +5185,8 @@ impl ComptimeEvaluator:
             if type_args.ok == 0:
                 return comptime_control_error()
         else:
-            let selected = checked_method_sig(node, method, owner)
-            fn_sym = if selected >= 0: sema.sig_names[selected] else: sema.lookup_method_fn(owner, method)
+            let selected = if trait_sig >= 0: trait_sig else: checked_method_sig(node, method, owner)
+            fn_sym = if trait_fn != 0 and trait_sig >= 0: trait_fn else if selected >= 0: sema.sig_names[selected] else: sema.lookup_method_fn(owner, method)
             concrete_sig = if selected >= 0: selected else: sema.lookup_method_sig(owner, method)
             if fn_sym != 0 and concrete_sig >= 0:
                 sema.comp_resolved.insert(node, fn_sym)

@@ -1048,6 +1048,9 @@ test/behavior/behav_copy_clone.with	*	evaluator
 test/behavior/behav_copy_field_of_global_unwrap.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_copy_through_raw_deref_is_not_a_view.with	*	evaluator
 test/behavior/behav_cow_indexed_mut_method_receiver.with	*	evaluator
+test/behavior/behav_critical_cell_and_bump_allocator.with	*	excluded: raw-memory: requires native memory layout, raw pointers, and SMP OS threads
+test/behavior/behav_critical_cell_reenter_and_global_init.with	*	excluded: subprocess: spawns child process to verify fatal reentrancy trap
+test/behavior/behav_critical_cell_wasm32_no_atomics.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_crlf_line_readers.with	*	excluded: ffi-runtime: calls native C FFI or runtime primitive
 test/behavior/behav_crypto_kats.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_crypto_kats_hmac_bigint_prf.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
@@ -1504,6 +1507,7 @@ test/behavior/behav_drop_vec_push_stmt_reuse.with	*	evaluator
 test/behavior/behav_drop_vec_push_value_tail.with	*	evaluator
 test/behavior/behav_drop_vec_push_void_tail.with	*	evaluator
 test/behavior/behav_dyn_ref_param_autoref_drops.with	*	evaluator
+test/behavior/behav_dyn_trait_safe_unsafe_and_supertrait.with	*	evaluator
 test/behavior/behav_eff_escape_value.with	*	evaluator
 test/behavior/behav_effect_pin.with	*	evaluator
 test/behavior/behav_effects_survive_specialization_recheck.with	*	excluded: subprocess: spawns compiler or host process
@@ -1664,6 +1668,7 @@ test/behavior/behav_gen_yielded_ephemeral_in_body.with	*	excluded: generators: r
 test/behavior/behav_generator_mut_hold_lends_its_views.with	*	excluded: generators: requires yield/generator lowering
 test/behavior/behav_generator_yield_temps.with	*	excluded: generators: requires yield/generator lowering
 test/behavior/behav_generic.with	*	evaluator
+test/behavior/behav_generic_allocator_defaults.with	*	excluded: raw-memory: requires native memory layout or pointer arithmetic
 test/behavior/behav_generic_anonymous_bodies.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_generic_async.with	*	excluded: fibers: requires async fiber scheduler
 test/behavior/behav_generic_blanket_arg_bound.with	*	evaluator
@@ -1982,6 +1987,7 @@ test/behavior/behav_net_would_block_after_free.with	*	excluded: bundle-abi: std.
 test/behavior/behav_no_alloc_arena_approved.with	*	excluded: bundle-abi: calls precompiled .wo interface without AST body
 test/behavior/behav_no_alloc_elided_literal.with	*	evaluator
 test/behavior/behav_no_alloc_str_view.with	*	evaluator
+test/behavior/behav_no_std_critical_cell_global_init.with	*	excluded: subprocess: spawns compiler or host process
 test/behavior/behav_noalias_attr.with	*	evaluator
 test/behavior/behav_nonassoc_parenthesized.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
 test/behavior/behav_not_cond_typing.with	*	evaluator
@@ -2284,6 +2290,7 @@ test/behavior/behav_trait_generic_default_method.with	*	evaluator
 test/behavior/behav_trait_impl_inferred_return.with	*	evaluator
 test/behavior/behav_trait_impl_keyword_receivers.with	*	evaluator
 test/behavior/behav_trait_impl_omitted_return_is_the_traits.with	*	excluded: eval-unsupported: operation outside pure evaluator subset
+test/behavior/behav_trait_supertrait_and_unsafe_method.with	*	evaluator
 test/behavior/behav_transitive_eff.with	*	evaluator
 test/behavior/behav_transmute_intrinsic.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic
 test/behavior/behav_transmute_tail_position.with	*	excluded: layout-intrinsic: requires target memory layout intrinsic

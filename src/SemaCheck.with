@@ -37882,6 +37882,34 @@ impl Sema:
             return true
         false
 
+    fn find_dyn_trait_method_origin_idx(trait_sym: i32, method_sym: i32) -> i32:
+        let trait_idx = lookup_trait_named(trait_sym)
+        if trait_idx < 0:
+            return -1
+        let want = pool_resolve(method_sym)
+        var work = [trait_idx]
+        var seen = [trait_idx]
+        var wi = 0
+        while wi < work.len():
+            let cur_idx = work[wi]
+            wi = wi + 1
+            let method_start = trait_method_starts[cur_idx]
+            let method_count = trait_method_counts[cur_idx]
+            for mi in 0..method_count:
+                let table_i = method_start + mi
+                let cur_method_sym = trait_method_names[table_i]
+                if cur_method_sym == method_sym or (want.len() > 0 and pool_resolve(cur_method_sym) == want):
+                    return cur_idx
+            if cur_idx >= 0 and cur_idx < trait_super_starts.len():
+                let s_start = trait_super_starts[cur_idx]
+                let s_count = trait_super_counts[cur_idx]
+                for si in 0..s_count:
+                    let next_idx = lookup_trait_named(trait_super_syms[s_start + si])
+                    if next_idx >= 0 and not seen.contains(next_idx):
+                        seen.push(next_idx)
+                        work.push(next_idx)
+        -1
+
     fn find_dyn_trait_method_info(trait_sym: i32, method_sym: i32) -> SemaDynTraitMethodInfo:
         let trait_idx = lookup_trait_named(trait_sym)
         if trait_idx >= 0:

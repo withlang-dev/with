@@ -2887,6 +2887,7 @@ impl Sema:
                     if fn_param_uses_value_ref_abi(param_start, pi, impl_type_sym, impl_type_tid):
                         set_sig_param_value_ref_abi(sig_idx, pi, 1)
                 apply_method_slot_record(impl_key, trait_idx, method_sym, fn_sym, sig_idx, 0)
+                method_impl_nodes.insert(fn_sym, impl_node)
                 method_owner_keys.insert(fn_sym, impl_key)
                 if (trait_method_flags[mt_idx] / FnFlags.UNSAFE) % 2 == 1:
                     unsafe_fn_syms.insert(fn_sym)
