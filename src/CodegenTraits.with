@@ -551,6 +551,7 @@ impl Codegen:
         fn_fn_types.insert(fn_sym, fn_ty)
         if is_async:
             async_fn_ret_types.insert(fn_sym, final_ret_ty)
+            async_fn_ret_sema_types.insert(fn_sym, final_ret_tid)
         bind_fn_abi(fn_sym, abi_index, function)
         if not unit_owns(fn_sym): return
 
@@ -893,6 +894,76 @@ impl Codegen:
             let align = sema.type_layout_align_of_frozen(sema_ty)
             if size > 0:
                 mir_emit_global_dealloc_ptr(data_ptr, size, align)
+            wl_build_ret_void(builder)
+            current_function = saved_fn
+            current_function_name_sym = saved_fn_name_sym
+            current_function_node = saved_fn_node
+            current_ret_type = saved_ret_ty
+            current_drop_needs_guard = saved_needs_guard
+            member_drop_depth = saved_member_depth
+            current_drop_origin_ptr = saved_origin_ptr
+            current_drop_origin_len = saved_origin_len
+            if saved_bb != 0:
+                wl_position_at_end(builder, saved_bb)
+
+    mut fn task_result_drop_thunk(ret_sema_ty: i32) -> i64:
+        let null_slot = wl_const_null(wl_ptr_type(context))
+        if ret_sema_ty <= 0:
+            return null_slot
+        let resolved = sema.resolve_alias(ret_sema_ty as TypeId) as i32
+        if resolved <= 0:
+            return null_slot
+        let tk = sema.get_type_kind(resolved as TypeId)
+        if tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER or tk == TypeKind.TY_ERR:
+            return null_slot
+        if sema.type_has_unresolved_parts(resolved) != 0:
+            return null_slot
+        if sema.type_needs_drop_frozen(resolved) == 0:
+            return null_slot
+        let fn_name = "__task_drop_" ++ f"{resolved}"
+        let existing = wl_get_named_function(llmod, fn_name)
+        if existing != 0:
+            return existing
+        let params = [wl_ptr_type(context)]
+        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0)
+        let thunk = wl_add_function(llmod, fn_name, fn_ty)
+        wl_set_linkage(thunk, wl_internal_linkage())
+        task_drop_thunks.push(thunk)
+        task_drop_thunk_types.push(resolved)
+        thunk
+
+    mut fn define_task_result_drop_thunks():
+        var ti = 0
+        while ti < task_drop_thunks.len():
+            let thunk: i64 = task_drop_thunks[ti]
+            let sema_ty: i32 = task_drop_thunk_types[ti]
+            ti = ti + 1
+            if wl_is_declaration(thunk) == 0:
+                continue
+            let llvm_ty = sema_type_to_llvm(sema_ty)
+            let saved_fn = current_function
+            let saved_fn_name_sym = current_function_name_sym
+            let saved_fn_node = current_function_node
+            let saved_ret_ty = current_ret_type
+            let saved_bb = wl_get_insert_block(builder)
+            let saved_needs_guard = current_drop_needs_guard
+            let saved_member_depth = member_drop_depth
+            let saved_origin_ptr = current_drop_origin_ptr
+            let saved_origin_len = current_drop_origin_len
+            current_function = thunk
+            current_function_name_sym = 0
+            current_function_node = 0
+            current_ret_type = wl_void_type(context)
+            current_drop_needs_guard = false
+            member_drop_depth = 0
+            let origin_text = "drop#task __task_drop_" ++ f"{sema_ty}"
+            current_drop_origin_ptr = const_c_string_pointer(origin_text, wl_ptr_type(context))
+            current_drop_origin_len = wl_const_int(wl_i64_type(context), origin_text.len(), 0)
+            let entry = wl_append_bb(context, thunk, "entry")
+            wl_position_at_end(builder, entry)
+            let data_ptr = wl_get_param(thunk, 0)
+            if sema.type_needs_drop_frozen(sema_ty) != 0 and llvm_ty != 0:
+                mir_emit_drop_ptr_for_sema_type(data_ptr, llvm_ty, sema_ty)
             wl_build_ret_void(builder)
             current_function = saved_fn
             current_function_name_sym = saved_fn_name_sym

@@ -9,6 +9,7 @@ extern fn with_fiber_panic_capture(msg: *const u8, msg_len: i32)
 extern fn with_fiber_sleep_until(wake_at: i64) -> i32
 extern fn rt_nanosleep(ns: i64) -> i32
 extern fn with_alloc(size: i64) -> *mut u8
+extern fn with_alloc_aligned(size: i64, align: i64) -> *mut u8
 extern fn with_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8
 extern fn with_runtime_core_init() -> Unit
 extern fn with_runtime_core_try_enter_nested() -> i32
@@ -65,6 +66,111 @@ pub fn make_str(ptr: *const u8, len: i64) -> str:
 let AWAIT_STATUS_OK: i32 = 0
 let AWAIT_STATUS_CHILD_CANCELLED: i32 = 1
 let AWAIT_STATUS_SELF_CANCELLED: i32 = 2
+
+let TASK_CELL_HEADER_SIZE: i64 = 32
+let TASK_CELL_OFF_REFS: i64 = 0
+let TASK_CELL_OFF_BITS: i64 = 4
+let TASK_CELL_OFF_DROP_FN: i64 = 8
+let TASK_CELL_OFF_PAYLOAD_OFF: i64 = 16
+let TASK_CELL_OFF_MAGIC: i64 = 24
+let TASK_CELL_MAGIC: u64 = 0x575443455441534Bu64
+
+let CELL_BIT_PRODUCED: u32 = 1u32
+let CELL_BIT_CLAIMED: u32 = 2u32
+let CELL_BIT_ABANDONED: u32 = 4u32
+
+fn task_cell_align_up(val: i64, align: i64) -> i64:
+    let mask = align - 1
+    (val + mask) & (0 - align)
+
+fn task_cell_refs_ptr(cell: *mut u8) -> *mut Atomic[u32]:
+    (cell as i64 + TASK_CELL_OFF_REFS) as *mut Atomic[u32]
+
+fn task_cell_bits_ptr(cell: *mut u8) -> *mut Atomic[u32]:
+    (cell as i64 + TASK_CELL_OFF_BITS) as *mut Atomic[u32]
+
+type TaskCellDropFn = *const fn(*mut u8) -> Unit
+
+fn task_cell_drop_fn(cell: *mut u8) -> TaskCellDropFn:
+    unsafe { *((cell as i64 + TASK_CELL_OFF_DROP_FN) as *const TaskCellDropFn) }
+
+fn task_cell_payload_off(cell: *mut u8) -> i64:
+    unsafe { *((cell as i64 + TASK_CELL_OFF_PAYLOAD_OFF) as *const i64) }
+
+fn task_cell_invoke_drop(cell: *mut u8):
+    let df = task_cell_drop_fn(cell)
+    if df as i64 == 0:
+        return
+    let payload = (cell as i64 + task_cell_payload_off(cell)) as *mut u8
+    df(payload)
+
+fn task_cell_release(cell: *mut u8):
+    if cell as i64 == 0:
+        return
+    let prev = unsafe { (*task_cell_refs_ptr(cell)).fetch_sub(1u32, .AcqRel) }
+    if prev == 1u32:
+        with_free(cell as *mut c_void)
+
+pub fn with_fiber_cell_alloc(payload_size: i64, payload_align: i64, drop_fn: *const fn(*mut u8) -> Unit) -> *mut u8:
+    let eff_align = if payload_align > 8: payload_align else: 8
+    let payload_off = task_cell_align_up(TASK_CELL_HEADER_SIZE, eff_align)
+    let body_size = if payload_size > 0: payload_size else: 1
+    let total = payload_off + body_size
+    let cell = with_alloc_aligned(total, eff_align)
+    if cell as i64 == 0:
+        with_panic_ref("spawn: failed to allocate task result cell", "", 0)
+    unsafe:
+        (*task_cell_refs_ptr(cell)).store(2u32, .Release)
+        (*task_cell_bits_ptr(cell)).store(0u32, .Release)
+        *((cell as i64 + TASK_CELL_OFF_DROP_FN) as *mut TaskCellDropFn) = drop_fn
+        *((cell as i64 + TASK_CELL_OFF_PAYLOAD_OFF) as *mut i64) = payload_off
+        *((cell as i64 + TASK_CELL_OFF_MAGIC) as *mut u64) = TASK_CELL_MAGIC
+    cell
+
+pub fn with_fiber_cell_payload(cell: *mut u8) -> *mut u8:
+    if cell as i64 == 0:
+        return 0 as *mut u8
+    (cell as i64 + task_cell_payload_off(cell)) as *mut u8
+
+pub fn with_fiber_cell_publish(cell: *mut u8, has_payload: i32):
+    if cell as i64 == 0:
+        return
+    if has_payload != 0:
+        let prev = unsafe { (*task_cell_bits_ptr(cell)).fetch_or(CELL_BIT_PRODUCED, .AcqRel) }
+        if (prev & CELL_BIT_ABANDONED) != 0u32:
+            task_cell_invoke_drop(cell)
+    task_cell_release(cell)
+
+pub fn with_fiber_cell_producer_abort(cell: *mut u8):
+    if cell as i64 == 0:
+        return
+    task_cell_release(cell)
+
+pub fn with_fiber_cell_take(cell: *mut u8) -> i32:
+    if cell as i64 == 0:
+        return 0
+    let prev = unsafe { (*task_cell_bits_ptr(cell)).fetch_or(CELL_BIT_CLAIMED, .AcqRel) }
+    ((prev & CELL_BIT_PRODUCED) != 0u32 and (prev & CELL_BIT_CLAIMED) == 0u32) as i32
+
+pub fn with_fiber_cell_abandon_release(cell: *mut u8):
+    if cell as i64 == 0:
+        return
+    let prev = unsafe { (*task_cell_bits_ptr(cell)).fetch_or(CELL_BIT_CLAIMED | CELL_BIT_ABANDONED, .AcqRel) }
+    if (prev & CELL_BIT_CLAIMED) == 0u32 and (prev & CELL_BIT_PRODUCED) != 0u32:
+        task_cell_invoke_drop(cell)
+    task_cell_release(cell)
+
+pub fn with_fiber_detach_cell(fiber_id: i32, cell: *mut u8) -> i32:
+    if cell as i64 == 0:
+        return 0
+    with_fiber_cell_abandon_release(cell)
+    with_fiber_detach(fiber_id, 0 as *mut u8)
+
+pub fn with_fiber_detach_cancel_cell(fiber_id: i32, cell: *mut u8) -> i32:
+    if cell as i64 == 0:
+        return 0
+    with_fiber_cell_abandon_release(cell)
+    with_fiber_detach_cancel(fiber_id, 0 as *mut u8)
 var select_rng_state: Atomic[u32]
 let MAX_DETACHED_FIBERS: i32 = 1024
 var detached_lock: Atomic[i32]
@@ -454,11 +560,11 @@ pub fn with_scope_create() -> i64:
     let entry_size = 16
     let ptr = with_alloc(16)
     if ptr as i64 == 0:
-        return 0
+        with_panic_ref("async scope: failed to allocate scope handle", "", 0)
     let entries = with_alloc((cap * entry_size) as i64)
     if entries as i64 == 0:
         with_free(ptr as *mut c_void)
-        return 0
+        with_panic_ref("async scope: failed to allocate scope tracking table", "", 0)
     let count_ptr = ptr as *mut i32
     unsafe:
         *count_ptr = 0
@@ -472,7 +578,10 @@ pub fn with_scope_create() -> i64:
 
 pub fn with_scope_track(handle: i64, fiber_id: i32, result_buf: *mut u8):
     if handle == 0:
-        return
+        let _ = with_fiber_cancel(fiber_id)
+        with_fiber_cleanup_await(fiber_id)
+        with_fiber_cell_abandon_release(result_buf)
+        with_panic_ref("async scope: cannot track task on null scope handle", "", 0)
     let count_ptr = async_scope_count_ptr(handle)
     let cap_ptr = async_scope_capacity_ptr(handle)
     let entries_ptr = async_scope_entries_ptr(handle)
@@ -486,7 +595,10 @@ pub fn with_scope_track(handle: i64, fiber_id: i32, result_buf: *mut u8):
         let new_size = new_cap * entry_size
         pending_grow = with_alloc(new_size as i64)
         if pending_grow as i64 == 0:
-            return
+            let _ = with_fiber_cancel(fiber_id)
+            with_fiber_cleanup_await(fiber_id)
+            with_fiber_cell_abandon_release(result_buf)
+            with_panic_ref("async scope: failed to grow task tracking table", "", 0)
         let old_size = count * entry_size
         with_memcpy(pending_grow, entries as *const u8, old_size as i64)
         with_free(entries as *mut c_void)
@@ -553,10 +665,12 @@ pub fn with_scope_await_all(handle: i64):
         let slot = entry as *const i32
         let fid = unsafe *slot
         scope_cleanup_await_capture_panic(fid, &raw mut first_panic_msg as *mut *const u8, &raw mut first_panic_len as *mut i32)
-        let rbuf_slot = (entry + 8) as *const *mut u8
+        let rbuf_slot = (entry + 8) as *mut *mut u8
         let rbuf = unsafe *rbuf_slot
         if rbuf as i64 != 0:
-            with_free(rbuf as *mut c_void)
+            with_fiber_cell_abandon_release(rbuf)
+            unsafe:
+                *rbuf_slot = 0 as *mut u8
     if first_panic_msg as i64 != 0 and first_panic_len > 0:
         with_ewrite(make_str(first_panic_msg, first_panic_len as i64))
         with_ewrite("\n")

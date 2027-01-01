@@ -1,0 +1,259 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Bundle 0E TDD test (Phase 0.5b + 0.7):
+// 1. 3-dim typed task result cell runs Drop exactly once on unawaited/detached
+//    Task[Tracked] (both already-finished and still-running producers).
+// 2. select await losers returning Tracked run Drop exactly once (zero leak).
+// 3. async scope unawaited tracked ScopedTask[Tracked] runs Drop exactly once;
+//    awaited ScopedTask[Tracked] runs Drop exactly once (no double-drop).
+// 4. Cancel-vs-return race: trampoline does NOT skip storing a valid returned
+//    Tracked merely because cancel_requested became 1; Drop runs exactly once.
+// 5. Cancelled unwind (emit_cancelled_return): Drop is NOT called on uninit.
+// 6. Over-aligned align(64) Task[Aligned64Tracked] preserves alignment + Drop.
+// 7. H10: with_scope_track OOM growth fails loudly instead of silently dropping.
+// 8. Fiber panic mid-body does not drop uninit payload and exits 134 cleanly.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const CELL_PROG: str = """use std.box.Box
+use std.process
+use std.sync
+use std.task.Task
+use std.time
+
+extern fn with_fiber_yield()
+extern fn with_fiber_is_cancelled() -> i32
+extern fn with_runtime_run()
+
+var g_drops: Atomic[i32]
+var g_cancel_seen: Atomic[i32]
+var g_ready_for_cancel: Atomic[i32]
+
+type Tracked {
+    tag: i32,
+    payload: Box[i32],
+}
+
+impl Drop for Tracked:
+    move fn drop():
+        assert(*payload.as_ref() == tag, f"corrupted Tracked payload: expected {tag}, got {*payload.as_ref()}")
+        let _ = g_drops.fetch_add(1, .AcqRel)
+
+type Aligned64Tracked {
+    @[align(64)] tag: i32,
+    payload: Box[i32],
+}
+
+impl Drop for Aligned64Tracked:
+    move fn drop():
+        let addr = (&raw const self) as usize
+        assert(addr % 64usize == 0usize, f"misaligned Aligned64Tracked drop addr={addr}")
+        assert(*payload.as_ref() == tag)
+        let _ = g_drops.fetch_add(1, .AcqRel)
+
+async fn fast_tracked(tag: i32) -> Tracked:
+    Tracked { tag, payload: Box.new(tag) }
+
+async fn slow_tracked(tag: i32, yields: i32) -> Tracked:
+    for _ in 0..yields:
+        with_fiber_yield()
+    Tracked { tag, payload: Box.new(tag) }
+
+async fn aligned_tracked(tag: i32, yields: i32) -> Aligned64Tracked:
+    for _ in 0..yields:
+        with_fiber_yield()
+    Aligned64Tracked { tag, payload: Box.new(tag) }
+
+async fn finish_despite_cancel(tag: i32) -> Tracked:
+    g_ready_for_cancel.store(1, .Release)
+    while with_fiber_is_cancelled() == 0:
+        with_fiber_yield()
+    g_cancel_seen.store(1, .Release)
+    // Returns a valid owned Tracked AFTER cancel_requested == 1 without unwinding.
+    Tracked { tag, payload: Box.new(tag) }
+
+async fn sleep_forever_i32() -> i32:
+    sleep(5000.millis()).await
+    1i32
+
+async fn cancel_unwind_tracked() -> Tracked:
+    let _ = sleep_forever_i32().await
+    Tracked { tag: 999, payload: Box.new(999) }
+
+async fn panicking_tracked(boom: bool) -> Tracked:
+    with_fiber_yield()
+    if boom:
+        panic("cell-panic-boom")
+    Tracked { tag: 777, payload: Box.new(777) }
+
+async fn scope_noop(x: i32) -> i32:
+    with_fiber_yield()
+    x
+
+fn main:
+    let argv = args()
+    assert(argv.len() >= 2)
+    let mode = &argv[1]
+
+    if mode == "detach_drops":
+        g_drops.store(0, .Release)
+        if true:
+            var dropped: List[Task[Tracked]] = []
+            for i in 0..16:
+                let tag = (i + 1) as i32
+                dropped.push(fast_tracked(tag))
+                dropped.push(slow_tracked(tag + 100, 12))
+                dropped.push(async:
+                    with_fiber_yield()
+                    Tracked { tag: tag + 200, payload: Box.new(tag + 200) }
+                )
+        with_runtime_run()
+        assert(g_drops.load(.Acquire) == 48, f"detach_drops expected 48, got {g_drops.load(.Acquire)}")
+        print("detach-drops-ok")
+
+    else if mode == "select_losers":
+        g_drops.store(0, .Release)
+        if true:
+            for i in 0..12:
+                let tag = (i + 1) as i32
+                let a = fast_tracked(tag)
+                let b = slow_tracked(tag + 100, 20)
+                let got = select await:
+                    x = a => x
+                    y = b => y
+                assert(got.tag == tag or got.tag == tag + 100)
+            for i in 0..12:
+                let tag = (i + 300) as i32
+                let a = fast_tracked(tag)
+                let b = fast_tracked(tag + 100)
+                let got = select await:
+                    x = a => x
+                    y = b => y
+                assert(got.tag == tag or got.tag == tag + 100)
+        with_runtime_run()
+        assert(g_drops.load(.Acquire) == 48, f"select_losers expected 48, got {g_drops.load(.Acquire)}")
+        print("select-losers-ok")
+
+    else if mode == "async_scope_drops":
+        g_drops.store(0, .Release)
+        async scope s =>:
+            for i in 0..8:
+                let tag = (i + 1) as i32
+                let _u = s.track(fast_tracked(tag))
+            for i in 0..4:
+                let tag = (i + 50) as i32
+                let a = s.track(slow_tracked(tag, 4))
+                let got = a.await
+                assert(got.tag == tag)
+        with_runtime_run()
+        assert(g_drops.load(.Acquire) == 12, f"async_scope_drops expected 12, got {g_drops.load(.Acquire)}")
+        print("async-scope-drops-ok")
+
+    else if mode == "cancel_return_race":
+        g_drops.store(0, .Release)
+        // Case A: cancelled then awaited normally (valid result returned!)
+        if true:
+            g_ready_for_cancel.store(0, .Release)
+            g_cancel_seen.store(0, .Release)
+            let t = finish_despite_cancel(77)
+            while g_ready_for_cancel.load(.Acquire) == 0:
+                with_fiber_yield()
+            t.cancel()
+            let got = t.await
+            assert(g_cancel_seen.load(.Acquire) == 1)
+            assert(got.tag == 77 and *got.payload.as_ref() == 77)
+        assert(g_drops.load(.Acquire) == 1, f"cancel_return_race awaited expected 1 drop, got {g_drops.load(.Acquire)}")
+        // Case B: cancelled then detached/dropped (must STILL drop returned Tracked!)
+        if true:
+            g_ready_for_cancel.store(0, .Release)
+            g_cancel_seen.store(0, .Release)
+            let t = finish_despite_cancel(88)
+            while g_ready_for_cancel.load(.Acquire) == 0:
+                with_fiber_yield()
+            t.cancel()
+        with_runtime_run()
+        assert(g_cancel_seen.load(.Acquire) == 1)
+        assert(g_drops.load(.Acquire) == 2, f"cancel_return_race detached expected 2 drops, got {g_drops.load(.Acquire)}")
+        print("cancel-return-race-ok")
+
+    else if mode == "cancel_unwind_no_drop":
+        g_drops.store(0, .Release)
+        async scope s =>:
+            let t = s.track(cancel_unwind_tracked())
+            for _ in 0..4:
+                with_fiber_yield()
+            t.cancel()
+        with_runtime_run()
+        assert(g_drops.load(.Acquire) == 0, f"cancel_unwind_no_drop expected 0 drops, got {g_drops.load(.Acquire)}")
+        print("cancel-unwind-ok")
+
+    else if mode == "aligned64_cell":
+        g_drops.store(0, .Release)
+        if true:
+            let a = aligned_tracked(11, 2).await
+            let addr = (&raw const a) as usize
+            assert(addr % 64usize == 0usize)
+            assert(a.tag == 11)
+            var dropped: List[Task[Aligned64Tracked]] = []
+            dropped.push(aligned_tracked(22, 6))
+            dropped.push(aligned_tracked(33, 0))
+        with_runtime_run()
+        assert(g_drops.load(.Acquire) == 3, f"aligned64_cell expected 3 drops, got {g_drops.load(.Acquire)}")
+        print("aligned64-ok")
+
+    else if mode == "scope_oom":
+        async scope s =>:
+            for i in 0..64:
+                let _ = s.track(scope_noop(i as i32))
+        print("scope-oom-unexpected-ok")
+
+    else if mode == "panic_no_uninit_drop":
+        g_drops.store(0, .Release)
+        let t = panicking_tracked(true)
+        let _ = t.await
+        print("panic-unexpected-ok")
+    else:
+        assert(false, f"unknown mode {mode}")
+"""
+
+fn run_mode(bin: &str, dir: &str, mode: &str, want: &str):
+    let r = run_to_files(&[bin, mode], dir ++ "/" ++ mode ++ ".out", dir ++ "/" ++ mode ++ ".err", 20000)
+    let out = (read_file(dir ++ "/" ++ mode ++ ".out") ?? "").trim()
+    let err = read_file(dir ++ "/" ++ mode ++ ".err") ?? ""
+    assert(r.code == 0 and out == want, f"{mode} failed rc={r.code} out={out} err={err}")
+    assert(not err.contains("leak count=") or err.contains("leak count=0"), f"{mode} leaked: {err}")
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-0e-cell-{pid()}"
+    let _clean = remove_tree(base)
+    assert(mkdir_p(base ++ "/src").is_ok())
+    assert(write_file(base ++ "/with.toml", "[package]\nname = \"cell0e\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = 4\n").is_ok())
+    assert(write_file(base ++ "/src/main.with", CELL_PROG).is_ok())
+    let bin = base ++ "/cell0e.bin"
+    let b = run_to_files_in(base, &[compiler, "build", "src/main.with", "-O1", "-o", bin], base ++ "/b.out", base ++ "/b.err")
+    assert(b.code == 0, f"build failed: {read_file(base ++ "/b.err") ?? ""}")
+
+    run_mode(bin, base, "detach_drops", "detach-drops-ok")
+    run_mode(bin, base, "select_losers", "select-losers-ok")
+    run_mode(bin, base, "async_scope_drops", "async-scope-drops-ok")
+    run_mode(bin, base, "cancel_return_race", "cancel-return-race-ok")
+    run_mode(bin, base, "cancel_unwind_no_drop", "cancel-unwind-ok")
+    run_mode(bin, base, "aligned64_cell", "aligned64-ok")
+
+    let r_oom = run_to_files(&["/usr/bin/env", "WITH_MEMORY_LIMIT_BYTES=131072", bin, "scope_oom"], base ++ "/oom.out", base ++ "/oom.err", 20000)
+    assert(r_oom.code != 0, f"scope_oom should fail loudly on OOM, got rc=0 out={read_file(base ++ "/oom.out") ?? ""}")
+
+    let r_panic = run_to_files(&[bin, "panic_no_uninit_drop"], base ++ "/pan.out", base ++ "/pan.err", 20000)
+    let pan_err = read_file(base ++ "/pan.err") ?? ""
+    assert(r_panic.code == 134 and pan_err.contains("cell-panic-boom"), f"panic_no_uninit_drop failed rc={r_panic.code} err={pan_err}")
+
+    let _clean2 = remove_tree(base)
+    print("ok")

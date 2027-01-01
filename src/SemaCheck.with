@@ -12402,6 +12402,7 @@ impl Sema:
             let ab_states_before: List[i32] = []
             for ci in 0..ab_outer_count: ab_states_before.push(bind_states[ci])
             let ab_body_ty = check_expr(ast.get_data0(node as NodeId))
+            mark_async_block_tail_moved(ast.get_data0(node as NodeId), ab_body_ty as i32)
             record_async_block_captures(node, ast.get_data0(node as NodeId), ab_outer_count, ab_states_before)
             record_async_body_mobility(node, ab_body_ty as i32)
             pop_label_frame()
@@ -43178,6 +43179,32 @@ impl Sema:
         while n != 0 and (ast.kind(n as NodeId) == NodeKind.NK_BLOCK or ast.kind(n as NodeId) == NodeKind.NK_GROUPED):
             n = if ast.kind(n as NodeId) == NodeKind.NK_BLOCK: ast.get_data2(n as NodeId) else: ast.get_data0(n as NodeId)
         if n != 0 and ast.kind(n as NodeId) == NodeKind.NK_IDENT and scope_has(ast.get_data0(n as NodeId)):
+            mark_moved_if_consumed(n)
+
+    mut fn mark_async_block_tail_moved(expr: i32, body_ty: i32):
+        if expr == 0 or body_ty == 0:
+            return
+        let rk = get_type_kind(resolve_alias(body_ty as TypeId))
+        if rk == TypeKind.TY_REF or rk == TypeKind.TY_PTR or rk == TypeKind.TY_VOID or rk == TypeKind.TY_NEVER:
+            return
+        var n = expr
+        while n != 0:
+            let k = ast.kind(n as NodeId)
+            if k == NodeKind.NK_BLOCK:
+                n = ast.get_data2(n as NodeId)
+            else if k == NodeKind.NK_GROUPED or k == NodeKind.NK_NO_SUSPEND or k == NodeKind.NK_UNSAFE_BLOCK or k == NodeKind.NK_COMPTIME:
+                n = ast.get_data0(n as NodeId)
+            else:
+                break
+        if n == 0:
+            return
+        let leaf_kind = ast.kind(n as NodeId)
+        if leaf_kind == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(n as NodeId)
+            if scope_has(sym) and (scope_binding_is_local(sym) or global_value_ident_nodes.contains(n)):
+                mark_moved_if_consumed(n)
+            return
+        if leaf_kind == NodeKind.NK_FIELD_ACCESS or leaf_kind == NodeKind.NK_MOVE_ARG:
             mark_moved_if_consumed(n)
 
     mut fn d32_check_owned_value_field(node: i32, conditional: i32, context: &str):

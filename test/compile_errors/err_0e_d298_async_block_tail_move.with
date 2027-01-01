@@ -1,0 +1,11 @@
+//! expect-check-fail: moved
+
+use std.box.Box
+
+fn main:
+    let b = Box.new(42i32)
+    let t = async:
+        let _x = 1
+        b
+    let _again = *b.as_ref()
+    let _ = t.await

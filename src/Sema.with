@@ -8771,7 +8771,7 @@ impl Sema:
                 return 1
             if tk == TypeKind.TY_GENERIC_INST:
                 let sg = std_generic_of(resolved as i32)
-                if sg == StdGeneric.List or sg == StdGeneric.HashMap or sg == StdGeneric.HashSet or sg == StdGeneric.SlotMap or sg == StdGeneric.Sender or sg == StdGeneric.Receiver:
+                if sg == StdGeneric.List or sg == StdGeneric.HashMap or sg == StdGeneric.HashSet or sg == StdGeneric.SlotMap or sg == StdGeneric.Sender or sg == StdGeneric.Receiver or get_generic_inst_base(resolved as i32) == syms.task:
                     return 1
         if needs_drop_visit.contains(resolved as i32):
             return 0

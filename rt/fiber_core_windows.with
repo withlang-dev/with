@@ -41,6 +41,7 @@ extern fn WakeAllConditionVariable(cond: *mut u8)
 
 extern fn with_fiber_switch(save: *mut u8, restore: *mut u8) -> Unit
 extern fn with_fiber_prepare_initial_context(ctx: *mut u8, stack: *mut u8, stack_size: i64) -> Unit
+extern fn with_fiber_cell_producer_abort(cell: *mut u8)
 
 let MAX_FIBERS: i32 = 1024
 let MAX_FIBER_WORKERS: i32 = 8
@@ -51,7 +52,9 @@ let FIBER_SLOT_MASK: i32 = 1023
 let FIBER_MAX_GENERATION: u32 = 2097151u32
 
 let FIBER_SPAWN_PINNED_TO_CREATOR: i32 = 1
+let FIBER_SPAWN_HAS_TASK_CELL: i32 = 4
 let FIBER_FLAG_PINNED: i32 = 1
+let FIBER_FLAG_HAS_TASK_CELL: i32 = 8
 
 let FIBER_STATE_READY: i32 = 0
 let FIBER_STATE_RUNNING: i32 = 1
@@ -1079,7 +1082,10 @@ pub fn with_fiber_spawn_ex(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u
     fiber_set_has_panic(f, 0)
     fiber_set_panic_msg(f, 0 as *const u8)
     fiber_set_panic_msg_len(f, 0)
-    fiber_set_flags(f, if (flags & FIBER_SPAWN_PINNED_TO_CREATOR) != 0: FIBER_FLAG_PINNED else: 0)
+    var init_flags: i32 = if (flags & FIBER_SPAWN_PINNED_TO_CREATOR) != 0: FIBER_FLAG_PINNED else: 0
+    if (flags & FIBER_SPAWN_HAS_TASK_CELL) != 0:
+        init_flags = init_flags | FIBER_FLAG_HAS_TASK_CELL
+    fiber_set_flags(f, init_flags)
     fiber_set_owner_worker(f, current_worker_index())
     fiber_set_completion_sequence(f, 0)
     fiber_set_wake_at(f, 0)
@@ -1450,11 +1456,18 @@ pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
             unsafe:
                 *((buf as i64 + msg_len as i64) as *mut u8) = 0 as u8
     scheduler_lock()
+    let cur_flags = fiber_flags(current)
+    var abort_cell: *mut u8 = 0 as *mut u8
+    if (cur_flags & FIBER_FLAG_HAS_TASK_CELL) != 0:
+        fiber_set_flags(current, cur_flags & (~FIBER_FLAG_HAS_TASK_CELL))
+        abort_cell = fiber_result_buf(current)
     fiber_set_has_panic(current, 1)
     fiber_set_panic_msg(current, buf as *const u8)
     fiber_set_panic_msg_len(current, msg_len)
     fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_unlock()
+    if abort_cell as i64 != 0:
+        with_fiber_cell_producer_abort(abort_cell)
     with_fiber_switch(current as *mut u8, scheduler_ctx_ptr(worker))
     abort()
 
@@ -1510,6 +1523,11 @@ pub fn with_runtime_core_shutdown():
         let f = load_i64_index(fibers_by_slot_base(), i)
         if f != 0:
             if fiber_state(f) != FIBER_STATE_DONE:
+                if (fiber_flags(f) & FIBER_FLAG_HAS_TASK_CELL) != 0:
+                    let c = fiber_result_buf(f)
+                    fiber_set_flags(f, fiber_flags(f) & (~FIBER_FLAG_HAS_TASK_CELL))
+                    if c as i64 != 0:
+                        with_fiber_cell_producer_abort(c)
                 store_u32_index(fiber_slot_generations_base(), i, FIBER_MAX_GENERATION)
             unregister_fiber(f)
             recycle_fiber(f)

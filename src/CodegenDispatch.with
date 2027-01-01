@@ -6229,6 +6229,8 @@ impl Codegen:
             drop_sema_ty = live_sema_ty
         if mir_emit_channel_endpoint_release_ptr(ptr, ty, drop_sema_ty):
             return
+        if mir_emit_task_detach_ptr(ptr, ty, drop_sema_ty):
+            return
         let resolved = sema.resolve_alias(drop_sema_ty as TypeId) as i32
         let tk = sema.get_type_kind(resolved as TypeId)
         if tk == TypeKind.TY_STRUCT and sema.type_is_distinct(resolved):
@@ -6288,6 +6290,34 @@ impl Codegen:
                 wl_build_call(builder, edf_ty, enum_drop_fn, list_data_i64(edf_args), 1)
             else:
                 mir_emit_drop_enum_ptr(ptr, ty, resolved)
+
+    mut fn mir_emit_task_detach_ptr(ptr: i64, ty: i64, sema_ty: i32) -> bool:
+        if sema.type_is_task(sema_ty) == 0:
+            return false
+        if wl_get_type_kind(ty) != wl_struct_type_kind():
+            return false
+        let ptr_ty = wl_ptr_type(context)
+        let i32_ty = wl_i32_type(context)
+        let fid_ptr = wl_build_struct_gep(builder, ty, ptr, 0)
+        let fid = wl_build_load(builder, i32_ty, fid_ptr)
+        let rbuf_ptr = wl_build_struct_gep(builder, ty, ptr, 1)
+        let rbuf = wl_build_load(builder, ptr_ty, rbuf_ptr)
+        let live = wl_build_icmp(builder, wl_int_ne(), rbuf, wl_const_null(ptr_ty))
+        let live_bb = wl_append_bb(context, current_function, "drop.task.live")
+        let done_bb = wl_append_bb(context, current_function, "drop.task.done")
+        wl_build_cond_br(builder, live, live_bb, done_bb)
+        wl_position_at_end(builder, live_bb)
+        var detach_fn = wl_get_named_function(llmod, "with_fiber_detach_cancel_cell")
+        if detach_fn == 0:
+            let dp = [i32_ty, ptr_ty]
+            let dft = wl_function_type(i32_ty, list_data_i64(dp), 2, 0)
+            detach_fn = wl_add_function(llmod, "with_fiber_detach_cancel_cell", dft)
+        let da = [fid, rbuf]
+        wl_build_call(builder, wl_global_get_value_type(detach_fn), detach_fn, list_data_i64(da), 2)
+        wl_build_store(builder, wl_const_null(ptr_ty), rbuf_ptr)
+        wl_build_br(builder, done_bb)
+        wl_position_at_end(builder, done_bb)
+        true
 
     fn mir_channel_endpoint_kind(sema_ty: i32) -> i32:
         let (_, base_sym, _) = mir_generic_inst_info(sema_ty, false)
@@ -10020,7 +10050,13 @@ impl Codegen:
                     with_eprint(f"error: code generation failed: cannot type the value awaited from `{sema.type_name(await_task_sema_ty)}` in '{intern.resolve(current_function_name_sym as Symbol)}'")
                     had_error = 1
                     return false
-                let result_val = wl_build_load(builder, dst_llvm_ty, rbuf)
+                let take_fn = ensure_fiber_cell_take_fn()
+                let take_args = [rbuf]
+                wl_build_call(builder, wl_global_get_value_type(take_fn), take_fn, list_data_i64(take_args), 1)
+                let payload_fn = ensure_fiber_cell_payload_fn()
+                let payload_args = [rbuf]
+                let payload_ptr = wl_build_call(builder, wl_global_get_value_type(payload_fn), payload_fn, list_data_i64(payload_args), 1)
+                let result_val = wl_build_load(builder, dst_llvm_ty, payload_ptr)
                 let result_align = option_payload_access_align(dst_llvm_ty)
                 if result_align > 0:
                     wl_set_alignment(result_val, result_align)
@@ -10043,16 +10079,9 @@ impl Codegen:
                     let await_free_bb = wl_append_bb(context, current_function, "await.free_buf")
                     wl_build_cond_br(builder, not_self_cancel, await_free_bb, await_done_bb)
                     wl_position_at_end(builder, await_free_bb)
-                var free_fn = wl_get_named_function(llmod, "with_free")
-                if free_fn == 0:
-                    let fp: List[i64] = []
-                    fp.push(wl_ptr_type(context))
-                    let fft = wl_function_type(wl_void_type(context), list_data_i64(fp), 1, 0)
-                    free_fn = wl_add_function(llmod, "with_free", fft)
-                let free_ft = wl_global_get_value_type(free_fn)
-                let fa: List[i64] = []
-                fa.push(rbuf)
-                wl_build_call(builder, free_ft, free_fn, list_data_i64(fa), 1)
+                let release_fn = ensure_fiber_cell_abandon_release_fn()
+                let ra = [rbuf]
+                wl_build_call(builder, wl_global_get_value_type(release_fn), release_fn, list_data_i64(ra), 1)
             if await_done_bb != 0:
                 wl_build_br(builder, await_done_bb)
                 wl_position_at_end(builder, await_done_bb)
@@ -10147,7 +10176,7 @@ impl Codegen:
             let rbuf_ptr = wl_build_struct_gep(builder, task_ty, task_alloca, 1)
             let rbuf = wl_build_load(builder, wl_ptr_type(context), rbuf_ptr)
 
-            let detach_fn_name = if intrinsic == MirIntrinsic.FIBER_DETACH: "with_fiber_detach" else: "with_fiber_detach_cancel"
+            let detach_fn_name = if intrinsic == MirIntrinsic.FIBER_DETACH: "with_fiber_detach_cell" else: "with_fiber_detach_cancel_cell"
             var detach_fn = wl_get_named_function(llmod, detach_fn_name)
             if detach_fn == 0:
                 let dp: List[i64] = []
@@ -12573,27 +12602,40 @@ impl Codegen:
                 return false
             if async_block_rbuf != 0 and current_function == async_block_fn:
                 let ab_ret_ptr_opt = mir_local_ptrs.get(0)
-                if ab_ret_ptr_opt.is_some():
-                    var ab_ret_ty = current_ret_type
-                    let ab_ret_ty_opt = mir_local_types.get(0)
-                    if ab_ret_ty_opt.is_some():
-                        ab_ret_ty = ab_ret_ty_opt.unwrap() as i64
-                    if ab_ret_ty != 0 and ab_ret_ty != wl_void_type(context):
-                        var ab_wg_fn = wl_get_named_function(llmod, "with_fiber_is_cancelled")
-                        if ab_wg_fn == 0:
-                            let ab_wg_ft = wl_function_type(wl_i32_type(context), 0, 0, 0)
-                            ab_wg_fn = wl_add_function(llmod, "with_fiber_is_cancelled", ab_wg_ft)
-                        let ab_wg_ft2 = wl_global_get_value_type(ab_wg_fn)
-                        let ab_wg_cancel = wl_build_call(builder, ab_wg_ft2, ab_wg_fn, 0, 0)
-                        let ab_wg_is_cancel = wl_build_icmp(builder, wl_int_ne(), ab_wg_cancel, wl_const_int(wl_i32_type(context), 0, 0))
-                        let ab_wg_do = wl_append_bb(context, current_function, "ab.do_store")
-                        let ab_wg_after = wl_append_bb(context, current_function, "ab.after_store")
-                        wl_build_cond_br(builder, ab_wg_is_cancel, ab_wg_after, ab_wg_do)
-                        wl_position_at_end(builder, ab_wg_do)
-                        let ab_ret_val = wl_build_load(builder, ab_ret_ty, ab_ret_ptr_opt.unwrap() as i64)
-                        wl_build_store(builder, ab_ret_val, async_block_rbuf)
-                        wl_build_br(builder, ab_wg_after)
-                        wl_position_at_end(builder, ab_wg_after)
+                var ab_ret_ty = current_ret_type
+                let ab_ret_ty_opt = mir_local_types.get(0)
+                if ab_ret_ty_opt.is_some():
+                    ab_ret_ty = ab_ret_ty_opt.unwrap() as i64
+                let has_val = ab_ret_ptr_opt.is_some() and ab_ret_ty != 0 and ab_ret_ty != wl_void_type(context)
+                let wc_fn = ensure_fiber_wait_cancelled_fn()
+                let is_cancel_ret = wl_build_icmp(builder, wl_int_ne(), wl_build_call(builder, wl_global_get_value_type(wc_fn), wc_fn, 0, 0), wl_const_int(wl_i32_type(context), 0, 0))
+                let ab_pub_bb = wl_append_bb(context, current_function, "ab.cell_publish")
+                let ab_abort_bb = wl_append_bb(context, current_function, "ab.cell_abort")
+                let ab_done_bb = wl_append_bb(context, current_function, "ab.cell_done")
+                wl_build_cond_br(builder, is_cancel_ret, ab_abort_bb, ab_pub_bb)
+
+                wl_position_at_end(builder, ab_pub_bb)
+                if has_val:
+                    let payload_fn = ensure_fiber_cell_payload_fn()
+                    let payload_args = [async_block_rbuf]
+                    let payload_ptr = wl_build_call(builder, wl_global_get_value_type(payload_fn), payload_fn, list_data_i64(payload_args), 1)
+                    let ab_ret_val = wl_build_load(builder, ab_ret_ty, ab_ret_ptr_opt.unwrap() as i64)
+                    let store_inst = wl_build_store(builder, ab_ret_val, payload_ptr)
+                    let ret_align = option_payload_access_align(ab_ret_ty)
+                    if ret_align > 0:
+                        wl_set_alignment(store_inst, ret_align)
+                let publish_fn = ensure_fiber_cell_publish_fn()
+                let publish_args = [async_block_rbuf, wl_const_int(wl_i32_type(context), has_val as i32, 0)]
+                wl_build_call(builder, wl_global_get_value_type(publish_fn), publish_fn, list_data_i64(publish_args), 2)
+                wl_build_br(builder, ab_done_bb)
+
+                wl_position_at_end(builder, ab_abort_bb)
+                let abort_fn = ensure_fiber_cell_producer_abort_fn()
+                let abort_args = [async_block_rbuf]
+                wl_build_call(builder, wl_global_get_value_type(abort_fn), abort_fn, list_data_i64(abort_args), 1)
+                wl_build_br(builder, ab_done_bb)
+
+                wl_position_at_end(builder, ab_done_bb)
                 wl_build_ret_void(builder)
                 return true
             if current_ret_type == wl_void_type(context):
@@ -14498,11 +14540,14 @@ impl Codegen:
             with_eprint(f"error: async declaration {intern.resolve(name_sym as Symbol)} has no finalized FnAbi signature")
             had_error = 1
             return
-        let ret_ty = sema_type_to_llvm(sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId))
+        let ret_sema_tid = sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId) as i32
+        let ret_ty = sema_type_to_llvm(ret_sema_tid)
         async_fn_ret_types.insert(name_sym, ret_ty)
+        async_fn_ret_sema_types.insert(name_sym, ret_sema_tid)
         let cg_name_sym = codegen_sym_for_sema_sym(name_sym)
         if cg_name_sym != name_sym:
             async_fn_ret_types.insert(cg_name_sym, ret_ty)
+            async_fn_ret_sema_types.insert(cg_name_sym, ret_sema_tid)
         let cc_name = fn_callconv_name(meta)
 
         let param_types: List[i64] = []
@@ -15168,6 +15213,91 @@ impl Codegen:
             spawn_fn = wl_add_function(llmod, "with_fiber_spawn_ex", ft)
         spawn_fn
 
+    mut fn ensure_fiber_wait_cancelled_fn() -> i64:
+        var wc_fn = wl_get_named_function(llmod, "with_fiber_wait_cancelled")
+        if wc_fn == 0:
+            let ft = wl_function_type(wl_i32_type(context), 0, 0, 0)
+            wc_fn = wl_add_function(llmod, "with_fiber_wait_cancelled", ft)
+        wc_fn
+
+    mut fn ensure_fiber_cell_alloc_fn() -> i64:
+        var f = wl_get_named_function(llmod, "with_fiber_cell_alloc")
+        if f == 0:
+            let ptr_ty = wl_ptr_type(context)
+            let i64_ty = wl_i64_type(context)
+            let params = [i64_ty, i64_ty, ptr_ty]
+            let ft = wl_function_type(ptr_ty, list_data_i64(params), 3, 0)
+            f = wl_add_function(llmod, "with_fiber_cell_alloc", ft)
+        f
+
+    mut fn ensure_fiber_cell_payload_fn() -> i64:
+        var f = wl_get_named_function(llmod, "with_fiber_cell_payload")
+        if f == 0:
+            let ptr_ty = wl_ptr_type(context)
+            let params = [ptr_ty]
+            let ft = wl_function_type(ptr_ty, list_data_i64(params), 1, 0)
+            f = wl_add_function(llmod, "with_fiber_cell_payload", ft)
+        f
+
+    mut fn ensure_fiber_cell_publish_fn() -> i64:
+        var f = wl_get_named_function(llmod, "with_fiber_cell_publish")
+        if f == 0:
+            let params = [wl_ptr_type(context), wl_i32_type(context)]
+            let ft = wl_function_type(wl_void_type(context), list_data_i64(params), 2, 0)
+            f = wl_add_function(llmod, "with_fiber_cell_publish", ft)
+        f
+
+    mut fn ensure_fiber_cell_producer_abort_fn() -> i64:
+        var f = wl_get_named_function(llmod, "with_fiber_cell_producer_abort")
+        if f == 0:
+            let params = [wl_ptr_type(context)]
+            let ft = wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0)
+            f = wl_add_function(llmod, "with_fiber_cell_producer_abort", ft)
+        f
+
+    mut fn ensure_fiber_cell_take_fn() -> i64:
+        var f = wl_get_named_function(llmod, "with_fiber_cell_take")
+        if f == 0:
+            let params = [wl_ptr_type(context)]
+            let ft = wl_function_type(wl_i32_type(context), list_data_i64(params), 1, 0)
+            f = wl_add_function(llmod, "with_fiber_cell_take", ft)
+        f
+
+    mut fn ensure_fiber_cell_abandon_release_fn() -> i64:
+        var f = wl_get_named_function(llmod, "with_fiber_cell_abandon_release")
+        if f == 0:
+            let params = [wl_ptr_type(context)]
+            let ft = wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0)
+            f = wl_add_function(llmod, "with_fiber_cell_abandon_release", ft)
+        f
+
+    fn async_fn_ret_sema_type(fn_sym: i32, sema_sym: i32) -> i32:
+        let found = async_fn_ret_sema_types.get(fn_sym)
+        if found.is_some():
+            return found.unwrap()
+        if sema_sym != 0:
+            let by_sema = async_fn_ret_sema_types.get(sema_sym)
+            if by_sema.is_some():
+                return by_sema.unwrap()
+            let sig_idx = sema.get_sig(sema_sym)
+            if sig_idx >= 0:
+                return sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId) as i32
+        0
+
+    mut fn emit_task_cell_alloc(ret_ty: i64, ret_sema_ty: i32) -> i64:
+        let void_ty = wl_void_type(context)
+        let i64_ty = wl_i64_type(context)
+        let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
+        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
+        let drop_thunk = task_result_drop_thunk(ret_sema_ty)
+        let cell_alloc_fn = ensure_fiber_cell_alloc_fn()
+        let cell_args = [
+            wl_const_int(i64_ty, result_size, 0),
+            wl_const_int(i64_ty, result_align, 0),
+            drop_thunk,
+        ]
+        wl_build_call(builder, wl_global_get_value_type(cell_alloc_fn), cell_alloc_fn, list_data_i64(cell_args), 3)
+
     fn sema_fn_is_task_pinned(sema_sym: i32) -> bool:
         if sema_sym == 0:
             return true
@@ -15177,7 +15307,7 @@ impl Codegen:
         let i32_ty = wl_i32_type(context)
         let spawn_fn = ensure_fiber_spawn_ex_fn()
         let spawn_ft = wl_global_get_value_type(spawn_fn)
-        let flags = pinned as i32
+        let flags = (pinned as i32) | 4
         let spawn_args = [
             trampoline,
             env_ptr,
@@ -15228,9 +15358,7 @@ impl Codegen:
                 wl_set_alignment(store_inst, field_align)
 
         let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
-        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
-        let rbuf_alloc_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
-        let result_buf = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(rbuf_alloc_args), 2)
+        let result_buf = emit_task_cell_alloc(ret_ty, async_fn_ret_sema_type(fn_sym, sema_sym))
 
         var trampoline = 0 as i64
         if async_trampolines.contains(fn_sym):
@@ -15284,9 +15412,7 @@ impl Codegen:
                 wl_set_alignment(store_inst, field_align)
 
         let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
-        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
-        let rbuf_alloc_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
-        let result_buf = wl_build_call(builder, alloc_ft, alloc_fn, list_data_i64(rbuf_alloc_args), 2)
+        let result_buf = emit_task_cell_alloc(ret_ty, async_fn_ret_sema_type(fn_sym, sema_sym))
 
         var trampoline = 0 as i64
         if async_trampolines.contains(fn_sym):
@@ -15369,24 +15495,34 @@ impl Codegen:
 
         let result = wl_build_call(builder, call_ft, callee, list_data_i64(call_args), param_count)
 
+        let wc_fn = ensure_fiber_wait_cancelled_fn()
+        let is_cancel_ret = wl_build_icmp(builder, wl_int_ne(), wl_build_call(builder, wl_global_get_value_type(wc_fn), wc_fn, 0, 0), wl_const_int(wl_i32_type(ctx), 0, 0))
+        let do_publish_bb = wl_append_bb(ctx, tramp_fn, "cell.publish")
+        let do_abort_bb = wl_append_bb(ctx, tramp_fn, "cell.abort")
+        let after_cell_bb = wl_append_bb(ctx, tramp_fn, "cell.done")
+        wl_build_cond_br(builder, is_cancel_ret, do_abort_bb, do_publish_bb)
+
+        wl_position_at_end(builder, do_publish_bb)
         if ret_ty != void_ty:
-            var wg_fn = wl_get_named_function(llmod, "with_fiber_is_cancelled")
-            if wg_fn == 0:
-                let wg_ft = wl_function_type(wl_i32_type(ctx), 0, 0, 0)
-                wg_fn = wl_add_function(llmod, "with_fiber_is_cancelled", wg_ft)
-            let wg_ft2 = wl_global_get_value_type(wg_fn)
-            let wg_cancel = wl_build_call(builder, wg_ft2, wg_fn, 0, 0)
-            let wg_is_cancel = wl_build_icmp(builder, wl_int_ne(), wg_cancel, wl_const_int(wl_i32_type(ctx), 0, 0))
-            let wg_do_store = wl_append_bb(ctx, tramp_fn, "do_store")
-            let wg_after = wl_append_bb(ctx, tramp_fn, "after_store")
-            wl_build_cond_br(builder, wg_is_cancel, wg_after, wg_do_store)
-            wl_position_at_end(builder, wg_do_store)
-            let store_inst = wl_build_store(builder, result, rbuf_arg)
+            let payload_fn = ensure_fiber_cell_payload_fn()
+            let payload_args = [rbuf_arg]
+            let payload_ptr = wl_build_call(builder, wl_global_get_value_type(payload_fn), payload_fn, list_data_i64(payload_args), 1)
+            let store_inst = wl_build_store(builder, result, payload_ptr)
             let ret_align = option_payload_access_align(ret_ty)
             if ret_align > 0:
                 wl_set_alignment(store_inst, ret_align)
-            wl_build_br(builder, wg_after)
-            wl_position_at_end(builder, wg_after)
+        let publish_fn = ensure_fiber_cell_publish_fn()
+        let publish_args = [rbuf_arg, wl_const_int(wl_i32_type(ctx), (ret_ty != void_ty) as i32, 0)]
+        wl_build_call(builder, wl_global_get_value_type(publish_fn), publish_fn, list_data_i64(publish_args), 2)
+        wl_build_br(builder, after_cell_bb)
+
+        wl_position_at_end(builder, do_abort_bb)
+        let abort_fn = ensure_fiber_cell_producer_abort_fn()
+        let abort_args = [rbuf_arg]
+        wl_build_call(builder, wl_global_get_value_type(abort_fn), abort_fn, list_data_i64(abort_args), 1)
+        wl_build_br(builder, after_cell_bb)
+
+        wl_position_at_end(builder, after_cell_bb)
         wl_build_ret_void(builder)
 
         if saved_bb != 0:
@@ -15565,11 +15701,7 @@ impl Codegen:
                         emit_memset_zero(src_opt.unwrap() as i64, abi_size_of(cap_ty))
 
         let result_size = if ret_ty != void_ty: abi_size_of(ret_ty) else: 0
-        let result_align = if ret_ty != void_ty: declared_align_of(ret_ty) else: 1
-        let alloc_fn2 = ensure_box_alloc_aligned_fn()
-        let alloc_ft2 = wl_global_get_value_type(alloc_fn2)
-        let rbuf_args: List[i64] = [wl_const_int(i64_ty, if result_size > 0: result_size else: 1, 0), wl_const_int(i64_ty, result_align, 0)]
-        let result_buf = wl_build_call(builder, alloc_ft2, alloc_fn2, list_data_i64(rbuf_args), 2)
+        let result_buf = emit_task_cell_alloc(ret_ty, ret_sema_ty_id)
 
         let fiber_id = emit_fiber_spawn_ex(tramp_fn, env_ptr, result_buf, result_size, 0, pinned)
 

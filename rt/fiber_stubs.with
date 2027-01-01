@@ -75,6 +75,27 @@ pub fn with_fiber_detach(fiber_id: i32, result_buf: *mut u8) -> i32:
 pub fn with_fiber_detach_cancel(fiber_id: i32, result_buf: *mut u8) -> i32:
     0
 
+pub fn with_fiber_cell_alloc(_payload_size: i64, _payload_align: i64, _drop_fn: *const fn(*mut u8) -> Unit) -> *mut u8:
+    0 as *mut u8
+
+pub fn with_fiber_cell_payload(cell: *mut u8) -> *mut u8:
+    cell
+
+pub fn with_fiber_cell_publish(_cell: *mut u8, _has_payload: i32) {}
+
+pub fn with_fiber_cell_producer_abort(_cell: *mut u8) {}
+
+pub fn with_fiber_cell_take(_cell: *mut u8) -> i32:
+    0
+
+pub fn with_fiber_cell_abandon_release(_cell: *mut u8) {}
+
+pub fn with_fiber_detach_cell(_fiber_id: i32, _cell: *mut u8) -> i32:
+    0
+
+pub fn with_fiber_detach_cancel_cell(_fiber_id: i32, _cell: *mut u8) -> i32:
+    0
+
 pub fn with_runtime_current_cancel_requested() -> i32:
     0
 

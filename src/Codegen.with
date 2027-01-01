@@ -328,6 +328,8 @@ type Codegen ephemeral {
     vtable_globals: HashMap[i64, i64, Minted],
     dyn_drop_thunks: List[i64],
     dyn_drop_thunk_types: List[i32],
+    task_drop_thunks: List[i64],
+    task_drop_thunk_types: List[i32],
 
     trait_locals: HashMap[i32, i32, Minted],
     trait_local_concrete_types: HashMap[i32, i32, Minted],
@@ -345,6 +347,7 @@ type Codegen ephemeral {
 
     async_fn_symbols: HashMap[i32, i32, Minted],
     async_fn_ret_types: HashMap[i32, i64, Minted],
+    async_fn_ret_sema_types: HashMap[i32, i32, Minted],
     async_fn_args_struct_types: HashMap[i32, i64, Minted],
     task_locals: HashMap[i32, i32, Minted],
     uses_async: bool,
@@ -1026,6 +1029,8 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         trait_vtable_types: [],
         dyn_drop_thunks: [],
         dyn_drop_thunk_types: [],
+        task_drop_thunks: [],
+        task_drop_thunk_types: [],
         trait_method_starts: [],
         trait_method_counts: [],
         trait_method_names: [],
@@ -1054,6 +1059,7 @@ fn Codegen.init_with_opt(module_name: &str, opt_level: i32, pool: &AstPool, inte
         current_fn_saw_explicit_return: false,
         async_fn_symbols: [:],
         async_fn_ret_types: [:],
+        async_fn_ret_sema_types: [:],
         async_fn_args_struct_types: [:],
         task_locals: [:],
         uses_async: false,
@@ -6556,6 +6562,7 @@ impl Codegen:
         fn_fn_types.insert(mono_sym, fn_type)
         if is_async:
             async_fn_ret_types.insert(mono_sym, ret_ty)
+            async_fn_ret_sema_types.insert(mono_sym, sema.unwrap_task_type(sema.sig_return_type(sig_idx) as TypeId) as i32)
         if unit_owns(sema_sym):
             gen_function_mir_mono(mono_sym, 0, body)
         ConcreteMirFunction { sym: mono_sym, sema_sym, value: function, fn_type, sig: sig_idx }
@@ -6903,6 +6910,7 @@ impl Codegen:
         gen_mir_only_functions()
         gen_generator_functions_from_mir()
         define_dyn_drop_thunks()
+        define_task_result_drop_thunks()
 
         if had_error != 0:
             return 1
