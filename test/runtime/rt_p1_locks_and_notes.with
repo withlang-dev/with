@@ -41,6 +41,10 @@ extern fn rt_mutex_linear_lock_hooked(l: *mut u8, on_before_enqueue: *const u8, 
 extern fn rt_mutex_linear_unlock(l: *mut u8)
 extern fn rt_mutex_linear_contended(l: *mut u8) -> i32
 extern fn rt_mutex_linear_set_critical_guard_for_test(enabled: i32) -> i32
+extern fn rt_mutex_target_supports_spinbit() -> i32
+extern fn rt_mutex_mode() -> i32
+extern fn rt_mutex_set_mode_for_test(mode: i32) -> i32
+extern fn with_thread_detached_live_count() -> i64
 
 var g_hook_hit: Atomic[i32]
 var g_hook_unlock_done: Atomic[i32]
@@ -68,6 +72,12 @@ var g_lin_race_timeouts: Atomic[i32]
 
 var g_align_bad: Atomic[i32]
 var g_tls_done: Atomic[i32]
+var g_lin_multi_buf: [24]u8 = [0u8; 24]
+var g_lin_multi_counter: i64 = 0
+var g_lin_multi_t_ready: Atomic[i32]
+var g_lin_multi_v_ready: Atomic[i32]
+var g_lin_multi_bad_sema: Atomic[i32]
+var g_drop_race_ran: Atomic[i32]
 
 fn hook_before_enqueue(_ctx: *mut u8):
     let _ = g_hook_count.fetch_add(1, .AcqRel)
@@ -81,6 +91,9 @@ fn lin_ptr() -> *mut u8:
 
 fn lin_race_ptr() -> *mut u8:
     unsafe { (&raw mut g_lin_race_buf) as *mut [24]u8 as *mut u8 }
+
+fn lin_multi_ptr() -> *mut u8:
+    unsafe { (&raw mut g_lin_multi_buf) as *mut [24]u8 as *mut u8 }
 
 fn spin_key_ptr() -> *mut u64:
     unsafe { &raw mut g_spin_key }
@@ -154,6 +167,36 @@ fn test_nested_critical_section():
     let cc = unsafe { g_crit_counter }
     assert(cc == 6000, f"critical section SMP counter={cc}")
 
+    // P1-2: linear mutex guarded slow path invoked while ALREADY nested inside
+    // rt_critical_enter() must preserve depth and exit cleanly without panicking.
+    unsafe:
+        for i in 0..24:
+            g_lin_buf[i] = 0u8
+        let prev_cg = rt_mutex_linear_set_critical_guard_for_test(1)
+        rt_mutex_linear_lock(lin_ptr())
+        let outer = rt_critical_enter()
+        assert(rt_critical_depth() == 1, "nested linear slow path: depth must be 1")
+        let got0 = rt_mutex_linear_lock_timeout(lin_ptr(), 0)
+        assert(got0 == 0, "nested zero-timeout linear try-lock on held lock must fail")
+        assert(rt_critical_depth() == 1, "nested linear slow path must restore depth to 1")
+        assert(rt_critical_irq_is_enabled() == 0, "IRQs must stay masked inside outer critical section")
+        rt_critical_exit(outer)
+        assert(rt_critical_depth() == 0, "depth must return to 0")
+        assert(rt_critical_irq_is_enabled() == 1, "IRQs must unmask on outer exit")
+        rt_mutex_linear_unlock(lin_ptr())
+        let _ = rt_mutex_linear_set_critical_guard_for_test(prev_cg)
+
+    // P1-6: verify target capability gate defaults to spinbit on 64-bit Darwin
+    // and respects override + auto restore.
+    unsafe:
+        assert(rt_mutex_target_supports_spinbit() == 1, "64-bit Darwin supports spinbit")
+        assert(rt_mutex_mode() == 0, "auto mode must select spinbit on 64-bit Darwin")
+        let prev_m = rt_mutex_set_mode_for_test(1)
+        assert(prev_m == 0)
+        assert(rt_mutex_mode() == 1, "override 1 must select linear")
+        let _ = rt_mutex_set_mode_for_test(-1)
+        assert(rt_mutex_mode() == 0, "auto restore (-1) must re-select spinbit")
+
 fn test_alignment_and_sema_wake_before_park():
     unsafe:
         let main_rec = rt_os_wait_rec_current()
@@ -214,7 +257,8 @@ fn test_notes_and_timeout_race():
     assert(dt >= 1000000, "i64::MAX notetsleep returned prematurely")
     assert((unsafe { rt_os_wait_rec_sema_count(main_rec) }) == 0, "huge timeout count must stay 0")
 
-    // Timeout racing wakeup (200 rounds): sema_count must NEVER drift.
+    // Timeout racing wakeup (200 rounds): sema_count must NEVER drift,
+    // and both outcomes (woken and timed_out) must genuinely occur.
     g_race_woken.store(0, .Release)
     g_race_timed_out.store(0, .Release)
     for round in 0..200:
@@ -222,7 +266,7 @@ fn test_notes_and_timeout_race():
             rt_note_clear(note_key_ptr())
         g_race_go.store(0, .Release)
         g_race_done.store(0, .Release)
-        let delay_ns: i64 = ((round % 5) as i64) * 30000
+        let delay_ns: i64 = if (round % 4) == 3: 300000 else: ((round % 4) as i64) * 20000
         let waker = spawn_os(move () => {
             while g_race_go.load(.Acquire) == 0:
                 ()
@@ -234,13 +278,15 @@ fn test_notes_and_timeout_race():
             0
         })
         g_race_go.store(1, .Release)
-        let res = unsafe { rt_note_tsleep(note_key_ptr(), 60000) }
+        let res = unsafe { rt_note_tsleep(note_key_ptr(), 80000) }
         if res == 1:
             let _ = g_race_woken.fetch_add(1, .AcqRel)
         else:
             let _ = g_race_timed_out.fetch_add(1, .AcqRel)
         assert(waker.join() == 0)
         assert((unsafe { rt_os_wait_rec_sema_count(main_rec) }) == 0, f"sema_count drifted at round {round}")
+    assert(g_race_woken.load(.Acquire) > 0, "note timeout race never observed woken outcome")
+    assert(g_race_timed_out.load(.Acquire) > 0, "note timeout race never observed timeout outcome")
 
 fn test_unlock_between_contention_and_enqueue():
     // A. Deterministic hook test on lock_spinbit.
@@ -362,22 +408,25 @@ fn test_dual_mode_contention_and_tls_teardown():
     let lcc = unsafe { g_lin_counter }
     assert(lcc == 8000, f"linear critical-guard counter={lcc}")
 
-    // 4. lock_linear timeout racing unlock (150 rounds): single terminal claim.
+    // 4. lock_linear timeout racing unlock (150 rounds): single terminal claim,
+    // both outcomes observed, waiter sema_count verified on waiter thread.
     unsafe:
         for i in 0..24:
             g_lin_race_buf[i] = 0u8
         g_lin_race_counter = 0
     g_lin_race_acquired.store(0, .Release)
     g_lin_race_timeouts.store(0, .Release)
+    g_lin_multi_bad_sema.store(0, .Release)
     let main_rec = unsafe { rt_os_wait_rec_current() }
     for round in 0..150:
         g_lin_race_phase.store(0, .Release)
         unsafe:
             rt_mutex_linear_lock(lin_race_ptr())
-        let hold_ns: i64 = ((round % 4) as i64) * 40000
+        let hold_ns: i64 = if (round % 4) == 3: 350000 else: ((round % 4) as i64) * 20000
         let waiter = spawn_os(() => {
+            let wrec = unsafe { rt_os_wait_rec_current() }
             g_lin_race_phase.store(1, .Release)
-            let got = unsafe { rt_mutex_linear_lock_timeout(lin_race_ptr(), 60000) }
+            let got = unsafe { rt_mutex_linear_lock_timeout(lin_race_ptr(), 80000) }
             if got == 1:
                 unsafe:
                     g_lin_race_counter = g_lin_race_counter + 1
@@ -386,6 +435,8 @@ fn test_dual_mode_contention_and_tls_teardown():
                     rt_mutex_linear_unlock(lin_race_ptr())
             else:
                 let _ = g_lin_race_timeouts.fetch_add(1, .AcqRel)
+            if (unsafe { rt_os_wait_rec_sema_count(wrec) }) != 0:
+                let _ = g_lin_multi_bad_sema.fetch_add(1, .AcqRel)
             0
         })
         while g_lin_race_phase.load(.Acquire) == 0:
@@ -397,9 +448,73 @@ fn test_dual_mode_contention_and_tls_teardown():
         assert(waiter.join() == 0)
     let lrc = unsafe { g_lin_race_counter }
     assert(lrc == g_lin_race_acquired.load(.Acquire) as i64, "timeout-race linear ownership violated")
+    assert(g_lin_race_acquired.load(.Acquire) > 0, "linear timeout race never observed acquire")
+    assert(g_lin_race_timeouts.load(.Acquire) > 0, "linear timeout race never observed timeout")
     assert(g_lin_race_acquired.load(.Acquire) + g_lin_race_timeouts.load(.Acquire) == 150)
+    assert(g_lin_multi_bad_sema.load(.Acquire) == 0, "waiter sema count drifted in linear timeout race")
     assert((unsafe { rt_mutex_linear_contended(lin_race_ptr()) }) == 0, "linear race lock must be uncontended")
     assert((unsafe { rt_os_wait_rec_sema_count(main_rec) }) == 0, "main sema count must stay 0")
+
+    // 4B (P1-1). Multi-waiter linear timeout + immediate re-lock stress:
+    // T times out and immediately re-enqueues while V queues behind it and
+    // holder unlocks concurrently (exposes skipped_head next-pointer corruption).
+    unsafe:
+        for i in 0..24:
+            g_lin_multi_buf[i] = 0u8
+        g_lin_multi_counter = 0
+    for round in 0..80:
+        g_lin_multi_t_ready.store(0, .Release)
+        g_lin_multi_v_ready.store(0, .Release)
+        unsafe:
+            rt_mutex_linear_lock(lin_multi_ptr())
+        let t_thr = spawn_os(() => {
+            g_lin_multi_t_ready.store(1, .Release)
+            let got1 = unsafe { rt_mutex_linear_lock_timeout(lin_multi_ptr(), 120000) }
+            if got1 == 1:
+                unsafe:
+                    g_lin_multi_counter = g_lin_multi_counter + 1
+                    rt_mutex_linear_unlock(lin_multi_ptr())
+            // Immediately re-lock unconditionally to race unlocker's skipped release!
+            unsafe:
+                rt_mutex_linear_lock(lin_multi_ptr())
+                g_lin_multi_counter = g_lin_multi_counter + 1
+                rt_mutex_linear_unlock(lin_multi_ptr())
+            0
+        })
+        let v_thr = spawn_os(() => {
+            g_lin_multi_v_ready.store(1, .Release)
+            unsafe:
+                rt_mutex_linear_lock(lin_multi_ptr())
+                g_lin_multi_counter = g_lin_multi_counter + 1
+                rt_mutex_linear_unlock(lin_multi_ptr())
+            0
+        })
+        while g_lin_multi_t_ready.load(.Acquire) == 0 or g_lin_multi_v_ready.load(.Acquire) == 0:
+            ()
+        let hold_ns: i64 = ((round % 4) as i64) * 80000 + 60000
+        unsafe:
+            let _ = rt_nanosleep(hold_ns)
+            rt_mutex_linear_unlock(lin_multi_ptr())
+        assert(t_thr.join() == 0)
+        assert(v_thr.join() == 0)
+    assert((unsafe { rt_mutex_linear_contended(lin_multi_ptr()) }) == 0, "multi-waiter linear lock must be clean")
+    assert((unsafe { g_lin_multi_counter }) >= 160, "all unconditional linear re-locks & V must succeed")
+
+    // 4C (P0-1). Unjoined JoinHandle drop race stress (200 short-lived OS threads
+    // dropped immediately without joining — verifies join_waiter swap before DONE).
+    g_drop_race_ran.store(0, .Release)
+    for _ in 0..200:
+        let _dropped = spawn_os(() => {
+            let _ = g_drop_race_ran.fetch_add(1, .AcqRel)
+            0
+        })
+    var wait_spins = 0
+    while (g_drop_race_ran.load(.Acquire) < 200 or (unsafe { with_thread_detached_live_count() }) > 0) and wait_spins < 40000:
+        unsafe:
+            let _ = rt_nanosleep(50000)
+        wait_spins = wait_spins + 1
+    assert(g_drop_race_ran.load(.Acquire) == 200, "all 200 detached OS threads must finish")
+    assert((unsafe { with_thread_detached_live_count() }) == 0, "detached thread records must reclaim cleanly")
 
     // 5. Waiter destruction & TLS teardown during wake (32 short-lived OS threads per mode).
     g_tls_done.store(0, .Release)

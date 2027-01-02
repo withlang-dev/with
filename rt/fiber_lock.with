@@ -31,6 +31,8 @@ extern fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *m
 extern fn rt_os_yield()
 extern fn rt_os_cpu_count() -> i32
 extern fn rt_os_is_big_endian() -> i32
+extern fn rt_os_has_capability_pointers() -> i32
+extern fn rt_platform_is_single_core_no_cas() -> i32
 
 let DBG_ALLOC_ORIGIN_FIBER: i64 = 4
 
@@ -81,9 +83,11 @@ let LIN_OFF_TAIL: i64 = 16
 let WAKE_CLAIM_NONE: u32 = 0u32
 let WAKE_CLAIM_UNLOCK: u32 = 1u32
 let WAKE_CLAIM_TIMEOUT: u32 = 2u32
+let RT_CRITICAL_ACTIVE_BIT: u64 = 0x4000000000000000u64
 
-// Runtime mutex mode: 0 = spinbit (flat 64-bit default), 1 = linear unpacked-pointer.
-var rt_mutex_active_mode: Atomic[i32]
+// Runtime mutex mode override: 0 = auto (target capability gate),
+// 1 = prefer spinbit (only when target supports it), 2 = force linear.
+var rt_mutex_mode_override: Atomic[i32]
 // Linear guard mode: 0 = SMP Atomic[u32] spin-CAS, 1 = single-core rt_critical_enter/exit.
 var rt_linear_critical_guard_mode: Atomic[i32]
 var spinbit_rand_state: Atomic[u32]
@@ -499,7 +503,7 @@ fn lin_tail_ptr(l: *mut u8) -> *mut *mut u8:
     (l as i64 + LIN_OFF_TAIL) as *mut *mut u8
 
 fn lin_guard_acquire(l: *mut u8) -> u64:
-    if rt_linear_critical_guard_mode.load(.Acquire) != 0:
+    if rt_linear_critical_guard_mode.load(.Acquire) != 0 or rt_platform_is_single_core_no_cas() != 0:
         return rt_critical_enter()
     let gp = lin_guard_ptr(l)
     var spins: i32 = 0
@@ -511,7 +515,7 @@ fn lin_guard_acquire(l: *mut u8) -> u64:
     0u64
 
 fn lin_guard_release(l: *mut u8, crit_tok: u64):
-    if crit_tok != 0u64:
+    if (crit_tok & RT_CRITICAL_ACTIVE_BIT) != 0u64:
         rt_critical_exit(crit_tok)
         return
     unsafe:
@@ -633,61 +637,83 @@ pub fn rt_mutex_linear_unlock(l: *mut u8):
     let op = lin_owner_ptr(l)
     if unsafe { (*op).compare_exchange(1u32, 0u32, .Release, .Relaxed) } == 1u32:
         return
-    let crit_tok = lin_guard_acquire(l)
-    let st = unsafe { (*op).load(.Acquire) }
-    if st == 0u32:
-        lin_guard_release(l, crit_tok)
-        with_panic_ref("rt_mutex_linear_unlock: unlock of unlocked lock", "", 0)
-    var wakem: *mut u8 = 0 as *mut u8
-    var skipped_head: *mut u8 = 0 as *mut u8
     while true:
-        let cand = unsafe *lin_head_ptr(l)
-        if cand as i64 == 0:
-            break
-        let nxt = osw_next(cand)
-        unsafe:
-            *lin_head_ptr(l) = nxt
-        if nxt as i64 == 0:
+        let crit_tok = lin_guard_acquire(l)
+        let st = unsafe { (*op).load(.Acquire) }
+        if st == 0u32:
+            lin_guard_release(l, crit_tok)
+            with_panic_ref("rt_mutex_linear_unlock: unlock of unlocked lock", "", 0)
+        var wakem: *mut u8 = 0 as *mut u8
+        var skipped_buf: [16]i64 = [0 as i64; 16]
+        var skipped_len: i32 = 0
+        var batch_full = false
+        while true:
+            let cand = unsafe *lin_head_ptr(l)
+            if cand as i64 == 0:
+                break
+            let nxt = osw_next(cand)
             unsafe:
-                *lin_tail_ptr(l) = 0 as *mut u8
-        osw_set_next(cand, 0 as *mut u8)
-        if unsafe { (*osw_wake_claimed_ptr(cand)).compare_exchange(WAKE_CLAIM_NONE, WAKE_CLAIM_UNLOCK, .AcqRel, .Acquire) } == WAKE_CLAIM_NONE:
-            wakem = cand
-            break
-        osw_set_next(cand, skipped_head)
-        skipped_head = cand
-    if wakem as i64 != 0:
-        let next_st = if (unsafe *lin_head_ptr(l)) as i64 != 0: 2u32 else: 1u32
-        unsafe:
-            (*op).store(next_st, .Release)
-    else:
-        unsafe:
-            (*op).store(0u32, .Release)
-    lin_guard_release(l, crit_tok)
-    while skipped_head as i64 != 0:
-        let cur = skipped_head
-        skipped_head = osw_next(cur)
-        osw_set_next(cur, 0 as *mut u8)
-        rt_os_wait_rec_release(cur)
-    if wakem as i64 != 0:
-        rt_semawakeup_and_release(wakem)
+                *lin_head_ptr(l) = nxt
+            if nxt as i64 == 0:
+                unsafe:
+                    *lin_tail_ptr(l) = 0 as *mut u8
+            osw_set_next(cand, 0 as *mut u8)
+            if unsafe { (*osw_wake_claimed_ptr(cand)).compare_exchange(WAKE_CLAIM_NONE, WAKE_CLAIM_UNLOCK, .AcqRel, .Acquire) } == WAKE_CLAIM_NONE:
+                wakem = cand
+                break
+            skipped_buf[skipped_len] = cand as i64
+            skipped_len = skipped_len + 1
+            if skipped_len == 16:
+                batch_full = true
+                break
+        if batch_full:
+            lin_guard_release(l, crit_tok)
+            var i: i32 = 0
+            while i < skipped_len:
+                rt_os_wait_rec_release(skipped_buf[i] as *mut u8)
+                i = i + 1
+            continue
+        if wakem as i64 != 0:
+            let next_st = if (unsafe *lin_head_ptr(l)) as i64 != 0: 2u32 else: 1u32
+            unsafe:
+                (*op).store(next_st, .Release)
+        else:
+            unsafe:
+                (*op).store(0u32, .Release)
+        lin_guard_release(l, crit_tok)
+        var i: i32 = 0
+        while i < skipped_len:
+            rt_os_wait_rec_release(skipped_buf[i] as *mut u8)
+            i = i + 1
+        if wakem as i64 != 0:
+            rt_semawakeup_and_release(wakem)
+        return
 
-// ── Unified 24-byte `RtMutex` dispatcher (flat-64 spinbit vs linear) ──────
+// ── Unified 24-byte `RtMutex` dispatcher (target-capability gated) ────────
 
-pub fn rt_mutex_set_mode_for_test(mode: i32) -> i32:
-    rt_mutex_active_mode.swap((mode != 0) as i32, .AcqRel)
+pub fn rt_mutex_target_supports_spinbit() -> i32:
+    (sizeof[*mut u8]() == 8 and rt_os_has_capability_pointers() == 0) as i32
 
 pub fn rt_mutex_mode() -> i32:
-    rt_mutex_active_mode.load(.Acquire)
+    let ov = rt_mutex_mode_override.load(.Acquire)
+    if ov == 2:
+        return 1
+    (rt_mutex_target_supports_spinbit() == 0) as i32
+
+pub fn rt_mutex_set_mode_for_test(mode: i32) -> i32:
+    let prev = rt_mutex_mode()
+    let next_ov = if mode < 0: 0 else if mode == 0: 1 else: 2
+    rt_mutex_mode_override.store(next_ov, .Release)
+    prev
 
 pub fn rt_mutex_lock(l: *mut u8):
-    if rt_mutex_active_mode.load(.Acquire) != 0:
+    if rt_mutex_mode() != 0:
         rt_mutex_linear_lock(l)
     else:
         rt_mutex_spinbit_lock(l as *mut u64)
 
 pub fn rt_mutex_unlock(l: *mut u8):
-    if rt_mutex_active_mode.load(.Acquire) != 0:
+    if rt_mutex_mode() != 0:
         rt_mutex_linear_unlock(l)
     else:
         rt_mutex_spinbit_unlock(l as *mut u64)
@@ -738,8 +764,20 @@ let SDG_OFF_WAIT_NOTE: i64 = 112
 let SDG_OFF_OWNER_NEXT: i64 = 120
 let SDG_OFF_MAGIC: i64 = 128
 
-// Refcounted SelectGroup (16 bytes): [winner: Atomic[u32], refs: Atomic[u32], magic: u64]
-let SGRP_SIZE: i64 = 16
+// Refcounted SelectGroup (32 bytes):
+//   0: winner: Atomic[u32]         (0=unclaimed, else WAITER_CLAIMED_BY_*)
+//   4: refs: Atomic[u32]
+//   8: transfer_state: Atomic[u32] (TRANSFER_IDLE/IN_PROGRESS/DONE)
+//  12: winning_arm: Atomic[i32]    (-1 until won)
+//  16: transfer_note: u64          (RtNote for OS-thread transfer waiters)
+//  24: magic: u64
+let SGRP_SIZE: i64 = 32
+let SGRP_OFF_WINNER: i64 = 0
+let SGRP_OFF_REFS: i64 = 4
+let SGRP_OFF_TRANSFER_STATE: i64 = 8
+let SGRP_OFF_WINNING_ARM: i64 = 12
+let SGRP_OFF_TRANSFER_NOTE: i64 = 16
+let SGRP_OFF_MAGIC: i64 = 24
 let SGRP_MAGIC: u64 = 0x5753454C47525031u64
 
 var sched_sudog_lock_buf: [24]u8 = [0u8; 24]
@@ -778,44 +816,67 @@ fn sdg_transfer_note_ptr(s: *mut u8) -> *mut u64:
 fn sdg_wait_note_ptr(s: *mut u8) -> *mut u64:
     (s as i64 + SDG_OFF_WAIT_NOTE) as *mut u64
 
+fn sgrp_winner_ptr(sg: *mut u8) -> *mut Atomic[u32]:
+    (sg as i64 + SGRP_OFF_WINNER) as *mut Atomic[u32]
+
+fn sgrp_refs_ptr(sg: *mut u8) -> *mut Atomic[u32]:
+    (sg as i64 + SGRP_OFF_REFS) as *mut Atomic[u32]
+
+fn sgrp_transfer_ptr(sg: *mut u8) -> *mut Atomic[u32]:
+    (sg as i64 + SGRP_OFF_TRANSFER_STATE) as *mut Atomic[u32]
+
+fn sgrp_winning_arm_ptr(sg: *mut u8) -> *mut Atomic[i32]:
+    (sg as i64 + SGRP_OFF_WINNING_ARM) as *mut Atomic[i32]
+
+fn sgrp_transfer_note_ptr(sg: *mut u8) -> *mut u64:
+    (sg as i64 + SGRP_OFF_TRANSFER_NOTE) as *mut u64
+
 pub fn rt_select_group_alloc() -> *mut u8:
     let sg = with_alloc_origin(SGRP_SIZE, DBG_ALLOC_ORIGIN_FIBER)
     if sg as i64 == 0:
         with_panic_ref("rt_select_group: out of memory", "", 0)
+    with_memset(sg, 0, SGRP_SIZE)
     unsafe:
-        (*(sg as *mut Atomic[u32])).store(0u32, .Release)
-        (*((sg as i64 + 4) as *mut Atomic[u32])).store(1u32, .Release)
-        *((sg as i64 + 8) as *mut u64) = SGRP_MAGIC
+        (*sgrp_winner_ptr(sg)).store(0u32, .Release)
+        (*sgrp_refs_ptr(sg)).store(1u32, .Release)
+        (*sgrp_transfer_ptr(sg)).store(TRANSFER_IDLE, .Release)
+        (*sgrp_winning_arm_ptr(sg)).store(-1, .Release)
+        *((sg as i64 + SGRP_OFF_MAGIC) as *mut u64) = SGRP_MAGIC
     sg
 
 pub fn rt_select_group_retain(sg: *mut u8):
     if sg as i64 == 0:
         return
-    let m = unsafe *((sg as i64 + 8) as *const u64)
+    let m = unsafe *((sg as i64 + SGRP_OFF_MAGIC) as *const u64)
     if m != SGRP_MAGIC:
         with_panic_ref("rt_select_group: corrupted SelectGroup", "", 0)
-    let prev = unsafe { (*((sg as i64 + 4) as *mut Atomic[u32])).fetch_add(1u32, .AcqRel) }
+    let prev = unsafe { (*sgrp_refs_ptr(sg)).fetch_add(1u32, .AcqRel) }
     if prev == 0u32:
         with_panic_ref("rt_select_group: retain on zero-ref SelectGroup", "", 0)
 
 pub fn rt_select_group_release(sg: *mut u8):
     if sg as i64 == 0:
         return
-    let m = unsafe *((sg as i64 + 8) as *const u64)
+    let m = unsafe *((sg as i64 + SGRP_OFF_MAGIC) as *const u64)
     if m != SGRP_MAGIC:
         with_panic_ref("rt_select_group: corrupted SelectGroup", "", 0)
-    let prev = unsafe { (*((sg as i64 + 4) as *mut Atomic[u32])).fetch_sub(1u32, .AcqRel) }
+    let prev = unsafe { (*sgrp_refs_ptr(sg)).fetch_sub(1u32, .AcqRel) }
     if prev == 0u32:
         with_panic_ref("rt_select_group: refcount underflow", "", 0)
     if prev == 1u32:
         unsafe:
-            *((sg as i64 + 8) as *mut u64) = 0u64
+            *((sg as i64 + SGRP_OFF_MAGIC) as *mut u64) = 0u64
         with_free(sg as *mut c_void)
 
 pub fn rt_select_group_winner(sg: *mut u8) -> u32:
     if sg as i64 == 0:
         return 0u32
-    unsafe { (*(sg as *mut Atomic[u32])).load(.Acquire) }
+    unsafe { (*sgrp_winner_ptr(sg)).load(.Acquire) }
+
+pub fn rt_select_group_winning_arm(sg: *mut u8) -> i32:
+    if sg as i64 == 0:
+        return -1
+    unsafe { (*sgrp_winning_arm_ptr(sg)).load(.Acquire) }
 
 fn sdg_init_fresh(s: *mut u8):
     with_memset(s, 0, SUDOG_SIZE)
@@ -1068,13 +1129,25 @@ pub fn rt_sudog_claim(s: *mut u8, claim_state: u32) -> i32:
         return 0
     let sg = unsafe *((s as i64 + SDG_OFF_SELECT_GROUP) as *const *mut u8)
     if sg as i64 != 0:
-        if unsafe { (*(sg as *mut Atomic[u32])).compare_exchange(0u32, claim_state, .AcqRel, .Acquire) } != 0u32:
+        if unsafe { (*sgrp_winner_ptr(sg)).compare_exchange(0u32, claim_state, .AcqRel, .Acquire) } != 0u32:
             return 0
+        let arm = rt_sudog_select_arm_idx(s)
         unsafe:
+            (*sgrp_winning_arm_ptr(sg)).store(arm, .Release)
             (*sdg_state_ptr(s)).store(claim_state, .Release)
-    else:
-        if unsafe { (*sdg_state_ptr(s)).compare_exchange(WAITER_REGISTERED, claim_state, .AcqRel, .Acquire) } != WAITER_REGISTERED:
-            return 0
+        if claim_state == WAITER_CLAIMED_BY_PEER:
+            let _ = unsafe { (*sgrp_transfer_ptr(sg)).compare_exchange(TRANSFER_IDLE, TRANSFER_IN_PROGRESS, .AcqRel, .Acquire) }
+            let _ = unsafe { (*sdg_transfer_ptr(s)).compare_exchange(TRANSFER_IDLE, TRANSFER_IN_PROGRESS, .AcqRel, .Acquire) }
+        else:
+            let gprev = unsafe { (*sgrp_transfer_ptr(sg)).swap(TRANSFER_DONE, .AcqRel) }
+            if gprev != TRANSFER_DONE:
+                rt_note_wakeup(sgrp_transfer_note_ptr(sg))
+            let prev_t = unsafe { (*sdg_transfer_ptr(s)).swap(TRANSFER_DONE, .AcqRel) }
+            if prev_t != TRANSFER_DONE:
+                rt_note_wakeup(sdg_transfer_note_ptr(s))
+        return 1
+    if unsafe { (*sdg_state_ptr(s)).compare_exchange(WAITER_REGISTERED, claim_state, .AcqRel, .Acquire) } != WAITER_REGISTERED:
+        return 0
     if claim_state == WAITER_CLAIMED_BY_PEER:
         let _ = unsafe { (*sdg_transfer_ptr(s)).compare_exchange(TRANSFER_IDLE, TRANSFER_IN_PROGRESS, .AcqRel, .Acquire) }
     else:
@@ -1088,12 +1161,35 @@ pub fn rt_sudog_mark_transfer_done(s: *mut u8):
     let prev = unsafe { (*sdg_transfer_ptr(s)).swap(TRANSFER_DONE, .AcqRel) }
     if prev != TRANSFER_DONE:
         rt_note_wakeup(sdg_transfer_note_ptr(s))
+    let sg = unsafe *((s as i64 + SDG_OFF_SELECT_GROUP) as *const *mut u8)
+    if sg as i64 != 0:
+        let gprev = unsafe { (*sgrp_transfer_ptr(sg)).swap(TRANSFER_DONE, .AcqRel) }
+        if gprev != TRANSFER_DONE:
+            rt_note_wakeup(sgrp_transfer_note_ptr(sg))
 
 // Transfer-completion barrier (§3.3): prevents a woken waiter from returning
 // and reusing its stack or borrowed payload while a peer transfer is still
-// writing into/reading out of elem_ptr.
+// writing into/reading out of elem_ptr (both standalone and SelectGroup arms).
 pub fn rt_sudog_wait_transfer(s: *mut u8):
     sdg_verify_magic(s)
+    let sg = unsafe *((s as i64 + SDG_OFF_SELECT_GROUP) as *const *mut u8)
+    if sg as i64 != 0:
+        if unsafe { (*sgrp_winner_ptr(sg)).load(.Acquire) } != WAITER_CLAIMED_BY_PEER:
+            return
+        if unsafe { (*sgrp_transfer_ptr(sg)).load(.Acquire) } == TRANSFER_DONE:
+            return
+        var spins: i32 = 0
+        while spins < 32:
+            if unsafe { (*sgrp_transfer_ptr(sg)).load(.Acquire) } == TRANSFER_DONE:
+                return
+            spinbit_procyield(16)
+            spins = spins + 1
+        if with_fiber_in_fiber() != 0:
+            while unsafe { (*sgrp_transfer_ptr(sg)).load(.Acquire) } != TRANSFER_DONE:
+                with_fiber_yield()
+            return
+        rt_note_sleep(sgrp_transfer_note_ptr(sg))
+        return
     if unsafe { (*sdg_state_ptr(s)).load(.Acquire) } != WAITER_CLAIMED_BY_PEER:
         return
     if unsafe { (*sdg_transfer_ptr(s)).load(.Acquire) } == TRANSFER_DONE:

@@ -805,6 +805,8 @@ pub fn rt_mmap(size: i64) -> *mut u8:
 // slabs, #685).
 pub fn rt_unmap_returns_pages() -> bool: true
 
+pub fn rt_platform_is_single_core_no_cas() -> i32: 0
+
 // MEMORY_BASIC_INFORMATION is 48 bytes with State at 32; MEM_FREE is
 // 0x10000.
 pub fn rt_address_is_mapped(addr: i64) -> bool:

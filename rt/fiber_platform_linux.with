@@ -11,6 +11,7 @@ extern fn rt_clock_ns() -> i64
 extern fn rt_sysinfo(out_raw: *mut u8) -> i32
 extern fn rt_platform_handle_interrupt_signal(signo: i32) -> Never
 extern fn rt_nanosleep(ns: i64) -> i32
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 @[link_name("sigaltstack")]
 extern fn rt_libc_sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
 @[link_name("sigaction")]
@@ -59,6 +60,7 @@ let LINUX_SS_DISABLE: i32 = 2
 let LINUX_SA_FLAGS: i32 = 134217728 | 4
 let LINUX_SIGSEGV: i32 = 11
 let LINUX_SIGBUS: i32 = 7
+let LINUX_EINTR: i32 = 4
 let LINUX_ETIMEDOUT: i32 = 110
 let LINUX_MAX_REL_WAIT_NS: i64 = 1000000000000000
 
@@ -69,7 +71,9 @@ var rt_os_wait_tls_key_state: Atomic[i32]
 var rt_os_wait_tls_key_lock: Atomic[i32]
 var rt_os_wait_tls_key: u32 = 0
 var rt_os_cached_cpu_count: Atomic[i32]
-var rt_fiber_cond_use_monotonic: i32 = 0
+// Condvar clock selection decided once globally: 0=uninit, 1=CLOCK_MONOTONIC, 2=CLOCK_REALTIME.
+var rt_fiber_cond_clock_mode: Atomic[i32]
+var rt_fiber_cond_clock_lock: Atomic[i32]
 
 pub fn rt_fiber_page_size() -> i64:
     rt_page_size()
@@ -135,20 +139,43 @@ pub fn rt_fiber_tls_set(val: *mut u8) -> i32:
         return -1
     if rt_fiber_libc_pthread_setspecific(rt_fiber_tls_key, val as *const u8) == 0: 0 else: -1
 
+fn linux_cond_ensure_clock_mode() -> i32:
+    let m = rt_fiber_cond_clock_mode.load(.Acquire)
+    if m != 0:
+        return m
+    while rt_fiber_cond_clock_lock.swap(1, .Acquire) != 0:
+        let _ = rt_nanosleep(1000)
+    var decided = rt_fiber_cond_clock_mode.load(.Acquire)
+    if decided == 0:
+        var attr: [16]u8 = [0 as u8; 16]
+        let attr_ptr = (&raw mut attr) as *mut [16]u8 as *mut u8
+        if rt_fiber_libc_pthread_condattr_init(attr_ptr) == 0:
+            if rt_fiber_libc_pthread_condattr_setclock(attr_ptr, 1) == 0:
+                decided = 1
+            else:
+                decided = 2
+            let _ = rt_fiber_libc_pthread_condattr_destroy(attr_ptr)
+        else:
+            decided = 2
+        rt_fiber_cond_clock_mode.store(decided, .Release)
+    rt_fiber_cond_clock_lock.store(0, .Release)
+    decided
+
+fn linux_cond_clock_id() -> i32:
+    (linux_cond_ensure_clock_mode() == 1) as i32
+
 pub fn rt_fiber_cond_init(cond: *mut u8) -> i32:
-    rt_fiber_cond_use_monotonic = 0
+    let mode = linux_cond_ensure_clock_mode()
+    if mode != 1:
+        return rt_fiber_libc_pthread_cond_init(cond, 0 as *const u8)
     var attr: [16]u8 = [0 as u8; 16]
     let attr_ptr = (&raw mut attr) as *mut [16]u8 as *mut u8
     if rt_fiber_libc_pthread_condattr_init(attr_ptr) != 0:
-        return rt_fiber_libc_pthread_cond_init(cond, 0 as *const u8)
-    let set_rc = rt_fiber_libc_pthread_condattr_setclock(attr_ptr, 1)
-    var init_rc: i32 = -1
-    if set_rc == 0:
-        init_rc = rt_fiber_libc_pthread_cond_init(cond, attr_ptr as *const u8)
-        if init_rc == 0:
-            rt_fiber_cond_use_monotonic = 1
-    else:
-        init_rc = rt_fiber_libc_pthread_cond_init(cond, 0 as *const u8)
+        return -1
+    if rt_fiber_libc_pthread_condattr_setclock(attr_ptr, 1) != 0:
+        let _ = rt_fiber_libc_pthread_condattr_destroy(attr_ptr)
+        return -1
+    let init_rc = rt_fiber_libc_pthread_cond_init(cond, attr_ptr as *const u8)
     let _ = rt_fiber_libc_pthread_condattr_destroy(attr_ptr)
     init_rc
 
@@ -156,7 +183,7 @@ pub fn rt_fiber_cond_timedwait_ms(cond: *mut u8, mutex: *mut u8, ms: i64) -> i32
     let clamped = if ms > 0: ms else: 1
     var ts: [16]u8 = [0 as u8; 16]
     let ts_base = (&raw mut ts) as *mut [16]u8 as i64
-    let clk = rt_fiber_cond_use_monotonic
+    let clk = linux_cond_clock_id()
     if rt_fiber_libc_clock_gettime(clk, ts_base as *mut u8) != 0:
         return -1
     var sec = linux_fiber_load_i64(ts_base, 0) + clamped / 1000
@@ -215,27 +242,30 @@ pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i
     var start: i64 = 0
     if ns >= 0:
         start = rt_clock_ns()
-    let _ = rt_os_libc_pthread_mutex_lock(mutex_buf)
+    if rt_os_libc_pthread_mutex_lock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_sleep: pthread_mutex_lock failed", "", 0)
     while true:
         let c = unsafe *count_ptr
         if c > 0:
             unsafe *count_ptr = c - 1
-            let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+            if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
             return 0
         if ns >= 0:
             let spent = rt_clock_ns() - start
             if spent >= ns:
-                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                    with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
                 return -1
             let rem_raw = ns - spent
             let clamped = rem_raw > LINUX_MAX_REL_WAIT_NS
             let rem = if clamped: LINUX_MAX_REL_WAIT_NS else: rem_raw
             var ts: [16]u8 = [0 as u8; 16]
             let ts_base = (&raw mut ts) as *mut [16]u8 as i64
-            let clk = rt_fiber_cond_use_monotonic
+            let clk = linux_cond_clock_id()
             if rt_fiber_libc_clock_gettime(clk, ts_base as *mut u8) != 0:
                 let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
-                return -1
+                with_panic_ref("rt_os_sema_sleep: clock_gettime failed", "", 0)
             var sec = linux_fiber_load_i64(ts_base, 0) + rem / 1000000000
             var nsec = linux_fiber_load_i64(ts_base, 8) + rem % 1000000000
             if nsec >= 1000000000:
@@ -245,19 +275,30 @@ pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i
             linux_fiber_store_i64(ts_base, 8, nsec)
             let err = rt_fiber_libc_pthread_cond_timedwait(cond_buf, mutex_buf, ts_base as *const u8)
             if err == LINUX_ETIMEDOUT and not clamped:
-                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                    with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
                 return -1
+            if err != 0 and err != LINUX_ETIMEDOUT and err != LINUX_EINTR:
+                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: pthread_cond_timedwait failed", "", 0)
         else:
-            let _ = rt_os_libc_pthread_cond_wait(cond_buf, mutex_buf)
+            let err = rt_os_libc_pthread_cond_wait(cond_buf, mutex_buf)
+            if err != 0 and err != LINUX_EINTR:
+                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: pthread_cond_wait failed", "", 0)
     0
 
 pub fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32):
-    let _ = rt_os_libc_pthread_mutex_lock(mutex_buf)
+    if rt_os_libc_pthread_mutex_lock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_wakeup: pthread_mutex_lock failed", "", 0)
     let c = (unsafe *count_ptr) + 1
     unsafe *count_ptr = c
     if c > 0:
-        let _ = rt_os_libc_pthread_cond_signal(cond_buf)
-    let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+        if rt_os_libc_pthread_cond_signal(cond_buf) != 0:
+            let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+            with_panic_ref("rt_os_sema_wakeup: pthread_cond_signal failed", "", 0)
+    if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_wakeup: pthread_mutex_unlock failed", "", 0)
 
 pub fn rt_os_yield():
     let _ = rt_os_libc_sched_yield()
@@ -275,6 +316,9 @@ pub fn rt_os_cpu_count() -> i32:
     cores
 
 pub fn rt_os_is_big_endian() -> i32:
+    0
+
+pub fn rt_os_has_capability_pointers() -> i32:
     0
 
 pub fn rt_fiber_install_thread_alt_stack(alt_stack: *mut u8, alt_stack_size: i64, saved_old_out: *mut u8) -> i32:

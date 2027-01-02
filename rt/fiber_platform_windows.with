@@ -9,6 +9,7 @@ extern fn rt_net_wsa_ensure() -> i32
 extern fn rt_clock_ns() -> i64
 extern fn rt_sysinfo(out_raw: *mut u8) -> i32
 extern fn rt_nanosleep(ns: i64) -> i32
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 extern fn VirtualProtect(addr: *mut u8, size: u64, new_protect: u32, old_protect: *mut u32) -> i32
 extern fn AddVectoredExceptionHandler(first: u32, handler: *mut u8) -> *mut u8
 extern fn RemoveVectoredExceptionHandler(handle: *mut u8) -> u32
@@ -136,7 +137,9 @@ pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i
                 rt_os_win_release_srw(mutex_buf)
                 return -1
         else:
-            let _ = rt_os_win_sleep_cv_srw(cond_buf, mutex_buf, 0xFFFFFFFFu32, 0u32)
+            if rt_os_win_sleep_cv_srw(cond_buf, mutex_buf, 0xFFFFFFFFu32, 0u32) == 0:
+                rt_os_win_release_srw(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: SleepConditionVariableSRW(INFINITE) failed", "", 0)
     0
 
 pub fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32):
@@ -163,6 +166,9 @@ pub fn rt_os_cpu_count() -> i32:
     cores
 
 pub fn rt_os_is_big_endian() -> i32:
+    0
+
+pub fn rt_os_has_capability_pointers() -> i32:
     0
 
 contract ucrt:

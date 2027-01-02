@@ -1604,10 +1604,18 @@ pub fn with_fiber_live_accounting_count() -> i32:
     c
 
 pub fn rt_fiber_current_worker_hint() -> i32:
-    current_worker_index()
+    current_worker_index_strict()
 
 pub fn rt_fiber_ready_id(_wanted_id: i32, _expected_ptr: i64) -> i32:
     0
+
+pub fn rt_fiber_attach_child(_parent_fid: i32, _child_fid: i32) -> i32:
+    0
+
+pub fn rt_fiber_attach_child_to_current(_child_fid: i32) -> i32:
+    0
+
+pub fn rt_fiber_detach_child(_child_fid: i32) {}
 
 pub fn rt_fiber_park_await(_target_fid: i32, _allow_cancel: i32) -> i32:
     with_fiber_yield()

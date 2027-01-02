@@ -85,6 +85,7 @@ extern fn rt_sudog_set_cancel_next(s: *mut u8, next: *mut u8)
 extern fn rt_sudog_owner_next(s: *mut u8) -> *mut u8
 extern fn rt_sudog_set_owner_next(s: *mut u8, next: *mut u8)
 extern fn rt_sudog_claim(s: *mut u8, claim_state: u32) -> i32
+extern fn rt_sudog_wait_transfer(s: *mut u8)
 extern fn rt_sudog_wake(s: *mut u8)
 
 let MAX_FIBERS: i32 = 1024
@@ -112,9 +113,10 @@ let FIBER_STATE_PARKING: i32 = 6
 
 let WAITER_CLAIMED_BY_CLOSE_U32: u32 = 2u32
 let WAITER_CLAIMED_BY_CANCEL_U32: u32 = 3u32
+let WAITER_CLAIMED_BY_TIMEOUT_U32: u32 = 4u32
 
 let FIBER_CTX_SIZE: i64 = 168
-let FIBER_SIZE: i64 = 360
+let FIBER_SIZE: i64 = 392
 let FIBER_OFF_STATE: i64 = 168
 let FIBER_OFF_STACK: i64 = 176
 let FIBER_OFF_STACK_SIZE: i64 = 184
@@ -140,6 +142,10 @@ let FIBER_OFF_CANCEL_LOCK: i64 = 312
 let FIBER_OFF_CANCEL_WAITERS: i64 = 336
 let FIBER_OFF_AWAIT_WAITERS: i64 = 344
 let FIBER_OFF_PARKED_OWNED: i64 = 352
+let FIBER_OFF_PARENT_FID: i64 = 360
+let FIBER_OFF_CHILD_HEAD: i64 = 368
+let FIBER_OFF_SIBLING_PREV: i64 = 376
+let FIBER_OFF_SIBLING_NEXT: i64 = 384
 let FIBER_SLEEP_SLICE_NS: i64 = 2000000
 
 let PROT_NONE: i32 = 0
@@ -200,6 +206,7 @@ var runtime_wrapper_nesting: i32 = 0
 var workers_ready_count: i32 = 0
 var next_thread_exec_id: Atomic[u64]
 var foreign_pinned_total_atomic: Atomic[i32]
+var foreign_pinned_live_total_atomic: Atomic[i32]
 
 var fiber_guard_entries: [256]Atomic[u64]
 var fiber_guard_claimed: [256]Atomic[i32]
@@ -216,6 +223,7 @@ var scheduler_runnable_fibers: i32 = 0
 var scheduler_running_fibers: i32 = 0
 var scheduler_parked_fibers: i32 = 0
 var scheduler_finishing_fibers: i32 = 0
+var scheduler_unlockf_inflight: i32 = 0
 var scheduler_progress_epoch: u64 = 0u64
 var configured_worker_count: i32 = 1
 var active_worker_count: i32 = 1
@@ -461,6 +469,30 @@ fn fiber_parked_owned(f: i64) -> *mut u8:
 fn fiber_set_parked_owned(f: i64, head: *mut u8):
     store_i64(f, FIBER_OFF_PARKED_OWNED, head as i64)
 
+fn fiber_parent_fid(f: i64) -> i32:
+    load_i32(f, FIBER_OFF_PARENT_FID)
+
+fn fiber_set_parent_fid(f: i64, fid: i32):
+    store_i32(f, FIBER_OFF_PARENT_FID, fid)
+
+fn fiber_child_head(f: i64) -> i64:
+    load_i64(f, FIBER_OFF_CHILD_HEAD)
+
+fn fiber_set_child_head(f: i64, head: i64):
+    store_i64(f, FIBER_OFF_CHILD_HEAD, head)
+
+fn fiber_sibling_prev(f: i64) -> i64:
+    load_i64(f, FIBER_OFF_SIBLING_PREV)
+
+fn fiber_set_sibling_prev(f: i64, prev: i64):
+    store_i64(f, FIBER_OFF_SIBLING_PREV, prev)
+
+fn fiber_sibling_next(f: i64) -> i64:
+    load_i64(f, FIBER_OFF_SIBLING_NEXT)
+
+fn fiber_set_sibling_next(f: i64, next: i64):
+    store_i64(f, FIBER_OFF_SIBLING_NEXT, next)
+
 fn fiber_cancelled_return(f: i64) -> i32:
     load_i32(f, FIBER_OFF_CANCELLED_RETURN)
 
@@ -584,9 +616,42 @@ fn release_fiber_slot(slot: i32):
     store_i32_index(free_fiber_slots_base(), free_fiber_slot_count, slot)
     free_fiber_slot_count = free_fiber_slot_count + 1
 
+fn detach_child_locked(child: i64):
+    if child == 0:
+        return
+    let pfid = fiber_parent_fid(child)
+    if pfid <= 0:
+        return
+    let parent = fiber_lookup(pfid)
+    let prev = fiber_sibling_prev(child)
+    let next = fiber_sibling_next(child)
+    if prev != 0:
+        fiber_set_sibling_next(prev, next)
+    else if parent != 0 and fiber_child_head(parent) == child:
+        fiber_set_child_head(parent, next)
+    if next != 0:
+        fiber_set_sibling_prev(next, prev)
+    fiber_set_parent_fid(child, 0)
+    fiber_set_sibling_prev(child, 0)
+    fiber_set_sibling_next(child, 0)
+
+fn detach_all_children_locked(parent: i64):
+    if parent == 0:
+        return
+    var cur = fiber_child_head(parent)
+    fiber_set_child_head(parent, 0)
+    while cur != 0:
+        let nxt = fiber_sibling_next(cur)
+        fiber_set_parent_fid(cur, 0)
+        fiber_set_sibling_prev(cur, 0)
+        fiber_set_sibling_next(cur, 0)
+        cur = nxt
+
 fn unregister_fiber(f: i64):
     if f == 0:
         return
+    detach_child_locked(f)
+    detach_all_children_locked(f)
     let slot = fiber_slot(f)
     if slot >= 0 and slot < MAX_FIBERS and load_i64_index(fibers_by_slot_base(), slot) == f:
         release_fiber_slot(slot)
@@ -734,6 +799,12 @@ fn pop_foreign_pinned(exec_id: i64) -> i64:
         i = i + 1
     0
 
+fn mark_fiber_foreign_pinned_locked(f: i64):
+    let fl = fiber_flags(f)
+    if (fl & FIBER_FLAG_FOREIGN_PINNED) == 0:
+        fiber_set_flags(f, fl | FIBER_FLAG_PINNED | FIBER_FLAG_FOREIGN_PINNED)
+        let _ = foreign_pinned_live_total_atomic.fetch_add(1, .AcqRel)
+
 fn has_foreign_pinned_for_exec_locked(exec_id: i64) -> bool:
     if exec_id == 0 or foreign_pinned_count <= 0:
         return false
@@ -745,13 +816,40 @@ fn has_foreign_pinned_for_exec_locked(exec_id: i64) -> bool:
         i = i + 1
     false
 
-fn has_foreign_pinned_for_exec(exec_id: i64) -> bool:
-    if exec_id == 0 or foreign_pinned_total_atomic.load(.Acquire) <= 0:
+fn has_live_foreign_pinned_for_exec_locked(exec_id: i64) -> bool:
+    if exec_id == 0:
+        return false
+    if has_foreign_pinned_for_exec_locked(exec_id):
+        return true
+    if foreign_pinned_live_total_atomic.load(.Acquire) <= 0:
+        return false
+    var i: i32 = 0
+    while i < MAX_FIBERS:
+        let f = load_i64_index(fibers_by_slot_base(), i)
+        if f != 0 and fiber_state(f) != FIBER_STATE_DONE and (fiber_flags(f) & FIBER_FLAG_FOREIGN_PINNED) != 0 and fiber_owner_exec_id(f) == exec_id:
+            return true
+        i = i + 1
+    false
+
+fn has_live_foreign_pinned_for_exec(exec_id: i64) -> bool:
+    if exec_id == 0 or (foreign_pinned_total_atomic.load(.Acquire) <= 0 and foreign_pinned_live_total_atomic.load(.Acquire) <= 0):
         return false
     scheduler_lock()
-    let found = has_foreign_pinned_for_exec_locked(exec_id)
+    let found = has_live_foreign_pinned_for_exec_locked(exec_id)
     scheduler_unlock()
     found
+
+fn has_runnable_for_foreign_locked(exec_id: i64) -> bool:
+    if has_foreign_pinned_for_exec_locked(exec_id):
+        return true
+    if external_queue_count > 0:
+        return true
+    var v: i32 = 0
+    while v < active_worker_count:
+        if worker_has_unpinned_fiber(v):
+            return true
+        v = v + 1
+    false
 
 fn worker_has_unpinned_fiber(victim: i32) -> bool:
     let count = worker_queue_count(victim)
@@ -1214,10 +1312,10 @@ fn drain_foreign_pinned_for_rec(rec: i64):
     let my_exec = load_i64(rec, THREAD_OFF_EXEC_ID)
     if my_exec == 0:
         return
-    while has_foreign_pinned_for_exec(my_exec):
+    while has_live_foreign_pinned_for_exec(my_exec):
         if run_one_fiber_for_thread(rec) == 0:
             scheduler_lock()
-            let still_has = has_foreign_pinned_for_exec_locked(my_exec)
+            let still_has = has_live_foreign_pinned_for_exec_locked(my_exec)
             let stop = scheduler_shutdown_requested != 0
             if still_has and not stop:
                 let _ = rt_fiber_cond_timedwait_ms(scheduler_cond_ptr(), scheduler_mutex_ptr(), 1)
@@ -1232,7 +1330,7 @@ fn fiber_foreign_tls_dtor(p: *mut u8):
     if load_i32(rec, THREAD_OFF_WORKER_IDX) >= 0:
         return
     let my_exec = load_i64(rec, THREAD_OFF_EXEC_ID)
-    if has_foreign_pinned_for_exec(my_exec):
+    if has_live_foreign_pinned_for_exec(my_exec):
         if rt_fiber_tls_set(rec as *mut u8) == 0:
             drain_foreign_pinned_for_rec(rec)
             let _ = rt_fiber_tls_set(0 as *mut u8)
@@ -1372,6 +1470,8 @@ pub fn with_fiber_bootstrap_finish():
     if current == 0:
         rt_libc_abort()
     scheduler_lock()
+    if scheduler_running_fibers > 0:
+        scheduler_running_fibers = scheduler_running_fibers - 1
     fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_finishing_fibers = scheduler_finishing_fibers + 1
     scheduler_unlock()
@@ -1415,10 +1515,11 @@ fn finish_scheduler_turn(rec: i64, f: i64):
     var detached_await: *mut u8 = 0 as *mut u8
     var detached_cancel: *mut u8 = 0 as *mut u8
     scheduler_lock()
-    if scheduler_running_fibers > 0:
-        scheduler_running_fibers = scheduler_running_fibers - 1
-    store_i64(rec, THREAD_OFF_CURRENT_FIBER, 0)
     let st = fiber_state(f)
+    if st != FIBER_STATE_FINISHING:
+        if scheduler_running_fibers > 0:
+            scheduler_running_fibers = scheduler_running_fibers - 1
+    store_i64(rec, THREAD_OFF_CURRENT_FIBER, 0)
     if st == FIBER_STATE_SUSPENDED:
         let flags = fiber_flags(f)
         if (flags & FIBER_FLAG_FOREIGN_PINNED) != 0:
@@ -1428,7 +1529,7 @@ fn finish_scheduler_turn(rec: i64, f: i64):
             fiber_set_owner_worker(f, worker)
             enqueue_worker(worker, f)
         else if fiber_owner_exec_id(f) == load_i64(rec, THREAD_OFF_EXEC_ID):
-            fiber_set_flags(f, flags | FIBER_FLAG_PINNED | FIBER_FLAG_FOREIGN_PINNED)
+            mark_fiber_foreign_pinned_locked(f)
             enqueue_foreign_pinned(f)
         else:
             enqueue_external(f)
@@ -1446,42 +1547,79 @@ fn finish_scheduler_turn(rec: i64, f: i64):
         else if worker >= 0:
             fiber_set_flags(f, flags | FIBER_FLAG_PINNED)
             fiber_set_owner_worker(f, worker)
-        else if fiber_owner_exec_id(f) == load_i64(rec, THREAD_OFF_EXEC_ID):
-            fiber_set_flags(f, flags | FIBER_FLAG_PINNED | FIBER_FLAG_FOREIGN_PINNED)
+        else:
+            // Foreign OS thread (creator or stealer): pin to this thread so
+            // no other worker can run or recycle f while unlockf is executing.
+            fiber_set_owner_exec_id(f, load_i64(rec, THREAD_OFF_EXEC_ID))
+            mark_fiber_foreign_pinned_locked(f)
             fiber_set_owner_worker(f, -1)
         let unlockf = load_i64(rec, THREAD_OFF_PARK_UNLOCK_FN)
         let unlock_arg = load_i64(rec, THREAD_OFF_PARK_UNLOCK_ARG) as *mut u8
         store_i64(rec, THREAD_OFF_PARK_UNLOCK_FN, 0)
         store_i64(rec, THREAD_OFF_PARK_UNLOCK_ARG, 0)
+        let fid = fiber_id(f)
         let had_early_wake = (fiber_flags(f) & FIBER_FLAG_WAKE_PENDING) != 0
         if had_early_wake:
-            fiber_set_flags(f, fiber_flags(f) & (~FIBER_FLAG_WAKE_PENDING))
-            fiber_set_state(f, FIBER_STATE_READY)
-            enqueue_fiber_by_affinity_locked(f)
+            if unlockf == 0:
+                fiber_set_flags(f, fiber_flags(f) & (~FIBER_FLAG_WAKE_PENDING))
+                fiber_set_state(f, FIBER_STATE_READY)
+                enqueue_fiber_by_affinity_locked(f)
+                scheduler_wake_all()
+                scheduler_unlock()
+                return
+            // Always run unlockf so caller/channel locks never leak, while
+            // keeping f in PARKING (non-runnable) and live-accounted until done.
+            scheduler_parked_fibers = scheduler_parked_fibers + 1
+            scheduler_unlockf_inflight = scheduler_unlockf_inflight + 1
+            scheduler_unlock()
+            unsafe:
+                let ufn = unlockf as extern "C" fn(i64, *mut u8) -> i32
+                let _ = ufn(f, unlock_arg)
+            scheduler_lock()
+            if scheduler_unlockf_inflight > 0:
+                scheduler_unlockf_inflight = scheduler_unlockf_inflight - 1
+            if fiber_lookup(fid) == f and fiber_state(f) == FIBER_STATE_PARKING:
+                fiber_set_flags(f, fiber_flags(f) & (~FIBER_FLAG_WAKE_PENDING))
+                fiber_set_state(f, FIBER_STATE_READY)
+                if scheduler_parked_fibers > 0:
+                    scheduler_parked_fibers = scheduler_parked_fibers - 1
+                enqueue_fiber_by_affinity_locked(f)
             scheduler_wake_all()
             scheduler_unlock()
             return
         fiber_set_state(f, FIBER_STATE_PARKED)
         scheduler_parked_fibers = scheduler_parked_fibers + 1
-        scheduler_unlock()
-        var committed: i32 = 1
         if unlockf != 0:
-            unsafe:
-                let ufn = unlockf as extern "C" fn(i64, *mut u8) -> i32
-                committed = ufn(f, unlock_arg)
+            scheduler_unlockf_inflight = scheduler_unlockf_inflight + 1
+        scheduler_unlock()
+        if unlockf == 0:
+            return
+        var committed: i32 = 1
+        unsafe:
+            let ufn = unlockf as extern "C" fn(i64, *mut u8) -> i32
+            committed = ufn(f, unlock_arg)
+        scheduler_lock()
+        if scheduler_unlockf_inflight > 0:
+            scheduler_unlockf_inflight = scheduler_unlockf_inflight - 1
         if committed == 0:
-            scheduler_lock()
-            if fiber_state(f) == FIBER_STATE_PARKED:
+            if fiber_lookup(fid) == f and fiber_state(f) == FIBER_STATE_PARKED:
                 fiber_set_state(f, FIBER_STATE_READY)
                 if scheduler_parked_fibers > 0:
                     scheduler_parked_fibers = scheduler_parked_fibers - 1
                 enqueue_fiber_by_affinity_locked(f)
                 scheduler_wake_all()
-            scheduler_unlock()
+        else if scheduler_shutdown_requested != 0:
+            scheduler_wake_all()
+        scheduler_unlock()
         return
     if st == FIBER_STATE_FINISHING:
         if scheduler_finishing_fibers > 0:
             scheduler_finishing_fibers = scheduler_finishing_fibers - 1
+        if (fiber_flags(f) & FIBER_FLAG_FOREIGN_PINNED) != 0:
+            fiber_set_flags(f, fiber_flags(f) & (~FIBER_FLAG_FOREIGN_PINNED))
+            let _ = foreign_pinned_live_total_atomic.fetch_sub(1, .AcqRel)
+        detach_child_locked(f)
+        detach_all_children_locked(f)
         completion_sequence = completion_sequence + 1
         fiber_set_completion_sequence(f, completion_sequence)
         let slot = fiber_slot(f)
@@ -1509,10 +1647,9 @@ fn run_one_fiber_for_thread_inner(rec: i64, wait_on_empty: i32) -> i32:
     if scheduler_shutdown_requested != 0:
         scheduler_unlock()
         return 0
-    let seen_epoch = scheduler_progress_epoch
     let f = if worker >= 0: dequeue_for_worker(worker) else: dequeue_for_foreign(rec)
     if f == 0:
-        if wait_on_empty != 0 and scheduler_shutdown_requested == 0 and scheduler_progress_epoch == seen_epoch:
+        if wait_on_empty != 0 and scheduler_shutdown_requested == 0:
             let _ = rt_fiber_cond_timedwait_ms(scheduler_cond_ptr(), scheduler_mutex_ptr(), 1)
         scheduler_unlock()
         return 0
@@ -1650,6 +1787,7 @@ pub fn with_runtime_core_init():
     scheduler_running_fibers = 0
     scheduler_parked_fibers = 0
     scheduler_finishing_fibers = 0
+    scheduler_unlockf_inflight = 0
     worker_threads_started = 0
     workers_ready_count = 1
     active_worker_count = if configured_worker_count > 0: configured_worker_count else: 1
@@ -1669,6 +1807,7 @@ pub fn with_runtime_core_init():
     external_queue_count = 0
     foreign_pinned_count = 0
     foreign_pinned_total_atomic.store(0, .Release)
+    foreign_pinned_live_total_atomic.store(0, .Release)
     free_fiber_slot_count = 0
     panicked_fiber_head = 0
     panicked_fiber_count = 0
@@ -1780,11 +1919,11 @@ pub fn with_fiber_spawn_ex(entry_fn: *const u8, arg: *mut u8, result_buf: *mut u
     var init_flags: i32 = 0
     if pinned_req:
         init_flags = FIBER_FLAG_PINNED
-        if caller_worker < 0:
-            init_flags = init_flags | FIBER_FLAG_FOREIGN_PINNED
     if (flags & FIBER_SPAWN_HAS_TASK_CELL) != 0:
         init_flags = init_flags | FIBER_FLAG_HAS_TASK_CELL
     fiber_set_flags(f, init_flags)
+    if pinned_req and caller_worker < 0:
+        mark_fiber_foreign_pinned_locked(f)
     fiber_set_owner_exec_id(f, caller_exec_id)
     fiber_set_owner_worker(f, if caller_worker >= 0 and caller_worker < active_worker_count: caller_worker else: -1)
     fiber_set_completion_sequence(f, 0)
@@ -2131,29 +2270,100 @@ fn running_worker_for_fiber(f: i64) -> i32:
         i = i + 1
     -1
 
-pub fn with_runtime_request_cancel(fiber_id: i32) -> i32:
-    var detached_cancel: *mut u8 = 0 as *mut u8
+pub fn rt_fiber_attach_child(parent_fid: i32, child_fid: i32) -> i32:
+    if parent_fid <= 0 or child_fid <= 0 or parent_fid == child_fid:
+        return 0
+    var cancel_now = false
     scheduler_lock()
-    let f = fiber_lookup(fiber_id)
-    if f == 0 or fiber_state(f) == FIBER_STATE_DONE:
+    let parent = fiber_lookup(parent_fid)
+    let child = fiber_lookup(child_fid)
+    if parent == 0 or child == 0 or fiber_state(child) == FIBER_STATE_DONE:
         scheduler_unlock()
         return 0
-    // Direction A (§3.3): hold leaf cancel_lock only to set cancel_requested
-    // and detach pending wake targets; release ALL locks before notifying.
-    rt_mutex_lock(fiber_cancel_lock_ptr(f))
-    fiber_set_cancel_requested(f, 1)
-    detached_cancel = fiber_cancel_waiters(f)
-    fiber_set_cancel_waiters(f, 0 as *mut u8)
-    rt_mutex_unlock(fiber_cancel_lock_ptr(f))
-    let running_worker = running_worker_for_fiber(f)
-    let owner_worker = if running_worker >= 0: running_worker else: fiber_owner_worker(f)
-    if owner_worker >= 0 and owner_worker != current_worker_index_strict():
-        cross_thread_cancel_count = cross_thread_cancel_count + 1
+    if fiber_cancel_requested(parent) != 0:
+        cancel_now = true
+    else:
+        detach_child_locked(child)
+        let old_head = fiber_child_head(parent)
+        fiber_set_parent_fid(child, parent_fid)
+        fiber_set_sibling_prev(child, 0)
+        fiber_set_sibling_next(child, old_head)
+        if old_head != 0:
+            fiber_set_sibling_prev(old_head, child)
+        fiber_set_child_head(parent, child)
+    scheduler_unlock()
+    if cancel_now:
+        let _ = with_runtime_request_cancel(child_fid)
+        return 0
+    1
+
+pub fn rt_fiber_attach_child_to_current(child_fid: i32) -> i32:
+    let current = current_thread_fiber()
+    if current == 0:
+        return 0
+    rt_fiber_attach_child(fiber_id(current), child_fid)
+
+pub fn rt_fiber_detach_child(child_fid: i32):
+    if child_fid <= 0:
+        return
+    scheduler_lock()
+    let child = fiber_lookup(child_fid)
+    if child != 0:
+        detach_child_locked(child)
+    scheduler_unlock()
+
+pub fn with_runtime_request_cancel(target_fid: i32) -> i32:
+    var detached_cancel: *mut u8 = 0 as *mut u8
+    var pending_fids: [1024]i32 = [0 as i32; 1024]
+    var visited_slots: [1024]u8 = [0u8; 1024]
+    var pending_len: i32 = 0
+    var cancelled_any: i32 = 0
+    scheduler_lock()
+    let root = fiber_lookup(target_fid)
+    if root == 0 or fiber_state(root) == FIBER_STATE_DONE:
+        scheduler_unlock()
+        return 0
+    let root_slot = fiber_slot(root)
+    if root_slot >= 0 and root_slot < MAX_FIBERS:
+        visited_slots[root_slot] = 1u8
+        pending_fids[0] = target_fid
+        pending_len = 1
+    while pending_len > 0:
+        pending_len = pending_len - 1
+        let cur_fid = pending_fids[pending_len]
+        let f = fiber_lookup(cur_fid)
+        if f == 0 or fiber_state(f) == FIBER_STATE_DONE:
+            continue
+        cancelled_any = 1
+        // Direction A (§3.3): hold leaf cancel_lock only to set cancel_requested
+        // and detach pending wake targets; never nest two fibers' cancel_locks.
+        rt_mutex_lock(fiber_cancel_lock_ptr(f))
+        fiber_set_cancel_requested(f, 1)
+        var cw = fiber_cancel_waiters(f)
+        fiber_set_cancel_waiters(f, 0 as *mut u8)
+        rt_mutex_unlock(fiber_cancel_lock_ptr(f))
+        while cw as i64 != 0:
+            let nxt = rt_sudog_cancel_next(cw)
+            rt_sudog_set_cancel_next(cw, detached_cancel)
+            detached_cancel = cw
+            cw = nxt
+        let running_worker = running_worker_for_fiber(f)
+        let owner_worker = if running_worker >= 0: running_worker else: fiber_owner_worker(f)
+        if owner_worker >= 0 and owner_worker != current_worker_index_strict():
+            cross_thread_cancel_count = cross_thread_cancel_count + 1
+        var child = fiber_child_head(f)
+        while child != 0:
+            let cslot = fiber_slot(child)
+            if cslot >= 0 and cslot < MAX_FIBERS and visited_slots[cslot] == 0u8 and pending_len < MAX_FIBERS:
+                visited_slots[cslot] = 1u8
+                pending_fids[pending_len] = fiber_id(child)
+                pending_len = pending_len + 1
+            child = fiber_sibling_next(child)
     scheduler_wake_all()
     scheduler_unlock()
     if detached_cancel as i64 != 0:
         release_detached_cancel_waiters(detached_cancel, 1)
-    1
+    cancelled_any
 
 pub fn with_fiber_set_result(value: i64):
     let current = current_thread_fiber()
@@ -2226,6 +2436,8 @@ pub fn with_fiber_panic_capture(msg: *const u8, msg_len: i32):
     fiber_set_has_panic(current, 1)
     fiber_set_panic_msg(current, buf as *const u8)
     fiber_set_panic_msg_len(current, msg_len)
+    if scheduler_running_fibers > 0:
+        scheduler_running_fibers = scheduler_running_fibers - 1
     fiber_set_state(current, FIBER_STATE_FINISHING)
     scheduler_finishing_fibers = scheduler_finishing_fibers + 1
     scheduler_unlock()
@@ -2263,7 +2475,7 @@ pub fn with_runtime_core_shutdown():
         wi = wi + 1
 
     scheduler_lock()
-    while scheduler_running_fibers > 0 or scheduler_finishing_fibers > 0:
+    while scheduler_running_fibers > 0 or scheduler_finishing_fibers > 0 or scheduler_unlockf_inflight > 0:
         let _ = rt_fiber_cond_timedwait_ms(scheduler_cond_ptr(), scheduler_mutex_ptr(), 1)
     var had_unhandled_panic = false
     var pi: i32 = 0
@@ -2316,6 +2528,37 @@ pub fn with_runtime_core_shutdown():
                 rt_sudog_set_owner_next(ow, orphan_owned_head)
                 orphan_owned_head = ow
                 ow = nxt
+        i = i + 1
+    scheduler_unlock()
+    // Claim every detached waiter and drain any winning PEER transfer BEFORE
+    // unmapping fiber stacks so an in-flight peer never copies into unmapped memory.
+    while orphan_await_head as i64 != 0:
+        let s = orphan_await_head
+        orphan_await_head = rt_sudog_next(s)
+        rt_sudog_set_next(s, 0 as *mut u8)
+        rt_sudog_set_prev(s, 0 as *mut u8)
+        let _ = rt_sudog_claim(s, WAITER_CLAIMED_BY_CANCEL_U32)
+        rt_sudog_wait_transfer(s)
+        rt_sudog_release(s)
+    while orphan_cancel_head as i64 != 0:
+        let s = orphan_cancel_head
+        orphan_cancel_head = rt_sudog_cancel_next(s)
+        rt_sudog_set_cancel_next(s, 0 as *mut u8)
+        let _ = rt_sudog_claim(s, WAITER_CLAIMED_BY_CANCEL_U32)
+        rt_sudog_wait_transfer(s)
+        rt_sudog_release(s)
+    while orphan_owned_head as i64 != 0:
+        let s = orphan_owned_head
+        orphan_owned_head = rt_sudog_owner_next(s)
+        rt_sudog_set_owner_next(s, 0 as *mut u8)
+        let _ = rt_sudog_claim(s, WAITER_CLAIMED_BY_CANCEL_U32)
+        rt_sudog_wait_transfer(s)
+        rt_sudog_release(s)
+    scheduler_lock()
+    i = 0
+    while i < MAX_FIBERS:
+        let f = load_i64_index(fibers_by_slot_base(), i)
+        if f != 0:
             if fiber_state(f) != FIBER_STATE_DONE:
                 if (fiber_flags(f) & FIBER_FLAG_HAS_TASK_CELL) != 0:
                     let c = fiber_result_buf(f)
@@ -2339,6 +2582,7 @@ pub fn with_runtime_core_shutdown():
     external_queue_count = 0
     foreign_pinned_count = 0
     foreign_pinned_total_atomic.store(0, .Release)
+    foreign_pinned_live_total_atomic.store(0, .Release)
     free_fiber_pool()
     worker_threads_started = 0
     workers_ready_count = 0
@@ -2347,23 +2591,8 @@ pub fn with_runtime_core_shutdown():
     scheduler_running_fibers = 0
     scheduler_parked_fibers = 0
     scheduler_finishing_fibers = 0
+    scheduler_unlockf_inflight = 0
     scheduler_unlock()
-    while orphan_await_head as i64 != 0:
-        let s = orphan_await_head
-        orphan_await_head = rt_sudog_next(s)
-        rt_sudog_set_next(s, 0 as *mut u8)
-        rt_sudog_set_prev(s, 0 as *mut u8)
-        rt_sudog_release(s)
-    while orphan_cancel_head as i64 != 0:
-        let s = orphan_cancel_head
-        orphan_cancel_head = rt_sudog_cancel_next(s)
-        rt_sudog_set_cancel_next(s, 0 as *mut u8)
-        rt_sudog_release(s)
-    while orphan_owned_head as i64 != 0:
-        let s = orphan_owned_head
-        orphan_owned_head = rt_sudog_owner_next(s)
-        rt_sudog_set_owner_next(s, 0 as *mut u8)
-        rt_sudog_release(s)
     rt_sudog_pool_drain_shutdown()
     if fault_handlers_installed != 0:
         if rt_fiber_restore_fault_handlers(saved_sigsegv_ptr() as *const u8, saved_sigbus_ptr() as *const u8) != 0:
@@ -2580,6 +2809,7 @@ pub fn rt_fiber_park_await(target_fid: i32, allow_cancel: i32) -> i32:
     if allow_cancel != 0:
         fiber_cancel_unregister_for(current, s)
     fiber_await_unregister(target_fid, s)
+    let _ = rt_sudog_claim(s, WAITER_CLAIMED_BY_TIMEOUT_U32)
     let was_cancel = (rt_sudog_state(s) == WAITER_CLAIMED_BY_CANCEL_U32) as i32
     rt_sudog_release(s)
     was_cancel
@@ -2627,6 +2857,9 @@ pub unsafe fn rt_fiber_park_select(fiber_ids: *const i32, count: i32) -> i32:
     let cancel_s = rt_sudog_acquire()
     rt_sudog_set_fiber(cancel_s, cur_fid, current)
     rt_sudog_set_select_group(cancel_s, sg, -1)
+    // Transfer base ownership of sg onto the Sudog arms so abandoning this
+    // parked frame during shutdown releases sg automatically with zero leak.
+    rt_select_group_release(sg)
     var list_tail = cancel_s
     var i: i32 = 0
     while i < count:
@@ -2652,9 +2885,9 @@ pub unsafe fn rt_fiber_park_select(fiber_ids: *const i32, count: i32) -> i32:
         fiber_await_unregister(fid, arm)
         rt_sudog_release(arm)
         arm = nxt
+    let _ = rt_sudog_claim(cancel_s, WAITER_CLAIMED_BY_TIMEOUT_U32)
     let was_cancel = (rt_select_group_winner(sg) == WAITER_CLAIMED_BY_CANCEL_U32) as i32
     rt_sudog_release(cancel_s)
-    rt_select_group_release(sg)
     was_cancel
 
 type SudogParkReq {
@@ -2684,6 +2917,8 @@ fn sudog_park_unlockf(cur_fiber: i64, req_raw: *mut u8) -> i32:
     res
 
 // General-purpose park-commit on a caller-owned Sudog (Phase 1+ primitives).
+// While parked, fiber_parked_owned borrows the caller's stack ref so an
+// abandoned shutdown reclaims it cleanly without leaking or double-freeing.
 pub fn rt_fiber_park_on_sudog(sudog: *mut u8, unlockf: *const u8, unlock_arg: *mut u8, register_cancel: i32) -> i32:
     let current = current_thread_fiber()
     if current == 0:
@@ -2691,7 +2926,6 @@ pub fn rt_fiber_park_on_sudog(sudog: *mut u8, unlockf: *const u8, unlock_arg: *m
     if register_cancel != 0 and fiber_cancel_requested(current) != 0:
         return 1
     rt_sudog_set_fiber(sudog, fiber_id(current), current)
-    rt_sudog_retain(sudog)
     rt_sudog_set_owner_next(sudog, 0 as *mut u8)
     var req = SudogParkReq { sudog: sudog, user_unlockf: unlockf, user_arg: unlock_arg, register_cancel: register_cancel }
     fiber_set_parked_owned(current, sudog)
@@ -2699,9 +2933,8 @@ pub fn rt_fiber_park_on_sudog(sudog: *mut u8, unlockf: *const u8, unlock_arg: *m
     fiber_set_parked_owned(current, 0 as *mut u8)
     if register_cancel != 0:
         fiber_cancel_unregister_for(current, sudog)
-    let was_cancel = (rt_sudog_state(sudog) == WAITER_CLAIMED_BY_CANCEL_U32) as i32
-    rt_sudog_release(sudog)
-    was_cancel
+    let _ = rt_sudog_claim(sudog, WAITER_CLAIMED_BY_TIMEOUT_U32)
+    (rt_sudog_state(sudog) == WAITER_CLAIMED_BY_CANCEL_U32) as i32
 
 // ── 1-Worker Progress Offloading for Blocking OS-Thread Joins (§3.3) ──────
 // Known blocking runtime joins (JoinHandle.join, thread.scope join/join_all)
@@ -2723,31 +2956,37 @@ fn os_join_park_unlockf(sudog: *mut u8, waiter_slot_raw: *mut u8) -> i32:
 
 pub fn rt_os_join_wait_hook(lifecycle_raw: *mut u8, done_bit: i32, waiter_slot_raw: *mut u8):
     let lc = lifecycle_raw as *mut Atomic[i32]
-    if ((unsafe { (*lc).load(.Acquire) }) & done_bit) != 0:
+    let slot = waiter_slot_raw as *mut Atomic[u64]
+    if ((unsafe { (*lc).load(.Acquire) }) & done_bit) != 0 or (unsafe { (*slot).load(.Acquire) }) == JOIN_DONE_SENTINEL:
         return
     let rec = rt_fiber_tls_get() as i64
     if rec == 0:
+        return
+    // Never park a fiber while running on an @[ffi_stack] OS stack: fall back
+    // directly to blocking rt_thread_join just like pre-Phase-1.
+    if load_i32(rec, THREAD_OFF_FFI_DEPTH) > 0:
         return
     let current = load_i64(rec, THREAD_OFF_CURRENT_FIBER)
     if current != 0:
         // Running inside a fiber: genuinely park until OS thread sets DONE,
         // freeing the worker thread to execute pinned and runnable fibers.
-        while ((unsafe { (*lc).load(.Acquire) }) & done_bit) == 0:
+        while ((unsafe { (*lc).load(.Acquire) }) & done_bit) == 0 and (unsafe { (*slot).load(.Acquire) }) != JOIN_DONE_SENTINEL:
             let s = rt_sudog_acquire()
             let _ = rt_fiber_park_on_sudog(s, os_join_park_unlockf as *const u8, waiter_slot_raw, 0)
             // If OS thread didn't claim slot (spurious/abort), reclaim slot ref if still ours.
-            let slot = waiter_slot_raw as *mut Atomic[u64]
             if unsafe { (*slot).compare_exchange(s as u64, 0u64, .AcqRel, .Acquire) } == (s as u64):
                 rt_sudog_release(s)
             rt_sudog_release(s)
         return
     let worker = load_i32(rec, THREAD_OFF_WORKER_IDX)
-    if worker < 0:
+    let my_exec = load_i64(rec, THREAD_OFF_EXEC_ID)
+    if worker < 0 and not has_live_foreign_pinned_for_exec(my_exec):
         return
-    // Running on a scheduler worker outside a fiber (e.g. main on Worker 0):
-    // pump runnable fibers on this worker instead of stalling in pthread_join.
-    let slot = waiter_slot_raw as *mut Atomic[u64]
-    while ((unsafe { (*lc).load(.Acquire) }) & done_bit) == 0:
+    // Running on a scheduler worker outside a fiber OR on a bare OS thread that
+    // owns live foreign-pinned tasks: pump runnable fibers instead of stalling.
+    while ((unsafe { (*lc).load(.Acquire) }) & done_bit) == 0 and (unsafe { (*slot).load(.Acquire) }) != JOIN_DONE_SENTINEL:
+        if worker < 0 and not has_live_foreign_pinned_for_exec(my_exec):
+            break
         if run_one_fiber_for_thread(rec) != 0:
             continue
         let prev = unsafe { (*slot).compare_exchange(0u64, JOIN_WAKE_SCHED_SENTINEL, .AcqRel, .Acquire) }
@@ -2757,7 +2996,8 @@ pub fn rt_os_join_wait_hook(lifecycle_raw: *mut u8, done_bit: i32, waiter_slot_r
             let _ = unsafe { (*slot).compare_exchange(JOIN_WAKE_SCHED_SENTINEL, 0u64, .AcqRel, .Acquire) }
             break
         scheduler_lock()
-        let still_waiting = ((unsafe { (*lc).load(.Acquire) }) & done_bit) == 0 and not has_runnable_for_worker(worker) and scheduler_shutdown_requested == 0
+        let has_work = if worker >= 0: has_runnable_for_worker(worker) else: has_runnable_for_foreign_locked(my_exec)
+        let still_waiting = ((unsafe { (*lc).load(.Acquire) }) & done_bit) == 0 and (unsafe { (*slot).load(.Acquire) }) != JOIN_DONE_SENTINEL and not has_work and scheduler_shutdown_requested == 0
         if still_waiting:
             let _ = rt_fiber_cond_timedwait_ms(scheduler_cond_ptr(), scheduler_mutex_ptr(), 1)
         scheduler_unlock()

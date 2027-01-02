@@ -39,6 +39,7 @@ extern fn rt_realpath(path: *const c_char, resolved_path: *mut c_char) -> *mut c
 extern fn rt_mmap(size: i64) -> *mut u8
 extern fn rt_munmap(ptr: *mut u8, size: i64)
 extern fn rt_unmap_returns_pages() -> bool
+extern fn rt_platform_is_single_core_no_cas() -> i32
 @[link_name("malloc")]
 extern fn rt_libc_malloc(size: i64) -> *mut u8
 @[link_name("free")]
@@ -638,27 +639,55 @@ impl[T] Atomic[T]:
 // §3.0 Wall 5: nested single-core critical-section contract (save/restore
 // previous interrupt-enable state + SeqCst memory/compiler barriers).
 // BSS-zero = 0 means interrupts enabled; 1 means masked.
+// On single-core no-CAS targets (wasm32, AVR, Cortex-M0, MSP430),
+// rt_platform_is_single_core_no_cas() != 0 selects the no-CAS path directly.
 var rt_critical_owner_tid: Atomic[i64]
 var rt_critical_nest_depth: i32 = 0
 var rt_critical_irq_masked: Atomic[u32]
+var rt_critical_single_irq_masked: i32 = 0
 
 let RT_CRITICAL_OUTERMOST_BIT: u64 = 0x8000000000000000u64
+let RT_CRITICAL_ACTIVE_BIT: u64 = 0x4000000000000000u64
 
 pub fn rt_critical_enter() -> u64:
+    if rt_platform_is_single_core_no_cas() != 0:
+        let prev_enabled = (rt_critical_single_irq_masked == 0) as u64
+        if rt_critical_nest_depth > 0:
+            rt_critical_nest_depth = rt_critical_nest_depth + 1
+            return RT_CRITICAL_ACTIVE_BIT | prev_enabled
+        rt_critical_single_irq_masked = 1
+        rt_critical_nest_depth = 1
+        return RT_CRITICAL_OUTERMOST_BIT | RT_CRITICAL_ACTIVE_BIT | prev_enabled
     let tid = rt_thread_id()
     let eff_tid = if tid != 0: tid else: 1
     if rt_critical_owner_tid.load(.Acquire) == eff_tid:
         rt_critical_nest_depth = rt_critical_nest_depth + 1
         let prev_masked = rt_critical_irq_masked.load(.SeqCst)
-        return (if prev_masked == 0u32: 1u64 else: 0u64)
+        return RT_CRITICAL_ACTIVE_BIT | ((prev_masked == 0u32) as u64)
     while rt_critical_owner_tid.compare_exchange(0, eff_tid, .Acquire, .Relaxed) != 0:
         ()
     let prev_masked = rt_critical_irq_masked.swap(1u32, .SeqCst)
     rt_critical_nest_depth = 1
-    let prev_enabled = if prev_masked == 0u32: 1u64 else: 0u64
-    RT_CRITICAL_OUTERMOST_BIT | prev_enabled
+    let prev_enabled = (prev_masked == 0u32) as u64
+    RT_CRITICAL_OUTERMOST_BIT | RT_CRITICAL_ACTIVE_BIT | prev_enabled
 
 pub fn rt_critical_exit(token: u64):
+    if (token & RT_CRITICAL_ACTIVE_BIT) == 0u64:
+        with_panic_core("rt_critical_exit: invalid critical section token", "", 0)
+    if rt_platform_is_single_core_no_cas() != 0:
+        if rt_critical_nest_depth <= 0:
+            with_panic_core("rt_critical_exit: depth underflow", "", 0)
+        let is_outer = (token & RT_CRITICAL_OUTERMOST_BIT) != 0u64
+        rt_critical_nest_depth = rt_critical_nest_depth - 1
+        if rt_critical_nest_depth == 0:
+            if not is_outer:
+                with_panic_core("rt_critical_exit: outermost exit with nested token", "", 0)
+            let restore_enabled = (token & 1u64) != 0u64
+            rt_critical_single_irq_masked = (not restore_enabled) as i32
+        else:
+            if is_outer:
+                with_panic_core("rt_critical_exit: nested exit with outermost token", "", 0)
+        return
     let tid = rt_thread_id()
     let eff_tid = if tid != 0: tid else: 1
     if rt_critical_owner_tid.load(.Acquire) != eff_tid or rt_critical_nest_depth <= 0:
@@ -669,7 +698,7 @@ pub fn rt_critical_exit(token: u64):
         if not is_outer:
             with_panic_core("rt_critical_exit: outermost exit with nested token", "", 0)
         let restore_enabled = (token & 1u64) != 0u64
-        rt_critical_irq_masked.store(if restore_enabled: 0u32 else: 1u32, .SeqCst)
+        rt_critical_irq_masked.store((not restore_enabled) as u32, .SeqCst)
         rt_critical_owner_tid.store(0, .Release)
     else:
         if is_outer:
@@ -677,9 +706,13 @@ pub fn rt_critical_exit(token: u64):
         let _fence = rt_critical_irq_masked.load(.SeqCst)
 
 pub fn rt_critical_irq_is_enabled() -> i32:
+    if rt_platform_is_single_core_no_cas() != 0:
+        return (rt_critical_single_irq_masked == 0) as i32
     (rt_critical_irq_masked.load(.SeqCst) == 0u32) as i32
 
 pub fn rt_critical_depth() -> i32:
+    if rt_platform_is_single_core_no_cas() != 0:
+        return rt_critical_nest_depth
     let tid = rt_thread_id()
     let eff_tid = if tid != 0: tid else: 1
     if rt_critical_owner_tid.load(.Acquire) != eff_tid:
@@ -687,7 +720,11 @@ pub fn rt_critical_depth() -> i32:
     rt_critical_nest_depth
 
 pub fn rt_critical_set_irq_enabled_for_test(enabled: i32) -> i32:
-    let prev = rt_critical_irq_masked.swap(if enabled != 0: 0u32 else: 1u32, .SeqCst)
+    if rt_platform_is_single_core_no_cas() != 0:
+        let prev = (rt_critical_single_irq_masked == 0) as i32
+        rt_critical_single_irq_masked = (enabled == 0) as i32
+        return prev
+    let prev = rt_critical_irq_masked.swap((enabled == 0) as u32, .SeqCst)
     (prev == 0u32) as i32
 
 let RT_THREAD_WORKER_DONE: i32 = 1
@@ -3059,8 +3096,8 @@ fn rt_thread_entry(arg: *mut u8) -> *mut u8:
     rt_os_thread_runtime_exit(alt_tok)
     let _ = rt_user_os_thread_epoch.fetch_add(1u64, .SeqCst)
     let _ = rt_user_os_thread_count.fetch_sub(1, .SeqCst)
-    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_WORKER_DONE, .AcqRel) }
     let w_tok = unsafe { (*rt_thread_join_waiter(start)).swap(1u64, .AcqRel) }
+    let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_WORKER_DONE, .AcqRel) }
     if w_tok > 1u64:
         rt_os_join_wake_hook(w_tok as *mut u8)
     if (prev & RT_THREAD_DETACHED) != 0:

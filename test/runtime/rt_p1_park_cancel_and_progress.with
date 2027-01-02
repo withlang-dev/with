@@ -31,12 +31,20 @@ extern fn with_fiber_parked_count() -> i32
 extern fn with_fiber_finishing_count() -> i32
 extern fn with_fiber_live_accounting_count() -> i32
 extern fn rt_mutex_set_mode_for_test(mode: i32) -> i32
+extern fn rt_select_group_alloc() -> *mut u8
+extern fn rt_select_group_release(sg: *mut u8)
+extern fn rt_select_group_winner(sg: *mut u8) -> u32
+extern fn rt_select_group_winning_arm(sg: *mut u8) -> i32
 extern fn rt_sudog_acquire() -> *mut u8
 extern fn rt_sudog_retain(s: *mut u8)
 extern fn rt_sudog_release(s: *mut u8)
 extern fn rt_sudog_state(s: *mut u8) -> u32
+extern fn rt_sudog_set_fiber(s: *mut u8, fid: i32, fptr: i64)
+extern fn rt_sudog_fiber_id(s: *mut u8) -> i32
+extern fn rt_sudog_fiber_ptr(s: *mut u8) -> i64
 extern fn rt_sudog_set_elem_ptr(s: *mut u8, elem: *mut u8)
 extern fn rt_sudog_elem_ptr(s: *mut u8) -> *mut u8
+extern fn rt_sudog_set_select_group(s: *mut u8, sg: *mut u8, arm_idx: i32)
 extern fn rt_sudog_claim(s: *mut u8, claim_state: u32) -> i32
 extern fn rt_sudog_mark_transfer_done(s: *mut u8)
 extern fn rt_sudog_wait_transfer(s: *mut u8)
@@ -46,6 +54,7 @@ extern fn rt_sudog_pooled_count() -> i64
 extern fn rt_fiber_cancel_register(s: *mut u8) -> i32
 extern fn rt_fiber_cancel_unregister(s: *mut u8)
 extern fn rt_fiber_park_on_sudog(s: *mut u8, unlockf: *const u8, unlock_arg: *mut u8, register_cancel: i32) -> i32
+extern fn rt_fiber_park_select(fiber_ids: *const i32, count: i32) -> i32
 extern fn with_fiber_await(fiber_id: i32)
 extern fn with_runtime_core_run_one_step()
 extern fn with_runtime_core_shutdown()
@@ -53,6 +62,7 @@ extern fn with_runtime_core_shutdown()
 let WAITER_CLAIMED_BY_PEER: u32 = 1u32
 let WAITER_CLAIMED_BY_CLOSE: u32 = 2u32
 let WAITER_CLAIMED_BY_CANCEL: u32 = 3u32
+let WAITER_CLAIMED_BY_TIMEOUT: u32 = 4u32
 
 var g_published_sudog: Atomic[u64]
 var g_abort_hook_called: Atomic[i32]
@@ -62,10 +72,20 @@ var g_select_parked_seen: Atomic[i32]
 var g_select_unwound: Atomic[i32]
 var g_fifo_ping_steps: Atomic[i32]
 var g_fifo_c_done_at_ping: Atomic[i32]
+var g_fifo_slot_a: Atomic[u64]
+var g_fifo_slot_b: Atomic[u64]
+var g_fifo_turn: Atomic[i32]
+var g_fifo_stop: Atomic[i32]
 var g_pinned_ready: Atomic[i32]
 var g_pinned_completed: Atomic[i32]
 var g_drained_ok: Atomic[i32]
 var g_abandoned_parked: Atomic[i32]
+var g_scope_child_woke: Atomic[i32]
+var g_scope_parent_parked: Atomic[i32]
+var g_foreign_parked_sdg: Atomic[u64]
+var g_foreign_parked_done: Atomic[i32]
+var g_foreign_join_pinned_ready: Atomic[i32]
+var g_sg_arm0_pub: Atomic[u64]
 
 fn publish_sudog_unlockf(s: *mut u8, _arg: *mut u8) -> i32:
     unsafe:
@@ -146,6 +166,37 @@ async fn fiber_transfer_barrier_peer_same_worker():
         unsafe:
             with_fiber_yield()
 
+// 2C (P1-5). SelectGroup PEER claim vs transfer-completion barrier on a
+// different arm/cancel Sudog in the same SelectGroup.
+fn publish_sg_arm0_unlockf(s: *mut u8, arm0: *mut u8) -> i32:
+    unsafe:
+        rt_sudog_set_fiber(arm0, rt_sudog_fiber_id(s), rt_sudog_fiber_ptr(s))
+        rt_sudog_retain(arm0)
+    g_sg_arm0_pub.store(arm0 as u64, .Release)
+    1
+
+async fn fiber_select_group_transfer_barrier() -> u64:
+    var stack_buf: [2]u64 = [0u64, 0u64]
+    let sg = unsafe { rt_select_group_alloc() }
+    let cancel_s = unsafe { rt_sudog_acquire() }
+    let arm0 = unsafe { rt_sudog_acquire() }
+    unsafe:
+        rt_sudog_set_select_group(cancel_s, sg, -1)
+        rt_sudog_set_select_group(arm0, sg, 0)
+        rt_sudog_set_elem_ptr(arm0, (&raw mut stack_buf) as *mut [2]u64 as *mut u8)
+        let _ = rt_fiber_park_on_sudog(cancel_s, publish_sg_arm0_unlockf as *const u8, arm0, 0)
+        // Wait on cancel_s (NOT arm0!) — SelectGroup barrier must still hold until
+        // peer finishes writing stack_buf via arm0!
+        rt_sudog_wait_transfer(cancel_s)
+        assert(rt_select_group_winner(sg) == WAITER_CLAIMED_BY_PEER, "sg winner must be PEER")
+        assert(rt_select_group_winning_arm(sg) == 0, "sg winning arm must be 0")
+        rt_sudog_release(arm0)
+        rt_sudog_release(cancel_s)
+        rt_select_group_release(sg)
+    assert(stack_buf[0] == 0xCAFEBABE00112233u64, "sg transfer barrier missed word 0")
+    assert(stack_buf[1] == 0xDEADBEEF44556677u64, "sg transfer barrier missed word 1")
+    stack_buf[0] ^ stack_buf[1]
+
 // 3. Two-way cancellation registration (Direction A + Direction B).
 async fn fiber_cancel_dir_a() -> i32:
     let s = unsafe { rt_sudog_acquire() }
@@ -189,18 +240,151 @@ async fn fiber_parked_select() -> i32:
         v = b => v
         v = c => v
 
-// 5. FIFO runq fairness (no runnext starvation on 1 worker).
-async fn fifo_ping_pong():
-    for _ in 0..80:
-        let _ = g_fifo_ping_steps.fetch_add(1, .AcqRel)
+// 4B (P1-6 / C5). Parent-child task-group cancellation propagation (async scope):
+// Parent tracks c1 and c2 via `s.track(...)` and parks with register_cancel=0.
+// Cancelling parent MUST propagate non-recursively to BOTH parked children while
+// parent is STILL parked (before scope exit / with_scope_await_all runs!).
+async fn scope_parked_child() -> i32:
+    let s = unsafe { rt_sudog_acquire() }
+    let was_cancel = unsafe { rt_fiber_park_on_sudog(s, 0 as *const u8, 0 as *mut u8, 1) }
+    unsafe:
+        rt_sudog_release(s)
+    if was_cancel != 0:
+        let _ = g_scope_child_woke.fetch_add(1, .AcqRel)
+    was_cancel
+
+fn mark_scope_parent_parked(s: *mut u8, _arg: *mut u8) -> i32:
+    unsafe:
+        rt_sudog_retain(s)
+    g_published_sudog.store(s as u64, .Release)
+    g_scope_parent_parked.store(1, .Release)
+    1
+
+async fn parent_with_scoped_children() -> i32:
+    async scope s =>:
+        let c1 = scope_parked_child()
+        let c2 = scope_parked_child()
+        s.track(c1)
+        s.track(c2)
+        let ps = unsafe { rt_sudog_acquire() }
+        let _ = unsafe { rt_fiber_park_on_sudog(ps, mark_scope_parent_parked as *const u8, 0 as *mut u8, 0) }
         unsafe:
-            with_fiber_yield()
+            rt_sudog_release(ps)
+        0
+    1
+
+// 5. Real ready-wake FIFO fairness (A/B wake each other via rt_sudog_wake ->
+// rt_fiber_ready_id; sibling C must not be starved by any runnext slot).
+fn fifo_pub_slot_a(s: *mut u8, _arg: *mut u8) -> i32:
+    unsafe:
+        rt_sudog_retain(s)
+    g_fifo_slot_a.store(s as u64, .SeqCst)
+    if g_fifo_turn.load(.SeqCst) == 0 or g_fifo_stop.load(.SeqCst) != 0:
+        if g_fifo_slot_a.compare_exchange(s as u64, 0u64, .SeqCst, .SeqCst).is_ok():
+            unsafe:
+                rt_sudog_release(s)
+        return 0
+    1
+
+fn fifo_pub_slot_b(s: *mut u8, _arg: *mut u8) -> i32:
+    unsafe:
+        rt_sudog_retain(s)
+    g_fifo_slot_b.store(s as u64, .SeqCst)
+    if g_fifo_turn.load(.SeqCst) == 1 or g_fifo_stop.load(.SeqCst) != 0:
+        if g_fifo_slot_b.compare_exchange(s as u64, 0u64, .SeqCst, .SeqCst).is_ok():
+            unsafe:
+                rt_sudog_release(s)
+        return 0
+    1
+
+unsafe fn fifo_wake_slot(slot_ptr: *mut Atomic[u64]):
+    let raw = (*slot_ptr).swap(0u64, .SeqCst)
+    if raw != 0u64:
+        let s = raw as *mut u8
+        if rt_sudog_claim(s, WAITER_CLAIMED_BY_CLOSE) != 0:
+            rt_sudog_wake(s)
+        rt_sudog_release(s)
+
+async fn fifo_ready_waker_a():
+    for _ in 0..40:
+        while g_fifo_turn.load(.SeqCst) != 0 and g_fifo_stop.load(.SeqCst) == 0:
+            let s = unsafe { rt_sudog_acquire() }
+            let _ = unsafe { rt_fiber_park_on_sudog(s, fifo_pub_slot_a as *const u8, 0 as *mut u8, 0) }
+            if g_fifo_slot_a.compare_exchange(s as u64, 0u64, .SeqCst, .SeqCst).is_ok():
+                unsafe:
+                    rt_sudog_release(s)
+            unsafe:
+                rt_sudog_release(s)
+        if g_fifo_stop.load(.SeqCst) != 0:
+            break
+        let _ = g_fifo_ping_steps.fetch_add(1, .AcqRel)
+        g_fifo_turn.store(1, .SeqCst)
+        unsafe:
+            fifo_wake_slot(&raw mut g_fifo_slot_b)
+    g_fifo_stop.store(1, .SeqCst)
+    unsafe:
+        fifo_wake_slot(&raw mut g_fifo_slot_b)
+
+async fn fifo_ready_waker_b():
+    for _ in 0..40:
+        while g_fifo_turn.load(.SeqCst) != 1 and g_fifo_stop.load(.SeqCst) == 0:
+            let s = unsafe { rt_sudog_acquire() }
+            let _ = unsafe { rt_fiber_park_on_sudog(s, fifo_pub_slot_b as *const u8, 0 as *mut u8, 0) }
+            if g_fifo_slot_b.compare_exchange(s as u64, 0u64, .SeqCst, .SeqCst).is_ok():
+                unsafe:
+                    rt_sudog_release(s)
+            unsafe:
+                rt_sudog_release(s)
+        if g_fifo_stop.load(.SeqCst) != 0:
+            break
+        let _ = g_fifo_ping_steps.fetch_add(1, .AcqRel)
+        g_fifo_turn.store(0, .SeqCst)
+        unsafe:
+            fifo_wake_slot(&raw mut g_fifo_slot_a)
+    g_fifo_stop.store(1, .SeqCst)
+    unsafe:
+        fifo_wake_slot(&raw mut g_fifo_slot_a)
 
 async fn fifo_sibling_c():
     unsafe:
         with_fiber_yield()
         with_fiber_yield()
     g_fifo_c_done_at_ping.store(g_fifo_ping_steps.load(.Acquire), .Release)
+
+// 6D (P1-4). @[ffi_stack] JoinHandle.join() inside a fiber must fall back cleanly.
+@[ffi_stack]
+fn ffi_stack_join_os_thread() -> i32:
+    let h = spawn_os(() => {
+        unsafe:
+            let _ = rt_nanosleep(1000000)
+        123
+    })
+    h.join()
+
+async fn fiber_ffi_stack_join() -> i32:
+    ffi_stack_join_os_thread()
+
+// 7B (P0-2). Foreign-pinned fiber parked when its owning OS thread exits.
+fn publish_foreign_parked_unlockf(s: *mut u8, _arg: *mut u8) -> i32:
+    unsafe:
+        rt_sudog_retain(s)
+    g_foreign_parked_sdg.store(s as u64, .Release)
+    1
+
+async fn foreign_pinned_parked_task(rc_keep: Rc[i32]):
+    let s = unsafe { rt_sudog_acquire() }
+    let _ = unsafe { rt_fiber_park_on_sudog(s, publish_foreign_parked_unlockf as *const u8, 0 as *mut u8, 0) }
+    unsafe:
+        rt_sudog_release(s)
+    let v: i32 = rc_keep.as_ref() + 0
+    if v == 55:
+        g_foreign_parked_done.store(1, .Release)
+
+async fn foreign_pinned_signal_task(rc_keep: Rc[i32]) -> i32:
+    unsafe:
+        with_fiber_yield()
+    g_foreign_join_pinned_ready.store(1, .Release)
+    rc_keep.as_ref() + 0
 
 // 6. 1-Worker progress with pinned task + blocking JoinHandle.join / thread.scope.
 async fn pinned_task_signal(rc_keep: Rc[i32]) -> i32:
@@ -271,6 +455,17 @@ async fn fiber_abandoned_awaiter(target_fid: i32):
     unsafe:
         with_fiber_await(target_fid)
 
+async fn fiber_abandoned_select(fid1: i32, fid2: i32):
+    var fids: [2]i32 = [fid1, fid2]
+    unsafe:
+        let _ = rt_fiber_park_select((&raw const fids) as *const [2]i32 as *const i32, 2)
+
+async fn fiber_abandoned_sudog():
+    let s = unsafe { rt_sudog_acquire() }
+    let _ = unsafe { rt_fiber_park_on_sudog(s, 0 as *const u8, 0 as *mut u8, 1) }
+    unsafe:
+        rt_sudog_release(s)
+
 fn run_core_suite(lock_mode: i32):
     let prev_mode = unsafe { rt_mutex_set_mode_for_test(lock_mode) }
 
@@ -283,7 +478,7 @@ fn run_core_suite(lock_mode: i32):
                 let _ = rt_nanosleep(50000)
         // Wait until fiber is genuinely accounted as parked.
         var tries = 0
-        while (unsafe { with_fiber_parked_count() }) < 1 and tries < 200:
+        while (unsafe { with_fiber_parked_count() }) < 1 and tries < 5000:
             unsafe:
                 let _ = rt_nanosleep(50000)
             tries = tries + 1
@@ -294,6 +489,36 @@ fn run_core_suite(lock_mode: i32):
     assert(t1.await == 11)
     assert(w1.join() == 0)
     assert((unsafe { with_fiber_parked_count() }) == 0, "parked counter must return to 0")
+
+    // 2C (P1-5). SelectGroup PEER claim transfer barrier across arms.
+    g_sg_arm0_pub.store(0u64, .Release)
+    let t2c = fiber_select_group_transfer_barrier()
+    let t2c_start = unsafe { rt_clock_ns() }
+    let w2c = spawn_os(() => {
+        while true:
+            let raw = g_sg_arm0_pub.swap(0u64, .AcqRel)
+            if raw != 0u64:
+                let arm0 = raw as *mut u8
+                unsafe:
+                    assert(rt_sudog_claim(arm0, WAITER_CLAIMED_BY_PEER) == 1)
+                    // Wake waiter BEFORE finishing copy into arm0.elem_ptr!
+                    rt_sudog_wake(arm0)
+                    let _ = rt_nanosleep(10000000)
+                    let dst = rt_sudog_elem_ptr(arm0) as *mut u64
+                    *dst = 0xCAFEBABE00112233u64
+                    *((dst as i64 + 8) as *mut u64) = 0xDEADBEEF44556677u64
+                    rt_sudog_mark_transfer_done(arm0)
+                    rt_sudog_release(arm0)
+                return 0
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        0
+    })
+    let sg_xor = t2c.await
+    let t2c_dt = (unsafe { rt_clock_ns() }) - t2c_start
+    assert(w2c.join() == 0)
+    assert(sg_xor == (0xCAFEBABE00112233u64 ^ 0xDEADBEEF44556677u64))
+    assert(t2c_dt >= 6000000, f"SelectGroup transfer barrier returned too early: {t2c_dt}ns")
 
     // 2A. Transfer-completion barrier (cross-OS-thread peer wakes early, delays 12ms, copies stack payload).
     g_published_sudog.store(0u64, .Release)
@@ -366,7 +591,7 @@ fn run_core_suite(lock_mode: i32):
     let w4 = spawn_os(() => {
         var tries = 0
         // Wait until selecting fiber + 3 slow children are parked (4 parked fibers).
-        while (unsafe { with_fiber_parked_count() }) < 4 and tries < 400:
+        while (unsafe { with_fiber_parked_count() }) < 4 and tries < 5000:
             unsafe:
                 let _ = rt_nanosleep(100000)
             tries = tries + 1
@@ -382,17 +607,54 @@ fn run_core_suite(lock_mode: i32):
             with_runtime_core_run_one_step()
     assert(g_select_unwound.load(.Acquire) == 1, "parked select must wake and unwind on cancel")
 
-    // 5. FIFO fairness (no runnext starvation).
+    // 4B (P1-6 / C5). Parent-child task-group cancellation propagation (async scope):
+    // cancelling parked parent propagates non-recursively to both parked children
+    // EVEN WHILE parent remains parked (before with_scope_await_all ever runs)!
+    g_published_sudog.store(0u64, .Release)
+    g_scope_child_woke.store(0, .Release)
+    g_scope_parent_parked.store(0, .Release)
+    let t4b = parent_with_scoped_children()
+    let w4b = spawn_os(() => {
+        var tries = 0
+        while (g_scope_parent_parked.load(.Acquire) == 0 or (unsafe { with_fiber_parked_count() }) < 3) and tries < 5000:
+            unsafe:
+                let _ = rt_nanosleep(100000)
+            tries = tries + 1
+        0
+    })
+    assert(w4b.join() == 0)
+    assert(g_scope_parent_parked.load(.Acquire) == 1 and (unsafe { with_fiber_parked_count() }) >= 3, "parent + 2 scoped children must be parked")
+    t4b.cancel()
+    // Pump while parent is STILL parked on register_cancel=0: both children must wake!
+    let w4b_kids = spawn_os(() => {
+        var tries = 0
+        while g_scope_child_woke.load(.Acquire) < 2 and tries < 5000:
+            unsafe:
+                let _ = rt_nanosleep(100000)
+            tries = tries + 1
+        0
+    })
+    assert(w4b_kids.join() == 0)
+    assert(g_scope_child_woke.load(.Acquire) == 2, "parent cancel must propagate to both parked scoped children while parent is still parked")
+    // Now wake parent so it exits async scope cleanly.
+    take_published_sudog_and_wake(WAITER_CLAIMED_BY_CLOSE)
+    assert(t4b.await == 1, "parent must finish cleanly after waking")
+
+    // 5. Real ready-wake FIFO fairness (A/B wake via rt_sudog_wake -> rt_fiber_ready_id).
     g_fifo_ping_steps.store(0, .Release)
     g_fifo_c_done_at_ping.store(-1, .Release)
-    let fa = fifo_ping_pong()
-    let fb = fifo_ping_pong()
+    g_fifo_slot_a.store(0u64, .Release)
+    g_fifo_slot_b.store(0u64, .Release)
+    g_fifo_turn.store(0, .Release)
+    g_fifo_stop.store(0, .Release)
+    let fa = fifo_ready_waker_a()
+    let fb = fifo_ready_waker_b()
     let fc = fifo_sibling_c()
     fc.await
     fa.await
     fb.await
     let c_at = g_fifo_c_done_at_ping.load(.Acquire)
-    assert(c_at >= 0 and c_at < 140, f"FIFO sibling starved until ping step {c_at}")
+    assert(c_at >= 0 and c_at < 20, f"FIFO sibling starved by ready-wake ping-pong until step {c_at}")
 
     // 6A. 1-Worker progress: main on Worker 0 calls JoinHandle.join while pinned task runs!
     g_pinned_ready.store(0, .Release)
@@ -436,12 +698,66 @@ fn run_core_suite(lock_mode: i32):
     assert(tc_pinned.await == 91)
     assert(g_pinned_completed.load(.Acquire) == 1)
 
+    // 6D (P1-4). @[ffi_stack] JoinHandle.join() inside a fiber falls back cleanly.
+    let t_ffi = fiber_ffi_stack_join()
+    assert(t_ffi.await == 123, "@[ffi_stack] JoinHandle.join must succeed without panicking")
+
     // 7. Bare OS thread task submission.
     let h_sub = spawn_os(() => {
         let t = add_one(41)
         t.await
     })
     assert(h_sub.join() == 42, "bare OS thread task submission failed")
+
+    // 7B (P0-2). Foreign OS thread exits while its foreign-pinned fiber is PARKED!
+    g_foreign_parked_sdg.store(0u64, .Release)
+    g_foreign_parked_done.store(0, .Release)
+    let h_fp_waker = spawn_os(() => {
+        while true:
+            let raw = g_foreign_parked_sdg.swap(0u64, .AcqRel)
+            if raw != 0u64:
+                // Sleep briefly so F has definitely entered rt_os_thread_runtime_exit!
+                unsafe:
+                    let _ = rt_nanosleep(15000000)
+                let s = raw as *mut u8
+                unsafe:
+                    if rt_sudog_claim(s, WAITER_CLAIMED_BY_CLOSE) != 0:
+                        rt_sudog_wake(s)
+                    rt_sudog_release(s)
+                return 0
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        0
+    })
+    let h_fp_owner = spawn_os(() => {
+        let rc_f = Rc.new(55)
+        // Statement-position detached foreign-pinned fiber that parks on Sudog!
+        foreign_pinned_parked_task(rc_f)
+        // Pump until it has published and parked, then immediately return from OS thread!
+        while g_foreign_parked_sdg.load(.Acquire) == 0u64 and g_foreign_parked_done.load(.Acquire) == 0:
+            unsafe:
+                with_runtime_core_run_one_step()
+        0
+    })
+    assert(h_fp_owner.join() == 0)
+    assert(h_fp_waker.join() == 0)
+    assert(g_foreign_parked_done.load(.Acquire) == 1, "foreign thread exit must drain parked foreign-pinned fiber")
+
+    // 7C (P1-4). Foreign OS thread owns a pinned task AND joins an OS thread waiting on it!
+    g_foreign_join_pinned_ready.store(0, .Release)
+    let h_fjoin = spawn_os(() => {
+        let rc_j = Rc.new(66)
+        let fp = foreign_pinned_signal_task(rc_j)
+        let waiter_os = spawn_os(() => {
+            while g_foreign_join_pinned_ready.load(.Acquire) == 0:
+                unsafe:
+                    let _ = rt_nanosleep(50000)
+            77
+        })
+        assert(waiter_os.join() == 77)
+        fp.await
+    })
+    assert(h_fjoin.join() == 66, "foreign OS thread join must pump its own pinned task")
 
     // Verify all acquired Sudogs returned to pool!
     let live_s = unsafe { rt_sudog_live_alloc_count() }
@@ -466,13 +782,20 @@ fn main:
         g_drained_ok.store(0, .Release)
         fiber_wait_os_during_runtime_run()
     else if mode == "shutdown_abandoned":
+        // Abandon ALL three wait kinds simultaneously: parked await, parked select
+        // (with SelectGroup!), and parked park_on_sudog — all must reclaim with leak count=0!
         g_abandoned_parked.store(0, .Release)
-        let root = fiber_abandoned_root()
-        let root_fid = unsafe { *((&raw const root) as *const i32) }
-        let aw = fiber_abandoned_awaiter(root_fid)
+        let root1 = fiber_abandoned_root()
+        let root2 = fiber_abandoned_root()
+        let fid1 = unsafe { *((&raw const root1) as *const i32) }
+        let fid2 = unsafe { *((&raw const root2) as *const i32) }
+        let aw = fiber_abandoned_awaiter(fid1)
+        let sel = fiber_abandoned_select(fid1, fid2)
+        let sdg_f = fiber_abandoned_sudog()
         let waiter = spawn_os(() => {
             var tries = 0
-            while (unsafe { with_fiber_parked_count() }) < 1 and tries < 400:
+            // awaiter (1) + select (1) + sudog (1) = 3 genuinely parked fibers!
+            while (unsafe { with_fiber_parked_count() }) < 3 and tries < 5000:
                 unsafe:
                     let _ = rt_nanosleep(100000)
                 tries = tries + 1
@@ -480,12 +803,15 @@ fn main:
             0
         })
         assert(waiter.join() == 0)
-        assert((unsafe { with_fiber_parked_count() }) >= 1, "abandoned awaiter must be parked")
-        // Trigger explicit core shutdown while parked > 0!
+        assert((unsafe { with_fiber_parked_count() }) >= 3, "all 3 abandoned waiters (await/select/sudog) must be parked")
+        // Trigger explicit core shutdown while parked >= 3!
         unsafe:
             with_runtime_core_shutdown()
+        sdg_f.cancel()
+        sel.cancel()
         aw.cancel()
-        root.cancel()
+        root2.cancel()
+        root1.cancel()
         print("shutdown_ok")
     else:
         assert(false, f"unknown mode {mode}")

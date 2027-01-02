@@ -323,6 +323,8 @@ pub fn rt_mmap(size: i64) -> *mut u8:
 // slabs, #685).
 pub fn rt_unmap_returns_pages() -> bool: true
 
+pub fn rt_platform_is_single_core_no_cas() -> i32: 0
+
 // msync refuses a range that holds an unmapped page and, asked for
 // MS_ASYNC, does nothing to a mapped one.
 pub fn rt_address_is_mapped(addr: i64) -> bool:

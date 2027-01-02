@@ -11,6 +11,7 @@ extern fn rt_clock_ns() -> i64
 extern fn rt_sysinfo(out_raw: *mut u8) -> i32
 extern fn rt_platform_handle_interrupt_signal(signo: i32) -> Never
 extern fn rt_nanosleep(ns: i64) -> i32
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 @[link_name("sigaltstack")]
 extern fn rt_libc_sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
 @[link_name("sigaction")]
@@ -52,6 +53,7 @@ let DARWIN_SIGSTKSZ: i64 = 131072
 let DARWIN_SA_FLAGS: i32 = 0x0040 | 0x0001
 let DARWIN_SIGSEGV: i32 = 11
 let DARWIN_SIGBUS: i32 = 10
+let DARWIN_EINTR: i32 = 4
 let DARWIN_ETIMEDOUT: i32 = 60
 // Clamp each relative wait chunk to 1e15 ns (~11.5 days) so Apple's psynch
 // cvwait never overflows u64 nanoseconds when callers pass huge ns (e.g. i64::MAX).
@@ -191,17 +193,20 @@ pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i
     var start: i64 = 0
     if ns >= 0:
         start = rt_clock_ns()
-    let _ = rt_os_libc_pthread_mutex_lock(mutex_buf)
+    if rt_os_libc_pthread_mutex_lock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_sleep: pthread_mutex_lock failed", "", 0)
     while true:
         let c = unsafe *count_ptr
         if c > 0:
             unsafe *count_ptr = c - 1
-            let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+            if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
             return 0
         if ns >= 0:
             let spent = rt_clock_ns() - start
             if spent >= ns:
-                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                    with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
                 return -1
             let rem_raw = ns - spent
             let clamped = rem_raw > DARWIN_MAX_REL_WAIT_NS
@@ -212,19 +217,30 @@ pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i
             darwin_fiber_store_i64(ts_base, 8, rem % 1000000000)
             let err = rt_fiber_libc_pthread_cond_timedwait_rel(cond_buf, mutex_buf, ts_base as *const u8)
             if err == DARWIN_ETIMEDOUT and not clamped:
-                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                    with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
                 return -1
+            if err != 0 and err != DARWIN_ETIMEDOUT and err != DARWIN_EINTR:
+                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: pthread_cond_timedwait_relative_np failed", "", 0)
         else:
-            let _ = rt_os_libc_pthread_cond_wait(cond_buf, mutex_buf)
+            let err = rt_os_libc_pthread_cond_wait(cond_buf, mutex_buf)
+            if err != 0 and err != DARWIN_EINTR:
+                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: pthread_cond_wait failed", "", 0)
     0
 
 pub fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32):
-    let _ = rt_os_libc_pthread_mutex_lock(mutex_buf)
+    if rt_os_libc_pthread_mutex_lock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_wakeup: pthread_mutex_lock failed", "", 0)
     let c = (unsafe *count_ptr) + 1
     unsafe *count_ptr = c
     if c > 0:
-        let _ = rt_os_libc_pthread_cond_signal(cond_buf)
-    let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+        if rt_os_libc_pthread_cond_signal(cond_buf) != 0:
+            let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+            with_panic_ref("rt_os_sema_wakeup: pthread_cond_signal failed", "", 0)
+    if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_wakeup: pthread_mutex_unlock failed", "", 0)
 
 pub fn rt_os_yield():
     let _ = rt_os_libc_sched_yield()
@@ -242,6 +258,9 @@ pub fn rt_os_cpu_count() -> i32:
     cores
 
 pub fn rt_os_is_big_endian() -> i32:
+    0
+
+pub fn rt_os_has_capability_pointers() -> i32:
     0
 
 pub fn rt_fiber_install_thread_alt_stack(alt_stack: *mut u8, alt_stack_size: i64, saved_old_out: *mut u8) -> i32:
