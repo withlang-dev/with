@@ -25,7 +25,7 @@ fn main:
         let root_path = if created_root: f"out/gen/rt_m6_poll_{pid()}.with" else: "out/gen/rt_bundle.with"
         if created_root:
             assert(mkdir_p("out/gen").is_ok())
-            assert(write_file(root_path, "use rt.rt_core\nuse rt.darwin_aarch64\nuse rt.panic_runtime\nuse rt.channel_runtime\nuse rt.fiber_runtime\nuse rt.fiber_core_darwin\nuse rt.fiber_platform_darwin\nuse rt.compat_runtime\n").is_ok())
+            assert(write_file(root_path, "use rt.rt_core\nuse rt.darwin_aarch64\nuse rt.panic_runtime\nuse rt.channel_runtime\nuse rt.fiber_runtime\nuse rt.fiber_lock\nuse rt.fiber_core_darwin\nuse rt.fiber_platform_darwin\nuse rt.compat_runtime\n").is_ok())
         let r = run_to_files(&[compiler, "ir", root_path, "--no-prelude", "--bundle-corpus", "rt"], base ++ "/ir.out", base ++ "/ir.err", 120000)
         if created_root:
             let _rm = remove_file(root_path)

@@ -1,0 +1,688 @@
+// rt/fiber_lock.with -- Go-ported OS-thread parking, one-time notes, and
+// dual-mode runtime mutexes (017 Phase 1 / R1 / §3.0 Wall 4).
+//
+// Ported from Go's runtime/os_darwin.go (semacreate/semasleep/semawakeup),
+// runtime/lock_sema.go (note), and runtime/lock_spinbit.go (flat-64-bit
+// runtime.mutex), paired with the §3.0 Wall 4 linearized unpacked-pointer
+// runtime.mutex fallback for 8/16/32-bit and 128-bit CHERI targets.
+
+use rt.rt_core
+use std.builtins.c_void
+
+extern fn with_alloc_aligned_origin(size: i64, align: i64, origin: i64) -> *mut u8
+extern fn with_free(ptr: *mut c_void)
+extern fn with_memset(dst: *mut u8, val: i32, len: i64) -> *mut u8
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
+extern fn rt_clock_ns() -> i64
+extern fn rt_critical_enter() -> u64
+extern fn rt_critical_exit(token: u64)
+extern fn rt_os_wait_tls_init(dtor: *const u8) -> i32
+extern fn rt_os_wait_tls_get() -> *mut u8
+extern fn rt_os_wait_tls_set(val: *mut u8) -> i32
+extern fn rt_os_sema_init(mutex_buf: *mut u8, cond_buf: *mut u8) -> i32
+extern fn rt_os_sema_destroy(mutex_buf: *mut u8, cond_buf: *mut u8)
+extern fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32, ns: i64) -> i32
+extern fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32)
+extern fn rt_os_yield()
+extern fn rt_os_cpu_count() -> i32
+extern fn rt_os_is_big_endian() -> i32
+
+let DBG_ALLOC_ORIGIN_FIBER: i64 = 4
+
+// 1024-byte-aligned per-thread wait record (Go mOS + mWaitList + refcount).
+// Every allocated OsWaitRecord has (ptr & 0x3FF) == 0 across all allocators.
+let OS_WAIT_REC_ALIGN: i64 = 1024
+let OS_WAIT_REC_SIZE: i64 = 256
+let OS_WAIT_REC_MAGIC: u64 = 0x574F535741495452u64
+
+let OSW_OFF_NEXT: i64 = 0
+let OSW_OFF_START_TICKS: i64 = 8
+let OSW_OFF_REFS: i64 = 16
+let OSW_OFF_SEMA_INIT: i64 = 20
+let OSW_OFF_SEMA_COUNT: i64 = 24
+let OSW_OFF_LOCKS: i64 = 28
+let OSW_OFF_MAGIC: i64 = 32
+let OSW_OFF_WAKE_CLAIMED: i64 = 40
+let OSW_OFF_MUTEX_BUF: i64 = 48
+let OSW_OFF_COND_BUF: i64 = 128
+
+// Go runtime/lock_sema.go constant.
+let NOTE_LOCKED: u64 = 1u64
+
+// Go runtime/lock_spinbit.go constants.
+let MUTEX_LOCKED: u64 = 0x001u64
+let MUTEX_SLEEPING: u64 = 0x002u64
+let MUTEX_SPINNING: u64 = 0x100u64
+let MUTEX_STACK_LOCKED: u64 = 0x200u64
+let MUTEX_M_MASK: u64 = 0x3FFu64
+let MUTEX_LOCKED_U8: u8 = 1u8
+let MUTEX_SLEEPING_U8: u8 = 2u8
+let MUTEX_ACTIVE_SPIN_COUNT: i32 = 4
+let MUTEX_ACTIVE_SPIN_SIZE: i32 = 30
+let MUTEX_PASSIVE_SPIN_COUNT: i32 = 1
+let MUTEX_TAIL_WAKE_PERIOD: u32 = 16u32
+let MUTEX_M_LOCKS_DELTA: i32 = 16
+
+// Linearized unpacked-pointer mutex layout (24 bytes, zero pointer bit-packing).
+//   0: guard: Atomic[u32]
+//   4: owner_state: Atomic[u32] (0=unlocked, 1=locked, 2=locked+waiters)
+//   8: wait_head: *mut u8
+//  16: wait_tail: *mut u8
+let LIN_OFF_GUARD: i64 = 0
+let LIN_OFF_OWNER: i64 = 4
+let LIN_OFF_HEAD: i64 = 8
+let LIN_OFF_TAIL: i64 = 16
+
+let WAKE_CLAIM_NONE: u32 = 0u32
+let WAKE_CLAIM_UNLOCK: u32 = 1u32
+let WAKE_CLAIM_TIMEOUT: u32 = 2u32
+
+// Runtime mutex mode: 0 = spinbit (flat 64-bit default), 1 = linear unpacked-pointer.
+var rt_mutex_active_mode: Atomic[i32]
+// Linear guard mode: 0 = SMP Atomic[u32] spin-CAS, 1 = single-core rt_critical_enter/exit.
+var rt_linear_critical_guard_mode: Atomic[i32]
+var spinbit_rand_state: Atomic[u32]
+var spinbit_procyield_sink: Atomic[u32]
+
+fn osw_refs_ptr(rec: *mut u8) -> *mut Atomic[u32]:
+    (rec as i64 + OSW_OFF_REFS) as *mut Atomic[u32]
+
+fn osw_wake_claimed_ptr(rec: *mut u8) -> *mut Atomic[u32]:
+    (rec as i64 + OSW_OFF_WAKE_CLAIMED) as *mut Atomic[u32]
+
+fn osw_next_ptr(rec: *mut u8) -> *mut *mut u8:
+    (rec as i64 + OSW_OFF_NEXT) as *mut *mut u8
+
+fn osw_next(rec: *mut u8) -> *mut u8:
+    unsafe *osw_next_ptr(rec)
+
+fn osw_set_next(rec: *mut u8, next: *mut u8):
+    unsafe:
+        *osw_next_ptr(rec) = next
+
+fn osw_sema_init_flag(rec: *mut u8) -> i32:
+    unsafe *((rec as i64 + OSW_OFF_SEMA_INIT) as *const i32)
+
+fn osw_set_sema_init_flag(rec: *mut u8, v: i32):
+    unsafe:
+        *((rec as i64 + OSW_OFF_SEMA_INIT) as *mut i32) = v
+
+fn osw_sema_count_ptr(rec: *mut u8) -> *mut i32:
+    (rec as i64 + OSW_OFF_SEMA_COUNT) as *mut i32
+
+fn osw_locks(rec: *mut u8) -> i32:
+    unsafe *((rec as i64 + OSW_OFF_LOCKS) as *const i32)
+
+fn osw_set_locks(rec: *mut u8, v: i32):
+    unsafe:
+        *((rec as i64 + OSW_OFF_LOCKS) as *mut i32) = v
+
+fn osw_mutex_buf(rec: *mut u8) -> *mut u8:
+    (rec as i64 + OSW_OFF_MUTEX_BUF) as *mut u8
+
+fn osw_cond_buf(rec: *mut u8) -> *mut u8:
+    (rec as i64 + OSW_OFF_COND_BUF) as *mut u8
+
+fn osw_verify_magic(rec: *mut u8):
+    if rec as i64 == 0:
+        with_panic_ref("rt_lock: null OsWaitRecord", "", 0)
+    let m = unsafe *((rec as i64 + OSW_OFF_MAGIC) as *const u64)
+    if m != OS_WAIT_REC_MAGIC:
+        with_panic_ref("rt_lock: corrupted or already-freed OsWaitRecord", "", 0)
+
+pub fn rt_os_wait_rec_verify_alignment(rec: *mut u8) -> i32:
+    if rec as i64 == 0:
+        return 0
+    (((rec as u64) & MUTEX_M_MASK) == 0u64) as i32
+
+pub fn rt_os_wait_rec_retain(rec: *mut u8):
+    osw_verify_magic(rec)
+    let prev = unsafe { (*osw_refs_ptr(rec)).fetch_add(1u32, .AcqRel) }
+    if prev == 0u32:
+        with_panic_ref("rt_lock: retain on zero-ref OsWaitRecord", "", 0)
+
+pub fn rt_os_wait_rec_release(rec: *mut u8):
+    if rec as i64 == 0:
+        return
+    osw_verify_magic(rec)
+    let prev = unsafe { (*osw_refs_ptr(rec)).fetch_sub(1u32, .AcqRel) }
+    if prev == 0u32:
+        with_panic_ref("rt_lock: OsWaitRecord refcount underflow", "", 0)
+    if prev == 1u32:
+        if osw_sema_init_flag(rec) != 0:
+            rt_os_sema_destroy(osw_mutex_buf(rec), osw_cond_buf(rec))
+            osw_set_sema_init_flag(rec, 0)
+        unsafe:
+            *((rec as i64 + OSW_OFF_MAGIC) as *mut u64) = 0u64
+        with_free(rec as *mut c_void)
+
+fn os_wait_rec_tls_dtor(p: *mut u8):
+    if p as i64 == 0:
+        return
+    rt_os_wait_rec_release(p)
+
+pub fn rt_os_wait_rec_current() -> *mut u8:
+    let existing = rt_os_wait_tls_get()
+    if existing as i64 != 0:
+        return existing
+    if rt_os_wait_tls_init(os_wait_rec_tls_dtor as *const u8) != 0:
+        with_panic_ref("rt_lock: failed to initialize OsWaitRecord TLS key", "", 0)
+    let existing2 = rt_os_wait_tls_get()
+    if existing2 as i64 != 0:
+        return existing2
+    let rec = with_alloc_aligned_origin(OS_WAIT_REC_SIZE, OS_WAIT_REC_ALIGN, DBG_ALLOC_ORIGIN_FIBER)
+    if rec as i64 == 0:
+        with_panic_ref("rt_lock: failed to allocate 1024-byte aligned OsWaitRecord", "", 0)
+    if ((rec as u64) & MUTEX_M_MASK) != 0u64:
+        with_free(rec as *mut c_void)
+        with_panic_ref("rt_lock: OsWaitRecord alignment too small for spinbit mask 0x3FF", "", 0)
+    with_memset(rec, 0, OS_WAIT_REC_SIZE)
+    unsafe:
+        (*osw_refs_ptr(rec)).store(1u32, .Release)
+        (*osw_wake_claimed_ptr(rec)).store(WAKE_CLAIM_NONE, .Release)
+        *((rec as i64 + OSW_OFF_MAGIC) as *mut u64) = OS_WAIT_REC_MAGIC
+    if rt_os_wait_tls_set(rec) != 0:
+        unsafe:
+            *((rec as i64 + OSW_OFF_MAGIC) as *mut u64) = 0u64
+        with_free(rec as *mut c_void)
+        with_panic_ref("rt_lock: failed to bind OsWaitRecord TLS slot", "", 0)
+    rec
+
+pub fn rt_os_wait_rec_release_current_thread():
+    let existing = rt_os_wait_tls_get()
+    if existing as i64 == 0:
+        return
+    let _ = rt_os_wait_tls_set(0 as *mut u8)
+    rt_os_wait_rec_release(existing)
+
+pub fn rt_os_wait_rec_sema_count(rec: *mut u8) -> i32:
+    osw_verify_magic(rec)
+    unsafe *osw_sema_count_ptr(rec)
+
+pub fn rt_semacreate_rec(rec: *mut u8):
+    osw_verify_magic(rec)
+    if osw_sema_init_flag(rec) != 0:
+        return
+    if rt_os_sema_init(osw_mutex_buf(rec), osw_cond_buf(rec)) != 0:
+        with_panic_ref("rt_lock: semacreate failed to initialize OS semaphore", "", 0)
+    osw_set_sema_init_flag(rec, 1)
+
+pub fn rt_semasleep_rec(rec: *mut u8, ns: i64) -> i32:
+    rt_semacreate_rec(rec)
+    rt_os_sema_sleep(osw_mutex_buf(rec), osw_cond_buf(rec), osw_sema_count_ptr(rec), ns)
+
+pub fn rt_semawakeup_rec(rec: *mut u8):
+    osw_verify_magic(rec)
+    rt_os_sema_wakeup(osw_mutex_buf(rec), osw_cond_buf(rec), osw_sema_count_ptr(rec))
+
+// Wake a waiter whose list/note reference was transferred to us, releasing our
+// reference strictly AFTER the OS mutex unlock finishes so TLS teardown cannot
+// destroy `rec` concurrently with `pthread_mutex_unlock`.
+pub fn rt_semawakeup_and_release(rec: *mut u8):
+    osw_verify_magic(rec)
+    rt_os_sema_wakeup(osw_mutex_buf(rec), osw_cond_buf(rec), osw_sema_count_ptr(rec))
+    rt_os_wait_rec_release(rec)
+
+pub fn rt_semasleep(ns: i64) -> i32:
+    let rec = rt_os_wait_rec_current()
+    rt_semasleep_rec(rec, ns)
+
+// ── Go runtime/lock_sema.go: one-time notifications (`RtNote`) ────────────
+
+pub fn rt_note_clear(note_key: *mut u64):
+    let kp = note_key as *mut Atomic[u64]
+    unsafe:
+        (*kp).store(0u64, .Release)
+
+pub fn rt_note_wakeup(note_key: *mut u64):
+    let kp = note_key as *mut Atomic[u64]
+    var v: u64 = 0u64
+    while true:
+        v = unsafe { (*kp).load(.Acquire) }
+        if unsafe { (*kp).compare_exchange(v, NOTE_LOCKED, .AcqRel, .Acquire) } == v:
+            break
+    if v == 0u64:
+        return
+    if v == NOTE_LOCKED:
+        with_panic_ref("rt_note_wakeup: double wakeup", "", 0)
+    // Ownership of the waiter's +1 ref transfers from note_key to us.
+    rt_semawakeup_and_release(v as *mut u8)
+
+pub fn rt_note_sleep(note_key: *mut u64):
+    let mp = rt_os_wait_rec_current()
+    rt_semacreate_rec(mp)
+    let kp = note_key as *mut Atomic[u64]
+    rt_os_wait_rec_retain(mp)
+    let prev = unsafe { (*kp).compare_exchange(0u64, mp as u64, .AcqRel, .Acquire) }
+    if prev != 0u64:
+        rt_os_wait_rec_release(mp)
+        if prev != NOTE_LOCKED:
+            with_panic_ref("rt_note_sleep: waitm out of sync", "", 0)
+        return
+    let _ = rt_semasleep_rec(mp, -1)
+
+// Returns 1 if woken by rt_note_wakeup, 0 if timed out (Go lock_sema.go:68-153).
+pub fn rt_note_tsleep(note_key: *mut u64, ns_arg: i64) -> i32:
+    let mp = rt_os_wait_rec_current()
+    rt_semacreate_rec(mp)
+    let kp = note_key as *mut Atomic[u64]
+    rt_os_wait_rec_retain(mp)
+    let prev = unsafe { (*kp).compare_exchange(0u64, mp as u64, .AcqRel, .Acquire) }
+    if prev != 0u64:
+        rt_os_wait_rec_release(mp)
+        if prev != NOTE_LOCKED:
+            with_panic_ref("rt_note_tsleep: waitm out of sync", "", 0)
+        return 1
+    if ns_arg < 0:
+        let _ = rt_semasleep_rec(mp, -1)
+        return 1
+    let start = rt_clock_ns()
+    var rem = ns_arg
+    while true:
+        if rt_semasleep_rec(mp, rem) >= 0:
+            return 1
+        let spent = rt_clock_ns() - start
+        if spent >= ns_arg:
+            break
+        rem = ns_arg - spent
+    // Deadline arrived without acquiring semaphore: unregister cleanly or drain
+    // the racing wakeup so mp.sema_count never drifts.
+    let self_key = mp as u64
+    while true:
+        let v = unsafe { (*kp).load(.Acquire) }
+        if v == self_key:
+            if unsafe { (*kp).compare_exchange(v, 0u64, .AcqRel, .Acquire) } == v:
+                rt_os_wait_rec_release(mp)
+                return 0
+        else if v == NOTE_LOCKED:
+            if rt_semasleep_rec(mp, -1) < 0:
+                with_panic_ref("rt_note_tsleep: unable to acquire - semaphore out of sync", "", 0)
+            return 1
+        else:
+            with_panic_ref("rt_note_tsleep: unexpected waitm - semaphore out of sync", "", 0)
+    0
+
+// ── Go runtime/lock_spinbit.go: flat 64-bit spinbit `runtime.mutex` ───────
+
+fn spinbit_key8(key_ptr: *mut u64) -> *mut Atomic[u8]:
+    let off = if rt_os_is_big_endian() != 0: 7u64 else: 0u64
+    ((key_ptr as u64) +% off) as *mut Atomic[u8]
+
+fn spinbit_wait_list_head(v: u64) -> *mut u8:
+    (v & (~MUTEX_M_MASK)) as *mut u8
+
+fn spinbit_procyield(cycles: i32):
+    var i: i32 = 0
+    while i < cycles:
+        let _ = spinbit_procyield_sink.load(.Relaxed)
+        i = i + 1
+
+fn spinbit_cheaprandn(n: u32) -> u32:
+    var x = spinbit_rand_state.fetch_add(1u32, .Relaxed) +% 1u32
+    x = (x ^ (x >> 16u32)) *% 2246822519u32
+    x = (x ^ (x >> 13u32)) *% 3266489917u32
+    (x ^ (x >> 16u32)) % n
+
+pub fn rt_mutex_spinbit_contended(key_ptr: *mut u64) -> i32:
+    let kp = key_ptr as *mut Atomic[u64]
+    let v = unsafe { (*kp).load(.Acquire) }
+    ((v & (~MUTEX_M_MASK)) != 0u64) as i32
+
+pub fn rt_mutex_spinbit_lock_hooked(key_ptr: *mut u64, on_before_enqueue: *const u8, hook_ctx: *mut u8):
+    let mp = rt_os_wait_rec_current()
+    let locks = osw_locks(mp)
+    if locks < 0:
+        with_panic_ref("rt_mutex_spinbit_lock: negative lock count", "", 0)
+    osw_set_locks(mp, locks + MUTEX_M_LOCKS_DELTA)
+
+    let k8 = spinbit_key8(key_ptr)
+    let v8 = unsafe { (*k8).swap(MUTEX_LOCKED_U8, .AcqRel) }
+    if (v8 & MUTEX_LOCKED_U8) == 0u8:
+        if (v8 & MUTEX_SLEEPING_U8) != 0u8:
+            let _ = unsafe { (*k8).fetch_or(MUTEX_SLEEPING_U8, .AcqRel) }
+        return
+
+    rt_semacreate_rec(mp)
+    let kp = key_ptr as *mut Atomic[u64]
+    let spin = if on_before_enqueue as i64 != 0: 0 else if rt_os_cpu_count() > 1: MUTEX_ACTIVE_SPIN_COUNT else: 0
+    var we_spin = false
+    var at_tail = false
+    var hook_fired = false
+    var v = unsafe { (*kp).load(.Acquire) }
+    var i: i32 = 0
+    while true:
+        if (v & MUTEX_LOCKED) == 0u64:
+            if we_spin:
+                var next = (v & (~MUTEX_SPINNING)) | MUTEX_SLEEPING | MUTEX_LOCKED
+                if (next & (~MUTEX_M_MASK)) == 0u64:
+                    next = next & (~MUTEX_SLEEPING)
+                if unsafe { (*kp).compare_exchange(v, next, .AcqRel, .Acquire) } == v:
+                    return
+            else:
+                let prev8 = unsafe { (*k8).swap(MUTEX_LOCKED_U8 | MUTEX_SLEEPING_U8, .AcqRel) }
+                if (prev8 & MUTEX_LOCKED_U8) == 0u8:
+                    return
+            v = unsafe { (*kp).load(.Acquire) }
+            i = i + 1
+            continue
+
+        if not we_spin and (v & MUTEX_SPINNING) == 0u64 and on_before_enqueue as i64 == 0:
+            if unsafe { (*kp).compare_exchange(v, v | MUTEX_SPINNING, .AcqRel, .Acquire) } == v:
+                v = v | MUTEX_SPINNING
+                we_spin = true
+
+        if (we_spin or at_tail) and on_before_enqueue as i64 == 0:
+            if i < spin:
+                spinbit_procyield(MUTEX_ACTIVE_SPIN_SIZE)
+                v = unsafe { (*kp).load(.Acquire) }
+                i = i + 1
+                continue
+            else if i < spin + MUTEX_PASSIVE_SPIN_COUNT:
+                rt_os_yield()
+                v = unsafe { (*kp).load(.Acquire) }
+                i = i + 1
+                continue
+
+        if (v & MUTEX_LOCKED) == 0u64:
+            with_panic_ref("rt_mutex_spinbit_lock: sleeping while lock is available", "", 0)
+
+        osw_set_next(mp, spinbit_wait_list_head(v))
+        var next = ((mp as u64) & (~MUTEX_M_MASK)) | (v & MUTEX_M_MASK) | MUTEX_SLEEPING
+        if we_spin:
+            next = next & (~MUTEX_SPINNING)
+
+        rt_os_wait_rec_retain(mp)
+        if on_before_enqueue as i64 != 0 and not hook_fired:
+            hook_fired = true
+            unsafe:
+                let hf = on_before_enqueue as extern "C" fn(*mut u8) -> Unit
+                hf(hook_ctx)
+        if unsafe { (*kp).compare_exchange(v, next, .AcqRel, .Acquire) } == v:
+            we_spin = false
+            let _ = rt_semasleep_rec(mp, -1)
+            at_tail = osw_next(mp) as i64 == 0
+            i = 0
+        else:
+            rt_os_wait_rec_release(mp)
+
+        osw_set_next(mp, 0 as *mut u8)
+        v = unsafe { (*kp).load(.Acquire) }
+        i = i + 1
+
+pub fn rt_mutex_spinbit_lock(key_ptr: *mut u64):
+    rt_mutex_spinbit_lock_hooked(key_ptr, 0 as *const u8, 0 as *mut u8)
+
+fn spinbit_unlock2_wake(key_ptr: *mut u64):
+    let kp = key_ptr as *mut Atomic[u64]
+    var v = unsafe { (*kp).load(.Acquire) }
+    let anti_starve = spinbit_cheaprandn(MUTEX_TAIL_WAKE_PERIOD) == 0u32
+
+    if not (anti_starve or (v & MUTEX_SPINNING) == 0u64):
+        return
+
+    while true:
+        if (v & (~MUTEX_M_MASK)) == 0u64 or (v & MUTEX_STACK_LOCKED) != 0u64:
+            return
+        let next = v | MUTEX_STACK_LOCKED
+        if unsafe { (*kp).compare_exchange(v, next, .AcqRel, .Acquire) } == v:
+            v = next
+            break
+        v = unsafe { (*kp).load(.Acquire) }
+
+    var committed: *mut u8 = 0 as *mut u8
+    while true:
+        var head_m = v & (~MUTEX_M_MASK)
+        let flags = v & (MUTEX_M_MASK & (~MUTEX_STACK_LOCKED))
+        let mp = spinbit_wait_list_head(v)
+        var wakem = committed
+        if committed as i64 == 0:
+            if (v & MUTEX_SPINNING) == 0u64:
+                wakem = mp
+            if anti_starve and mp as i64 != 0:
+                wakem = mp
+                var prev = mp
+                while true:
+                    let nxt = osw_next(wakem)
+                    if nxt as i64 == 0:
+                        break
+                    prev = wakem
+                    wakem = nxt
+                if wakem as i64 != mp as i64:
+                    committed = wakem
+                    osw_set_next(prev, osw_next(wakem))
+        if wakem as i64 == mp as i64 and mp as i64 != 0:
+            head_m = (osw_next(mp) as u64) & (~MUTEX_M_MASK)
+        let next = head_m | flags
+        if unsafe { (*kp).compare_exchange(v, next, .AcqRel, .Acquire) } == v:
+            if wakem as i64 != 0:
+                rt_semawakeup_and_release(wakem)
+            return
+        v = unsafe { (*kp).load(.Acquire) }
+
+pub fn rt_mutex_spinbit_unlock(key_ptr: *mut u64):
+    let mp = rt_os_wait_rec_current()
+    let prev8 = unsafe { (*spinbit_key8(key_ptr)).swap(0u8, .AcqRel) }
+    if (prev8 & MUTEX_LOCKED_U8) == 0u8:
+        with_panic_ref("rt_mutex_spinbit_unlock: unlock of unlocked lock", "", 0)
+    if (prev8 & MUTEX_SLEEPING_U8) != 0u8:
+        spinbit_unlock2_wake(key_ptr)
+    let next_locks = osw_locks(mp) - MUTEX_M_LOCKS_DELTA
+    if next_locks < 0:
+        with_panic_ref("rt_mutex_spinbit_unlock: negative lock count", "", 0)
+    osw_set_locks(mp, next_locks)
+
+// ── §3.0 Wall 4: Linearized Unpacked-Pointer `runtime.mutex` Fallback ─────
+// Zero pointer bit-packing (CHERI 128-bit & 8/16/32-bit provenance-safe).
+// Six invariants:
+//   1. Internal guard (SMP Atomic[u32] CAS or single-core rt_critical_enter/exit)
+//   2. Recheck ownership under guard via CAS (closes unlock-before-enqueue race)
+//   3. Publish onto unpacked *mut OsWaitRecord FIFO list before releasing guard
+//   4. Persistent per-waiter semaphore permit covers wake-before-park
+//   5. Single terminal claim (wake_claimed) arbitrates unlock vs timeout/cancel
+//   6. Refcounted OsWaitRecord quiescence across TLS teardown
+
+fn lin_guard_ptr(l: *mut u8) -> *mut Atomic[u32]:
+    (l as i64 + LIN_OFF_GUARD) as *mut Atomic[u32]
+
+fn lin_owner_ptr(l: *mut u8) -> *mut Atomic[u32]:
+    (l as i64 + LIN_OFF_OWNER) as *mut Atomic[u32]
+
+fn lin_head_ptr(l: *mut u8) -> *mut *mut u8:
+    (l as i64 + LIN_OFF_HEAD) as *mut *mut u8
+
+fn lin_tail_ptr(l: *mut u8) -> *mut *mut u8:
+    (l as i64 + LIN_OFF_TAIL) as *mut *mut u8
+
+fn lin_guard_acquire(l: *mut u8) -> u64:
+    if rt_linear_critical_guard_mode.load(.Acquire) != 0:
+        return rt_critical_enter()
+    let gp = lin_guard_ptr(l)
+    var spins: i32 = 0
+    while unsafe { (*gp).compare_exchange(0u32, 1u32, .Acquire, .Relaxed) } != 0u32:
+        spins = spins + 1
+        if spins >= 64:
+            rt_os_yield()
+            spins = 0
+    0u64
+
+fn lin_guard_release(l: *mut u8, crit_tok: u64):
+    if crit_tok != 0u64:
+        rt_critical_exit(crit_tok)
+        return
+    unsafe:
+        (*lin_guard_ptr(l)).store(0u32, .Release)
+
+pub fn rt_mutex_linear_set_critical_guard_for_test(enabled: i32) -> i32:
+    rt_linear_critical_guard_mode.swap((enabled != 0) as i32, .AcqRel)
+
+pub fn rt_mutex_linear_contended(l: *mut u8) -> i32:
+    let st = unsafe { (*lin_owner_ptr(l)).load(.Acquire) }
+    (st == 2u32) as i32
+
+pub fn rt_mutex_linear_lock_inner(l: *mut u8, timeout_ns: i64, on_before_enqueue: *const u8, hook_ctx: *mut u8) -> i32:
+    let op = lin_owner_ptr(l)
+    if on_before_enqueue as i64 == 0:
+        if unsafe { (*op).compare_exchange(0u32, 1u32, .Acquire, .Relaxed) } == 0u32:
+            return 1
+
+    let mp = rt_os_wait_rec_current()
+    rt_semacreate_rec(mp)
+
+    if on_before_enqueue as i64 != 0:
+        unsafe:
+            let hf = on_before_enqueue as extern "C" fn(*mut u8) -> Unit
+            hf(hook_ctx)
+
+    // Invariant 1 + 2: acquire internal guard and recheck ownership via CAS
+    // before enqueueing so an unlock racing with contention cannot strand us.
+    let crit_tok = lin_guard_acquire(l)
+    while true:
+        let st = unsafe { (*op).load(.Acquire) }
+        if st == 0u32:
+            let desired = if (unsafe *lin_head_ptr(l)) as i64 != 0: 2u32 else: 1u32
+            if unsafe { (*op).compare_exchange(0u32, desired, .AcqRel, .Acquire) } == 0u32:
+                lin_guard_release(l, crit_tok)
+                return 1
+            continue
+        if timeout_ns == 0:
+            lin_guard_release(l, crit_tok)
+            return 0
+        if st == 1u32:
+            if unsafe { (*op).compare_exchange(1u32, 2u32, .AcqRel, .Acquire) } != 1u32:
+                continue
+        break
+
+    // Invariant 3: publish onto unpacked FIFO list before releasing guard.
+    osw_set_next(mp, 0 as *mut u8)
+    unsafe:
+        (*osw_wake_claimed_ptr(mp)).store(WAKE_CLAIM_NONE, .Release)
+    rt_os_wait_rec_retain(mp)
+    let tail = unsafe *lin_tail_ptr(l)
+    if tail as i64 == 0:
+        unsafe:
+            *lin_head_ptr(l) = mp
+            *lin_tail_ptr(l) = mp
+    else:
+        osw_set_next(tail, mp)
+        unsafe:
+            *lin_tail_ptr(l) = mp
+    lin_guard_release(l, crit_tok)
+
+    // Invariant 4: wait on persistent per-waiter semaphore permit.
+    if timeout_ns < 0:
+        let _ = rt_semasleep_rec(mp, -1)
+        osw_set_next(mp, 0 as *mut u8)
+        return 1
+
+    let src = rt_semasleep_rec(mp, timeout_ns)
+    if src >= 0:
+        osw_set_next(mp, 0 as *mut u8)
+        return 1
+
+    // Invariant 5: single terminal winning claim between timeout and unlock.
+    let claim_prev = unsafe { (*osw_wake_claimed_ptr(mp)).compare_exchange(WAKE_CLAIM_NONE, WAKE_CLAIM_TIMEOUT, .AcqRel, .Acquire) }
+    if claim_prev == WAKE_CLAIM_NONE:
+        var unlinked = false
+        let utok = lin_guard_acquire(l)
+        var prev: *mut u8 = 0 as *mut u8
+        var cur = unsafe *lin_head_ptr(l)
+        while cur as i64 != 0:
+            let nxt = osw_next(cur)
+            if cur as i64 == mp as i64:
+                if prev as i64 == 0:
+                    unsafe:
+                        *lin_head_ptr(l) = nxt
+                else:
+                    osw_set_next(prev, nxt)
+                if (unsafe *lin_tail_ptr(l)) as i64 == mp as i64:
+                    unsafe:
+                        *lin_tail_ptr(l) = prev
+                osw_set_next(mp, 0 as *mut u8)
+                unlinked = true
+                break
+            prev = cur
+            cur = nxt
+        if (unsafe *lin_head_ptr(l)) as i64 == 0:
+            let _ = unsafe { (*op).compare_exchange(2u32, 1u32, .AcqRel, .Acquire) }
+        lin_guard_release(l, utok)
+        if unlinked:
+            rt_os_wait_rec_release(mp)
+        return 0
+
+    // Unlocker won handoff claim before we timed out: drain semaphore permit
+    // so count never drifts, and return acquired (we now own the lock).
+    let _ = rt_semasleep_rec(mp, -1)
+    osw_set_next(mp, 0 as *mut u8)
+    1
+
+pub fn rt_mutex_linear_lock(l: *mut u8):
+    let _ = rt_mutex_linear_lock_inner(l, -1, 0 as *const u8, 0 as *mut u8)
+
+pub fn rt_mutex_linear_lock_timeout(l: *mut u8, timeout_ns: i64) -> i32:
+    rt_mutex_linear_lock_inner(l, timeout_ns, 0 as *const u8, 0 as *mut u8)
+
+pub fn rt_mutex_linear_lock_hooked(l: *mut u8, on_before_enqueue: *const u8, hook_ctx: *mut u8):
+    let _ = rt_mutex_linear_lock_inner(l, -1, on_before_enqueue, hook_ctx)
+
+pub fn rt_mutex_linear_unlock(l: *mut u8):
+    let op = lin_owner_ptr(l)
+    if unsafe { (*op).compare_exchange(1u32, 0u32, .Release, .Relaxed) } == 1u32:
+        return
+    let crit_tok = lin_guard_acquire(l)
+    let st = unsafe { (*op).load(.Acquire) }
+    if st == 0u32:
+        lin_guard_release(l, crit_tok)
+        with_panic_ref("rt_mutex_linear_unlock: unlock of unlocked lock", "", 0)
+    var wakem: *mut u8 = 0 as *mut u8
+    var skipped_head: *mut u8 = 0 as *mut u8
+    while true:
+        let cand = unsafe *lin_head_ptr(l)
+        if cand as i64 == 0:
+            break
+        let nxt = osw_next(cand)
+        unsafe:
+            *lin_head_ptr(l) = nxt
+        if nxt as i64 == 0:
+            unsafe:
+                *lin_tail_ptr(l) = 0 as *mut u8
+        osw_set_next(cand, 0 as *mut u8)
+        if unsafe { (*osw_wake_claimed_ptr(cand)).compare_exchange(WAKE_CLAIM_NONE, WAKE_CLAIM_UNLOCK, .AcqRel, .Acquire) } == WAKE_CLAIM_NONE:
+            wakem = cand
+            break
+        osw_set_next(cand, skipped_head)
+        skipped_head = cand
+    if wakem as i64 != 0:
+        let next_st = if (unsafe *lin_head_ptr(l)) as i64 != 0: 2u32 else: 1u32
+        unsafe:
+            (*op).store(next_st, .Release)
+    else:
+        unsafe:
+            (*op).store(0u32, .Release)
+    lin_guard_release(l, crit_tok)
+    while skipped_head as i64 != 0:
+        let cur = skipped_head
+        skipped_head = osw_next(cur)
+        osw_set_next(cur, 0 as *mut u8)
+        rt_os_wait_rec_release(cur)
+    if wakem as i64 != 0:
+        rt_semawakeup_and_release(wakem)
+
+// ── Unified 24-byte `RtMutex` dispatcher (flat-64 spinbit vs linear) ──────
+
+pub fn rt_mutex_set_mode_for_test(mode: i32) -> i32:
+    rt_mutex_active_mode.swap((mode != 0) as i32, .AcqRel)
+
+pub fn rt_mutex_mode() -> i32:
+    rt_mutex_active_mode.load(.Acquire)
+
+pub fn rt_mutex_lock(l: *mut u8):
+    if rt_mutex_active_mode.load(.Acquire) != 0:
+        rt_mutex_linear_lock(l)
+    else:
+        rt_mutex_spinbit_lock(l as *mut u64)
+
+pub fn rt_mutex_unlock(l: *mut u8):
+    if rt_mutex_active_mode.load(.Acquire) != 0:
+        rt_mutex_linear_unlock(l)
+    else:
+        rt_mutex_spinbit_unlock(l as *mut u64)

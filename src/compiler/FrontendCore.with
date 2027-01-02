@@ -155,7 +155,7 @@ fn count_non_use_decls_frontend(pool: &AstPool):
     count
 
 fn frontend_dotted_requires_fiber_runtime(dotted: &str) -> bool:
-    dotted == "std.task" or dotted.starts_with("std.task.") or dotted == "std.channel" or dotted.starts_with("std.channel.") or dotted == "rt.fiber_core" or dotted.starts_with("rt.fiber_core.") or dotted == "rt.fiber_runtime" or dotted.starts_with("rt.fiber_runtime.") or dotted == "rt.channel_runtime" or dotted.starts_with("rt.channel_runtime.") or dotted == "rt.fiber_stubs" or dotted.starts_with("rt.fiber_stubs.") or dotted.starts_with("rt.fiber_core_") or dotted.starts_with("rt.fiber_platform_")
+    dotted == "std.task" or dotted.starts_with("std.task.") or dotted == "std.channel" or dotted.starts_with("std.channel.") or dotted == "rt.channel_runtime" or dotted.starts_with("rt.channel_runtime.") or dotted.starts_with("rt.fiber_")
 
 impl Zcu:
     mut fn check_fiber_import_decl_frontend(pool: &AstPool, decl: NodeId, di: i32) -> bool:

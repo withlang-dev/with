@@ -61,6 +61,7 @@ extern fn rt_libc_pthread_cond_broadcast(cond: *mut u8) -> i32
 extern fn with_fiber_switch(save: *mut u8, restore: *mut u8) -> Unit
 extern fn with_fiber_prepare_initial_context(ctx: *mut u8, stack: *mut u8, stack_size: i64) -> Unit
 extern fn with_fiber_cell_producer_abort(cell: *mut u8)
+extern fn rt_os_wait_rec_release_current_thread()
 
 let MAX_FIBERS: i32 = 1024
 let MAX_FIBER_WORKERS: i32 = 8
@@ -1109,6 +1110,7 @@ fn teardown_worker_exec_rec(worker: i32):
     if rt_fiber_tls_set(0 as *mut u8) != 0:
         fiber_write_stderr_str("fatal: failed to clear worker TLS execution context\n")
         rt_libc_abort()
+    rt_os_wait_rec_release_current_thread()
 
 fn os_tls_cleanup(rec: i64):
     if rec == 0:
@@ -1225,6 +1227,7 @@ pub fn rt_os_thread_runtime_exit(tok: i64):
         fiber_write_stderr_str("fatal: failed to clear OS thread TLS record\n")
         rt_libc_abort()
     os_tls_cleanup(tok)
+    rt_os_wait_rec_release_current_thread()
 
 pub fn with_fiber_stack_overflow_handler(sig: i32, info: *const u8, ucontext: *mut u8) -> Unit:
     let fault_addr = rt_fiber_fault_addr(info) as u64

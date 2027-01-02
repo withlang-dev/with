@@ -630,6 +630,65 @@ impl[T] Atomic[T]:
         value
     fn fetch_or(value: T, order: Order = .SeqCst) -> T:
         value
+    fn compare_exchange(expected: T, desired: T, success: Order = .SeqCst, failure: Order = .SeqCst) -> T:
+        expected
+    fn compare_exchange_weak(expected: T, desired: T, success: Order = .SeqCst, failure: Order = .SeqCst) -> T:
+        expected
+
+// §3.0 Wall 5: nested single-core critical-section contract (save/restore
+// previous interrupt-enable state + SeqCst memory/compiler barriers).
+// BSS-zero = 0 means interrupts enabled; 1 means masked.
+var rt_critical_owner_tid: Atomic[i64]
+var rt_critical_nest_depth: i32 = 0
+var rt_critical_irq_masked: Atomic[u32]
+
+let RT_CRITICAL_OUTERMOST_BIT: u64 = 0x8000000000000000u64
+
+pub fn rt_critical_enter() -> u64:
+    let tid = rt_thread_id()
+    let eff_tid = if tid != 0: tid else: 1
+    if rt_critical_owner_tid.load(.Acquire) == eff_tid:
+        rt_critical_nest_depth = rt_critical_nest_depth + 1
+        let prev_masked = rt_critical_irq_masked.load(.SeqCst)
+        return (if prev_masked == 0u32: 1u64 else: 0u64)
+    while rt_critical_owner_tid.compare_exchange(0, eff_tid, .Acquire, .Relaxed) != 0:
+        ()
+    let prev_masked = rt_critical_irq_masked.swap(1u32, .SeqCst)
+    rt_critical_nest_depth = 1
+    let prev_enabled = if prev_masked == 0u32: 1u64 else: 0u64
+    RT_CRITICAL_OUTERMOST_BIT | prev_enabled
+
+pub fn rt_critical_exit(token: u64):
+    let tid = rt_thread_id()
+    let eff_tid = if tid != 0: tid else: 1
+    if rt_critical_owner_tid.load(.Acquire) != eff_tid or rt_critical_nest_depth <= 0:
+        with_panic_core("rt_critical_exit: not owner or depth underflow", "", 0)
+    let is_outer = (token & RT_CRITICAL_OUTERMOST_BIT) != 0u64
+    rt_critical_nest_depth = rt_critical_nest_depth - 1
+    if rt_critical_nest_depth == 0:
+        if not is_outer:
+            with_panic_core("rt_critical_exit: outermost exit with nested token", "", 0)
+        let restore_enabled = (token & 1u64) != 0u64
+        rt_critical_irq_masked.store(if restore_enabled: 0u32 else: 1u32, .SeqCst)
+        rt_critical_owner_tid.store(0, .Release)
+    else:
+        if is_outer:
+            with_panic_core("rt_critical_exit: nested exit with outermost token", "", 0)
+        let _fence = rt_critical_irq_masked.load(.SeqCst)
+
+pub fn rt_critical_irq_is_enabled() -> i32:
+    (rt_critical_irq_masked.load(.SeqCst) == 0u32) as i32
+
+pub fn rt_critical_depth() -> i32:
+    let tid = rt_thread_id()
+    let eff_tid = if tid != 0: tid else: 1
+    if rt_critical_owner_tid.load(.Acquire) != eff_tid:
+        return 0
+    rt_critical_nest_depth
+
+pub fn rt_critical_set_irq_enabled_for_test(enabled: i32) -> i32:
+    let prev = rt_critical_irq_masked.swap(if enabled != 0: 0u32 else: 1u32, .SeqCst)
+    (prev == 0u32) as i32
 
 let RT_THREAD_WORKER_DONE: i32 = 1
 let RT_THREAD_HANDLE_CLAIMED: i32 = 2
@@ -2657,6 +2716,8 @@ fn rt_alloc_aligned_with_origin(size: i64, align_arg: i64, origin: i64) -> *mut 
     if align <= RT_ALLOC_HEADER_SIZE:
         return rt_alloc_with_origin(req_size, origin)
     let block = rt_alloc_with_origin(req_size + align, origin) as i64
+    if block == 0:
+        return 0 as *mut u8
     let p = (block + RT_ALLOC_HEADER_SIZE + align - 1) & (0 - align)
     // Backing block link kept at p - 8 for list_holders on over-aligned Lists.
     unsafe *((p - 8) as *mut i64) = block
