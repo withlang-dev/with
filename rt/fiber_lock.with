@@ -995,6 +995,8 @@ pub fn rt_sudog_release(s: *mut u8):
         rt_mutex_unlock(sched_sudog_lock_ptr())
 
 pub fn rt_sudog_pool_drain_shutdown():
+    if sudog_alloc_total.load(.Acquire) == 0:
+        return
     var w: i32 = 0
     while w < 8:
         while worker_sudog_heads[w] != 0:
@@ -1007,6 +1009,8 @@ pub fn rt_sudog_pool_drain_shutdown():
             let _ = sudog_alloc_total.fetch_sub(1, .AcqRel)
         worker_sudog_counts[w] = 0
         w = w + 1
+    if sudog_alloc_total.load(.Acquire) == 0:
+        return
     rt_mutex_lock(sched_sudog_lock_ptr())
     while sched_sudog_head != 0:
         let node = sched_sudog_head
