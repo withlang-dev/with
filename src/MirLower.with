@@ -12293,15 +12293,15 @@ impl MirBuilder:
         var recv_op = lower_receiver_with_method_autoderef_for_method(self_expr, method_sym)
         if frame_owns and recv_op >= 0 and body.operand_kinds[recv_op] == OperandKind.OK_COPY and mir_place_plain_local(body, body.operand_d0[recv_op]) == owned_local:
             recv_op = body.new_operand(OperandKind.OK_MOVE, body.operand_d0[recv_op])
-        let stable_op = materialize_operand(recv_op, recv_type, ast.get_start(self_expr as NodeId))
+        var cleanup_op = -1
         if sema.type_is_task(recv_type) and recv_op >= 0 and (body.operand_kinds[recv_op] == OperandKind.OK_COPY or body.operand_kinds[recv_op] == OperandKind.OK_MOVE):
-            let recv_place = body.operand_d0[recv_op]
-            if recv_place >= 0 and recv_place != stable_op and body.place_proj_counts[recv_place] > 0:
-                let zero_rv = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(recv_type), 0, 0)
-                body.push_stmt(cur_bb, StmtKind.Assign, recv_place, zero_rv, ast.get_start(self_expr as NodeId))
+            let rp = body.operand_d0[recv_op]
+            if rp >= 0 and body.place_proj_counts[rp] > 0:
+                cleanup_op = body.new_operand(OperandKind.OK_COPY, rp)
+        let stable_op = materialize_operand(recv_op, recv_type, ast.get_start(self_expr as NodeId))
         let task_op = body.new_operand(OperandKind.OK_COPY, stable_op)
         emit_handle_call(task_op, MirIntrinsic.FIBER_CANCEL, node)
-        let await_op = body.new_operand(OperandKind.OK_COPY, stable_op)
+        let await_op = if cleanup_op >= 0: cleanup_op else: body.new_operand(OperandKind.OK_COPY, stable_op)
         lower_cleanup_await(await_op, node)
         unit_operand()
 

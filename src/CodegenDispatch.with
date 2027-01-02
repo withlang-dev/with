@@ -10013,6 +10013,13 @@ impl Codegen:
                 cleanup_skip_bb = wl_append_bb(context, current_function, "cleanup.done")
                 wl_build_cond_br(builder, live_cell, live_bb, cleanup_skip_bb)
                 wl_position_at_end(builder, live_bb)
+                if not scoped_task_await and await_op_id >= 0 and (body.operand_kinds[await_op_id] == OperandKind.OK_COPY or body.operand_kinds[await_op_id] == OperandKind.OK_MOVE):
+                    let await_place = body.operand_d0[await_op_id]
+                    if await_place >= 0 and body.place_proj_counts[await_place] > 0:
+                        let slot_ptr = mir_place_ptr(body, await_place, false, 0)
+                        if slot_ptr != 0:
+                            let slot_rbuf_ptr = wl_build_struct_gep(builder, task_ty, slot_ptr, 1)
+                            wl_build_store(builder, wl_const_null(wl_ptr_type(context)), slot_rbuf_ptr)
             let await_fn_name = if intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT: "with_fiber_cleanup_await" else: "with_fiber_await"
             var await_fn = wl_get_named_function(llmod, await_fn_name)
             if await_fn == 0:

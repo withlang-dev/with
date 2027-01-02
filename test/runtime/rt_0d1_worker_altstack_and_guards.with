@@ -29,6 +29,7 @@ use std.process
 
 extern fn with_fiber_yield()
 extern fn with_fiber_current_worker_index() -> i32
+extern fn rt_nanosleep(ns: i64) -> i32
 extern fn with_runtime_core_init()
 extern fn with_runtime_core_shutdown()
 extern fn sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
@@ -63,13 +64,10 @@ fn recurse_overflow(n: i64) -> i64:
 @[stack_size(16384)]
 async fn overflow_on_worker(id: i32) -> i64:
     let want = g_target_worker.load(.Acquire)
-    var tries = 0
-    while tries < 4000:
-        let w = with_fiber_current_worker_index()
-        if w == want:
-            return recurse_overflow(20000)
-        with_fiber_yield()
-        tries = tries + 1
+    if with_fiber_current_worker_index() == want:
+        return recurse_overflow(20000)
+    // Keep non-target workers briefly occupied so other workers steal fresh fibers
+    let _ = rt_nanosleep(200000)
     id as i64
 
 gen fn gen_overflow(n: i64) -> i64:
@@ -161,12 +159,14 @@ fn main:
     if mode.starts_with("worker_"):
         let want = (mode[7] - '0') as i32
         g_target_worker.store(want, .Release)
-        var tasks: List[Task[i64]] = []
-        for i in 0..48:
-            tasks.push(overflow_on_worker(i))
-        while tasks.len() > 0:
-            let t = tasks.pop().unwrap()
-            let _ = t.await
+        for _ in 0..64:
+            var tasks: List[Task[i64]] = []
+            for i in 0..32:
+                tasks.push(overflow_on_worker(i))
+            let _ = rt_nanosleep(500000)
+            while tasks.len() > 0:
+                let t = tasks.pop().unwrap()
+                let _ = t.await
         print("did-not-overflow")
     else if mode == "os_thread_coro":
         let h = spawn_os(() =>
