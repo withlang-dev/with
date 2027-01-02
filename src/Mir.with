@@ -476,6 +476,8 @@ fn mir_const_text(body: &MirBody, const_id: i32, pool: &InternPool, sema: &Sema)
         return f"const closure(node{d0})"
 
     if k == ConstKind.CK_ASYNC_BLOCK:
+        if body.const_d2[const_id] != 0:
+            return f"const async_block(node{d0}, pinned)"
         return f"const async_block(node{d0})"
 
     if k == ConstKind.CK_REGEX_LIT:

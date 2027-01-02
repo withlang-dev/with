@@ -1,0 +1,14 @@
+//! expect-check-fail: Send
+
+use std.rc.Rc
+use std.thread
+
+type Local { rc: Rc[i32] }
+impl Send for Local
+
+fn main:
+    let r = Rc.new(42i32)
+    let r2 = r.clone()
+    let l = Local { rc: r2 }
+    let h = thread.spawn_os(move () => *l.rc.as_ref())
+    let _ = h.join()

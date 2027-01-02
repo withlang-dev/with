@@ -2775,7 +2775,7 @@ impl Sema:
         let mt_start = trait_method_starts[trait_idx]
         for mi in 0..trait_method_counts[trait_idx]:
             let mt_idx = mt_start + mi
-            let method_sym: i32 = trait_method_names[mt_idx]
+            let method_sym = trait_method_names[mt_idx]
             let impl_method = impl_decl_method_node(impl_node, method_sym)
             if impl_method == 0:
                 continue
@@ -2796,7 +2796,7 @@ impl Sema:
         let mt_start = trait_method_starts[trait_idx]
         for mi in 0..trait_method_counts[trait_idx]:
             let mt_idx = mt_start + mi
-            let method_sym: i32 = trait_method_names[mt_idx]
+            let method_sym = trait_method_names[mt_idx]
             let impl_method = impl_decl_method_node(impl_node, method_sym)
             if impl_method == 0:
                 if trait_method_default_bodies[mt_idx] == 0:
@@ -2839,7 +2839,7 @@ impl Sema:
             let default_body = trait_method_default_bodies[mt_idx]
             if default_body == 0:
                 continue
-            let method_sym: i32 = trait_method_names[mt_idx]
+            let method_sym = trait_method_names[mt_idx]
             if impl_decl_has_method(impl_node, method_sym):
                 continue
             if trait_method_tp_counts[mt_idx] > 0 or is_generic_impl:
@@ -2874,8 +2874,10 @@ impl Sema:
                 let p_type_node = ast.fn_param_type(param_start, pi)
                 let p_tid = resolve_trait_default_method_type(p_type_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
                 sig_params.push(p_tid)
+            let mt_flags = trait_method_flags[mt_idx]
             let ret_node: i32 = trait_method_ret_nodes[mt_idx]
-            let ret_tid = resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
+            let declared_ret_tid = resolve_trait_default_method_type(ret_node, impl_type_sym, impl_type_tid, trait_sym, impl_node)
+            let ret_tid = fn_signature_return_type(mt_flags, declared_ret_tid as TypeId) as i32
             let fn_extra_start = type_extra.len()
             for pi in 0..param_count:
                 type_extra.push(sig_params[(sig_param_start + pi)])
@@ -2890,8 +2892,14 @@ impl Sema:
                 apply_method_slot_record(impl_key, trait_idx, method_sym, fn_sym, sig_idx, 0)
                 method_impl_nodes.insert(fn_sym, impl_node)
                 method_owner_keys.insert(fn_sym, impl_key)
-                if (trait_method_flags[mt_idx] / FnFlags.UNSAFE) % 2 == 1:
+                if (mt_flags / FnFlags.UNSAFE) % 2 == 1:
                     unsafe_fn_syms.insert(fn_sym)
+                if (mt_flags / FnFlags.MUST_USE) % 2 == 1:
+                    must_use_fns.insert(fn_sym, 1)
+                if (mt_flags / FnFlags.SUSPENDS) % 2 == 1:
+                    suspending_fns.insert(fn_sym, 1)
+                if (mt_flags / FnFlags.ASYNC) % 2 == 1:
+                    task_fns.insert(fn_sym, 1)
                 method_name_syms.insert(fn_sym, method_sym)
                 method_symbol_flags.insert(fn_sym, 1)
 

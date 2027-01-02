@@ -1,0 +1,53 @@
+//! expect-debug-alloc: leak count=0
+//! expect-stdout: ok
+
+use std.box.Box
+use std.sync
+
+var g_drops: Atomic[i32]
+
+type Tracked {
+    id: i32,
+    payload: Box[i32],
+}
+
+impl Drop for Tracked:
+    move fn drop():
+        let _ = g_drops.fetch_add(1, .AcqRel)
+
+async fn slow_tag() -> Tracked:
+    Tracked { id: 99, payload: Box.new(990i32) }
+
+fn main:
+    g_drops.store(0, .Release)
+    if true:
+        let a = Tracked { id: 1, payload: Box.new(10i32) }
+        let t1 = async:
+            a
+        let got1 = t1.await
+        assert(got1.id == 1 and *got1.payload.as_ref() == 10i32)
+
+        let b = Tracked { id: 2, payload: Box.new(20i32) }
+        let t2 = async:
+            let step = 5
+            let _ = step
+            b
+        let got2 = t2.await
+        assert(got2.id == 2 and *got2.payload.as_ref() == 20i32)
+
+        let c = Tracked { id: 3, payload: Box.new(30i32) }
+        let t3 = async:
+            let d = Tracked { id: 4, payload: Box.new(40i32) }
+            d
+        let got3 = t3.await
+        assert(c.id == 3 and *c.payload.as_ref() == 30i32)
+        assert(got3.id == 4 and *got3.payload.as_ref() == 40i32)
+
+        let s1 = Tracked { id: 5, payload: Box.new(50i32) }
+        let s2 = slow_tag()
+        let picked = select await:
+            x = s1 => x
+            y = s2 => y
+        assert(picked.id == 5 or picked.id == 99)
+    assert(g_drops.load(.Acquire) == 6, f"expected 6 drops, got {g_drops.load(.Acquire)}")
+    print("ok")

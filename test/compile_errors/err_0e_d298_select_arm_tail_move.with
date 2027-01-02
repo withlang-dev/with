@@ -1,0 +1,14 @@
+//! expect-check-fail: moved
+
+use std.box.Box
+
+async fn other() -> i32:
+    1
+
+fn main:
+    let b = Box.new(42i32)
+    let t = other()
+    let _r = select await:
+        x = b => *x.as_ref()
+        y = t => y
+    let _again = *b.as_ref()

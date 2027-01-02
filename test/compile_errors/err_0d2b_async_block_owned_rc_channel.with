@@ -1,0 +1,13 @@
+//! expect-check-fail: non-Send
+
+use std.channel
+use std.rc.Rc
+use std.task.Task
+
+fn main:
+    let (tx, _rx) = chan[Task[i32]](4)
+    let owned = Rc.new(7i32)
+    let task = async:
+        let local = move owned
+        local.strong_count() as i32
+    tx.send(move task)

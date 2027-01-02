@@ -1,0 +1,65 @@
+//! expect-stdout: ok
+
+use core.cell.Interior
+use std.rc.{Rc, Arc}
+use std.sync.{Mutex, RwLock, Condvar, Barrier, Once}
+use std.task.Task
+
+type EphRef ephemeral {
+    r: &i32,
+}
+
+type EphRc ephemeral {
+    rc: Rc[i32],
+}
+
+type RefRc = &Rc[i32]
+type RefRefRc = &&Rc[i32]
+type RefMutexI32 = &Mutex[i32]
+type RefMutexRc = &Mutex[Rc[i32]]
+type RefRwLockInterior = &RwLock[Interior[i32]]
+type RefRawPtr = &*mut u8
+
+const REF_RC_SCOPED: bool = comptime RefRc.implements(ScopedSend)
+const REF_REF_RC_SCOPED: bool = comptime RefRefRc.implements(ScopedSend)
+const REF_MUTEX_I32_SCOPED: bool = comptime RefMutexI32.implements(ScopedSend)
+const MUTEX_I32_SEND: bool = comptime Mutex[i32].implements(Send)
+const MUTEX_I32_SYNC: bool = comptime Mutex[i32].implements(Sync)
+const MUTEX_RC_SEND: bool = comptime Mutex[Rc[i32]].implements(Send)
+const MUTEX_RC_SYNC: bool = comptime Mutex[Rc[i32]].implements(Sync)
+const REF_MUTEX_RC_SCOPED: bool = comptime RefMutexRc.implements(ScopedSend)
+const RWLOCK_I32_SEND: bool = comptime RwLock[i32].implements(Send)
+const RWLOCK_I32_SYNC: bool = comptime RwLock[i32].implements(Sync)
+const RWLOCK_INTERIOR_SYNC: bool = comptime RwLock[Interior[i32]].implements(Sync)
+const REF_RWLOCK_INTERIOR_SCOPED: bool = comptime RefRwLockInterior.implements(ScopedSend)
+const CONDVAR_SEND: bool = comptime Condvar.implements(Send)
+const BARRIER_SYNC: bool = comptime Barrier.implements(Sync)
+const ONCE_SYNC: bool = comptime Once.implements(Sync)
+const TASK_RC_SCOPED: bool = comptime Task[Rc[i32]].implements(ScopedSend)
+const TASK_I32_SCOPED: bool = comptime Task[i32].implements(ScopedSend)
+const EPH_REF_SCOPED: bool = comptime EphRef.implements(ScopedSend)
+const EPH_RC_SCOPED: bool = comptime EphRc.implements(ScopedSend)
+const REF_PTR_SCOPED: bool = comptime RefRawPtr.implements(ScopedSend)
+
+fn main:
+    assert(not REF_RC_SCOPED)
+    assert(not REF_REF_RC_SCOPED)
+    assert(REF_MUTEX_I32_SCOPED)
+    assert(MUTEX_I32_SEND)
+    assert(MUTEX_I32_SYNC)
+    assert(not MUTEX_RC_SEND)
+    assert(not MUTEX_RC_SYNC)
+    assert(not REF_MUTEX_RC_SCOPED)
+    assert(RWLOCK_I32_SEND)
+    assert(RWLOCK_I32_SYNC)
+    assert(not RWLOCK_INTERIOR_SYNC)
+    assert(not REF_RWLOCK_INTERIOR_SCOPED)
+    assert(CONDVAR_SEND)
+    assert(BARRIER_SYNC)
+    assert(ONCE_SYNC)
+    assert(not TASK_RC_SCOPED)
+    assert(TASK_I32_SCOPED)
+    assert(EPH_REF_SCOPED)
+    assert(not EPH_RC_SCOPED)
+    assert(not REF_PTR_SCOPED)
+    print("ok")

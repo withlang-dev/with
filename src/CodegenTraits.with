@@ -333,7 +333,7 @@ impl Codegen:
                 return decl as i32
         0
 
-    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32, concrete_sema_ty: i32) -> i64:
+    mut fn create_dyn_wrapper(impl_type_sym: i32, trait_sym: i32, impl_fn_sym: i32, impl_sema_sym: i32, method_sym: i32, method_fn: i64, method_ft: i64, dyn_ft: i64, consumes_self: i32, concrete_sema_ty: i32) -> i64:
         let type_name = intern.resolve(impl_type_sym as Symbol)
         let trait_name = intern.resolve(trait_sym as Symbol)
         let method_name = intern.resolve(method_sym as Symbol)
@@ -416,7 +416,7 @@ impl Codegen:
                 task_fields.push(wl_i32_type(context))
                 task_fields.push(ptr_ty)
                 async_task_ty = wl_struct_type(context, list_data_i64(task_fields), 2, 0)
-            call_val = emit_async_fn_spawn_task_value(impl_fn_sym, method_fn, method_ft, call_args, async_task_ty)
+            call_val = emit_async_fn_spawn_task_value(impl_fn_sym, impl_sema_sym, method_fn, method_ft, call_args, async_task_ty)
         else:
             call_val = wl_build_call(builder, method_ft, method_fn, list_data_i64(call_args), orig_param_count)
         if consumes_self != 0:
@@ -522,8 +522,13 @@ impl Codegen:
         for pi in 0..param_count:
             param_types.push(abi_param_source_type(sig_idx, pi))
             param_flags.push(sig_abi_param_flags(sig_idx, pi))
-        let final_ret_ty = sema_type_to_llvm(sema.sig_return_type(sig_idx))
-        let abi_index = compute_fn_abi(final_ret_ty, param_types, param_flags, FN_ABI_WITH, 0)
+        let is_async = (trait_method_flags[method_idx] / FnFlags.ASYNC) % 2 == 1
+        if is_async:
+            ensure_async_runtime_declared()
+        let sig_ret_tid = sema.sig_return_type(sig_idx)
+        let final_ret_tid = if is_async: sema.unwrap_task_type(sig_ret_tid as TypeId) as i32 else: sig_ret_tid
+        let final_ret_ty = sema_type_to_llvm(final_ret_tid)
+        let abi_index = compute_fn_abi(final_ret_ty, param_types, param_flags, if is_async: FN_ABI_ASYNC else: FN_ABI_WITH, 0)
         let abi: FnAbi = fn_abis[abi_index]
         let param_offset = (abi.ret.pass == PM_INDIRECT) as i32
         let fn_ty = abi.llvm_ty
@@ -544,6 +549,9 @@ impl Codegen:
                 wl_set_linkage(function, wl_internal_linkage())
         fn_values.insert(fn_sym, function)
         fn_fn_types.insert(fn_sym, fn_ty)
+        if is_async:
+            async_fn_ret_types.insert(fn_sym, final_ret_ty)
+            async_fn_ret_sema_types.insert(fn_sym, final_ret_tid)
         bind_fn_abi(fn_sym, abi_index, function)
         if not unit_owns(fn_sym): return
 
@@ -625,11 +633,11 @@ impl Codegen:
         let param_count = trait_method_param_counts[trait_method_idx]
         (param_count > 0 and fn_param_is_move_self(pool.fn_param_flags(param_start, 0)) != 0) as i32
 
-    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, fv: i64, ft: i64, concrete_sema_ty: i32) -> i64:
+    mut fn build_vtable_method_wrapper(impl_type_sym: i32, trait_sym: i32, method_sym: i32, trait_method_idx: isize, impl_fn_sym: i32, impl_sema_sym: i32, fv: i64, ft: i64, concrete_sema_ty: i32) -> i64:
         var dyn_ft = dyn_trait_method_fn_type_reporting(trait_sym, method_sym, false)
         if dyn_ft == 0:
             dyn_ft = ft
-        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx), concrete_sema_ty)
+        create_dyn_wrapper(impl_type_sym, trait_sym, impl_fn_sym, impl_sema_sym, method_sym, fv, ft, dyn_ft, trait_method_consumes_self(trait_method_idx), concrete_sema_ty)
 
     mut fn finalize_trait_vtable_global(impl_type_sym: i32, trait_sym: i32, vtable_ty: i64, entries: &List[i64], method_count: i32):
         let key = codegen_hash_type_trait_key(impl_type_sym, trait_sym)
@@ -685,7 +693,8 @@ impl Codegen:
                 let fv_val = fv.unwrap() as i64
                 let ft_val = ft.unwrap() as i64
                 let wrap_trait = if origin_trait_sym != 0: origin_trait_sym else: trait_sym
-                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, fv_val, ft_val, impl_target_tid))
+                let impl_sema_sym = if registered != 0: registered else: codegen_sema_sym_for(impl_fn_sym)
+                entries.push(build_vtable_method_wrapper(impl_type_sym, wrap_trait, method_sym, trait_method_idx, impl_fn_sym, impl_sema_sym, fv_val, ft_val, impl_target_tid))
             else:
                 entries.push(wl_const_null(wl_ptr_type(context)))
 
@@ -757,7 +766,9 @@ impl Codegen:
                 return
             let fv_val = fv.unwrap() as i64
             let ft_val = ft.unwrap() as i64
-            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, fv_val, ft_val, eff_sema_ty))
+            let row = if eff_sema_ty > 0: sema.dyn_impl_method_row(eff_sema_ty, trait_name, method_name) else: -1
+            let concrete_sema_sym = if row >= 0: sema.dyn_impl_row_mono_sym(row) else: codegen_sema_sym_for(concrete_sym)
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, concrete_sym, concrete_sema_sym, fv_val, ft_val, eff_sema_ty))
         entries.push(dyn_drop_slot(impl_type_sym, eff_sema_ty))
         finalize_trait_vtable_global(impl_type_sym, trait_sym, vtable_ty, entries, method_count)
 
@@ -785,11 +796,13 @@ impl Codegen:
             var fv: i64 = 0
             var ft: i64 = 0
             var wrapper_fn_sym: i32 = 0
+            var wrapper_sema_sym = 0
             if row >= 0:
                 let cmf = ensure_concrete_mir_function(0, sema.dyn_impl_row_sig(row), sema.dyn_impl_row_mono_sym(row), 0, "dyn trait method " ++ type_name ++ "." ++ method_text)
                 fv = cmf.value
                 ft = cmf.fn_type
                 wrapper_fn_sym = cmf.sym
+                wrapper_sema_sym = cmf.sema_sym
                 used_row = 1
             else:
                 let concrete_sym = intern.intern(type_name ++ "." ++ method_text) as i32
@@ -799,11 +812,12 @@ impl Codegen:
                     fv = ofv.unwrap() as i64
                     ft = oft.unwrap() as i64
                     wrapper_fn_sym = concrete_sym
+                    wrapper_sema_sym = codegen_sema_sym_for(concrete_sym)
             if fv == 0 or ft == 0:
                 with_eprint("error: missing monomorphized trait method '" ++ type_name ++ "." ++ method_text ++ "' for trait '" ++ trait_text ++ "' (dyn generic inst)")
                 had_error = 1
                 return
-            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, fv, ft, concrete_sema_ty))
+            entries.push(build_vtable_method_wrapper(impl_type_sym, trait_sym, method_sym, trait_method_idx, wrapper_fn_sym, wrapper_sema_sym, fv, ft, concrete_sema_ty))
         if used_row == 0:
             return
         entries.push(dyn_drop_slot(impl_type_sym, concrete_sema_ty))
@@ -880,6 +894,76 @@ impl Codegen:
             let align = sema.type_layout_align_of_frozen(sema_ty)
             if size > 0:
                 mir_emit_global_dealloc_ptr(data_ptr, size, align)
+            wl_build_ret_void(builder)
+            current_function = saved_fn
+            current_function_name_sym = saved_fn_name_sym
+            current_function_node = saved_fn_node
+            current_ret_type = saved_ret_ty
+            current_drop_needs_guard = saved_needs_guard
+            member_drop_depth = saved_member_depth
+            current_drop_origin_ptr = saved_origin_ptr
+            current_drop_origin_len = saved_origin_len
+            if saved_bb != 0:
+                wl_position_at_end(builder, saved_bb)
+
+    mut fn task_result_drop_thunk(ret_sema_ty: i32) -> i64:
+        let null_slot = wl_const_null(wl_ptr_type(context))
+        if ret_sema_ty <= 0:
+            return null_slot
+        let resolved = sema.resolve_alias(ret_sema_ty as TypeId) as i32
+        if resolved <= 0:
+            return null_slot
+        let tk = sema.get_type_kind(resolved as TypeId)
+        if tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER or tk == TypeKind.TY_ERR:
+            return null_slot
+        if sema.type_has_unresolved_parts(resolved) != 0:
+            return null_slot
+        if sema.type_needs_drop_frozen(resolved) == 0:
+            return null_slot
+        let fn_name = "__task_drop_" ++ f"{resolved}"
+        let existing = wl_get_named_function(llmod, fn_name)
+        if existing != 0:
+            return existing
+        let params = [wl_ptr_type(context)]
+        let fn_ty = wl_function_type(wl_void_type(context), list_data_i64(params), 1, 0)
+        let thunk = wl_add_function(llmod, fn_name, fn_ty)
+        wl_set_linkage(thunk, wl_internal_linkage())
+        task_drop_thunks.push(thunk)
+        task_drop_thunk_types.push(resolved)
+        thunk
+
+    mut fn define_task_result_drop_thunks():
+        var ti = 0
+        while ti < task_drop_thunks.len():
+            let thunk = task_drop_thunks[ti]
+            let sema_ty = task_drop_thunk_types[ti]
+            ti = ti + 1
+            if wl_is_declaration(thunk) == 0:
+                continue
+            let llvm_ty = sema_type_to_llvm(sema_ty)
+            let saved_fn = current_function
+            let saved_fn_name_sym = current_function_name_sym
+            let saved_fn_node = current_function_node
+            let saved_ret_ty = current_ret_type
+            let saved_bb = wl_get_insert_block(builder)
+            let saved_needs_guard = current_drop_needs_guard
+            let saved_member_depth = member_drop_depth
+            let saved_origin_ptr = current_drop_origin_ptr
+            let saved_origin_len = current_drop_origin_len
+            current_function = thunk
+            current_function_name_sym = 0
+            current_function_node = 0
+            current_ret_type = wl_void_type(context)
+            current_drop_needs_guard = false
+            member_drop_depth = 0
+            let origin_text = "drop#task __task_drop_" ++ f"{sema_ty}"
+            current_drop_origin_ptr = const_c_string_pointer(origin_text, wl_ptr_type(context))
+            current_drop_origin_len = wl_const_int(wl_i64_type(context), origin_text.len(), 0)
+            let entry = wl_append_bb(context, thunk, "entry")
+            wl_position_at_end(builder, entry)
+            let data_ptr = wl_get_param(thunk, 0)
+            if sema.type_needs_drop_frozen(sema_ty) != 0 and llvm_ty != 0:
+                mir_emit_drop_ptr_for_sema_type(data_ptr, llvm_ty, sema_ty)
             wl_build_ret_void(builder)
             current_function = saved_fn
             current_function_name_sym = saved_fn_name_sym
@@ -1703,7 +1787,7 @@ impl Codegen:
         var all_match = true
         for fi in 0..source_field_count:
             let field_name = if is_generic_struct: sema.type_reflection_field_name(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3)]
-            let field_tid: i32 = if is_generic_struct: sema.type_reflection_field_type_frozen(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3 + 1)]
+            let field_tid = if is_generic_struct: sema.type_reflection_field_type_frozen(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3 + 1)]
             let default_node = if is_generic_struct: 0 else: sema.type_extra[(te_start + fi * 3 + 2)]
             let llvm_idx = get_llvm_field_index(struct_ty, fi)
             if llvm_idx < 0 or llvm_idx >= llvm_field_count:

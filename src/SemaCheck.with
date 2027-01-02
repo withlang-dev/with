@@ -38,6 +38,20 @@ const GLOBAL_RACE_ACCESS_READ: i32 = 1
 const GLOBAL_RACE_ACCESS_WRITE: i32 = 2
 
 const D22_JOIN_ARM_OWNED_ANCHOR: i32 = 1
+
+enum ThreadProp {
+    Send,
+    Sync,
+    ScopedSend,
+    TaskMovable,
+    TaskShareable,
+    ScopedShareable,
+}
+
+enum TaskMobility {
+    Movable = 1,
+    Pinned = 2,
+}
 pub const D22_JOIN_ARM_MATERIALIZED_REF: i32 = 2
 const D22_JOIN_ARM_VIEW: i32 = 3
 const D22_JOIN_ARM_DIVERGING: i32 = 4
@@ -6631,7 +6645,9 @@ impl Sema:
             let p_type_node = ast.fn_param_type(param_start, pi)
             scope_put_at(p_name, sig_param_type(sig_idx, pi), p_is_mut, if p_type_node != 0: p_type_node else: body)
 
-        let ret_tid = sig_return_type(sig_idx)
+        let is_async_default = (trait_method_flags[method_idx] / FnFlags.ASYNC) % 2 == 1
+        let raw_ret_tid = sig_return_type(sig_idx)
+        let ret_tid = if is_async_default: unwrap_task_type(raw_ret_tid as TypeId) as i32 else: raw_ret_tid
         current_return_type = ret_tid as TypeId
         let fn_sym = lookup_method_fn(owner_key, method_sym)
         current_fn_symbol = fn_sym
@@ -7878,6 +7894,8 @@ impl Sema:
             for pi in 0..p_count:
                 p_tys.push(concrete_specialization_param_types[p_start + pi])
             register_concrete_specialization(fn_node, new_mono_sym, new_sig, tp_syms, tp_tys, p_tys)
+        if task_fn_mobility.contains(orig_mono_sym):
+            task_fn_mobility.insert(new_mono_sym, task_fn_mobility.get(orig_mono_sym).unwrap())
         new_sig
 
     mut fn enter_callee_lexical_env() -> SemaLexicalEnv:
@@ -9522,7 +9540,34 @@ impl Sema:
         else:
             emit_error(cap_msg, closure)
 
+    mut fn async_block_failing_thread_trait_capture(node: i32, trait_sym: i32) -> i32:
+        let cap_count = closure_capture_summary_count(node)
+        for ci in 0..cap_count:
+            let cap_sym = closure_capture_summary_sym(node, ci)
+            if cap_sym == 0:
+                continue
+            let cap_ty = closure_capture_summary_type(node, ci)
+            let ok = if trait_sym == syms.scoped_send_trait:
+                type_is_scoped_send(cap_ty) and (closure_capture_consumes(node, ci) or not type_holds_unsynchronized_interior(cap_ty))
+            else if trait_sym == syms.sync_trait:
+                type_is_sync(cap_ty)
+            else:
+                if scope_lookup_is_ephemeral_value(cap_sym) or scope_lookup_is_ephemeral_task(cap_sym) or scope_lookup_is_non_send_task(cap_sym) or async_block_capture_is_ephemeral(node, ci):
+                    false
+                else:
+                    type_is_send(cap_ty)
+            if not ok:
+                return cap_sym
+        0
+
     mut fn callable_non_send_capture_symbol(node: i32) -> i32:
+        if node == 0:
+            return 0
+        let kind = ast.kind(node as NodeId)
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_CAST or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_NO_SUSPEND:
+            return callable_non_send_capture_symbol(ast.get_data0(node as NodeId))
+        if kind == NodeKind.NK_ASYNC_BLOCK:
+            return async_block_failing_thread_trait_capture(node, syms.send_trait)
         let closure = callable_expr_closure_node(node)
         if closure == 0:
             return 0
@@ -9531,11 +9576,22 @@ impl Sema:
     mut fn callable_captures_non_send(node: i32) -> bool:
         callable_non_send_capture_symbol(node) != 0
 
+    fn call_resolved_fn_symbol(node: i32) -> i32:
+        if resolved_call_mono_syms.contains(node):
+            return resolved_call_mono_syms.get(node).unwrap()
+        if comp_resolved.contains(node):
+            return comp_resolved.get(node).unwrap()
+        if ast.kind(node as NodeId) == NodeKind.NK_CALL:
+            let callee = ast.get_data0(node as NodeId)
+            if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
+                return ast.get_data0(callee as NodeId)
+        0
+
     mut fn task_expr_non_send_capture_symbol(node: i32) -> i32:
         if node == 0:
             return 0
         let kind = ast.kind(node as NodeId)
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_CAST:
             return task_expr_non_send_capture_symbol(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_IDENT:
             let sym = ast.get_data0(node as NodeId)
@@ -9544,25 +9600,53 @@ impl Sema:
             return 0
         if kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_CLOSURE:
             return callable_non_send_capture_symbol(node)
+        if kind == NodeKind.NK_BLOCK:
+            return task_expr_non_send_capture_symbol(ast.get_data2(node as NodeId))
+        if kind == NodeKind.NK_IF_EXPR:
+            let then_sym = task_expr_non_send_capture_symbol(ast.get_data1(node as NodeId))
+            if then_sym != 0:
+                return then_sym
+            return task_expr_non_send_capture_symbol(ast.get_data2(node as NodeId))
+        if kind == NodeKind.NK_MATCH:
+            for arm_body in match_arm_bodies(node):
+                let arm_sym = task_expr_non_send_capture_symbol(arm_body)
+                if arm_sym != 0:
+                    return arm_sym
+            return 0
+        if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_INDEX:
+            return task_expr_non_send_capture_symbol(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_CALL:
             let callee = ast.get_data0(node as NodeId)
+            let fn_sym = call_resolved_fn_symbol(node)
+            let is_task_call = (fn_sym != 0 and task_fns.contains(fn_sym)) or expr_is_task_value(node) != 0
+            if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                let recv = ast.get_data0(callee as NodeId)
+                let recv_cap = task_expr_non_send_capture_symbol(recv)
+                if recv_cap != 0:
+                    return recv_cap
+                if is_task_call:
+                    let recv_ty = cached_or_checked_expr_type(recv)
+                    if expr_is_ephemeral_value(recv) or expr_is_ephemeral_task(recv) or expr_creates_non_send_task(recv) or type_is_send(recv_ty) == false:
+                        if ast.kind(recv as NodeId) == NodeKind.NK_IDENT:
+                            return ast.get_data0(recv as NodeId)
+            if is_task_call:
+                let args_start = ast.get_data1(node as NodeId)
+                let arg_count = ast.get_data2(node as NodeId)
+                for ai in 0..arg_count:
+                    let arg_node = ast.get_extra(args_start + ai)
+                    let nested_capture = task_expr_non_send_capture_symbol(arg_node)
+                    if nested_capture != 0:
+                        return nested_capture
+                    let arg_ty = cached_or_checked_expr_type(arg_node)
+                    if expr_is_ephemeral_value(arg_node) or expr_is_ephemeral_task(arg_node) or expr_creates_non_send_task(arg_node) or type_is_send(arg_ty) == false:
+                        let core = if ast.kind(arg_node as NodeId) == NodeKind.NK_MOVE_ARG or ast.kind(arg_node as NodeId) == NodeKind.NK_COPY_ARG: ast.get_data0(arg_node as NodeId) else: arg_node
+                        if ast.kind(core as NodeId) == NodeKind.NK_IDENT:
+                            return ast.get_data0(core as NodeId)
+                        return 0
             if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
-                let fn_sym = ast.get_data0(callee as NodeId)
-                if task_fns.contains(fn_sym):
-                    let args_start = ast.get_data1(node as NodeId)
-                    let arg_count = ast.get_data2(node as NodeId)
-                    for ai in 0..arg_count:
-                        let arg_node = ast.get_extra(args_start + ai)
-                        let nested_capture = task_expr_non_send_capture_symbol(arg_node)
-                        if nested_capture != 0:
-                            return nested_capture
-                        let arg_ty = cached_or_checked_expr_type(arg_node)
-                        if expr_is_ephemeral_value(arg_node) or expr_is_ephemeral_task(arg_node) or expr_creates_non_send_task(arg_node) or type_is_send(arg_ty) == false:
-                            if ast.kind(arg_node as NodeId) == NodeKind.NK_IDENT:
-                                return ast.get_data0(arg_node as NodeId)
-                            return 0
-                if binding_closure_nodes.contains(fn_sym):
-                    return callable_non_send_capture_symbol(binding_closure_nodes.get(fn_sym).unwrap())
+                let callee_sym = ast.get_data0(callee as NodeId)
+                if binding_closure_nodes.contains(callee_sym):
+                    return callable_non_send_capture_symbol(binding_closure_nodes.get(callee_sym).unwrap())
             return 0
         0
 
@@ -9796,28 +9880,63 @@ impl Sema:
         if node == 0:
             return false
         let kind = ast.kind(node as NodeId)
-        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND:
+        if kind == NodeKind.NK_GROUPED or kind == NodeKind.NK_NO_SUSPEND or kind == NodeKind.NK_MOVE_ARG or kind == NodeKind.NK_COPY_ARG or kind == NodeKind.NK_CAST:
             return expr_creates_non_send_task(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_IDENT:
             return scope_lookup_is_non_send_task(ast.get_data0(node as NodeId))
         if kind == NodeKind.NK_ASYNC_BLOCK or kind == NodeKind.NK_CLOSURE:
             return callable_captures_non_send(node)
+        if kind == NodeKind.NK_BLOCK:
+            return expr_creates_non_send_task(ast.get_data2(node as NodeId))
+        if kind == NodeKind.NK_IF_EXPR:
+            return expr_creates_non_send_task(ast.get_data1(node as NodeId)) or expr_creates_non_send_task(ast.get_data2(node as NodeId))
+        if kind == NodeKind.NK_MATCH:
+            for arm_body in match_arm_bodies(node):
+                if expr_creates_non_send_task(arm_body):
+                    return true
+            return false
+        if kind == NodeKind.NK_FIELD_ACCESS or kind == NodeKind.NK_INDEX:
+            return expr_creates_non_send_task(ast.get_data0(node as NodeId))
+        if kind == NodeKind.NK_TUPLE or kind == NodeKind.NK_ARRAY_LIT:
+            let start = ast.get_data0(node as NodeId)
+            let count = ast.get_data1(node as NodeId)
+            for ei in 0..count:
+                if expr_creates_non_send_task(ast.get_extra(start + ei)):
+                    return true
+            return false
         if kind == NodeKind.NK_CALL:
             let callee = ast.get_data0(node as NodeId)
+            let fn_sym = call_resolved_fn_symbol(node)
+            let is_task_call = (fn_sym != 0 and task_fns.contains(fn_sym)) or expr_is_task_value(node) != 0
+            if ast.kind(callee as NodeId) == NodeKind.NK_FIELD_ACCESS:
+                let recv = ast.get_data0(callee as NodeId)
+                if expr_creates_non_send_task(recv):
+                    return true
+                if is_task_call:
+                    let recv_ty = cached_or_checked_expr_type(recv)
+                    if expr_is_ephemeral_value(recv) or expr_is_ephemeral_task(recv) or type_is_send(recv_ty) == false:
+                        return true
+            if is_task_call:
+                let args_start = ast.get_data1(node as NodeId)
+                let arg_count = ast.get_data2(node as NodeId)
+                for ai in 0..arg_count:
+                    let arg_node = ast.get_extra(args_start + ai)
+                    if expr_is_ephemeral_value(arg_node) or expr_is_ephemeral_task(arg_node) or expr_creates_non_send_task(arg_node):
+                        return true
+                    let arg_ty = cached_or_checked_expr_type(arg_node)
+                    if type_is_send(arg_ty) == false:
+                        return true
+                if fn_sym == 0:
+                    if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
+                        let csym = ast.get_data0(callee as NodeId)
+                        if binding_closure_nodes.contains(csym):
+                            return callable_captures_non_send(binding_closure_nodes.get(csym).unwrap())
+                    if expr_creates_non_send_task(callee):
+                        return true
             if ast.kind(callee as NodeId) == NodeKind.NK_IDENT:
-                let fn_sym = ast.get_data0(callee as NodeId)
-                if task_fns.contains(fn_sym):
-                    let args_start = ast.get_data1(node as NodeId)
-                    let arg_count = ast.get_data2(node as NodeId)
-                    for ai in 0..arg_count:
-                        let arg_node = ast.get_extra(args_start + ai)
-                        if expr_is_ephemeral_value(arg_node) or expr_is_ephemeral_task(arg_node) or expr_creates_non_send_task(arg_node):
-                            return true
-                        let arg_ty = cached_or_checked_expr_type(arg_node)
-                        if type_is_send(arg_ty) == false:
-                            return true
-                if binding_closure_nodes.contains(fn_sym):
-                    return callable_captures_non_send(binding_closure_nodes.get(fn_sym).unwrap())
+                let callee_sym = ast.get_data0(callee as NodeId)
+                if binding_closure_nodes.contains(callee_sym):
+                    return callable_captures_non_send(binding_closure_nodes.get(callee_sym).unwrap())
             return false
         false
 
@@ -12283,7 +12402,9 @@ impl Sema:
             let ab_states_before: List[i32] = []
             for ci in 0..ab_outer_count: ab_states_before.push(bind_states[ci])
             let ab_body_ty = check_expr(ast.get_data0(node as NodeId))
+            mark_async_block_tail_moved(ast.get_data0(node as NodeId), ab_body_ty as i32)
             record_async_block_captures(node, ast.get_data0(node as NodeId), ab_outer_count, ab_states_before)
+            record_async_body_mobility(node, ab_body_ty as i32)
             pop_label_frame()
             emit_unused_label_warnings()
             restore_label_registry(ab_saved_label_registry)
@@ -12471,13 +12592,19 @@ impl Sema:
                 let arm_name = ast.get_extra(extra_start + ai * 3)
                 let task = ast.get_extra(extra_start + ai * 3 + 1)
                 let arm_body = ast.get_extra(extra_start + ai * 3 + 2)
+                let arm_outer_count = bind_names.len()
+                let arm_states_before = []
+                for ci in 0..arm_outer_count: arm_states_before.push(bind_states[ci])
                 let task_ty = check_expr(task)
                 var arm_result_ty = unwrap_task_type(task_ty)
                 if expr_is_awaitable_task_value(task) == false:
                     if task_ty != 0 and not type_is_task(task_ty as i32):
                         record_global_concurrency_evidence(task, "select await arm")
                         note_allocation_site(task, AllocConstructKind.ASYNC_FIBER, false, 0)
-                        let spawn_args: List[i32] = [task_ty as i32]
+                        mark_async_block_tail_moved(task, task_ty as i32)
+                        record_async_block_captures(task, task, arm_outer_count, arm_states_before)
+                        record_async_body_mobility(task, task_ty as i32)
+                        let spawn_args = [task_ty as i32]
                         let spawn_task_ty = ensure_generic_inst_type(syms.task, spawn_args, 1)
                         if spawn_task_ty != 0:
                             select_arm_spawn_types.insert(task, spawn_task_ty as i32)
@@ -33942,17 +34069,24 @@ impl Sema:
             return false
         select_trait_impl_for_type(resolved as i32, trait_sym) != 0
 
-    mut fn type_struct_fields_satisfy_thread_trait(struct_tid: i32, trait_sym: i32) -> bool:
+    fn thread_prop_for_trait(trait_sym: i32) -> ThreadProp:
+        if trait_sym == syms.sync_trait:
+            return ThreadProp.Sync
+        if trait_sym == syms.scoped_send_trait:
+            return ThreadProp.ScopedSend
+        ThreadProp.Send
+
+    mut fn type_struct_fields_thread_prop(struct_tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
         let resolved = resolve_alias(struct_tid as TypeId)
         let te_start = get_type_d1(resolved)
         let field_count = get_type_d2(resolved)
         for fi in 0..field_count:
             let field_ty: i32 = type_extra[(te_start + fi * 3 + 1)]
-            if type_satisfies_thread_trait(field_ty, trait_sym) == false:
+            if not type_thread_prop_eval(field_ty, prop, mut active):
                 return false
         true
 
-    mut fn type_enum_payloads_satisfy_thread_trait(enum_tid: i32, trait_sym: i32) -> bool:
+    mut fn type_enum_payloads_thread_prop(enum_tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
         let resolved = resolve_alias(enum_tid as TypeId)
         let variant_count = get_type_d2(resolved)
         var pos = get_type_d1(resolved)
@@ -33960,12 +34094,12 @@ impl Sema:
             let payload_count: i32 = type_extra[(pos + 1)]
             for pi in 0..payload_count:
                 let payload_ty: i32 = type_extra[(pos + 2 + pi)]
-                if type_satisfies_thread_trait(payload_ty, trait_sym) == false:
+                if not type_thread_prop_eval(payload_ty, prop, mut active):
                     return false
             pos = pos + 2 + payload_count
         true
 
-    mut fn type_generic_inst_decl_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
+    mut fn type_generic_inst_decl_thread_prop(tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
         let resolved = resolve_alias(tid as TypeId)
         let decl = generic_inst_decl_node(resolved as i32)
         if decl == 0:
@@ -33973,117 +34107,250 @@ impl Sema:
         let base_tid = generic_inst_template_tid(resolved as i32)
         if base_tid == 0:
             return false
-        let tk = get_type_kind(resolve_alias(base_tid as TypeId))
+        if type_is_ephemeral_decl_tid(resolved as i32) or type_is_ephemeral_decl_tid(base_tid):
+            if prop == ThreadProp.Send or prop == ThreadProp.Sync:
+                return false
+        let base_resolved = resolve_alias(base_tid as TypeId)
+        let tk = get_type_kind(base_resolved)
         if tk == TypeKind.TY_STRUCT:
-            for fi in 0..type_reflection_field_count(resolved as i32):
-                if type_satisfies_thread_trait(type_reflection_field_type(resolved as i32, fi), trait_sym) == false:
+            let expected_fields = get_type_d2(base_resolved)
+            let actual_fields = type_reflection_field_count(resolved as i32)
+            if actual_fields != expected_fields:
+                return false
+            for fi in 0..actual_fields:
+                let field_ty = type_reflection_field_type(resolved as i32, fi)
+                if field_ty <= 0 or not type_thread_prop_eval(field_ty, prop, mut active):
                     return false
             return true
         if tk == TypeKind.TY_ENUM:
-            for vi in 0..type_reflection_variant_count(resolved as i32):
+            let expected_variants = get_type_d2(base_resolved)
+            let actual_variants = type_reflection_variant_count(resolved as i32)
+            if actual_variants != expected_variants:
+                return false
+            for vi in 0..actual_variants:
                 for pi in 0..type_reflection_variant_payload_count(resolved as i32, vi):
-                    if type_satisfies_thread_trait(type_reflection_variant_payload_type(resolved as i32, vi, pi), trait_sym) == false:
+                    let payload_ty = type_reflection_variant_payload_type(resolved as i32, vi, pi)
+                    if payload_ty <= 0 or not type_thread_prop_eval(payload_ty, prop, mut active):
                         return false
             return true
         false
 
-    mut fn type_generic_inst_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
-        let resolved = resolve_alias(tid as TypeId)
-        let base = get_generic_inst_base(resolved as i32)
+    mut fn type_generic_inst_thread_prop(tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
+        let resolved = resolve_alias(tid as TypeId) as i32
+        let base = get_generic_inst_base(resolved)
         let base_name = pool_resolve_symbol(base)
-        if base_name == "Interior" and type_decl_is_interior_marker(generic_inst_decl_node(resolved as i32)):
-            if trait_sym == syms.sync_trait or get_generic_inst_arg_count(resolved as i32) != 1:
+        let arg_count = get_generic_inst_arg_count(resolved)
+        let is_task_prop = prop == ThreadProp.TaskMovable or prop == ThreadProp.TaskShareable
+        let is_share_prop = prop == ThreadProp.Sync or prop == ThreadProp.TaskShareable or prop == ThreadProp.ScopedShareable
+        if base_name == "Interior" and type_decl_is_interior_marker(generic_inst_decl_node(resolved)):
+            if is_share_prop or arg_count != 1:
                 return false
-            return type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, 0), trait_sym)
-        if base_name == "CriticalCell" and type_decl_is_critical_cell(generic_inst_decl_node(resolved as i32)):
-            if get_generic_inst_arg_count(resolved as i32) != 1:
+            return type_thread_prop_eval(get_generic_inst_arg(resolved, 0), prop, mut active)
+        if base_name == "CriticalCell" and type_decl_is_critical_cell(generic_inst_decl_node(resolved)):
+            if arg_count != 1:
                 return false
-            return type_is_send(get_generic_inst_arg(resolved as i32, 0))
-        if base_name == "Rc" and type_is_std_rc_inst(resolved as i32):
+            let inner = get_generic_inst_arg(resolved, 0)
+            if is_task_prop:
+                return type_thread_prop_eval(inner, ThreadProp.Send, mut active) and type_thread_prop_eval(inner, ThreadProp.TaskMovable, mut active)
+            return type_thread_prop_eval(inner, ThreadProp.Send, mut active)
+        if base_name == "Rc" and type_is_std_rc_inst(resolved):
             return false
-        if base_name == "Arc" and type_is_std_rc_inst(resolved as i32):
-            if get_generic_inst_arg_count(resolved as i32) != 1:
+        if base_name == "Arc" and type_is_std_rc_inst(resolved):
+            if arg_count != 1:
                 return false
-            let arg = get_generic_inst_arg(resolved as i32, 0)
-            return type_is_send(arg) and type_is_sync(arg)
-        if type_is_std_box_inst(resolved as i32):
-            return type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, 0), trait_sym)
-        if base == syms.task:
-            if trait_sym == syms.sync_trait:
+            let arg = get_generic_inst_arg(resolved, 0)
+            if is_task_prop:
+                return type_thread_prop_eval(arg, ThreadProp.Send, mut active) and type_thread_prop_eval(arg, ThreadProp.Sync, mut active) and type_thread_prop_eval(arg, ThreadProp.TaskMovable, mut active) and type_thread_prop_eval(arg, ThreadProp.TaskShareable, mut active)
+            return type_thread_prop_eval(arg, ThreadProp.Send, mut active) and type_thread_prop_eval(arg, ThreadProp.Sync, mut active)
+        if generic_inst_is_std_file_type(resolved, "sync.with", "Mutex"):
+            if arg_count != 1:
                 return false
-            if trait_sym == syms.scoped_send_trait:
-                return true
-            if get_generic_inst_arg_count(resolved as i32) != 1:
+            let inner = get_generic_inst_arg(resolved, 0)
+            if is_task_prop:
+                return type_thread_prop_eval(inner, ThreadProp.TaskMovable, mut active)
+            if prop == ThreadProp.ScopedSend or prop == ThreadProp.ScopedShareable:
+                return type_thread_prop_eval(inner, ThreadProp.ScopedSend, mut active)
+            return type_thread_prop_eval(inner, ThreadProp.Send, mut active)
+        if generic_inst_is_std_file_type(resolved, "sync.with", "RwLock"):
+            if arg_count != 1:
                 return false
-            return type_is_send(get_generic_inst_arg(resolved as i32, 0))
-        if base == syms.scoped_task:
-            return trait_sym == syms.scoped_send_trait
-        if base == syms.handle:
+            let inner = get_generic_inst_arg(resolved, 0)
+            if prop == ThreadProp.TaskShareable:
+                return type_thread_prop_eval(inner, ThreadProp.TaskMovable, mut active) and type_thread_prop_eval(inner, ThreadProp.TaskShareable, mut active)
+            if prop == ThreadProp.TaskMovable:
+                return type_thread_prop_eval(inner, ThreadProp.TaskMovable, mut active)
+            if prop == ThreadProp.ScopedShareable:
+                return type_thread_prop_eval(inner, ThreadProp.ScopedSend, mut active) and type_thread_prop_eval(inner, ThreadProp.ScopedShareable, mut active)
+            if prop == ThreadProp.Sync:
+                return type_thread_prop_eval(inner, ThreadProp.Send, mut active) and type_thread_prop_eval(inner, ThreadProp.Sync, mut active)
+            if prop == ThreadProp.ScopedSend:
+                return type_thread_prop_eval(inner, ThreadProp.ScopedSend, mut active)
+            return type_thread_prop_eval(inner, ThreadProp.Send, mut active)
+        if type_is_std_box_inst(resolved):
+            return type_thread_prop_eval(get_generic_inst_arg(resolved, 0), prop, mut active)
+        if generic_inst_is_std_builtin_file_type(resolved, "task.with", "Task"):
+            if is_share_prop or arg_count != 1:
+                return false
+            return type_thread_prop_eval(get_generic_inst_arg(resolved, 0), prop, mut active)
+        if generic_inst_is_std_builtin_file_type(resolved, "task.with", "ScopedTask"):
+            if prop == ThreadProp.Send or is_share_prop or arg_count != 1:
+                return false
+            return type_thread_prop_eval(get_generic_inst_arg(resolved, 0), prop, mut active)
+        if generic_inst_is_std_file_type(resolved, "collections.with", "Handle"):
             return true
-        if base == syms.list or base == syms.option or base == syms.hashset or base == syms.result or base == syms.hashmap or base_name == "Sender" or base_name == "Receiver":
-            let arg_count = get_generic_inst_arg_count(resolved as i32)
+        let is_std_container = generic_inst_is_std_builtin_file_type(resolved, "collections.with", "List") or generic_inst_is_std_builtin_file_type(resolved, "option.with", "Option") or generic_inst_is_std_builtin_file_type(resolved, "collections.with", "HashSet") or generic_inst_is_std_builtin_file_type(resolved, "result.with", "Result") or generic_inst_is_std_builtin_file_type(resolved, "collections.with", "HashMap") or generic_inst_is_std_file_type(resolved, "channel.with", "Sender") or generic_inst_is_std_file_type(resolved, "channel.with", "Receiver")
+        if is_std_container:
             for ai in 0..arg_count:
-                if type_satisfies_thread_trait(get_generic_inst_arg(resolved as i32, ai), trait_sym) == false:
+                if not type_thread_prop_eval(get_generic_inst_arg(resolved, ai), prop, mut active):
                     return false
             return true
-        if select_trait_impl_for_generic_inst(resolved as i32, trait_sym) != 0:
-            return true
-        type_generic_inst_decl_satisfies_thread_trait(resolved as i32, trait_sym)
+        type_generic_inst_decl_thread_prop(resolved, prop, mut active)
 
-    mut fn type_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
-        if tid == 0:
+    mut fn type_thread_prop_eval(tid: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
+        if tid <= 0:
             return false
         let resolved = resolve_alias(tid as TypeId)
+        let resolved_i32 = resolved as i32
+        let key = (resolved_i32 as i64) * 8 + (prop as i64)
+        if active.contains(key):
+            return true
+        active.push(key)
+        let result = type_thread_prop_eval_body(resolved, resolved_i32, prop, mut active)
+        active.pop()
+        result
+
+    mut fn type_thread_prop_eval_body(resolved: TypeId, resolved_i32: i32, prop: ThreadProp, mut active: List[i64]) -> bool:
         let tk = get_type_kind(resolved)
         if tk == TypeKind.TY_ERR or tk == TypeKind.TY_INT or tk == TypeKind.TY_FLOAT or tk == TypeKind.TY_BOOL or tk == TypeKind.TY_VOID or tk == TypeKind.TY_NEVER or tk == TypeKind.TY_STR:
             return true
         if tk == TypeKind.TY_REF or tk == TypeKind.TY_SLICE:
-            if type_holds_unsynchronized_interior(get_type_d0(resolved)): return false
-            return if trait_sym == syms.scoped_send_trait: true else: false
+            let inner = get_type_d0(resolved)
+            if prop == ThreadProp.TaskMovable or prop == ThreadProp.TaskShareable:
+                return type_thread_prop_eval(inner, ThreadProp.TaskShareable, mut active)
+            if prop == ThreadProp.ScopedSend or prop == ThreadProp.ScopedShareable:
+                return type_thread_prop_eval(inner, ThreadProp.ScopedShareable, mut active)
+            return false
         if tk == TypeKind.TY_PTR:
             return false
         if tk == TypeKind.TY_FN:
-            return true
+            return prop != ThreadProp.TaskMovable and prop != ThreadProp.TaskShareable
         if tk == TypeKind.TY_EXTERN_FN or tk == TypeKind.TY_GENERIC_FN or tk == TypeKind.TY_TRAIT_OBJ:
             return false
         if tk == TypeKind.TY_ARRAY or tk == TypeKind.TY_RANGE:
-            return type_satisfies_thread_trait(get_type_d0(resolved), trait_sym)
+            return type_thread_prop_eval(get_type_d0(resolved), prop, mut active)
         if tk == TypeKind.TY_TUPLE:
             let te_start = get_type_d0(resolved)
             let elem_count = get_type_d1(resolved)
             for ei in 0..elem_count:
-                if type_satisfies_thread_trait(type_extra[(te_start + ei)], trait_sym) == false:
+                if not type_thread_prop_eval(type_extra[(te_start + ei)], prop, mut active):
                     return false
             return true
         if tk == TypeKind.TY_STRUCT:
+            if struct_is_std_sync_type(resolved_i32, "Condvar") or struct_is_std_sync_type(resolved_i32, "Barrier") or struct_is_std_sync_type(resolved_i32, "Once"):
+                return true
             let name = get_type_d0(resolved)
-            if type_is_ephemeral_decl_tid(resolved as i32):
-                return if trait_sym == syms.scoped_send_trait: true else: false
+            if type_is_ephemeral_decl_tid(resolved_i32):
+                if prop == ThreadProp.Send or prop == ThreadProp.Sync:
+                    return false
+                return type_struct_fields_thread_prop(resolved_i32, prop, mut active)
             let caps = facade_thread_caps_for(name)
             if caps >= 0:
-                if trait_sym == syms.sync_trait:
-                    return if (caps & 4) != 0: true else: false
-                return if (caps & 2) != 0: true else: false
-            return type_struct_fields_satisfy_thread_trait(resolved as i32, trait_sym)
+                if prop == ThreadProp.Sync or prop == ThreadProp.TaskShareable or prop == ThreadProp.ScopedShareable:
+                    return (caps & 4) != 0
+                return (caps & 2) != 0
+            return type_struct_fields_thread_prop(resolved_i32, prop, mut active)
         if tk == TypeKind.TY_ENUM:
-            return type_enum_payloads_satisfy_thread_trait(resolved as i32, trait_sym)
+            return type_enum_payloads_thread_prop(resolved_i32, prop, mut active)
         if tk == TypeKind.TY_GENERIC_INST:
-            return type_generic_inst_satisfies_thread_trait(resolved as i32, trait_sym)
+            return type_generic_inst_thread_prop(resolved_i32, prop, mut active)
         let type_sym = get_type_name(resolved)
         if type_sym != 0:
-            return select_trait_impl(type_sym, trait_sym) != 0
+            if prop == ThreadProp.Send:
+                return select_trait_impl(type_sym, syms.send_trait) != 0
+            if prop == ThreadProp.Sync or prop == ThreadProp.TaskShareable or prop == ThreadProp.ScopedShareable:
+                return select_trait_impl(type_sym, syms.sync_trait) != 0
+            return select_trait_impl(type_sym, syms.scoped_send_trait) != 0 or select_trait_impl(type_sym, syms.send_trait) != 0
         false
 
+    mut fn type_satisfies_thread_trait(tid: i32, trait_sym: i32) -> bool:
+        var active = []
+        type_thread_prop_eval(tid, thread_prop_for_trait(trait_sym), mut active)
+
     mut fn type_is_send(tid: i32) -> bool:
-        type_satisfies_thread_trait(tid, syms.send_trait)
+        var active = []
+        type_thread_prop_eval(tid, ThreadProp.Send, mut active)
 
     mut fn type_is_sync(tid: i32) -> bool:
-        type_satisfies_thread_trait(tid, syms.sync_trait)
+        var active = []
+        type_thread_prop_eval(tid, ThreadProp.Sync, mut active)
 
     mut fn type_is_scoped_send(tid: i32) -> bool:
-        if type_is_send(tid):
+        var active = []
+        if type_thread_prop_eval(tid, ThreadProp.Send, mut active):
             return true
-        type_satisfies_thread_trait(tid, syms.scoped_send_trait)
+        type_thread_prop_eval(tid, ThreadProp.ScopedSend, mut active)
+
+    mut fn type_is_task_movable(tid: i32) -> bool:
+        var active = []
+        type_thread_prop_eval(tid, ThreadProp.TaskMovable, mut active)
+
+    mut fn type_ref_target_is_task_shareable(tid: i32) -> bool:
+        var active = []
+        type_thread_prop_eval(tid, ThreadProp.TaskShareable, mut active)
+
+    mut fn task_sig_is_pinned(sig_idx: i32) -> bool:
+        if sig_idx < 0 or sig_idx >= sig_names.len():
+            return true
+        let recv_mode = sig_receiver_mode(sig_idx)
+        if recv_mode == ReceiverMode.Mut:
+            return true
+        let pcount = sig_get_param_count(sig_idx)
+        for pi in 0..pcount:
+            if sig_param_is_mut(sig_idx, pi):
+                return true
+            let p_ty = sig_param_type(sig_idx, pi)
+            if p_ty <= 0:
+                return true
+            if pi == 0 and recv_mode == ReceiverMode.Read:
+                if not type_ref_target_is_task_shareable(p_ty):
+                    return true
+            else if not type_is_task_movable(p_ty):
+                return true
+        let sig_ret = sig_return_type(sig_idx)
+        let inner_ret = unwrap_task_type(sig_ret as TypeId) as i32
+        if inner_ret <= 0 or not type_is_task_movable(inner_ret):
+            return true
+        false
+
+    mut fn compute_task_fn_mobility():
+        for (si, sym) in sig_names.enumerate():
+            if not task_fns.contains(sym):
+                continue
+            if get_sig(sym) != si:
+                continue
+            let pinned = task_sig_is_pinned(si as i32)
+            task_fn_mobility.insert(sym, (if pinned: TaskMobility.Pinned else: TaskMobility.Movable) as i32)
+        for (ci, sym) in concrete_specialization_syms.enumerate():
+            if not task_fns.contains(sym):
+                continue
+            let pinned = task_sig_is_pinned(concrete_specialization_sigs[ci])
+            task_fn_mobility.insert(sym, (if pinned: TaskMobility.Pinned else: TaskMobility.Movable) as i32)
+
+    mut fn record_async_body_mobility(node: i32, ret_ty: i32):
+        var pinned = 0
+        if ret_ty <= 0 or not type_is_task_movable(ret_ty):
+            pinned = 1
+        else:
+            let cap_count = closure_capture_summary_count(node)
+            for ci in 0..cap_count:
+                let cap_ty = closure_capture_summary_type(node, ci)
+                if cap_ty <= 0 or not type_is_task_movable(cap_ty):
+                    pinned = 1
+                    break
+                if not closure_capture_consumes(node, ci) and not type_ref_target_is_task_shareable(cap_ty):
+                    pinned = 1
+                    break
+        async_body_pinned_nodes.insert(node, pinned)
 
     fn type_is_result_of_unit(tid: i32) -> bool:
         let ok = optional_chain_result_ok_type(tid)
@@ -34833,35 +35100,10 @@ impl Sema:
                 ai = impl_next[ai]
 
     mut fn type_holds_unsynchronized_interior(tid: i32) -> bool:
-        if pool_lookup_symbol("Interior") == 0:
-            return false
-        var visited = []
-        type_holds_unsynchronized_interior_from(tid, mut visited)
-
-    mut fn type_holds_unsynchronized_interior_from(tid: i32, mut visited: List[i32]) -> bool:
         if tid <= 0:
             return false
-        let resolved = resolve_alias(tid as TypeId) as i32
-        if visited.contains(resolved):
-            return false
-        visited.push(resolved)
-        let tk = get_type_kind(resolved as TypeId)
-        if tk == TypeKind.TY_REF or tk == TypeKind.TY_PTR or tk == TypeKind.TY_SLICE:
-            return false
-        if tk == TypeKind.TY_GENERIC_INST:
-            let decl = generic_inst_decl_node(resolved)
-            if type_decl_is_critical_cell(decl):
-                if get_generic_inst_arg_count(resolved) != 1:
-                    return true
-                let inner = get_generic_inst_arg(resolved, 0)
-                return not type_is_send(inner)
-            if type_decl_is_interior_marker(decl):
-                return true
-        var parts = []
-        type_inline_parts(resolved, mut parts)
-        for part in parts:
-            if type_holds_unsynchronized_interior_from(part, mut visited): return true
-        false
+        var active = []
+        not type_thread_prop_eval(tid, ThreadProp.ScopedShareable, mut active)
 
     fn is_known_supertrait_symbol(sym: i32) -> bool:
         if sym == syms.sync_trait or sym == syms.send_trait or sym == syms.scoped_send_trait or sym == syms.copy_trait or sym == syms.clone_trait or sym == syms.drop:
@@ -42923,6 +43165,32 @@ impl Sema:
         while n != 0 and (ast.kind(n as NodeId) == NodeKind.NK_BLOCK or ast.kind(n as NodeId) == NodeKind.NK_GROUPED):
             n = if ast.kind(n as NodeId) == NodeKind.NK_BLOCK: ast.get_data2(n as NodeId) else: ast.get_data0(n as NodeId)
         if n != 0 and ast.kind(n as NodeId) == NodeKind.NK_IDENT and scope_has(ast.get_data0(n as NodeId)):
+            mark_moved_if_consumed(n)
+
+    mut fn mark_async_block_tail_moved(expr: i32, body_ty: i32):
+        if expr == 0 or body_ty == 0:
+            return
+        let rk = get_type_kind(resolve_alias(body_ty as TypeId))
+        if rk == TypeKind.TY_REF or rk == TypeKind.TY_PTR or rk == TypeKind.TY_VOID or rk == TypeKind.TY_NEVER:
+            return
+        var n = expr
+        while n != 0:
+            let k = ast.kind(n as NodeId)
+            if k == NodeKind.NK_BLOCK:
+                n = ast.get_data2(n as NodeId)
+            else if k == NodeKind.NK_GROUPED or k == NodeKind.NK_NO_SUSPEND or k == NodeKind.NK_UNSAFE_BLOCK or k == NodeKind.NK_COMPTIME:
+                n = ast.get_data0(n as NodeId)
+            else:
+                break
+        if n == 0:
+            return
+        let leaf_kind = ast.kind(n as NodeId)
+        if leaf_kind == NodeKind.NK_IDENT:
+            let sym = ast.get_data0(n as NodeId)
+            if scope_has(sym) and (scope_binding_is_local(sym) or global_value_ident_nodes.contains(n)):
+                mark_moved_if_consumed(n)
+            return
+        if leaf_kind == NodeKind.NK_FIELD_ACCESS or leaf_kind == NodeKind.NK_MOVE_ARG:
             mark_moved_if_consumed(n)
 
     mut fn d32_check_owned_value_field(node: i32, conditional: i32, context: &str):

@@ -15,7 +15,7 @@ use std.collections.Minted
 use rt.rt_core
 
 const SEMA_PRELUDE_SNAP_MAGIC: str = "WITHSEMA"
-const SEMA_PRELUDE_SNAP_VERSION: i32 = 7
+const SEMA_PRELUDE_SNAP_VERSION: i32 = 8
 
 fn sema_snap_encode_sym(sym: i32, base_sym_count: i32) -> i32:
     if sym > base_sym_count: 0 - (sym - base_sym_count) else: sym
@@ -495,6 +495,7 @@ fn sema_prelude_snapshot_encode(sema: &Sema, prelude_decl_count: i32, base_sym_c
     w.write_map_i32_i32(sema.suspending_fns, true, false, base_sym_count)
     w.write_map_i32_i32(sema.result_option_fns, true, false, base_sym_count)
     w.write_map_i32_i32(sema.task_fns, true, false, base_sym_count)
+    w.write_map_i32_i32(sema.task_fn_mobility, true, false, base_sym_count)
     w.write_map_i32_i32(sema.no_alloc_fns, true, false, base_sym_count)
     w.write_map_i32_i32(sema.fn_stack_sizes, true, false, base_sym_count)
 
@@ -819,6 +820,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     let suspending_fns = r.read_map_i32_i32(true, false, remap)
     let result_option_fns = r.read_map_i32_i32(true, false, remap)
     let task_fns = r.read_map_i32_i32(true, false, remap)
+    let task_fn_mobility = r.read_map_i32_i32(true, false, remap)
     let no_alloc_fns = r.read_map_i32_i32(true, false, remap)
     let fn_stack_sizes = r.read_map_i32_i32(true, false, remap)
 
@@ -1116,6 +1118,7 @@ fn sema_prelude_snapshot_decode_into(bytes: &str, mut sema: Sema, expected_prelu
     sema.suspending_fns = suspending_fns
     sema.result_option_fns = result_option_fns
     sema.task_fns = task_fns
+    sema.task_fn_mobility = task_fn_mobility
     sema.no_alloc_fns = no_alloc_fns
     sema.fn_stack_sizes = fn_stack_sizes
 

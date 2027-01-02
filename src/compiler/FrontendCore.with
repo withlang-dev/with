@@ -674,6 +674,7 @@ impl Zcu:
             cap_sema.compute_method_origins_range(0, sema_decls)
             cap_sema.collect_declarations_range(0, sema_decls)
             if not cap_sema.diags.has_errors():
+                cap_sema.compute_task_fn_mobility()
                 prelude_sema_snapshot_bytes = sema_prelude_snapshot_encode(cap_sema, sema_decls, base_sym_count)
 
         last_resolved = ResolveResult.init()
