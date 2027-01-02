@@ -305,7 +305,8 @@ unsafe fn fifo_wake_slot(slot_ptr: *mut Atomic[u64]):
             rt_sudog_wake(s)
         rt_sudog_release(s)
 
-async fn fifo_ready_waker_a():
+async fn fifo_ready_waker_a(pin: Rc[i32]):
+    let _p = pin.as_ref() + 0
     for _ in 0..40:
         while g_fifo_turn.load(.SeqCst) != 0 and g_fifo_stop.load(.SeqCst) == 0:
             let s = unsafe { rt_sudog_acquire() }
@@ -325,7 +326,8 @@ async fn fifo_ready_waker_a():
     unsafe:
         fifo_wake_slot(&raw mut g_fifo_slot_b)
 
-async fn fifo_ready_waker_b():
+async fn fifo_ready_waker_b(pin: Rc[i32]):
+    let _p = pin.as_ref() + 0
     for _ in 0..40:
         while g_fifo_turn.load(.SeqCst) != 1 and g_fifo_stop.load(.SeqCst) == 0:
             let s = unsafe { rt_sudog_acquire() }
@@ -345,7 +347,8 @@ async fn fifo_ready_waker_b():
     unsafe:
         fifo_wake_slot(&raw mut g_fifo_slot_a)
 
-async fn fifo_sibling_c():
+async fn fifo_sibling_c(pin: Rc[i32]):
+    let _p = pin.as_ref() + 0
     unsafe:
         with_fiber_yield()
         with_fiber_yield()
@@ -641,21 +644,22 @@ fn run_core_suite(lock_mode: i32):
     assert(t4b.await == 1, "parent must finish cleanly after waking")
 
     // 5. Real ready-wake FIFO fairness (A/B wake via rt_sudog_wake -> rt_fiber_ready_id;
-    // spawn fc FIRST so it sits behind fa/fb in FIFO runq, not in spawn-only runnext).
+    // pin fc, fa, fb onto Worker 0 via Rc so all three share one local FIFO queue
+    // even on 4-worker builds, and spawn fc FIRST so it sits outside spawn-only runnext).
     g_fifo_ping_steps.store(0, .Release)
     g_fifo_c_done_at_ping.store(-1, .Release)
     g_fifo_slot_a.store(0u64, .Release)
     g_fifo_slot_b.store(0u64, .Release)
     g_fifo_turn.store(0, .Release)
     g_fifo_stop.store(0, .Release)
-    let fc = fifo_sibling_c()
-    let fa = fifo_ready_waker_a()
-    let fb = fifo_ready_waker_b()
+    let fc = fifo_sibling_c(Rc.new(1))
+    let fa = fifo_ready_waker_a(Rc.new(2))
+    let fb = fifo_ready_waker_b(Rc.new(3))
     fc.await
     fa.await
     fb.await
     let c_at = g_fifo_c_done_at_ping.load(.Acquire)
-    assert(c_at >= 0 and c_at < 20, f"FIFO sibling starved by ready-wake ping-pong until step {c_at}")
+    assert(c_at >= 0 and c_at <= 6, f"FIFO sibling starved by ready-wake ping-pong until step {c_at}")
 
     // 6A. 1-Worker progress: main on Worker 0 calls JoinHandle.join while pinned task runs!
     g_pinned_ready.store(0, .Release)
