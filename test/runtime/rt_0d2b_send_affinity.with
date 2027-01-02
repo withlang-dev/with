@@ -38,6 +38,7 @@ extern fn libc_pthread_self() -> i64
 extern fn with_fiber_yield()
 extern fn with_fiber_current_worker_index() -> i32
 extern fn with_fiber_steal_events() -> i64
+extern fn rt_nanosleep(ns: i64) -> i32
 
 var g_expect_tid: Atomic[i64]
 var g_pin_violations: Atomic[i32]
@@ -52,6 +53,12 @@ fn check_pinned():
 fn note_if_migrated(creator_tid: i64):
     if libc_pthread_self() != creator_tid:
         let _ = g_migrated_count.fetch_add(1, .AcqRel)
+
+fn wait_for_migration():
+    var spins = 0
+    while g_migrated_count.load(.Acquire) == 0 and spins < 5000:
+        let _ = rt_nanosleep(100000)
+        spins = spins + 1
 
 type PinDropGuard {
     rc: Rc[i32],
@@ -343,6 +350,7 @@ fn main:
         let tm2 = r1_mov_ref_mutex(w0_tid, &m)
         let tm3 = r1_mov_ref_mutex(w0_tid, &m)
         let tm4 = r1_mov_ref_mutex(w0_tid, &m)
+        wait_for_migration()
         assert(tm1.await == 42)
         assert(tm2.await == 42)
         assert(tm3.await == 42)
@@ -360,6 +368,7 @@ fn main:
         for i in 0..24:
             pin_tasks.push(r2_generic(PinDropGuard { rc: Rc.new(i) }, w0_tid, true))
             mov_tasks.push(r2_generic(i, w0_tid, false))
+        wait_for_migration()
         while pin_tasks.len() > 0:
             let _ = pin_tasks.pop().unwrap().await
         while mov_tasks.len() > 0:
@@ -379,6 +388,7 @@ fn main:
         for i in 0..24:
             pin_tasks.push(f_pin(PinDropGuard { rc: Rc.new(i) }))
             mov_tasks.push(f_mov(w0_tid))
+        wait_for_migration()
         while pin_tasks.len() > 0:
             let _ = pin_tasks.pop().unwrap().await
         while mov_tasks.len() > 0:
@@ -405,6 +415,8 @@ fn main:
             let m3 = dyn_sw.run(w0_tid)
             let m4 = dyn_sw.run(w0_tid)
             let m5 = dyn_sw.run_default(w0_tid, false)
+            if g_migrated_count.load(.Acquire) == 0:
+                wait_for_migration()
             assert(p1.await >= 1)
             assert(p2.await == 11)
             assert(m1.await == 7)
@@ -451,6 +463,7 @@ fn main:
                     with_fiber_yield()
                 ii + 1i32
             )
+        wait_for_migration()
         // Borrowed captures & synthetic select arm with Rc
         for _ in 0..8:
             let tb_rc = async:

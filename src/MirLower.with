@@ -12296,7 +12296,7 @@ impl MirBuilder:
         let stable_op = materialize_operand(recv_op, recv_type, ast.get_start(self_expr as NodeId))
         if sema.type_is_task(recv_type) and recv_op >= 0 and (body.operand_kinds[recv_op] == OperandKind.OK_COPY or body.operand_kinds[recv_op] == OperandKind.OK_MOVE):
             let recv_place = body.operand_d0[recv_op]
-            if recv_place >= 0 and recv_place != stable_op:
+            if recv_place >= 0 and recv_place != stable_op and body.place_proj_counts[recv_place] > 0:
                 let zero_rv = body.new_rvalue(RvalueKind.RK_USE, body.gen_zero_operand(recv_type), 0, 0)
                 body.push_stmt(cur_bb, StmtKind.Assign, recv_place, zero_rv, ast.get_start(self_expr as NodeId))
         let task_op = body.new_operand(OperandKind.OK_COPY, stable_op)

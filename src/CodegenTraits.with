@@ -796,7 +796,7 @@ impl Codegen:
             var fv: i64 = 0
             var ft: i64 = 0
             var wrapper_fn_sym: i32 = 0
-            var wrapper_sema_sym: i32 = 0
+            var wrapper_sema_sym = 0
             if row >= 0:
                 let cmf = ensure_concrete_mir_function(0, sema.dyn_impl_row_sig(row), sema.dyn_impl_row_mono_sym(row), 0, "dyn trait method " ++ type_name ++ "." ++ method_text)
                 fv = cmf.value
@@ -935,8 +935,8 @@ impl Codegen:
     mut fn define_task_result_drop_thunks():
         var ti = 0
         while ti < task_drop_thunks.len():
-            let thunk: i64 = task_drop_thunks[ti]
-            let sema_ty: i32 = task_drop_thunk_types[ti]
+            let thunk = task_drop_thunks[ti]
+            let sema_ty = task_drop_thunk_types[ti]
             ti = ti + 1
             if wl_is_declaration(thunk) == 0:
                 continue
@@ -1787,7 +1787,7 @@ impl Codegen:
         var all_match = true
         for fi in 0..source_field_count:
             let field_name = if is_generic_struct: sema.type_reflection_field_name(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3)]
-            let field_tid: i32 = if is_generic_struct: sema.type_reflection_field_type_frozen(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3 + 1)]
+            let field_tid = if is_generic_struct: sema.type_reflection_field_type_frozen(resolved as i32, fi) else: sema.type_extra[(te_start + fi * 3 + 1)]
             let default_node = if is_generic_struct: 0 else: sema.type_extra[(te_start + fi * 3 + 2)]
             let llvm_idx = get_llvm_field_index(struct_ty, fi)
             if llvm_idx < 0 or llvm_idx >= llvm_field_count:

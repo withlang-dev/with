@@ -10006,7 +10006,7 @@ impl Codegen:
             let await_task_sema_ty = mir_operand_sema_type(body, await_op_id)
             if mir_generic_base_name(await_task_sema_ty) == "ScopedTask":
                 scoped_task_await = true
-            var cleanup_skip_bb: i64 = 0
+            var cleanup_skip_bb = 0i64
             if intrinsic == MirIntrinsic.FIBER_CLEANUP_AWAIT:
                 let live_cell = wl_build_icmp(builder, wl_int_ne(), rbuf, wl_const_null(wl_ptr_type(context)))
                 let live_bb = wl_append_bb(context, current_function, "cleanup.live")
@@ -10024,9 +10024,9 @@ impl Codegen:
             let aa: List[i64] = []
             aa.push(fid)
             wl_build_call(builder, await_ft, await_fn, list_data_i64(aa), 1)
-            var await_outcome_val: i64 = 0
-            var await_free_check_bb: i64 = 0
-            var await_done_bb: i64 = 0
+            var await_outcome_val = 0i64
+            var await_free_check_bb = 0i64
+            var await_done_bb = 0i64
             if intrinsic == MirIntrinsic.FIBER_AWAIT:
                 var ao_fn = wl_get_named_function(llmod, "with_fiber_await_outcome")
                 if ao_fn == 0:
