@@ -3,14 +3,43 @@
 // Included only in the hosted-runtime (Profile C) D30 bundle, never in
 // hosted-no-runtime (`rt_no_runtime`).
 
+use rt.rt_core
+
 extern fn rt_net_wsa_ensure() -> i32
+extern fn rt_clock_ns() -> i64
+extern fn rt_sysinfo(out_raw: *mut u8) -> i32
+extern fn rt_nanosleep(ns: i64) -> i32
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 extern fn VirtualProtect(addr: *mut u8, size: u64, new_protect: u32, old_protect: *mut u32) -> i32
 extern fn AddVectoredExceptionHandler(first: u32, handler: *mut u8) -> *mut u8
 extern fn RemoveVectoredExceptionHandler(handle: *mut u8) -> u32
 extern fn abort()
+@[link_name("AcquireSRWLockExclusive")]
+extern fn rt_os_win_acquire_srw(lock: *mut u8)
+@[link_name("ReleaseSRWLockExclusive")]
+extern fn rt_os_win_release_srw(lock: *mut u8)
+@[link_name("SleepConditionVariableSRW")]
+extern fn rt_os_win_sleep_cv_srw(cond: *mut u8, lock: *mut u8, ms: u32, flags: u32) -> i32
+@[link_name("WakeConditionVariable")]
+extern fn rt_os_win_wake_cv(cond: *mut u8)
+@[link_name("SwitchToThread")]
+extern fn rt_os_win_switch_to_thread() -> i32
+@[link_name("FlsAlloc")]
+extern fn rt_os_win_fls_alloc(cb: *const u8) -> u32
+@[link_name("FlsGetValue")]
+extern fn rt_os_win_fls_get(idx: u32) -> *mut u8
+@[link_name("FlsSetValue")]
+extern fn rt_os_win_fls_set(idx: u32, val: *const u8) -> i32
 
 let WIN_FIBER_PAGE_READWRITE: u32 = 4 as u32
 let WIN_FIBER_PAGE_GUARD: u32 = 0x100 as u32
+let WIN_FLS_OUT_OF_INDEXES: u32 = 0xFFFFFFFFu32
+let WIN_MAX_REL_WAIT_MS: i64 = 1000000000
+
+var rt_os_wait_fls_state: Atomic[i32]
+var rt_os_wait_fls_lock: Atomic[i32]
+var rt_os_wait_fls_idx: u32 = 0
+var rt_os_cached_cpu_count: Atomic[i32]
 
 pub fn rt_fiber_page_size() -> i64:
     4096
@@ -45,13 +74,164 @@ pub fn rt_fiber_remove_veh(handle: *mut u8) -> i32:
 pub fn rt_compat_install_interrupt_handlers():
     let _wsa = rt_net_wsa_ensure()
 
+pub fn rt_os_wait_tls_init(dtor: *const u8) -> i32:
+    let st = rt_os_wait_fls_state.load(.Acquire)
+    if st == 1:
+        return 0
+    if st < 0:
+        return -1
+    while rt_os_wait_fls_lock.swap(1, .Acquire) != 0:
+        let _ = rt_nanosleep(1000)
+    if rt_os_wait_fls_state.load(.Acquire) == 0:
+        let idx = rt_os_win_fls_alloc(dtor)
+        if idx != WIN_FLS_OUT_OF_INDEXES:
+            rt_os_wait_fls_idx = idx
+            rt_os_wait_fls_state.store(1, .Release)
+        else:
+            rt_os_wait_fls_state.store(-1, .Release)
+    let ok = rt_os_wait_fls_state.load(.Acquire) == 1
+    rt_os_wait_fls_lock.store(0, .Release)
+    if ok: 0 else: -1
+
+@[noinline]
+pub fn rt_os_wait_tls_get() -> *mut u8:
+    if rt_os_wait_fls_state.load(.Acquire) != 1:
+        return 0 as *mut u8
+    rt_os_win_fls_get(rt_os_wait_fls_idx)
+
+pub fn rt_os_wait_tls_set(val: *mut u8) -> i32:
+    if rt_os_wait_fls_state.load(.Acquire) != 1:
+        return -1
+    if rt_os_win_fls_set(rt_os_wait_fls_idx, val as *const u8) != 0: 0 else: -1
+
+pub fn rt_os_sema_init(mutex_buf: *mut u8, cond_buf: *mut u8) -> i32:
+    unsafe:
+        *(mutex_buf as *mut u64) = 0u64
+        *(cond_buf as *mut u64) = 0u64
+    0
+
+pub fn rt_os_sema_destroy(_mutex_buf: *mut u8, _cond_buf: *mut u8) {}
+
+pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32, ns: i64) -> i32:
+    var start: i64 = 0
+    if ns >= 0:
+        start = rt_clock_ns()
+    rt_os_win_acquire_srw(mutex_buf)
+    while true:
+        let c = unsafe *count_ptr
+        if c > 0:
+            unsafe *count_ptr = c - 1
+            rt_os_win_release_srw(mutex_buf)
+            return 0
+        if ns >= 0:
+            let spent = rt_clock_ns() - start
+            if spent >= ns:
+                rt_os_win_release_srw(mutex_buf)
+                return -1
+            let rem_ns = ns - spent
+            let rem_ms_raw = (rem_ns + 999999) / 1000000
+            let clamped = rem_ms_raw > WIN_MAX_REL_WAIT_MS
+            let wait_ms = if clamped: WIN_MAX_REL_WAIT_MS as u32 else: (if rem_ms_raw > 0: rem_ms_raw as u32 else: 1u32)
+            let ok = rt_os_win_sleep_cv_srw(cond_buf, mutex_buf, wait_ms, 0u32)
+            if ok == 0 and not clamped:
+                rt_os_win_release_srw(mutex_buf)
+                return -1
+        else:
+            if rt_os_win_sleep_cv_srw(cond_buf, mutex_buf, 0xFFFFFFFFu32, 0u32) == 0:
+                rt_os_win_release_srw(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: SleepConditionVariableSRW(INFINITE) failed", "", 0)
+    0
+
+pub fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32):
+    rt_os_win_acquire_srw(mutex_buf)
+    let c = (unsafe *count_ptr) + 1
+    unsafe *count_ptr = c
+    if c > 0:
+        rt_os_win_wake_cv(cond_buf)
+    rt_os_win_release_srw(mutex_buf)
+
+pub fn rt_os_yield():
+    let _ = rt_os_win_switch_to_thread()
+
+pub fn rt_os_cpu_count() -> i32:
+    let cached = rt_os_cached_cpu_count.load(.Acquire)
+    if cached > 0:
+        return cached
+    var buf: [24]u8 = [0 as u8; 24]
+    let p = (&raw mut buf) as *mut [24]u8 as *mut u8
+    let _ = rt_sysinfo(p)
+    let cores_raw = unsafe *(p as *const i64)
+    let cores = if cores_raw > 0 and cores_raw < 4096: cores_raw as i32 else: 1
+    rt_os_cached_cpu_count.store(cores, .Release)
+    cores
+
+pub fn rt_os_is_big_endian() -> i32:
+    0
+
+pub fn rt_os_has_capability_pointers() -> i32:
+    0
+
 contract ucrt:
     domain errno thread
     domain environ process written by any
     domain locale process written by any
+    // Win32 VirtualProtect: updates page protection flags; does not modify
+    // process environment or locale.
     fn VirtualProtect
+        preserves domain environ
+        preserves domain locale
+    // Win32 AddVectoredExceptionHandler: registers a vectored exception
+    // handler; does not modify process environment or locale.
     fn AddVectoredExceptionHandler
+        preserves domain environ
+        preserves domain locale
+    // Win32 RemoveVectoredExceptionHandler: unregisters a vectored exception
+    // handler; does not modify process environment or locale.
     fn RemoveVectoredExceptionHandler
+        preserves domain environ
+        preserves domain locale
+    // C abort (C11 7.22.4.1): terminates the process abnormally; does not
+    // modify process environment or locale.
     fn abort
+        preserves domain environ
+        preserves domain locale
+    // Win32 AcquireSRWLockExclusive: acquires an SRW lock; does not modify
+    // process environment or locale.
+    fn rt_os_win_acquire_srw
+        preserves domain environ
+        preserves domain locale
+    // Win32 ReleaseSRWLockExclusive: releases an SRW lock; does not modify
+    // process environment or locale.
+    fn rt_os_win_release_srw
+        preserves domain environ
+        preserves domain locale
+    // Win32 SleepConditionVariableSRW: waits on a condition variable; does not
+    // modify process environment or locale.
+    fn rt_os_win_sleep_cv_srw
+        preserves domain environ
+        preserves domain locale
+    // Win32 WakeConditionVariable: wakes one waiter on a condition variable;
+    // does not modify process environment or locale.
+    fn rt_os_win_wake_cv
+        preserves domain environ
+        preserves domain locale
+    // Win32 SwitchToThread: yields execution to another ready thread; does not
+    // modify process environment or locale.
+    fn rt_os_win_switch_to_thread
+        preserves domain environ
+        preserves domain locale
+    // Win32 FlsAlloc: allocates a fiber-local storage index with optional
+    // destructor; does not modify process environment or locale.
+    fn rt_os_win_fls_alloc
+        preserves domain environ
+        preserves domain locale
+    // Win32 FlsGetValue: reads a fiber-local storage slot; does not modify
+    // process environment or locale.
+    fn rt_os_win_fls_get
+        preserves domain environ
+        preserves domain locale
+    // Win32 FlsSetValue: stores a fiber-local storage slot; does not modify
+    // process environment or locale.
+    fn rt_os_win_fls_set
         preserves domain environ
         preserves domain locale

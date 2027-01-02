@@ -337,7 +337,7 @@ fn br_target_is_hosted(tag: &str) -> bool:
     tag == "darwin_aarch64" or tag == "linux_x86_64" or tag == "linux_aarch64" or tag == "windows_x86_64" or tag == "windows_aarch64"
 
 fn br_stem_is_fiber_only(stem: &str) -> bool:
-    stem == "fiber_runtime" or stem == "channel_runtime" or stem == "fiber_stubs" or stem.starts_with("fiber_core_") or stem.starts_with("fiber_platform_")
+    stem == "channel_runtime" or stem.starts_with("fiber_")
 
 fn br_rt_modules_column_for_target(fs: &ToolFs, target_tag: &str, want_no_runtime: bool) -> str:
     if not fs.exists("rt/modules.tsv"):

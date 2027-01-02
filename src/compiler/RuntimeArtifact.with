@@ -84,7 +84,7 @@ fn rt_inventory_fail(msg: &str) -> RtInventoryParse:
     RtInventoryParse { ok: false, error: msg.to_owned(), rows: List[RtInventoryRow].with_capacity(0) }
 
 fn rt_stem_is_fiber_only(stem: &str) -> bool:
-    stem == "fiber_runtime" or stem == "channel_runtime" or stem == "fiber_stubs" or stem.starts_with("fiber_core_") or stem.starts_with("fiber_platform_")
+    stem == "channel_runtime" or stem.starts_with("fiber_")
 
 fn rt_inventory_parse(tsv_text: &str) -> RtInventoryParse:
     var rows = List[RtInventoryRow].with_capacity(0)

@@ -42,6 +42,8 @@ extern fn WakeAllConditionVariable(cond: *mut u8)
 extern fn with_fiber_switch(save: *mut u8, restore: *mut u8) -> Unit
 extern fn with_fiber_prepare_initial_context(ctx: *mut u8, stack: *mut u8, stack_size: i64) -> Unit
 extern fn with_fiber_cell_producer_abort(cell: *mut u8)
+extern fn rt_os_wait_rec_release_current_thread()
+extern fn rt_sudog_pool_drain_shutdown()
 
 let MAX_FIBERS: i32 = 1024
 let MAX_FIBER_WORKERS: i32 = 8
@@ -973,6 +975,7 @@ pub fn with_runtime_core_init():
     fiber_pool_reuse_count = 0
     fiber_pool_alloc_count = 0
     free_fiber_pool()
+    rt_sudog_pool_drain_shutdown()
     live_fiber_count = 0
     fiber_steal_attempts = 0
     fiber_steal_events = 0
@@ -1543,6 +1546,7 @@ pub fn with_runtime_core_shutdown():
     panicked_fiber_head = 0
     panicked_fiber_count = 0
     free_fiber_pool()
+    rt_sudog_pool_drain_shutdown()
     i = 0
     while i < MAX_FIBER_WORKERS:
         let ffi_stack = worker_ffi_stacks[i]
@@ -1571,8 +1575,59 @@ pub fn with_runtime_core_shutdown():
     runtime_wrapper_nesting = 0
     runtime_lifecycle_state = 0
     scheduler_unlock()
+    rt_os_wait_rec_release_current_thread()
     if had_unhandled_panic:
         rt_exit(1)
+
+pub fn with_fiber_runnable_count() -> i32:
+    scheduler_lock()
+    let c = total_queued_fibers()
+    scheduler_unlock()
+    c
+
+pub fn with_fiber_running_count() -> i32:
+    scheduler_lock()
+    let c = scheduler_running_fibers
+    scheduler_unlock()
+    c
+
+pub fn with_fiber_parked_count() -> i32:
+    0
+
+pub fn with_fiber_finishing_count() -> i32:
+    0
+
+pub fn with_fiber_live_accounting_count() -> i32:
+    scheduler_lock()
+    let c = total_queued_fibers() + scheduler_running_fibers
+    scheduler_unlock()
+    c
+
+pub fn rt_fiber_current_worker_hint() -> i32:
+    current_worker_index_strict()
+
+pub fn rt_fiber_ready_id(_wanted_id: i32, _expected_ptr: i64) -> i32:
+    0
+
+pub fn rt_fiber_attach_child(_parent_fid: i32, _child_fid: i32) -> i32:
+    0
+
+pub fn rt_fiber_attach_child_to_current(_child_fid: i32) -> i32:
+    0
+
+pub fn rt_fiber_detach_child(_child_fid: i32) {}
+
+pub fn rt_fiber_park_await(_target_fid: i32, _allow_cancel: i32) -> i32:
+    with_fiber_yield()
+    0
+
+pub unsafe fn rt_fiber_park_select(_fiber_ids: *const i32, _count: i32) -> i32:
+    with_fiber_yield()
+    0
+
+pub fn rt_os_join_wait_hook(_lifecycle_raw: *mut u8, _done_bit: i32, _waiter_slot_raw: *mut u8) {}
+
+pub fn rt_os_join_wake_hook(_waiter_token: *mut u8) {}
 
 pub fn with_runtime_core_has_fibers() -> i32:
     scheduler_lock()

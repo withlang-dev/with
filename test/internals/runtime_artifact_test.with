@@ -186,11 +186,11 @@ fn test_inventory_parse_and_embedded_parity():
     assert(parsed_lf.rows.len() == parsed_crlf.rows.len())
 
     let expected_tags = [
-        ("linux_x86_64", 1, "rt/linux_x86_64.with", "rt/fiber_core_darwin.with", 8, 5),
-        ("linux_aarch64", 2, "rt/linux_aarch64.with", "rt/fiber_core_darwin.with", 8, 5),
-        ("darwin_aarch64", 4, "rt/darwin_aarch64.with", "rt/fiber_core_darwin.with", 8, 5),
-        ("windows_x86_64", 5, "rt/windows_x86_64.with", "rt/fiber_core_windows.with", 8, 5),
-        ("windows_aarch64", 6, "rt/windows_aarch64.with", "rt/fiber_core_windows.with", 8, 5),
+        ("linux_x86_64", 1, "rt/linux_x86_64.with", "rt/fiber_core_darwin.with", 9, 5),
+        ("linux_aarch64", 2, "rt/linux_aarch64.with", "rt/fiber_core_darwin.with", 9, 5),
+        ("darwin_aarch64", 4, "rt/darwin_aarch64.with", "rt/fiber_core_darwin.with", 9, 5),
+        ("windows_x86_64", 5, "rt/windows_x86_64.with", "rt/fiber_core_windows.with", 9, 5),
+        ("windows_aarch64", 6, "rt/windows_aarch64.with", "rt/fiber_core_windows.with", 9, 5),
         ("wasm32", 7, "rt/wasm.with", "rt/fiber_stubs.with", 5, 0),
         ("wasm64", 8, "rt/wasm.with", "rt/fiber_stubs.with", 5, 0),
     ]

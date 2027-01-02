@@ -7,8 +7,11 @@
 use rt.rt_core
 
 extern fn rt_page_size() -> i64
+extern fn rt_clock_ns() -> i64
+extern fn rt_sysinfo(out_raw: *mut u8) -> i32
 extern fn rt_platform_handle_interrupt_signal(signo: i32) -> Never
 extern fn rt_nanosleep(ns: i64) -> i32
+extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
 @[link_name("sigaltstack")]
 extern fn rt_libc_sigaltstack(ss: *const u8, old_ss: *mut u8) -> i32
 @[link_name("sigaction")]
@@ -23,10 +26,26 @@ extern fn rt_fiber_libc_pthread_key_create(key: *mut u64, destructor: *const u8)
 extern fn rt_fiber_libc_pthread_getspecific(key: u64) -> *mut u8
 @[link_name("pthread_setspecific")]
 extern fn rt_fiber_libc_pthread_setspecific(key: u64, value: *const u8) -> i32
+@[link_name("pthread_mutex_init")]
+extern fn rt_os_libc_pthread_mutex_init(mutex: *mut u8, attr: *const u8) -> i32
+@[link_name("pthread_mutex_destroy")]
+extern fn rt_os_libc_pthread_mutex_destroy(mutex: *mut u8) -> i32
+@[link_name("pthread_mutex_lock")]
+extern fn rt_os_libc_pthread_mutex_lock(mutex: *mut u8) -> i32
+@[link_name("pthread_mutex_unlock")]
+extern fn rt_os_libc_pthread_mutex_unlock(mutex: *mut u8) -> i32
 @[link_name("pthread_cond_init")]
 extern fn rt_fiber_libc_pthread_cond_init(cond: *mut u8, attr: *const u8) -> i32
+@[link_name("pthread_cond_destroy")]
+extern fn rt_os_libc_pthread_cond_destroy(cond: *mut u8) -> i32
+@[link_name("pthread_cond_wait")]
+extern fn rt_os_libc_pthread_cond_wait(cond: *mut u8, mutex: *mut u8) -> i32
+@[link_name("pthread_cond_signal")]
+extern fn rt_os_libc_pthread_cond_signal(cond: *mut u8) -> i32
 @[link_name("pthread_cond_timedwait_relative_np")]
 extern fn rt_fiber_libc_pthread_cond_timedwait_rel(cond: *mut u8, mutex: *mut u8, rel: *const u8) -> i32
+@[link_name("sched_yield")]
+extern fn rt_os_libc_sched_yield() -> i32
 
 let DARWIN_SS_ONSTACK: i32 = 1
 let DARWIN_SS_DISABLE: i32 = 4
@@ -34,10 +53,19 @@ let DARWIN_SIGSTKSZ: i64 = 131072
 let DARWIN_SA_FLAGS: i32 = 0x0040 | 0x0001
 let DARWIN_SIGSEGV: i32 = 11
 let DARWIN_SIGBUS: i32 = 10
+let DARWIN_EINTR: i32 = 4
+let DARWIN_ETIMEDOUT: i32 = 60
+// Clamp each relative wait chunk to 1e15 ns (~11.5 days) so Apple's psynch
+// cvwait never overflows u64 nanoseconds when callers pass huge ns (e.g. i64::MAX).
+let DARWIN_MAX_REL_WAIT_NS: i64 = 1000000000000000
 
 var rt_fiber_tls_key_state: Atomic[i32]
 var rt_fiber_tls_key_lock: Atomic[i32]
 var rt_fiber_tls_key: u64 = 0
+var rt_os_wait_tls_key_state: Atomic[i32]
+var rt_os_wait_tls_key_lock: Atomic[i32]
+var rt_os_wait_tls_key: u64 = 0
+var rt_os_cached_cpu_count: Atomic[i32]
 
 pub fn rt_fiber_page_size() -> i64:
     rt_page_size()
@@ -116,6 +144,124 @@ pub fn rt_fiber_cond_timedwait_ms(cond: *mut u8, mutex: *mut u8, ms: i64) -> i32
     darwin_fiber_store_i64(ts_base, 0, clamped / 1000)
     darwin_fiber_store_i64(ts_base, 8, (clamped % 1000) * 1000000)
     rt_fiber_libc_pthread_cond_timedwait_rel(cond, mutex, ts_base as *const u8)
+
+pub fn rt_os_wait_tls_init(dtor: *const u8) -> i32:
+    let st = rt_os_wait_tls_key_state.load(.Acquire)
+    if st == 1:
+        return 0
+    if st < 0:
+        return -1
+    while rt_os_wait_tls_key_lock.swap(1, .Acquire) != 0:
+        let _ = rt_nanosleep(1000)
+    if rt_os_wait_tls_key_state.load(.Acquire) == 0:
+        var k: u64 = 0
+        let rc = rt_fiber_libc_pthread_key_create(&raw mut k, dtor)
+        if rc == 0:
+            rt_os_wait_tls_key = k
+            rt_os_wait_tls_key_state.store(1, .Release)
+        else:
+            rt_os_wait_tls_key_state.store(-1, .Release)
+    let ok = rt_os_wait_tls_key_state.load(.Acquire) == 1
+    rt_os_wait_tls_key_lock.store(0, .Release)
+    if ok: 0 else: -1
+
+@[noinline]
+pub fn rt_os_wait_tls_get() -> *mut u8:
+    if rt_os_wait_tls_key_state.load(.Acquire) != 1:
+        return 0 as *mut u8
+    rt_fiber_libc_pthread_getspecific(rt_os_wait_tls_key)
+
+pub fn rt_os_wait_tls_set(val: *mut u8) -> i32:
+    if rt_os_wait_tls_key_state.load(.Acquire) != 1:
+        return -1
+    if rt_fiber_libc_pthread_setspecific(rt_os_wait_tls_key, val as *const u8) == 0: 0 else: -1
+
+// Go runtime/os_darwin.go:25-88 (semacreate / semasleep / semawakeup).
+pub fn rt_os_sema_init(mutex_buf: *mut u8, cond_buf: *mut u8) -> i32:
+    if rt_os_libc_pthread_mutex_init(mutex_buf, 0 as *const u8) != 0:
+        return -1
+    if rt_fiber_libc_pthread_cond_init(cond_buf, 0 as *const u8) != 0:
+        let _ = rt_os_libc_pthread_mutex_destroy(mutex_buf)
+        return -1
+    0
+
+pub fn rt_os_sema_destroy(mutex_buf: *mut u8, cond_buf: *mut u8):
+    let _ = rt_os_libc_pthread_cond_destroy(cond_buf)
+    let _ = rt_os_libc_pthread_mutex_destroy(mutex_buf)
+
+pub fn rt_os_sema_sleep(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32, ns: i64) -> i32:
+    var start: i64 = 0
+    if ns >= 0:
+        start = rt_clock_ns()
+    if rt_os_libc_pthread_mutex_lock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_sleep: pthread_mutex_lock failed", "", 0)
+    while true:
+        let c = unsafe *count_ptr
+        if c > 0:
+            unsafe *count_ptr = c - 1
+            if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
+            return 0
+        if ns >= 0:
+            let spent = rt_clock_ns() - start
+            if spent >= ns:
+                if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                    with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
+                return -1
+            let rem_raw = ns - spent
+            let clamped = rem_raw > DARWIN_MAX_REL_WAIT_NS
+            let rem = if clamped: DARWIN_MAX_REL_WAIT_NS else: rem_raw
+            var ts: [16]u8 = [0 as u8; 16]
+            let ts_base = (&raw mut ts) as *mut [16]u8 as i64
+            darwin_fiber_store_i64(ts_base, 0, rem / 1000000000)
+            darwin_fiber_store_i64(ts_base, 8, rem % 1000000000)
+            let err = rt_fiber_libc_pthread_cond_timedwait_rel(cond_buf, mutex_buf, ts_base as *const u8)
+            if err == DARWIN_ETIMEDOUT and not clamped:
+                if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+                    with_panic_ref("rt_os_sema_sleep: pthread_mutex_unlock failed", "", 0)
+                return -1
+            if err != 0 and err != DARWIN_ETIMEDOUT and err != DARWIN_EINTR:
+                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: pthread_cond_timedwait_relative_np failed", "", 0)
+        else:
+            let err = rt_os_libc_pthread_cond_wait(cond_buf, mutex_buf)
+            if err != 0 and err != DARWIN_EINTR:
+                let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+                with_panic_ref("rt_os_sema_sleep: pthread_cond_wait failed", "", 0)
+    0
+
+pub fn rt_os_sema_wakeup(mutex_buf: *mut u8, cond_buf: *mut u8, count_ptr: *mut i32):
+    if rt_os_libc_pthread_mutex_lock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_wakeup: pthread_mutex_lock failed", "", 0)
+    let c = (unsafe *count_ptr) + 1
+    unsafe *count_ptr = c
+    if c > 0:
+        if rt_os_libc_pthread_cond_signal(cond_buf) != 0:
+            let _ = rt_os_libc_pthread_mutex_unlock(mutex_buf)
+            with_panic_ref("rt_os_sema_wakeup: pthread_cond_signal failed", "", 0)
+    if rt_os_libc_pthread_mutex_unlock(mutex_buf) != 0:
+        with_panic_ref("rt_os_sema_wakeup: pthread_mutex_unlock failed", "", 0)
+
+pub fn rt_os_yield():
+    let _ = rt_os_libc_sched_yield()
+
+pub fn rt_os_cpu_count() -> i32:
+    let cached = rt_os_cached_cpu_count.load(.Acquire)
+    if cached > 0:
+        return cached
+    var buf: [24]u8 = [0 as u8; 24]
+    let p = (&raw mut buf) as *mut [24]u8 as *mut u8
+    let _ = rt_sysinfo(p)
+    let cores_raw = unsafe *(p as *const i64)
+    let cores = if cores_raw > 0 and cores_raw < 4096: cores_raw as i32 else: 1
+    rt_os_cached_cpu_count.store(cores, .Release)
+    cores
+
+pub fn rt_os_is_big_endian() -> i32:
+    0
+
+pub fn rt_os_has_capability_pointers() -> i32:
+    0
 
 pub fn rt_fiber_install_thread_alt_stack(alt_stack: *mut u8, alt_stack_size: i64, saved_old_out: *mut u8) -> i32:
     let page_sz = rt_page_size()
@@ -246,5 +392,45 @@ contract libc:
     // variable with a relative timeout; does not modify the process
     // environment or locale.
     fn rt_fiber_libc_pthread_cond_timedwait_rel
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_mutex_init(3): initializes a mutex; does not modify the
+    // process environment or locale.
+    fn rt_os_libc_pthread_mutex_init
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_mutex_destroy(3): destroys an unlocked mutex; does not
+    // modify the process environment or locale.
+    fn rt_os_libc_pthread_mutex_destroy
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_mutex_lock(3): locks a mutex; does not modify the process
+    // environment or locale.
+    fn rt_os_libc_pthread_mutex_lock
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_mutex_unlock(3): unlocks a mutex; does not modify the
+    // process environment or locale.
+    fn rt_os_libc_pthread_mutex_unlock
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_cond_destroy(3): destroys an unused condition variable;
+    // does not modify the process environment or locale.
+    fn rt_os_libc_pthread_cond_destroy
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_cond_wait(3): waits on a condition variable; does not
+    // modify the process environment or locale.
+    fn rt_os_libc_pthread_cond_wait
+        preserves domain environ
+        preserves domain locale
+    // POSIX pthread_cond_signal(3): wakes one thread waiting on a condition
+    // variable; does not modify the process environment or locale.
+    fn rt_os_libc_pthread_cond_signal
+        preserves domain environ
+        preserves domain locale
+    // POSIX sched_yield(2): yields the calling thread; does not modify the
+    // process environment or locale.
+    fn rt_os_libc_sched_yield
         preserves domain environ
         preserves domain locale

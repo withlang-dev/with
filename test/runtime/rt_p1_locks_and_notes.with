@@ -1,0 +1,598 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Phase 1 dual-mode lock, note, alignment, TLS teardown, and nested
+// rt_critical_* verification suite across normal, WITH_DEBUG_ALLOC=1
+// (leak count=0), and WITH_ALLOC_SYSTEM=1 allocators.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const LOCKS_PROG: str = """use std.thread
+
+extern fn rt_clock_ns() -> i64
+extern fn rt_nanosleep(ns: i64) -> i32
+extern fn rt_critical_enter() -> u64
+extern fn rt_critical_exit(token: u64)
+extern fn rt_critical_irq_is_enabled() -> i32
+extern fn rt_critical_depth() -> i32
+extern fn rt_critical_set_irq_enabled_for_test(enabled: i32) -> i32
+extern fn rt_os_wait_rec_current() -> *mut u8
+extern fn rt_os_wait_rec_verify_alignment(rec: *mut u8) -> i32
+extern fn rt_os_wait_rec_sema_count(rec: *mut u8) -> i32
+extern fn rt_semacreate_rec(rec: *mut u8)
+extern fn rt_semasleep_rec(rec: *mut u8, ns: i64) -> i32
+extern fn rt_semawakeup_rec(rec: *mut u8)
+extern fn rt_note_clear(note_key: *mut u64)
+extern fn rt_note_wakeup(note_key: *mut u64)
+extern fn rt_note_sleep(note_key: *mut u64)
+extern fn rt_note_tsleep(note_key: *mut u64, ns_arg: i64) -> i32
+extern fn rt_mutex_spinbit_lock(key_ptr: *mut u64)
+extern fn rt_mutex_spinbit_lock_hooked(key_ptr: *mut u64, on_before_enqueue: *const u8, hook_ctx: *mut u8)
+extern fn rt_mutex_spinbit_unlock(key_ptr: *mut u64)
+extern fn rt_mutex_spinbit_contended(key_ptr: *mut u64) -> i32
+extern fn rt_mutex_linear_lock(l: *mut u8)
+extern fn rt_mutex_linear_lock_timeout(l: *mut u8, timeout_ns: i64) -> i32
+extern fn rt_mutex_linear_lock_hooked(l: *mut u8, on_before_enqueue: *const u8, hook_ctx: *mut u8)
+extern fn rt_mutex_linear_unlock(l: *mut u8)
+extern fn rt_mutex_linear_contended(l: *mut u8) -> i32
+extern fn rt_mutex_linear_set_critical_guard_for_test(enabled: i32) -> i32
+extern fn rt_mutex_target_supports_spinbit() -> i32
+extern fn rt_mutex_mode() -> i32
+extern fn rt_mutex_set_mode_for_test(mode: i32) -> i32
+extern fn with_thread_detached_live_count() -> i64
+
+var g_hook_hit: Atomic[i32]
+var g_hook_unlock_done: Atomic[i32]
+var g_hook_count: Atomic[i32]
+
+var g_spin_key: u64 = 0u64
+var g_spin_counter: i64 = 0
+
+var g_lin_buf: [24]u8 = [0u8; 24]
+var g_lin_counter: i64 = 0
+
+var g_crit_counter: i64 = 0
+
+var g_note_key: u64 = 0u64
+var g_race_go: Atomic[i32]
+var g_race_done: Atomic[i32]
+var g_race_woken: Atomic[i32]
+var g_race_timed_out: Atomic[i32]
+
+var g_lin_race_buf: [24]u8 = [0u8; 24]
+var g_lin_race_counter: i64 = 0
+var g_lin_race_phase: Atomic[i32]
+var g_lin_race_acquired: Atomic[i32]
+var g_lin_race_timeouts: Atomic[i32]
+
+var g_align_bad: Atomic[i32]
+var g_tls_done: Atomic[i32]
+var g_lin_multi_buf: [24]u8 = [0u8; 24]
+var g_lin_multi_counter: i64 = 0
+var g_lin_multi_t_ready: Atomic[i32]
+var g_lin_multi_v_ready: Atomic[i32]
+var g_lin_multi_bad_sema: Atomic[i32]
+var g_drop_race_ran: Atomic[i32]
+
+fn hook_before_enqueue(_ctx: *mut u8):
+    let _ = g_hook_count.fetch_add(1, .AcqRel)
+    g_hook_hit.store(1, .Release)
+    while g_hook_unlock_done.load(.Acquire) == 0:
+        unsafe:
+            let _ = rt_nanosleep(50000)
+
+fn lin_ptr() -> *mut u8:
+    unsafe { (&raw mut g_lin_buf) as *mut [24]u8 as *mut u8 }
+
+fn lin_race_ptr() -> *mut u8:
+    unsafe { (&raw mut g_lin_race_buf) as *mut [24]u8 as *mut u8 }
+
+fn lin_multi_ptr() -> *mut u8:
+    unsafe { (&raw mut g_lin_multi_buf) as *mut [24]u8 as *mut u8 }
+
+fn spin_key_ptr() -> *mut u64:
+    unsafe { &raw mut g_spin_key }
+
+fn note_key_ptr() -> *mut u64:
+    unsafe { &raw mut g_note_key }
+
+fn test_nested_critical_section():
+    unsafe:
+        assert(rt_critical_irq_is_enabled() == 1, "IRQs should start enabled")
+        assert(rt_critical_depth() == 0, "depth should start 0")
+
+        let t1 = rt_critical_enter()
+        assert(rt_critical_irq_is_enabled() == 0, "outer enter must mask IRQs")
+        assert(rt_critical_depth() == 1, "outer enter depth must be 1")
+
+        let t2 = rt_critical_enter()
+        assert(rt_critical_irq_is_enabled() == 0, "nested enter keeps IRQs masked")
+        assert(rt_critical_depth() == 2, "nested enter depth must be 2")
+
+        let t3 = rt_critical_enter()
+        assert(rt_critical_irq_is_enabled() == 0, "depth 3 keeps IRQs masked")
+        assert(rt_critical_depth() == 3, "depth must be 3")
+
+        rt_critical_exit(t3)
+        assert(rt_critical_irq_is_enabled() == 0, "exiting depth 3 must NOT unmask IRQs")
+        assert(rt_critical_depth() == 2, "depth must be 2")
+
+        rt_critical_exit(t2)
+        assert(rt_critical_irq_is_enabled() == 0, "exiting depth 2 must NOT unmask IRQs")
+        assert(rt_critical_depth() == 1, "depth must be 1")
+
+        rt_critical_exit(t1)
+        assert(rt_critical_irq_is_enabled() == 1, "outer exit must restore IRQs enabled")
+        assert(rt_critical_depth() == 0, "depth must return to 0")
+
+        // Enter when IRQs were ALREADY disabled: outer exit must preserve disabled!
+        let prev = rt_critical_set_irq_enabled_for_test(0)
+        assert(prev == 1, "expected previous enabled=1")
+        assert(rt_critical_irq_is_enabled() == 0, "IRQs manually disabled")
+        let d1 = rt_critical_enter()
+        let d2 = rt_critical_enter()
+        rt_critical_exit(d2)
+        assert(rt_critical_irq_is_enabled() == 0, "still disabled after inner exit")
+        rt_critical_exit(d1)
+        assert(rt_critical_irq_is_enabled() == 0, "outer exit must preserve prior disabled state")
+        let _ = rt_critical_set_irq_enabled_for_test(1)
+        assert(rt_critical_irq_is_enabled() == 1, "restored IRQs enabled")
+
+        g_crit_counter = 0
+    let h1 = spawn_os(() => {
+        for _ in 0..3000:
+            unsafe:
+                let tok = rt_critical_enter()
+                let inner = rt_critical_enter()
+                g_crit_counter = g_crit_counter + 1
+                rt_critical_exit(inner)
+                rt_critical_exit(tok)
+        0
+    })
+    let h2 = spawn_os(() => {
+        for _ in 0..3000:
+            unsafe:
+                let tok = rt_critical_enter()
+                g_crit_counter = g_crit_counter + 1
+                rt_critical_exit(tok)
+        0
+    })
+    assert(h1.join() == 0)
+    assert(h2.join() == 0)
+    let cc = unsafe { g_crit_counter }
+    assert(cc == 6000, f"critical section SMP counter={cc}")
+
+    // P1-2: linear mutex guarded slow path invoked while ALREADY nested inside
+    // rt_critical_enter() must preserve depth and exit cleanly without panicking.
+    unsafe:
+        for i in 0..24:
+            g_lin_buf[i] = 0u8
+        let prev_cg = rt_mutex_linear_set_critical_guard_for_test(1)
+        rt_mutex_linear_lock(lin_ptr())
+        let outer = rt_critical_enter()
+        assert(rt_critical_depth() == 1, "nested linear slow path: depth must be 1")
+        let got0 = rt_mutex_linear_lock_timeout(lin_ptr(), 0)
+        assert(got0 == 0, "nested zero-timeout linear try-lock on held lock must fail")
+        assert(rt_critical_depth() == 1, "nested linear slow path must restore depth to 1")
+        assert(rt_critical_irq_is_enabled() == 0, "IRQs must stay masked inside outer critical section")
+        rt_critical_exit(outer)
+        assert(rt_critical_depth() == 0, "depth must return to 0")
+        assert(rt_critical_irq_is_enabled() == 1, "IRQs must unmask on outer exit")
+        rt_mutex_linear_unlock(lin_ptr())
+        let _ = rt_mutex_linear_set_critical_guard_for_test(prev_cg)
+
+    // P1-6: verify target capability gate defaults to spinbit on 64-bit Darwin
+    // and respects override + auto restore.
+    unsafe:
+        assert(rt_mutex_target_supports_spinbit() == 1, "64-bit Darwin supports spinbit")
+        assert(rt_mutex_mode() == 0, "auto mode must select spinbit on 64-bit Darwin")
+        let prev_m = rt_mutex_set_mode_for_test(1)
+        assert(prev_m == 0)
+        assert(rt_mutex_mode() == 1, "override 1 must select linear")
+        let _ = rt_mutex_set_mode_for_test(-1)
+        assert(rt_mutex_mode() == 0, "auto restore (-1) must re-select spinbit")
+
+fn test_alignment_and_sema_wake_before_park():
+    unsafe:
+        let main_rec = rt_os_wait_rec_current()
+        assert(rt_os_wait_rec_verify_alignment(main_rec) == 1, "main OsWaitRecord must be 1024B-aligned")
+        assert(((main_rec as u64) & 0x3FFu64) == 0u64, "main OsWaitRecord low 10 bits must be 0")
+
+        rt_semacreate_rec(main_rec)
+        assert(rt_os_wait_rec_sema_count(main_rec) == 0, "initial sema count must be 0")
+        rt_semawakeup_rec(main_rec)
+        assert(rt_semasleep_rec(main_rec, 0) == 0, "wake-before-park must consume permit immediately")
+        assert(rt_os_wait_rec_sema_count(main_rec) == 0, "sema count must return to 0")
+
+    g_align_bad.store(0, .Release)
+    var handles: List[JoinHandle] = List.new()
+    for _ in 0..8:
+        handles.push(spawn_os(() => {
+            unsafe:
+                let r = rt_os_wait_rec_current()
+                if rt_os_wait_rec_verify_alignment(r) != 1 or ((r as u64) & 0x3FFu64) != 0u64:
+                    let _ = g_align_bad.fetch_add(1, .AcqRel)
+            0
+        }))
+    while handles.len() > 0:
+        assert(handles.remove(0).join() == 0)
+    assert(g_align_bad.load(.Acquire) == 0, "all OS thread wait records must be 1024B aligned")
+
+fn test_notes_and_timeout_race():
+    let main_rec = unsafe { rt_os_wait_rec_current() }
+
+    unsafe:
+        rt_note_clear(note_key_ptr())
+        rt_note_wakeup(note_key_ptr())
+        rt_note_sleep(note_key_ptr())
+        assert(rt_os_wait_rec_sema_count(main_rec) == 0, "note wake-before-park must not drift count")
+
+        rt_note_clear(note_key_ptr())
+        rt_note_wakeup(note_key_ptr())
+        assert(rt_note_tsleep(note_key_ptr(), 1000000) == 1, "notetsleep wake-before-park must return 1")
+        assert(rt_os_wait_rec_sema_count(main_rec) == 0, "notetsleep wake-before-park count must stay 0")
+
+        rt_note_clear(note_key_ptr())
+        assert(rt_note_tsleep(note_key_ptr(), 2000000) == 0, "notetsleep pure timeout must return 0")
+        assert(rt_os_wait_rec_sema_count(main_rec) == 0, "pure timeout count must stay 0")
+
+        // Apple psynch u64::MAX / i64::MAX clamp test: huge timeout woken in 5ms.
+        rt_note_clear(note_key_ptr())
+    let w_huge = spawn_os(() => {
+        unsafe:
+            let _ = rt_nanosleep(5000000)
+            rt_note_wakeup(note_key_ptr())
+        0
+    })
+    let t0 = unsafe { rt_clock_ns() }
+    let huge_ok = unsafe { rt_note_tsleep(note_key_ptr(), 9223372036854775807) }
+    let dt = (unsafe { rt_clock_ns() }) - t0
+    assert(w_huge.join() == 0)
+    assert(huge_ok == 1, "i64::MAX notetsleep must wait for wakeup, not overflow-timeout")
+    assert(dt >= 1000000, "i64::MAX notetsleep returned prematurely")
+    assert((unsafe { rt_os_wait_rec_sema_count(main_rec) }) == 0, "huge timeout count must stay 0")
+
+    // Timeout racing wakeup (200 rounds): sema_count must NEVER drift,
+    // and both outcomes (woken and timed_out) must genuinely occur.
+    g_race_woken.store(0, .Release)
+    g_race_timed_out.store(0, .Release)
+    for round in 0..200:
+        unsafe:
+            rt_note_clear(note_key_ptr())
+        g_race_go.store(0, .Release)
+        g_race_done.store(0, .Release)
+        let delay_ns: i64 = if (round % 4) == 3: 300000 else: ((round % 4) as i64) * 20000
+        let waker = spawn_os(move () => {
+            while g_race_go.load(.Acquire) == 0:
+                ()
+            unsafe:
+                if delay_ns > 0:
+                    let _ = rt_nanosleep(delay_ns)
+                rt_note_wakeup(note_key_ptr())
+            g_race_done.store(1, .Release)
+            0
+        })
+        g_race_go.store(1, .Release)
+        let res = unsafe { rt_note_tsleep(note_key_ptr(), 80000) }
+        if res == 1:
+            let _ = g_race_woken.fetch_add(1, .AcqRel)
+        else:
+            let _ = g_race_timed_out.fetch_add(1, .AcqRel)
+        assert(waker.join() == 0)
+        assert((unsafe { rt_os_wait_rec_sema_count(main_rec) }) == 0, f"sema_count drifted at round {round}")
+    assert(g_race_woken.load(.Acquire) > 0, "note timeout race never observed woken outcome")
+    assert(g_race_timed_out.load(.Acquire) > 0, "note timeout race never observed timeout outcome")
+
+fn test_unlock_between_contention_and_enqueue():
+    // A. Deterministic hook test on lock_spinbit.
+    unsafe:
+        g_spin_key = 0u64
+        g_spin_counter = 0
+    g_hook_hit.store(0, .Release)
+    g_hook_unlock_done.store(0, .Release)
+    g_hook_count.store(0, .Release)
+    unsafe:
+        rt_mutex_spinbit_lock(spin_key_ptr())
+    let t_spin = spawn_os(() => {
+        unsafe:
+            rt_mutex_spinbit_lock_hooked(spin_key_ptr(), hook_before_enqueue as *const u8, 0 as *mut u8)
+            g_spin_counter = 777
+            rt_mutex_spinbit_unlock(spin_key_ptr())
+        0
+    })
+    while g_hook_hit.load(.Acquire) == 0:
+        unsafe:
+            let _ = rt_nanosleep(50000)
+    unsafe:
+        rt_mutex_spinbit_unlock(spin_key_ptr())
+    g_hook_unlock_done.store(1, .Release)
+    assert(t_spin.join() == 0)
+    assert(g_hook_count.load(.Acquire) == 1, "spinbit hook must have fired")
+    assert((unsafe { g_spin_counter }) == 777, "spinbit contender must acquire after racing unlock")
+    assert((unsafe { rt_mutex_spinbit_contended(spin_key_ptr()) }) == 0, "spinbit must be uncontended")
+
+    // B. Deterministic hook test on lock_linear (unpacked-pointer fallback).
+    unsafe:
+        for i in 0..24:
+            g_lin_buf[i] = 0u8
+        g_lin_counter = 0
+    g_hook_hit.store(0, .Release)
+    g_hook_unlock_done.store(0, .Release)
+    g_hook_count.store(0, .Release)
+    unsafe:
+        rt_mutex_linear_lock(lin_ptr())
+    let t_lin = spawn_os(() => {
+        unsafe:
+            rt_mutex_linear_lock_hooked(lin_ptr(), hook_before_enqueue as *const u8, 0 as *mut u8)
+            g_lin_counter = 888
+            rt_mutex_linear_unlock(lin_ptr())
+        0
+    })
+    while g_hook_hit.load(.Acquire) == 0:
+        unsafe:
+            let _ = rt_nanosleep(50000)
+    unsafe:
+        rt_mutex_linear_unlock(lin_ptr())
+    g_hook_unlock_done.store(1, .Release)
+    assert(t_lin.join() == 0)
+    assert(g_hook_count.load(.Acquire) == 1, "linear hook must have fired")
+    assert((unsafe { g_lin_counter }) == 888, "linear contender must recheck under guard and acquire")
+    assert((unsafe { rt_mutex_linear_contended(lin_ptr()) }) == 0, "linear mutex must be uncontended")
+
+fn test_dual_mode_contention_and_tls_teardown():
+    // 1. 8-thread contention on lock_spinbit.
+    unsafe:
+        g_spin_key = 0u64
+        g_spin_counter = 0
+    var hs: List[JoinHandle] = List.new()
+    for _ in 0..8:
+        hs.push(spawn_os(() => {
+            for _ in 0..4000:
+                unsafe:
+                    rt_mutex_spinbit_lock(spin_key_ptr())
+                    g_spin_counter = g_spin_counter + 1
+                    rt_mutex_spinbit_unlock(spin_key_ptr())
+            0
+        }))
+    while hs.len() > 0:
+        assert(hs.remove(0).join() == 0)
+    let sc = unsafe { g_spin_counter }
+    assert(sc == 32000, f"spinbit counter={sc}")
+    assert((unsafe { rt_mutex_spinbit_contended(spin_key_ptr()) }) == 0, "spinbit must be clean")
+
+    // 2. 8-thread contention on lock_linear (SMP guard).
+    unsafe:
+        for i in 0..24:
+            g_lin_buf[i] = 0u8
+        g_lin_counter = 0
+        let _ = rt_mutex_linear_set_critical_guard_for_test(0)
+    var hl: List[JoinHandle] = List.new()
+    for _ in 0..8:
+        hl.push(spawn_os(() => {
+            for _ in 0..4000:
+                unsafe:
+                    rt_mutex_linear_lock(lin_ptr())
+                    g_lin_counter = g_lin_counter + 1
+                    rt_mutex_linear_unlock(lin_ptr())
+            0
+        }))
+    while hl.len() > 0:
+        assert(hl.remove(0).join() == 0)
+    let lc = unsafe { g_lin_counter }
+    assert(lc == 32000, f"linear SMP counter={lc}")
+    assert((unsafe { rt_mutex_linear_contended(lin_ptr()) }) == 0, "linear SMP must be clean")
+
+    // 3. 4-thread contention on lock_linear (single-core rt_critical guard).
+    unsafe:
+        g_lin_counter = 0
+        let _ = rt_mutex_linear_set_critical_guard_for_test(1)
+    var hc: List[JoinHandle] = List.new()
+    for _ in 0..4:
+        hc.push(spawn_os(() => {
+            for _ in 0..2000:
+                unsafe:
+                    rt_mutex_linear_lock(lin_ptr())
+                    g_lin_counter = g_lin_counter + 1
+                    rt_mutex_linear_unlock(lin_ptr())
+            0
+        }))
+    while hc.len() > 0:
+        assert(hc.remove(0).join() == 0)
+    unsafe:
+        let _ = rt_mutex_linear_set_critical_guard_for_test(0)
+    let lcc = unsafe { g_lin_counter }
+    assert(lcc == 8000, f"linear critical-guard counter={lcc}")
+
+    // 4. lock_linear timeout racing unlock (150 rounds): single terminal claim,
+    // both outcomes observed, waiter sema_count verified on waiter thread.
+    unsafe:
+        for i in 0..24:
+            g_lin_race_buf[i] = 0u8
+        g_lin_race_counter = 0
+    g_lin_race_acquired.store(0, .Release)
+    g_lin_race_timeouts.store(0, .Release)
+    g_lin_multi_bad_sema.store(0, .Release)
+    let main_rec = unsafe { rt_os_wait_rec_current() }
+    for round in 0..150:
+        g_lin_race_phase.store(0, .Release)
+        unsafe:
+            rt_mutex_linear_lock(lin_race_ptr())
+        let hold_ns: i64 = if (round % 4) == 3: 350000 else: ((round % 4) as i64) * 20000
+        let waiter = spawn_os(() => {
+            let wrec = unsafe { rt_os_wait_rec_current() }
+            g_lin_race_phase.store(1, .Release)
+            let got = unsafe { rt_mutex_linear_lock_timeout(lin_race_ptr(), 80000) }
+            if got == 1:
+                unsafe:
+                    g_lin_race_counter = g_lin_race_counter + 1
+                let _ = g_lin_race_acquired.fetch_add(1, .AcqRel)
+                unsafe:
+                    rt_mutex_linear_unlock(lin_race_ptr())
+            else:
+                let _ = g_lin_race_timeouts.fetch_add(1, .AcqRel)
+            if (unsafe { rt_os_wait_rec_sema_count(wrec) }) != 0:
+                let _ = g_lin_multi_bad_sema.fetch_add(1, .AcqRel)
+            0
+        })
+        while g_lin_race_phase.load(.Acquire) == 0:
+            ()
+        unsafe:
+            if hold_ns > 0:
+                let _ = rt_nanosleep(hold_ns)
+            rt_mutex_linear_unlock(lin_race_ptr())
+        assert(waiter.join() == 0)
+    let lrc = unsafe { g_lin_race_counter }
+    assert(lrc == g_lin_race_acquired.load(.Acquire) as i64, "timeout-race linear ownership violated")
+    assert(g_lin_race_acquired.load(.Acquire) > 0, "linear timeout race never observed acquire")
+    assert(g_lin_race_timeouts.load(.Acquire) > 0, "linear timeout race never observed timeout")
+    assert(g_lin_race_acquired.load(.Acquire) + g_lin_race_timeouts.load(.Acquire) == 150)
+    assert(g_lin_multi_bad_sema.load(.Acquire) == 0, "waiter sema count drifted in linear timeout race")
+    assert((unsafe { rt_mutex_linear_contended(lin_race_ptr()) }) == 0, "linear race lock must be uncontended")
+    assert((unsafe { rt_os_wait_rec_sema_count(main_rec) }) == 0, "main sema count must stay 0")
+
+    // 4B (P1-1). Multi-waiter linear timeout + immediate re-lock stress:
+    // T times out and immediately re-enqueues while V queues behind it and
+    // holder unlocks concurrently (exposes skipped_head next-pointer corruption).
+    unsafe:
+        for i in 0..24:
+            g_lin_multi_buf[i] = 0u8
+        g_lin_multi_counter = 0
+    for round in 0..80:
+        g_lin_multi_t_ready.store(0, .Release)
+        g_lin_multi_v_ready.store(0, .Release)
+        unsafe:
+            rt_mutex_linear_lock(lin_multi_ptr())
+        let t_thr = spawn_os(() => {
+            g_lin_multi_t_ready.store(1, .Release)
+            let got1 = unsafe { rt_mutex_linear_lock_timeout(lin_multi_ptr(), 120000) }
+            if got1 == 1:
+                unsafe:
+                    g_lin_multi_counter = g_lin_multi_counter + 1
+                    rt_mutex_linear_unlock(lin_multi_ptr())
+            // Immediately re-lock unconditionally to race unlocker's skipped release!
+            unsafe:
+                rt_mutex_linear_lock(lin_multi_ptr())
+                g_lin_multi_counter = g_lin_multi_counter + 1
+                rt_mutex_linear_unlock(lin_multi_ptr())
+            0
+        })
+        let v_thr = spawn_os(() => {
+            g_lin_multi_v_ready.store(1, .Release)
+            unsafe:
+                rt_mutex_linear_lock(lin_multi_ptr())
+                g_lin_multi_counter = g_lin_multi_counter + 1
+                rt_mutex_linear_unlock(lin_multi_ptr())
+            0
+        })
+        while g_lin_multi_t_ready.load(.Acquire) == 0 or g_lin_multi_v_ready.load(.Acquire) == 0:
+            ()
+        let hold_ns: i64 = ((round % 4) as i64) * 80000 + 60000
+        unsafe:
+            let _ = rt_nanosleep(hold_ns)
+            rt_mutex_linear_unlock(lin_multi_ptr())
+        assert(t_thr.join() == 0)
+        assert(v_thr.join() == 0)
+    assert((unsafe { rt_mutex_linear_contended(lin_multi_ptr()) }) == 0, "multi-waiter linear lock must be clean")
+    assert((unsafe { g_lin_multi_counter }) >= 160, "all unconditional linear re-locks & V must succeed")
+
+    // 4C (P0-1). Unjoined JoinHandle drop race stress (200 short-lived OS threads
+    // dropped immediately without joining — verifies join_waiter swap before DONE).
+    g_drop_race_ran.store(0, .Release)
+    for _ in 0..200:
+        let _dropped = spawn_os(() => {
+            let _ = g_drop_race_ran.fetch_add(1, .AcqRel)
+            0
+        })
+    var wait_spins = 0
+    while (g_drop_race_ran.load(.Acquire) < 200 or (unsafe { with_thread_detached_live_count() }) > 0) and wait_spins < 40000:
+        unsafe:
+            let _ = rt_nanosleep(50000)
+        wait_spins = wait_spins + 1
+    assert(g_drop_race_ran.load(.Acquire) == 200, "all 200 detached OS threads must finish")
+    assert((unsafe { with_thread_detached_live_count() }) == 0, "detached thread records must reclaim cleanly")
+
+    // 5. Waiter destruction & TLS teardown during wake (32 short-lived OS threads per mode).
+    g_tls_done.store(0, .Release)
+    unsafe:
+        rt_mutex_spinbit_lock(spin_key_ptr())
+    var ts_handles: List[JoinHandle] = List.new()
+    for _ in 0..32:
+        ts_handles.push(spawn_os(() => {
+            unsafe:
+                rt_mutex_spinbit_lock(spin_key_ptr())
+                let _ = g_tls_done.fetch_add(1, .AcqRel)
+                rt_mutex_spinbit_unlock(spin_key_ptr())
+            0
+        }))
+    unsafe:
+        let _ = rt_nanosleep(3000000)
+        rt_mutex_spinbit_unlock(spin_key_ptr())
+    while ts_handles.len() > 0:
+        assert(ts_handles.remove(0).join() == 0)
+    assert(g_tls_done.load(.Acquire) == 32, "all 32 spinbit TLS-teardown threads must finish")
+
+    g_tls_done.store(0, .Release)
+    unsafe:
+        rt_mutex_linear_lock(lin_ptr())
+    var tl_handles: List[JoinHandle] = List.new()
+    for _ in 0..32:
+        tl_handles.push(spawn_os(() => {
+            unsafe:
+                rt_mutex_linear_lock(lin_ptr())
+                let _ = g_tls_done.fetch_add(1, .AcqRel)
+                rt_mutex_linear_unlock(lin_ptr())
+            0
+        }))
+    unsafe:
+        let _ = rt_nanosleep(3000000)
+        rt_mutex_linear_unlock(lin_ptr())
+    while tl_handles.len() > 0:
+        assert(tl_handles.remove(0).join() == 0)
+    assert(g_tls_done.load(.Acquire) == 32, "all 32 linear TLS-teardown threads must finish")
+
+fn main:
+    test_nested_critical_section()
+    test_alignment_and_sema_wake_before_park()
+    test_notes_and_timeout_race()
+    test_unlock_between_contention_and_enqueue()
+    test_dual_mode_contention_and_tls_teardown()
+    print("locks_ok")
+"""
+
+fn run_mode(bin: &str, base: &str, label: &str, env_kv: &str):
+    let out_p = base ++ "/" ++ label ++ ".out"
+    let err_p = base ++ "/" ++ label ++ ".err"
+    let r = if env_kv.len() > 0:
+        run_to_files(&["/usr/bin/env", env_kv, bin], out_p, err_p, 60000)
+    else:
+        run_to_files(&[bin], out_p, err_p, 60000)
+    let out = read_file(out_p) ?? ""
+    let err = read_file(err_p) ?? ""
+    assert(r.code == 0, f"{label} failed rc={r.code}\nout={out}\nerr={err}")
+    assert(out.trim() == "locks_ok", f"{label} unexpected out={out}\nerr={err}")
+    if label == "debug":
+        assert(err.contains("leak count=0"), f"debug alloc did not confirm leak count=0:\n{err}")
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-p1-locks-{pid()}"
+    let _c1 = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+    let src = base ++ "/locks.with"
+    let bin = base ++ "/locks"
+    assert(write_file(src, LOCKS_PROG).is_ok())
+    let b = run_to_files(&[compiler, "build", src, "-O1", "-o", bin], base ++ "/build.out", base ++ "/build.err", 120000)
+    assert(b.code == 0, f"build failed:\n" ++ (read_file(base ++ "/build.err") ?? ""))
+
+    run_mode(bin, base, "normal", "")
+    run_mode(bin, base, "debug", "WITH_DEBUG_ALLOC=1")
+    run_mode(bin, base, "system", "WITH_ALLOC_SYSTEM=1")
+
+    let _c2 = remove_tree(base)
+    print("ok")
