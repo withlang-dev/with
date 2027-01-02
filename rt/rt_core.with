@@ -709,6 +709,7 @@ type RtThreadStart {
     ctx: *mut u8,
     result: i32,
     lifecycle: i32,
+    join_waiter: u64,
 }
 
 var rt_thread_detached_live: Atomic[i64]
@@ -3028,6 +3029,12 @@ fn rt_closure_env_release(ctx: *mut u8):
 fn rt_thread_lifecycle(start: *mut RtThreadStart) -> *mut Atomic[i32]:
     unsafe { (&raw mut (*start).lifecycle) as *mut Atomic[i32] }
 
+fn rt_thread_join_waiter(start: *mut RtThreadStart) -> *mut Atomic[u64]:
+    unsafe { (&raw mut (*start).join_waiter) as *mut Atomic[u64] }
+
+extern fn rt_os_join_wait_hook(lifecycle: *mut u8, done_bit: i32, waiter_slot: *mut u8)
+extern fn rt_os_join_wake_hook(waiter_token: *mut u8)
+
 var rt_user_os_thread_count: Atomic[i32]
 var rt_user_os_thread_epoch: Atomic[u64]
 
@@ -3053,6 +3060,9 @@ fn rt_thread_entry(arg: *mut u8) -> *mut u8:
     let _ = rt_user_os_thread_epoch.fetch_add(1u64, .SeqCst)
     let _ = rt_user_os_thread_count.fetch_sub(1, .SeqCst)
     let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_WORKER_DONE, .AcqRel) }
+    let w_tok = unsafe { (*rt_thread_join_waiter(start)).swap(1u64, .AcqRel) }
+    if w_tok > 1u64:
+        rt_os_join_wake_hook(w_tok as *mut u8)
     if (prev & RT_THREAD_DETACHED) != 0:
         rt_free(start as *mut u8)
         rt_thread_detached_live.fetch_sub(1, .AcqRel)
@@ -3070,6 +3080,7 @@ pub fn with_thread_spawn(fn_ptr: *mut u8, ctx: *mut u8) -> i64:
     (unsafe *start).ctx = ctx
     (unsafe *start).result = 0
     (unsafe *start).lifecycle = 0
+    (unsafe *start).join_waiter = 0u64
     let _ = rt_user_os_thread_count.fetch_add(1, .SeqCst)
     let _ = rt_user_os_thread_epoch.fetch_add(1u64, .SeqCst)
     let handle = rt_thread_spawn(rt_thread_entry as *mut u8, start as *mut u8)
@@ -3093,6 +3104,7 @@ pub fn with_thread_join_consuming(handle: i64, out_result: *mut i32) -> i32:
         return -16
     if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
         return -16
+    rt_os_join_wait_hook(rt_thread_lifecycle(start) as *mut u8, RT_THREAD_WORKER_DONE, rt_thread_join_waiter(start) as *mut u8)
     let rc = rt_thread_join((unsafe *start).handle)
     if rc == 0:
         if out_result as i64 != 0:
@@ -3115,6 +3127,7 @@ pub fn with_thread_join_borrowed(handle: i64, out_result: *mut i32) -> i32:
     let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_HANDLE_CLAIMED, .AcqRel) }
     if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
         return -16
+    rt_os_join_wait_hook(rt_thread_lifecycle(start) as *mut u8, RT_THREAD_WORKER_DONE, rt_thread_join_waiter(start) as *mut u8)
     let rc = rt_thread_join((unsafe *start).handle)
     if rc != 0:
         let _ = unsafe { (*rt_thread_lifecycle(start)).fetch_and(~RT_THREAD_HANDLE_CLAIMED, .Release) }
@@ -3153,6 +3166,7 @@ pub fn with_thread_join(handle: i64) -> i32:
     let prev = unsafe { (*rt_thread_lifecycle(start)).fetch_or(RT_THREAD_HANDLE_CLAIMED, .AcqRel) }
     if (prev & RT_THREAD_HANDLE_CLAIMED) != 0:
         return -16
+    rt_os_join_wait_hook(rt_thread_lifecycle(start) as *mut u8, RT_THREAD_WORKER_DONE, rt_thread_join_waiter(start) as *mut u8)
     let rc = rt_thread_join((unsafe *start).handle)
     if rc != 0:
         unsafe { (*rt_thread_lifecycle(start)).fetch_and(~RT_THREAD_HANDLE_CLAIMED, .Release) }

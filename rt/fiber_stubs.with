@@ -19,6 +19,37 @@ pub fn rt_os_thread_runtime_enter() -> i64:
 
 pub fn rt_os_thread_runtime_exit(_tok: i64) {}
 
+pub fn rt_os_join_wait_hook(_lifecycle: *mut u8, _done_bit: i32, _waiter_slot: *mut u8) {}
+
+pub fn rt_os_join_wake_hook(_waiter_token: *mut u8) {}
+
+pub fn with_fiber_runnable_count() -> i32:
+    0
+
+pub fn with_fiber_running_count() -> i32:
+    0
+
+pub fn with_fiber_parked_count() -> i32:
+    0
+
+pub fn with_fiber_finishing_count() -> i32:
+    0
+
+pub fn with_fiber_live_accounting_count() -> i32:
+    0
+
+pub fn rt_fiber_current_worker_hint() -> i32:
+    -1
+
+pub fn rt_fiber_ready_id(_wanted_id: i32, _expected_ptr: i64) -> i32:
+    0
+
+pub fn rt_fiber_park_await(_target_fid: i32, _allow_cancel: i32) -> i32:
+    0
+
+pub unsafe fn rt_fiber_park_select(_fiber_ids: *const i32, _count: i32) -> i32:
+    0
+
 pub fn with_runtime_init():
     with_runtime_note_init()
 

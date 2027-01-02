@@ -1,0 +1,534 @@
+//! only-on: darwin
+//! expect-stdout: ok
+
+// Phase 1 scheduler progress accounting, genuine parking (park-commit on
+// scheduler stack), Sudog pool refcounting, transfer-completion barrier,
+// two-way cancellation registration (Directions A & B + parked select losers),
+// disabled runnext FIFO fairness, 1-worker progress for pinned tasks during
+// blocking OS-thread joins, bare OS-thread submission, and runtime shutdown
+// with outstanding waits — verified under normal, WITH_DEBUG_ALLOC=1
+// (leak count=0), and WITH_ALLOC_SYSTEM=1 across both spinbit and linear locks.
+use std.fs
+use std.process
+
+fn temp_root() -> str:
+    let t = env("TMPDIR")
+    if t.len() > 0: return t
+    "/tmp"
+
+const PARK_PROG: str = """use std.process
+use std.rc.Rc
+use std.task.Task
+use std.thread
+
+extern fn rt_clock_ns() -> i64
+extern fn rt_nanosleep(ns: i64) -> i32
+extern fn with_fiber_yield()
+extern fn with_fiber_request_cancel_self()
+extern fn with_fiber_runnable_count() -> i32
+extern fn with_fiber_running_count() -> i32
+extern fn with_fiber_parked_count() -> i32
+extern fn with_fiber_finishing_count() -> i32
+extern fn with_fiber_live_accounting_count() -> i32
+extern fn rt_mutex_set_mode_for_test(mode: i32) -> i32
+extern fn rt_sudog_acquire() -> *mut u8
+extern fn rt_sudog_retain(s: *mut u8)
+extern fn rt_sudog_release(s: *mut u8)
+extern fn rt_sudog_state(s: *mut u8) -> u32
+extern fn rt_sudog_set_elem_ptr(s: *mut u8, elem: *mut u8)
+extern fn rt_sudog_elem_ptr(s: *mut u8) -> *mut u8
+extern fn rt_sudog_claim(s: *mut u8, claim_state: u32) -> i32
+extern fn rt_sudog_mark_transfer_done(s: *mut u8)
+extern fn rt_sudog_wait_transfer(s: *mut u8)
+extern fn rt_sudog_wake(s: *mut u8)
+extern fn rt_sudog_live_alloc_count() -> i64
+extern fn rt_sudog_pooled_count() -> i64
+extern fn rt_fiber_cancel_register(s: *mut u8) -> i32
+extern fn rt_fiber_cancel_unregister(s: *mut u8)
+extern fn rt_fiber_park_on_sudog(s: *mut u8, unlockf: *const u8, unlock_arg: *mut u8, register_cancel: i32) -> i32
+extern fn with_fiber_await(fiber_id: i32)
+extern fn with_runtime_core_run_one_step()
+extern fn with_runtime_core_shutdown()
+
+let WAITER_CLAIMED_BY_PEER: u32 = 1u32
+let WAITER_CLAIMED_BY_CLOSE: u32 = 2u32
+let WAITER_CLAIMED_BY_CANCEL: u32 = 3u32
+
+var g_published_sudog: Atomic[u64]
+var g_abort_hook_called: Atomic[i32]
+var g_peer_done: Atomic[i32]
+var g_cancel_obs: Atomic[i32]
+var g_select_parked_seen: Atomic[i32]
+var g_select_unwound: Atomic[i32]
+var g_fifo_ping_steps: Atomic[i32]
+var g_fifo_c_done_at_ping: Atomic[i32]
+var g_pinned_ready: Atomic[i32]
+var g_pinned_completed: Atomic[i32]
+var g_drained_ok: Atomic[i32]
+var g_abandoned_parked: Atomic[i32]
+
+fn publish_sudog_unlockf(s: *mut u8, _arg: *mut u8) -> i32:
+    unsafe:
+        rt_sudog_retain(s)
+    g_published_sudog.store(s as u64, .Release)
+    1
+
+fn abort_park_unlockf(_s: *mut u8, _arg: *mut u8) -> i32:
+    let _ = g_abort_hook_called.fetch_add(1, .AcqRel)
+    0
+
+fn take_published_sudog_and_wake(claim_state: u32):
+    while true:
+        let raw = g_published_sudog.swap(0u64, .AcqRel)
+        if raw != 0u64:
+            let s = raw as *mut u8
+            unsafe:
+                if rt_sudog_claim(s, claim_state) != 0:
+                    rt_sudog_wake(s)
+                rt_sudog_release(s)
+            return
+        unsafe:
+            let _ = rt_nanosleep(50000)
+
+// 1. Park-commit + abort-park + Sudog pool refcount conservation.
+async fn fiber_park_and_abort() -> i32:
+    // A. Abort-park path (unlockf returns 0).
+    let s_abort = unsafe { rt_sudog_acquire() }
+    g_abort_hook_called.store(0, .Release)
+    let c0 = unsafe { rt_fiber_park_on_sudog(s_abort, abort_park_unlockf as *const u8, 0 as *mut u8, 0) }
+    unsafe:
+        rt_sudog_release(s_abort)
+    assert(c0 == 0, "abort-park must not report cancel")
+    assert(g_abort_hook_called.load(.Acquire) == 1, "abort unlockf must run on scheduler stack")
+
+    // B. Genuine park + external wake.
+    let s = unsafe { rt_sudog_acquire() }
+    let c1 = unsafe { rt_fiber_park_on_sudog(s, publish_sudog_unlockf as *const u8, 0 as *mut u8, 0) }
+    let st = unsafe { rt_sudog_state(s) }
+    unsafe:
+        rt_sudog_release(s)
+    assert(c1 == 0 and st == WAITER_CLAIMED_BY_CLOSE, f"unexpected park state {st}")
+    11
+
+// 2. Transfer-completion barrier: stack-local payload protected while peer wakes early!
+async fn fiber_transfer_barrier_waiter() -> u64:
+    var stack_buf: [2]u64 = [0u64, 0u64]
+    let s = unsafe { rt_sudog_acquire() }
+    unsafe:
+        rt_sudog_set_elem_ptr(s, (&raw mut stack_buf) as *mut [2]u64 as *mut u8)
+        let _ = rt_fiber_park_on_sudog(s, publish_sudog_unlockf as *const u8, 0 as *mut u8, 0)
+        // Barrier MUST hold us until peer finishes slow copy into stack_buf!
+        rt_sudog_wait_transfer(s)
+        rt_sudog_release(s)
+    assert(stack_buf[0] == 0x1122334455667788u64, "transfer barrier missed word 0")
+    assert(stack_buf[1] == 0xAABBCCDDEEFF0011u64, "transfer barrier missed word 1")
+    stack_buf[0] ^ stack_buf[1]
+
+async fn fiber_transfer_barrier_peer_same_worker():
+    while true:
+        let raw = g_published_sudog.swap(0u64, .AcqRel)
+        if raw != 0u64:
+            let s = raw as *mut u8
+            unsafe:
+                assert(rt_sudog_claim(s, WAITER_CLAIMED_BY_PEER) == 1)
+                // Wake waiter BEFORE copying payload! On 1-worker, waiter will
+                // yield in rt_sudog_wait_transfer until we finish copying!
+                rt_sudog_wake(s)
+                with_fiber_yield()
+                with_fiber_yield()
+                let dst = rt_sudog_elem_ptr(s) as *mut u64
+                *dst = 0x1122334455667788u64
+                *((dst as i64 + 8) as *mut u64) = 0xAABBCCDDEEFF0011u64
+                rt_sudog_mark_transfer_done(s)
+                rt_sudog_release(s)
+            g_peer_done.store(1, .Release)
+            return
+        unsafe:
+            with_fiber_yield()
+
+// 3. Two-way cancellation registration (Direction A + Direction B).
+async fn fiber_cancel_dir_a() -> i32:
+    let s = unsafe { rt_sudog_acquire() }
+    let was_cancel = unsafe { rt_fiber_park_on_sudog(s, publish_sudog_unlockf as *const u8, 0 as *mut u8, 1) }
+    let st = unsafe { rt_sudog_state(s) }
+    unsafe:
+        rt_sudog_release(s)
+    if was_cancel != 0 and st == WAITER_CLAIMED_BY_CANCEL:
+        g_cancel_obs.store(1, .Release)
+    was_cancel
+
+async fn fiber_cancel_dir_b() -> i32:
+    // Mark ourselves cancelled BEFORE attempting registration or park!
+    unsafe:
+        with_fiber_request_cancel_self()
+    let s = unsafe { rt_sudog_acquire() }
+    let reg_ok = unsafe { rt_fiber_cancel_register(s) }
+    assert(reg_ok == 0, "Direction B: cancel registration must reject already-cancelled fiber")
+    let parked_cancel = unsafe { rt_fiber_park_on_sudog(s, publish_sudog_unlockf as *const u8, 0 as *mut u8, 1) }
+    assert(parked_cancel == 1, "Direction B: park_on_sudog must abort immediately when already cancelled")
+    unsafe:
+        rt_sudog_release(s)
+    22
+
+// 4. Cancellation of already-parked select losers.
+async fn slow_never_done_child() -> i32:
+    let s = unsafe { rt_sudog_acquire() }
+    let _ = unsafe { rt_fiber_park_on_sudog(s, 0 as *const u8, 0 as *mut u8, 1) }
+    unsafe:
+        rt_sudog_release(s)
+    0
+
+async fn fiber_parked_select() -> i32:
+    defer:
+        g_select_unwound.store(1, .Release)
+    let a = slow_never_done_child()
+    let b = slow_never_done_child()
+    let c = slow_never_done_child()
+    select await:
+        v = a => v
+        v = b => v
+        v = c => v
+
+// 5. FIFO runq fairness (no runnext starvation on 1 worker).
+async fn fifo_ping_pong():
+    for _ in 0..80:
+        let _ = g_fifo_ping_steps.fetch_add(1, .AcqRel)
+        unsafe:
+            with_fiber_yield()
+
+async fn fifo_sibling_c():
+    unsafe:
+        with_fiber_yield()
+        with_fiber_yield()
+    g_fifo_c_done_at_ping.store(g_fifo_ping_steps.load(.Acquire), .Release)
+
+// 6. 1-Worker progress with pinned task + blocking JoinHandle.join / thread.scope.
+async fn pinned_task_signal(rc_keep: Rc[i32]) -> i32:
+    for _ in 0..5:
+        unsafe:
+            with_fiber_yield()
+    g_pinned_ready.store(1, .Release)
+    let v: i32 = rc_keep.as_ref() + 0
+    g_pinned_completed.store(1, .Release)
+    v
+
+async fn fiber_blocking_os_join() -> i32:
+    let h = spawn_os(() => {
+        while g_pinned_ready.load(.Acquire) == 0:
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        99
+    })
+    h.join()
+
+// 7. Bare OS thread task submission.
+async fn add_one(x: i32) -> i32:
+    unsafe:
+        with_fiber_yield()
+    x + 1
+
+// 8A. Fiber parked waiting on OS thread while main exits into with_runtime_run().
+async fn fiber_wait_os_during_runtime_run():
+    let s = unsafe { rt_sudog_acquire() }
+    let w = spawn_os(() => {
+        while g_published_sudog.load(.Acquire) == 0u64:
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        unsafe:
+            let _ = rt_nanosleep(25000000)
+        take_published_sudog_and_wake(WAITER_CLAIMED_BY_CLOSE)
+        0
+    })
+    let _ = unsafe { rt_fiber_park_on_sudog(s, publish_sudog_unlockf as *const u8, 0 as *mut u8, 0) }
+    unsafe:
+        rt_sudog_release(s)
+    assert(w.join() == 0)
+    g_drained_ok.store(1, .Release)
+    print("drained_parked_ok")
+
+// 8B. Permanently parked fibers for explicit shutdown-with-outstanding-waits test
+// (fiber A awaits fiber B while fiber B parks on a runtime-owned await/select).
+fn mark_abandoned_unlockf(_s: *mut u8, _arg: *mut u8) -> i32:
+    g_abandoned_parked.store(1, .Release)
+    1
+
+async fn fiber_abandoned_root():
+    let s = unsafe { rt_sudog_acquire() }
+    // Give the single owner ref to park_on_sudog by NOT retaining a second caller ref?
+    // Test genuine runtime-owned await parking instead: root sleeps until abandoned,
+    // while child awaits root and genuinely parks in rt_fiber_park_await!
+    unsafe:
+        rt_sudog_release(s)
+    while g_abandoned_parked.load(.Acquire) == 0:
+        unsafe:
+            with_fiber_yield()
+    while true:
+        unsafe:
+            let _ = rt_nanosleep(5000000)
+            with_fiber_yield()
+
+async fn fiber_abandoned_awaiter(target_fid: i32):
+    unsafe:
+        with_fiber_await(target_fid)
+
+fn run_core_suite(lock_mode: i32):
+    let prev_mode = unsafe { rt_mutex_set_mode_for_test(lock_mode) }
+
+    // 1. Park-commit + abort-park + parked counter observability.
+    g_published_sudog.store(0u64, .Release)
+    let t1 = fiber_park_and_abort()
+    let w1 = spawn_os(() => {
+        while g_published_sudog.load(.Acquire) == 0u64:
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        // Wait until fiber is genuinely accounted as parked.
+        var tries = 0
+        while (unsafe { with_fiber_parked_count() }) < 1 and tries < 200:
+            unsafe:
+                let _ = rt_nanosleep(50000)
+            tries = tries + 1
+        assert((unsafe { with_fiber_parked_count() }) >= 1, "parked counter must be >= 1 while parked")
+        take_published_sudog_and_wake(WAITER_CLAIMED_BY_CLOSE)
+        0
+    })
+    assert(t1.await == 11)
+    assert(w1.join() == 0)
+    assert((unsafe { with_fiber_parked_count() }) == 0, "parked counter must return to 0")
+
+    // 2A. Transfer-completion barrier (cross-OS-thread peer wakes early, delays 12ms, copies stack payload).
+    g_published_sudog.store(0u64, .Release)
+    let t2 = fiber_transfer_barrier_waiter()
+    let t2_start = unsafe { rt_clock_ns() }
+    let w2 = spawn_os(() => {
+        while true:
+            let raw = g_published_sudog.swap(0u64, .AcqRel)
+            if raw != 0u64:
+                let s = raw as *mut u8
+                unsafe:
+                    assert(rt_sudog_claim(s, WAITER_CLAIMED_BY_PEER) == 1)
+                    // Wake waiter BEFORE finishing the copy!
+                    rt_sudog_wake(s)
+                    let _ = rt_nanosleep(12000000)
+                    let dst = rt_sudog_elem_ptr(s) as *mut u64
+                    *dst = 0x1122334455667788u64
+                    *((dst as i64 + 8) as *mut u64) = 0xAABBCCDDEEFF0011u64
+                    rt_sudog_mark_transfer_done(s)
+                    rt_sudog_release(s)
+                return 0
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        0
+    })
+    let xor_res = t2.await
+    let t2_dt = (unsafe { rt_clock_ns() }) - t2_start
+    assert(w2.join() == 0)
+    assert(xor_res == (0x1122334455667788u64 ^ 0xAABBCCDDEEFF0011u64))
+    assert(t2_dt >= 8000000, f"transfer barrier returned too early: {t2_dt}ns")
+
+    // 2B. Transfer-completion barrier with peer fiber on same 1-worker thread.
+    g_published_sudog.store(0u64, .Release)
+    g_peer_done.store(0, .Release)
+    let t2b_w = fiber_transfer_barrier_waiter()
+    let t2b_p = fiber_transfer_barrier_peer_same_worker()
+    assert(t2b_w.await == (0x1122334455667788u64 ^ 0xAABBCCDDEEFF0011u64))
+    t2b_p.await
+    assert(g_peer_done.load(.Acquire) == 1)
+
+    // 3A. Direction A: cancel() after registration wakes parked fiber immediately.
+    g_published_sudog.store(0u64, .Release)
+    g_cancel_obs.store(0, .Release)
+    let t3a = fiber_cancel_dir_a()
+    let t3a_wait = spawn_os(() => {
+        while g_published_sudog.load(.Acquire) == 0u64:
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        // Release the test's published slot ref without waking (cancel must wake it!).
+        let raw = g_published_sudog.swap(0u64, .AcqRel)
+        if raw != 0u64:
+            unsafe:
+                rt_sudog_release(raw as *mut u8)
+        0
+    })
+    // Joining t3a_wait pumps Worker 0 on 1-worker builds until t3a parks!
+    assert(t3a_wait.join() == 0)
+    t3a.cancel()
+    assert(t3a.await == 1)
+    assert(g_cancel_obs.load(.Acquire) == 1, "Direction A cancel must wake parked Sudog")
+
+    // 3B. Direction B: registration after cancel() aborts immediately.
+    let t3b = fiber_cancel_dir_b()
+    assert(t3b.await == 22)
+
+    // 4. Cancellation of already-parked select losers.
+    g_select_unwound.store(0, .Release)
+    g_select_parked_seen.store(0, .Release)
+    let t4 = fiber_parked_select()
+    let w4 = spawn_os(() => {
+        var tries = 0
+        // Wait until selecting fiber + 3 slow children are parked (4 parked fibers).
+        while (unsafe { with_fiber_parked_count() }) < 4 and tries < 400:
+            unsafe:
+                let _ = rt_nanosleep(100000)
+            tries = tries + 1
+        if (unsafe { with_fiber_parked_count() }) >= 4:
+            g_select_parked_seen.store(1, .Release)
+        0
+    })
+    assert(w4.join() == 0)
+    assert(g_select_parked_seen.load(.Acquire) == 1, "select + children must be genuinely parked")
+    t4.cancel()
+    while g_select_unwound.load(.Acquire) == 0 or not t4.is_done():
+        unsafe:
+            with_runtime_core_run_one_step()
+    assert(g_select_unwound.load(.Acquire) == 1, "parked select must wake and unwind on cancel")
+
+    // 5. FIFO fairness (no runnext starvation).
+    g_fifo_ping_steps.store(0, .Release)
+    g_fifo_c_done_at_ping.store(-1, .Release)
+    let fa = fifo_ping_pong()
+    let fb = fifo_ping_pong()
+    let fc = fifo_sibling_c()
+    fc.await
+    fa.await
+    fb.await
+    let c_at = g_fifo_c_done_at_ping.load(.Acquire)
+    assert(c_at >= 0 and c_at < 140, f"FIFO sibling starved until ping step {c_at}")
+
+    // 6A. 1-Worker progress: main on Worker 0 calls JoinHandle.join while pinned task runs!
+    g_pinned_ready.store(0, .Release)
+    g_pinned_completed.store(0, .Release)
+    let rc_a = Rc.new(77)
+    let ta = pinned_task_signal(rc_a)
+    let h_os = spawn_os(() => {
+        while g_pinned_ready.load(.Acquire) == 0:
+            unsafe:
+                let _ = rt_nanosleep(50000)
+        42
+    })
+    assert(h_os.join() == 42, "1-worker main JoinHandle.join must pump pinned task")
+    assert(ta.await == 77)
+    assert(g_pinned_completed.load(.Acquire) == 1)
+
+    // 6B. 1-Worker progress: Fiber B on Worker 0 calls JoinHandle.join while pinned task runs!
+    g_pinned_ready.store(0, .Release)
+    g_pinned_completed.store(0, .Release)
+    let rc_b = Rc.new(88)
+    let tb_pinned = pinned_task_signal(rc_b)
+    let tb_joiner = fiber_blocking_os_join()
+    assert(tb_joiner.await == 99, "1-worker fiber JoinHandle.join must park and let pinned task run")
+    assert(tb_pinned.await == 88)
+    assert(g_pinned_completed.load(.Acquire) == 1)
+
+    // 6C. 1-Worker progress: thread scope (`scope s =>:`) joins OS thread waiting on pinned task!
+    g_pinned_ready.store(0, .Release)
+    g_pinned_completed.store(0, .Release)
+    let rc_c = Rc.new(91)
+    let tc_pinned = pinned_task_signal(rc_c)
+    let sc_res = scope s =>:
+        let sh = s.spawn(() => {
+            while g_pinned_ready.load(.Acquire) == 0:
+                unsafe:
+                    let _ = rt_nanosleep(50000)
+            63
+        })
+        sh.join()
+    assert(sc_res == 63, "1-worker thread scope join must pump pinned task")
+    assert(tc_pinned.await == 91)
+    assert(g_pinned_completed.load(.Acquire) == 1)
+
+    // 7. Bare OS thread task submission.
+    let h_sub = spawn_os(() => {
+        let t = add_one(41)
+        t.await
+    })
+    assert(h_sub.join() == 42, "bare OS thread task submission failed")
+
+    // Verify all acquired Sudogs returned to pool!
+    let live_s = unsafe { rt_sudog_live_alloc_count() }
+    let pool_s = unsafe { rt_sudog_pooled_count() }
+    assert(live_s == pool_s, f"Sudog leak in mode {lock_mode}: live={live_s} pooled={pool_s}")
+    assert((unsafe { with_fiber_live_accounting_count() }) == 0, "live accounting must be 0 when idle")
+
+    let _ = unsafe { rt_mutex_set_mode_for_test(prev_mode) }
+
+fn main:
+    let argv = args()
+    let mode = if argv.len() >= 2: argv[1] else: "suite"
+    if mode == "suite":
+        run_core_suite(0)
+        run_core_suite(1)
+        print("suite_ok")
+    else if mode == "drain_parked":
+        // Spawn a detached fiber in statement position that parks waiting on an
+        // OS thread, then exit main() so with_runtime_run() must stay alive
+        // while parked > 0 until the OS thread wakes it!
+        g_published_sudog.store(0u64, .Release)
+        g_drained_ok.store(0, .Release)
+        fiber_wait_os_during_runtime_run()
+    else if mode == "shutdown_abandoned":
+        g_abandoned_parked.store(0, .Release)
+        let root = fiber_abandoned_root()
+        let root_fid = unsafe { *((&raw const root) as *const i32) }
+        let aw = fiber_abandoned_awaiter(root_fid)
+        let waiter = spawn_os(() => {
+            var tries = 0
+            while (unsafe { with_fiber_parked_count() }) < 1 and tries < 400:
+                unsafe:
+                    let _ = rt_nanosleep(100000)
+                tries = tries + 1
+            g_abandoned_parked.store(1, .Release)
+            0
+        })
+        assert(waiter.join() == 0)
+        assert((unsafe { with_fiber_parked_count() }) >= 1, "abandoned awaiter must be parked")
+        // Trigger explicit core shutdown while parked > 0!
+        unsafe:
+            with_runtime_core_shutdown()
+        aw.cancel()
+        root.cancel()
+        print("shutdown_ok")
+    else:
+        assert(false, f"unknown mode {mode}")
+"""
+
+fn run_check(bin: &str, base: &str, label: &str, mode: &str, want: &str, env_kv: &str):
+    let out_p = base ++ "/" ++ label ++ ".out"
+    let err_p = base ++ "/" ++ label ++ ".err"
+    let r = if env_kv.len() > 0:
+        run_to_files(&["/usr/bin/env", env_kv, bin, mode], out_p, err_p, 60000)
+    else:
+        run_to_files(&[bin, mode], out_p, err_p, 60000)
+    let out = (read_file(out_p) ?? "").trim()
+    let err = read_file(err_p) ?? ""
+    assert(r.code == 0, f"{label} failed rc={r.code}\nout={out}\nerr={err}")
+    assert(out == want, f"{label} expected '{want}', got '{out}'\nerr={err}")
+    if env_kv == "WITH_DEBUG_ALLOC=1":
+        assert(err.contains("leak count=0"), f"{label} leaked under WITH_DEBUG_ALLOC=1:\n{err}")
+
+fn build_and_run_workers(compiler: &str, base: &str, workers: i32):
+    let dir = base ++ f"/w{workers}"
+    assert(mkdir_p(dir ++ "/src").is_ok())
+    assert(write_file(dir ++ "/with.toml", f"[package]\nname = \"p1park\"\nversion = \"0.1.0\"\n\n[runtime]\nfiber_worker_count = {workers}\n").is_ok())
+    assert(write_file(dir ++ "/src/main.with", PARK_PROG).is_ok())
+    let bin = dir ++ "/p1park"
+    let b = run_to_files_in(dir, &[compiler, "build", "src/main.with", "-O1", "-o", bin], dir ++ "/b.out", dir ++ "/b.err")
+    assert(b.code == 0, f"w{workers} build failed:\n" ++ (read_file(dir ++ "/b.err") ?? ""))
+
+    run_check(bin, dir, f"w{workers}_norm", "suite", "suite_ok", "")
+    run_check(bin, dir, f"w{workers}_dbg", "suite", "suite_ok", "WITH_DEBUG_ALLOC=1")
+    run_check(bin, dir, f"w{workers}_sys", "suite", "suite_ok", "WITH_ALLOC_SYSTEM=1")
+    run_check(bin, dir, f"w{workers}_drain_dbg", "drain_parked", "drained_parked_ok", "WITH_DEBUG_ALLOC=1")
+    run_check(bin, dir, f"w{workers}_shut_dbg", "shutdown_abandoned", "shutdown_ok", "WITH_DEBUG_ALLOC=1")
+
+fn main:
+    let compiler = env("WITH_TEST_COMPILER")
+    assert(compiler.len() > 0)
+    let base = temp_root() ++ f"/with-p1-park-{pid()}"
+    let _c1 = remove_tree(base)
+    assert(mkdir_p(base).is_ok())
+
+    build_and_run_workers(compiler, base, 1)
+    build_and_run_workers(compiler, base, 4)
+
+    let _c2 = remove_tree(base)
+    print("ok")

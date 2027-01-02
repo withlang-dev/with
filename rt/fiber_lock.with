@@ -9,10 +9,15 @@
 use rt.rt_core
 use std.builtins.c_void
 
+extern fn with_alloc_origin(size: i64, origin: i64) -> *mut u8
 extern fn with_alloc_aligned_origin(size: i64, align: i64, origin: i64) -> *mut u8
 extern fn with_free(ptr: *mut c_void)
 extern fn with_memset(dst: *mut u8, val: i32, len: i64) -> *mut u8
 extern fn with_panic_ref(msg: &str, file: &str, line: i32) -> Never
+extern fn with_fiber_in_fiber() -> i32
+extern fn with_fiber_yield()
+extern fn rt_fiber_current_worker_hint() -> i32
+extern fn rt_fiber_ready_id(fiber_id: i32, fiber_ptr: i64) -> i32
 extern fn rt_clock_ns() -> i64
 extern fn rt_critical_enter() -> u64
 extern fn rt_critical_exit(token: u64)
@@ -686,3 +691,446 @@ pub fn rt_mutex_unlock(l: *mut u8):
         rt_mutex_linear_unlock(l)
     else:
         rt_mutex_spinbit_unlock(l as *mut u64)
+
+// ── Runtime-owned `Sudog` Waiter Pool & Transfer-Completion Barrier ───────
+// Ported from Go proc.go:500-580 (acquireSudog / releaseSudog) with explicit
+// zero-GC participant refcounting, single terminal claim CAS, refcounted
+// SelectGroup, and transfer-completion barrier (§3.3).
+
+let SUDOG_SIZE: i64 = 144
+let SUDOG_ALIGN: i64 = 16
+let SUDOG_MAGIC: u64 = 0x575355444F473031u64
+let SUDOG_WORKER_CACHE_CAP: i32 = 32
+let SUDOG_WORKER_BATCH: i32 = 16
+
+let WAITER_REGISTERED: u32 = 0u32
+let WAITER_CLAIMED_BY_PEER: u32 = 1u32
+let WAITER_CLAIMED_BY_CLOSE: u32 = 2u32
+let WAITER_CLAIMED_BY_CANCEL: u32 = 3u32
+let WAITER_CLAIMED_BY_TIMEOUT: u32 = 4u32
+
+let TRANSFER_IDLE: u32 = 0u32
+let TRANSFER_IN_PROGRESS: u32 = 1u32
+let TRANSFER_DONE: u32 = 2u32
+
+let SUDOG_FLAG_IS_SELECT: u32 = 1u32
+let SUDOG_FLAG_OS_WAITER: u32 = 2u32
+let SUDOG_FLAG_WOKEN: u32 = 4u32
+
+let SDG_OFF_STATE: i64 = 0
+let SDG_OFF_REFS: i64 = 4
+let SDG_OFF_TRANSFER_STATE: i64 = 8
+let SDG_OFF_FIBER_ID: i64 = 12
+let SDG_OFF_FIBER_PTR: i64 = 16
+let SDG_OFF_OS_WAIT_REC: i64 = 24
+let SDG_OFF_ELEM_PTR: i64 = 32
+let SDG_OFF_SELECT_GROUP: i64 = 40
+let SDG_OFF_SELECT_ARM_IDX: i64 = 48
+let SDG_OFF_FLAGS: i64 = 52
+let SDG_OFF_NEXT: i64 = 56
+let SDG_OFF_PREV: i64 = 64
+let SDG_OFF_CANCEL_NEXT: i64 = 72
+let SDG_OFF_POOL_NEXT: i64 = 80
+let SDG_OFF_WAKE_FN: i64 = 88
+let SDG_OFF_WAKE_ARG: i64 = 96
+let SDG_OFF_TRANSFER_NOTE: i64 = 104
+let SDG_OFF_WAIT_NOTE: i64 = 112
+let SDG_OFF_OWNER_NEXT: i64 = 120
+let SDG_OFF_MAGIC: i64 = 128
+
+// Refcounted SelectGroup (16 bytes): [winner: Atomic[u32], refs: Atomic[u32], magic: u64]
+let SGRP_SIZE: i64 = 16
+let SGRP_MAGIC: u64 = 0x5753454C47525031u64
+
+var sched_sudog_lock_buf: [24]u8 = [0u8; 24]
+var sched_sudog_head: i64 = 0
+var sched_sudog_count: i32 = 0
+var worker_sudog_heads: [8]i64 = [0 as i64; 8]
+var worker_sudog_counts: [8]i32 = [0 as i32; 8]
+var sudog_alloc_total: Atomic[i64]
+var sudog_pooled_total: Atomic[i64]
+
+fn sched_sudog_lock_ptr() -> *mut u8:
+    (&raw mut sched_sudog_lock_buf) as *mut [24]u8 as *mut u8
+
+fn sdg_verify_magic(s: *mut u8):
+    if s as i64 == 0:
+        with_panic_ref("rt_sudog: null Sudog", "", 0)
+    let m = unsafe *((s as i64 + SDG_OFF_MAGIC) as *const u64)
+    if m != SUDOG_MAGIC:
+        with_panic_ref("rt_sudog: corrupted or freed Sudog", "", 0)
+
+fn sdg_state_ptr(s: *mut u8) -> *mut Atomic[u32]:
+    (s as i64 + SDG_OFF_STATE) as *mut Atomic[u32]
+
+fn sdg_refs_ptr(s: *mut u8) -> *mut Atomic[u32]:
+    (s as i64 + SDG_OFF_REFS) as *mut Atomic[u32]
+
+fn sdg_transfer_ptr(s: *mut u8) -> *mut Atomic[u32]:
+    (s as i64 + SDG_OFF_TRANSFER_STATE) as *mut Atomic[u32]
+
+fn sdg_flags_ptr(s: *mut u8) -> *mut Atomic[u32]:
+    (s as i64 + SDG_OFF_FLAGS) as *mut Atomic[u32]
+
+fn sdg_transfer_note_ptr(s: *mut u8) -> *mut u64:
+    (s as i64 + SDG_OFF_TRANSFER_NOTE) as *mut u64
+
+fn sdg_wait_note_ptr(s: *mut u8) -> *mut u64:
+    (s as i64 + SDG_OFF_WAIT_NOTE) as *mut u64
+
+pub fn rt_select_group_alloc() -> *mut u8:
+    let sg = with_alloc_origin(SGRP_SIZE, DBG_ALLOC_ORIGIN_FIBER)
+    if sg as i64 == 0:
+        with_panic_ref("rt_select_group: out of memory", "", 0)
+    unsafe:
+        (*(sg as *mut Atomic[u32])).store(0u32, .Release)
+        (*((sg as i64 + 4) as *mut Atomic[u32])).store(1u32, .Release)
+        *((sg as i64 + 8) as *mut u64) = SGRP_MAGIC
+    sg
+
+pub fn rt_select_group_retain(sg: *mut u8):
+    if sg as i64 == 0:
+        return
+    let m = unsafe *((sg as i64 + 8) as *const u64)
+    if m != SGRP_MAGIC:
+        with_panic_ref("rt_select_group: corrupted SelectGroup", "", 0)
+    let prev = unsafe { (*((sg as i64 + 4) as *mut Atomic[u32])).fetch_add(1u32, .AcqRel) }
+    if prev == 0u32:
+        with_panic_ref("rt_select_group: retain on zero-ref SelectGroup", "", 0)
+
+pub fn rt_select_group_release(sg: *mut u8):
+    if sg as i64 == 0:
+        return
+    let m = unsafe *((sg as i64 + 8) as *const u64)
+    if m != SGRP_MAGIC:
+        with_panic_ref("rt_select_group: corrupted SelectGroup", "", 0)
+    let prev = unsafe { (*((sg as i64 + 4) as *mut Atomic[u32])).fetch_sub(1u32, .AcqRel) }
+    if prev == 0u32:
+        with_panic_ref("rt_select_group: refcount underflow", "", 0)
+    if prev == 1u32:
+        unsafe:
+            *((sg as i64 + 8) as *mut u64) = 0u64
+        with_free(sg as *mut c_void)
+
+pub fn rt_select_group_winner(sg: *mut u8) -> u32:
+    if sg as i64 == 0:
+        return 0u32
+    unsafe { (*(sg as *mut Atomic[u32])).load(.Acquire) }
+
+fn sdg_init_fresh(s: *mut u8):
+    with_memset(s, 0, SUDOG_SIZE)
+    unsafe:
+        (*sdg_state_ptr(s)).store(WAITER_REGISTERED, .Release)
+        (*sdg_refs_ptr(s)).store(1u32, .Release)
+        (*sdg_transfer_ptr(s)).store(TRANSFER_IDLE, .Release)
+        (*sdg_flags_ptr(s)).store(0u32, .Release)
+        *((s as i64 + SDG_OFF_MAGIC) as *mut u64) = SUDOG_MAGIC
+
+pub fn rt_sudog_acquire() -> *mut u8:
+    let w = rt_fiber_current_worker_hint()
+    var s: i64 = 0
+    if w >= 0 and w < 8:
+        if worker_sudog_counts[w] == 0:
+            rt_mutex_lock(sched_sudog_lock_ptr())
+            var moved: i32 = 0
+            while moved < SUDOG_WORKER_BATCH and sched_sudog_head != 0:
+                let node = sched_sudog_head
+                sched_sudog_head = unsafe *((node + SDG_OFF_POOL_NEXT) as *const i64)
+                sched_sudog_count = sched_sudog_count - 1
+                unsafe:
+                    *((node + SDG_OFF_POOL_NEXT) as *mut i64) = worker_sudog_heads[w]
+                worker_sudog_heads[w] = node
+                worker_sudog_counts[w] = worker_sudog_counts[w] + 1
+                moved = moved + 1
+            rt_mutex_unlock(sched_sudog_lock_ptr())
+        if worker_sudog_counts[w] > 0:
+            s = worker_sudog_heads[w]
+            worker_sudog_heads[w] = unsafe *((s + SDG_OFF_POOL_NEXT) as *const i64)
+            worker_sudog_counts[w] = worker_sudog_counts[w] - 1
+            let _ = sudog_pooled_total.fetch_sub(1, .AcqRel)
+    else:
+        rt_mutex_lock(sched_sudog_lock_ptr())
+        if sched_sudog_head != 0:
+            s = sched_sudog_head
+            sched_sudog_head = unsafe *((s + SDG_OFF_POOL_NEXT) as *const i64)
+            sched_sudog_count = sched_sudog_count - 1
+            let _ = sudog_pooled_total.fetch_sub(1, .AcqRel)
+        rt_mutex_unlock(sched_sudog_lock_ptr())
+    if s == 0:
+        let mem = with_alloc_aligned_origin(SUDOG_SIZE, SUDOG_ALIGN, DBG_ALLOC_ORIGIN_FIBER)
+        if mem as i64 == 0:
+            with_panic_ref("rt_sudog_acquire: out of memory", "", 0)
+        let _ = sudog_alloc_total.fetch_add(1, .AcqRel)
+        s = mem as i64
+    sdg_init_fresh(s as *mut u8)
+    s as *mut u8
+
+pub fn rt_sudog_retain(s: *mut u8):
+    sdg_verify_magic(s)
+    let prev = unsafe { (*sdg_refs_ptr(s)).fetch_add(1u32, .AcqRel) }
+    if prev == 0u32:
+        with_panic_ref("rt_sudog_retain: retain on zero-ref Sudog", "", 0)
+
+pub fn rt_sudog_release(s: *mut u8):
+    if s as i64 == 0:
+        return
+    sdg_verify_magic(s)
+    let prev = unsafe { (*sdg_refs_ptr(s)).fetch_sub(1u32, .AcqRel) }
+    if prev == 0u32:
+        with_panic_ref("rt_sudog_release: refcount underflow", "", 0)
+    if prev != 1u32:
+        return
+    let nxt = unsafe *((s as i64 + SDG_OFF_NEXT) as *const i64)
+    let prv = unsafe *((s as i64 + SDG_OFF_PREV) as *const i64)
+    let cnxt = unsafe *((s as i64 + SDG_OFF_CANCEL_NEXT) as *const i64)
+    if nxt != 0 or prv != 0 or cnxt != 0:
+        with_panic_ref("rt_sudog_release: Sudog still linked in queue or cancel list", "", 0)
+    let sg = unsafe *((s as i64 + SDG_OFF_SELECT_GROUP) as *const *mut u8)
+    if sg as i64 != 0:
+        unsafe:
+            *((s as i64 + SDG_OFF_SELECT_GROUP) as *mut *mut u8) = 0 as *mut u8
+        rt_select_group_release(sg)
+    unsafe:
+        *((s as i64 + SDG_OFF_ELEM_PTR) as *mut *mut u8) = 0 as *mut u8
+        *((s as i64 + SDG_OFF_WAKE_FN) as *mut *const u8) = 0 as *const u8
+        *((s as i64 + SDG_OFF_WAKE_ARG) as *mut *mut u8) = 0 as *mut u8
+        *((s as i64 + SDG_OFF_FIBER_PTR) as *mut i64) = 0
+        *((s as i64 + SDG_OFF_FIBER_ID) as *mut i32) = 0
+    let w = rt_fiber_current_worker_hint()
+    if w >= 0 and w < 8:
+        if worker_sudog_counts[w] >= SUDOG_WORKER_CACHE_CAP:
+            var batch_head: i64 = 0
+            var batch_tail: i64 = 0
+            var moved: i32 = 0
+            while worker_sudog_counts[w] > SUDOG_WORKER_BATCH:
+                let node = worker_sudog_heads[w]
+                worker_sudog_heads[w] = unsafe *((node + SDG_OFF_POOL_NEXT) as *const i64)
+                worker_sudog_counts[w] = worker_sudog_counts[w] - 1
+                unsafe:
+                    *((node + SDG_OFF_POOL_NEXT) as *mut i64) = batch_head
+                if batch_head == 0:
+                    batch_tail = node
+                batch_head = node
+                moved = moved + 1
+            if batch_head != 0:
+                rt_mutex_lock(sched_sudog_lock_ptr())
+                unsafe:
+                    *((batch_tail + SDG_OFF_POOL_NEXT) as *mut i64) = sched_sudog_head
+                sched_sudog_head = batch_head
+                sched_sudog_count = sched_sudog_count + moved
+                rt_mutex_unlock(sched_sudog_lock_ptr())
+        unsafe:
+            *((s as i64 + SDG_OFF_POOL_NEXT) as *mut i64) = worker_sudog_heads[w]
+        worker_sudog_heads[w] = s as i64
+        worker_sudog_counts[w] = worker_sudog_counts[w] + 1
+        let _ = sudog_pooled_total.fetch_add(1, .AcqRel)
+    else:
+        rt_mutex_lock(sched_sudog_lock_ptr())
+        unsafe:
+            *((s as i64 + SDG_OFF_POOL_NEXT) as *mut i64) = sched_sudog_head
+        sched_sudog_head = s as i64
+        sched_sudog_count = sched_sudog_count + 1
+        let _ = sudog_pooled_total.fetch_add(1, .AcqRel)
+        rt_mutex_unlock(sched_sudog_lock_ptr())
+
+pub fn rt_sudog_pool_drain_shutdown():
+    var w: i32 = 0
+    while w < 8:
+        while worker_sudog_heads[w] != 0:
+            let node = worker_sudog_heads[w]
+            worker_sudog_heads[w] = unsafe *((node + SDG_OFF_POOL_NEXT) as *const i64)
+            unsafe:
+                *((node + SDG_OFF_MAGIC) as *mut u64) = 0u64
+            with_free(node as *mut u8 as *mut c_void)
+            let _ = sudog_pooled_total.fetch_sub(1, .AcqRel)
+            let _ = sudog_alloc_total.fetch_sub(1, .AcqRel)
+        worker_sudog_counts[w] = 0
+        w = w + 1
+    rt_mutex_lock(sched_sudog_lock_ptr())
+    while sched_sudog_head != 0:
+        let node = sched_sudog_head
+        sched_sudog_head = unsafe *((node + SDG_OFF_POOL_NEXT) as *const i64)
+        unsafe:
+            *((node + SDG_OFF_MAGIC) as *mut u64) = 0u64
+        with_free(node as *mut u8 as *mut c_void)
+        let _ = sudog_pooled_total.fetch_sub(1, .AcqRel)
+        let _ = sudog_alloc_total.fetch_sub(1, .AcqRel)
+    sched_sudog_count = 0
+    rt_mutex_unlock(sched_sudog_lock_ptr())
+
+pub fn rt_sudog_live_alloc_count() -> i64:
+    sudog_alloc_total.load(.Acquire)
+
+pub fn rt_sudog_pooled_count() -> i64:
+    sudog_pooled_total.load(.Acquire)
+
+pub fn rt_sudog_state(s: *mut u8) -> u32:
+    sdg_verify_magic(s)
+    unsafe { (*sdg_state_ptr(s)).load(.Acquire) }
+
+pub fn rt_sudog_refs(s: *mut u8) -> u32:
+    sdg_verify_magic(s)
+    unsafe { (*sdg_refs_ptr(s)).load(.Acquire) }
+
+pub fn rt_sudog_transfer_state(s: *mut u8) -> u32:
+    sdg_verify_magic(s)
+    unsafe { (*sdg_transfer_ptr(s)).load(.Acquire) }
+
+pub fn rt_sudog_set_fiber(s: *mut u8, fid: i32, fptr: i64):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_FIBER_ID) as *mut i32) = fid
+        *((s as i64 + SDG_OFF_FIBER_PTR) as *mut i64) = fptr
+
+pub fn rt_sudog_fiber_id(s: *mut u8) -> i32:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_FIBER_ID) as *const i32)
+
+pub fn rt_sudog_fiber_ptr(s: *mut u8) -> i64:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_FIBER_PTR) as *const i64)
+
+pub fn rt_sudog_set_elem_ptr(s: *mut u8, elem: *mut u8):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_ELEM_PTR) as *mut *mut u8) = elem
+
+pub fn rt_sudog_elem_ptr(s: *mut u8) -> *mut u8:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_ELEM_PTR) as *const *mut u8)
+
+pub fn rt_sudog_set_select_group(s: *mut u8, sg: *mut u8, arm_idx: i32):
+    sdg_verify_magic(s)
+    if sg as i64 != 0:
+        rt_select_group_retain(sg)
+    unsafe:
+        *((s as i64 + SDG_OFF_SELECT_GROUP) as *mut *mut u8) = sg
+        *((s as i64 + SDG_OFF_SELECT_ARM_IDX) as *mut i32) = arm_idx
+        let _ = (*sdg_flags_ptr(s)).fetch_or(SUDOG_FLAG_IS_SELECT, .AcqRel)
+
+pub fn rt_sudog_select_arm_idx(s: *mut u8) -> i32:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_SELECT_ARM_IDX) as *const i32)
+
+pub fn rt_sudog_set_select_arm_idx(s: *mut u8, idx: i32):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_SELECT_ARM_IDX) as *mut i32) = idx
+
+pub fn rt_sudog_next(s: *mut u8) -> *mut u8:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_NEXT) as *const *mut u8)
+
+pub fn rt_sudog_set_next(s: *mut u8, next: *mut u8):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_NEXT) as *mut *mut u8) = next
+
+pub fn rt_sudog_prev(s: *mut u8) -> *mut u8:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_PREV) as *const *mut u8)
+
+pub fn rt_sudog_set_prev(s: *mut u8, prev: *mut u8):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_PREV) as *mut *mut u8) = prev
+
+pub fn rt_sudog_cancel_next(s: *mut u8) -> *mut u8:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_CANCEL_NEXT) as *const *mut u8)
+
+pub fn rt_sudog_set_cancel_next(s: *mut u8, next: *mut u8):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_CANCEL_NEXT) as *mut *mut u8) = next
+
+pub fn rt_sudog_owner_next(s: *mut u8) -> *mut u8:
+    sdg_verify_magic(s)
+    unsafe *((s as i64 + SDG_OFF_OWNER_NEXT) as *const *mut u8)
+
+pub fn rt_sudog_set_owner_next(s: *mut u8, next: *mut u8):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_OWNER_NEXT) as *mut *mut u8) = next
+
+pub fn rt_sudog_set_wake_cb(s: *mut u8, cb: *const u8, arg: *mut u8):
+    sdg_verify_magic(s)
+    unsafe:
+        *((s as i64 + SDG_OFF_WAKE_FN) as *mut *const u8) = cb
+        *((s as i64 + SDG_OFF_WAKE_ARG) as *mut *mut u8) = arg
+
+// Single terminal CAS claim (§3.3): returns 1 if caller won the claim, 0 otherwise.
+// For WAITER_CLAIMED_BY_PEER, transfer_state stays != TRANSFER_DONE until the
+// peer finishes copying into/out of elem_ptr and calls rt_sudog_mark_transfer_done.
+pub fn rt_sudog_claim(s: *mut u8, claim_state: u32) -> i32:
+    sdg_verify_magic(s)
+    if claim_state == WAITER_REGISTERED:
+        return 0
+    let sg = unsafe *((s as i64 + SDG_OFF_SELECT_GROUP) as *const *mut u8)
+    if sg as i64 != 0:
+        if unsafe { (*(sg as *mut Atomic[u32])).compare_exchange(0u32, claim_state, .AcqRel, .Acquire) } != 0u32:
+            return 0
+        unsafe:
+            (*sdg_state_ptr(s)).store(claim_state, .Release)
+    else:
+        if unsafe { (*sdg_state_ptr(s)).compare_exchange(WAITER_REGISTERED, claim_state, .AcqRel, .Acquire) } != WAITER_REGISTERED:
+            return 0
+    if claim_state == WAITER_CLAIMED_BY_PEER:
+        let _ = unsafe { (*sdg_transfer_ptr(s)).compare_exchange(TRANSFER_IDLE, TRANSFER_IN_PROGRESS, .AcqRel, .Acquire) }
+    else:
+        let prev_t = unsafe { (*sdg_transfer_ptr(s)).swap(TRANSFER_DONE, .AcqRel) }
+        if prev_t != TRANSFER_DONE:
+            rt_note_wakeup(sdg_transfer_note_ptr(s))
+    1
+
+pub fn rt_sudog_mark_transfer_done(s: *mut u8):
+    sdg_verify_magic(s)
+    let prev = unsafe { (*sdg_transfer_ptr(s)).swap(TRANSFER_DONE, .AcqRel) }
+    if prev != TRANSFER_DONE:
+        rt_note_wakeup(sdg_transfer_note_ptr(s))
+
+// Transfer-completion barrier (§3.3): prevents a woken waiter from returning
+// and reusing its stack or borrowed payload while a peer transfer is still
+// writing into/reading out of elem_ptr.
+pub fn rt_sudog_wait_transfer(s: *mut u8):
+    sdg_verify_magic(s)
+    if unsafe { (*sdg_state_ptr(s)).load(.Acquire) } != WAITER_CLAIMED_BY_PEER:
+        return
+    if unsafe { (*sdg_transfer_ptr(s)).load(.Acquire) } == TRANSFER_DONE:
+        return
+    var spins: i32 = 0
+    while spins < 32:
+        if unsafe { (*sdg_transfer_ptr(s)).load(.Acquire) } == TRANSFER_DONE:
+            return
+        spinbit_procyield(16)
+        spins = spins + 1
+    if with_fiber_in_fiber() != 0:
+        while unsafe { (*sdg_transfer_ptr(s)).load(.Acquire) } != TRANSFER_DONE:
+            with_fiber_yield()
+        return
+    rt_note_sleep(sdg_transfer_note_ptr(s))
+
+pub fn rt_sudog_wake(s: *mut u8):
+    sdg_verify_magic(s)
+    let prev_flags = unsafe { (*sdg_flags_ptr(s)).fetch_or(SUDOG_FLAG_WOKEN, .AcqRel) }
+    if (prev_flags & SUDOG_FLAG_WOKEN) != 0u32:
+        return
+    let cb = unsafe *((s as i64 + SDG_OFF_WAKE_FN) as *const *const u8)
+    let arg = unsafe *((s as i64 + SDG_OFF_WAKE_ARG) as *const *mut u8)
+    if cb as i64 != 0:
+        unsafe:
+            let f = cb as extern "C" fn(*mut u8, *mut u8) -> Unit
+            f(s, arg)
+    let fptr = rt_sudog_fiber_ptr(s)
+    let fid = rt_sudog_fiber_id(s)
+    if fptr != 0 and fid > 0:
+        let _ = rt_fiber_ready_id(fid, fptr)
+    else:
+        rt_note_wakeup(sdg_wait_note_ptr(s))
+
+pub fn rt_sudog_wait_os(s: *mut u8, timeout_ns: i64) -> i32:
+    sdg_verify_magic(s)
+    if timeout_ns < 0:
+        rt_note_sleep(sdg_wait_note_ptr(s))
+        return 1
+    rt_note_tsleep(sdg_wait_note_ptr(s), timeout_ns)

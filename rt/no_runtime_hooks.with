@@ -20,3 +20,7 @@ pub fn rt_os_thread_runtime_enter() -> i64:
     0
 
 pub fn rt_os_thread_runtime_exit(_tok: i64) {}
+
+pub fn rt_os_join_wait_hook(_lifecycle: *mut u8, _done_bit: i32, _waiter_slot: *mut u8) {}
+
+pub fn rt_os_join_wake_hook(_waiter_token: *mut u8) {}
